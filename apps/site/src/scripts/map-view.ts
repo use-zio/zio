@@ -26,6 +26,7 @@
 
     interface MapNode {
       id: string; title: string; parent?: string | null; category: string;
+      status?: string | null;
       summary?: string | null; order: number; html: string;
     }
     interface MapEdge { from: string; to: string; kind: 'tree' | 'related'; }
@@ -143,7 +144,9 @@
         const cat = document.createElement('p');
         cat.className = 'map-cat';
         const catLabel = CATEGORY_LABEL[node.category] ?? node.category;
-        cat.textContent = catLabel + (byId.get(node.parent ?? '') ? ` · ← ${byId.get(node.parent!)!.title}` : '');
+        cat.textContent = catLabel
+          + (node.status ? ` · ${node.status}` : '')
+          + (byId.get(node.parent ?? '') ? ` · ← ${byId.get(node.parent!)!.title}` : '');
         const summary = document.createElement('p');
         summary.className = 'map-summary';
         summary.textContent = node.summary ?? '';

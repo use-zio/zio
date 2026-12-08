@@ -83,6 +83,7 @@ RUST_MIN_STACK=134217728 cargo test --workspace --all-features
 
 库参考由 libs 下的 .zio 源文件注释生成；源码注释是库 API 文档的唯一来源。文件顶部连续的 =;;= 块介绍模块，可用 =#+DOC_FORMAT:= 声明文档正文格式（默认 Org）；符号文档放在顶层定义的正上方，中间不要留空行，用普通 =;;= 注释写签名、用途、参数、返回值、边界与真实示例（=doc:= 前缀已退役）；缩进的示例会形成代码块，并出现在[[/reference/functions/][函数地图]]里可以直接运行。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; (double x) — 返回 x 的两倍。
 ;;
@@ -90,6 +91,10 @@ RUST_MIN_STACK=134217728 cargo test --workspace --all-features
 ;;   ; 预期 6
 (defun double [x] (* x 2))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+#<function (x)>
+#+END_EXAMPLE
 
 更新注释后构建站点，检查对应参考页。详细格式见[[https://github.com/use-zio/zio/blob/main/docs/design/libdoc-convention.org][库文档注释约定]]。不要手写第二份同名 API 说明，让它与源码逐渐分叉。
 

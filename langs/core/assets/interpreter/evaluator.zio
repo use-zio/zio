@@ -495,6 +495,24 @@
             :callable (get values i)}))))]
         (zi-e-sequence (zi-e-push s (put (zi-e-frame s :handlers) :handlers handlers))
           (get action :body) (get s :env) (get s :tail))))
+    ;; ADR-087 决定 2: the class-selector pass of a class-carrying try.
+    ;; `values` pairs with the class clauses in the handler list's own
+    ;; order (zi-e-try-class-nodes). Each selector is validated — a value
+    ;; that is not a class object under the kernel Error root is the
+    ;; typed rejection BEFORE the protected body, the same install face
+    ;; as the VM. The resolved value rides the clause as :selector; the
+    ;; clause then opens the historical :try frame shape.
+    ((= (get action :op) :try-selectors)
+      (let* [resolved (loop [i 0 k 0 out []]
+                  (if (= i (count (get action :handlers))) out
+                    (let [h (get (get action :handlers) i)]
+                      (if (nil? (get h :class-node nil))
+                        (recur (+ i 1) k (vector-conj out h))
+                        (let [value (get values k)]
+                          (interpreter/condition :catch-select value)
+                          (recur (+ i 1) (+ k 1)
+                            (vector-conj out (put (dissoc h :class-node) :selector value))))))))]
+        (zi-e-try-open s resolved (get action :parts) (get action :body))))
     (else (zi-e-fail s :invalid-form "invalid evaluator collection continuation"))))
 (defun zi-e-let-next [s f]
   (let [inits (get f :inits) i (get f :index)]
@@ -520,63 +538,139 @@
         (get nodes 0) (get s :env) false))))
 (defun zi-e-try [s args]
   (zi-e-check s (> (count args) 0) "try requires a body")
-  (let [parsed
-    (loop [end (count args) handlers []]
-      (if (= end 0) [end handlers]
-        (let [node (get args (- end 1))]
-          (if (= (zi-e-head node) "catch")
-            (let* [xs (get node :children)
-                   ;; (catch) with no fields at all keeps its historical
-                   ;; meaning: match anything, empty handler (the Rust
-                   ;; face's len<=1 early return).
-                   bare (= (count xs) 0)
-                   ;; Category validation mirrors the Rust AST face
-                   ;; (special/zos_forms.rs parse_catch_clause /
-                   ;; CATCH_CONDITION_TYPES:515): a name that
-                   ;; extract_error_type can never produce would make
-                   ;; this handler dead code and errors would propagate
-                   ;; uncaught — reject it up front. Sync point: keep
-                   ;; this list and the Rust const identical; the
-                   ;; contract tests/try_catch_category_contract.rs
-                   ;; walks every category on every face and turns any
-                   ;; drift red.
-                   ty (get xs 1 nil)
-                   kinds (if bare :symbol (get ty :kind))
-                   type-name (if (or (= kinds :symbol) (= kinds :keyword)) (get ty :value) nil)
-                   effective (if bare "any" type-name)]
-              (if (= effective nil)
-                ;; Direct native call, NOT zi-e-fail: these checks sit in
-                ;; the loop body's tail position, and zi-e-fail is a defun
-                ;; closure — a tail-position closure call escapes as
-                ;; TailResult::TailCall which panics at the let*-binding
-                ;; boundary (special/mod.rs into_value). interpreter/error
-                ;; is a native: it returns Err immediately, no trampoline.
-                (interpreter/error :invalid-form
-                  (str "catch condition type must be a symbol or keyword, got " (zi-e-kind ty))
-                  (zi-e-span s))
-                (if (not (or (= effective "any") (= effective "error")
-                             (= effective "symbol-not-found") (= effective "uninitialized-binding")
-                             (= effective "type-error") (= effective "wrong-arg-count")
-                             (= effective "division-by-zero")))
-                  (interpreter/error :invalid-form
-                    (str "unknown condition type `" effective "` in catch — known types: "
-                         "any, error, symbol-not-found, uninitialized-binding, type-error, wrong-arg-count, division-by-zero"
-                         "; to bind the error object write (catch <type> <binding> body...)" )
-                    (zi-e-span s))
-                  (recur (- end 1) (vector-conj handlers
-                    ;; Three-element shape mirrors the Rust AST face
-                    ;; (parse_catch_clause): a known type, a plain symbol
-                    ;; in the binding position, and at least one body
-                    ;; form after it. The dispatch binds that symbol to
-                    ;; the error object {:type :message} (FIX-CATCH-BIND;
-                    ;; contract semantic_contract.rs vm_face_catch_shapes).
-                    {:type effective
-                     :binding (if (if (> (count xs) 3) (= (zi-e-get (get xs 2) :kind) :symbol) false)
-                                (get (get xs 2) :value) nil)
-                     :body (zi-e-tail xs (if (if (> (count xs) 3) (= (zi-e-get (get xs 2) :kind) :symbol) false) 3 2))})))))
-            [end handlers]))))]
-    (zi-e-sequence (zi-e-push s (put (zi-e-frame s :try) :handlers (get parsed 1)))
-      (slice args 0 (get parsed 0)) (get s :env) false)))
+  ;; The clause scan runs backward from the end of the form: a (catch
+  ;; ...) or (finally ...) form is a clause only when it sits in the
+  ;; trailing clause run. The collected catch clauses are in reverse
+  ;; source order here; the dispatch below walks them in reverse again
+  ;; so the FIRST matching clause in source order wins (the same order
+  ;; the VM's handler table uses — it walks the table with .find).
+  (let [parsed (loop [end (count args) handlers [] fin nil]
+                  (if (= end 0) [end handlers fin]
+                    (let [node (get args (- end 1))]
+                      (if (= (zi-e-head node) "catch")
+                        (let* [xs (get node :children)
+                               ;; (catch) with no fields at all keeps its
+                               ;; historical meaning: match anything,
+                               ;; empty handler (the Rust face's len<=1
+                               ;; early return).
+                               bare (= (count xs) 0)
+                               ;; Category validation mirrors the Rust
+                               ;; AST face (special/zos_forms.rs
+                               ;; parse_catch_clause /
+                               ;; CATCH_CONDITION_TYPES:515): a name that
+                               ;; extract_error_type can never produce
+                               ;; would make this handler dead code and
+                               ;; errors would propagate uncaught — reject
+                               ;; it up front. Sync point: keep this list
+                               ;; and the Rust const identical; the
+                               ;; contract
+                               ;; tests/try_catch_category_contract.rs
+                               ;; walks every category on every face and
+                               ;; turns any drift red.
+                               ty (get xs 1 nil)
+                               kinds (if bare :symbol (get ty :kind))
+                               type-name (if (or (= kinds :symbol) (= kinds :keyword)) (get ty :value) nil)
+                               effective (if bare "any" type-name)]
+                          (if (= effective nil)
+                            ;; Direct native call, NOT zi-e-fail: these
+                            ;; checks sit in the loop body's tail
+                            ;; position, and zi-e-fail is a defun closure
+                            ;; — a tail-position closure call escapes as
+                            ;; TailResult::TailCall which panics at the
+                            ;; let*-binding boundary (special/mod.rs
+                            ;; into_value). interpreter/error is a native:
+                            ;; it returns Err immediately, no trampoline.
+                            (interpreter/error :invalid-form
+                              (str "catch condition type must be a symbol or keyword, got " (zi-e-kind ty))
+                              (zi-e-span s))
+                            ;; ADR-087 决定 2: a name outside the frozen
+                            ;; category list is a CLASS selector, not a dead
+                            ;; category clause. Its node resolves ONCE as an
+                            ;; ordinary value BEFORE the protected body (the
+                            ;; :try-selectors pass below); a selector that is
+                            ;; not a class object under the kernel Error root
+                            ;; is the typed install-time rejection there.
+                            (recur (- end 1) (vector-conj handlers
+                              ;; Three-element shape mirrors the Rust AST
+                              ;; face (parse_catch_clause): a known type,
+                              ;; a plain symbol in the binding position,
+                              ;; and at least one body form after it. The
+                              ;; dispatch binds that symbol to the error
+                              ;; object {:type :message} (FIX-CATCH-BIND;
+                              ;; contract semantic_contract.rs
+                              ;; vm_face_catch_shapes) — a class clause
+                              ;; binds the projected condition INSTANCE.
+                              {:type effective
+                               :class-node (if (not (or (= effective "any") (= effective "error")
+                                                 (= effective "symbol-not-found") (= effective "uninitialized-binding")
+                                                 (= effective "type-error") (= effective "wrong-arg-count")
+                                                 (= effective "division-by-zero")
+                                                 (= effective "cleanup-suspension-refused")
+                                                 (= effective "continuation-reentered-released-resource")
+                                                 (= effective "invalid-extent-option-combination"))) ty nil)
+                               :binding (if (if (> (count xs) 3) (= (zi-e-get (get xs 2) :kind) :symbol) false)
+                                          (get (get xs 2) :value) nil)
+                               :body (zi-e-tail xs (if (if (> (count xs) 3) (= (zi-e-get (get xs 2) :kind) :symbol) false) 3 2))})
+                                fin)))
+                        (if (= (zi-e-head node) "finally")
+                          (let [xs (get node :children)]
+                            (if fin
+                              (interpreter/error :invalid-form
+                                "a try form has at most one finally clause" (zi-e-span s))
+                              (if (> (count handlers) 0)
+                                (interpreter/error :invalid-form
+                                  "finally must be the last clause of a try" (zi-e-span s))
+                                (if (< (count xs) 2)
+                                  (interpreter/error :invalid-form
+                                    "finally requires at least one body form" (zi-e-span s))
+                                  (recur (- end 1) handlers (zi-e-tail xs 1))))))
+                          [end handlers fin])))))
+         ]
+    (let [parts (get parsed 2)
+          handlers (get parsed 1)
+          body (slice args 0 (get parsed 0))]
+      ;; ADR-087 决定 2: class selectors resolve ONCE, BEFORE the
+      ;; protected body. A category-only try keeps the direct path
+      ;; byte-identical; a class-carrying try first evaluates every
+      ;; class selector node (:try-selectors pass below).
+      (if (nil? (zi-e-try-class-nodes handlers))
+        (zi-e-try-open s handlers parts body)
+        (zi-e-many s (zi-e-try-class-nodes handlers)
+          {:op :try-selectors :handlers handlers :parts parts :body body})))))
+;; ADR-087 决定 2: the shared :try frame construction — the frame shape is
+;; exactly the historical one, whether the handlers carry resolved class
+;; selectors or not.
+(defun zi-e-try-open [s handlers parts body]
+  (if (nil? parts)
+    (zi-e-sequence (zi-e-push s (put (zi-e-frame s :try) :handlers handlers))
+      body (get s :env) false)
+    ;; A trailing finally pushes a :cleanup frame BELOW the :try frame:
+    ;; the catch stays the innermost boundary (exit-step pops :try
+    ;; first), and the cleanup runs exactly once on every exit — a
+    ;; delivered value rides :cleanup's :value pending, a propagating
+    ;; error re-exits after zi-e-clean-finish with the original error
+    ;; first (combine-cleanup keeps the cause ahead of a failing
+    ;; cleanup). The try frame's tail is forced false: a tail transfer
+    ;; out of the body or a handler would skip the cleanup.
+    (let* [cleanup-frame (put (zi-e-frame s :cleanup) :nodes parts)
+           cleanup-state (zi-e-push s cleanup-frame)
+           ;; The :cleanup marker tells the :try frame's normal delivery
+           ;; to hand the body's values delivery (ADR-050) down to the
+           ;; cleanup frame instead of consuming it.
+           try-frame (put (put (put (zi-e-frame cleanup-state :try) :handlers handlers) :tail false)
+                    :cleanup-frame true)]
+      (zi-e-sequence (zi-e-push cleanup-state try-frame)
+        body (get s :env) false))))
+;; The class selector nodes of a handler list, in the handler list's own
+;; order (the parse collected the clauses back-to-front). nil when the
+;; try carries no class clause — the direct path stays byte-identical.
+(defun zi-e-try-class-nodes [handlers]
+  (loop [i 0 out []]
+    (if (= i (count handlers))
+      (if (= (count out) 0) nil out)
+      (let [h (get handlers i)]
+        (recur (+ i 1)
+          (if (nil? (get h :class-node nil)) out (vector-conj out (get h :class-node))))))))
 ;; Errors remain typed native handles until caught or rethrown.
 ;; Handler errors unwind outward.
 (defun zi-e-unwind [s error]
@@ -616,10 +710,21 @@
 (defun zi-e-clean-finish [s pending failure]
   (if failure
     (if (= (get pending :kind) :error)
-      (put (put (put s :mode :combine-cleanup) :cause (get pending :error)) :cleanup failure)
-      (zi-e-unwind s failure))
-    (if (= (get pending :kind) :value) (zi-e-value s (get pending :value))
-      (put (put s :mode :exit) :exit pending))))
+      (put (put (put (put s :mv-pending nil) :mode :combine-cleanup) :cause (get pending :error)) :cleanup failure)
+      (zi-e-unwind (put s :mv-pending nil) failure))
+    (if (= (get pending :kind) :value)
+      ;; ADR-050 §3: the protected body's multiple-values delivery
+      ;; survives the cleanup. The cleanup form's own delivery is
+      ;; consumed for effect (zi-e-value clears :mv-pending), so the
+      ;; body's delivery is restored over it here. Same discipline as
+      ;; the AST face's shared cleanup helper and the VM's
+      ;; EndUnwindProtect — the three faces must not disagree on
+      ;; whether a protected form keeps its delivery across the
+      ;; cleanup.
+      (zi-e-value (put (put s :mv-pending (get pending :mv-pending nil))
+                   :mv-keep (get pending :mv-keep false))
+        (get pending :value))
+      (put (put (put s :mv-pending nil) :mode :exit) :exit pending))))
 (defun zi-e-clean-next [s f]
   (let [nodes (get f :nodes)]
     (if (= (count nodes) 0)
@@ -662,14 +767,30 @@
                   (put (put next :mode :exit) :exit exit))))
             ((and (= op :try) error (not (get error :restart-name nil)))
               (let* [handlers (get f :handlers)
-                    ;; The parser collected clauses from the end of the form.
+                    ;; The parser collected clauses from the end of the
+                    ;; form; the dispatch walks them from the highest
+                    ;; index (the FIRST clause in source order) down, so
+                    ;; first match in source order wins — the order the
+                    ;; VM's handler table and the AST face use. A class
+                    ;; clause matches the projected kernel condition
+                    ;; instance — the SAME projection and catchability
+                    ;; judgment the VM and AST faces share
+                    ;; (zos_forms.rs catch_class_condition), memoized per
+                    ;; error handle in the mechanism — and carries the
+                    ;; matched instance itself (:instance) so the binding
+                    ;; below never projects a second time.
                     chosen (loop [i (- (count handlers) 1)]
                       (if (< i 0) nil
                         (let [h (get handlers i)]
                           (if (or (= (get h :type) "any")
                                   (= (get h :type) (get error :type-name
-                                    (zi-e-key-name (get error :type))))) h
-                            (recur (- i 1))))))]
+                                    (zi-e-key-name (get error :type)))))
+                            h
+                            (if (get h :selector nil)
+                              (let [instance (interpreter/condition :catch-match
+                                     (get error :error) (get h :selector))]
+                                (if instance (put h :instance instance) (recur (- i 1))))
+                              (recur (- i 1)))))))]
                 (if chosen
                   (let [env (interpreter/env :new (get f :env))]
                     (interpreter/env :set env "*error*" (get error :message))
@@ -679,10 +800,16 @@
                     ;; condition category and the rendered message. The
                     ;; envelope's :type is the same extract_error_type
                     ;; name the AST face stores, only as a keyword.
+                    ;; ADR-087 决定 2: a class clause binds the matched
+                    ;; condition INSTANCE instead (eq?-identical with an
+                    ;; explicit (error inst); :message/:span/:data are
+                    ;; ordinary slots).
                     (if (= (get chosen :binding) nil) nil
                       (interpreter/env :set env (get chosen :binding)
-                        {:type (zi-e-key-name (get error :type))
-                         :message (get error :message)}))
+                        (if (get chosen :selector nil)
+                          (get chosen :instance)
+                          {:type (zi-e-key-name (get error :type))
+                           :message (get error :message)})))
                     (zi-e-sequence next (get chosen :body) env (get f :tail)))
                   (put (put next :mode :exit) :exit exit))))
             (else (put (put next :mode :exit) :exit exit))))))))
@@ -804,39 +931,71 @@
 (defun zi-e-hof-row [colls index i acc]
   (if (>= i (count colls)) acc
     (zi-e-hof-row colls index (+ i 1) (vector-conj acc (nth (get colls i) index)))))
-;; 逐个校验多集合的每个 collection 都是 sequential。
-(defun zi-e-hof-check [s colls i]
-  (if (>= i (count colls)) true
-    (do (if (or (list? (get colls i)) (vector? (get colls i))) true
-          (zi-e-type s "sequential" (zi-e-value-type (get colls i))))
-      (zi-e-hof-check s colls (+ i 1)))))
+;; (zi-e-hof-walkable coll) — the compiled authority's walk shape test,
+;; the same predicate chain core--hof-seq (assets/std/hof.zio) runs: a
+;; proper list, a vector, nil, or a set walks; a DOTTED list fails
+;; `list?` — the compiled loop stops on it before any callback — so it
+;; is not walkable here either and its host call reproduces the closure's
+;; own empty walk exactly. (zi-e-hof-shape name n) — the fixed-arity
+;; contract: reduce is exactly 3, map/mapcar at least [f coll].
+(defun zi-e-hof-walkable [coll]
+  (if (list? coll) true
+    (if (vector? coll) true
+      (if (nil? coll) true
+        (set? coll)))))
+(defun zi-e-hof-shape [name n]
+  (if (= name "reduce") (= n 3) (>= n 2)))
+(defun zi-e-hof-walkable-args [name args i]
+  (if (>= i (count args)) true
+    (if (zi-e-hof-walkable (get args i))
+      (zi-e-hof-walkable-args name args (+ i 1))
+      false)))
+;; (zi-e-hof-seq coll) — a walkable collection normalized to its walk
+;; sequence: nil is the empty sequence, a set walks its members (the same
+;; `into []` the compiled authority runs, so member order matches), a
+;; list or vector walks as itself. The pre-flight refuses everything
+;; else before this runs, so there is no refusal branch here.
+(defun zi-e-hof-seq [coll]
+  (if (nil? coll) []
+    (if (set? coll) (into [] coll)
+      coll)))
+;; 多集合：逐个归一化（参数个数级）。
+(defun zi-e-hof-seqs [colls i out]
+  (if (>= i (count colls)) out
+    (zi-e-hof-seqs colls (+ i 1)
+      (vector-conj out (zi-e-hof-seq (get colls i))))))
 ;; 最短集合长度（zip-shortest 的截断点），以首个集合长度为初值。
 (defun zi-e-hof-minlen [colls i acc]
   (if (>= i (count colls)) acc
     (zi-e-hof-minlen colls (+ i 1)
       (if (< (count (get colls i)) acc) (count (get colls i)) acc))))
-(defun zi-e-hof [s name args]
-  (cond ((= name "reduce") (zi-e-arity s 3 (count args)))
-        ((= name "filter") (zi-e-arity s 2 (count args)))
-        ;; map 收 1 个或 N 个集合（N≥1，多集合 zip-shortest）
-        ((>= (count args) 2) true)
-        (else (zi-e-fail s :range-arity [2 2 (count args)])))
-  (if (and (= name "map") (>= (count args) 3))
-    ;; 多集合：colls = args[1..)，行向量逐个回调（R-LIB map 语义）
-    (let [colls (zi-e-apply-leading args (count args) 1 [])]
-      (zi-e-hof-check s colls 0)
-      (zi-e-hof-next s
-        (put (put (put (put (put (put (zi-e-frame s :hof)
-          :kind (interpreter/scalar :keyword name)) :callable (get args 0))
-          :colls colls) :len (zi-e-hof-minlen colls 0 (count (get colls 0))))
-          :index 0) :out [])))
-    (let [items (get args (if (= name "reduce") 2 1))]
-      (if (or (list? items) (vector? items)) true
-        (zi-e-type s "sequential" (zi-e-value-type items)))
-      (zi-e-hof-next s
-        (put (put (put (put (put (put (zi-e-frame s :hof)
-          :kind (interpreter/scalar :keyword name)) :callable (get args 0))
-          :items items) :index 0) :out []) :acc (if (= name "reduce") (get args 1) nil))))))
+;; (zi-e-hof s callable name args) — the in-machine walk for the compiled
+;; map/reduce/mapcar closures (ADR-087 S6b): the callback must run on
+;; THIS machine's stack so :handlers/:restarts frames stay visible. Only
+;; an argument shape the compiled authority accepts is routed here;
+;; every refusal — fixed arity, non-walkable or dotted collection —
+;; falls back to the ORIGINAL callable, whose own guard and diagnostic
+;; (MissingRequiredArg / WrongArgCount / check-type TypeCheck) are the
+;; three-face authority. A refused shape never reaches a callback, so
+;; the host call cannot strand this machine's handler/restart frames.
+(defun zi-e-hof [s callable name args]
+  (if (and (zi-e-hof-shape name (count args))
+           (zi-e-hof-walkable-args name args (if (= name "reduce") 2 1)))
+    (if (and (= name "map") (>= (count args) 3))
+      ;; 多集合：colls = args[1..)，行向量逐个回调（R-LIB map 语义）
+      (let [colls (zi-e-hof-seqs (zi-e-apply-leading args (count args) 1 []) 0 [])]
+        (zi-e-hof-next s
+          (put (put (put (put (put (put (zi-e-frame s :hof)
+            :kind (interpreter/scalar :keyword name)) :callable (get args 0))
+            :colls colls) :len (zi-e-hof-minlen colls 0 (count (get colls 0))))
+            :index 0) :out [])))
+      (let [items (zi-e-hof-seq (get args (if (= name "reduce") 2 1)))]
+        (zi-e-hof-next s
+          (put (put (put (put (put (put (zi-e-frame s :hof)
+            :kind (interpreter/scalar :keyword name)) :callable (get args 0))
+            :items items) :index 0) :out []) :acc (if (= name "reduce") (get args 1) nil)))))
+    ;; 形状拒绝：交回原 callable —— 无回调，帧不丢。
+    (zi-e-host-call s callable args)))
 ;; (apply f a b coll) 的前导参收集：args[1..limit) 逐个保留（末集合
 ;; 由调用方展开），参数个数级的小递归，不进 step 机。
 (defun zi-e-apply-leading [args limit index acc]
@@ -911,6 +1070,18 @@
             (interpreter/doc :attach-binding (get f :env) (get f :name) (get f :form-span nil))
             nil)
           (zi-e-value state value)))
+      ((= op :constant-check)
+        ;; R-EVAL-10: the defconstant initializer just delivered — the
+        ;; comparison is against the COMPUTED value, not the source
+        ;; form. Equal: the binding and its doc stay untouched and the
+        ;; actual bound value is the result; different: the typed
+        ;; rejection, again without a write. This mirrors
+        ;; [:define-constant] on the VM face through the ordinary
+        ;; machine — no special runtime call crosses the meta machine.
+        (if (= value (get f :existing))
+          (zi-e-value state (get f :existing))
+          (zi-e-fail state :invalid-form
+            (str "defconstant " (get f :name) " already bound to a different value"))))
       ((= op :doc-read)
         (zi-e-value state (interpreter/doc :of-value (get f :env) value)))
       ((= op :doc-set-name)
@@ -971,10 +1142,29 @@
       ((= op :cond)
         (if value (zi-e-sequence state (get f :body) (get f :env) (get f :tail))
           (zi-e-cond state (get f :clauses))))
-      ((= op :try) (zi-e-value state value))
+      ((= op :try)
+        ;; ADR-050 §3: the body's multiple-values delivery must reach the
+        ;; :cleanup frame below (the finally clause's cleanup window).
+        ;; A plain delivery consumes the pending register, so with a
+        ;; cleanup frame the delivery rides the try frame and the
+        ;; cleanup frame picks it up. Without a finally clause there is
+        ;; no cleanup frame and the plain delivery is correct.
+        (if (not (get f :cleanup-frame false))
+          (zi-e-value state value)
+          (zi-e-value (put (put state :mv-pending (get state :mv-pending nil)) :mv-keep true)
+            value)))
       ((or (= op :handlers) (= op :restarts)) (zi-e-value state value))
       ((= op :cleanup)
-        (zi-e-clean-start state f {:kind :value :value value}))
+        ;; The protected value arrives here; the cleanup runs next. The
+        ;; body's values delivery (ADR-050) rides the pending through the
+        ;; cleanup and is restored by zi-e-clean-finish.
+        (let [carried (get state :mv-pending nil)]
+          (zi-e-clean-start state f
+            {:kind :value :value value
+             :mv-pending carried
+             ;; A carried delivery needs the one-hop keep: without it
+             ;; the restore would clear the pending again.
+             :mv-keep (if (nil? carried) false true)})))
       ((= op :cleanup-next) (zi-e-clean-next state f))
       ((= op :signal-next)
         (zi-e-signal-next state (get f :condition) (get f :handlers)))
@@ -1014,28 +1204,82 @@
 
 ;; Module syntax and import policy are interpreted here. The host only
 ;; authorizes/loads/registers modules and exposes their owned public bindings.
+;; The v1 module header: the leading run of declarative clause forms
+;; (edition/shape/typecheck/safety/require/reexport/shadow/prelude/
+;; export) — the SAME clause grammar every face parses. The body starts
+;; at the first form outside the run; a later `(require …)` in the body
+;; keeps its runtime meaning.
+(defun zi-e-module-clause? [node]
+  (if (= (get node :kind nil) :list)
+    (let [head (get (get node :children) 0 nil)]
+      (if (= (get head :kind nil) :symbol)
+        (loop [heads ["edition" "shape" "typecheck" "safety" "require"
+                      "reexport" "shadow" "prelude" "export"]]
+          (if (or (nil? heads) (= (count heads) 0)) false
+            (if (= (get head :value) (first heads)) true
+              (recur (rest heads)))))
+    false))))
+
+(defun zi-e-module-header-data [args end]
+  (loop [i 1 out []]
+    (if (>= i end) out
+      (recur (+ i 1) (vector-conj out (syntax->data (get args i)))))))
+
 (defun zi-e-module [s args]
   (zi-e-check s (> (count args) 0) "module requires a name")
   (let [name-node (get args 0)]
     (zi-e-check s (or (= (get name-node :kind) :symbol) (= (get name-node :kind) :keyword))
       (str "module name must be a keyword or symbol, got " (zi-e-kind name-node)))
-    (let* [has-exports (and (> (count args) 1) (= (get (get args 1) :kind) :keyword)
-                          (= (get (get args 1) :value) "export"))
-          exports (if has-exports
-                    (do (zi-e-check s (>= (count args) 3) "module :export requires a list of symbols")
-                      (zi-e-check s (zi-e-sequential (get args 2))
-                        (str "module :export must be a list or vector, got " (zi-e-kind (get args 2))))
-                      (zi-e-names s (get (get args 2) :children)
-                        "module export symbols must be keywords or symbols, got ")) [])
-          inner (interpreter/env :new (get s :env))
-          f (put (put (put (put (zi-e-frame s :module) :inner inner) :exports exports)
-               :name (get name-node :value)) :form-span (zi-e-form-span s))]
-      ;; ADR-083 决议 1: the body runs with the module marked defining, so a
-      ;; require of this name inside the body is the shared typed circular
-      ;; error — the meta face matches the AST/VM faces.
-      (interpreter/module :push-exports inner)
-      (interpreter/module :begin-defining inner (get name-node :value))
-      (zi-e-sequence (zi-e-push s f) (zi-e-tail args (if has-exports 3 1)) inner false))))
+    (if (not (and (= (get name-node :kind) :symbol)
+             (str-contains? (get name-node :value) "/")))
+      ;; ── legacy spellings, unchanged: the pre-v1 `:export` keyword
+      ;; clause, and every keyword/dotted module name keeps the pre-v1
+      ;; meta behavior (body clauses evaluate as body forms).
+      (let* [has-exports (and (> (count args) 1) (= (get (get args 1) :kind) :keyword)
+                            (= (get (get args 1) :value) "export"))
+             exports (if has-exports
+                       (do (zi-e-check s (>= (count args) 3) "module :export requires a list of symbols")
+                         (zi-e-check s (zi-e-sequential (get args 2))
+                           (str "module :export must be a list or vector, got " (zi-e-kind (get args 2))))
+                         (zi-e-names s (get (get args 2) :children)
+                           "module export symbols must be keywords or symbols, got ")) [])
+             inner (interpreter/env :new (get s :env))
+             f (put (put (put (put (zi-e-frame s :module) :inner inner) :exports exports)
+                  :name (get name-node :value)) :form-span (zi-e-form-span s))]
+        ;; ADR-083 决议 1: the body runs with the module marked defining, so a
+        ;; require of this name inside the body is the shared typed circular
+        ;; error — the meta face matches the AST/VM faces.
+        (interpreter/module :push-exports inner)
+        (interpreter/module :begin-defining inner (get name-node :value))
+        (zi-e-sequence (zi-e-push s f) (zi-e-tail args (if has-exports 3 1)) inner false))
+      ;; ── v1 `/`-path declarative form: the leading run of header
+      ;; clauses parses and installs through the SHARED grammar before
+      ;; the body (requires, shadow, the prelude mask land in the module
+      ;; env), the header's export surface unions with the body's
+      ;; `(export …)` declarations at register time, and the body starts
+      ;; at the first non-clause form.
+      (let* [inner (interpreter/env :new (get s :env))
+             header-end (loop [i 1]
+                          (if (or (>= i (count args))
+                                  (not (zi-e-module-clause? (get args i))))
+                            i
+                            (recur (+ i 1))))
+             f (put (put (put (put (zi-e-frame s :module) :inner inner)
+                          :exports (if (> header-end 1)
+                                     (interpreter/module :install-scope inner
+                                       (get name-node :value)
+                                       (zi-e-module-header-data args header-end))
+                                     []))
+                     :name (get name-node :value)) :form-span (zi-e-form-span s))]
+        ;; ADR-083 决议 1: the body runs with the module marked defining —
+        ;; :install-scope marked it across the header install; a headerless
+        ;; module marks here, so a body require of this name hits the shared
+        ;; typed circular error on every face.
+        (interpreter/module :push-exports inner)
+        (if (> header-end 1) nil
+          (interpreter/module :begin-defining inner (get name-node :value)))
+        (zi-e-sequence (zi-e-push s f) (zi-e-tail args header-end) inner false)))))
+
 (defun zi-e-export [s args]
   (let* [nodes (if (and (= (count args) 1) (zi-e-sequential (get args 0)))
                 (get (get args 0) :children) args)
@@ -1104,46 +1348,114 @@
     (zi-e-fail s :custom (str "module " module-name " does not export owned binding " name))))
 ;; ZOS syntax is reduced to names, slot data and method descriptors before
 ;; native allocation/dispatch. Every stored method body reenters this machine.
+(defun zi-e-option-name [n]
+  (if (or (= (get n :kind) :keyword) (= (get n :kind) :symbol))
+    (get n :value) nil))
 (defun zi-e-slot [s slot]
-  (zi-e-check s (= (get slot :kind) :list)
-    (str "each slot definition must be a list, got " (zi-e-kind slot)))
-  (let [xs (get slot :children)]
-    (zi-e-check s (> (count xs) 0) "slot definition cannot be empty")
-    (let [name (get xs 0)]
-      (if (= (get name :kind) :symbol) true
-        (zi-e-type s "symbol" (str "slot name: " (zi-e-kind name))))
-      (loop [i 1 initargs [] accessor nil type-name nil has-initform false initform nil]
-        (if (>= i (count xs)) {:name (get name :value) :initargs initargs :accessor accessor
-                               :type type-name :has-initform has-initform :initform initform
-                               :span (get slot :span nil)}
-          (let [option (get xs i) next (get xs (+ i 1) nil)]
-            (cond
-              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
-                    (= (get option :value) "initarg"))
-                (recur (+ i 2)
-                  (if (or (= (zi-e-get next :kind) :keyword) (= (zi-e-get next :kind) :symbol))
-                    (vector-conj initargs (get next :value)) initargs)
-                  accessor type-name has-initform initform))
-              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
-                    (= (get option :value) "initform"))
-                (if (>= (+ i 1) (count xs))
-                  (zi-e-fail s :invalid-form (str "slot '" (get name :value) "' :initform requires an expression"))
-                  (recur (+ i 2) initargs accessor type-name true next)))
-              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
-                    (= (get option :value) "accessor"))
-                (recur (+ i 2) initargs
-                  (if (= (zi-e-get next :kind) :symbol) (get next :value) accessor)
-                  type-name has-initform initform))
-              ;; ADR-068: the declared slot type — part of the class
-              ;; contract, so a redefinition that changes it is an
-              ;; incompatible change.
-              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
-                    (= (get option :value) "type"))
-                (recur (+ i 2) initargs accessor
-                  (if (or (= (zi-e-get next :kind) :symbol) (= (zi-e-get next :kind) :keyword))
-                    (get next :value) type-name)
-                  has-initform initform))
-              (else (recur (+ i 1) initargs accessor type-name has-initform initform)))))))))
+  ;; ADR-089: a bare symbol slot `x` is exactly `(x)` — its constructor
+  ;; argument is auto-inferred as :x.
+  (if (= (get slot :kind) :symbol)
+    {:name (get slot :value) :initargs [(get slot :value)] :accessor nil
+     :reader nil :writer nil :arg-banned false :scope "instance" :required false
+     :readonly false :type nil :has-initform false :initform nil :span (get slot :span nil)}
+    (do
+      (zi-e-check s (= (get slot :kind) :list)
+        (str "each slot definition must be a list, got " (zi-e-kind slot)))
+      (let [xs (get slot :children)]
+        (zi-e-check s (> (count xs) 0) "slot definition cannot be empty")
+        (let [name (get xs 0)]
+          (if (= (get name :kind) :symbol) true
+            (zi-e-type s "symbol" (str "slot name: " (zi-e-kind name))))
+          (loop [i 1 initargs [] arg-given false arg-banned false accessor nil
+                 reader nil writer nil scope "instance" required false readonly false
+                 type-name nil has-initform false initform nil]
+            (if (>= i (count xs))
+              ;; ADR-089: an explicit :arg / :initarg spec is the whole
+              ;; constructor surface; without one the initarg is
+              ;; auto-inferred as :<slot-name>.
+              {:name (get name :value)
+               :initargs (if arg-given initargs [(get name :value)])
+               :accessor accessor :reader reader :writer writer
+               ;; ADR-089: `:arg nil` bars the constructor argument; an
+               ;; inherited alias must not slip past that ban.
+               :arg-banned arg-banned
+               :scope scope :required required :readonly readonly
+               :type type-name :has-initform has-initform :initform initform
+               :span (get slot :span nil)}
+              (let [option (get xs i) next (get xs (+ i 1) nil)]
+                ;; ADR-051: `let` binds in parallel — the option label
+                ;; needs its own binding step.
+                (let [label (zi-e-option-name option)]
+                (cond
+                  ((or (= label "initarg") (= label "arg"))
+                    ;; ADR-089: `:arg :k` / `:arg [:k1 :k2]` / `:arg nil`
+                    ;; (classical `:initarg` stays as the compat alias).
+                    (let [specs
+                      (cond
+                        ((= (zi-e-get next :kind) :nil) [])
+                        ((or (= (zi-e-get next :kind) :keyword) (= (zi-e-get next :kind) :symbol))
+                          [(get next :value)])
+                        ((or (= (zi-e-get next :kind) :list) (= (zi-e-get next :kind) :vector))
+                          (reduce (fn [out n]
+                            (if (or (= (get n :kind) :keyword) (= (get n :kind) :symbol))
+                              (vector-conj out (get n :value)) out))
+                            [] (get next :children)))
+                        (else []))]
+                      (recur (+ i 2) (reduce (fn [out a] (vector-conj out a)) initargs specs)
+                        true (or arg-banned (= (zi-e-get next :kind) :nil))
+                        accessor reader writer scope required readonly
+                        type-name has-initform initform)))
+                  ((or (= label "init") (= label "initform"))
+                    (if (>= (+ i 1) (count xs))
+                      (zi-e-fail s :invalid-form (str "slot '" (get name :value) "' :init requires an expression"))
+                      (recur (+ i 2) initargs arg-given arg-banned accessor reader writer
+                        scope required readonly type-name true next)))
+                  ((or (= label "scope") (= label "allocation"))
+                    ;; ADR-089: `:scope :instance` (default) / `:scope :class`.
+                    (recur (+ i 2) initargs arg-given arg-banned accessor reader writer
+                      (cond
+                        ((= (zi-e-get next :value) "class") "class")
+                        ((= (zi-e-get next :value) "instance") "instance")
+                        (else scope))
+                      required readonly type-name has-initform initform))
+                  ((or (= label "required") (= label "readonly"))
+                    ;; ADR-089: `:required true` / `:readonly true`.
+                    ;; The reader stores boolean literals as :boolean
+                    ;; nodes whose value is the text "true"/"false".
+                    (let [flag (cond
+                                 ((= (zi-e-get next :value) "true") true)
+                                 ((= (zi-e-get next :value) "false") false)
+                                 (else false))]
+                      (recur (+ i 2) initargs arg-given arg-banned accessor reader writer scope
+                        (if (= label "required") flag required)
+                        (if (= label "readonly") flag readonly)
+                        type-name has-initform initform)))
+                  ((or (= label "accessor") (= label "reader") (= label "writer"))
+                    ;; ADR-089: classic accessor naming, retained on the
+                    ;; definition (no extra named function is generated).
+                    (let [value (if (= (zi-e-get next :kind) :symbol) (get next :value) nil)]
+                      (recur (+ i 2) initargs arg-given arg-banned
+                        (if (= label "accessor") value accessor)
+                        (if (= label "reader") value reader)
+                        (if (= label "writer") value writer)
+                        scope required readonly type-name has-initform initform)))
+                  ;; ADR-093 L1: the declared slot type. A leaf keeps its
+                  ;; name; a combinator form (`(Where Integer (fn (n) …))`
+                  ;; …) travels as the raw syntax node — the `:initform`
+                  ;; precedent — and resolves once, at the definition
+                  ;; site, in the ZOS layer.
+                  ((= label "type")
+                    (recur (+ i 2) initargs arg-given arg-banned accessor reader writer
+                      scope required readonly
+                      (cond
+                        ((or (= (zi-e-get next :kind) :symbol) (= (zi-e-get next :kind) :keyword))
+                          (get next :value))
+                        ((or (= (zi-e-get next :kind) :list) (= (zi-e-get next :kind) :vector))
+                          next)
+                        (else type-name))
+                      has-initform initform))
+                  (else (recur (+ i 1) initargs arg-given arg-banned accessor reader writer
+                    scope required readonly type-name has-initform initform))))))))))))
 (defun zi-e-update-class [s args migrations]
   ;; ADR-068: the transactional redefinition. The migration map is
   ;; evaluated first; the transaction itself runs in the ZOS layer (the
@@ -1162,6 +1474,38 @@
     (zi-e-value s (interpreter/zos :update-class (get s :env) name parents
       (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))
       migrations))))
+;; The class-option tail of a defclass (ADR-089): only (:metaclass MC)
+;; is defined. The metaclass NAME travels to the ZOS layer as a string
+;; (nil = the standard metaclass) and is resolved to the class object
+;; where the class identity lives — the same parse shape as the AST and
+;; instruction faces (zos_forms::parse_class_options).
+(defun zi-e-class-metaclass [s args from]
+  (loop [i from found nil]
+    (if (< i (count args))
+      (let [option (get args i)]
+        (if (= (get option :kind) :list)
+          ;; `head` reads `items`: the binding order is lexical, so
+          ;; this must be a sequential let — a parallel let would
+          ;; read `items` before it is bound.
+          (let* [items (get option :children)
+                 head (get items 0)]
+            (if (and (= (get head :kind) :keyword) (= (get head :value) "metaclass"))
+              (if (nil? found)
+                ;; The option must NAME a class: an empty
+                ;; `(:metaclass)` is the same typed refusal the AST
+                ;; face gives (zos_forms::parse_class_options), not an
+                ;; index-out-of-range on the option's children.
+                (if (< (count items) 2)
+                  (zi-e-fail s :invalid-form "(:metaclass MC) names a class")
+                  (let [mc (get items 1)]
+                    (if (= (get mc :kind) :symbol)
+                      (recur (+ i 1) (get mc :value))
+                      (zi-e-fail s :invalid-form "(:metaclass MC) names a class"))))
+                (zi-e-fail s :invalid-form ":metaclass given twice in one defclass"))
+              (zi-e-fail s :invalid-form "unknown class option")))
+          (zi-e-fail s :invalid-form "class option must be a (keyword value…) form")))
+      found)))
+
 (defun zi-e-zos [s op args]
   (let [env (get s :env)]
     (cond
@@ -1170,20 +1514,32 @@
         (if (= (get (get args 0) :kind) :symbol) true
           (zi-e-type s "symbol" (str "class name: " (zi-e-kind (get args 0)))))
         (let* [super (get args 1)
+              slots-index (if (or (= (get super :kind) :symbol)
+                                  (= (get super :kind) :list) (= (get super :kind) :nil)) 2 1)
               parents (cond
                 ((= (get super :kind) :symbol) [(get super :value)])
                 ((= (get super :kind) :list)
                   (reduce (fn [xs n] (if (= (get n :kind) :symbol)
                     (vector-conj xs (get n :value)) xs)) [] (get super :children)))
                 (else []))
-              slots (get args (if (or (= (get super :kind) :symbol)
-                                     (= (get super :kind) :list) (= (get super :kind) :nil)) 2 1))]
+              slots (get args slots-index)
+              metaclass (zi-e-class-metaclass s args (+ slots-index 1))]
           ;; ADR-053: an empty slot list IS nil.
           (if (or (zi-e-sequential slots) (nil? slots)) true
             (zi-e-type s "list or vector" (str "slots: " (zi-e-kind slots))))
-          (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
-            (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))
-            (zi-e-form-span s)))))
+          ;; ADR-089: the class face takes the doc SPAN first and the
+          ;; metaclass NAME last — the same order the AST face's
+          ;; define_class call uses (doc, metaclass). With no
+          ;; `(:metaclass MC)` option the old six-argument signature
+          ;; stands, so an ordinary defclass never sends a nil
+          ;; metaclass slot.
+          (if (nil? metaclass)
+            (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
+              (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+              (zi-e-form-span s)))
+            (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
+              (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+              (zi-e-form-span s) metaclass)))))
       ((= op "defgeneric")
         (zi-e-min s 2 (count args))
         (if (= (get (get args 0) :kind) :symbol) true
@@ -1391,7 +1747,10 @@
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
     ((or (= op "defvar") (= op "defparameter") (= op "defconstant"))
       ;; defvar keeps an existing binding without evaluating its init;
-      ;; defparameter always rebinds; defconstant rejects a different value.
+      ;; defparameter always rebinds; defconstant runs its initializer
+      ;; even when already bound and compares the COMPUTED value — equal
+      ;; is idempotent (binding and doc untouched), different is the
+      ;; typed rejection without a write.
       (if (= op "defvar")
         (if (or (= (count args) 1) (= (count args) 2)) true
           (zi-e-fail s :range-arity [1 2 (count args)]))
@@ -1402,9 +1761,9 @@
           (if (= op "defvar")
             (zi-e-value s (get bound 1))
             (if (= op "defconstant")
-              (if (not (= (get bound 1) (syntax->data (get args 1))))
-                (zi-e-fail s :invalid-form (str "defconstant " name " already bound to a different value"))
-                (zi-e-value s (get bound 1)))
+              (zi-e-node (zi-e-push s (put (put (put (zi-e-frame s :constant-check)
+                  :name name) :existing (get bound 1)) :form-span (zi-e-form-span s)))
+                (get args 1) (get s :env) false)
               (zi-e-node (zi-e-push s (put (put (put (zi-e-frame s :set) :name name)
                 :operation :set) :form-span (zi-e-form-span s))) (get args 1) (get s :env) false)))
           (if (and (= op "defvar") (= (count args) 1))
@@ -1687,6 +2046,18 @@
       (zi-e-fail s :invalid-form
         (str op " requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only")))
     (else (zi-e-condition-special s op args))))
+;; ADR-087 D1: (:k m) reads as (get m :k) — node-level rewrite, spans ride
+;; the original forms, `get` resolves through the strict head namespace,
+;; and the map form evaluates exactly once as get's first argument.
+(defun zi-keyword-get-node [node]
+  (let* [xs (get node :children)
+        kw (get xs 0)
+        span (get node :span nil)
+        origin (get node :origin nil)]
+    {:kind :list :value nil
+     :children [{:kind :symbol :value "get" :children [] :span span :origin origin}
+                (get xs 1) kw]
+     :span span :origin origin}))
 (defun zi-e-list-form [s node]
   (let [xs (get node :children)]
     (if (= (count xs) 0)
@@ -1696,12 +2067,43 @@
           special
           (let [expanded (zi-e-expand-outer s node true)]
             (if (= expanded node)
-              (zi-e-node
-                (zi-e-push s
-                  (put (put (zi-e-frame s :call-head)
-                    :args (zi-e-tail xs 1))
-                    :call node))
-                (get xs 0) (get s :env) false)
+              (let* [head-node (get xs 0)
+                     head-kind (get head-node :kind nil)
+                     inner (if (= head-kind :list) (get head-node :children) nil)
+                     inner-head (if (if inner (> (count inner) 0) false)
+                                  (get (get inner 0) :kind nil) nil)
+                     inner-name (if (= inner-head :symbol) (get (get inner 0) :value nil) nil)]
+                (cond
+                  ;; The one syntactic non-symbol head: the lambda itself
+                  ;; evaluates through the :call-head frame, then applies.
+                  ((and (= head-kind :list)
+                        (or (= inner-name "fn") (= inner-name "lambda")))
+                    (zi-e-node
+                      (zi-e-push s
+                        (put (put (zi-e-frame s :call-head)
+                          :args (zi-e-tail xs 1))
+                          :call node))
+                      (get xs 0) (get s :env) false))
+                  ;; A keyword head is exactly (:k m); the arity refusal
+                  ;; happens before the head or any argument evaluates.
+                  ((= head-kind :keyword)
+                    (if (= (count xs) 2)
+                      (zi-e-node s (zi-keyword-get-node node) (get s :env) (get s :tail))
+                      (zi-e-fail s :invalid-form
+                        "keyword call head requires exactly one argument")))
+                  ;; ADR-087 D1: every other compound head is a typed
+                  ;; rejection raised before the head or any argument
+                  ;; evaluates.
+                  ((or (= head-kind :list) (= head-kind :keyword))
+                    (zi-e-fail s :invalid-form
+                      "compound call head: a call head must be a symbol, (fn …), (lambda …) or a keyword — call function values with (funcall f ...)"))
+                  (else
+                    (zi-e-node
+                      (zi-e-push s
+                        (put (put (zi-e-frame s :call-head)
+                          :args (zi-e-tail xs 1))
+                          :call node))
+                      (get xs 0) (get s :env) false))))
               (zi-e-node s expanded (get s :env) (get s :tail)))))))))
 (defun zi-e-evaluate [s]
   (let* [node (get s :node) kind (get node :kind)]
@@ -1722,6 +2124,20 @@
             (if (= op :call-head)
               (interpreter/env :get-head-callable (get s :env) (get node :value))
               (interpreter/env :get (get s :env) (get node :value))))))
+      ;; ADR-087 定义处卫生 scoped route: a dsref node is the expander's
+      ;; private-binding reference — it resolves ONLY through the env
+      ;; lane (strict Lisp-2: the head position reads the lane's
+      ;; FUNCTION slot). A plain symbol spelling of the same key is
+      ;; refused at `:get`/`:get-head-callable`, so no user data can
+      ;; re-enter the route.
+      ((= kind :dsref)
+        (let* [stack (get s :stack nil)
+               top (if (nil? stack) nil (get stack 0 nil))
+               op (if (nil? top) nil (get top :op nil))]
+          (zi-e-value s
+            (if (= op :call-head)
+              (get (zio--env :defsite-fn (get s :env) (get node :value)) 1)
+              (get (zio--env :defsite (get s :env) (get node :value)) 1)))))
       ;; ADR-053: the three new literal shapes. Their VALUES are built
       ;; by the native side (`syntax->data` turns the node into the
       ;; exact rational / complex value), so the self-hosted evaluator
@@ -1777,7 +2193,11 @@
             (if (string? source-name) true (zi-e-type s "string" (zi-e-value-type source-name)))
             (zi-e-value s (zi-read (get args 0)
               (interpreter/register-source (get args 0) source-name))))))
-      ((or (= name "map") (= name "filter") (= name "reduce")) (zi-e-hof s name args))
+      ((or (= name "map") (= name "filter") (= name "reduce"))
+        (zi-e-hof s (get descriptor :callable) name args))
+      ;; ADR-087 S6b: the compiled mapcar forwards to map ([f & colls]),
+      ;; so its in-machine route is map's — same walk, same callback discipline.
+      ((= name "mapcar") (zi-e-hof s (get descriptor :callable) "map" args))
       ((= name "sort") (zi-e-sort s args))
       ((= name "future-call") (zi-e-future s args))
       ((= name "funcall")

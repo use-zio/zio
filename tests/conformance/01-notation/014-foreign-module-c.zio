@@ -1,0 +1,3 @@
+;; ADR-087 D6 / R-NOTA-15: the C ecosystem tag reads the same way as
+;; the JavaScript one.
+(println (read-string "#c\"sqlite3\""))

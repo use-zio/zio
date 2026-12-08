@@ -7,6 +7,15 @@
 01-notation/003-quote-list.zio|output|(1 2)
 01-notation/004-nonfinite-float-dispatch.zio|output|(#f(inf) #f(-inf) #f(nan) #f(-nan))
 01-notation/005-bare-inf-stays-symbol.zio|error|symbol not found: inf
+01-notation/006-raw-foreign-block.zio|output|(%raw-block :js nil " return x; ")
+01-notation/007-raw-foreign-block-params.zio|output|(%raw-block :js (x y) " return x.length + y; ")
+01-notation/009-raw-foreign-block-body-is-opaque.zio|output|(%raw-block :sql nil " SELECT '(' ; not a comment ")
+01-notation/008-unterminated-raw-block.zio|error|unterminated raw foreign block
+01-notation/010-foreign-module-specifier.zio|output|(%foreign-module :js "lodash-es")
+01-notation/011-unterminated-foreign-module.zio|error|Malformed string: unterminated literal
+01-notation/012-foreign-module-scoped-name.zio|output|(%foreign-module :js "@scope/pkg/sub")
+01-notation/013-foreign-module-py.zio|output|(%foreign-module :py "numpy")
+01-notation/014-foreign-module-c.zio|output|(%foreign-module :c "sqlite3")
 02-values/001-list-vector-unequal.zio|output|false
 02-values/002-symbol-identity.zio|output|true
 02-values/003-string-identity.zio|output|false
@@ -16,11 +25,12 @@
 03-numbers/003-integer-overflow.zio|error|outside the 64-bit integer range
 03-numbers/004-sqrt-negative-complex.zio|output|#c(0 1)
 03-numbers/005-round-half-to-even.zio|output|(2 4 -2)
-03-numbers/006-signed-zero-unequal.zio|output|false
+03-numbers/006-signed-zero-equal.zio|output|true
 03-numbers/007-rem-mod-signs.zio|output|(-1 1)
 03-numbers/008-multiplicative-inverse.zio|output|(#f(inf) #f(-inf) 0.5 -0.25)
 03-numbers/009-binary-float-div-zero.zio|error|division by zero
 03-numbers/010-exact-div-zero.zio|error|division by zero
+03-numbers/011-cross-type-equal.zio|output|(true true false true)
 04-evaluation/001-letstar-sequential.zio|output|1
 04-evaluation/002-let-parallel-bindings.zio|error|symbol not found: x
 04-evaluation/003-zero-is-truthy.zio|output|1
@@ -62,7 +72,17 @@
 10-modules/circ-b.zio|error|circular require detected
 10-modules/loadmod/helper.zio|output|7
 10-modules/modroot/inner/calc.zio|output|
-11-errors/001-unknown-catch-category.zio|error|unknown condition type `nope` in catch
+10-modules/011-prelude-none-macro-call.zio|error|symbol not found: when
+10-modules/012-prelude-none-special-forms.zio|output|yes
+10-modules/013-prelude-exclude-local-def.zio|output|42
+10-modules/014-prelude-exclude-head-miss.zio|error|symbol not found: count
+10-modules/015-prelude-exclude-not-a-claim.zio|output|7
+10-modules/016-prelude-exclude-special-form.zio|error|cannot name the special form
+10-modules/017-prelude-exclude-mechanism.zio|error|mechanism binding
+10-modules/018-prelude-exclude-unknown.zio|error|names no prelude binding
+10-modules/019-prelude-zio-core-refer.zio|output|2
+10-modules/020-prelude-zio-core-alias.zio|output|2
+11-errors/001-unknown-catch-category.zio|error|symbol not found: nope
 11-errors/002-non-symbol-catch-category.zio|error|catch condition type must be a symbol or keyword
 11-errors/003-typed-catch-division-by-zero.zio|output|42
 11-errors/004-typed-catch-type-error.zio|output|42

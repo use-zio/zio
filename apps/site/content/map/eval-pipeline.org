@@ -8,12 +8,17 @@
 
 一个程序的旅程：读取器产出 datum → 宏展开器变换 → 编译器产出字节码（或解释器直接求值）→ VM 执行。每一段都是独立的合同面：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 同一份源码，三条执行路径：
 ;; 1) Rust 解释器  2) 字节码 VM  3) Zio 元循环解释器
 (map (fn [x] (* x x)) [1 2 3])
 ;; 三者必须给出同一结果——合同测试钉死
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(1 4 9)
+#+END_EXAMPLE
 
 * 设计思路
 

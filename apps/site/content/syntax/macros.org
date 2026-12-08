@@ -5,22 +5,33 @@
 #+FUNCTIONS: defmacro macroexpand-1 macroexpand
 
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro unless [test body]
   (list 'if test nil body))
 (unless false :ran)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+:ran
+#+END_EXAMPLE
 
 准引用让宏可读。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro my-when [test & body]
   `(if ,test (do ,@body) nil))
 (my-when true 1 2 3)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+3
+#+END_EXAMPLE
 
 =syntax-rules= 卫生宏：模式重命名，不捕获调用方名字。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro swap! (syntax-rules ()
   ((swap! a b) (let [tmp a] (set! a b) (set! b tmp)))))
@@ -28,11 +39,20 @@
 (swap! p q)
 [p q]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[2 1]
+#+END_EXAMPLE
 
 展开可查：=macroexpand-1= / =macroexpand=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (macroexpand-1 '(my-when false :x))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(my-when false :x)
+#+END_EXAMPLE
 
-注意：编译面上，与特殊形式同名的 =defmacro= 会遮蔽特殊形式（AST/元循环面则拒绝）——不要给宏起特殊形式的名字。
+注意：特殊形式优先——与特殊形式同名的 =defmacro= 在三个执行面（AST／编译／元循环）都不生效（ADR-044 L1 决定 4；=zc-expand-once= 对特殊形式名跳过宏展开），不要给宏起特殊形式的名字。

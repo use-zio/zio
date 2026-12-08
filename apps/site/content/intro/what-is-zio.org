@@ -26,11 +26,16 @@ Zio 不是某个应用的 DSL，也不是 Rust 的影子。语言语义独立于
 - 对 *Scheme*：同属 Lisp-1 与词法作用域传统，Zio 同时提供完整续体（​=call/cc=​）与结构化效应（​=perform/handle=​）；语言层面双命名空间（Lisp-2）经 =defun= 主面表达。
 - 对 *Racket*：同样是"语言平台"取向——自举、可查询、宏、模块齐备；差别在 Zio 把能力授权与执行预算做进语言边界，面向宿主嵌入与 Agent 协作。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 同像性：代码就是数据
 (list 'if (= 1 1) 'yes 'no)
 ;; => (if (= 1 1) yes no)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(if true yes no)
+#+END_EXAMPLE
 
 * 下一步
 

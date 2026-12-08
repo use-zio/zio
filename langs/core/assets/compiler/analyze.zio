@@ -43,15 +43,33 @@
              reserved (put (put s :locals (+ i 1)) :forward
                         (put (get s :forward) name [:local i]))]
         (zc-emit reserved [:declare i (str name) nil])))))
+(defun zc-slot-binding? [b]
+  (if (vector? b)
+    (let [kind (get b 0)]
+      (or (= kind :local) (= kind :capture) (= kind :state-load)))
+    false))
 (defun zc-visible [s]
-  (reduce (fn [env name] (put env name (get (get s :forward) name)))
-    (get s :env) (zc-order (get s :forward))))
+  (reduce (fn [env name]
+            (let* [entry (get (get s :local-aliases {}) name nil)
+                   binding (if entry (get entry :value nil) nil)]
+              (if (zc-slot-binding? binding)
+                ;; ADR-089 轨道A: a slot-target alias captures like the
+                ;; target's own local (the closure reads the SAME cell);
+                ;; a global-target alias is NOT captured — the child's
+                ;; own lane consult re-reads the target's global cell,
+                ;; which is the binding identity.
+                (put env name binding)
+                env)))
+    (reduce (fn [env name] (put env name (get (get s :forward) name)))
+      (get s :env) (zc-order (get s :forward)))
+    (keys (get s :local-aliases {}))))
 (defun zc-own [s name binding]
   (put (put s :env (put (get s :env) name binding))
     :owned (put (get s :owned) name binding)))
-(defun zc-load [s name]
-  (let [binding (get (get s :env) name nil)
-        fn-slot (get (get s :fn-slots {}) name nil)]
+(defun zc-load [s raw tail call-tail]
+  (let* [name (compiler/datum raw)
+         binding (get (get s :env) name nil)
+         fn-slot (get (get s :fn-slots {}) name nil)]
     (if (if binding (if fn-slot (= binding fn-slot) false) false)
       ;; ADR-044 L1 增补注: the name's ONLY binding is a FUNCTION slot
       ;; (flet/labels) — value position reads the value namespace, whose
@@ -59,23 +77,88 @@
       ;; (the AST face's FunctionHint rule). Head position wins the slot
       ;; via zc-head's fn-slots check.
       (zc-emit s [:global (str name)])
-      (if binding (zc-emit s binding) (zc-emit s [:global (str name)])))))
+      (if binding
+        (zc-emit s binding)
+        ;; ADR-087 §6.2: the a.b.c value chain — a dotted SYMBOL node
+        ;; that names no local binding, no value this unit itself
+        ;; defines (:defined-vals — a later top-level def in the same
+        ;; activation keeps the slot, the def's runtime registration
+        ;; wins), and no compile-time global value or module export
+        ;; (the same value+module walk the [:global] slot re-does at
+        ;; runtime) reads as (. a b c): the mechanism macro the
+        ;; explicit spelling evaluates, built at node level so the
+        ;; symbol's own span rides every member. The node kind decides —
+        ;; a hygiene :dsref node lowers to a dotted MARKER spelling but
+        ;; is never a chain. A slashed name keeps the module-qualified
+        ;; face; an explicit binding shadows the chain; quote and fmt
+        ;; keep the source spelling.
+        (if (get (get s :defined-vals {}) name nil)
+          (zc-emit s [:global (str name)])
+          (if (and (map? raw) (= (get raw :kind nil) :symbol)
+                   (not (zc-defsite-marker? name)) (zc-dot-ref-symbol? name))
+            (if (get (interpreter/env :lookup 0 (str name)) 0)
+              (zc-emit s [:global (str name)])
+              (zc-expr* s (zc-dot-chain-node raw) tail call-tail))
+            (if (get (get s :local-aliases {}) name nil)
+              ;; ADR-089 轨道A: the local alias's VALUE binding — the
+              ;; target's own slot descriptor or its global spelling —
+              ;; emits verbatim, so the alias reads the target's cell
+              ;; (lexical binding identity), never a snapshot.
+              (zc-emit s (get (get (get s :local-aliases {}) name) :value))
+              (zc-emit s [:global (str name)]))))))))
+
 (defun zc-scope [s outer]
-  (put (put (put (put (put (put s :env (get outer :env)) :owned (get outer :owned))
+  ;; ADR-044 L1 增补注: function-slot markers thread through nested
+  ;; scopes (a flet/labels binding stays the head-position binding under
+  ;; a value shadow); closures drop them (zc-register-function).
+  ;; ADR-093 §3: the declaration pass state is lexical too — declared
+  ;; types, the closed effect set, the declared return type, the safety
+  ;; override and the signature table restore with the scope. Every key
+  ;; the initial zio--compile state does not carry reads with a default:
+  ;; a two-arg get refuses the map the first time a scope opens.
+  (put (put (put (put (put (put (put (put (put (put (put (put (put (put s :env (get outer :env))
+    :owned (get outer :owned))
     :forward (get outer :forward)) :depth (get outer :depth)) :loop (get outer :loop))
-    ;; ADR-044 L1 增补注: function-slot markers thread through nested
-    ;; scopes (a flet/labels binding stays the head-position binding under
-    ;; a value shadow); closures drop them (zc-register-function).
-    :fn-slots (get outer :fn-slots {})))
-;; Capture policy: every name visible where the function is declared becomes
-;; a capture of the child function, rebound there as a :capture slot. The
-;; fourth element is the capture base parameters are allocated above.
+    :fn-slots (get outer :fn-slots {}))
+    :decl-types (get outer :decl-types nil))
+    :decl-effects (get outer :decl-effects nil))
+    :decl-returns (get outer :decl-returns nil))
+    :safety-mode (get outer :safety-mode nil))
+    :fn-signatures (get outer :fn-signatures nil))
+    ;; ADR-089 轨道A: the with-syntax local macro lane is lexical too —
+    ;; a let/flet body inside the frame keeps expanding the block's
+    ;; macros (a nested with-syntax installs on top and restores its
+    ;; own save; the lane itself only ever leaves with the frame).
+    :local-macros (get outer :local-macros {}))
+    ;; ADR-088 §1.1: the clause-resume marker is lexical too — a
+    ;; let/flet body inside the clause still mints extracted handles at
+    ;; its #'resume references; an inner flet/labels that claims the
+    ;; name replaces the fn-slot binding and the marker's recorded
+    ;; binding stops matching (the ordinary load wins there).
+    :clause-resume (get outer :clause-resume {}))
+    ;; ADR-089 轨道A: the with-syntax local alias lane is lexical too —
+    ;; a let/flet body inside the frame keeps resolving the block's
+    ;; aliases (a real binding of the same name shadows by the
+    ;; ordinary rules; the lane itself only ever leaves with the frame).
+    :local-aliases (get outer :local-aliases {})))
 (defun zc-capture-plan [s]
   (let* [visible (zc-visible s)
          captured (zc-order visible)
          bindings (loop [i 0 env {}]
-                    (if (= i (count captured)) env
-                      (recur (+ i 1) (put env (get captured i) [:capture i]))))]
+                  (if (= i (count captured)) env
+                    (let* [name (get captured i)
+                           up (get visible name)]
+                        (recur (+ i 1)
+                          (put env name
+                            ;; ADR-088 §1.1: a state binding captures the
+                            ;; parent's descriptor CELL (shared); the child
+                            ;; keeps resolving through the state-load path
+                            ;; over its capture slot, so a closure created
+                            ;; inside a branch maps onto that branch and
+                            ;; falls back to its origin slot outside.
+                            (if (= (get up 0) :state-load)
+                              [:state-load i]
+                              [:capture i]))))))]
     [visible captured bindings (count captured)]))
 ;; Tail policy: recur must sit in tail position inside its own loop. Both
 ;; facts are compile-time, checked before any argument code is emitted.
@@ -180,9 +263,14 @@
     (loop [i 0 state s slots []]
       (if (= i (count bindings))
         [(if sequential state
-           (loop [j (- (count slots) 1) bound state]
-             (if (< j 0) bound
-               (recur (- j 1) (zc-emit bound [:bind (get slots j)]))))) slots]
+           ;; ADR-093 §3.4: parallel `let` validates the final binding
+           ;; values after every bind, before the body compiles.
+          (zd-check-parallel
+            (loop [j (- (count slots) 1) bound state]
+              (if (< j 0) bound
+                (recur (- j 1) (zc-emit bound [:bind (get slots j)]))))
+            bindings))
+         slots]
         (let* [name (compiler/datum (get bindings i))
                checked (zc-check state (symbol? name) "binding name must be a symbol")
                scope (if sequential checked (zc-scope checked outer))
@@ -190,10 +278,32 @@
                ;; sealed (the binding takes the primary).
                initialized (zc-consume (zc-expr scope (get bindings (+ i 1)) false))
                restored (if sequential initialized (zc-scope initialized state))
-               existing (if sequential
-                          (get (get restored :owned) name (get (get restored :forward) name nil)) nil)
-               allocated (if existing (zc-own restored name existing) (zc-alloc restored name))
+               ;; ADR-093 §3.4: a repeated `let*` binding SHADOWS — each
+               ;; occurrence gets a fresh cell so closures made under an
+               ;; earlier binding keep its value (the AST face's per-init
+               ;; env.set is the reference). Only a body-reserved forward
+               ;; cell (a definition the body declares visible) is
+               ;; initialized in place; [:store] peeks without popping, so
+               ;; it must be popped or the value leaks into the next
+               ;; call's callee selection.
+               owned (if sequential (get (get restored :owned) name nil) nil)
+               reserved (if (if sequential (not owned) false)
+                          (get (get restored :forward) name nil)
+                          nil)
+               allocated (cond
+                           (owned (zc-alloc restored name))
+                           (reserved (zc-own restored name reserved))
+                           (else (zc-alloc restored name)))
                binding (get (get allocated :owned) name)
                slot (get binding 1)
-               bound (if sequential (zc-emit allocated [(if existing :store :bind) slot]) allocated)]
+               ;; ADR-093 §3.4: in sequential `let*` the head declare of a
+               ;; name bound more than once belongs to the FINAL binding
+               ;; only, so the check rides the last occurrence's bind.
+               bound (cond
+                       ((not sequential) allocated)
+                       (reserved (zc-emit (zc-emit allocated [:store slot]) [:pop]))
+                       (else (zc-emit allocated [:bind slot])))
+               bound (if (if sequential (zd-final-occurrence? bindings i name) false)
+                       (zd-check-binding bound name)
+                       bound)]
           (recur (+ i 2) bound (vector-conj slots slot)))))))

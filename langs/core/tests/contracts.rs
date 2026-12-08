@@ -27,6 +27,8 @@
 mod amop_contract;
 #[path = "archive_contract.rs"]
 mod archive_contract;
+#[path = "assembly_contract.rs"]
+mod assembly_contract;
 #[path = "bigint_contract.rs"]
 mod bigint_contract;
 #[path = "bindings_semantics_contract.rs"]
@@ -55,6 +57,10 @@ mod compiled_literal_contract;
 mod concurrency_contract;
 #[path = "condition_restart_contract.rs"]
 mod condition_restart_contract;
+#[path = "condition_delivery_contract.rs"]
+mod condition_delivery_contract;
+#[path = "core_special_forms_contract.rs"]
+mod core_special_forms_contract;
 #[path = "continuation_barrier_contract.rs"]
 mod continuation_barrier_contract;
 #[path = "continuation_contract.rs"]
@@ -71,8 +77,16 @@ mod docstring_contract;
 mod dynamic_wind_contract;
 #[path = "effect_contract.rs"]
 mod effect_contract;
+#[path = "effect_identity_contract.rs"]
+mod effect_identity_contract;
+#[path = "effect_state_contract.rs"]
+mod effect_state_contract;
+#[path = "equality_v1_contract.rs"]
+mod equality_v1_contract;
 #[path = "experiment_contract.rs"]
 mod experiment_contract;
+#[path = "extent_contract.rs"]
+mod extent_contract;
 #[path = "external_contract.rs"]
 mod external_contract;
 #[path = "ffi_embed_contract.rs"]
@@ -85,8 +99,12 @@ mod global_slot_contract;
 mod harness_contract;
 #[path = "heap_lifecycle_contract.rs"]
 mod heap_lifecycle_contract;
+#[path = "host_io_contract.rs"]
+mod host_io_contract;
 #[path = "image_contract.rs"]
 mod image_contract;
+#[path = "layer_contract.rs"]
+mod layer_contract;
 #[path = "lambda_list_contract.rs"]
 mod lambda_list_contract;
 #[path = "lambda_list_lazy_initform_contract.rs"]
@@ -101,6 +119,8 @@ mod lisp2_contract;
 mod lisp2_pure_contract;
 #[path = "lisp2_strict_head_contract.rs"]
 mod lisp2_strict_head_contract;
+#[path = "local_syntax_contract.rs"]
+mod local_syntax_contract;
 #[path = "macro_hygiene_contract.rs"]
 mod macro_hygiene_contract;
 #[path = "meta_condition_contract.rs"]
@@ -133,8 +153,12 @@ mod reader_dispatch_contract;
 mod runtime_contract;
 #[path = "scheduler_contract.rs"]
 mod scheduler_contract;
+#[path = "resume_delivery_contract.rs"]
+mod resume_delivery_contract;
 #[path = "semantic_contract.rs"]
 mod semantic_contract;
+#[path = "shape_cl_contract.rs"]
+mod shape_cl_contract;
 #[path = "stdlib_contract.rs"]
 mod stdlib_contract;
 #[path = "stdlib_span_contract.rs"]
@@ -147,6 +171,8 @@ mod strings_contract;
 mod syntax_atom_contract;
 #[path = "syntax_object_hygiene_contract.rs"]
 mod syntax_object_hygiene_contract;
+#[path = "tag_assembly_contract.rs"]
+mod tag_assembly_contract;
 #[path = "task_cancellation_contract.rs"]
 mod task_cancellation_contract;
 #[path = "termination_priority_contract.rs"]
@@ -157,8 +183,14 @@ mod toolchain_contract;
 mod try_catch_category_contract;
 #[path = "type_hierarchy_contract.rs"]
 mod type_hierarchy_contract;
+#[path = "type_algebra_contract.rs"]
+mod type_algebra_contract;
+#[path = "protocol_contract.rs"]
+mod protocol_contract;
 #[path = "uninitialized_binding_contract.rs"]
 mod uninitialized_binding_contract;
+#[path = "slot_type_contract.rs"]
+mod slot_type_contract;
 #[path = "update_class_contract.rs"]
 mod update_class_contract;
 #[path = "vfs_contract.rs"]
@@ -173,3 +205,6 @@ mod vm_loader_contract;
 mod zioge_contract;
 #[path = "zos_contract.rs"]
 mod zos_contract;
+
+#[path = "with_handler_dynscope_contract.rs"]
+mod with_handler_dynscope_contract;

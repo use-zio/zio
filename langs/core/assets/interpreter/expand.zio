@@ -40,6 +40,11 @@
         (zi--expand-node :char (get (get (interpreter/chars (str data)) 2) :text) [] origin))
       ((or (= kind :integer) (= kind :float) (= kind :boolean))
         (zi--expand-node kind (str data) [] origin))
+      ;; ADR-087 定义处卫生: a dsref value riding a macro's expansion is
+      ;; the scoped route itself — it converts to a dsref node (the same
+      ;; lane reference the node-level hygiene pass mints), never a
+      ;; plain symbol and never a refusal.
+      ((= kind :dsref) (zi--expand-node :dsref (str data) [] origin))
       (else
         (zi--expand-error
           (str "macro returned a "
@@ -182,15 +187,19 @@
 
 (defun zi--expand-template-repeat [pattern bindings literals renames]
   (if (= (get pattern :kind) :symbol)
-    (loop [i 0 names renames out []]
-      (if (= i (count bindings)) [out names]
+    (loop [i 0 out []]
+      (if (= i (count bindings)) [out renames]
         (let [pair (get bindings i)]
           (if (= (get pair 0) (get pattern :value))
-            ;; ponytail: match Rust's datum-only repetition hygiene; marked
-            ;; identifiers are needed to remove caller/binder name collisions.
-            (let [r (zi--expand-template (get pair 1) bindings literals names [])]
-              (recur (+ i 1) (get r 1) (vector-conj out (get r 0))))
-            (recur (+ i 1) names out)))))
+            ;; Matched caller data: splice verbatim, the same reading
+            ;; the Rust hygiene layer's Caller capture has. Caller input
+            ;; holds no pattern variables, so re-expanding it here would
+            ;; only corrupt it — a caller symbol sharing a
+            ;; pattern-variable name (e.g. the x of
+            ;; (->> xs (map #'inc) (map (fn [x] …)))) was substituted
+            ;; with the bound value instead of kept.
+            (recur (+ i 1) (vector-conj out (get pair 1)))
+            (recur (+ i 1) out)))))
     [[] renames]))
 
 (defun zi--expand-template-list [node bindings literals renames scope]
@@ -353,7 +362,13 @@
 ;; their matched caller node verbatim (no stamp); every other template
 ;; node is stamped with this expansion's generation; literals and the
 ;; wildcard carry :hyg 0 (never renamed). A bare pattern variable
-;; followed by `...` repeats once per binding, as the legacy walker did.
+;; followed by `...` repeats once per binding; each repetition is
+;; matched caller data spliced verbatim (no stamp, no re-walk) — the
+;; same opaque-capture reading hygiene.rs's Caller nodes have.
+;; Re-walking the data with the bindings in scope would corrupt it: a
+;; caller symbol sharing a pattern-variable name (e.g. the x of
+;; (->> xs (map #'inc) (map (fn [x] …)))) was substituted with the
+;; bound value instead of kept.
 (defun zi--hyg-build-items [items bindings literals gen]
   (loop [i 0 out []]
     (if (>= i (count items)) out
@@ -364,9 +379,7 @@
             (recur (+ i 2)
               (loop [j 0 acc out]
                 (if (= j (count vals)) acc
-                  (recur (+ j 1)
-                    (vector-conj acc
-                      (zi--hyg-build (get vals j) bindings literals gen)))))))
+                  (recur (+ j 1) (vector-conj acc (get vals j)))))))
           (recur (+ i 2) out))
         (recur (+ i 1)
           (vector-conj out (zi--hyg-build (get items i) bindings literals gen)))))))
@@ -588,7 +601,7 @@
 ;; The hygienic rules expander. `rules` is the
 ;; (defsyntax-rules <literals> <clause>+) node; its head span is the
 ;; definition site every expansion-time failure attributes to.
-(defun zi--expand-hyg-rules [rules args-nodes]
+(defun zi--expand-hyg-rules [rules args-nodes defsite-env]
   (let* [items (get rules :children)
          def-site (get (get items 0 nil) :span nil)]
     (if (< (count items) 3)
@@ -624,7 +637,137 @@
                         (if (nil? bindings) (recur (+ i 1))
                           (let* [built (zi--hyg-build (get pair 1) bindings literals gen)
                                  resolved (zi--hyg-resolve built {} [])]
-                            (zi--hyg-strip (get resolved 0))))))))))))))))
+                            (zi--hyg-strip
+                              (zi--hyg-defsite (get resolved 0) defsite-env (get resolved 1) literals))))))))))))))))
+
+;; ── definition-site resolution (ADR-087 定义处卫生) ──────────────────
+;; A template identifier the binding analysis left free names a binding
+;; of the macro's definition env: when the definition env owns that
+;; name (function slot, then value slot), the reference lowers to the
+;; defsite operational name and the binding is mirrored into the
+;; definition env under it — the same value, one ABI, no global spill,
+;; no public-symbol path. Free identifiers the definition env does not
+;; own keep the frozen legacy reading: bare name, resolved at the call
+;; site. Caller subtrees are unstamped and never enter here; quoted
+;; template data is not references and stays verbatim. Mirrors
+;; resolve_defsite in hygiene.rs.
+
+;; Function-slot ownership probe: STRICTLY the definition env's own fn
+;; slot (`interpreter/env :fn-owned`, no root fallback) — the same
+;; reading hygiene.rs defsite_slots (get_fn_owned) applies. A
+;; root-fallback probe here made every core binding (count/nth/+ …)
+;; look owned, renaming them to name__ds<root-id> mirrors nothing ever
+;; installed. The mirrored value is the same Gc value the definition
+;; env answers with — one ABI, never a copy.
+(defun zi--hyg-defsite-fn-owned [env text]
+  (let [here (zio--env :fn-owned env text)]
+    (if (get here 0) (get here 1) nil)))
+
+;; Probe + lane install. Returns the lane key when the definition env
+;; owns the name, nil otherwise. The lane key is `name,ds-<identity>`
+;; where identity is the env's DURABLE identity (the module display
+;; path, `interpreter/env :identity` — the same string the Rust hygiene
+;; layer's defsite_key derives from `Env::defsite_identity`), so the
+;; require install and every face's expansion agree on ONE lane entry
+;; per private binding — never two alias sets, and never a public slot.
+;; The binding lands in the env's PRIVATE lane table (plain symbol
+;; resolution never consults it), never in data/fns.
+(defun zi--hyg-defsite-bind [env text]
+  (let [key (str text ",ds-" (zio--env :identity env))]
+    (cond
+      ((zi--hyg-defsite-fn-owned env text)
+        (do
+          (zio--env :defsite-set env key
+            (get (interpreter/env :lookup-fn env text) 1) nil)
+          key))
+      ((get (zio--env :owned env text) 0)
+        (do
+          (zio--env :defsite-set env key nil
+            (get (zio--env :owned env text) 1))
+          key))
+      (else nil))))
+
+;; Whether text is an operational spelling this expansion's binding
+;; analysis already produced (scope-paired references carry it).
+(defun zi--hyg-defsite-renamed? [renames text]
+  (loop [ks (keys renames) i 0]
+    (if (>= i (count ks)) false
+      (if (= (get renames (get ks i)) text) true (recur ks (+ i 1))))))
+
+;; Lower the resolved tree's definition-site references. `depth` mirrors
+;; QuasiDepth in hygiene.rs: nil = code position, a number = data position
+;; inside a quasiquote at that depth — the same reading `quasi` in
+;; special/data.rs gives the caller's evaluation of the expansion. A
+;; depth-1 unquote/unquote-splicing form is CODE (its inner form is
+;; evaluated/spliced, so its template identifiers are references); a
+;; deeper one is inactive data rebuilt literally (inner depth-1, so a
+;; further unquote under an inactive one re-activates); a nested
+;; quasiquote bumps depth; quote is opaque at every depth. Caller
+;; subtrees are unstamped and never enter here.
+(defun zi--hyg-defsite [node env renames literals]
+  (zi--hyg-defsite-at node env renames literals nil))
+
+;; How a form splits under the depth walker: :opaque for `quote` (head
+;; and contents stay data at every depth); [1 inner-depth] when the head
+;; is a structural quasiquote/unquote/unquote-splicing marker (the head
+;; stays verbatim, the remaining children walk at inner-depth); nil for
+;; an ordinary form (every child walks at the same depth). Mirrors
+;; quasi_split in hygiene.rs / wrapping_form in data.rs.
+(defun zi--hyg-defsite-split [text depth]
+  (cond
+    ((= text "quote") :opaque)
+    ((= text "quasiquote")
+     (if (nil? depth) [1 1] [1 (+ depth 1)]))
+    ((or (= text "unquote") (= text "unquote-splicing"))
+     (cond
+       ((or (nil? depth) (= depth 1)) [1 nil])
+       (else [1 (- depth 1)])))
+    (else nil)))
+
+(defun zi--hyg-defsite-at [node env renames literals depth]
+  (if (nil? env) node
+    (let [kind (get node :kind)]
+      (cond
+        ((= kind :symbol)
+          (let [hyg (get node :hyg 0)]
+            (if (and (nil? depth) (> hyg 0))
+              (let [text (get node :value)]
+                (if (and (not (= text "_"))
+                         (not (zi--expand-member? literals text))
+                         (not (zi--hyg-defsite-renamed? renames text)))
+                  (let [key (zi--hyg-defsite-bind env text)]
+                    (if key
+                      ;; The scoped route: the node becomes a dsref — a
+                      ;; distinct kind the evaluator/compiler resolve
+                      ;; through the lane, never a plain symbol read.
+                      (put (put node :value key) :kind :dsref)
+                      node))
+                  node))
+              node)))
+        ((not (or (= kind :list) (= kind :vector) (= kind :map))) node)
+        ((<= (count (get node :children)) 0) node)
+        (else
+          (let* [children (get node :children)
+                 first (get children 0)
+                 head (if (= (get first :kind) :symbol) (get first :value) nil)
+                 split (if head (zi--hyg-defsite-split head depth) nil)
+                 opaque (= split :opaque)
+                 skip (if opaque nil (get split 0 nil))
+                 inner (if opaque nil (get split 1 nil))]
+            (cond
+              (opaque node)
+              (else
+                (put node :children
+                  (loop [i 0 out []]
+                    (if (>= i (count children)) out
+                      (recur (+ i 1)
+                        (cond
+                          ((and skip (= i 0)) (vector-conj out (get children i)))
+                          (else
+                            (vector-conj out (zi--hyg-defsite-at
+                                               (get children i) env renames literals
+                                               (if skip inner depth)))))))))))))))))
+
 ;; Expand exactly one macro call using its definition environment. Procedural
 ;; bodies enter zi-apply at runtime, allowing reader/expand/evaluator load order.
 ;; The returned tree records the macro call-site without replacing definition spans.
@@ -642,7 +785,8 @@
          call-span (get call-node :span)
          node (cond
                 (rules-head? (zi--expand-rules first-body args-nodes))
-                (hyg-rule? (zi--expand-hyg-rules first-body args-nodes))
+                (hyg-rule? (zi--expand-hyg-rules first-body args-nodes
+                             (get descriptor :env nil)))
                 (else (zi-expand-data
                   (zi-apply descriptor
                     (loop [i 0 args []]
@@ -650,5 +794,4 @@
                         (recur (+ i 1) (vector-conj args (syntax->data (get args-nodes i)))))))
                   by call-span)))
          result (zi--expand-origin node {:kind :macro-call :by by :call-site call-span})]
-    (syntax->data result)
     result))

@@ -1,0 +1,3 @@
+;; ADR-090 / R-NOTA-14: a raw foreign/DSL block whose symmetric closer
+;; never arrives is a typed reader error, not a silently eaten source.
+(println (read-string "#js< return x;"))

@@ -11,12 +11,12 @@
 | 主题 | 状态 | 要点说明 |
 |---|---|---|
 | 现行点分模块 =(module :a.b :export [...] ...)= 与 =require= / =export= / =load= | *当前已实测可用* | AST/meta/VM 三面等价；循环依赖检测与模块根路径防逃逸已落地 |
-| 作者包声明 =package.zio=、项目清单 =zio.pkg= 与 =zio.lock= schema 1 | *当前已实测可用* | 支持 =zio pkg check/install/verify/pack= 与完整性 sidecar |
+| 命名空间关键字 =::foo= / =::alias/foo= | *当前已实测可用*（fresh CLI） | =::ready= 读作 canonical slash 路径 =:app/http/server/ready=；=::alias/foo= 按本文件 =require= 别名展开为 loader 校验的 canonical 路径；quoted 容器内同样展开（实测例见 4.1.3 末） |
+| 作者包声明 =package.zio=、项目清单 =zio.pkg= 与 =zio.lock= schema 2 | *当前已实测可用* | 锁写入即 schema 2（=:packs= 键 =package@major=，含 =:edition= 与 =:deps= 依赖边、=:foreign= 外语节），schema 1 读回兼容、下次写入升级；支持 =zio pkg check/add/install/verify/pack= 与完整性 sidecar |
 | =defsyntax= 模式宏（模板引入绑定自动卫生、字面量词、末尾 =...=） | *当前已实测可用* | 展开期失败归定义位、运行期失败归调用点 |
 | =defmacro= 过程宏、准引用 =`= / =,= / =,@=、=gensym=、=macroexpand-1=/=macroexpand= | *当前已实测可用* | L0 冻结合同，显式不卫生出口 |
-| 全 =/= 路径模块、纯字面量声明式模块头、=./=/=../=/=self/=、=:as= 零污染、双槽导入、=::kw=、退役 =defpackage= | *v0.1 目标预期设计* | M1 Phase 3 收口 |
-| =defsyntax= 模板自由标识符按*宏定义所在模块*解析（完整定义处卫生） | *v0.1 目标预期设计* | M1 Phase 3 收口（消除 =core--*= 私有辅助泄漏） |
-| 传递依赖、多主版本共存（=@2=）、=edition= 门控与 =zio.lock= schema 2（含 =:foreign=） | *v0.1 目标预期设计* | M1 Phase 4 收口 |
+| 全 =/= 路径模块、纯字面量声明式模块头（=(edition)= ／ =(shape)= ／ =(prelude)= ／ =(shadow)= ／ =(reexport)=）、=./=/=../=/=self/= 包相对路径、=:as= 零污染、双槽导入 | *当前已实测可用* | 声明式头与直列 spec 已实装（4.1.2 实跑例）；=./=/=../=/=self/= 需文件型包工程夹具，doc runner 不装配；退役 =defpackage= 仍属目标态 |
+| 传递依赖、多主版本共存（=@2=）、=edition= 门控与 =zio.lock= schema 2（含 =:foreign=） | *当前已实测可用* | 解析不动点、=package@major= 键共存、=edition= 门控与 =:foreign= 外语节已落地（4.2.2）；锁面运行需工程夹具 |
 
 * 4.1 全 =/= 路径声明式模块系统
 
@@ -36,14 +36,15 @@
 三条模块铁律：
 1. *封装边界*：表达式中的单段前缀先查本文件 =require= 别名，再查已引入单段根；多段前缀须匹配本文件已 =require= 的完整模块路径，*禁止绕过 =require= 直读全局模块表*。
 2. *限定名遵守 Lisp-2*：头位 =(cli/run args)= 读导出函数槽；值位 =cli/*mode*= 读导出值槽；=#'cli/run= 取导出函数对象。
-3. *热重载边界*：同名模块重复注册仅在开发模式（REPL / =--watch=）允许；正式运行模式重复注册直接报错。=defpackage= / =in-package= 及 11 个 =package-*= 原生函数移出核心，模块即唯一命名空间。
+3. *热重载边界*：同名模块重复注册仅在开发模式（REPL / =--watch=）允许；正式运行模式重复注册直接报错。=defpackage= / =in-package= 及 11 个 =package-*= 原生函数将移出核心（退役仍属目标态，当前暂留），模块即唯一命名空间。
 
-** 4.1.2 纯字面量无冒号声明式模块头（v0.1 目标预期设计，M1 Phase 3）
+** 4.1.2 纯字面量无冒号声明式模块头（已实装；完整示例需工程夹具）
 
 模块头只接受静态字面量、不做运行期求值，让包解析器、LSP 与静态分析无需执行用户代码即可构建完整依赖图：
 
+#+ZIO_TEST: skip host 声明式头切片（无冒号 (module ...)、(edition)、(shape)、(prelude :exclude)、向量形 (require) 的 :as/:refer/:rename、(shadow)、(reexport)、(export) 与头位限定调用）已实装并实测（见下方实跑例与 4.1.3）；本例整跑仅余宿主前提：vendor/http/client@2 需工程锁图夹具（@major require 与 schema 2 锁已实装），#js"lodash-es" 需 vendored 制品、锁 :foreign 身份与 --grant js（消费与执行已实装）——doc runner 空目录、零授权，均不装配
 #+BEGIN_SRC zio
-;; 【v0.1 目标预期设计 — M1 Phase 3 收口】纯字面量无冒号声明式模块头
+;; 【已实装；@2 多主版本与 #js 外语依赖需工程夹具与授权】纯字面量无冒号声明式模块头
 (module app/http/server
   (edition 1)
   (shape cl)
@@ -65,6 +66,40 @@
     (u/log-info payload)))
 #+END_SRC
 
+已实装切片的完整实跑例——向量形 =(require)= 的 =:as= ／ =:refer= ／ =:rename=、=(prelude :exclude)=、=(shadow)=、=(reexport)=、=(export)= 与头位限定调用（=(shape cl)= 注入面实测见 6.4.2）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实装切片实跑】声明式头：向量 require 的 :as/:refer/:rename、(prelude :exclude)、(shadow)、(reexport)、(export) 与头位限定调用
+(module app/util
+  (edition 1)
+  (export [double label])
+  (def label "util-1")
+  (defn double [x] (* x 2)))
+
+(module app/http/server
+  (edition 1)
+  (prelude :exclude [count])
+  (shadow [filter])
+  (require [app/util :as u]
+           [app/util :refer [double] :rename {double dbl}])
+  (reexport [app/util [double label]])
+  (export [start])
+  (defn start [p] (+ (u/double p) (dbl p))))
+
+(println (app/http/server/start 21))
+(println (app/http/server/double 5))
+;; 预期 stdout:
+;; 84
+;; 10
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+84
+10
+#+END_EXAMPLE
+
 核心导入导出与遮蔽规则：
 - *=:as= 零污染*：=[zio/json :as json]= 绝不向当前作用域倾倒任何裸名；裸名导入必须显式写 =:refer [x y]= 或 =:refer :all=（支持 =:exclude= 与 =:rename=）。
 - *双槽导入导出*：=(export [foo])= 将 =foo= 在本模块拥有的函数槽、值槽与宏绑定一并导出；导入方各自落回对应槽位。
@@ -83,6 +118,7 @@
 - 引入方式：=(require :demo.math)= 展开全部导出，=(require :demo.math :refer [double])= 点名导入，=(require :demo.math :as m)= 将导出装入关键字映射并用 =(get m :double)= 读取（限定名 =demo.math/double= 亦可用）；
 - =load= vs =require=：=load= 在根环境直接求值文件、无隔离无缓存；=require= 隔离模块环境、校验自有导出并缓存，遇循环依赖报 =circular require detected=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】内联点分模块定义、导出与 require :refer
 (module :demo.math
@@ -96,26 +132,161 @@
 ;; [20 10]
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[20 10]
+#+END_EXAMPLE
+
+实测边界补充：/ 路径*模块名*、无冒号 =(export [...])= 导出表、声明式头 =(edition)= ／ =(shape)= ／ =(prelude :exclude)= ／ =(shadow [...])= ／ =(reexport …)=、向量形 =(require [...])=（含 =:as= ／ =:refer= ／ =:rename=）、头位 =(app/x/f)= 限定调用、canonical 前缀值位限定名 =cli/*mode*=、别名前缀值位读与命名空间关键字 =::kw= 当前基线已可跑——限定名一律按*声明处作用域*解析：require 别名属装定它的顶层脚本 =require= 作用域或该模块头，本作用域内别名与 canonical 前缀的值位读／头位调用均可用（实跑例见下），跨作用域引用他模块内部的 =:as= 别名则类型化拒绝（=symbol not found=，稳定负例见下）；=vendor/http/client@2= 与 =#js"..."= 外语依赖已实装，但锁面运行需工程夹具与授权，doc runner 不装配（见 4.1.2 与 6.1.1）：
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】别名前缀值位读：require 别名在声明它的作用域内可用，限定名遵守 Lisp-2 双槽
+(module app/util
+  (edition 1)
+  (export [t])
+  (def t 7)
+  (defn t [x] (* x 2)))
+
+(require [app/util :as u])
+(println [u/t (u/t 3) (funcall #'u/t 4)])
+;; 预期 stdout:
+;; [7 6 8]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[7 6 8]
+#+END_EXAMPLE
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】require 别名属声明它的作用域：模块内 :as 的别名在顶层脚本不可见（定义处作用域）
+(module app/util
+  (edition 1)
+  (export [label])
+  (def label "util-1"))
+
+(module app/srv
+  (edition 1)
+  (require [app/util :as u])
+  (export [go])
+  (defn go [] u/label))
+
+u/label
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: symbol not found: u/label at line 13, col 1
+#+END_EXAMPLE
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】/ 路径模块名 + 无冒号 (export) 导出表（声明式头实跑例见 4.1.2）
+(module app/x
+  (export [f g])
+  (def v 10)
+  (defun f [x] (* x 2))
+  (defn g [] v))
+
+(require :app/x :refer [f g])
+(println [(f 21) (g)])
+;; 预期 stdout:
+;; [42 10]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[42 10]
+#+END_EXAMPLE
+
+命名空间关键字 =::foo= / =::alias/foo= 当前已实测可用：module 内 =::ready= 读作 canonical slash 路径，=::别名/foo= 按本文件 =require= 别名展开为 canonical 路径，quoted 容器（quote / 向量 / 映射字面量）内同样展开：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】命名空间关键字：::foo 读作 :<模块>/foo，::别名/foo 按 require 别名展开为 canonical slash 路径
+(module app/json
+  (edition 1)
+  (export [tag quoted-ok])
+  (def tag ::ok)
+  (def quoted-ok (quote [::ok])))
+
+(module app/main
+  (edition 1)
+  (require [app/json :as j])
+  (export [tags])
+  (def tags {::ready 1 ::j/ok 2}))
+
+(require [app/json :refer [tag quoted-ok]])
+(require [app/main :refer [tags]])
+(println [tag quoted-ok (get tags :app/main/ready) (get tags :app/json/ok)])
+;; 预期 stdout:
+;; [:app/json/ok [:app/json/ok] 1 2]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:app/json/ok [:app/json/ok] 1 2]
+#+END_EXAMPLE
+
+顶层脚本不属于任何模块，裸 =::ready= 在顶层是类型化拒绝：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+::ready
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: invalid form: namespace keyword ::ready outside a module
+#+END_EXAMPLE
+
+声明式头的已实装切片（=(edition)=、向量形 =(require [...])= 与跨模块头位限定调用）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】(edition) 声明式头 + 向量形 (require [...]) + 头位限定调用
+(module app/util
+  (export [double])
+  (defn double [x] (* x 2)))
+
+(module app/main
+  (edition 1)
+  (require [app/util :refer [double]])
+  (export [run])
+  (defn run [] (double 21)))
+
+(println (app/main/run))
+;; 预期 stdout:
+;; 42
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+#+END_EXAMPLE
+
 * 4.2 工程级包管理与 =zio.lock= 锁定
 
-** 4.2.1 当前基线：=package.zio=、=zio.pkg= 与 =zio.lock= schema 1（当前已实测可用）
+** 4.2.1 当前基线：=package.zio=、=zio.pkg= 与 =zio.lock= schema 2（当前已实测可用）
 
 当前仓库与 CLI 已落地完整的只读声明与锁定闭环：
 - *=package.zio=*（作者包声明，=zio pkg check= 纯语法校验不求值）：顶层 =(package <name> ...)=，支持 =version=、=runtime=、=module=、=dependency=、=script=、=target=（=script= / =web= / =firmware=）、=asset=。
 - *=zio.pkg=*（项目依赖清单，=:schema 1=）：受限纯数据，版本约束支持精确 ="X.Y.Z"= 与插入符 ="^X.Y.Z"=。
-- *=zio.lock= schema 1*：记录直接依赖的 =:version= 与 =:sha256=，支持 =zio pkg install --frozen= / =--offline= 与 =zio pkg verify=。
+- *=zio.lock= schema 2*：=:packs= 键为 =package@major=，每包记录 =:version= ／ =:sha256= ／ =:edition= 与 =:deps= 依赖边，另设 =:foreign= 外语节（=:version= + =:integrity=）；写入即 schema 2，schema 1 文件读回兼容、下次写入升级。支持 =zio pkg install --frozen= / =--offline= 与 =zio pkg verify=。
 - *授权红线*：*安装不等于授权*。包清单中的 =capability= 仅作需求声明，不会在 =require= 时自动放行宿主权限。
 
-** 4.2.2 工程级升级：传递依赖、多主版本共存与 =zio.lock= schema 2（v0.1 目标预期设计，M1 Phase 4）
+** 4.2.2 工程级锁定：传递依赖、多主版本共存与 =zio.lock= schema 2（当前已实测可用）
 
-M1 Phase 4 将包解析升级至生产级工程契约：
+包解析已落地生产级工程契约：
 - *传递依赖与多主版本共存*：每个包按自身清单解析传递依赖；依赖图中每个包*每个主版本至多一份*（同主版本收敛至最高兼容版本；不同主版本并存且模块身份隔离，歧义时源码可显式写 =vendor/http/client@2=）。
 - *依赖重命名与 =edition=*：支持本地别名与真实包名分离（={:http {:package "vendor/http" :version "^2"}}=）；包声明 =(edition 1)=，不同 edition 的包可混合依赖。
 - *模块唯一身份*：=(包名, 主版本, sha256, 模块路径)=。
 - *=zio.lock= schema 2*：=:packs= 增补 =:edition= 与 =:deps= 依赖边，并新增 =:foreign= 节锁定外语依赖完整性：
 
+#+ZIO_TEST: skip fragment zio.lock 为 CLI 生成的文件格式示意，保留数据形状：其行为依赖工程锁图/夹具（真实 zio.pkg 解析与 zio pkg 写回的锁文件），doc runner 空目录里只会读回这份手写 map，验证不了真实包锁，且 <hex64>/sha512 占位非真实完整性值；schema 2 的写入与校验行为由既有包合同覆盖（见 4.2.1/4.2.2 已实测的 zio pkg check/add/install/verify/pack 面）
 #+BEGIN_SRC zio
-;; 【v0.1 目标预期设计 — M1 Phase 4 收口】zio.lock schema 2 结构
+;; 【当前已实装结构示意】zio.lock schema 2 结构
 {:schema 2
  :packs
  {"vendor/http@2"
@@ -151,6 +322,7 @@ M1 Phase 4 将包解析升级至生产级工程契约：
 - 避免意外捕获调用方变量时，用 =(gensym "tmp")= 生成唯一符号。
 - 调试宏时使用 =(macroexpand-1 'form)=（展开一层）与 =(macroexpand 'form)=（头位循环展开直到非宏，不下降子表达式）。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】defsyntax 自动卫生防捕获 + defmacro / gensym / macroexpand-1
 ;; 1. defsyntax：模板引入的 tmp 不会捕获调用方的同名局部变量 tmp
@@ -174,6 +346,23 @@ M1 Phase 4 将包解析升级至生产级工程契约：
 ;; 预期 stdout:
 ;; [99 42 [7 14] let]
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[99 42 [7 14] let]
+#+END_EXAMPLE
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】宏存储在函数槽但绝不是运行时函数：#' 取宏名 / funcall 宏被类型化拒绝
+(defmacro twice [x] (list '* x 2))
+(funcall #'twice 3)
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: not a function: #<macro twice>
+#+END_EXAMPLE
 
 #+BEGIN_QUOTE
 *边界提示*：=macrolet=（局部词法宏）不进入 =v0.1.0= 核心，留作后续扩展点；=(eval form)= 在全局根环境求值，看不见调用处的局部词法变量。

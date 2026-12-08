@@ -35,7 +35,9 @@ pub fn do_let(
     // though the init itself would fail first under parallel binding.
     for (slot, _) in &groups {
         match slot {
-            Sexp::Symbol(..) => {}
+            Sexp::Symbol(s, span) => {
+                crate::hygiene::check_defsite_binder(s, *span)?;
+            }
             slot @ (Sexp::Vector(..) | Sexp::Map(..)) => {
                 if !patterns::is_pattern(slot) {
                     return Err(EvalError::invalid_form(format!(
@@ -115,6 +117,13 @@ pub fn do_let_star(
         return engine.eval_expr(&expanded, env, tail);
     }
     let (names, inits) = parse_bindings(&args[0])?;
+
+    // ADR-087 定义处卫生: a lane key is never a bindable name — refused
+    // before any initializer runs, same contract as the VM's Declare
+    // guard.
+    for name in &names {
+        crate::hygiene::check_defsite_binder(name, None)?;
+    }
     let body_exprs = &args[1..];
     if body_exprs.is_empty() {
         return Err(EvalError::invalid_form("let* requires a body"));
@@ -138,6 +147,7 @@ pub fn do_let_star(
 pub fn do_loop(
     args: &[Sexp],
     env: &Gc<Env>,
+    tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -149,6 +159,15 @@ pub fn do_loop(
     if body_exprs.is_empty() {
         return Err(EvalError::invalid_form("loop requires a body"));
     }
+
+
+    // ADR-087 定义处卫生: a lane key is never a bindable name — refused
+    // before any initializer runs, same contract as the VM's Declare
+    // guard.
+    for name in &names {
+        crate::hygiene::check_defsite_binder(name, None)?;
+    }
+
 
     let mut values: Vec<Value> = Vec::new();
     for init in &inits {
@@ -181,7 +200,22 @@ pub fn do_loop(
                 values = new_args.into_iter().collect();
             }
             TailResult::TailCall(func, args) => {
-                return Ok(TailResult::TailCall(func, args));
+                // The body is always evaluated with tail=true (recur
+                // legality), so a genuine tail call to an interpreted
+                // function reaches this boundary regardless of the
+                // loop's own position. In the loop's tail position the
+                // call replaces the enclosing frame — forward it. In a
+                // non-tail position (a `let` initializer, an argument)
+                // forwarding would leak a TailCall into a consumer that
+                // seals with into_value() and panic the host; finish the
+                // call here and return its value as the loop's exit
+                // value. The bootstrap compiler hit exactly that: its
+                // zc-with-extent raises the unknown-option diagnostic
+                // from tail position of the parse loop.
+                if tail {
+                    return Ok(TailResult::TailCall(func, args));
+                }
+                return crate::eval::finish_call(func, args, false, engine);
             }
         }
     }

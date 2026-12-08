@@ -14,10 +14,15 @@
 
 定义 =twice=，然后只展开不执行：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro twice [e] `(+ ,e ,e))
 (println (macroexpand-1 '(twice 3)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(+ 3 3)
+#+END_EXAMPLE
 
 预期观察：stdout 为 =(+ 3 3)=。=macroexpand-1= 返回的是*数据*——一个列表；参数 =3= 被拼进模板，但没有任何加法发生。展开器不捕获调用点局部变量，也不在此刻执行任何求值。
 
@@ -25,6 +30,7 @@
 
 把同一个宏用在调用位置：
 
+#+ZIO_TEST: skip fragment 依赖 Step 1 定义的 twice 宏（页内会话累积）；宏在调用位求值由 Step 3 choose-first 独立覆盖
 #+BEGIN_SRC zio
 (println (twice 6))
 #+END_SRC
@@ -35,9 +41,14 @@
 
 用 syntax-rules 宏证明「未参与展开的表达式不求值」：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro choose-first (syntax-rules () ((_ x y) x)))
 (println (choose-first 7 (/ 1 0)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+7
+#+END_EXAMPLE
 
 预期观察：stdout 为 =7=，且没有除零错误、退出码 0。=(/ 1 0)= 从未进入求值——宏展开丢弃了它。若 =(choose-first 7 (/ 1 0))= 是普通函数调用，实参先于调用求值，除零必然发生；这正是宏与函数的分界线。

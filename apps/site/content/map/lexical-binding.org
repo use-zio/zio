@@ -8,19 +8,28 @@
 
 词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-counter []
-  (let [n (box 0)]
-    (fn [] (set-box! n (+ (unbox n) 1)))))
+  (let [n 0]
+    (fn [] (set! n (+ n 1)) n)))
 (def c1 (make-counter))
 (def c2 (make-counter))
-(c1) (c1) (c2)
+(println (funcall c1))
+(println (funcall c1))
+(println (funcall c2))
 ;; 两个计数器各自独立——闭包捕获的是环境，不是变量名
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1
+2
+1
+#+END_EXAMPLE
 
 * 设计思路
 
-Zio 是 Lisp-2，并保留 Lisp-1 式的便利面：变量与函数各有命名空间（值槽 + 函数槽），=defun= 在函数槽放置定义（主面，CL 形状入口，ADR-044），=defn= 在值槽放置定义（Clojure 风格便利别名，保留 Lisp-1 遮蔽语义）。双命名空间解决了 Lisp-1 的经典痛点——局部变量遮蔽全局函数（​=(def map ...)= 之后还能调用 =map= 吗）——代价是宏展开与函数引用需要明确"取哪个槽"。这个取舍的完整讨论见 ADR-044。
+Zio 是 Lisp-2，并保留 Lisp-1 式的便利面：变量与函数各有命名空间（值槽 + 函数槽），=defun= 在函数槽放置定义（主面，CL 形状入口，ADR-044），=defn= 与它同义、同样写函数槽；存于值槽的函数值用 =funcall= 调用。双命名空间解决了 Lisp-1 的经典痛点——局部变量遮蔽全局函数（​=(def map ...)= 之后还能调用 =map= 吗）——代价是宏展开与函数引用需要明确"取哪个槽"。这个取舍的完整讨论见 ADR-044。
 
 * 延伸知识
 

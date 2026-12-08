@@ -7,8 +7,13 @@
 
 整数/浮点/bigint/有理数/复数（ADR-053）；精确除法 =(/ 3 2)=→=3/2=；floor =mod= + 截断 =rem=；checked 双机器整数；位运算与随机。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-[(mod 7 2) (bit-and 12 10) (bit-shift-left 1 4) (rand-int 10)]
+[(mod 7 2) (bit-and 12 10) (bit-shift-left 1 4) (<= 0 (rand-int 10) 9)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[1 8 16 true]
+#+END_EXAMPLE
 
 形状决策：=mod= 是 floor 语义（CL 正字，符号随除数），=rem= 是截断余数（旧 mod 行为名下延续）。

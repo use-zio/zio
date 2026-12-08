@@ -14,8 +14,10 @@
 | 真值性（仅 =nil=/=false= 为假）与空表即 =nil= | *当前已实测可用* | =()=、='()= 与 =nil= 同一 |
 | 五层数值塔（Integer/BigInt/Rational/Float/Complex）与精确除法 | *当前已实测可用* | 机器整数溢出报错不静默回绕；=BigInt= 与 =Float= 不混合 |
 | 持久化不可变集合（List / Vector / Map / Set）与保型操作 | *当前已实测可用* | =Set= 独立持久化实现；=conj=/=into=/=filter=/=take=/=drop= 保型 |
-| 整数商 =(quot a b)=、=json-stringify= 有理数、三相等谓词（=eq?=/===/====） | *v0.1 目标预期设计* | M1 Phase 5 收口；当前基线仍并存 =eq?=/=equal?=/=== 等旧谓词 |
-| 命名空间关键字 =::foo= / =::alias/foo= 与外语说明符 =#js"..."= | *v0.1 目标预期设计* | 随全 =/= 路径模块在 M1 Phase 3–4 收口 |
+| 整数商 =(quot a b)= | *已落地待验* | 工作树已实现（numeric.rs：trunc 商、精确半值走有理数、浮点按截断、零除类型化 =division_by_zero=）；独立项，统一实跑核销 |
+| =json-stringify= 有理数表示 | *待证* | 工作树 json.rs 已见 =$rational= 标签形（编码与无损读回），但落地未最终确认；以 builtins/json.rs 代码与实跑核销为准，不与 =quot= 同列 |
+| 三相等谓词（=eq?=／~=~／~==~） | *当前已实测可用*（fresh probe） | =eq?= 身份、~=~ 结构值相等（与 Hash 同源，精确/浮点分侧）、~==~ 跨型数值等价（非数值类型化拒绝）；旧拼写 =eqv?=／=eql=／=equal?=／=equalp= 仍注册、待 =(shape cl)= 移出（0.7.x 历史行为保留）；与整体测试门证据分开记，统一实跑核销整体 |
+| 命名空间关键字 =::foo= / =::alias/foo= 与外语说明符 =#js"..."= | *部分落地* | 命名空间关键字已实测可用（AST/VM 两面 contract + fresh CLI）：module 内 =::ready= 读作 canonical slash 路径 =:app/http/server/ready=，=::alias/foo= 按本文件 =require= 别名展开为 loader 校验的 canonical 路径，quoted 容器（quote/向量/映射字面量）内同样展开，顶层脚本裸 =::ready= 类型化拒绝；外语说明符 Reader 读法已实现：读作 =(%foreign-module <tag> <name>)=（ADR-087 D6 reader 切片，隔离 worktree reader_dispatch 26/26）；声明式消费随 M1 Phase 3–4 收口 |
 
 * 1.1 词法与 Reader 规则
 
@@ -27,7 +29,24 @@ Zio 是一门同像性（homoiconic）Lisp：源码先由 Reader 解析为 S-exp
 - *=#= 不是原子边界*：出现在非首位时属于符号自身（例如 =foo#bar= 是单个合法符号）。
 - *单行注释*：以 =;= 开始直到行尾。
 - *嵌套块注释*：=#| ... |#= 支持任意深度对等嵌套，词法地位等同空白。
-- *文档注释归附（ADR-080）*：紧邻顶层定义上方的连续 =;;= 注释块（中间无空行、无 =;; ──= 分隔线）会自动归附为该符号的文档字符串，可在运行期用 =(help 'name)= 或 =(documentation 'name)= 查阅；单 =;=、块注释与行尾注释不归附。
+- *文档注释归附（ADR-080）*：紧邻顶层定义上方的连续 =;;= 注释块（中间无空行、无 =;; ──= 分隔线）归附为该符号的文档字符串，可在运行期用 =(help 'name)= 或 =(documentation 'name)= 查阅；单 =;=、块注释与行尾注释不归附。*边界*：文件最开头的注释块属于模块文档，首个顶层定义因此没有函数文档；先有任一顶层形式，其后定义前的 =;;= 块即归附（见下例）。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】注释归附：;; 块成为定义的文档字符串
+(def seed 0)                  ;; 先有一个顶层形式，文件首注释块属模块
+;; inc2 adds one to x.
+;; Second doc line.
+(defun inc2 [x] (+ x 1))
+(println (documentation 'inc2))
+(println (documentation 'seed))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+inc2 adds one to x.
+Second doc line.
+nil
+#+END_SRC
 
 ** 1.1.2 保留词法与 =#= 分派白名单（当前已实测可用）
 
@@ -45,14 +64,29 @@ Zio 是一门同像性（homoiconic）Lisp：源码先由 Reader 解析为 S-exp
 | =#C(3 4)= / =#c(3 4)= | 复数（Complex） | 实虚部须同精确或同浮点；精确 =0= 虚部自动剥离为实数 |
 | =#f(inf)= / =#f(-inf)= / =#f(nan)= / =#f(-nan)= | 非有限浮点 | 严格 IEEE-754 位型往返；裸写 =inf=/=nan= 是普通符号而非数字 |
 
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】进制、分组、有理数约简、零虚部剥离、点对与集合字面量
+#| 嵌套块注释 #| 更深一层 |# 仍是注释 |#
+(println 0xff_ff -0xff 1_000_000)
+(println 4/2 -3/6 #C(3 0) '(a . b) (cons 1 2))
+(println #(1 2) #{1 2} (set 1 2 2))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+65535 -255 1000000
+2 -1/2 3 (a . b) (1 . 2)
+[1 2] #{1 2} #{1 2}
+#+END_SRC
+
 #+BEGIN_QUOTE
 *易错提醒*：字符串字面量支持 =\n=、=\t=、=\r=、=\\=、=\"= 转义；未知转义会原样保留反斜杠与后续字符。源码括号最大嵌套深度为 =4096=，超出报 =NestingTooDeep=。点对 ='(a . b)= 仅在数据语境合法，直接出现在表单求值位置会报类型化错误。
 #+END_QUOTE
 
-** 1.1.3 命名空间关键字与外语标签（v0.1 目标预期设计）
+** 1.1.3 命名空间关键字与外语标签（关键字已实测可用；外语标签目标设计）
 
-在 M1 Phase 3–4 完成全 =/= 路径模块与 FFI 说明符后，Reader 增补两类前缀：
-- =::ready= 展开为当前模块限定关键字（如 =:app/http/server/ready=）；=::json/ok= 按本文件 =require= 别名展开（如 =:zio/json/ok=）。
+Reader 增补两类前缀。命名空间关键字已落地并实测（AST/VM 两面与 fresh CLI 核销；实测例见[[file:04-modules-packages-macros.org][第 4 章 4.1]]）：
+- =::ready= 展开为当前模块限定关键字（如 =:app/http/server/ready=）；=::json/ok= 按本文件 =require= 别名展开（如 =:zio/json/ok=）；quoted 容器内同样展开，顶层脚本裸 =::ready= 类型化拒绝。
 - =#js"lodash-es"=、=#py"numpy"=、=#c"sqlite3"= 用于声明式 =(require ...)= 引入一等外语模块（见[[file:06-ffi-sandbox-shapes.org][第 6 章]]）。
 
 * 1.2 基础值域与真值性
@@ -64,6 +98,7 @@ Zio 只有一条真值规则：*仅 =nil= 与 =false= 为假，其余一切值�
 - =0=、=0.0=、=""=（空字符串）、=[]=（空向量）、={}=（空映射）、=#{}=（空集合）*全部为真*。
 - 空列表与 =nil= 同一：=(list)= 返回 =nil=，=(list? nil)= 为 =true=，=(cdr nil)= 为 =nil=；但对 =nil= 调用 =(car nil)= 报 =type-error=（与 Scheme 一致，不静默返 =nil=）。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】真值性、空表、字符与准引用
 (println
@@ -75,8 +110,20 @@ Zio 只有一条真值规则：*仅 =nil= 与 =false= 为假，其余一切值�
    (list? nil)
    (str #\a)
    (char->string #\a)])
-;; 预期 stdout:
-;; [:f :f :t :t :t true "#\\a" "a"]
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[:f :f :t :t :t true "#\\a" "a"]
+#+END_SRC
+
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(car nil)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+Error: type error: expected non-empty list, got nil
 #+END_SRC
 
 ** 1.2.2 相等谓词：当前基线 vs v0.1 三谓词收敛
@@ -85,9 +132,9 @@ Zio 只有一条真值规则：*仅 =nil= 与 =false= 为假，其余一切值�
 
 | 谓词 | 当前基线行为 | v0.1 目标预期设计（M1 Phase 5） |
 |---|---|---|
-| =(eq? a b)= | 身份相等，但漏判 =Object=/=Continuation= | *身份相等*：全值域自反（含 =Object=/=Continuation=） |
-| =(= a b ...)= | 跨类型数值相等（=(= 1 1.0) => true=），非数值回退结构相等；=(= 0.0 -0.0) => false= | *结构值相等*：与 Map/Set =Hash= 100% 绑定；精确数与浮点不等（=(= 1 1.0) => false=）；=(= 0.0 -0.0) => true= |
-| =(== a b ...)= | 尚未引入 | *跨类型数值相等*：仅接受数值（非数值报 =type-error=）；=(== 1 1.0) => true=，=(== 1/2 0.5) => true=，=NaN= 不等任何数 |
+| =(eq? a b)= | *身份相等*，全值域自反（含 =Object=/=Continuation=/=Vector=/=Set=） | *身份相等*：全值域自反（含 =Object=/=Continuation=） |
+| =(= a b ...)= | *结构值相等*：与 Map/Set =Hash= 100% 绑定；精确数与浮点不等（=(= 1 1.0) => false=）；=(= 0.0 -0.0) => true= | *结构值相等*：与 Map/Set =Hash= 100% 绑定；精确数与浮点不等（=(= 1 1.0) => false=）；=(= 0.0 -0.0) => true= |
+| =(== a b ...)= | *跨类型数值相等*：仅接受数值（非数值报 =type-error=）；=(== 1 1.0) => true=，=(== 1/2 0.5) => true=，=NaN= 不等任何数 | *跨类型数值相等*：仅接受数值（非数值报 =type-error=）；=(== 1 1.0) => true=，=(== 1/2 0.5) => true=，=NaN= 不等任何数 |
 | =eqv?=/=eql=/=equal?=/=equal=/=equalp= | 当前默认注册在核心 | *移出核心*，按需经 =(shape cl)= 获取 |
 
 * 1.3 五层精确数值塔
@@ -116,6 +163,7 @@ Integer (i64)  ⊂  BigInt (任意精度整数)  ⊂  Rational (精确有理数)
    - =(mod a b)= 为 *floor 余数*（符号随除数）；=(rem a b)= 为 *截断余数*（符号随被除数）。
 6. *塔爬升与位运算*：=(sqrt -1) => #c(0 1)=；=(abs #c(3 4)) => 5=（完全平方和保持精确整数）；位运算 =bit-and= / =bit-or= / =bit-xor= / =bit-not= / =bit-shift-left= / =bit-shift-right= 仅接受 64 位 =Integer=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】数值塔：精确除法、有理数约简、余数语义与复数
 (println
@@ -128,8 +176,20 @@ Integer (i64)  ⊂  BigInt (任意精度整数)  ⊂  Rational (精确有理数)
    (sqrt -1)
    (abs #c(3 4))
    (bigint? 1000000000000000000000000)])
-;; 预期 stdout:
-;; [3 7/2 1/2 1/2 2 -1 #c(0 1) 5 true]
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[3 7/2 1/2 1/2 2 -1 #c(0 1) 5 true]
+#+END_SRC
+
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(println (+ 99999999999999999999999999 1.5))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+Error: type error: expected exact integer; bigint arithmetic does not mix with floats, got float
 #+END_SRC
 
 ** 1.3.3 整数商与 JSON 有理数（v0.1 目标预期设计）
@@ -153,9 +213,10 @@ Zio 内置四种持久化、结构共享的不可变集合：
 核心操作细则与易错点：
 - *保型操作（ADR-069）*：=conj= 严格保持目标集合类型（Vector/List 尾追加、Set 加元素、Map 合并 =[k v]= 或子 Map）；=into= 以*目标集合类型*决定累加结果；=filter=、=take=、=drop=、=slice= 均对 List/Vector 保持原集合类型。
 - *返回类型注意*：当前基线中 =map= 返回 *List*（多集合按最短截断），=sort= / =reverse= / =concat= / =range= / =keys= / =vals= 返回 *Vector*。
-- *=get= 越界行为*：对 Vector 调用二参 =(get v idx)= 越界会报错；三参 =(get v idx default)= 返回默认值。对 Map 缺键二参返回 =nil=，三参返回默认值。
+- *=get= 越界／缺键行为*：二参形式一律类型化拒绝——对 Vector 越界报 =index out of bounds=，对 Map 缺键报 =key not found in map=（不是返回 =nil=）；三参 =(get m k default)= 才提供默认值。
 - *唯一原生可变字节面*：所有持久化集合不可原地修改；需要低层字节可变缓冲时使用 =buffer= / =buffer-set!=，需要单线程可变盒时使用 =make-cell= / =cell-get= / =cell-set!=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】持久化集合构造、保型 conj/into/filter 与嵌套 Map 更新
 (let [v [10 20 30]
@@ -170,15 +231,27 @@ Zio 内置四种持久化、结构共享的不可变集合：
      (get-in (update-in m [:user :score] #'inc) [:user :score])
      (contains? (conj s :c) :c)
      (contains? (disj s :a) :a)]))
-;; 预期 stdout:
-;; [[10 20 30 40] 20 :missing [2 4] 2 2 true false]
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[[10 20 30 40] 20 :missing [2 4] 2 2 true false]
+#+END_SRC
+
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(println (get {:a 1} :b))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+Error: key not found in map: :b
 #+END_SRC
 
 ** 1.4.2 集合相关 v0.1 目标补齐（v0.1 目标预期设计）
 
 M1 Phase 5 将完成以下收口：
 - 补齐 Vector 索引更新 =(assoc [10 20 30] 1 99) => [10 99 30]=；
-- 统一头位关键字查 Map：=(:name {:name "Zio"}) => "Zio"= 及三参默认值 =(:age {:name "Zio"} 0) => 0=（当前基线请使用 =(get m :name)=）；
+- 头位关键字查 Map =(:name {:name "Zio"}) => "Zio"= 已在当前工作树落地（单实参，等价 =(get m :k)=；实参个数不是 1 时在求值前类型化拒绝，三参默认值 =(:age m 0)= 不在其列，仍写 =(get m :age 0)=），*待验*；
 - 清理 =libs/std/persistent.zio= 与核心冲突的旧覆盖定义，统一集合变换保型合同。
 
 * 导航与权威参考

@@ -107,20 +107,6 @@ static KEY_PRESENT_META: NativeMetadata = NativeMetadata {
     category: "compiler-internal",
 };
 
-static MAP_META: NativeMetadata = NativeMetadata {
-    params: &["f", "coll"],
-    rest: Some("coll ..."),
-    doc: "(map f coll coll ...) — apply f to the elements of one or more collections, position by position, and return a list holding the results, in order. Two or more collections walk together and stop at the shortest one (Clojure truncation). f is a function value: pass #'name or a fn. Example: (map #'inc [1 2 3]) => (2 3 4); (map #'+ [1 2] [3 4]) => (4 6).",
-    category: "collections",
-};
-
-static REDUCE_META: NativeMetadata = NativeMetadata {
-    params: &["f", "init", "coll"],
-    rest: None,
-    doc: "(reduce f init coll) — fold f over a list or vector, starting from init: (f ... (f (f init x1) x2) ...). Example: (reduce + 0 [1 2 3]) => 6.",
-    category: "collections",
-};
-
 static COUNT_META: NativeMetadata = NativeMetadata {
     params: &["coll"],
     rest: None,
@@ -242,15 +228,6 @@ static LIST_STAR_META: NativeMetadata = NativeMetadata {
     category: "collections",
 };
 
-static MAPCAR_META: NativeMetadata = NativeMetadata {
-    params: &["f", "coll"],
-    rest: None,
-    doc: "(mapcar f coll) — CL 拼写别名（ADR-053 别名层）：与 map 同语义——逐元素应用函数，返回新列表。
-  (mapcar (fn [x] (* x x)) '(1 2 3))
-  ;; => (1 4 9)",
-    category: "collections",
-};
-
 static FUNCALL_META: NativeMetadata = NativeMetadata {
     params: &["f"],
     rest: Some("arg ..."),
@@ -273,7 +250,7 @@ static RESUME_META: NativeMetadata = NativeMetadata {
 static HANDLES_EFFECT_META: NativeMetadata = NativeMetadata {
     params: &["op"],
     rest: None,
-    doc: "(%handles-effect? op) — 查询当前语言 handler 链是否包含完全匹配的 Symbol 或 Keyword 操作 ID；不查询 Scheduler 登记。",
+    doc: "(%handles-effect? op) — 查询当前语言 handler 链是否会分派该操作（与 perform 同一分派规则：Symbol、Keyword 或内核 Effect 根实例；类对象是子句选择器，不是操作）；不查询 Scheduler 登记。",
     category: "control",
 };
 
@@ -989,74 +966,6 @@ pub fn member(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
 
 // ── Sequence Operations ────────────────────────────────────────────
 
-pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() < 2 {
-        return Err(EvalError::wrong_arg_count_min(2, args.len()));
-    }
-    let func = args[0].clone();
-    // Multi-collection map (Clojure semantics): walk every collection
-    // position by position, stopping at the shortest. A single
-    // collection is the one-collection row of the same walk.
-    let colls: Vec<Vector<Value>> = args[1..]
-        .iter()
-        .map(|c| match c {
-            Value::List(v, _) | Value::Vector(v) => Ok((**v).clone()),
-            // ADR-069: a set is a collection — its members are the
-            // sequence the walk goes over.
-            Value::Set(set) => Ok(set.items().clone()),
-            // ADR-053: nil is the empty list, so it is an empty
-            // sequence here (the map of nothing is nothing).
-            Value::Nil => Ok(Vector::new()),
-            other => Err(EvalError::type_error("sequential", other.value_type())),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let shortest = colls.iter().map(|c| c.len()).min().unwrap_or(0);
-    let mut result = Vector::new();
-    for i in 0..shortest {
-        let row: Vec<Value> = colls.iter().map(|c| c[i].clone()).collect();
-        let mut r = crate::eval::apply(func.clone(), row, engine)?;
-        let v = loop {
-            match r {
-                TailResult::Value(v) => break v,
-                TailResult::TailCall(f, a) => r = crate::eval::apply(f, a, engine)?,
-                _ => return Err(EvalError::custom("unexpected recur in map")),
-            }
-        };
-        result.push_back(v);
-    }
-    Ok(Value::from_spine(Arc::new(result)))
-}
-
-pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 3 {
-        return Err(EvalError::wrong_arg_count(3, args.len()));
-    }
-    let func = args[0].clone();
-    let init = args[1].clone();
-    let coll = args[2].clone();
-    let items = match &coll {
-        Value::List(v, _) => v,
-        Value::Vector(v) => v,
-        // ADR-069: a set is a collection — its members are the
-        // sequence the fold walks.
-        Value::Set(set) => set.items(),
-        // ADR-053: nil is the empty list.
-        Value::Nil => return Ok(init),
-        other => return Err(EvalError::type_error("sequential", other.value_type())),
-    };
-    let mut acc = init;
-    for item in items.iter() {
-        let mut r = crate::eval::apply(func.clone(), vec![acc, item.clone()], engine)?;
-        acc = loop {
-            match r {
-                TailResult::Value(v) => break v,
-                TailResult::TailCall(f, a) => r = crate::eval::apply(f, a, engine)?,
-                _ => return Err(EvalError::custom("unexpected recur in reduce")),
-            }
-        };
-    }
-    Ok(acc)
-}
 
 pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
@@ -1132,19 +1041,188 @@ pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     crate::vm::engine::call_value(args[0].clone(), vec![args[1].clone()], engine)
 }
 
-pub fn handles_effect_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+/// `(resume-with k thunk)` — ADR-088 §3: run the zero-arg `thunk` inside
+/// the dynamic domain restored at the suspended point and deliver its
+/// result value sequence — zero values included — at the perform point
+/// (the restored request frame), so the body continues from there. The
+/// thunk may trigger effects or conditions in that domain; failures
+/// follow the suspended point's dynamic chain. The native body has no VM
+/// state, so the request rides the error channel to the nearest VM call
+/// site (the same conversion face `#'perform` uses), which runs the gate
+/// stack — barrier, extent, effect_resumable, closed, &once (LAST:
+/// refusal-before-consumption) — captures the caller's rest as the
+/// pending target, and raises the transfer.
+static RESUME_WITH_META: NativeMetadata = NativeMetadata {
+    params: &["k", "thunk"],
+    rest: None,
+    doc: "(resume-with k thunk) — ADR-088 §3: 在挂起点恢复后的动态域执行零参 thunk，把结果值序列原样交付给请求点（包含零值）；允许在该域触发效应或条件，失败按挂起点的动态链处理。k 是子句局部 #'resume 句柄；throw-to k err 即 (resume-with k (fn [] (error err))) 的标准快捷。",
+    category: "effects",
+};
+
+pub fn resume_with_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let continuation = match &args[0] {
+        Value::Continuation(cont) if cont.is_delimited() => (**cont).clone(),
+        Value::Continuation(_) => {
+            return Err(EvalError::invalid_form(
+                "resume-with requires a delimited effect continuation; a call/cc whole continuation is invoked directly",
+            ));
+        }
+        other => {
+            return Err(EvalError::type_error(
+                "effect continuation",
+                other.value_type(),
+            ));
+        }
+    };
+    // A compiled zero-arg thunk enters as a normal VM call on the owning
+    // loop (the restored request frame is its caller). An AST-face
+    // function (e.g. a stdlib-defined throw-to closure) is accepted too —
+    // the acceptance runs it through the nested shared-chain fallback,
+    // whose documented limit is that a perform inside it cannot reach a
+    // handle exit (the S1 boundary).
+    if !matches!(&args[1], Value::Function(_) | Value::NativeFunction(_)) {
+        return Err(EvalError::type_error(
+            "zero-arg thunk",
+            args[1].value_type(),
+        ));
+    }
+    Err(EvalError::resume_with_request(continuation, args[1].clone()))
+}
+
+/// `(throw-to k err)` — ADR-088 §3: the standard shortcut for injecting
+/// an exception at the suspended point. The thrown value rides the same
+/// request channel UNCONVERTED; the resume point's dispatch applies the
+/// `do_error_fn` contract: a kernel Error instance enters the ONE class
+/// dispatch with the abortive mode over the RESTORED chain, a non-Error
+/// kernel-Effect instance is refused typed, and every other value keeps
+/// the legacy message face — unwinding the suspended point's dynamic
+/// chain (catch at the suspended point, cleanups, outward escape).
+static THROW_TO_META: NativeMetadata = NativeMetadata {
+    params: &["k", "err"],
+    rest: None,
+    doc: "(throw-to k err) — ADR-088 §3: 在挂起点直接注入异常的标准快捷。恢复点的分发按 do_error_fn 合同处理 err：kernel Error 实例走恢复链上的唯一类分派（abortive），非 Error 的 kernel-Effect 实例拒绝，其余保持 legacy message 面——沿挂起点的动态链解缠（catch at the suspended point）。",
+    category: "effects",
+};
+
+pub fn throw_to_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let continuation = match &args[0] {
+        Value::Continuation(cont) if cont.is_delimited() => (**cont).clone(),
+        Value::Continuation(_) => {
+            return Err(EvalError::invalid_form(
+                "throw-to requires a delimited effect continuation; a call/cc whole continuation is invoked directly",
+            ));
+        }
+        other => {
+            return Err(EvalError::type_error(
+                "effect continuation",
+                other.value_type(),
+            ));
+        }
+    };
+    Err(EvalError::throw_to_request(continuation, args[1].clone()))
+}
+
+/// `(discard k)` — ADR-088 §3: close all aliases atomically (one shared
+/// close state per slice) and end the still-owned suspended activation
+/// innermost-first, exactly once, reusing the normal dissolution
+/// primitives. Idempotent: a second close is a no-op. Resuming a closed
+/// handle reports `effect-continuation-closed` at every invoke face,
+/// ordered before the &once commit. A running branch has taken over its
+/// own exit obligations at resume commit — closing only blocks later
+/// resumes.
+static DISCARD_META: NativeMetadata = NativeMetadata {
+    params: &["k"],
+    rest: None,
+    doc: "(discard k) — ADR-088 §3: 关闭全部别名，按内到外结束尚由它拥有的挂起激活，返回 nil。已关闭时重复调用无副作用；恢复已关闭句柄报 effect-continuation-closed。正在运行的分支已接管自己的退出义务，关闭句柄只阻止后续恢复。",
+    category: "effects",
+};
+
+pub fn discard_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    if !matches!(args[0], Value::Symbol(_) | Value::Keyword(_)) {
+    // ADR-088 §5.3: the handle is BORROWED, not cloned — the close gate
+    // and the takedown both work through the shared Rc state and the
+    // snapshot's own vec.
+    let continuation = match &args[0] {
+        Value::Continuation(cont) if cont.is_delimited() => &**cont,
+        Value::Continuation(_) => {
+            return Err(EvalError::invalid_form(
+                "discard requires a delimited effect continuation; a call/cc whole continuation is invoked directly",
+            ));
+        }
+        other => {
+            return Err(EvalError::type_error(
+                "effect continuation",
+                other.value_type(),
+            ));
+        }
+    };
+    // Idempotent: a second close is a no-op (原子关闭全部别名). The
+    // ownership/host verification (barrier mark, run token, fiber) runs
+    // BEFORE any alias is closed and ONLY when actual cleanup obligations
+    // remain (a resume commit transferred them to the live branch; closing
+    // then is a pure flag flip that only blocks later resumes) — so a
+    // refused unauthorized discard leaves the handle fully open for its
+    // legitimate owner to close or resume (ADR-088 §5.3).
+    if continuation.is_closed() {
+        return Ok(Value::Nil);
+    }
+    if continuation.has_owned_obligations() {
+        crate::vm::engine::discard_ownership_check(continuation)?;
+    }
+    let owned = continuation.close_handle();
+    if owned {
+        // 结束尚由它拥有的挂起激活（内到外，恰好一次）。
+        crate::vm::engine::discard_owned_extents(engine, continuation)?;
+    }
+    Ok(Value::Nil)
+}
+
+/// `(with-handler handler thunk)` — ADR-088 §1: the plain-function
+/// installer. `handler` is the first-class value the `(handler …)`
+/// special form builds (a compiled one-thunk closure); installing it
+/// and calling the zero-arg `thunk` is exactly a funcall of that
+/// closure, so the native face adds only the arity/type contract and
+/// delegates — there is no second install surface.
+static WITH_HANDLER_META: NativeMetadata = NativeMetadata {
+    params: &["handler", "thunk"],
+    rest: None,
+    doc: "(with-handler handler thunk) — 安装一等处理器 handler 并调用零参 thunk（ADR-088 §1）。handler 是 (handler clause...) 构造的普通函数值：每次安装重新进入安装点动态环境，处理器身份与操作身份保持稳定。",
+    category: "effects",
+};
+
+/// ADR-088 §1: the ONE arity/type contract for the `with-handler`
+/// operands, shared verbatim by every call entry that recognizes the
+/// primitive — the native body (`with_handler_fn`), and the VM's
+/// same-frame interceptions (exec_call's direct face and
+/// dispatch_call_primitive's funcall/apply face). Validation only:
+/// borrows the operand slice, allocates nothing.
+pub(crate) fn validate_with_handler_operands(args: &[Value]) -> Result<(), EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    if !matches!(args[0], Value::Function(_)) {
         return Err(EvalError::type_error(
-            "symbol or keyword",
+            "a handler value built by the handler form",
             args[0].value_type(),
         ));
     }
-    Ok(Value::Boolean(crate::vm::engine::handles_effect_current(
-        &args[0],
-    )))
+    if !matches!(args[1], Value::Function(_) | Value::NativeFunction(_)) {
+        return Err(EvalError::type_error("zero-arg thunk", args[1].value_type()));
+    }
+    Ok(())
+}
+
+pub fn with_handler_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    validate_with_handler_operands(args)?;
+    funcall_fn(args, engine)
 }
 
 pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -1185,7 +1263,14 @@ pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
 static PERFORM_META: NativeMetadata = NativeMetadata {
     params: &["op"],
     rest: Some("arg ..."),
-    doc: "(perform op arg ...) — raise the effect `op` with arguments, dispatching to the nearest dynamic handle clause. op is a symbol or keyword, evaluated first, then the arguments left to right. The clause receives the resumed value's deliverer k plus the arguments. Equivalent across direct call, #'perform, funcall, and apply. Example: (handle (perform :ask 7) (:on :ask [n] k (* n 2))) => 14.",
+    doc: "(perform op arg ...) — raise the effect `op` with arguments, dispatching to the nearest dynamic handle clause. op is a symbol or keyword, or — as the only argument — a ZOS instance of the kernel Effect root (see make-effect); evaluated first, then the arguments left to right. The clause receives the resumed value's deliverer k plus the arguments (an instance event delivers the instance alone). Equivalent across direct call, #'perform, funcall, and apply. Example: (handle (perform :ask 7) (:on :ask [n] k (* n 2))) => 14.",
+    category: "effects",
+};
+
+static SIGNAL_META: NativeMetadata = NativeMetadata {
+    params: &["condition"],
+    rest: None,
+    doc: "(signal condition) — ADR-088 §2: deliver a condition instance through the instance dispatch with the signal mode. condition must be a ZOS instance of the kernel Effect root (Condition and Error subclasses included); a matched clause (exact instance, class clause by CPL, or &else) receives the instance alone and may resume; unmatched, the signal point evaluates to nil and the dynamic range continues. See also error, which delivers Error-root instances abortively.",
     category: "effects",
 };
 
@@ -1193,23 +1278,131 @@ pub fn perform_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
-    let op = match &args[0] {
-        Value::Symbol(_) | Value::Keyword(_) => args[0].clone(),
-        other => {
-            return Err(EvalError::type_error(
-                "symbol or keyword",
-                other.value_type(),
-            ));
-        }
-    };
+    // ADR-088 §2: same resolution rule as the syntax face — symbol or
+    // keyword ids carry the payload; a kernel-Effect instance must be
+    // the only argument; everything else is the typed refusal. The
+    // native body has no VM state, so the resolved request still rides
+    // the error channel to the nearest VM call site.
+    let (op, payload) = crate::vm::engine::resolve_perform_op(args[0].clone(), args[1..].to_vec())?;
     Err(EvalError::PerformRequest(Box::new(
         crate::error::PerformRequest {
             op,
-            args: args[1..].to_vec(),
+            args: payload,
             span: crate::error::SpanContext::DUMMY,
+            mode: crate::error::DeliveryMode::Perform,
+            root_consult: false,
         },
     )))
 }
+
+/// `(signal condition)` — ADR-088 §2: deliver a condition instance
+/// through the ONE instance dispatch, with the signal delivery mode.
+/// The condition must be a ZOS instance of the kernel `Effect` root
+/// (symbols and keywords are `perform` operation ids, not conditions —
+/// the legacy symbol condition system stays on `signal-condition!`).
+///
+/// The native only MINTS the request: the single selection walk runs in
+/// the VM dispatch that owns the dynamic chain, which reads the mode off
+/// the request — unmatched it delivers `nil` at the signal point and the
+/// dynamic range continues, matched it runs the clause exactly like
+/// `perform`, resumable. No native-side handler probe ever pre-empts
+/// that walk.
+pub fn signal_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    if crate::zos::class::is_lexical_effect_tag(&args[0])
+    {
+        // ADR-088 §2: the signal/error face delivers REAL condition
+        // instances only — a make-effect lexical label is a perform
+        // id (identity tag with a user payload), never a condition.
+        return Err(EvalError::invalid_form(format!(
+            "invalid-effect-id: {} is a make-effect lexical label, not a condition instance (signal delivers an instance of a class under the kernel Effect root)",
+            crate::zos::object::value_short(&args[0])
+        )));
+    }
+    if crate::zos::class::effect_instance_class(&args[0]).is_none() {
+        return Err(EvalError::invalid_form(format!(
+            "invalid-effect-id: {} is not a condition instance (signal delivers a ZOS instance of the kernel Effect root as its only argument)",
+            crate::zos::object::value_short(&args[0])
+        )));
+    }
+    Err(EvalError::PerformRequest(Box::new(
+        crate::error::PerformRequest {
+            op: args[0].clone(),
+            args: Vec::new(),
+            span: crate::error::SpanContext::DUMMY,
+            mode: crate::error::DeliveryMode::Signal,
+            root_consult: false,
+        },
+    )))
+}
+
+pub fn handles_effect_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    // ADR-088 §2: same dispatch rule as `perform` — symbol, keyword, or
+    // a kernel-Effect instance; a class object is a selector, never an
+    // op, so it is refused here too.
+    let op = match &args[0] {
+        value @ (Value::Symbol(_) | Value::Keyword(_)) => value.clone(),
+        value if crate::zos::class::effect_instance_class(value).is_some() => value.clone(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "invalid-effect-id: {} is not an effect operation id (a symbol, a keyword, or an instance of the kernel Effect root)",
+                crate::zos::object::value_short(other)
+            )));
+        }
+    };
+    Ok(Value::Boolean(crate::vm::engine::handles_effect_current(
+        &op,
+    )))
+}
+
+/// `(make-effect [name])` — ADR-088 §2: allocate a fresh lexical effect
+/// tag. The optional name is diagnostics only — matching uses identity —
+/// so every call yields a distinct identity whose display equals every
+/// other label's (`#<Effect>`), and the three id kinds (keyword, symbol,
+/// made label) stay fully independent. The tag is a ZOS instance of the
+/// kernel `Effect` root with the name in its readonly diagnostic slot,
+/// so instance perform/class-clause dispatch sees exactly the shape
+/// ADR-088 §2 prescribes.
+static MAKE_EFFECT_META: NativeMetadata = NativeMetadata {
+    params: &["name"],
+    rest: None,
+    doc: "(make-effect [name]) — 分配一个新的词法效应标签（ADR-088 §2）。名称仅供诊断；匹配用标签身份，两次调用即使同名也是不同身份。关键字、符号与标签身份互相独立。标签是内核 Effect 根的实例，其 name 槽只读。",
+    category: "effects",
+};
+
+pub fn make_effect_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() > 1 {
+        return Err(EvalError::wrong_arg_count_range(0, 1, args.len()));
+    }
+    let name = match args.first() {
+        None | Some(Value::Nil) => Value::Nil,
+        Some(value @ (Value::Symbol(_) | Value::Keyword(_) | Value::String(_))) => value.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "make-effect name is for diagnostics only and must be a symbol, keyword or string, got {}",
+                other.value_type()
+            )));
+        }
+    };
+    let Some(class) = crate::zos::class::effect_root(engine.env()) else {
+        return Err(EvalError::custom(
+            "make-effect requires the bootstrapped kernel Effect root (ADR-088 §2)",
+        ));
+    };
+    let mut instance = crate::value::ZosInstance::new(class);
+    // ADR-088 §2: the mint mark — the ONLY place a lexical label is
+    // born. The header bit, not the class identity, is what separates
+    // a label from a real `(make-instance Effect)`.
+    instance.header.flags = instance.header.flags.with(crate::zos::object::ObjectFlags::EFFECT_TAG);
+    instance.slots.borrow_mut().insert("name".into(), name);
+    Ok(Value::object(Box::new(instance)))
+}
+
 
 // ── Collection Access ──────────────────────────────────────────────
 
@@ -1665,26 +1858,11 @@ pub fn register(env: &Gc<Env>) {
             NativeFn::new("list*", list_star).with_metadata(&LIST_STAR_META),
         )),
     );
-    env.set_fn(
-        "mapcar".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("mapcar", map_fn).with_metadata(&MAPCAR_META),
-        )),
-    );
-
-    // Sequence operations
-    env.set_fn(
-        "map".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("map", map_fn).with_metadata(&MAP_META),
-        )),
-    );
-    env.set_fn(
-        "reduce".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("reduce", reduce_fn).with_metadata(&REDUCE_META),
-        )),
-    );
+    // ADR-087 S6b: map/mapcar/reduce are compiled Zio traversals now
+    // (assets/std/hof.zio, installed by bootstrap::hof::install before
+    // anything resolves them) — no Rust native registers here, so a user
+    // callback is dispatched in the caller's VM frame chain and
+    // perform/resume traverse an outer handle.
     env.set_fn(
         "apply".into(),
         Value::NativeFunction(Arc::new(
@@ -1710,9 +1888,54 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
     env.set_fn(
+        "signal".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("signal", signal_fn).with_metadata(&SIGNAL_META),
+        )),
+    );
+    env.set_fn(
+        "make-effect".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("make-effect", make_effect_fn).with_metadata(&MAKE_EFFECT_META),
+        )),
+    );
+    env.set_fn(
+        "with-handler".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("with-handler", with_handler_fn).with_metadata(&WITH_HANDLER_META),
+        )),
+    );
+    env.set_fn(
+        "resume-with".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("resume-with", resume_with_fn).with_metadata(&RESUME_WITH_META),
+        )),
+    );
+    env.set_fn(
+        "throw-to".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("throw-to", throw_to_fn).with_metadata(&THROW_TO_META),
+        )),
+    );
+    env.set_fn(
+        "discard".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("discard", discard_fn).with_metadata(&DISCARD_META),
+        )),
+    );
+    env.set_fn(
         "%handles-effect?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("%handles-effect?", handles_effect_fn)
+                .with_metadata(&HANDLES_EFFECT_META),
+        )),
+    );
+    // ADR-088 §2: the public `handles-effect?` name — the % spelling
+    // stays as the pre-§2 surface both spellings share one native.
+    env.set_fn(
+        "handles-effect?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("handles-effect?", handles_effect_fn)
                 .with_metadata(&HANDLES_EFFECT_META),
         )),
     );

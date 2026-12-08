@@ -1,0 +1,6 @@
+;; ADR-087 prelude 定制：`(prelude :none)` 之下 `:as` 别名的限定访问
+;; 走 `zio/core` 公开面（角色分离：限定路由可用，裸名字仍被掩码隐藏）。
+;; 输出 2。
+(module m/t (prelude :none) (require [zio/core :as prelude]) (export [f])
+  (defn f [] (prelude/count '(a b))))
+(m/t/f)

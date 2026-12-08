@@ -177,6 +177,7 @@ fn ident_to_value(ctx: &crate::hygiene::IdentCtx) -> Value {
     let role = match ctx.role {
         crate::hygiene::IdentRole::Read => "read",
         crate::hygiene::IdentRole::Template => "template",
+        crate::hygiene::IdentRole::Defsite => "defsite",
         crate::hygiene::IdentRole::Binder => "binder",
         crate::hygiene::IdentRole::Use => "use",
         crate::hygiene::IdentRole::Escape => "escape",
@@ -302,6 +303,12 @@ pub enum NodeKind {
     /// A complex literal `#c(real imag)` (ADR-053): the two REAL parts are
     /// the children, in source order.
     Complex,
+    /// A definition-site binding reference (ADR-087 定义处卫生): the
+    /// hygiene expander's minted private-binding node. The payload is
+    /// the opaque lane key. Bridges only from the expander — a node map
+    /// claiming this kind from user data never validates (the expander
+    /// alone produces it, and `from_value` never fabricates one).
+    DsRef,
 }
 
 impl NodeKind {
@@ -320,6 +327,7 @@ impl NodeKind {
             NodeKind::Char => "char",
             NodeKind::Dotted => "dotted",
             NodeKind::Rational => "rational",
+            NodeKind::DsRef => "dsref",
             NodeKind::Complex => "complex",
         }
     }
@@ -339,6 +347,7 @@ impl NodeKind {
             "char" => NodeKind::Char,
             "dotted" => NodeKind::Dotted,
             "rational" => NodeKind::Rational,
+            "dsref" => NodeKind::DsRef,
             "complex" => NodeKind::Complex,
             _ => return None,
         })
@@ -422,8 +431,8 @@ impl SyntaxNode {
             Sexp::String(s, _) => (NodeKind::String, Some(s.clone()), Vec::new()),
             Sexp::Symbol(s, _) => (NodeKind::Symbol, Some(s.clone()), Vec::new()),
             Sexp::Keyword(k, _) => (NodeKind::Keyword, Some(k.clone()), Vec::new()),
+            Sexp::DsRef(s, _) => (NodeKind::DsRef, Some(s.clone()), Vec::new()),
             Sexp::Char(c, _) => (NodeKind::Char, Some(c.to_string()), Vec::new()),
-            // ADR-053: the exact `n/d` text stays in the node value — the
             // rational is re-parsed on the way out, never run through a
             // float.
             Sexp::Rational(r, _) => (NodeKind::Rational, Some(r.to_string()), Vec::new()),
@@ -507,6 +516,7 @@ impl SyntaxNode {
             NodeKind::String => Sexp::String(text().into(), span),
             NodeKind::Symbol => Sexp::Symbol(text().into(), span),
             NodeKind::Keyword => Sexp::Keyword(text().into(), span),
+            NodeKind::DsRef => Sexp::DsRef(text().into(), span),
             NodeKind::Char => Sexp::Char(text().chars().next().expect("validated character"), span),
             NodeKind::List => Sexp::List(
                 self.children
@@ -722,6 +732,7 @@ impl SyntaxNode {
                         || crate::reader::parse_nonfinite_float_text(text).is_some()
                 }
                 NodeKind::Char => text.chars().count() == 1,
+                NodeKind::DsRef => !text.is_empty(),
                 NodeKind::Symbol => !text.is_empty(),
                 NodeKind::Keyword | NodeKind::String => true,
                 NodeKind::Rational => parse_exact_ratio(text).is_ok(),
@@ -786,6 +797,50 @@ pub fn inspect_source(
     })
 }
 
+/// The public data reading of a syntax tree keeps ORDINARY data: a
+/// definition-site reference (`Sexp::DsRef`, ADR-087) degrades to its
+/// printed marker spelling as a plain symbol. Only the hygiene lowering
+/// and a trusted image mint the opaque token, but `SyntaxNode::from_value`
+/// accepts the kind text from a constructible map — so the public
+/// `syntax->data` must never hand `Sexp::DsRef` back out as a
+/// `Value::DsRef`. The spelling it degrades to is refused at every
+/// read/bind seam, which is exactly the published-expansion display
+/// contract. The private implementation route (the MetaEngine macro
+/// intercept) converts in Rust and keeps the token.
+pub(crate) fn strip_dsrefs_to_spelling(sexp: Sexp) -> Sexp {
+    match sexp {
+        Sexp::DsRef(key, span) => Sexp::Symbol(key, span),
+        Sexp::List(items, span) => Sexp::List(
+            items.into_iter().map(strip_dsrefs_to_spelling).collect(),
+            span,
+        ),
+        Sexp::Vector(items, span) => Sexp::Vector(
+            items.into_iter().map(strip_dsrefs_to_spelling).collect(),
+            span,
+        ),
+        Sexp::Dotted(items, tail, span) => Sexp::Dotted(
+            items.into_iter().map(strip_dsrefs_to_spelling).collect(),
+            Box::new(strip_dsrefs_to_spelling(*tail)),
+            span,
+        ),
+        Sexp::Map(entries, span) => Sexp::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| {
+                    (strip_dsrefs_to_spelling(key), strip_dsrefs_to_spelling(value))
+                })
+                .collect(),
+            span,
+        ),
+        Sexp::Complex(real, imag, span) => Sexp::Complex(
+            Box::new(strip_dsrefs_to_spelling(*real)),
+            Box::new(strip_dsrefs_to_spelling(*imag)),
+            span,
+        ),
+        other => other,
+    }
+}
+
 pub fn register(env: &Gc<crate::env::Env>) {
     use crate::value::{NativeFn, NativeMetadata};
 
@@ -839,7 +894,17 @@ pub fn register(env: &Gc<crate::env::Env>) {
                 let node = SyntaxNode::from_value(&args[0]).ok_or_else(|| {
                     crate::error::EvalError::invalid_form("expected valid syntax node")
                 })?;
-                Ok(Value::from(node.to_sexp()?))
+                // The PUBLIC conversion keeps ordinary data: a
+                // definition-site reference degrades to its printed
+                // marker spelling as a plain symbol. `from_value` accepts
+                // the kind text from a constructible map, so letting
+                // `Sexp::DsRef` through here would let a forged
+                // `{:kind "dsref" …}` mint the opaque `Value::DsRef`
+                // token; the marker symbol it degrades to is refused at
+                // every read/bind seam instead. The private
+                // implementation route (MetaEngine macro intercept)
+                // converts in Rust and keeps the token.
+                Ok(Value::from(strip_dsrefs_to_spelling(node.to_sexp()?)))
             })
             .with_metadata(&SYNTAX_DATA_META),
         )),

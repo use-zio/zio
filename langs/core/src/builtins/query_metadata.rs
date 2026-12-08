@@ -189,7 +189,7 @@ fn object_metadata(object: &dyn ZosObject) -> HashMap<Value, Value> {
             .header
             .flags
             .contains(crate::zos::object::ObjectFlags::CLASS_OBJECT)
-            && matches!(instance.slots.get("__class_name__"), Some(Value::Symbol(name)) if name == &instance.header.class.name)
+            && matches!(instance.slots.borrow().get("__class_name__"), Some(Value::Symbol(name)) if name == &instance.header.class.name)
     }) {
         ("class", "zos")
     } else {

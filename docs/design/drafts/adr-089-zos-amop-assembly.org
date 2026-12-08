@@ -28,8 +28,8 @@
    - *自定义方法组合协议*：=define-method-combination=，允许库定义限定符分组、排序与有效方法构造，遵守独立阶段、预算与版本检查，不得绕过权限或清理边界。
    - *重定义与迁移协议*：衔接 =ADR-068= 事务化 =update-class=，提供 =make-instances-obsolete= 与 =update-instance-for-redefined-class= 协议钩子。
 3. *内置原生基础类守门与快路径位图*：
-   - 内置值类（=Integer=、=Float=、=Rational=、=Complex=、=String=、=Symbol=、=Keyword=、=Cons=、=Vector=、=Map=、=Set=、=Buffer=、=Function=、=Continuation= 等）的**物理存储布局永久锁定**，不可通过元类改写其内存表示或强制小整数装箱；仅允许在白名单策略或用户泛型函数上参与分派。
-   - 每个类与每个 =Layer= 维护**快路径位图（Fast-Path Bitmap）**。只要目标类与当前激活的 =Layer= 均未覆写 =slot-value-using-class= / =set-slot-value-using-class!= / =compute-applicable-methods=，VM 直接走固定槽偏移直读/直写与单态/多态内联缓存（PIC），零额外元协议调用税；一旦挂接自定义元方法，仅精准失效受影响类族的快路径位。
+   - 内置值类（=Integer=、=Float=、=Rational=、=Complex=、=String=、=Symbol=、=Keyword=、=Cons=、=Vector=、=Map=、=Set=、=Buffer=、=Function=、=Continuation= 等）的*物理存储布局永久锁定*，不可通过元类改写其内存表示或强制小整数装箱；仅允许在白名单策略或用户泛型函数上参与分派。
+   - 每个类与每个 =Layer= 维护*快路径位图（Fast-Path Bitmap）*，同时每个泛型函数维护单调递增的*分派失效纪元（=gf_dispatch_epoch=）*。只要目标类与当前激活的 =Layer= 均未覆写 =slot-value-using-class= / =set-slot-value-using-class!= / =compute-applicable-methods=，VM 直接走固定槽偏移直读/直写与单态/多态内联缓存（PIC），零额外元协议调用税；一旦发生基础或层内 =add-method=/=remove-method=、=define-method-combination= 替换或 =ADR-068= =update-class= 事务提交，必须原子递增受影响泛型函数与类族的失效纪元，精准失效快路径位、PIC 缓存与 [[file:adr-093-lisp-native-type-system.org][ADR-093]] 的去虚化站点，同时*在途调用保持进入时钉住的方法表与类版本快照*（与 [[file:../spec/09-objects-zos.org][R-ZOS-06]] / =R-ZOS-07= 一致）。
    - 严禁通过 MOP 元编程获得未授予的宿主能力或原始内存访问。
 
 *** 2. 双轨局部装配：词法静态装配 + 动态 =Layer=（统一打包为 =Assembly=）
@@ -42,9 +42,9 @@
 2. *轨道 B：动态 =Layer= 装配（Context-Oriented AMOP，复用 =ADR-088= 动态上下文）*
    - 通过 =(deflayer Name (SuperLayers...))= 定义一等层对象（支持层继承）；通过 =(defmethod gf qualifier? (specs...) :in LayerName body...)= 将特化方法（含 =:around= / =:before= / =:after= / primary 及元协议钩子）挂入指定 =Layer=，不修改全局基础方法表。
    - 通过 =(with-layers [L1 L2 ...] body...)=（后列优先，同构于嵌套）在当前动态作用域激活层集合；通过 =(without-layers [L1 ...] body...)= 或 =(without-layers :all body...)= 在局部恢复纯净分派。
-   - *与并发和续体一致*：当前激活层集合挂接在 =ADR-088= 的 =Fluid= 动态链上，自动随 Fiber 继承快照与定界续体切片保存与恢复；不影响其他并发 Fiber 或作用域外的任何调用点。
-   - *仅覆写行为，不篡改物理布局*：=Layer= 可覆写泛型方法、槽访问拦截、自定义方法组合与构造包装，但**不得局部修改既有实例的物理槽偏移或类结构版本**（结构变更仍归 =ADR-068= 事务化 =update-class=）。
-   - *O(1) 缓存与零层快路径*：活跃层集合全局 intern 为不可变 =u32= ID（空集合固定为 =0=）。=active_layer_id == 0= 时仅作单条整数判零，零分配直走基础 PIC；非零时方法分派缓存键为 =(active_layer_id, arg_class_versions...)=，仍为 O(1) 命中。
+   - *与并发和续体一致（严格对齐 =ADR-088= =Fluid= 叠放规则）*：当前激活层以增量帧挂接在 =ADR-088= 的 =Fluid= 动态链上。新创建 Fiber 继承创建时刻的冻结快照作为自身底链，后续激活与屏蔽互不污染。定界续体切片*仅携带 Prompt 内部进入的 =with-layers= / =without-layers= 增量帧，不捕获 Prompt 之外的源外层*；在目标点恢复切片时，按次序将切片内的层增量叠放到恢复点当时的目标外链上，切片退出后恢复目标原链。=(without-layers :all body...)= 定义为显式*外层屏蔽屏障帧*：在其动态范围内屏蔽一切外链继承层（其内部新激活的层仍可叠加于清空后的基座之上；若位于切片内，恢复时同样屏蔽恢复点的目标外链）。
+   - *仅覆写行为，不篡改物理布局*：=Layer= 可覆写泛型方法、槽访问拦截、自定义方法组合与构造包装，但*不得局部修改既有实例的物理槽偏移或类结构版本*（结构变更仍归 =ADR-068= 事务化 =update-class=）。
+   - *O(1) 缓存、完整失效合同与零层快路径*：活跃层集合全局 intern 为不可变 =u32= ID（空集合固定为 =0=）。=active_layer_id == 0= 时仅作单条整数判零，零分配直走基础 PIC；非零时方法分派缓存键必须完整包含 =(active_layer_id, gf_dispatch_epoch, arg_class_versions...)=（其中 =gf_dispatch_epoch= 覆盖该 GF 基础方法表、任一层内方法增删及 =MethodCombination= 变更；类版本覆盖 C3 CPL 重定义），仍为 O(1) 命中。=ADR-093= L3 的去虚化与内联站点必须消费同一失效合同；在途调用维持进入时的方法表与类版本快照。
    - *可观测性*：提供 =(active-layers)= 与 =(explain-dispatch gf args...)=（只读反射，不触发用户方法副作用）用于定位生效层与方法组合顺序。
 3. *统一容器 =Assembly=*
    - =(defassembly Name (:syntax [...]) (:layers [...]) (:handlers [...]) (:tags {...}))= 将词法语法装配、动态 ZOS =Layer=、=ADR-088= 一等 =handler= 与 =ADR-090= 外语/DSL tag 展开器打包为可复用的装配单元。
@@ -57,16 +57,25 @@
 | 语义 | Zio ZOS 主面写法 | 默认行为 | =zio/shape/cl= 兼容别名 |
 |---|---|---|---|
 | 裸符号槽 | =x=（等价 =(x)=） | 槽名 =x=，默认可由 =:x= 构造初始化 | 同左 |
-| 惰性默认值 | =:init expr= | 未提供时槽为未绑定（读报 =UninitializedBinding=）；提供时于 =make-instance= 惰性求值 | =:initform= |
-| 构造关键字参数 | =:arg :k= / =:arg [:k1 :k2]= / =:arg nil= | *默认自动推断为 =:<槽名>=*；显式写 =:arg nil= 禁止外部 =make-instance= 传参 | =:initarg= |
-| 声明类型 | =:type T= | 无限制（=Any=）；参与 =ADR-068= diff | =:type= |
-| 槽分配范围 | =:scope :instance= ／ =:scope :class= | 默认 =:instance= | =:allocation= |
-| 读写与必填约束 | =:readonly true= ／ =:required true= | 默认可读写、非必填；=:readonly= 写报类型化错误；=:required= 缺参构造即报类型化错误 | — |
-| 访问器生成 | =:reader fn= ／ =:writer fn= ／ =:accessor fn= | 保留经典命名，默认不生成额外具名函数（统一用 =slot-value= / =set-slot!=） | 保持同名 |
+| 惰性默认值 | =:init expr= | 未提供显式 =:arg= 时在构造期惰性求值；*显式传入匹配 =:arg= 时跳过 =:init= 不求值*；省略 =:init= 且未传参时槽为未绑定（读报 =UninitializedBinding=） | =:initform= |
+| 构造关键字参数 | =:arg :k= / =:arg [:k1 :k2]= / =:arg nil= | *默认自动推断为 =:<槽名>=*；显式写 =:arg nil= 禁止外部 =make-instance= 传参；同槽多同名实参后者覆盖前者 | =:initarg= |
+| 声明类型 | =:type T= | 无限制（=Any=）；参与 =ADR-068= diff 及构造/=set-slot!= 类型校验（=ADR-093=） | =:type= |
+| 槽分配范围 | =:scope :instance= ／ =:scope :class= | 默认 =:instance=；=:scope :class= 跨实例共享同一类版本存储 | =:allocation= |
+| 读写与必填约束 | =:readonly true= ／ =:required true= | 默认可读写、非必填；=:readonly= 仅允许初始绑定，之后 =set-slot!= 及已绑定类共享槽的二次覆写一律报类型化只读错误；=:required= 缺参构造即报类型化错误 | — |
+| 访问器生成 | =:reader fn= ／ =:writer fn= ／ =:accessor fn= | 保留经典命名，默认不生成额外具名函数（统一用 =slot-value= / =set-slot!=）；*显式写出的名字是可调用的*（=:reader f= 绑定读函数、=:writer f= 绑定写函数、=:accessor f= 同时绑定两者，函数槽绑定） | 保持同名 |
+
+*求值次序、类共享槽与失败回滚合同（补齐 =ADR-085= 槽五态）*：
+1. *实例槽（=:scope :instance=）的 =:init= 严格惰性*：=make-instance= 先解析全部传入的 =:arg=（同一 =:arg= 重复出现以后者为准，指向未知槽或 =:arg nil= 槽报类型化错误）；*仅对未获显式 =:arg= 的槽按有效槽声明序求值 =:init=*——若已传入显式实参，该槽的 =:init= 绝不执行（修订 =ADR-085= 决定 5 中“先算默认值再覆盖”的宽松措辞，消除无谓副作用）。任一 =:init= 求值、=:required= 或 =:type= 校验失败时，构造原子失败，不产生半初始化实例，且不向类共享槽提交部分写入。
+2. *类共享槽（=:scope :class=）的初始化、失败回滚与只读守门*：类共享槽存储归属已提交的 =ClassVersion=。其 =:init= 表达式在类完成（=defclass= / =finalize-inheritance=）时*仅求值一次*（或由 =update-class= 迁移函数初始化）；若求值或 =:type= 校验失败，类定义／更新事务原子回滚，不留半初始化类对象或脏共享槽。此后各 =make-instance= 共享该存储且不再重跑 =:init=；若 =make-instance= 显式传入匹配 =:arg=，须通过 =:arg nil=、=:type= 与 =:readonly= 守门（若槽声明 =:readonly true= 且已绑定初值，则构造传参与 =set-slot!= 均报类型化只读错误；未写 =:init= 而初始未绑定时，允许首次合法绑定一次，之后锁定只读）。
+3. *槽五态保持完备*：不存在 → =slot not found=；存在未绑定 → =UninitializedBinding=；=nil= → 正常读出；=:readonly= → 读正常、违约写报类型化错误；受限/被拒 → 读/写报类型化访问拒绝。
+4. *实例身份与别名*（=ADR-087= 决定 3）：每个实例在构造时铸一个唯一运行身份；==Value::Object== 的克隆是 O(1) 共享句柄（同一活对象），因此别名、绑定、闭包捕获共享同一个实例，槽写入对它们全部立即可见。==eq?== 按运行身份比较（对对象自反，异实例为假）。镜像按运行身份 intern（一活实例一节点，图内别名共用一节点）；镜像记录的身份号是该对象的*持久标签*（跨运行的名称），还原时运行身份总是新铸——同一镜像还原两次是两个不同的活对象。
+5. *槽存储作用域翻转：实施保守边界*（=本轮实施取舍，非永久裁决=）：当前 =:scope :instance= ↔ =:class= 的重定义一律被事务拒绝（迁移函数也不能放行）——实例存储进类共享存储需要凭空发明聚合，类共享存储进实例存储需要凭空发明扇出，两者都会静默丢值或造值。拒绝后旧版次原样生效，既有值全部保留；程序需另起槽名重建。*这是「不静默丢值」优先于「转换能力」的保守取舍*：将来若裁决出显式的聚合（多实例 → 一份共享值）与扇出（一份共享值 → 多实例）接口（例如经 =shared-initialize= / =set-slot-value-using-class!= 协议提供），本条应随该裁决改为「默认拒绝 + 显式声明转换方式时允许」，而非固化为永久禁令。
+6. *构造面由最具体定义决定*：槽的构造参数别名以*最具体*的槽定义为准——父类的别名只在子类对该构造面未置一词时继承；子类显式 =:arg nil= 则*封禁*该构造参数，父类的别名不得穿禁令而入；子类显式 =:arg :k= 则以该别名为准。该封禁随镜像持久化，旧镜像缺该字段时按未封禁处理。
+7. *对象循环与共享进入镜像*（=[[file:../zioge.org][zioge]] 承诺的兑现路径）：实例可在自身槽上闭环（=(set-slot! b :next b)=），类共享槽可持有该类实例（Class → Instance → Class）。镜像对这两类边按「先发布节点、填值后再连边」的预留式纪律编码与还原（与环境的 pending fill 同思路），不得生成还原打不开的镜像。
 
 类级选项（位于槽列表之后，可选）支持 =(:metaclass MetaClass)=、=(:default-initargs ...)= 与 =(:doc ...)=（同时继续支持 =ADR-080= 紧邻注释块归附）。
 
-#+BEGIN_SRC zio
+#+BEGIN_SRC zio :eval never
 ;; 最简数据类：自动接受 :x :y 构造参数
 (defclass Point ()
   (x y))
@@ -101,9 +110,9 @@
 
 ** 验收合同要点
 
-1. *AMOP 闭环与快路径*：自定义元类覆写 =slot-value-using-class= / =set-slot-value-using-class!= / =compute-applicable-methods= 生效；未覆写类走直读快路径；基础原生类拒绝物理布局改写。
-2. *槽简写与五态*：裸符号槽自动推断 =:<name>= 构造参数；=:arg nil= 拒绝外部构造传入；=:required true= 缺参拒构造；=:readonly true= 允许读、拒绝 =set-slot!=；=:scope :class= 跨实例共享；=:init= 仍于实例化时惰性求值。
-3. *双轨局部装配*：=with-layers= 内命中层特化方法，作用域外及并行 Fiber 仍命中原实现；=without-layers= 可屏蔽外层；续体捕获与恢复保持捕获时活跃层快照；=explain-dispatch= 准确列出命中层与组合顺序且零副作用。
+1. *AMOP 闭环与快路径失效*：自定义元类覆写 =slot-value-using-class= / =set-slot-value-using-class!= / =compute-applicable-methods= 生效；未覆写类走直读快路径；基础原生类拒绝物理布局改写。缓存热身后分别执行基础与层内增删方法、替换 =MethodCombination= 与 =update-class=，新调用观察新行为且在途调用保持旧版本。
+2. *槽简写、求值次序、类共享槽与五态*：带副作用的 =:init= 在传入显式 =:arg= 时求值次数为 0、缺参时为 1；两个实例共享同一 =:scope :class= 槽且类初始化失败原子回滚；实例初始化失败不留半初始化对象且不污染类共享槽；=:readonly true= 允许初始绑定、拒绝 =set-slot!= 与已绑定类共享槽的二次覆写；完整覆盖五态（不存在 / =UninitializedBinding= / =nil= / 只读 / 被拒）。
+3. *双轨局部装配与续体层叠放*：=with-layers= 内命中层特化方法，作用域外及并行 Fiber 仍命中原实现；覆盖源外层 A + 切片内层 C 在目标外层 B 下恢复（切片内见 B+C，若内含 =without-layers :all= 则屏蔽 B，退出后恢复 B）；=explain-dispatch= 准确列出命中层与组合顺序且零副作用。
 4. *命名规范*：全部新建标准类、效应类、错误类与示例统一遵守缩写全大写规则。
 
 ** 风险与开放问题

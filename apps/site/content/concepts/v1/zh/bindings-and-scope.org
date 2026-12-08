@@ -10,6 +10,8 @@
 
 绑定给值命名。=def= 在当前作用域定义名字，=let= 建立有边界的局部绑定——离开 =let= 的身体，名字与它携带的值一起消失。=set!= 更新最近已有的绑定，不越过作用域边界。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def greeting "hello")
 (def base 3)
@@ -18,9 +20,7 @@
 (let ((greeting "hi")) (set! greeting "modified"))
 (println greeting)
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 hello
 6
@@ -29,15 +29,15 @@ hello
 
 第三行的 =set!= 改写的是 =let= 建立的局部绑定；离开身体后，外层的 =greeting= 原样还在。作用域是词法的：名字在*定义处*的文本环境里解析，不在调用处。内层同名绑定遮蔽外层，但遮蔽只影响自己那层文本。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def who "top")
 (defun greet [] (str "hello " who))
 (println (let [who "inner"] who))
 (println (greet))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 inner
 hello top

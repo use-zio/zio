@@ -184,6 +184,11 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(defmacro name params body...) — 定义编译期宏并返回宏值；按 ADR-044 双装到函数槽与值槽；params 为 (syntax-rules …) 时按规则宏处理。",
     },
     SpecialFormInfo {
+        name: "defsyntax",
+        signature: "name literals clause...",
+        doc: "(defsyntax name literals clause...) — 定义卫生规则宏（ADR-061）：头是保留字，普通宏不能展开它。每个 clause 形如 (pattern template)，按调用点形状匹配后以 template 展开；自由标识符按定义处环境解析（定义处卫生），literals 是字面符号表（通常为空 ()）。参见 zio/shape/cl 的 dolist。",
+    },
+    SpecialFormInfo {
         name: "and",
         signature: "exprs...",
         doc: "(and exprs...) — 短路合取：遇到假值（nil/false）立即返回它；全部为真返回最后一个表达式的值；(and) 为 true。只有最后一个表达式在尾位置。",
@@ -240,8 +245,8 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     },
     SpecialFormInfo {
         name: "try",
-        signature: "body catch-clauses...",
-        doc: "(try body catch-clauses...) — 求值 body 并捕获其错误：(catch type handler...) 按 any/error/symbol-not-found/type-error/wrong-arg-count/division-by-zero 匹配；(catch type e handler...) 同时把错误对象 map（:type/:message）绑定到 e，*error* 始终携带消息字符串；restart 转移不被旧式 catch 截获。",
+        signature: "body catch-clauses... [finally-clause]",
+        doc: "(try body catch-clauses... (finally cleanup...)) — 求值 body 并捕获其错误：(catch type handler...) 按 any/error/symbol-not-found/type-error/wrong-arg-count/division-by-zero 匹配；(catch type e handler...) 同时把错误对象 map（:type/:message）绑定到 e，*error* 始终携带消息字符串；至多一个尾随 (finally cleanup...) 在每次退出时恰好运行一次清理——先匹配 catch，再跑 finally；未捕获错误先跑清理再按原错误传播，清理自身失败以原错误为首合并报告；restart 转移不被旧式 catch 截获。",
     },
     SpecialFormInfo {
         name: "with-handlers",
@@ -294,6 +299,11 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(dynamic-wind before thunk after) — 进入 thunk 前调用 before，以任何方式退出后调用 after；逃逸展开与续延重入都按 extent 处理（WP-06）。仅指令 VM 支持，AST 求值器拒绝。",
     },
     SpecialFormInfo {
+        name: "%with-extent",
+        signature: "options body...",
+        doc: "(%with-extent {:cleanup :once|:each-exit :reentry :allow|:deny :before f :after f} body...) — VM extent 原语（ADR-088 §5.1，ADR-091 §2.3）：选项表为字面 map，:before/:after 是运行期函数；:once 的退出钩子按共享释放令牌至多一次，:deny 在释放后拒绝续体重入（continuation-reentered-released-resource），:each-exit×:deny 在安装前被拒（invalid-extent-option-combination）。仅指令 VM 支持，AST 求值器拒绝。",
+    },
+    SpecialFormInfo {
         name: "perform",
         signature: "op args...",
         doc: "(perform op args...) — 执行受控效果 op，由最近的 handle 作用域处理（ADR-043 S1）；仅指令 VM 支持，AST 求值器拒绝。",
@@ -301,7 +311,12 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "handle",
         signature: "body clauses...",
-        doc: "(handle body clauses...) — 效果处理作用域（ADR-043 S1）：clauses 把 op 符号映射到子句闭包，闭包收到模式参数与 resume 续延；perform 捕获的受限续延到此边界为止。仅指令 VM 支持，AST 求值器拒绝。",
+        doc: "(handle body clauses...) — 效果处理作用域（ADR-043 S1）：clauses 把 op 符号映射到子句闭包，闭包收到模式参数与 resume 续延；perform 捕获的受限续延到此边界为止。支持 ADR-088 §1 新子句形 (op-expr params body...) 与 &result/&else 元子句（&else 至多一次，未命中操作兜底并收到 (op args) 两项）。仅指令 VM 支持，AST 求值器拒绝。",
+    },
+    SpecialFormInfo {
+        name: "handler",
+        signature: "clauses...",
+        doc: "(handler clause...) — 构造一等处理器值（ADR-088 §1）：构造时依书写序在构造点词法环境求值各 op-expr 一次，记录子句闭包；结果为单 thunk 闭包，(with-handler h thunk) 或 (funcall h thunk) 安装并调用，可复用。子句形如 (op-expr params body...)，局部函数槽 resume 恢复，#'resume 取一等续体句柄；&result/&else 元子句与 (handle ...) 共用同一子句面与分派语义。仅指令 VM 支持，AST 求值器拒绝。",
     },
 ];
 

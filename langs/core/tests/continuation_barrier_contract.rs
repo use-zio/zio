@@ -27,21 +27,10 @@ use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::value::{NativeFn, Value};
-use zio_core::{Capability, CapabilitySet, Session, SessionDefaults};
+use zio_core::{Capability, CapabilitySet};
 
 fn context() -> EvalContext {
     bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap")
-}
-
-fn session() -> Session {
-    Session::new(CapabilitySet::empty(), SessionDefaults::default())
-}
-
-fn escaping_session() -> Session {
-    Session::new(
-        CapabilitySet::with(Capability::ContinuationEscape),
-        SessionDefaults::default(),
-    )
 }
 
 /// The rs host's callback face: a host native that re-enters Zio with
@@ -357,27 +346,60 @@ fn the_apply_builtin_is_an_invoke_point() {
 }
 
 // ── gate 3 stays independent of the exception (ADR-079 §9.4) ────────
+//
+// All three cases below share the REAL host fixture from this file:
+// `host_capture_native()` installed by `host_context()`. A native called
+// from Zio runs inside a `:host-callback` barrier domain (eval.rs:1016,
+// engine.rs:3749), so the `call-cc` captured by the closure handed to
+// `host-capture` really carries a gate-1 mark. The old `(car (map ...))`
+// proxy is void after ADR-087 S6b: `map`/`reduce` moved into compiled Zio
+// traversals (`src/hof.rs`, `assets/std/hof.zio`) whose callback is
+// dispatched in-frame — no native boundary, no mark, gate 2 vacuous.
+
+/// Publish the session's `ContinuationEscape` bit for a bare-context run.
+/// `harness::barrier_escape` does exactly this for a `Session` whose
+/// capability set holds the bit; a raw `EvalContext` has no harness, so
+/// the test performs the same publication and restores it afterwards.
+fn grant_escape() -> bool {
+    let capabilities = CapabilitySet::with(Capability::ContinuationEscape);
+    barrier::set_escape_allowed(capabilities.contains(Capability::ContinuationEscape))
+}
+
+/// Capture inside the real host-callback domain, store the continuation
+/// in a cell, then invoke it from a LATER top-level form — a cross-run,
+/// out-of-domain re-entry.
+const LATER_RUN_IN_HOST_FACE: &str = r#"(def k (make-cell nil))
+   (host-capture (fn [] (cell-set! k (call-cc (fn [c] c)))))
+   (funcall (cell-get k) :late)"#;
+
+/// Same discrimination, but the invoke is in the SAME top-level form: the
+/// ownership check must pass, leaving only gate 2. Resuming the captured
+/// frame re-enters the callback body, so the form's value is the delivered
+/// `:late` — observable evidence that the transfer actually happened.
+const SAME_RUN_IN_HOST_FACE: &str = r#"(do (def k (make-cell nil))
+     (host-capture (fn [] (call-cc (fn [c] (cell-set! k c)))))
+     (funcall (cell-get k) :late))"#;
 
 /// Without the exception, a continuation captured inside a barrier
 /// domain and invoked from a LATER run is refused by the barrier (gate
 /// 2) — the ownership check would have refused it too (gate 3).
 #[test]
 fn a_later_run_reentry_is_refused_without_the_exception() {
-    let s = session();
-    let result = s.eval(
-        "barrier-later-run",
-        r#"(def saved nil)
-           (def probe (car (map (fn [x] (call-cc (fn [c] (do (set! saved c) x)))) [1])))
-           (if (= probe 1) (funcall saved :resumed) nil)"#,
-    );
-    let error = result
-        .error
-        .as_ref()
-        .expect("the out-of-domain re-entry must be refused");
+    let ctx = host_context(host_capture_native());
+    let error = bytecode::run_source(&ctx, "barrier-later-run", LATER_RUN_IN_HOST_FACE)
+        .expect_err("the out-of-domain re-entry must be refused");
     let message = format!("{error}");
     assert!(
         message.contains("continuation barrier"),
         "the barrier must refuse it: {message}"
+    );
+    assert!(
+        message.contains(":host-callback"),
+        "the refusal must name the host-callback face: {message}"
+    );
+    assert!(
+        matches!(error, EvalError::ContinuationBarrier { .. }),
+        "the refusal must be the typed barrier variant"
     );
 }
 
@@ -386,17 +408,11 @@ fn a_later_run_reentry_is_refused_without_the_exception() {
 /// with the ownership refusal's own message (ADR-079 §9.4).
 #[test]
 fn the_capability_exception_does_not_lift_the_ownership_check() {
-    let s = escaping_session();
-    let result = s.eval(
-        "barrier-later-run-escaped",
-        r#"(def saved nil)
-           (def probe (car (map (fn [x] (call-cc (fn [c] (do (set! saved c) x)))) [1])))
-           (if (= probe 1) (funcall saved :resumed) nil)"#,
-    );
-    let error = result
-        .error
-        .as_ref()
-        .expect("the cross-run invoke must still be refused");
+    let ctx = host_context(host_capture_native());
+    let previous = grant_escape();
+    let result = bytecode::run_source(&ctx, "barrier-later-run-escaped", LATER_RUN_IN_HOST_FACE);
+    barrier::set_escape_allowed(previous);
+    let error = result.expect_err("the cross-run invoke must still be refused");
     let message = format!("{error}");
     assert!(
         message.contains("continuation escaped its run"),
@@ -408,20 +424,20 @@ fn the_capability_exception_does_not_lift_the_ownership_check() {
     );
 }
 
-/// The exception's positive: with the session capability granted, the
-/// host face may re-enter a continuation captured inside its callback
-/// domain (ADR-079 §9.4).
+/// The exception's positive: with the capability granted, the host face
+/// may re-enter a continuation captured inside its callback domain, as
+/// long as the invoke stays in the SAME run (ADR-079 §9.4).
 #[test]
 fn the_capability_exception_allows_the_out_of_domain_reentry() {
-    let s = escaping_session();
-    let result = s.eval(
-        "barrier-escaped",
-        "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (funcall k :late))",
-    );
-    assert!(
-        result.error.is_none(),
-        "the granted exception must allow the re-entry: {:?}",
-        result.error
+    let ctx = host_context(host_capture_native());
+    let previous = grant_escape();
+    let result = bytecode::run_source(&ctx, "barrier-escaped", SAME_RUN_IN_HOST_FACE);
+    barrier::set_escape_allowed(previous);
+    let value = result.expect("the granted exception must allow the re-entry");
+    assert_eq!(
+        value,
+        Value::Keyword("late".into()),
+        "the re-entry must resume at the capture with the delivered value"
     );
 }
 

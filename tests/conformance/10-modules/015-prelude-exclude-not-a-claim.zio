@@ -1,0 +1,8 @@
+;; ADR-087 prelude 定制：`:exclude` 不是声明——排除 prelude 的 count
+;; 之后，另一模块的显式 `:refer [count]` 照常落入模块槽并胜出
+;; （遮蔽优先级：显式 :refer > prelude）。
+(module m/s (export [count])
+  (defn count [x] 7))
+(module m/t (prelude :exclude [count]) (require [m/s :refer [count]]) (export [f])
+  (defn f [] (count '(a b))))
+(m/t/f)

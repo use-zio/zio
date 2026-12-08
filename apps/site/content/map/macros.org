@@ -8,6 +8,7 @@
 
 宏是接收代码、返回代码的函数，在求值前展开。新控制结构、新记法、编译期计算都以普通函数书写：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro unless [test body]
   (list 'if test nil body))
@@ -16,6 +17,10 @@
 
 (defmacro swap! [syntax-rules ...])  ;; syntax-rules 形式:模式匹配式宏
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+#<macro swap! (syntax-rules ...)>
+#+END_EXAMPLE
 
 * 设计思路
 

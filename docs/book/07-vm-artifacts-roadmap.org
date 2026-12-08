@@ -21,7 +21,7 @@
 
 ** 7.1.1 为什么收敛到 18 核心特殊形式与唯一 VM（v0.1 目标预期设计，M1 收口）
 
-探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来沉重的三倍维护税。=v0.1.0= 将核心特殊形式从现行 *59 项*（主分发表 56 项，总计 59 项）精准压至 *18 项*（移出 41 项），确立自举编译器 + 字节码 VM 为唯一 100% 语义权威面：
+探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来沉重的三倍维护税。=v0.1.0= 将核心特殊形式从现行 *59 项*（主分发表 57 项，总计 59 项）精准压至 *18 项*（移出 41 项），确立自举编译器 + 字节码 VM 为唯一 100% 语义权威面：
 
 | 分组 | 数量 | 18 个冻结核心特殊形式 |
 |---|---|---|
@@ -87,16 +87,17 @@ app.zioge (ZIP)
 
 注意：运行脚本直接传文件路径或 =-=（标准输入），*没有* 单独的 =zio run= 子命令；=zio check= 是 =zio pkg check= 的顶层简写。
 
-| 场景 | 命令示例 | 说明 |
-|---|---|---|
-| 交互式 REPL | =zio= | 支持 =*1= / =*2= / =*3= / =*e= 与 =(help 'sym)= / =(apropos "str")= |
-| 执行脚本或 stdin | =zio script.zio= / =zio -= | 可附 =--lib-dir DIR=、=--grant argv,exit=、=--depth-limit N= |
-| 零权限有界评估 | =zio --entry main --step-limit 50000 --timeout-ms 5000 script.zio= | 适用于沙箱候选运行，可加 =--emit-framed= 输出 NDJSON 信封 |
-| 编译与打包 | =zio compile app.zio -o app.zioc= / =zio build app.zio --target browser -o app.html= | 支持 =native= / =browser= / =wasm-wasi= |
-| 镜像生命周期 | =zio image save|inspect|check|prepare|run ...= | 严格分离检查、准备与运行阶段 |
-| 包管理 | =zio pkg init|check|add|install|verify|pack= | 亦支持顶层简写 =zio check= / =zio install --frozen= |
-| 格式化与 LSP | =zio fmt --check= / =zio lsp= / =zio version --json= | 携带真实构建身份信息（ADR-049） |
+| 场景             | 命令示例                                                                         | 说明                                                       |
+|------------------+----------------------------------------------------------------------------------+------------------------------------------------------------|
+| 交互式 REPL      | =zio=                                                                              | 支持 =*1= / =*2= / =*3= / =*e= 与 =(help 'sym)= / =(apropos "str")=    |
+| 执行脚本或 stdin | =zio script.zio= / =zio -=                                                           | 可附 =--lib-dir DIR=、=--grant argv,exit=、=--depth-limit N= |
+| 零权限有界评估   | =zio --entry main --step-limit 50000 --timeout-ms 5000 script.zio=                 | 适用于沙箱候选运行，可加 =--emit-framed= 输出 NDJSON 信封    |
+| 编译与打包       | =zio compile app.zio -o app.zioc= / =zio build app.zio --target browser -o app.html= | 支持 =native= / =browser= / =wasm-wasi=                          |
+| 镜像生命周期     | =zio image save/inspect/check/prepare/run ...=                                     | 严格分离检查、准备与运行阶段                               |
+| 包管理           | =zio pkg init/check/add/install/verify/pack=                                       | 亦支持顶层简写 =zio check= / =zio install --frozen=            |
+| 格式化与 LSP     | =zio fmt --check= / =zio lsp= / =zio version --json=                                   | 携带真实构建身份信息（ADR-049）                            |
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】语言内一等自省：documentation / describe-symbol / apropos 随时可查
 (println
@@ -106,6 +107,11 @@ app.zioge (ZIP)
 ;; 预期 stdout:
 ;; [true true true]
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true true true]
+#+END_EXAMPLE
 
 * 7.4 演进蓝图：=v1.0= 全栈生态与 =v2.0= 零 Rust 完全自举
 

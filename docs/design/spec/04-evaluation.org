@@ -95,17 +95,13 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 验证用例：tests/conformance/04-evaluation/001-letstar-sequential.zio（=y= 看到 =x=）
 - 相关决定：[[../adrs.org][ADR-051]]
 
-*** R-EVAL-07 已知文档偏差：book 的绑定顺序表述
+*** R-EVAL-07 已知文档偏差：book 的绑定顺序表述（已废止）
 
-- 级别：未定义
-- 正文：docs/book/syntax-reference.org:70 称 =let= 与 =let*= 「两者当前均
-  顺序绑定」，与实现（R-EVAL-05 并行）冲突。以本规范与 ADR-051 为准，
-  book 待修正；登记见 [[00-conventions.org]] 已知文档偏差 D1。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/letloop.rs:18-23、:56-66
-- 合同测试：bindings_semantics_contract.rs:73（let 并行）、:87（let* 顺序）
-- 验证用例：tests/conformance/04-evaluation/002-let-parallel-bindings.zio
-- 相关决定：[[../adrs.org][ADR-051]]
+- 级别：未定义（已废止条目）
+- 正文：本条曾登记 docs/book/syntax-reference.org 把 =let= 与 =let*=
+  写成「两者当前均顺序绑定」的文档偏差；该书现已改为「let 并行、
+  let* 顺序绑定（ADR-051）」并附并行示例，偏差失效。按 00 章规则
+  保留编号不重用；绑定语义见 R-EVAL-05／R-EVAL-06。
 
 *** R-EVAL-08 loop 与 recur
 
@@ -186,37 +182,47 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-044]]（L1 增补注）
 
-*** R-EVAL-12 defn 与 defun 的命名空间
+*** R-EVAL-12 defn 与 defun 的命名空间（随 ADR-087 修订）
 
 - 级别：必须
-- 正文：=(defn name params body…)= 绑定*值槽*（名称既可作为值也可在头位
-  调用）；=(defun name lambda-list body…)= 绑定*函数槽*——其值不在值
-  命名空间，必须以 =#'name= / =(function name)= 读取（ADR-044 Lisp-2）。
-  两者都接受多 arity 子句与两种参数表形态。头位调用解析见 R-EVAL-14。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/bindings.rs:38-76（defn → env.set）、:190-230（defun → env.set_fn）
-- 合同测试：lisp2_contract.rs；lambda_list_contract.rs
+- 正文：=(defn name params body…)= 与 =(defun name lambda-list
+  body…)= 绑定*函数槽*——defn 是 defun 的永久拼写别名，不是 Lisp-1
+  兼容形态，两者共享同一槽位与多 arity 分派，都接受多 arity 子句与
+  两种参数表形态。函数绑定不在值命名空间：头位直接调用（严格
+  Lisp-2，见 R-EVAL-14），把函数作为值传递须写 =#'name=；=set!= 对
+  函数槽名类型化拒绝。0.7.x 早期「defn 写值槽」的基线已被
+  [[../adrs.org][ADR-087]] 决定 1 取代；本条按规则保留原 ID，语义随
+  其修订。头位调用解析见 R-EVAL-14。
+- 适用：core，全版本（函数槽绑定随 ADR-087 Phase 1 生效）
+- 实现锚点：langs/core/src/special/bindings.rs:45-85（do_defn →
+  set_fn）、:251-297（do_defun → set_fn）
+- 合同测试：lisp2_pure_contract.rs::defn_and_defgeneric_install_function_slot_bindings；
+  lisp2_contract.rs；lambda_list_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org][ADR-059]]（统一待迁移）
+- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org][ADR-087]]（决定 1）
 
 *** R-EVAL-13 function / #' 解析顺序
 
 - 级别：必须
-- 正文：=(function x)=（读作 =#'x=）按序解析：词法函数槽链 → 词法值槽
-  （defn 名保持可引用）→ 限定模块名 → 引擎根环境。全部未中：若 x 是
-  特殊形式名则给出带内省提示的 =symbol-not-found= 类错误（特殊形式不在
-  槽中，没有函数值）；其余解析未中是 =symbol-not-found= 类错误（文案
-  统一 "symbol not found"）。=(function (fn …))= 求值该 lambda；
-  =function= 作用于其他 list 形态是 invalid form。
+- 正文：=(function x)=（读作 =#'x=）只读*函数命名空间*——词法函数槽链
+  → 引擎根函数槽 → 限定模块函数名 → wasm 符号（ADR-087 摘除值槽
+  回退）。全部未中：若 x 是特殊形式名则给出带内省提示的
+  =symbol-not-found= 类错误（特殊形式不在槽中，没有函数值）；其余
+  解析未中是 =symbol-not-found= 类错误（文案统一 "symbol not
+  found"）。值槽中的函数值（含 =def= 绑定的函数值）不能作 =#'=
+  引用，须 =funcall=/=apply= 调用。=(function (fn …))= 求值该
+  lambda；=function= 作用于其他 list 形态是 invalid form。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/bindings.rs:238-292（do_function；特殊形式提示 :261-267、统一文案 :268-270）
-- 合同测试：lisp2_contract.rs；reader_dispatch_contract.rs::known_dispatch_still_reads（#' 读法）
+- 实现锚点：langs/core/src/special/bindings.rs:303-346（do_function；
+  特殊形式提示 :316-322、统一文案 :323 起）
+- 合同测试：lisp2_pure_contract.rs；lisp2_contract.rs；
+  reader_dispatch_contract.rs::known_dispatch_still_reads（#' 读法）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]；[[../adrs.org][ADR-059]]（调用回退待裁决）
+- 相关决定：[[../adrs.org][ADR-044]]；[[../adrs.org][ADR-087]]（决定 1，取代 ADR-059 的值槽回退过渡）
 
 *** R-EVAL-14 flet / labels 与求值边界
 
-- 级别：必须；头位严格 Lisp-2 段为「已裁决·落地中」（[[../adrs.org][ADR-072]]，实现已集成待合并）
+- 级别：必须（头位严格 Lisp-2 已落地：[[../adrs.org][ADR-072]] 判词，ADR-087 Phase 1 摘除值槽豁免）
 - 正文：=(flet ((name params body…) …) body…)= 把闭包绑入子作用域的
   *函数槽*，闭包捕获*外层*作用域（兄弟与自身在 flet body 中不可见）；
   =labels= 的闭包捕获 labels 自己的作用域（自身与相互递归可见）。
@@ -229,12 +235,11 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   该值并指引 =(funcall name …)=（错误形态 =HeadValueHint=，catch 类别
   与 =FunctionHint= 同族 =symbol-not-found=）。词法遮蔽与宏展开内的
   头位解析同一条款；=#'= 读法语义不变（ADR-059）。
-  *当前实现（落地中）*：解析分三层——①*词法帧*层值绑定 → 类型化
-  拒绝（不再落到外层命名空间）；②*全局层*值槽 → 仅当该值**可调用**
-  （函数/native/宏/续体/ZOS 对象）时可头位调用，否则同一条类型化
-  拒绝；③限定模块 → wasm 符号 → 未命中。保留第②层是为等
-  [[../adrs.org][ADR-059]] 决定 1（defn 迁入函数命名空间）——届时
-  全局层只剩非可调用值，该层随之收紧为纯拒绝，条款正文即最终语义。
+  *实现（已落地）*：ADR-087 Phase 1 摘除全局层值槽可调用豁免——
+  词法帧层与全局层的值绑定一视同仁：头位查不到函数而值槽存在同名
+  值时报 =HeadValueHint= 类型化拒绝，值可调用与否不再放行；其后
+  依次限定模块 → wasm 符号 → 未命中。上段「头位严格 Lisp-2」即
+  现行语义。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/special/bindings.rs:388-405（flet/labels）、:302-383（do_flet_labels）；special/mod.rs:42-68（分发先于调用）；langs/core/src/eval.rs（头位严格解析）；langs/core/src/vm/engine.rs（VM 面头位解析）；langs/core/src/error.rs（HeadValueHint）
 - 合同测试：lisp2_contract.rs（flet/labels 函数槽面）；lisp2_strict_head_contract.rs（头位严格 Lisp-2 19 测：头位函数 / 值槽 × funcall / 同名值槽提示 / 宏展开内头位 / #' 与遮蔽）
@@ -280,9 +285,14 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   =defsyntax=/=module=/=require=/=export=/=handler=（ADR-088 将 =handle=
   换为构造一等处理器的 =handler=，总数仍为 18，保留 =handle= 作等义内联语法）；其余移出为普通内置函数
   或 =zio/core= 宏，解构与语法糖收敛至展开层单点完成。
-- 适用：core 1.0（判词；0.7.x 现状见 R-EVAL-12..14）
-- 实现锚点：待落地（langs/core/src/builtins/*.rs、eval.rs、special/*、vm/engine.rs、assets/std/core.zio、assets/compiler/compiler.zio）
-- 合同测试：待补合同（lisp2_pure_contract.rs + core_special_forms_contract.rs）
+- 适用：core 1.0（判词；决定 1 的 Phase 1 已落地，现行基线见 R-EVAL-12..14）
+- 实现锚点：Phase 1 已落地（langs/core/src/eval.rs:408-439 eval_head
+  严格 Lisp-2、langs/core/src/special/bindings.rs、
+  langs/core/src/vm/engine.rs、assets/std/core.zio、
+  assets/compiler/compiler.zio）；核心特殊形式收敛 18 个仍待落地
+- 合同测试：lisp2_pure_contract.rs（bootstrap/VM 双面，Phase 1：函数槽、
+  线程宏 =(call f)=、HOF =#'=、模块双槽、pending =#'=、flet 槽不可
+  =set!=）；core_special_forms_contract.rs 待补
 - 相关决定：[[../adrs.org][ADR-087]]（决定 1、7）；[[file:../adrs.org::#adr-088][ADR-088]]；[[../adrs.org][ADR-072]]
 
 * 待裁决与待核实

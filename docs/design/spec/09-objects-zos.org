@@ -112,20 +112,24 @@
 - 验证用例：待补用例
 - 相关决定：[[../zos-spec.org]]（反射）
 
-*** R-ZOS-05 槽写入（不存在，已知缺口）
+*** R-ZOS-05 槽写入（已落地）
 
-- 级别：未定义（现状记录 + 已知缺口）
-- 正文：现行公开面*没有槽写入原语*：=setf=、=set-slot-value=、
-  =with-slots= 均不存在（实测 =symbol not found=）；实例槽只能在
-  =make-instance= 时给初值、之后只读。这不是「不可变语义」的裁决
-  （[[../zos-spec.org]]：身份不因槽变化而改变、元类可扩展槽解释），
-  而是内建缺口。槽写入协议（setf 展开？slot-value 泛化？）待裁决，
-  不得把「当前只读」写进依赖它的程序。
-- 适用：core 0.7.x（现状）
-- 实现锚点：langs/core/src/builtins/zos_access.rs:377-441（注册面无写入项）
-- 合同测试：无（缺口不钉）
+- 级别：必须（基线已落地；[[../adrs.org::#adr-089][ADR-089]]，完整 =setf= / =with-slots= 仍待裁决）
+- 正文：公开槽写入原语 =(set-slot! instance slot value)= 已落地（ADR-089）：
+  写入后*返回被写入的实例*。=Value::Object= 的克隆是 O(1) 共享句柄
+  （ADR-087 决定 3：ADR-031 决定 5 的「匿名深拷贝」克隆规则退役），所以写入对同一活对象的
+  每一个别名、绑定与闭包捕获都立即可见，=(set-slot! c :x 1)= 无需把结果
+  重新绑定。实例槽写入该实例，=:scope :class= 共享槽写入声明版次
+  （ClassVersion）的共享存储（跨实例可见）；槽不存在报 =slot not found=；
+  =:readonly true= 的槽在初始绑定（构造实参／类完成 =:init=；未写 =:init=
+  的共享槽允许首次绑定一次）之后拒绝 =set-slot!= 与构造覆写，报类型化
+  =read-only= 错误（可按 =type-error= 捕获）。
+  =setf= 泛化位置与 =with-slots= 仍不存在；不得把「当前只读」写进依赖它的程序。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/builtins/zos_access.rs（set_slot_fn 注册与 make-instance 的共享槽守门）；langs/core/src/zos/class.rs（write_instance_slot / readonly_slot_error / read_instance_slot 的作用域分派）
+- 合同测试：langs/core/tests/zos_contract.rs（set_slot_*、readonly_*、class_scope_*）；langs/core/tests/update_class_contract.rs（三面一致性）
 - 验证用例：待补用例
-- 相关决定：[[../zos-spec.org]]:80（协议族待裁决）；已由 [[../adrs.org::#adr-089][ADR-089]] 裁决补齐 =set-slot!= 与槽协议（见 R-ZOS-10，待落地）
+- 相关决定：[[../zos-spec.org]]:80（协议族待裁决）；[[../adrs.org::#adr-089][ADR-089]]（=set-slot!= 与槽协议，见 R-ZOS-10）
 
 *** R-ZOS-06 类重定义：事务化提交与惰性迁移
 
@@ -173,24 +177,21 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-081]]（AMOP 开放）
 
-*** R-ZOS-08 类型判定入口与槽协议五态（已裁决·落地中）
+*** R-ZOS-08 类型判定入口与槽协议五态（已裁决·基线已落地，渐进类型与槽写入见 R-ZOS-10 / R-ZOS-11）
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-085]]，Wave D 第四项）
+- 级别：必须（基线已落地 [[../adrs.org][ADR-085]]；决定 1、2、7、9 已由 [[../adrs.org::#adr-093][ADR-093]] 修订，只读写入与 =:init= 惰性跳过由 [[../adrs.org::#adr-089][ADR-089]] 补齐）
 - 正文：*类型判定入口唯一*——判断「值是否属于某类型」只有两个合法
   入口：①类身份 + 继承链（is-a：值所属类等于目标类，或其 C3 继承链
-  含目标类）；②协议/结构兼容（未来形态，Tier1 不引入）。Zio 是动态
-  类型语言：不引入静态类型系统，**不引入静态返回类型**，条件表达式
-  的分支类型不参与判定——分支返回不同类的值合法且不报错。*槽协议
+  含目标类）；②行为协议（=defprotocol= / =satisfies?=——0.8.x Tier1 基线未引入，M1 起随 R-ZOS-11 / ADR-093 正式启用，不得与 =is-a= 混用）。
+  *动态基底与渐进演进*：0.8.x 基线为纯动态类型，无静态返回类型，条件表达式
+  的分支类型在无声明约束时仍允许返回不同类的值；M1–M4 起通过 R-ZOS-11（ADR-093）
+  叠加零语法侵入的一等类型代数、可选渐进静态检查与编译器特化（默认 =typecheck :off=，动态基底不变）。*槽协议
   五态*：不存在 → 读报类型化错误 =slot not found=；**存在未绑定** →
   读得 =UninitializedBinding{name, definition_site}=（与
   [[../adrs.org][ADR-062]] 同族形态——未绑定不是一个值，故不给 nil）；
-  nil → 正常读出；只读 → 读正常、写报类型化错误（载体未达：Tier1 无
-  写入口，随写入口落地兑现）；被拒 → 读报类型化错误（载体未达：
-  Tier1 无槽级授权设施）。*initform* 在**实例创建时**求值（不在定义
-  时——定义时求值会让类定义产生副作用）；求值失败 → 构造失败，不留
-  半初始化实例。*initarg 覆盖次序*：initarg 优先于 initform；同一
-  initarg 重复出现 → 后者覆盖前者；initarg 指向不存在的槽 → 类型化
-  错误。
+  nil → 正常读出；只读 → 读正常、写报类型化错误（=set-slot!= 已随 R-ZOS-10 落地兑现）；被拒 → 读报类型化错误（载体未达，随槽级授权设施兑现）。
+  *initform / :init 与 initarg / :arg*：实例槽默认式在**实例创建时**求值（不在定义
+  时），求值失败 → 构造原子失败，不留半初始化实例；同一 initarg 重复出现 → 后者覆盖前者；initarg 指向不存在的槽 → 类型化错误。按 R-ZOS-10（ADR-089），显式传入匹配 =:arg= 时跳过 =:init= 不求值（消除无谓副作用），=:scope :class= 类共享槽的 =:init= 在类完成时仅求值一次且失败原子回滚。
 - 适用：core 0.8.x
 - 实现锚点：langs/core/src/zos/object.rs（SlotDefinition 的未绑定表示与契约注释）；langs/core/src/builtins/zos_access.rs（slot_value_fn 的未绑定读法）；langs/core/src/special/zos_forms.rs（do_defclass 解析 initform、make_instance 求值与覆盖次序）
 - 合同测试：待补合同（新建 type_hierarchy_contract.rs 七条）
@@ -224,44 +225,84 @@
   =slot-value-using-class= / =set-slot-value-using-class!=）、泛型分派、
   自定义方法组合（=define-method-combination=）与衔接 ADR-068 的重定义迁移
   五大可定制泛型元协议族。内置基础值类锁定物理布局不可改写；类与 =Layer=
-  维护快路径位图，未覆写自定义元方法时走固定偏移直读与 PIC。
+  维护快路径位图，泛型函数维护单调 =gf_dispatch_epoch=，未覆写自定义元方法
+  时走固定偏移直读与 PIC，基础/层内方法增删、组合替换或类重定义均原子失效
+  快路径、PIC 与 R-ZOS-11 去虚化站点，在途调用保持进入时快照。
   *双轨局部装配（=Assembly=）*：编译期词法装配 =(with-syntax ...)= 负责局部
   =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器（零运行期开销，不引入全局可
   变 =*readtable*=）；运行期动态 =Layer=（=deflayer= / =defmethod ... :in L=
-  / =with-layers= / =without-layers=）挂接在 ADR-088 =Fluid= 动态链上，活跃
-  层集合全局 intern 为 =u32= ID（空层 =0= 走原快路径，非零按 =(layer_id,
-  class_versions...)= 命中 O(1) 缓存），仅覆写行为不篡改实例物理布局；
+  / =with-layers= / =without-layers=）以增量帧挂接在 ADR-088 =Fluid= 动态链上
+  （定界切片仅携带 Prompt 内层增量并叠放于恢复点目标外链，=without-layers :all=
+  为外层屏蔽屏障帧；活跃层集合全局 intern 为 =u32= ID，空层 =0= 走原快路径，
+  非零按 =(active_layer_id, gf_dispatch_epoch, arg_class_versions...)= 命中 O(1)
+  缓存），仅覆写行为不篡改实例物理布局；
   =(defassembly ...)= / =(with-assembly ...)= 统一打包语法、=Layer=、ADR-088
   =handler= 与 tag 展开器；提供 =(active-layers)= 与只读 =(explain-dispatch
   gf args...)=。
-  *精简槽语法*：支持裸符号槽 =x=、=:init=（惰性默认值）、=:arg=（默认自动推
-  断为 =:<槽名>=，=:arg nil= 显式禁止外部构造传参）、=:scope :instance|:class=、
-  =:readonly true=、=:required true=、=:type T=，并保留 =:reader=/=:writer=/
-  =:accessor= 经典命名；支持 =(:metaclass ...)= 类选项；旧拼写 =:initarg=/
-  =:initform=/=:allocation= 收口至 =zio/shape/cl=。
+  *精简槽语法与求值合同*：支持裸符号槽 =x=、=:init=（实例槽仅缺 =:arg= 时严格
+  惰性求值，显式传入 =:arg= 则跳过 =:init=；=:scope :class= 类共享槽在类完成时仅
+  求值一次，失败原子回滚）、=:arg=（默认自动推断为 =:<槽名>=，=:arg nil= 显式
+  禁止外部构造传参）、=:scope :instance|:class=、=:readonly true=（允许初始绑定，
+  拒绝后续 =set-slot!= 与已绑定类共享槽二次覆写）、=:required true=、=:type T=，
+  并保留 =:reader=/=:writer=/=:accessor= 经典命名；支持 =(:metaclass ...)= 类选项；
+  构造失败原子回滚不留半初始化实例；旧拼写 =:initarg=/=:initform=/=:allocation=
+  收口至 =zio/shape/cl=。
+  *类共享槽的事务迁移与版本可见性*（ADR-089 决定 3 × ADR-068）：
+  =:scope :class= 槽的存储归属声明它的已提交 ClassVersion（每版次一份）；
+  =update-class= 提交时新版本存储一次播种——该槽的迁移函数在提交点对旧共享值
+  运行一次（可校验迁移），无迁移函数的不变槽旧值原样保留，否则求值新 =:init=；
+  任一环节失败则整个事务拒绝回滚，旧版次及其共享存储原样生效。提交后新调用
+  （=slot-value=／=make-instance=）读新版次存储，在途调用按 ADR-068 钉住的
+  旧版次读旧存储；实例惰性迁移不迁移共享值（共享槽不进实例槽表）。
+  =:required true= 语义：槽必须获得显式构造实参（=:init= 默认值不满足
+  =:required=），缺参构造报类型化错误。
+  *实例身份与别名*（ADR-087 决定 3）：每个实例在构造时铸一个唯一运行身份，
+  =Value::Object= 的克隆是 O(1) 共享句柄（同一活对象），因此别名、绑定、
+  闭包捕获共享同一个实例；=eq?= 按运行身份比较（对对象自反，异实例为假）。
+  镜像按运行身份 intern（一活实例一节点，图内别名共用一节点）；镜像记录的
+  身份号是该对象的*持久标签*（跨运行的名称），还原时运行身份总是新铸——
+  同一镜像还原两次是两个不同的活对象。
+  *槽存储作用域不可翻转*（ADR-089 决定 3 × ADR-068；**实施保守边界，非永久裁决**）：
+  =:scope :instance= ↔ =:class= 的重定义当前一律拒绝（迁移函数也不能放行）：实例存储
+  进类共享存储需要凭空发明聚合，类共享存储进实例存储需要凭空发明扇出，两者都会静默
+  丢值或造值。拒绝后旧版次原样生效，既有值全部保留；程序需另起槽名重建。将来若
+  裁决出显式的聚合／扇出接口（经 AMOP 协议提供），本条应改为「默认拒绝 + 显式
+  声明转换方式时允许」。
+  *构造面由最具体定义决定*（ADR-089 决定 3）：槽的构造参数别名以*最具体*的
+  槽定义为准——父类的别名只在子类对该构造面未置一词时继承；子类显式
+  =:arg nil= 则*封禁*该构造参数，父类的别名不得穿禁令而入；子类显式
+  =:arg :k= 则以该别名为准。该封禁随镜像持久化，旧镜像缺该字段时按未封禁
+  处理。
+  *对象循环与共享进入镜像*：实例可在自身槽上闭环（=(set-slot! b :next b)=），
+  类共享槽可持有该类实例（Class → Instance → Class）。镜像对这两类边按
+  「先发布节点、填值后再连边」的预留式纪律编码与还原（与环境的 pending
+  fill 同思路），因此 =zioge= 承诺的「对象身份、共享、循环保持」在镜像边界
+  成立。
   *命名规范*：类型/类/协议/效应/错误/层/装配名遵守缩写全大写 PascalCase
   （如 =IOStream=、=TCPSocket=、=HTTPRequest=，见 [[file:00-conventions.org][00-conventions]]）。
 - 适用：core（ADR-089 目标合同）
-- 实现锚点：待落地（langs/core/src/zos/、langs/core/src/special/zos_forms.rs、langs/core/assets/compiler/compiler.zio）
-- 合同测试：待补合同（zos_amop_layer_contract.rs）
+- 实现锚点：精简槽语法与 =set-slot!= 基线已落地（langs/core/src/zos/object.rs 的 SlotScope／Class::shared／ObjectHeader.identity+persistent_id、langs/core/src/zos/class.rs 的 read/write_instance_slot、seed_shared_slots、diff_slots 的 Rescoped 守门与 bind_slot_accessors、langs/core/src/value.rs 的 O(1) 共享克隆与唯一身份、langs/core/src/image/{mod,restore}.rs 的身份 intern 与有效视图编码、langs/core/src/special/zos_forms.rs 的槽选项解析、langs/core/src/builtins/zos_access.rs 的 make_instance_fn／set_slot_fn、langs/core/assets/interpreter/evaluator.zio 的 zi-e-slot）；AMOP 协议族、元类与 Layer 装配仍待落地（langs/core/assets/compiler/compiler.zio 无需改动——类指令直接携带定义 form）
+- 合同测试：langs/core/tests/zos_contract.rs（精简槽语法、五态、共享槽、readonly/required）；langs/core/tests/update_class_contract.rs（共享槽迁移与三面一致性）；langs/core/tests/image_contract.rs（实例身份、别名与还原）；langs/core/tests/face_support.rs（三面对象按可观测状态比对）；AMOP/Layer 合同待补（zos_amop_layer_contract.rs）
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org::#adr-089][ADR-089]]；[[../adrs.org::#adr-088][ADR-088]]；[[../adrs.org][ADR-081]]；[[../adrs.org][ADR-085]]
 
 *** R-ZOS-11 Lisp 原生一等类型、行为协议与渐进声明（已裁决·待落地）
 
-- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-093][ADR-093]]，修订 ADR-085 决定 1）
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-093][ADR-093]]，修订 ADR-085 决定 1、2、7、9）
 - 正文：*一等类型代数与协议*：保留 =is-a=（名义类 + C3 继承链）并正式启用
   =defprotocol= / =extend-protocol= / =satisfies?= 行为协议入口；引入一等
   类型组合子（=Or=/=?=/=And=/=Not=/=OneOf=/=Vector=/=List=/=Set=/=Map=/
   =Tuple=/=MapShape=/=Fn=/=Where=）、=deftype=、=(type? v T)= 与
   =(check-type v T)=，同时约束 =defclass :type= 构造与 =set-slot!= 写入
-  （失败抛 =type-error=）。*零语法侵入声明*：不改 Reader 与 =defun=/=let=/
+  （失败抛 =type-error=）。*零语法侵入声明与边界*：不改 Reader 与 =defun=/=let=/
   =loop= 原始形态，通过模块头 =(typecheck :off|:warn|:strict)= / =(safety
-  :strict|:boundary|:trust)=、顶层与函数/=let=/=let*=/=loop= 块首统一
+  :strict|:boundary|:trust)=（见 [[10-modules.org][R-MOD-13]]）、顶层与函数/=let=/=let*=/=loop= 块首统一
   =declare=（=type=/=ftype=/=returns=/=effects=/=safety=/=ignore=/=ignorable=，
-  函数槽严格用 =#'=）及表达式级 =(the T expr)= 提供渐进静态检查（含
-  Occurrence Typing、可选 =:effects= 闭环与不可变容器 O(1) 类型证人缓存）
-  与编译器特化依据。
+  函数槽严格用 =#'=；=let*= 同名多次遮蔽归末次绑定，解构先求值一次默认式再检，
+  =loop/recur= 先求值全部实参并全通过后原子提交，=set!= 失效窄化）及表达式级
+  =(the T expr)= 提供渐进静态检查（含 Occurrence Typing、可判定 =:effects= 闭环——
+  未写为开放放行、显式闭合对开放调用保守拒绝且扣除仅覆盖静态已知 =handle= 并计入子句/=&result=/浅处理二次外泄，以及绑定类型/类/协议纪元的传递不可变容器 O(1) 类型证人缓存）
+  与编译器特化依据（拆箱严格保持 [[03-numbers.org][R-NUM-03]] 溢出类型化错误等价，去虚化消费 R-ZOS-10 完整失效合同）。
 - 适用：core（ADR-093 目标合同，分 Stage 1–3 随 M1–M4 落地）
 - 实现锚点：待落地（langs/core/src/zos/、langs/core/assets/compiler/、contribs/language-server/）
 - 合同测试：待补合同（type_system_contract.rs）
@@ -278,15 +319,12 @@
   类对象经 =defclass= 的名字绑定获得，无独立 find-class 入口。
 - *待补用例*：R-ZOS-01/02/03/04/06 各至少一条（目录建议
   tests/conformance/09-objects-zos/）。
-- *VERIFY-ZOS-2（docstring 覆盖面只到 AST 面）→ 待修（2026-11-30 实测）*：
-  ADR-080 的注释归附与 =(documentation x)= / =(set-documentation x doc)=
-  **只在 AST 面实现**（=langs/core/src/special/mod.rs= +
-  =langs/core/src/reader/doc.rs=）。meta 面与 VM 面既不归附注释块，
-  也没有这两个访问器——实测同一段源码 =(def seed 0) ;; the doc of f
-  (def f 1) (documentation 'f)=：AST 面读到 ="the doc of f"=，meta 面与
-  VM 面报 =symbol not found: documentation=。既有
-  =docstring_contract.rs=（14 测）只跑 =bootstrap::eval_source=（AST
-  面），故未抓到。**规范不变**——语言合同本就是三面一致要求；这是实现
-  缺口，补齐排进下一批（与 ADR-061 语法对象阶段耦合：非 def 形式的 doc
-  本就只住语法对象）。站点 wasm 产物走 VM 面，故该缺口在 playground
-  上直接可见。
+- *VERIFY-ZOS-2（docstring 覆盖面只到 AST 面）→ 已修（2026-12-05
+  核对）*：注释归附与 =(documentation x)=／=(set-documentation x doc)=
+  已在三个执行面统一实现（AST 面 =special/doc_forms.rs=；meta 面
+  =assets/interpreter/evaluator.zio= 的 documentation／set-documentation
+  分派；VM 面 =vm/types.rs= 的 =set-documentation-name=／-value 编译
+  op）。=docstring_contract.rs= 现按 AST/meta/VM 三面跑法覆盖 def 族
+  提升、defclass 类 doc 与槽 doc 等案例。规范不变——三面一致本就是
+  语言合同；非 def 形式的 doc 只住语法层仍随 [[../adrs.org][ADR-061]]
+  语法对象阶段推进（见 [[00-conventions.org][00 章注释归附制]]）。

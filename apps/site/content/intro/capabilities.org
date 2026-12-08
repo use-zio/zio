@@ -24,6 +24,7 @@ Zio 把"程序能做什么"分成两层：*纯语言语义*（任何宿主里行
 
 授权后可用的 =host/*= 面（经 =rs/*= 别名同名可用）：HTTP 客户端与服务端、子进程与协议管道、原子文件写、目录操作、环境变量、张量后端。
 
+#+ZIO_TEST: skip host require :libs.plugins.* 需以仓库根为授权根（默认根=cwd）；doc runner 仅授 --lib-dir libs 根
 #+BEGIN_SRC zio
 ;; 网络需要 :network 授权——未经授予时 host/* 符号不存在
 (require :libs.plugins.gh-issues :refer [plugin-manifest])

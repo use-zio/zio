@@ -21,11 +21,17 @@ zio --version
 
 * 第一个程序
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println "Hello, Zio!")
 (defun square [x] (* x x))
 (println (square 7))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Hello, Zio!
+49
+#+END_EXAMPLE
 
 保存为 =hello.zio=，运行 =zio hello.zio=；不带参数的 =zio= 进入交互会话。
 
@@ -33,24 +39,38 @@ zio --version
 
 REPL 与页面代码块共享语义：表达式求值返回值，=println= 系列产生输出。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def languages ["zio" "lisp" "common-lisp"])
-(map (fn [lang] (count lang)) languages)
+(println (map (fn [lang] (count lang)) languages))
 ;; => (3 4 11)
 
-(reduce + [1 2 3 4])
+(println (reduce #'+ 0 [1 2 3 4]))
 ;; => 10
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(3 4 11)
+10
+#+END_EXAMPLE
 
 * 查函数
 
-全部符号可查询——这也是页面上[[/reference/functions/][函数地图]]的数据来源：
+全部符号可查询——这也是页面上[[/reference/functions/][函数地图]]的数据来源：=describe-symbol= 返回稳定的文档元数据；=(doc 'map)= 则打印完整的手册条目。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(apropos "map" 0 10)
-(doc 'map)
-(describe-symbol 'map)
+(def info (describe-symbol 'map))
+(println (get info :name))
+(println (get info :status))
+(println (get info :params))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+map
+:found
+["f" "coll"]
+#+END_EXAMPLE
 
 * 下一步
 

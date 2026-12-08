@@ -145,11 +145,13 @@ impl ExperimentHandle {
     fn new(id: u64, runner: &ExperimentRunner, registry: Arc<ExperimentRegistry>) -> Self {
         let class_name = format!("experiment {id}");
         let class = Gc::new(Class {
+            shared: Default::default(),
             version: None,
             name: class_name.clone(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
+            metaclass: Default::default(),
 
             doc: Default::default(),
         });
@@ -158,6 +160,7 @@ impl ExperimentHandle {
                 class,
                 flags: ObjectFlags::NONE,
                 identity: Some(NEXT_EXPERIMENT_IDENTITY.fetch_add(1, Ordering::Relaxed)),
+                persistent_id: None,
             },
             id,
             pid: runner.pid(),
@@ -211,6 +214,7 @@ impl ZosObject for ExperimentHandle {
                 class: self.header.class.clone(),
                 flags: self.header.flags,
                 identity: self.header.identity,
+                persistent_id: self.header.persistent_id,
             },
             id: self.id,
             pid: self.pid,
@@ -218,9 +222,9 @@ impl ZosObject for ExperimentHandle {
         })
     }
 
-    fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        // 句柄内唯一的 Gc 边是类；注册表与 runner 在句柄之外。
-        self.header.class.trace(visit);
+    fn trace(&self, _visit: &mut dyn FnMut(usize)) {
+        // The class edge is traced by `ObjectCell` once for every heap
+        // object; the registry and the runner live outside the handle.
     }
 }
 

@@ -69,7 +69,7 @@
    - =(eq? a b)=：身份相等，保证对任意 =x=（含 =Object=、=Continuation=）自反性 =(eq? x x) => true=；
    - =(= a b …)=：结构值相等，**与 Map/Set `Hash` 100% 绑定**（=(= a b)= ⇔ 同一 Map 键/Set 成员）；精确整数跨位宽相等，精确数与浮点不相等（=(= 1 1.0) => false=），=(= 0.0 -0.0) => true=，满足等价传递性；
    - =(== a b …)=：跨类型数值相等（仅接受数值，非数值报 =type-error=；=(== 1 1.0) => true=、=(== 1/2 0.5) => true=、=NaN= 不等于任何数）。
-   - =not==、=compare= 与 === 对齐；=eqv?=/=eql=/=equal?=/=equal=/=equalp=/=identical?= 移出核心。
+   - =not== 是结构 = 的否定（与 = 同一套规则）；有序比较（=&lt;= =<= =>= min max=）对可排序的成对实数按真实数值裁决，其「相等」结果与 === 的跨型数值相等同义（既有的复数、非有限数、BigInt×Float 排序拒绝不变）；=eqv?=/=eql=/=equal?=/=equal=/=equalp=/=identical?= 移出核心。
 2. *ZOS 对象与数值补齐*：=Value::Object= 克隆改为 O(1) =Gc= 句柄共享（不再深拷贝实例）；每个实例分配单调唯一 ID（修复同类实例 =Hash=/=== 碰撞）；补齐整数商 =(quot a b)=，修复 =json-stringify= 对 =Rational= 的处理。
 3. *Shape 兼容层*：模块头声明 =(shape cl)= / =(shape clj)= / =(shape scheme)=（每模块至多一个）。Shape 本质是标准模块（如 =zio/shape/cl=），仅允许三类操作：①别名再导出（如 =eql=→===、=identical?=→=eq?=）；②提供方言宏（=dolist=、=prog1=、=ignore-errors=、=handler-case= 等）；③声明遮蔽的 prelude 名字。**Shape 不得改变命名空间模型（仍为严格 Lisp-2，需写 `#'`）、真值规则、数值塔、相等契约或核心读取器**。v1 优先交付 =cl= Shape（吸纳现 =libs/std/cl.zio=）。
 

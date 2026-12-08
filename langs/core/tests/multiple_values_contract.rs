@@ -226,6 +226,46 @@ fn dynamic_wind_cleanup_does_not_distort_values() {
 }
 
 #[test]
+fn try_finally_cleanup_does_not_distort_values() {
+    // The finally clause's cleanup window must neither swallow nor pad
+    // the protected values on any face (ADR-087 决定 2 slice).
+    //
+    // The cleanup is a REAL CALL, not a literal: a call entry clears
+    // the values register (ADR-050 §3), so a literal-only cleanup would
+    // not prove that the protected delivery survives the cleanup
+    // window. The cleanup's OWN delivery (a different values vector)
+    // must not overwrite the body's.
+    faces_value(
+        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+         (multiple-value-list (try (values 1 2) (finally (noise)))))",
+        "(1 2)",
+    );
+    // Zero values is a real delivery too: the empty vector must
+    // survive the cleanup and stay distinct from one nil.
+    faces_value(
+        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+         (multiple-value-list (try (values) (finally (noise)))))",
+        "nil",
+    );
+    // The caught handler's value rides the cleanup frame as the pending
+    // value — the body's values are gone by design once caught.
+    faces_value(
+        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+         (multiple-value-list (try (error \"boom\") \
+           (catch any (values :caught-a :caught-b)) \
+           (finally (noise)))))",
+        "(:caught-a :caught-b)",
+    );
+    // A cleanup that delivers values must not overwrite the body's
+    // delivery — the body keeps its own vector.
+    faces_value(
+        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+         (multiple-value-list (try (values :body-a :body-b) (finally (noise)))))",
+        "(:body-a :body-b)",
+    );
+}
+
+#[test]
 fn funcall_and_apply_preserve_values_of_the_callee() {
     // AST + VM faces: the callee's values delivery crosses the funcall/
     // apply boundary intact (ADR-050 §5). The meta face documents the
@@ -410,7 +450,7 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
     let session = || Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session().eval(
         "mv-handle-body",
-        "(multiple-value-bind (a b) (handle (values 1 2) ((fetch resume) :unused)) (list a b))",
+        "(multiple-value-bind (a b) (handle (values 1 2) ('fetch () :unused)) (list a b))",
     );
     assert!(
         r.error.is_none(),
@@ -423,12 +463,11 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
     );
     let r = session().eval(
         "mv-handle-resume",
-        // The handler clause's `resume` is a protocol-provided *function
-        // value* (ADR-043 S1): it lives in the value namespace, so
-        // ADR-072's strict Lisp-2 requires an explicit `funcall` to
-        // invoke it — the same discipline CL applies to handler-passed
-        // continuations.
-        "(multiple-value-bind (a b) (handle (perform 'fetch) ((fetch resume) (funcall resume (values 1 2)))) (list a b))",
+        // The clause-local `resume` is a FUNCTION slot (ADR-088 §1,
+        // strict Lisp-2): `(resume v)` resumes in head position, and
+        // taking the continuation as a first-class value — the only way
+        // to hand it to `funcall` — goes through `#'resume`.
+        "(multiple-value-bind (a b) (handle (perform 'fetch) ('fetch () (funcall #'resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
     assert_eq!(
@@ -448,7 +487,7 @@ fn non_local_exits_do_not_preserve_values_typed_contract() {
     // one value, so the second binding is nil.
     let r = session.eval(
         "mv-cc",
-        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) (values 1 2))) (if (= (cell-get pass) :first) (do (cell-set! pass :second) ((cell-get k) :resumed)) (list (cell-get pass) a b))))",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) (values 1 2))) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (funcall (cell-get k) :resumed)) (list (cell-get pass) a b))))",
     );
     assert!(r.error.is_none(), "vm call-cc×values failed: {:?}", r.error);
     assert_eq!(
@@ -490,7 +529,7 @@ fn plain_invoke_argument_position_truncates_per_adr066() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
         "mv-cc-trunc",
-        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) ((cell-get k) (values 8 9))) nil)) (cell-get out))",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (funcall (cell-get k) (values 8 9))) nil)) (cell-get out))",
     );
     assert!(
         r.error.is_none(),
@@ -555,17 +594,21 @@ fn a_barrier_refusal_leaves_no_dirty_values_register() {
     // callback) and invoked after that domain exited, so the refusal
     // is the barrier's, not the ownership check's.
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
-    // Two invoke shapes: the plain one and the multiple-value one
+    // S6b (ADR-087 §2.3 补丁 6): map/reduce are compiled zio traversals
+    // now — their callback no longer crosses a native boundary. `sort`
+    // keeps a native comparator face, so the capture still happens
+    // inside a HostCallback barrier domain (ADR-065/079 §9.1). Two
+    // invoke shapes: the plain one and the multiple-value one
     // (`multiple-value-call`, the ADR-073 re-entry channel). The
     // refusal happens before either can read or deliver the register.
     for (name, program) in [
         (
             "mv-barrier-plain",
-            "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (defn f [] (values 1 2)) (f) (funcall k :late))",
+            "(do (def k (make-cell nil)) (sort (fn [a b] (cell-set! k (call-cc (fn [c] c))) true) [2 1]) (defn f [] (values 1 2)) (f) (funcall (cell-get k) :late))",
         ),
         (
             "mv-barrier-mv",
-            "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (multiple-value-call k (values 8 9)))",
+            "(do (def k (make-cell nil)) (sort (fn [a b] (cell-set! k (call-cc (fn [c] c))) true) [2 1]) (multiple-value-call (cell-get k) (values 8 9)))",
         ),
     ] {
         let r = session.eval(name, program);

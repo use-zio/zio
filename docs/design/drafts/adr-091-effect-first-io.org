@@ -54,8 +54,10 @@
      - =(read-bytes path)= → =Buffer=
      - =(write-text path s &key (mode :truncate))= → =nil=（支持 =:truncate= / =:append= / =:create-new= / =:atomic=）
      - =(write-bytes path buf &key (mode :truncate))= → =nil=
+     - *=:atomic= 写入与提交点合同*：写入目标同目录下的独立临时文件，完成写入与 =flush=/=fsync= 后执行原子 =rename=（此原子重命名即为*唯一提交点*）。在提交点之前发生写错误或任务取消时，必须清理临时文件并保证原目标文件字节级完整；取消若发生在提交点之后，新文件已原子提交且绝不暴露半写状态。
      - 保留 =(slurp path)=、=(slurp-bytes path)=、=(spit path s)=、=(spit-bytes path buf)= 为永久兼容别名，底层委托同一效应链路。
    - *作用域安全流式读写*：=(with-file [f path mode-or-opts] body...)=（支持 =(:options :reentry :deny|:allow)= 覆写，默认 =:reentry :deny=）。
+   - *行写入*：=(write-line stream text)= → =Integer=——文本按 UTF-8 编码、末尾恒定追加一个 LF，整块经 =write-all= 一次写入并返回实际写入字节数（下方示例 1 的 =copy-filtered= 逐行落盘即用它；0 长度文本也写出行尾 LF，返回 1）。
    - *目录与元数据*：=(file-exists? path)=、=(stat path)=、=(list-dir path)=、=(mkdir path &key recursive)=、=(remove path &key recursive)=、=(rename from to)=。
 
 *** 2. 生命周期保护：=Extent(:cleanup :once :reentry :deny)= 防重入合同
@@ -68,7 +70,7 @@
 *** 3. 根级宿主 Handler、最小授权边界与双速执行
 
 1. *开箱即用的根级 =HostIOHandler=*：
-   - VM 与宿主会话启动时在最外层自动安装根级 =HostIOHandler=，底层衔接宿主注入的 =IoHost=、路径规范化授权根（防 symlink 逃逸）与 =CapabilitySet=（=FileRead= / =FileWrite= / =Network=）。
+   - VM 与宿主会话启动时在最外层自动安装根级 =HostIOHandler=，底层衔接宿主注入的 =IoHost=、路径规范化授权根与 =CapabilitySet=（=FileRead= / =FileWrite= / =Network=）。宿主授权检查必须覆盖*最终打开对象*（防 symlink 逃逸与路径竞赛，支持平台采用相对已授权目录句柄打开与最终目标校验），并对 =FSRename= 同时校验*源路径 =from= 与目标路径 =to= 两端*（两端均须位于授权根内且具备 =FileWrite= 权限）。
    - 普通脚本与 REPL 无需手写 =handle= 即可直接调用 =read-text= / =with-file= / =slurp=。
 2. *最小授权铁律（不可旁路）*：
    - 用户层自定义 =handler= 或 =Assembly= 只能 *拦截、虚拟化、缩小权限范围、或通过再次 =perform= 冒泡转发给外层 Handler*；任何用户代码、宏、MOP 或自定义 Handler 都无法凭空获得超过宿主授予范围的文件根或能力。
@@ -76,9 +78,15 @@
    - *块级效应 + 缓冲装饰*：=perform= 发生在块级/流操作边界，不发生在逐字节循环；高频小块或按行读写通过纯 Zio =BufferedStream= 在内存缓冲命中时零 =perform=，仅在缓冲空/满时触发一次块级 =StreamRead= / =StreamWrite=。
    - *底层原语私有化（不阻塞保障）*：真实 OS 同步/异步宿主原语均由根级 Handler 或异步调度器私有持有，不直接暴露给业务代码；业务读写一律经 =zio/io= 走 =perform=，保证在异步调度器下*执行线程绝不被文件或网络 IO 阻塞*（网络走非阻塞 epoll/kqueue/io_uring，普通磁盘文件走 io_uring 或后台 IO 线程池卸载）。
    - *同步 Tier 0 快路径*：同步 CLI 与脚本的根级 =HostIOHandler= 子句采用纯尾位 =(resume (%host-...))=，命中 =ADR-088= Tier 0（零续体捕获、原地桥接调用），使效应化 IO 在同步热路径下逼近原生直调性能。
-   - *异步 Tier 2 零拷贝路径*：在并发调度器与异步宿主中，调度器外层安装 =(&once StreamRead (ev) ...)= / =(&once FSOpen (ev) ...)= 异步 Handler，以 =#'resume= 零拷贝移交独占续体给宿主 reactor / IO 线程池（Tier 2），Fiber 挂起让出调度；IO 完成时经 =(funcall k buf)= 交付结果，失败时经 =(throw-to k err)= 注入结构化 =IOError=，任务取消时经 =(discard k)= 立即触发 =Extent= 关闭底层句柄。
+   - *异步 VM 线程独占所有权交接（对齐 =ADR-088= 暂挂清理与线程隔离）*：在并发调度器与异步宿主中，异步 Handler *严禁*把 =#'resume= 或 Zio 闭包交给后台 Reactor／IO 线程后直接返回退出子句（否则按 =ADR-088= §5.1 子句退出时会立即结清 =with-file= 的 =Extent= 并关闭句柄，且跨线程调用 =Rc=/GC 句柄违反 §5.2）。正确机制是接入原 VM 线程的 =ParkEffect=（或同等的 VM 内调度器等待表）：
+     1. 异步 Handler 子句同步向本线程调度器提交宿主 IO 请求并交接挂起激活所有权（在原 VM 线程等待表中登记 =(request_id, fiber_id, suspended_activation)=，继续保有该 Fiber 及其 =Extent= 退出义务，不提前结清资源）；若注册同步失败，立即拒绝并不挂起，直接向挂起点注入 =IOError=。
+     2. 后台 Reactor／阻塞 IO 线程池*仅接收纯宿主请求描述符与 =request_id=*（零 =Rc=、零 GC 句柄、零 Zio 回调），完成后将纯宿主结果或错误 =(request_id, HostIOResult)= 推回原 VM 线程完成队列并触发 Waker。
+     3. 原 VM 线程独占裁决完成与取消的竞态顺序：
+        - *先完成、后取消*：原 VM 线程消费完成项，以 Tier 2 独占切片零拷贝恢复 Fiber 交付结果（失败则经 =throw-to= 注入结构化 =IOError=）；
+        - *先取消、后完成（含迟到的 =FSOpen= 成功）*：取消时原 VM 线程先标记 =request_id= 为已取消并执行 =discard= / =Extent= 清理，确保任何已打开句柄精确关闭一次；此后到达的迟到完成项一律在原 VM 线程被静默丢弃——若迟到项是已成功打开的 =FSOpen= 原生 =fd=，原 VM 线程立即关闭该原始 =fd=，绝不泄漏描述符或构造游离 =FileStream=；
+        - 凡经宿主回调路径重入 Zio 的扩展入口，一律受 [[file:../spec/13-ffi-embed.org][R-FFI-07]] Continuation Barrier 约束。
 
-#+BEGIN_SRC zio
+#+BEGIN_SRC zio :eval never
 ;; 1. 业务代码：只依赖效应与统一 IOStream，零耦合具体存储或同步/异步引擎
 (defun copy-filtered [src dst pred]
   (with-file [in  src :read]
@@ -106,7 +114,7 @@
     (resume (memory-stream-close! (slot-value ev :stream))))
   (&result (_) files))
 
-;; 4. 网络流复用与异步 Reactor（Tier 2 零拷贝移交）
+;; 4. 网络流复用与异步 Reactor（原 VM 线程通过 ParkEffect 等待表接管所有权，零跨线程 GC 传递）
 (with-tcp-connect [sock "example.com" 443 :timeout-ms 3000]
   (let [tls (upgrade-tls sock :sni "example.com")]
     (with-file [dst "response.raw" :write]
@@ -114,14 +122,18 @@
       (flush tls)
       (copy-stream tls dst))))
 
+;; 调度器内建的异步 IO Handler：在原 VM 线程将挂起激活与 IO 请求一并交接给本线程等待表；
+;; 后台 Reactor 仅收发 (request-id, raw-host-result)，完成或取消一律由原 VM 线程裁决。
 (handler
   (&once StreamRead (ev)
-    (let [k #'resume]
-      (reactor-read! (slot-value ev :stream) (slot-value ev :max-bytes)
-        (fn (res)
-          (if (is-a res IOError)
-            (throw-to k res)
-            (funcall k res)))))))
+    ;; %scheduler-park-io! 向本线程 Reactor 登记等待记录并冻结当前 Fiber（不提前退出子句结算 Extent）；
+    ;; 原 VM 线程收到完成事件后在本地以 Tier 2 恢复，或遇错误经 throw-to 注入 IOError。
+    (let [res (%scheduler-park-io! :stream-read
+                (slot-value ev :stream)
+                (slot-value ev :max-bytes))]
+      (if (is-a res IOError)
+        (throw-to #'resume res)
+        (resume res)))))
 #+END_SRC
 
 ** 取代与影响关系
@@ -135,8 +147,8 @@
 
 1. *全路径走效应*：拦截 =FSOpen= / =StreamRead= / =StreamWrite= 可同时拦截 =with-file=、=read-text=、=write-text= 以及别名 =slurp= / =spit=；缺外层自定义 Handler 时自动由根级 =HostIOHandler= 兜底。
 2. *补齐文件与流能力*：验证 =:read= / =:write= / =:append= / =:create-new=、=seek=、=flush=、=stat=、=list-dir=、=mkdir=、=remove=、=rename= 及 =BufferedStream= / =copy-stream= 在 =FileStream= 与 =MemoryStream= 上行为一致。
-3. *授权与错误处理*：越界路径与未授权能力一律抛 =CapabilityDenied=（不被吞为普通 =IOError=）；自定义 Handler 冒泡无法绕过宿主授权根；不存在文件报 =FSNotFound=、非法 UTF-8 报 =EncodingError=。
-4. *资源防重入与双速验证*：=with-file= 退出或异常时精确关闭一次，逃逸续体重入报 =continuation-reentered-released-resource=；同步根级 Handler 验证命中 Tier 0（零续体捕获），异步 =(&once ...)= 调度器验证命中 Tier 2 且多 Fiber 并发互不阻塞。
+3. *授权、原子写与错误处理*：越界路径（含 symlink 指向根外）与未授权能力一律抛 =CapabilityDenied=（不被吞为普通 =IOError=）；=FSRename= 源/目标任一端越权或无 =FileWrite= 均拒绝；自定义 Handler 冒泡无法绕过宿主授权根；不存在文件抛不可恢复 =FSNotFound=（缺文件回退走中止子句，不得调用 =resume=）、非法 UTF-8 报 =EncodingError=；=:mode :atomic= 覆盖提交前失败/取消清理临时文件且旧文件字节级完整、提交后取消不留半写状态。
+4. *资源防重入与异步所有权验证*：=with-file= 退出或异常时精确关闭一次，逃逸续体重入报 =continuation-reentered-released-resource=；同步根级 Handler 验证命中 Tier 0（零续体捕获）；异步调度器覆盖注册失败、先完成/先取消两种顺序、迟到的 =FSOpen= 成功立即关闭原生 =fd= 零泄漏、回调屏障（=R-FFI-07=），以及每个句柄精确关闭一次。
 
 ** 风险与开放问题
 

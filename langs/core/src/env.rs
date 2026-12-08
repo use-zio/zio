@@ -34,6 +34,20 @@ pub(crate) struct SlotValueEntry {
     pub(crate) value: Value,
 }
 
+
+/// The pre-install state of one import slot (R-MOD-13 回滚保真): a
+/// require that fails half-way restores the slots it overwrote —
+/// including the refresh path of a repeated require, where the earlier
+/// import must come back, not an empty slot.
+#[derive(Debug, Clone)]
+pub struct ImportSlotSnapshot {
+    /// Function-slot value before the install (None: the slot was empty).
+    pub fn_value: Option<Value>,
+    /// Value-slot value before the install.
+    pub value: Option<Value>,
+    /// The import-ledger entry before the install (None: not an import).
+    pub import_source: Option<String>,
+}
 unsafe impl Trace for SlotValueEntry {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.value.trace(visit);
@@ -85,6 +99,13 @@ pub struct Env {
     /// re-require (a local definition on a formerly imported name is
     /// skipped, not overwritten — ADR-024 细则 定义遮蔽导入).
     required: RefCell<HashSet<String>>,
+    /// R-MOD-13: the declarative module scope gating qualified `a/b`
+    /// access from this env — the prefix table a v1 module header or a
+    /// v1 `require` installs. Plain data, never language values. Boxed
+    /// and lazy like `fns`: a frame env pays one pointer until a scope
+    /// is actually attached.
+    #[allow(clippy::box_collection)]
+    scope: RefCell<Option<Box<crate::module::ModuleScope>>>,
     outer: Option<Gc<Env>>,
     /// TRUE when this env is a lexical binding frame (parameters, let/loop,
     /// flet/labels, catch, multiple-value-bind, or a meta-evaluator frame).
@@ -106,7 +127,58 @@ pub struct Env {
     /// env, direct-mapped by site id. Empty (no allocation) until a first
     /// capture lands here — interpreter frames never capture, so per-call
     /// envs pay nothing. Gc-traced: entries hold language values.
+    /// Definition-site lane (ADR-087 定义处卫生): private bindings a
+    /// macro's definition env owns, keyed by the opaque lane key the
+    /// hygiene expander mints. SEPARATE from `data`/`fns` on purpose —
+    /// plain symbol resolution never consults this table, so no user
+    /// spelling (source-typed, forged through string→symbol, or
+    /// extracted from a published expansion) can ever address a private
+    /// binding; only `Sexp::DsRef`/`Value::DsRef` routes resolve here.
+    /// Boxed and lazy like `fns`: a frame env pays one pointer until a
+    /// defsite reference resolves through it.
+    #[allow(clippy::box_collection)]
+    defsites: RefCell<Option<Box<HashMap<String, DefsiteSlot>>>>,
+    /// Durable module identity (module display path) stamped at
+    /// registration. Plain data, never language values, so `Trace`
+    /// ignores it. The defsite lane key derives from this — never from
+    /// the process-internal `id` alone — so a compiled artifact's
+    /// `[:ds …]` references survive a wire reload, which mints fresh
+    /// env ids.
+    durable: RefCell<Option<String>>,
+    /// Whether that durable identity is digest-backed — a locked pack
+    /// whose lock tuple carries the content sha256 (ADR-087 D5.3).
+    /// `false` for a project-tree module (display path only: a same-path
+    /// revision would collide) and for a script env (process-internal).
+    /// The assembly declaration registry (ADR-089 §2.3) derives its
+    /// PORTABLE declaration identity from this: only digest-backed
+    /// identities are content-linked and survive a wire reload.
+    durable_locked: Cell<bool>,
     slot_values: RefCell<Vec<Option<SlotValueEntry>>>,
+    /// The kernel-root registry (ADR-088 §2) the bootstrap installed
+    /// into THIS env — only a bootstrapped base env carries one.
+    /// Env-owned, never a thread-local: two live contexts on one thread
+    /// each keep their own roots, a boot cannot mutate another
+    /// context's, and the roots die with the env (WP-05). Boxed and
+    /// lazy like `fns`: a non-base env pays one pointer. Gc-traced.
+    #[allow(clippy::box_collection)]
+    kernel_roots: RefCell<Option<Box<crate::zos::class::KernelRoots>>>,
+}
+
+/// One private lane binding (ADR-087 定义处卫生): the owned slots the
+/// definition env holds under the binding's real name, mirrored here
+/// under the opaque lane key. Same Gc values as the definition env —
+/// one ABI, no copies.
+#[derive(Debug, Clone)]
+pub struct DefsiteSlot {
+    pub(crate) fn_value: Option<Value>,
+    pub(crate) value: Option<Value>,
+}
+
+unsafe impl Trace for DefsiteSlot {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.fn_value.trace(visit);
+        self.value.trace(visit);
+    }
 }
 
 /// Bounded `Debug`: an environment cycle (a `fn` closes over the scope
@@ -164,8 +236,10 @@ unsafe impl Trace for Env {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.data.trace(visit);
         self.fns.trace(visit);
+        self.defsites.trace(visit);
         self.outer.trace(visit);
         self.slot_values.trace(visit);
+        self.kernel_roots.trace(visit);
     }
 }
 
@@ -179,12 +253,30 @@ impl Env {
             docs: RefCell::new(None),
             imports: RefCell::new(HashMap::new()),
             required: RefCell::new(HashSet::new()),
+            scope: RefCell::new(None),
             outer,
             frame: Cell::new(false),
             id: ENV_SEQ.fetch_add(1, Ordering::Relaxed),
             generation: Cell::new(0),
+            defsites: RefCell::new(None),
+            durable: RefCell::new(None),
+            durable_locked: Cell::new(false),
             slot_values: RefCell::new(Vec::new()),
+            kernel_roots: RefCell::new(None),
         }
+    }
+
+    /// Install the kernel-root registry (ADR-088 §2). Only the
+    /// bootstrap's `install_effect_roots` calls this, on the base env
+    /// it owns.
+    pub(crate) fn install_kernel_roots(&self, roots: crate::zos::class::KernelRoots) {
+        *self.kernel_roots.borrow_mut() = Some(Box::new(roots));
+    }
+
+    /// The kernel-root registry installed in THIS env, if any — only a
+    /// bootstrapped base env carries one.
+    pub(crate) fn kernel_roots(&self) -> Option<crate::zos::class::KernelRoots> {
+        self.kernel_roots.borrow().as_deref().cloned()
     }
 
     /// ADR-072: mark this env as a lexical binding frame. Called by the
@@ -211,10 +303,45 @@ impl Env {
         self.bump();
     }
 
+    /// R-MOD-13 遮蔽登记 checkpoint: ONE gate for every module top-level
+    /// user definition (value, function, macro, top-level class/generic).
+    /// A definition landing on a name that is still an explicit
+    /// `:refer`/`:rename` import is a typed conflict UNLESS the module
+    /// header declared it `(shadow [name …])`. A script-level scope
+    /// (`module: None`) keeps the ADR-024 定义遮蔽导入 behavior — the
+    /// gate exists for module definitions only. Runs BEFORE the
+    /// definition installs, so a rejected form never executes past its
+    /// own definition and later body forms never see a half-shadowed
+    /// name. The plain `set`/`set_fn` setters stay infallible: only
+    /// definition forms pay the check.
+    pub fn check_definition_shadow(&self, key: &str) -> Result<(), EvalError> {
+        let Some(source) = self.imports.borrow().get(key).cloned() else {
+            return Ok(());
+        };
+        let gated = self.scope.borrow().as_ref().is_some_and(|scope| {
+            scope.module.is_some() && !scope.shadow.iter().any(|name| name == key)
+        });
+        if gated {
+            return Err(EvalError::custom(format!(
+                "definition conflict: module top-level {key} collides with the import from {source}; declare (shadow [{key}]) in the module header to shadow it"
+            )));
+        }
+        Ok(())
+    }
+
     /// Mark a name as present before its initializer runs (ADR-062). Reads
     /// through this scope now report `UninitializedBinding` instead of
     /// falling through to an outer binding or reporting `SymbolNotFound`.
-    pub fn begin_definition(&self, key: String, definition_site: Option<Span>) {
+    /// Fallible since R-MOD-13: the call is the value-definition shadow
+    /// checkpoint, so a definition over an unshadowed import is refused
+    /// before the initializer even evaluates.
+    pub fn begin_definition(&self, key: String, definition_site: Option<Span>) -> Result<(), EvalError> {
+        // ADR-087 定义处卫生: a lane key is never a bindable name. The
+        // check rides the definition checkpoint every binding form pays
+        // (`def`/`defvar` family here, the meta `:begin-define`), before
+        // any initializer runs.
+        crate::hygiene::check_defsite_binder(&key, definition_site)?;
+        self.check_definition_shadow(&key)?;
         self.data.borrow_mut().remove(&key);
         self.imports.borrow_mut().remove(&key);
         self.pending
@@ -222,6 +349,7 @@ impl Env {
             .get_or_insert_with(Box::default)
             .insert(key, definition_site);
         self.bump();
+        Ok(())
     }
 
     /// Reserve a definition at lexical-scope entry. Unlike `begin_definition`,
@@ -240,28 +368,130 @@ impl Env {
 
     /// Reserve a local function definition independently of a same-name
     /// value definition. Function reads then report the pending function
-    /// state without hiding the value namespace.
-    pub fn reserve_fn_definition(&self, key: String, definition_site: Option<Span>) {
+    /// state without hiding the value namespace. Fallible since R-MOD-13:
+    /// reserving a function definition IS the definition reaching this
+    /// scope — an unshadowed import conflict is refused here, before the
+    /// import mark would have been dropped.
+    pub fn reserve_fn_definition(&self, key: String, definition_site: Option<Span>) -> Result<(), EvalError> {
         if self
             .pending_fns
             .borrow()
             .as_ref()
             .is_some_and(|bindings| bindings.contains_key(&key))
         {
-            return;
+            return Ok(());
         }
+        self.check_definition_shadow(&key)?;
         self.imports.borrow_mut().remove(&key);
         self.pending_fns
             .borrow_mut()
             .get_or_insert_with(Box::default)
             .insert(key, definition_site);
         self.bump();
+        Ok(())
     }
 
     /// The env's unique identity. Stable for the env's lifetime, never
     /// reused by a later env — safe as a cache key without pinning.
     pub(crate) fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Stamp the durable module identity (ModuleTable registration).
+    /// Idempotent: the first stamp wins — a module's display name is
+    /// fixed at registration. `locked` records whether that identity is
+    /// digest-backed (a locked pack's lock tuple), which decides whether
+    /// declaration identities derived from it are portable.
+    pub(crate) fn set_durable_identity(&self, name: &str, locked: bool) {
+        let mut durable = self.durable.borrow_mut();
+        if durable.is_none() {
+            *durable = Some(name.to_string());
+            self.durable_locked.set(locked);
+        }
+    }
+
+    /// The durable module identity, when this env owns a module. The
+    /// defsite lane key derives from it so compiled `[:ds …]` references
+    /// survive a wire reload (fresh process, fresh env ids, same module
+    /// names).
+    pub fn durable_identity(&self) -> Option<String> {
+        self.durable.borrow().clone()
+    }
+
+    /// Whether the durable identity is digest-backed (a locked pack).
+    /// `false` means every declaration identity derived from this env is
+    /// process-local and must be refused across a wire boundary.
+    pub fn durable_identity_locked(&self) -> bool {
+        self.durable_locked.get()
+    }
+
+    /// The identity the defsite lane key derives from for this env: the
+    /// durable module display path when stamped, otherwise the
+    /// process-internal env id (a script env has no module name; its
+    /// keys are process-local, exactly like the pre-lane mirror
+    /// spellings were).
+    pub fn defsite_identity(&self) -> String {
+        self.durable_identity()
+            .unwrap_or_else(|| format!("env{}", self.id()))
+    }
+
+    /// Install one private lane binding under the opaque lane key.
+    /// Idempotent per key: an unchanged entry is not rewritten, so
+    /// repeated expansions/installs never bump the generation.
+    pub fn set_defsite(&self, key: &str, fn_value: Option<Value>, value: Option<Value>) {
+        if let Some(existing) = self.defsites.borrow().as_ref().and_then(|m| m.get(key)) {
+            if existing.fn_value == fn_value && existing.value == value {
+                return;
+            }
+        }
+        self.defsites
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .insert(
+                key.to_string(),
+                DefsiteSlot { fn_value, value },
+            );
+    }
+
+    /// Read ONLY this env's lane table.
+    pub fn get_defsite_owned(&self, key: &str) -> Option<(Option<Value>, Option<Value>)> {
+        self.defsites.borrow().as_ref().and_then(|m| m.get(key)).map(
+            |slot| (slot.fn_value.clone(), slot.value.clone()),
+        )
+    }
+
+    /// Chain-walking lane read (the `Sexp::DsRef`/`Value::DsRef`
+    /// resolution route). The lane is never consulted by plain symbol
+    /// resolution, so this is the ONLY path to a private binding.
+    pub fn get_defsite(&self, key: &str) -> Option<(Option<Value>, Option<Value>)> {
+        if let Some(slots) = self.get_defsite_owned(key) {
+            return Some(slots);
+        }
+        self.outer.as_ref().and_then(|outer| outer.get_defsite(key))
+    }
+
+    /// ADR-089 §2.3: the env that OWNS the global binding `name`
+    /// resolves to (the same ownership walk `set_global` uses), paired
+    /// with the assembly declaration registered in ITS defsite lane —
+    /// the registry lives in the owning env, keeps only the CURRENT
+    /// registration (a redefinition replaces the entry, nothing
+    /// historical survives), and dies with the env: no process-global
+    /// table, no retained historical values or handlers.
+    pub(crate) fn resolve_declaration_owner(
+        &self,
+        name: &str,
+    ) -> Option<(String, Option<Value>)> {
+        if self.data.borrow().contains_key(name) {
+            let identity = self.defsite_identity();
+            let lane = format!("{name}{}asm-{}", crate::hygiene::DEFSITE_MARK, identity);
+            let registered = self
+                .get_defsite_owned(&lane)
+                .and_then(|(_, value)| value);
+            return Some((identity, registered));
+        }
+        self.outer
+            .as_ref()
+            .and_then(|outer| outer.resolve_declaration_owner(name))
     }
 
     /// The binding-set generation: changes whenever any mutation could
@@ -445,6 +675,267 @@ impl Env {
             .collect()
     }
 
+    /// Attach (or replace) this env's declarative module scope.
+    pub fn set_module_scope(&self, scope: crate::module::ModuleScope) {
+        *self.scope.borrow_mut() = Some(Box::new(scope));
+    }
+
+    /// This env's own module scope, if one is attached.
+    pub fn module_scope(&self) -> Option<std::cell::Ref<'_, crate::module::ModuleScope>> {
+        let guard = self.scope.borrow();
+        if guard.is_some() {
+            Some(std::cell::Ref::map(guard, |scope| {
+                scope.as_deref().expect("checked above")
+            }))
+        } else {
+            None
+        }
+    }
+
+    /// Whether a module scope is attached here (cheap probe for chain
+    /// walks, no `Ref` guard kept alive).
+    pub fn has_module_scope(&self) -> bool {
+        self.scope.borrow().is_some()
+    }
+
+    /// ADR-087 prelude 定制: does THIS env's module scope hide `key`
+    /// from the prelude tier? Scopes without a mask (script-level
+    /// require scopes, frame envs) never hide.
+    pub fn scope_hides(&self, key: &str) -> bool {
+        self.scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|scope| scope.prelude_hides(key))
+    }
+
+    /// ADR-087 prelude 定制: whether a prelude mask on this chain hides
+    /// `key` from lookups STARTING at `self`. Gates the engine-root
+    /// fallback walks (interpreter ops, VM slot resolution), which
+    /// otherwise re-enter the prelude tier behind the module env that
+    /// owns the mask.
+    pub fn prelude_hides_from(&self, key: &str) -> bool {
+        if self.scope_hides(key) {
+            return true;
+        }
+        self.outer
+            .as_ref()
+            .is_some_and(|outer| outer.prelude_hides_from(key))
+    }
+
+    /// Snapshot of this env's module scope, when one is attached — the
+    /// image encoder's read side (plain data, so a plain clone).
+    pub(crate) fn owned_scope(&self) -> Option<crate::module::ModuleScope> {
+        self.scope.borrow().as_deref().cloned()
+    }
+
+    /// Mutate this env's module scope, creating an empty one when absent
+    /// — how a top-level v1 `require` attaches a scope to a script env.
+    pub fn update_module_scope<R>(
+        &self,
+        f: impl FnOnce(&mut crate::module::ModuleScope) -> R,
+    ) -> R {
+        let mut guard = self.scope.borrow_mut();
+        f(guard.get_or_insert_with(Box::default))
+    }
+
+    /// Probe an import install WITHOUT writing it (R-MOD-13 冲突预检):
+    /// the two conflict rules `set_imported_slots` applies, checked
+    /// without mutating anything. A caller that installs MANY names
+    /// (a `:refer` list) validates every name first, so a conflict in
+    /// the last name never leaves the earlier names half-installed.
+    pub fn check_import_slot(
+        &self,
+        key: &str,
+        source: &str,
+        re_import: bool,
+    ) -> Result<(), EvalError> {
+        match self.import_source(key) {
+            Some(from) if from != source => Err(EvalError::custom(format!(
+                "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
+            ))),
+            Some(_) => Ok(()),
+            None if self.data.borrow().contains_key(key)
+                || self.is_pending_owned(key)
+                || self
+                    .pending_fns
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|bindings| bindings.contains_key(key))
+                || self.get_fn_owned(key).is_some() =>
+            {
+                if re_import {
+                    Ok(())
+                } else {
+                    Err(EvalError::custom(format!(
+                        "import conflict: requiring {source} would install {key}, but {key} is already defined in this scope; use :as or a narrower :refer"
+                    )))
+                }
+            }
+            None => Ok(()),
+        }
+    }
+    /// Whether `key` occupies a slot in THIS env (an owned definition or
+    /// a binding an earlier install wrote) — the occupancy probe behind
+    /// `check_import_slot`'s defined-in-scope branch, exposed for the
+    /// shape fallback supply (ADR-087 §3): a fallback spec skips names
+    /// something else already claimed instead of conflicting.
+    pub fn slot_occupied(&self, key: &str) -> bool {
+        self.data.borrow().contains_key(key)
+            || self.is_pending_owned(key)
+            || self
+                .pending_fns
+                .borrow()
+                .as_ref()
+                .is_some_and(|bindings| bindings.contains_key(key))
+            || self.get_fn_owned(key).is_some()
+    }
+
+    /// Snapshot one name's import state (function slot, value slot and
+    /// the import ledger) so a failed require can restore it exactly.
+    pub fn snapshot_import_slot(&self, key: &str) -> ImportSlotSnapshot {
+        ImportSlotSnapshot {
+            fn_value: self.get_fn_owned(key),
+            value: self.get_owned(key),
+            import_source: self.import_source(key),
+        }
+    }
+
+    /// Restore one name's import state from a snapshot (R-MOD-13 回滚
+    /// 保真): the function and value slots go back to their snapshot
+    /// contents and the ledger entry is reinstated (or cleared). A
+    /// repeated require that overwrote an earlier import restores the
+    /// earlier import, not an empty slot.
+    pub fn restore_import_slot(&self, key: &str, snapshot: &ImportSlotSnapshot) {
+        match &snapshot.fn_value {
+            Some(value) => {
+                self.fns
+                    .borrow_mut()
+                    .get_or_insert_with(Box::default)
+                    .insert(key.to_string(), value.clone());
+            }
+            None => {
+                self.fns.borrow_mut().as_mut().and_then(|fns| fns.remove(key));
+            }
+        }
+        match &snapshot.value {
+            Some(value) => {
+                self.data.borrow_mut().insert(key.to_string(), value.clone());
+            }
+            None => {
+                self.data.borrow_mut().remove(key);
+            }
+        }
+        match &snapshot.import_source {
+            Some(source) => {
+                self.imports
+                    .borrow_mut()
+                    .insert(key.to_string(), source.clone());
+            }
+            None => {
+                self.imports.borrow_mut().remove(key);
+            }
+        }
+        self.bump();
+    }
+
+    /// Install a required export in BOTH namespaces it occupies in the
+    /// source module (R-MOD-13 双槽保真): a name exported as a function
+    /// and as a value arrives in both slots here. Conflict rules match
+    /// `set_imported` (ADR-024 细则); `None` clears that slot on refresh.
+    pub fn set_imported_slots(
+        &self,
+        key: String,
+        fn_value: Option<Value>,
+        value: Option<Value>,
+        source: &str,
+        re_import: bool,
+    ) -> Result<bool, EvalError> {
+        let existing_source = self.imports.borrow().get(&key).cloned();
+        match existing_source {
+            Some(from) if from == source => {
+                if let Some(bindings) = self.pending.borrow_mut().as_mut() {
+                    bindings.remove(&key);
+                }
+                if let Some(bindings) = self.pending_fns.borrow_mut().as_mut() {
+                    bindings.remove(&key);
+                }
+                match fn_value {
+                    Some(v) => {
+                        self.fns
+                            .borrow_mut()
+                            .get_or_insert_with(Box::default)
+                            .insert(key.clone(), v);
+                    }
+                    None => {
+                        self.fns.borrow_mut().as_mut().and_then(|fns| fns.remove(&key));
+                    }
+                }
+                match value {
+                    Some(v) => {
+                        self.data.borrow_mut().insert(key.clone(), v);
+                    }
+                    None => {
+                        self.data.borrow_mut().remove(&key);
+                    }
+                }
+                self.bump();
+                Ok(true)
+            }
+            Some(from) => Err(EvalError::custom(format!(
+                "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
+            ))),
+            None if self.data.borrow().contains_key(&key)
+                || self.is_pending_owned(&key)
+                || self
+                    .pending_fns
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|bindings| bindings.contains_key(&key))
+                || self.get_fn_owned(&key).is_some() =>
+            {
+                if re_import {
+                    Ok(false)
+                } else {
+                    Err(EvalError::custom(format!(
+                        "import conflict: requiring {source} would install {key}, but {key} is already defined in this scope; use :as or a narrower :refer"
+                    )))
+                }
+            }
+            None => {
+                if fn_value.is_none() && value.is_none() {
+                    return Ok(false);
+                }
+                if let Some(v) = fn_value {
+                    self.fns
+                        .borrow_mut()
+                        .get_or_insert_with(Box::default)
+                        .insert(key.clone(), v);
+                }
+                if let Some(v) = value {
+                    self.data.borrow_mut().insert(key.clone(), v);
+                }
+                self.imports.borrow_mut().insert(key, source.to_string());
+                self.bump();
+                Ok(true)
+            }
+        }
+    }
+
+    /// Roll back an import this env holds from `source` (R-MOD-13 冲突回滚):
+    /// a later name of the same require failing must not leave the
+    /// earlier names of that require installed. Only names whose ledger
+    /// entry says `source` are touched — a locally defined name survives.
+    pub fn remove_import_from(&self, key: &str, source: &str) {
+        let ledger = self.imports.borrow();
+        if ledger.get(key).map(String::as_str) != Some(source) {
+            return;
+        }
+        drop(ledger);
+        self.imports.borrow_mut().remove(key);
+        self.fns.borrow_mut().as_mut().and_then(|fns| fns.remove(key));
+        self.data.borrow_mut().remove(key);
+        self.bump();
+    }
     /// Walk the scope chain and update the binding for `key` to `value`.
     /// Returns true if a binding was found and updated, false otherwise.
     /// The owning env's generation is bumped: a cached slot value for any
@@ -474,6 +965,29 @@ impl Env {
     /// initialized. A pending name shadows outer scopes and reports the
     /// definition site that owns the uninitialized state.
     pub fn get_checked(&self, key: &str) -> Result<Option<Value>, EvalError> {
+        self.get_checked_gated(key, false)
+    }
+
+    /// Chain walk with an explicit prelude mask flag (ADR-087 prelude
+    /// 定制): `hide_prelude` is the OR of every module scope's mask on the
+    /// chain BELOW this env. The mask filters ONLY the prelude tier — the
+    /// shared base env at the chain's outermost frame — so a masked
+    /// module still resolves the same name through an intervening
+    /// non-prelude scope (the defining script's own globals, an enclosing
+    /// module's definitions) while the base env's binding stays out of
+    /// the resolution. The engine-root fallback walks pass the frame
+    /// chain's mask in through this entry point.
+    pub(crate) fn get_checked_gated(
+        &self,
+        key: &str,
+        hide_prelude: bool,
+    ) -> Result<Option<Value>, EvalError> {
+        if hide_prelude && self.outer.is_none() {
+            // The base env IS the prelude tier and the chain below it
+            // hides this name: its own bindings stay out of the
+            // resolution.
+            return Ok(None);
+        }
         let pending = self
             .pending
             .borrow()
@@ -485,8 +999,12 @@ impl Env {
         if let Some(value) = self.data.borrow().get(key) {
             return Ok(Some(value.clone()));
         }
+        // The mask accumulates only AFTER this env's own slots were
+        // consulted: module definitions and landed imports keep winning
+        // over the mask that the module itself installed.
+        let hide = hide_prelude || self.scope_hides(key);
         match &self.outer {
-            Some(outer) => outer.get_checked(key),
+            Some(outer) => outer.get_checked_gated(key, hide),
             None => Ok(None),
         }
     }
@@ -495,6 +1013,15 @@ impl Env {
     /// hidden rather than exposing a stale previous value; language reads
     /// must use `get_checked` to report the typed state.
     pub fn get(&self, key: &str) -> Option<Value> {
+        self.get_gated(key, false)
+    }
+
+    /// `get` with an explicit prelude mask flag — same base-env-only
+    /// filtering contract as `get_checked_gated`.
+    pub(crate) fn get_gated(&self, key: &str, hide_prelude: bool) -> Option<Value> {
+        if hide_prelude && self.outer.is_none() {
+            return None;
+        }
         if self
             .pending
             .borrow()
@@ -506,7 +1033,10 @@ impl Env {
         if let Some(value) = self.data.borrow().get(key) {
             return Some(value.clone());
         }
-        self.outer.as_ref().and_then(|outer| outer.get(key))
+        let hide = hide_prelude || self.scope_hides(key);
+        self.outer
+            .as_ref()
+            .and_then(|outer| outer.get_gated(key, hide))
     }
 
     /// Install a function-slot binding (ADR-087): named functions, macros,
@@ -527,6 +1057,15 @@ impl Env {
     /// Two-pass head-order read (ADR-044): this scope's function slot,
     /// then the rest of the chain's function slots.
     pub fn get_fn(&self, key: &str) -> Option<Value> {
+        self.get_fn_gated(key, false)
+    }
+
+    /// `get_fn` with an explicit prelude mask flag — same base-env-only
+    /// filtering contract as `get_checked_gated`.
+    pub(crate) fn get_fn_gated(&self, key: &str, hide_prelude: bool) -> Option<Value> {
+        if hide_prelude && self.outer.is_none() {
+            return None;
+        }
         {
             let fns = self.fns.borrow();
             // None (never bound here) and is_empty() both skip without
@@ -539,21 +1078,35 @@ impl Env {
                 }
             }
         }
-        if let Some(outer) = &self.outer {
-            return outer.get_fn(key);
-        }
-        None
+        let hide = hide_prelude || self.scope_hides(key);
+        self.outer
+            .as_ref()
+            .and_then(|outer| outer.get_fn_gated(key, hide))
     }
 
     /// Chain-walking function read that keeps ADR-062's typed pending
     /// state: a reserved local definition in head position reports
     /// UninitializedBinding instead of the Lisp-2 head rejection.
     pub fn get_fn_checked(&self, key: &str) -> Result<Option<Value>, EvalError> {
+        self.get_fn_checked_gated(key, false)
+    }
+
+    /// `get_fn_checked` with an explicit prelude mask flag — same
+    /// base-env-only filtering contract as `get_checked_gated`.
+    pub(crate) fn get_fn_checked_gated(
+        &self,
+        key: &str,
+        hide_prelude: bool,
+    ) -> Result<Option<Value>, EvalError> {
+        if hide_prelude && self.outer.is_none() {
+            return Ok(None);
+        }
         if let Some(value) = self.get_fn_owned_checked(key)? {
             return Ok(Some(value));
         }
+        let hide = hide_prelude || self.scope_hides(key);
         match &self.outer {
-            Some(outer) => outer.get_fn_checked(key),
+            Some(outer) => outer.get_fn_checked_gated(key, hide),
             None => Ok(None),
         }
     }
@@ -711,8 +1264,10 @@ impl Env {
         }
     }
 
-    /// The enclosing scope, when this is not the root.
-    pub(crate) fn parent(&self) -> Option<Gc<Env>> {
+    /// The enclosing scope, when this is not the root. Public so hosts
+    /// and contract tests can walk a restored env chain (e.g. to the
+    /// module scope a captured closure keeps alive).
+    pub fn parent(&self) -> Option<Gc<Env>> {
         self.outer.clone()
     }
 

@@ -123,6 +123,41 @@ fn signal(args: &[Sexp], env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<TailR
     Ok(TailResult::Value(Value::Nil))
 }
 
+/// ADR-087 决定 2 / R-ERR-09: the legacy `Value::Condition` face under
+/// the unified error projection. A signalled legacy condition (the
+/// condition contract §2 shape `signal-condition!` / `error!` / the
+/// `with-handlers` name dispatch build) folds into the stable `Error`
+/// root representation, keeping its readable data:
+///
+/// - the condition NAME becomes the plain-text `:message` (it is the
+///   dispatch key the uncaught-condition display already renders);
+/// - the payload values become the `:data` list — the same values the
+///   legacy payload carried, in order;
+/// - the span is the error's own span context (the one
+///   `EvalError::condition` seeded from the condition).
+///
+/// `None` only on a bare host with no bootstrapped kernel roots; the
+/// caller keeps the original `EvalError` in that case.
+pub(crate) fn project_legacy_condition(
+    condition: &Condition,
+    span: &crate::error::SpanContext,
+    env: &Gc<Env>,
+) -> Option<Value> {
+    let class = crate::zos::class::error_root(env)?;
+    let payload = condition.payload.clone();
+    let data = if payload.is_empty() {
+        None
+    } else {
+        Some(Value::list(payload))
+    };
+    Some(crate::zos::class::error_condition_instance(
+        class,
+        &condition.name,
+        crate::error::condition_span_value(span.span),
+        data,
+    ))
+}
+
 // ── with-handlers ──────────────────────────────────────────────────
 
 /// `(with-handlers ((<name> <handler-fn>) ...) <body> ...)` — bind
@@ -336,19 +371,67 @@ pub fn do_unwind_protect(
     let body_result = engine
         .eval_expr(&args[0], env, tail)
         .and_then(|result| finish_protected(result, engine));
+    run_cleanup_forms(body_result, &args[1..], env, engine)
+}
+
+/// Run the cleanup forms of a protected form over an already-decided
+/// body outcome, and fold a failing cleanup with the body's exit cause.
+///
+/// This is the ONE cleanup discipline both protected forms use
+/// (`unwind-protect` and `try`'s trailing `finally`, ADR-087 决定 2):
+/// every cleanup form runs, in order, on every exit — a failing cleanup
+/// never skips the rest and only the FIRST failure is reported; the
+/// cleanup's own value is discarded; a failing cleanup folds with the
+/// body's outcome — the ORIGINAL cause first (`WithCleanupError
+/// { cause, cleanup }`), and a cleanup failure on an otherwise
+/// successful body replaces the body's value with the failure.
+///
+/// ADR-050 §3: the protected body's multiple-values delivery survives
+/// the cleanup. A cleanup form that CALLS a function clears the
+/// register at call entry (ADR-050 §3), so the body's delivery is
+/// captured before the cleanups and restored after them. A body that
+/// exited with an ERROR carries no delivery — the non-local exit
+/// clears the register, and the cleanup's own delivery never leaks
+/// into the exit.
+pub(crate) fn run_cleanup_forms(
+    body_result: Result<TailResult, EvalError>,
+    cleanups: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    // The body's delivery (ADR-050): Some for a multi-value delivery,
+    // None for the single-value fast path.
+    let carried = crate::mvalues::peek();
     let mut cleanup_err: Option<EvalError> = None;
-    for cleanup in &args[1..] {
+    for cleanup in cleanups {
         if let Err(e) = engine.eval_expr(cleanup, env, false)
             && cleanup_err.is_none()
         {
             cleanup_err = Some(e);
         }
+        // ADR-066: a cleanup form is consumed for effect — its delivery
+        // must not leak into the protected form's exit.
+        crate::mvalues::clear();
     }
     match (body_result, cleanup_err) {
-        (Ok(r), None) => Ok(r),
-        (Ok(_), Some(e)) => Err(e),
-        (Err(cause), None) => Err(cause),
+        (Ok(r), None) => {
+            // Restore the body's own delivery over the cleanup's.
+            match carried {
+                Some(values) => crate::mvalues::set((*values).clone()),
+                None => crate::mvalues::clear(),
+            }
+            Ok(r)
+        }
+        (Ok(_), Some(e)) => {
+            crate::mvalues::clear();
+            Err(e)
+        }
+        (Err(cause), None) => {
+            crate::mvalues::clear();
+            Err(cause)
+        }
         (Err(cause), Some(cleanup)) => {
+            crate::mvalues::clear();
             let span = cause.span_context().clone();
             Err(EvalError::WithCleanupError {
                 cause: Box::new(cause),

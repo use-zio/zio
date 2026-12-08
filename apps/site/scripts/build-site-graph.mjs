@@ -29,7 +29,8 @@ import { marked } from 'marked';
 import { renderOrg, slugOf } from '../src/lib/org-render.mjs';
 import { parseZioDoc } from '../src/lib/zio-lib-docs.mjs';
 import { scenes, features, steps } from '../src/data/home.mjs';
-import { featureStatuses, featureEnvironments, roadmapFeatures, roadmapStages } from '../src/data/roadmap.mjs';
+import { featureStatuses, featureEnvironments, roadmapFeatures, roadmapStages, roadmapGroups } from '../src/data/roadmap.mjs';
+import { benchmarksData } from '../src/data/benchmarks.mjs';
 import { scenarios } from '../src/data/agent.mjs';
 import { slugTable } from '../src/lib/symbol-slug.mjs';
 
@@ -268,7 +269,7 @@ api.sort((a, b) => a.file.localeCompare(b.file));
 // 这个面上——悬空内链即构建失败，不发布 404。
 const cg = JSON.parse(readFileSync(join(siteRoot, 'public', 'data', 'concepts-graph.json'), 'utf8'));
 const FIXED_ROUTES = new Set([
-  '/', '/welcome', '/manual', '/map', '/reference', '/reference/functions', '/tools', '/roadmap', '/agent',
+  '/', '/welcome', '/manual', '/map', '/reference', '/reference/functions', '/tools', '/roadmap', '/benchmarks', '/agent',
   '/download', '/playground', '/blocks', '/search', '/session', '/concepts/version-maps',
 ]);
 const apiIds = new Set(api.map((m) => m.id));
@@ -341,7 +342,8 @@ const doc = {
   pages,
   families,
   home: { scenes, features, steps },
-  roadmap: { statuses: featureStatuses, environments: featureEnvironments, features: roadmapFeatures, stages: roadmapStages },
+  roadmap: { statuses: featureStatuses, environments: featureEnvironments, groups: roadmapGroups, features: roadmapFeatures, stages: roadmapStages },
+  benchmarks: benchmarksData,
   agent: { scenarios },
   "symbol-slugs": symbolSlugs,
   "slugs-symbol": slugsSymbol,

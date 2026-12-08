@@ -35,7 +35,17 @@ Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数�
 | [[file:language-reference.org][语言参考]] | 当前基线表达式、值、求值顺序、绑定、函数、宏、模块、对象与错误的详细参考 |
 | [[file:sicp-guide.org][SICP 导读与示例]] | 用 Zio 练习构造与解释计算机程序的进阶导读 |
 
-各章标记为「当前已实测可用」的 =zio= 代码块均为独立程序，可用 =zio -= 从标准输入直接运行；预期 stdout 紧随其后。安装和宿主装配请查所用发行说明，不将某个平台能力当成所有环境的隐含能力。
+各章标记为「当前已实测可用」的 =zio= 代码块均为独立程序，块前的 =#+ZIO_TEST:= 头声明验收方式：=stdout= 由 CLI 新进程精确实跑断言；=stderr= 要求退出码 1 并含稳定诊断片段；=stdout libs= / =stderr libs= 额外传 =--lib-dir <仓库>/libs=，除此之外无任何授权。期望输出位于块后紧随的 =#+RESULTS:= 之后，支持 =#+BEGIN_EXAMPLE=、Org 固定宽度行（每行以 =: = 起头）与 =#+BEGIN_SRC text= 三种承载；=skip <planned|fragment|host|known-gap> <原因>= 表示不执行（目标态示例、不可独立运行，或有宿主边界）。每个用例都在空工作目录中独立运行，互不依赖。runner 语料范围为 =docs/book= 与 =apps/site/content= 下的 =.org= 文件；=design=、=spec= 等其他目录中的 zio 代码块不进入该合同，其可用性以所在文档自身的状态标注为准。改动代码块后运行 =just test-org-syntax= 核对，最小标记形如：
+
+#+BEGIN_EXAMPLE
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(println :ok)
+#+END_SRC
+
+#+RESULTS:
+: :ok
+#+END_EXAMPLE
 
 * 语法与设计的边界
 

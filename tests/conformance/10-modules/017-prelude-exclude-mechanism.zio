@@ -1,0 +1,4 @@
+;; ADR-087 prelude 定制：机制名字（core--*/compiler/*）是编译器与
+;; 生成代码的既有可信路由，不允许排除——否则 (prelude :none) 的
+;; 近亲操作会静默破坏核心语法。
+(module m/t (prelude :exclude [core--dot]) (export [f]) (defn f [] 1))

@@ -14,6 +14,26 @@ impl ObjectFlags {
     /// name), not an instance of a user class. Class objects carry the
     /// class they name; they are not instances of it and never migrate.
     pub const CLASS_OBJECT: ObjectFlags = ObjectFlags(2);
+    /// ADR-093 L1: the object is a kernel type descriptor (an instance of
+    /// the canonical kernel `Type` class built by `builtins::types`). The
+    /// flag — not the class name — is what makes the object a descriptor,
+    /// so a user `defclass Type` cannot forge one, and an image restore
+    /// can rebind the instance onto the target session's kernel class.
+    pub const TYPE_DESCRIPTOR: ObjectFlags = ObjectFlags(4);
+    /// ADR-093 L1: the object is a kernel protocol record (an instance of
+    /// the canonical kernel `Protocol` class built by
+    /// `builtins::protocols`). Same forgery cut as `TYPE_DESCRIPTOR`.
+    pub const PROTOCOL_OBJECT: ObjectFlags = ObjectFlags(8);
+    /// ADR-088 §2: the object is a `make-effect` LEXICAL LABEL — the
+    /// kernel-minted tag instance of the `Effect` root. The bit is set
+    /// ONLY by `make-effect` at minting time (language construction
+    /// paths — `make-instance` included — never set it), so the
+    /// label/real-instance split is the constructor's mark, never the
+    /// class identity: a real `(make-instance Effect)` is a real
+    /// instance that delivers itself. The bit rides the portable
+    /// image's flag word (saved/restored verbatim), so a restored
+    /// label stays a label and a restored real instance stays real.
+    pub const EFFECT_TAG: ObjectFlags = ObjectFlags(16);
 
     /// Raw bits for image encoding; `from_bits` rebuilds them.
     pub(crate) fn bits(self) -> u8 {
@@ -42,8 +62,17 @@ pub struct ObjectHeader {
     pub class: ClassRef,
     /// Object flags (mutable, etc.)
     pub flags: ObjectFlags,
-    /// Optional unique identity (for entity tracking).
+    /// Unique per-instance identity (ADR-087 决定 3): minted at
+    /// construction, never reused, and always fresh in a new run.
+    /// `None` only for non-instance heap objects (generic functions,
+    /// foreign hosts).
     pub identity: Option<u64>,
+    /// The identity the image recorded for this object — a *persistent
+    /// label*, not the run identity. It survives save/restore as the
+    /// object's stable name across runs, while `identity` stays unique
+    /// inside a run. Two restores of one image therefore produce two
+    /// distinct live objects that share this label.
+    pub persistent_id: Option<u64>,
 }
 
 /// A reference to a ZOS Class (thread-safe, shared).
@@ -56,7 +85,13 @@ pub trait ZosObject: std::fmt::Debug {
     /// Clone into a new Box. Required because `dyn ZosObject` is not Clone.
     fn clone_box(&self) -> Box<dyn ZosObject>;
     /// Enumerate the `Gc` cells directly reachable from this object's
-    /// contents (the `gc::Trace` contract routed through the trait object).
+    /// own contents (the `gc::Trace` contract routed through the trait
+    /// object).
+    ///
+    /// The header's class edge is NOT part of this: `ObjectCell::trace`
+    /// reports it once for every heap object, so an impl that repeated
+    /// it would double-count the edge and make the class look
+    /// outside-rooted.
     fn trace(&self, visit: &mut dyn FnMut(usize));
 }
 
@@ -88,8 +123,18 @@ impl std::hash::Hash for Box<dyn ZosObject> {
 
 // ── Forward declarations (defined in class.rs) ─────────────────
 
+/// The storage scope of a slot (ADR-089 决定 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotScope {
+    /// Each instance carries its own value (the default).
+    Instance,
+    /// All instances share one value; the storage belongs to the
+    /// declaring class revision's ClassVersion.
+    Class,
+}
+
 /// A ZOS Class definition.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Class {
     pub name: String,
     /// Direct superclasses (Vec for multiple inheritance).
@@ -101,10 +146,41 @@ pub struct Class {
     /// belongs to the class value, so every alias of the class shares
     /// one payload.
     pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
+    /// ADR-089 决定 3: the storage of `:scope :class` slots. It belongs
+    /// to this revision's ClassVersion — a committed redefinition seeds
+    /// the new revision's storage once (carried values, migration
+    /// functions evaluated once at commit, or the `:init`), and reads
+    /// resolve through the pinned/committed revision chain.
+    pub shared: std::cell::RefCell<std::collections::HashMap<String, Value>>,
     /// ADR-068: the versioned identity of this class. `None` for the
     /// synthetic classes (built-in types, dispatch fallbacks) — they are
     /// never redefined, so they carry no revision.
     pub version: Option<ClassVersion>,
+    /// ADR-089 元对象闭环: the metaclass this class is an instance of.
+    /// `None` means the standard metaclass (`StandardClass`); only an
+    /// explicit `(:metaclass MC)` defclass option records a class here.
+    /// Interior so an image restore can link it after the metaclass
+    /// node itself is published (a class may be its own metaclass).
+    pub metaclass: std::cell::RefCell<Option<ClassRef>>,
+}
+
+/// The class, its revision and its identity form a cycle (a revision
+/// points back at the identity, the identity at the committed
+/// revision). The derived `Debug` would recurse forever on that
+/// cycle, so the revision is printed by its number and name only.
+impl std::fmt::Debug for Class {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Class")
+            .field("name", &self.name)
+            .field("superclasses", &self.superclasses)
+            .field("slots", &self.slots)
+            .field("cpl", &self.cpl)
+            .field(
+                "revision",
+                &self.version.as_ref().map(|version| version.number),
+            )
+            .finish()
+    }
 }
 
 unsafe impl Trace for Class {
@@ -114,10 +190,16 @@ unsafe impl Trace for Class {
         }
         for slot in &self.slots {
             slot.initform.trace(visit);
+            slot.type_spec.trace(visit);
+            if let Some(env) = &slot.type_env {
+                env.trace(visit);
+            }
             if let Some(env) = &slot.initform_env {
                 env.trace(visit);
             }
         }
+        self.shared.trace(visit);
+        self.metaclass.trace(visit);
         if let Some(version) = &self.version {
             version.trace(visit);
         }
@@ -139,6 +221,14 @@ pub struct ClassIdentity {
     pub current: std::cell::RefCell<Option<ClassRef>>,
     /// The next revision number to hand out.
     pub next_number: std::cell::Cell<u64>,
+    /// The kernel-root mark (ADR-088 §2), set only by the bootstrap that
+    /// creates the root identities. The mark — not the name — is what
+    /// every membership check compares, so an arbitrary same-name class
+    /// can never pass for a root, and because the mark rides the
+    /// identity instead of a thread-local table, two live contexts on
+    /// one thread each keep their own roots and a boot cannot mutate
+    /// another context's. Plain `Copy` data; `Trace` ignores it.
+    pub kernel: std::cell::Cell<Option<crate::zos::class::KernelRoot>>,
 }
 
 impl ClassIdentity {
@@ -149,6 +239,18 @@ impl ClassIdentity {
             .borrow()
             .clone()
             .expect("a class identity always has a current revision")
+    }
+    /// The committed revision, if one has been committed. A pending
+    /// candidate (a revision built for validation but not yet committed)
+    /// observes an identity with `None` here — its first definition has
+    /// no committed revision to fall back to.
+    pub fn current_opt(&self) -> Option<ClassRef> {
+        self.current.borrow().clone()
+    }
+
+    /// The kernel-root mark (ADR-088 §2), if this identity is one.
+    pub fn kernel_root(&self) -> Option<crate::zos::class::KernelRoot> {
+        self.kernel.get()
     }
 }
 
@@ -243,17 +345,18 @@ unsafe impl Trace for InstanceView {
 
 /// A slot (instance variable) definition.
 ///
-/// ## Slot Protocol 5-State Contract (ADR-085)
+/// ## Slot Protocol 5-State Contract (ADR-085, writes via ADR-089 `set-slot!`)
 ///
 /// Reading a slot via `(slot-value instance slot)` distinguishes five states:
 /// 1. **Missing** (not in the class's effective slot table) -> `slot not found: <name>`.
 /// 2. **Unbound** (exists on the class, neither supplied by `:initarg` nor
-///    initialized by `:initform`) -> `EvalError::UninitializedBinding { name, definition_site }`
+///    initialized by `:init`) -> `EvalError::UninitializedBinding { name, definition_site }`
 ///    (same family as ADR-062; unbound is not a value, never `nil`).
 /// 3. **Nil** (exists and bound to `Value::Nil`, e.g. `:initarg :x nil` or
-///    `:initform nil`) -> returns `Value::Nil`.
-/// 4. **Read-only** (carrier not yet reached in Tier1: no slot write
-///    primitive exists in Tier1; reads succeed).
+///    `:init nil`) -> returns `Value::Nil`.
+/// 4. **Read-only** (`:readonly true`: reads succeed; `set-slot!` after the
+///    initial binding, and any write to an already-bound readonly shared
+///    slot, raise a typed read-only error — ADR-089 决定 3).
 /// 5. **Denied** (carrier not yet reached in Tier1: no slot-level policy
 ///    or capability restriction exists in Tier1).
 #[derive(Debug, Clone)]
@@ -279,12 +382,50 @@ pub struct SlotDefinition {
     /// `UninitializedBinding`.
     pub definition_site: Option<crate::span::Span>,
     pub accessor: Option<String>,
+    /// `:reader fn` / `:writer fn` (ADR-089): the classic accessor names
+    /// are accepted and retained on the definition; the default surface
+    /// stays `slot-value` / `set-slot!`, so no extra named function is
+    /// generated.
+    pub reader: Option<String>,
+    pub writer: Option<String>,
+    /// ADR-089: the definition BARS the constructor argument (`:arg
+    /// nil`). An inherited definition must not re-introduce an alias
+    /// past that ban.
+    pub arg_banned: bool,
+    /// ADR-089: storage scope — `:scope :instance` (default) or
+    /// `:scope :class`.
+    pub scope: SlotScope,
+    /// ADR-089: `:required true` — construction must supply an explicit
+    /// initarg for this slot; the `:init` default does not satisfy it.
+    pub required: bool,
+    /// ADR-089: `:readonly true` — only the initial binding may write
+    /// (see the 5-state contract above).
+    pub readonly: bool,
     /// The declared type of the slot, when the definition gives one
     /// (`:type Integer`). The declaration is advisory — Zio has no
     /// static type system — but it is part of the class's contract, so
     /// a redefinition that changes it is an incompatible change
     /// (ADR-068 决定 1: 槽增/删/类型变).
     pub type_name: Option<String>,
+    /// ADR-093 L1: the declared type RESOLVED once at the definition
+    /// site. A leaf keeps its name symbol — judgment resolves leaf names
+    /// through the environment at check time, so a `deftype` or user
+    /// class defined after this class still judges correctly — and every
+    /// `Where` predicate position of a combinator form is evaluated once,
+    /// lexically, into a callable over the definition environment
+    /// (definition-site capture: a module-private alias must not be
+    /// re-bound at the write site). `None` = no `:type` declared. Judged
+    /// by `builtins::types::type_matches` on construction, class-shared
+    /// seeding and every slot write; refusals are the `type-error`
+    /// family (ADR-093 决定 7, same family as `check-type`).
+    pub type_spec: Option<Value>,
+    /// The lexical environment the declared type was resolved in (the
+    /// `defclass`/`update-class` site). A leaf name the definition site
+    /// binds (a module-private `deftype` descriptor or class) judges as
+    /// THAT binding, so a same-name re-binding at the write site cannot
+    /// replace it. Falls back to `engine.env()` when `None` (restored
+    /// image — the `initform_env` degradation precedent).
+    pub type_env: Option<Gc<crate::env::Env>>,
     /// The documentation attached to this slot (ADR-080): the `;;` block
     /// written immediately above the slot form inside the class's slot
     /// list.
@@ -331,6 +472,8 @@ mod tests {
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["base".into()],
+            shared: Default::default(),
+            metaclass: Default::default(),
             doc: Default::default(),
         });
         let sub = Gc::new(Class {
@@ -339,6 +482,8 @@ mod tests {
             superclasses: vec![base.clone()],
             slots: vec![],
             cpl: vec!["sub".into(), "base".into()],
+            shared: Default::default(),
+            metaclass: Default::default(),
             doc: Default::default(),
         });
         let mut seen = 0usize;

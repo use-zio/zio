@@ -89,6 +89,11 @@ check:
 test-contract *args:
     env RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features -- "$@"
 
+# 定向 Org 源块契约：docs/book 与 apps/site/content 的 ZIO_TEST 稳定合同
+# （参数透传 cargo test --，如 just test-org-syntax org_corpus）
+test-org-syntax *args:
+    env RUST_MIN_STACK=134217728 cargo test --locked -p zio-cli --test org_syntax_contract -- "$@"
+
 # 全量回归：合同 + WASM + LSP + contribs（剥离 2h 自举，见 test-self-host）
 test-all:
     node tools/verify.mjs --profile all

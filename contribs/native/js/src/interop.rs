@@ -1,6 +1,7 @@
 //! Zio-facing bindings for the native JS engine. The engine stays in
 //! `zio_js`; this module is the language surface: `js/eval`, `js/call`,
-//! `js/get`, `js/set` and `js/on`. Everything crosses through the same
+//! `js/get`, `js/set`, `js/on` and — for ADR-090's managed foreign
+//! blocks — `js/block-compile`. Everything crosses through the same
 //! boundary rules the engine enforces, and a handle is opaque — the only
 //! way to touch a JS object is through these operations.
 
@@ -8,11 +9,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::block::{BlockFailure, CompiledBlock, TrustedBlockArtifact, encode_artifact};
 use crate::{BoundaryError, Engine, Handle, JsArg, JsOutcome};
 use std::sync::Arc;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::eval::apply;
+use zio_core::harness::Capability;
+use zio_core::span::{BytePos, SourceId, Span};
 use zio_core::value::{NativeFn, Value};
 
 /// Live engines plus every handle handed to Zio. QuickJS contexts are
@@ -20,9 +24,31 @@ use zio_core::value::{NativeFn, Value};
 /// side table shared by the `js/*` closures rather than anything
 /// cross-thread. Handles are namespaced by engine id, so two engines can
 /// never hand each other's values back.
+
+/// The host-reserved defsite lane key for the managed-block native
+/// (ADR-087 定义处卫生 lane, ADR-090 §2.1). FIXED — never a process env
+/// id — so a compiled wire (image/module artifact) carrying the default
+/// expansion's dsref marker reloads into ANY fresh context this host
+/// has registered with the same backend, and rebinds the lane per
+/// context. Without a registered backend the lane does not exist and
+/// the marker resolves to nothing: the typed refusal is fail-closed.
+/// The spelling is unreachable from source (the lexer terminates atoms
+/// at the marker) and the lane is writable only by the trusted host
+/// registration; the `JsEngine` grant is still re-checked at compile,
+/// load and every call.
+const MANAGED_BLOCK_LANE_KEY: &str = "js/block-compile,ds-host";
 #[derive(Clone, Default)]
 struct Engines {
     inner: Rc<RefCell<HashMap<u64, Rc<Engine>>>>,
+    /// The realm managed foreign blocks compile into: one lazily
+    /// created engine per context, separate from any `js/new` engine.
+    block_engine: Rc<RefCell<Option<Rc<Engine>>>>,
+    /// Block artifacts the *host* vouched for, keyed by the digest the
+    /// host computed over the bytes. The only writer is the host
+    /// resource provider through [`BlockHost`] — no `js/*` binding
+    /// reaches this table, so Zio code can name a digest but never
+    /// mint one or supply bytes.
+    trusted_blocks: Rc<RefCell<HashMap<String, TrustedBlockArtifact>>>,
 }
 
 impl Engines {
@@ -39,6 +65,16 @@ impl Engines {
         self.inner.borrow_mut().insert(id, engine);
         Ok(id as i64)
     }
+    /// The managed block realm, created on first use.
+    fn block_engine(&self) -> Result<Rc<Engine>, EvalError> {
+        if let Some(engine) = self.block_engine.borrow().as_ref() {
+            return Ok(Rc::clone(engine));
+        }
+        let engine = Rc::new(Engine::new().map_err(js_error)?);
+        *self.block_engine.borrow_mut() = Some(Rc::clone(&engine));
+        self.inner.borrow_mut().insert(engine.id(), Rc::clone(&engine));
+        Ok(engine)
+    }
 }
 
 /// Install the `js/*` bindings over `ctx`. One engine per context is
@@ -50,7 +86,7 @@ impl Engines {
 /// right handle and no reference is borrowed for the callback's
 /// `'static` lifetime. The caller keeps its own `Rc` and evaluates
 /// through it.
-pub fn register(ctx: Rc<EvalContext>) {
+pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
     let engines = Engines::default();
 
     let engines_for_new = engines.clone();
@@ -190,6 +226,317 @@ pub fn register(ctx: Rc<EvalContext>) {
             Ok(Value::Integer(js.id() as i64))
         }),
     );
+
+    // ADR-090 managed blocks: `(js/block-compile params body span?)`
+    // compiles the body once (the same validated signature and body
+    // reuse the same compiled module) and returns a function value the
+    // expansion can bind. Arguments cross at call time through the
+    // value bridge — never spliced into the source — and failures are
+    // anchored to the body's own span when the caller supplies one.
+    let engines_for_block = engines.clone();
+    // Weak on purpose (the same context-upgrade route the default
+    // handler uses): the native lands in the context's env and defsite
+    // lane, so a strong `Rc` capture would cycle context → env →
+    // native → context and pin the session.
+    let ctx_for_compile = Rc::downgrade(&ctx);
+    let js_block_compile_native = Arc::new(NativeFn::new(
+        "js/block-compile",
+        move |args, _| {
+            let ctx = ctx_for_compile.upgrade().ok_or_else(|| {
+                EvalError::custom("the JS block host context is gone")
+            })?;
+            require_js_capability(&ctx)?;
+            expect(args, 2)?;
+            if args.len() > 3 {
+                return Err(EvalError::wrong_arg_count_range(2, 3, args.len()));
+            }
+            let params = block_params(&args[0])?;
+            let body = text(&args[1])?;
+            let span = body_span(args.get(2), &ctx)?;
+            let engine = engines_for_block.block_engine()?;
+            let block = engine
+                .compile_block(&params, &body)
+                .map_err(|failure| block_failure_error(failure, span, &ctx))?;
+            Ok(block_callable(engine, block, span, &ctx))
+        },
+    ));
+    // The public binding stays the ordinary user-callable API, rebindable
+    // like any fn. The trusted runtime route for the default assembly is
+    // separate: the native also binds in the root env's PRIVATE defsite
+    // lane under the fixed host-reserved key (`MANAGED_BLOCK_LANE_KEY`,
+    // ADR-087 定义处卫生). Plain symbol resolution never consults the
+    // lane, source cannot spell a lane key (the lexer terminates atoms
+    // at the marker), and only a `Value::DsRef` — minted by this
+    // host-side registration, never constructible from source or public
+    // natives — addresses it. The key being fixed is what makes a
+    // compiled wire portable across fresh registered contexts; the
+    // grant is still re-checked on every call and load.
+    let lane_key = MANAGED_BLOCK_LANE_KEY;
+    ctx.env.set_defsite(
+        lane_key,
+        Some(Value::NativeFunction(Arc::clone(&js_block_compile_native))),
+        None,
+    );
+    ctx.env
+        .set_fn("js/block-compile".into(), Value::NativeFunction(js_block_compile_native));
+    // ADR-090 relocation: `(js/block-load digest span?)` loads a block
+    // artifact the *host* vouched for out of band. Zio code names a
+    // digest and can never supply bytes — the table is written only
+    // through [`BlockHost`], and loading re-verifies the digest
+    // against the bytes before QuickJS sees any of it. The grant is
+    // checked here and on every call of the returned callable, fail
+    // closed: revoking it refuses the loaded block at the call path.
+    let engines_for_load = engines.clone();
+    let ctx_for_load = Rc::clone(&ctx);
+    ctx.env.set_fn(
+        "js/block-load".into(),
+        native("js/block-load", move |args, _| {
+            require_js_capability(&ctx_for_load)?;
+            if args.is_empty() || args.len() > 2 {
+                return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+            }
+            let digest = text(&args[0])?;
+            let span = body_span(args.get(1), &ctx_for_load)?;
+            let artifact = engines_for_load
+                .trusted_blocks
+                .borrow()
+                .get(&digest)
+                .cloned()
+                .ok_or_else(|| {
+                    EvalError::invalid_form(format!(
+                        "no host-vouched foreign block artifact for digest {digest}"
+                    ))
+                })?;
+            let engine = engines_for_load.block_engine()?;
+            let block = engine
+                .load_block_artifact(&artifact)
+                .map_err(|failure| block_failure_error(failure, span, &ctx_for_load))?;
+            Ok(block_callable(engine, block, span, &ctx_for_load))
+        }),
+    );
+
+    // ADR-087 D6 / R-FFI-11: the `.` mechanism macro's thin primitives.
+    // Every host bridge registers the same three-name protocol —
+    // `ffi/get`, `ffi/set!`, `ffi/invoke` — over its own handles, so a
+    // `.` expansion is host-independent and this stdlib stays bridge-
+    // free. Here they wrap the engine's existing property and
+    // receiver-bound call paths — no new crossing rules — and the
+    // JsEngine grant gates every entry, fail closed, checked on each
+    // call so a mid-session revocation refuses the hit path too.
+    let engines_for_ffi_get = engines.clone();
+    let ctx_for_ffi_get = Rc::clone(&ctx);
+    ctx.env.set_fn(
+        "ffi/get".into(),
+        native("ffi/get", move |args, _| {
+            require_js_capability(&ctx_for_ffi_get)?;
+            expect(args, 2)?;
+            let target = handle(&args[0])?;
+            let js = engines_for_ffi_get.engine(target.engine as i64)?;
+            let outcome = js
+                .get_property(target, &text(&args[1])?)
+                .map_err(js_error)?;
+            outcome_value(&outcome)
+        }),
+    );
+
+    let engines_for_ffi_set = engines.clone();
+    let ctx_for_ffi_set = Rc::clone(&ctx);
+    ctx.env.set_fn(
+        "ffi/set!".into(),
+        native("ffi/set!", move |args, _| {
+            require_js_capability(&ctx_for_ffi_set)?;
+            expect(args, 3)?;
+            let target = handle(&args[0])?;
+            let js = engines_for_ffi_set.engine(target.engine as i64)?;
+            let value = js_arg(&args[2])?;
+            js.set_property(target, &text(&args[1])?, value)
+                .map_err(js_error)?;
+            Ok(Value::Nil)
+        }),
+    );
+
+    // The receiver-bound call: the property is read to its function
+    // value and invoked with the object it was read from as `this` —
+    // the way JS reached it, so `this`-sensitive methods see their
+    // receiver. A non-function member is refused by name instead of
+    // surfacing as the engine's own call failure.
+    let engines_for_ffi_invoke = engines.clone();
+    let ctx_for_ffi_invoke = Rc::clone(&ctx);
+    ctx.env.set_fn(
+        "ffi/invoke".into(),
+        native("ffi/invoke", move |args, _| {
+            require_js_capability(&ctx_for_ffi_invoke)?;
+            expect(args, 2)?;
+            let receiver = handle(&args[0])?;
+            let js = engines_for_ffi_invoke.engine(receiver.engine as i64)?;
+            let name = text(&args[1])?;
+            let outcome = js.get_property(receiver, &name).map_err(js_error)?;
+            let function = match outcome {
+                JsOutcome::Handle(function) => function,
+                _ => {
+                    return Err(EvalError::invalid_form(format!(
+                        "(ffi/invoke …) needs {name} to be a function member, got a plain value"
+                    )))
+                }
+            };
+            let call_args = args[2..]
+                .iter()
+                .map(js_arg)
+                .collect::<Result<Vec<_>, EvalError>>()?;
+            let outcome = js
+                .call_with_this(receiver, function, &call_args)
+                .map_err(js_error)?;
+            outcome_value(&outcome)
+        }),
+    );
+
+    // (ffi/new ctor arg…) — the thin construction primitive: the real
+    // QuickJS `new` path over the engine's own handle, capability-gated
+    // like every crossing.
+    let engines_for_ffi_new = engines.clone();
+    let ctx_for_ffi_new = Rc::clone(&ctx);
+    ctx.env.set_fn(
+        "ffi/new".into(),
+        native("ffi/new", move |args, _| {
+            require_js_capability(&ctx_for_ffi_new)?;
+            expect(args, 1)?;
+            let target = handle(&args[0])?;
+            let js = engines_for_ffi_new.engine(target.engine as i64)?;
+            let js_args = args[1..]
+                .iter()
+                .map(js_arg)
+                .collect::<Result<Vec<_>, EvalError>>()?;
+            let outcome = js.construct(target, &js_args).map_err(js_error)?;
+            outcome_value(&outcome)
+        }),
+    );
+
+    // (ffi/bind target name) — the thin bind primitive behind
+    // #'(. target … name): the method VALUE is read once at reference
+    // time and the returned callable carries both it and the receiver,
+    // so a later property write never rebinds — true JS-bind
+    // semantics. Every call re-checks the grant, fail closed.
+    let engines_for_ffi_bind = engines.clone();
+    let ctx_for_ffi_bind = Rc::clone(&ctx);
+    ctx.env.set_fn(
+        "ffi/bind".into(),
+        native("ffi/bind", move |args, _| {
+            require_js_capability(&ctx_for_ffi_bind)?;
+            expect(args, 2)?;
+            let receiver = handle(&args[0])?;
+            let js = engines_for_ffi_bind.engine(receiver.engine as i64)?;
+            let name = text(&args[1])?;
+            let outcome = js.get_property(receiver, &name).map_err(js_error)?;
+            let function = match outcome {
+                JsOutcome::Handle(function) => function,
+                _ => {
+                    return Err(EvalError::invalid_form(format!(
+                        "(ffi/bind …) needs {name} to be a function member, got a plain value"
+                    )))
+                }
+            };
+            let engines = engines_for_ffi_bind.clone();
+            let ctx = Rc::clone(&ctx_for_ffi_bind);
+            Ok(native("ffi/bound-method", move |call_args, _| {
+                require_js_capability(&ctx)?;
+                let js_args = call_args
+                    .iter()
+                    .map(js_arg)
+                    .collect::<Result<Vec<_>, EvalError>>()?;
+                let js = engines.engine(receiver.engine as i64)?;
+                let outcome = js
+                    .call_with_this(receiver, function, &js_args)
+                    .map_err(js_error)?;
+                outcome_value(&outcome)
+            }))
+        }),
+    );
+
+    // ADR-090 §2.1 模块默认装配: the host's default `js` tag handler,
+    // installed into the context's host-only typed registry — no
+    // `js/*` binding and no env name reaches it, so a program cannot
+    // forge it. A bare `#js(params)< body >#` then assembles through
+    // the same managed realm and compile bridge `js/block-compile`
+    // uses, while a lexical `with-syntax` / `with-assembly` frame
+    // still outranks the default.
+    // Weak on purpose: the native is stored on the context (the
+    // host-only tag-default registry), so a strong `Rc` capture would
+    // cycle context → registry → closure → context and pin the session.
+    // The pre-existing `js/*` binding closures hold the same kind of
+    // strong context reference (the same cycle shape); migrating those
+    // is a separate end-to-end teardown decision, not silently changed
+    // here. The lane key is the fixed host-reserved spelling, captured
+    // by value — no shared mutable field.
+    let engines_for_default = engines.clone();
+    let ctx_for_default = Rc::downgrade(&ctx);
+    let lane_key_for_default = MANAGED_BLOCK_LANE_KEY.to_string();
+    let native = Arc::new(NativeFn::new("js-default-block", move |args, _| {
+        let ctx = ctx_for_default.upgrade().ok_or_else(|| {
+            EvalError::custom("the JS block host context is gone")
+        })?;
+        default_block_expansion(&ctx, &engines_for_default, &lane_key_for_default, args)
+    }));
+    ctx.set_tag_default("js", Value::NativeFunction(native));
+    BlockHost { engines }
+}
+
+/// The host's trusted handle onto a registered context's managed block
+/// realm (ADR-090 relocation): the trusted compile stage and the
+/// host-vouching channel. No `js/*` binding reaches any of this —
+/// Zio code cannot mint artifacts or vouch digests; only the embedding
+/// host can, out of band.
+pub struct BlockHost {
+    engines: Engines,
+}
+
+impl BlockHost {
+    /// The trusted compile stage: compile (or reuse) the block in this
+    /// session's managed realm and return its artifact bytes. A block
+    /// the session already compiled through `js/block-compile` is a
+    /// cache hit — the artifact is exactly what that session runs.
+    pub fn block_artifact(&self, params: &[&str], body: &str) -> Result<Vec<u8>, EvalError> {
+        let engine = self.engines.block_engine()?;
+        let params: Vec<String> = params.iter().map(|name| name.to_string()).collect();
+        let block = engine.compile_block(&params, body).map_err(|failure| {
+            EvalError::invalid_form(format!("cannot compile the block artifact: {failure}"))
+        })?;
+        Ok(encode_artifact(&block))
+    }
+
+    /// Vouch an artifact under the digest the host vouches for — the
+    /// digest from the host's own verified lock, a channel the artifact
+    /// bytes never write to. The two channels stay apart: bytes that do
+    /// not match the vouched digest are stored under it all the same
+    /// and refuse at load, before QuickJS sees any of the bytecode.
+    pub fn trust(&self, artifact: TrustedBlockArtifact) {
+        self.engines
+            .trusted_blocks
+            .borrow_mut()
+            .insert(artifact.expected_sha256().to_string(), artifact);
+    }
+}
+
+/// The Zio callable a compiled block becomes: the grant is re-checked
+/// on every call path, and failures anchor to the use site's span —
+/// the span belongs to the point of use, never to the artifact.
+fn block_callable(
+    engine: Rc<Engine>,
+    block: CompiledBlock,
+    span: Option<Span>,
+    ctx: &Rc<EvalContext>,
+) -> Value {
+    let ctx = Rc::clone(ctx);
+    Value::NativeFunction(Arc::new(NativeFn::new("js-block", move |call_args, _| {
+        require_js_capability(&ctx)?;
+        let js_args = call_args
+            .iter()
+            .map(js_arg)
+            .collect::<Result<Vec<_>, EvalError>>()?;
+        let outcome = engine
+            .call_block(&block, &js_args)
+            .map_err(|failure| block_failure_error(failure, span, &ctx))?;
+        outcome_value(&outcome)
+    })))
 }
 
 /// `js/*` bindings are interpreter-local (they capture a `Rc` engine
@@ -286,4 +633,364 @@ fn zio_value(arg: &JsArg) -> Value {
         JsArg::Undefined => Value::Nil,
         JsArg::Null => Value::Nil,
     }
+}
+
+/// ADR-090: the managed block entry is capability-gated and fails
+/// closed. The grant is checked at every entry — compile and each
+/// call — so revoking it after warm-up refuses on the hit path too.
+fn require_js_capability(ctx: &EvalContext) -> Result<(), EvalError> {
+    if ctx.has_capability(Capability::JsEngine) {
+        Ok(())
+    } else {
+        Err(EvalError::capability_denied("JsEngine"))
+    }
+}
+
+/// ADR-090 §2.1: the default `js` tag handler the host registry holds.
+/// The `%raw-block` seam applies it at COMPILE time with the block's own
+/// `(tag params body provenance)` data, and the returned datum — never
+/// the body — is what compiles.
+///
+/// Under the `JsEngine` grant it drives the body through the same
+/// content-addressed compile bridge `js/block-compile` uses, so a bad
+/// body is a compile-time diagnostic anchored to the body's own span,
+/// and the runtime bind of the expansion below is a cache hit over the
+/// warmed compile. Without the grant nothing warms: the refusal is typed
+/// (`capability-denied` JsEngine) at the block's compile time, and a
+/// warm cache never serves an unauthorized call — every runtime path
+/// re-checks the grant, fail closed (ADR-090 §3.3).
+///
+/// The boundary this default provides is session-only managed compile:
+/// the callable lives in this session's QuickJS realm and does not
+/// enter the portable image wire. Relocation across sessions and
+/// artifacts is the separate host-vouched digest channel —
+/// [`BlockHost::block_artifact`] plus [`BlockHost::trust`] plus
+/// `js/block-load` — which re-verifies the digest against the bytes
+/// before QuickJS sees any of it and re-checks the grant on load and
+/// every call.
+fn default_block_expansion(
+    ctx: &Rc<EvalContext>,
+    engines: &Engines,
+    lane_key: &str,
+    args: &[Value],
+) -> Result<Value, EvalError> {
+    // Refuse unauthorized warm/cached before anything compiles. The
+    // expansion's runtime route is the private defsite lane (see
+    // `register`), so a program's rebind of the public
+    // `js/block-compile` spelling — before or after this compiles, in a
+    // local flet or at the root — never rewires the default lane; the
+    // lexical `with-syntax` handler remains the supported override.
+    require_js_capability(ctx)?;
+    let params = match &args[1] {
+        Value::Nil => Vec::new(),
+        value => block_params(value)?,
+    };
+    let Value::String(body) = &args[2] else {
+        return Err(EvalError::type_error(
+            "raw block body string",
+            args[2].value_type(),
+        ));
+    };
+    // The compile-time anchor is the provenance map's `:body` half; the
+    // same map, rewritten into the `:source-id` shape `js/block-compile`
+    // reads, rides the expansion so runtime failures keep anchoring.
+    let span = provenance_body_span(&args[3], ctx)?;
+    let engine = engines.block_engine()?;
+    engine
+        .compile_block(&params, body)
+        .map_err(|failure| block_failure_error(failure, span, ctx))?;
+    // The expansion quotes the params datum verbatim — `nil` reads as
+    // the parameterless shape, a list as the names — so nothing in it
+    // ever compiles as a call.
+    let quoted_params = Value::list(vec![Value::Symbol("quote".into()), args[1].clone()]);
+    let mut expansion = Vec::new();
+    expansion.push(Value::DsRef(lane_key.to_string()));
+    expansion.push(quoted_params);
+    expansion.push(Value::String(body.clone()));
+    if let Some(span_map) = provenance_body_arg(&args[3]) {
+        expansion.push(span_map);
+    }
+    Ok(Value::list(expansion))
+}
+
+/// The provenance map's `:body` half (`:source :start :end`) resolved
+/// against the context's source map: the compile-time anchor for a
+/// default-assembly failure. A missing body span stays `None` — the map
+/// never invents offsets.
+fn provenance_body_span(
+    value: &Value,
+    ctx: &EvalContext,
+) -> Result<Option<Span>, EvalError> {
+    let Value::Map(map) = value else {
+        return Err(EvalError::type_error("block provenance map", value.value_type()));
+    };
+    // `:body` nil or absent is the no-span case (hand-assembled block
+    // data carries none) — the map never invents offsets, so the anchor
+    // simply stays `None`. Only a non-map provenance value is a shape
+    // error.
+    let body = match map.get(&Value::Keyword("body".into())) {
+        Some(Value::Map(body)) => {
+            body.clone().into_iter().collect::<std::collections::HashMap<_, _>>()
+        }
+        _ => return Ok(None),
+    };
+    let field = |name: &str| -> Result<usize, EvalError> {
+        match body.get(&Value::Keyword(name.into())) {
+            Some(Value::Integer(n)) if *n >= 0 => Ok(*n as usize),
+            _ => Err(EvalError::invalid_form(format!(
+                "the body span map needs an integer :{name}"
+            ))),
+        }
+    };
+    let source_id = field("source")?;
+    let start = field("start")?;
+    let end = field("end")?;
+    let file = ctx.source_map.get(SourceId(source_id)).ok_or_else(|| {
+        EvalError::invalid_form(format!(
+            "the body span map names unknown source {source_id}"
+        ))
+    })?;
+    if start > end || end > file.source.len() {
+        return Err(EvalError::invalid_form(
+            "the body span map does not fit its source",
+        ));
+    }
+    Ok(Some(file.span(BytePos(start), BytePos(end))))
+}
+
+/// The expansion's span argument: the provenance map's `:body` half
+/// rewritten into the `{:source-id n :start b :end e}` shape
+/// `js/block-compile`'s span reader expects. `None` when the seam had no
+/// body span, in which case the expansion keeps the two-argument shape.
+fn provenance_body_arg(value: &Value) -> Option<Value> {
+    let body = provenance_body(value)?;
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        Value::Keyword("source-id".into()),
+        body.get(&Value::Keyword("source".into()))?.clone(),
+    );
+    map.insert(
+        Value::Keyword("start".into()),
+        body.get(&Value::Keyword("start".into()))?.clone(),
+    );
+    map.insert(
+        Value::Keyword("end".into()),
+        body.get(&Value::Keyword("end".into()))?.clone(),
+    );
+    Some(Value::Map(map.into()))
+}
+
+/// The `:body` half of the `%raw-block` provenance map, when it is a
+/// span map at all.
+fn provenance_body(value: &Value) -> Option<std::collections::HashMap<Value, Value>> {
+    match value {
+        Value::Map(map) => match map.get(&Value::Keyword("body".into()))? {
+            Value::Map(body) => Some(body.clone().into_iter().collect()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The block's parameter names: symbols, keywords or strings.
+fn block_params(value: &Value) -> Result<Vec<String>, EvalError> {
+    // `nil` is the parameterless shape: the reader gives a parameterless
+    // raw block a nil params node, and the default assembly quotes it
+    // through to `js/block-compile` verbatim.
+    let items = match value {
+        Value::Nil => return Ok(Vec::new()),
+        Value::List(items, _) | Value::Vector(items) => items,
+        other => return Err(EvalError::type_error("parameter list", other.value_type())),
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::String(inner) => Ok(inner.clone()),
+            Value::Symbol(inner) | Value::Keyword(inner) => Ok(inner.clone()),
+            other => Err(EvalError::type_error(
+                "parameter name",
+                other.value_type(),
+            )),
+        })
+        .collect()
+}
+
+/// The block body's own span in the Zio source, reported by the caller
+/// (the tag expansion) as `{:source-id n :start b :end e}`. With it,
+/// every block failure is anchored to the original body span; without
+/// it, failures still carry body-relative positions in their message.
+fn body_span(value: Option<&Value>, ctx: &EvalContext) -> Result<Option<Span>, EvalError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if matches!(value, Value::Nil) {
+        return Ok(None);
+    }
+    let Value::Map(map) = value else {
+        return Err(EvalError::type_error("body span map", value.value_type()));
+    };
+    let field = |name: &str| -> Result<usize, EvalError> {
+        match map.get(&Value::Keyword(name.into())) {
+            Some(Value::Integer(n)) if *n >= 0 => Ok(*n as usize),
+            _ => Err(EvalError::invalid_form(format!(
+                "the body span map needs an integer :{name}"
+            ))),
+        }
+    };
+    let source_id = field("source-id")?;
+    let start = field("start")?;
+    let end = field("end")?;
+    let file = ctx
+        .source_map
+        .get(SourceId(source_id))
+        .ok_or_else(|| {
+            EvalError::invalid_form(format!(
+                "the body span map names unknown source {source_id}"
+            ))
+        })?;
+    if start > end || end > file.source.len() {
+        return Err(EvalError::invalid_form(
+            "the body span map does not fit its source",
+        ));
+    }
+    Ok(Some(file.span(BytePos(start), BytePos(end))))
+}
+
+/// A block failure becomes a Zio error. The body-relative position is
+/// always in the message, and with a body span the error is anchored to
+/// the original body: to the failing line's start within it when the
+/// engine mapped a position (ADR-090: 错误对原始 body span), to the
+/// whole body otherwise.
+fn block_failure_error(
+    failure: BlockFailure,
+    span: Option<Span>,
+    ctx: &EvalContext,
+) -> EvalError {
+    let message = match failure.position {
+        Some(position) => format!(
+            "js-block {} error at body line {}, column {}, byte offset {}: {}",
+            failure.kind.name(),
+            position.line,
+            position.column,
+            position.offset,
+            failure.message
+        ),
+        None => format!("js-block {} error: {}", failure.kind.name(), failure.message),
+    };
+    let anchor = match (span, failure.position) {
+        (Some(body_span), Some(position)) => {
+            let point = body_span.start.0.saturating_add(position.offset);
+            match ctx.source_map.get(body_span.source_id) {
+                // Resolve the anchored point's line/col through the
+                // same source map the span came from.
+                Some(file) if point <= file.source.len() => {
+                    file.span(BytePos(point), BytePos(point))
+                }
+                _ => body_span,
+            }
+        }
+        (Some(body_span), None) => body_span,
+        (None, _) => return EvalError::custom(message),
+    };
+    EvalError::custom(message).with_span(anchor)
+}
+
+/// ADR-087 D4.3/D6: load one vendored ESM module into its own realm and
+/// return its exports as Zio bindings. `verified` is the immutable
+/// package snapshot the digest check produced (archive paths), `root`
+/// the package root inside it: the realm's resolver and loader serve
+/// the entry and every import from this snapshot alone — the engine
+/// never re-reads a path. A function export becomes a callable that
+/// captures the resolved JS function object once — a stable function
+/// reference, invoked with the ESM-namespace `this` of `undefined` —
+/// and re-checks the `JsEngine` grant on every call, fail closed.
+/// Everything else crosses as a plain boundary value.
+pub fn vendor_module_slots(
+    ctx: &Rc<EvalContext>,
+    verified: &std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+    root: &std::path::Path,
+    entry: &str,
+) -> Result<Vec<(String, Value)>, EvalError> {
+    require_js_capability(ctx)?;
+    let mut files = std::collections::BTreeMap::new();
+    for (path, bytes) in verified {
+        let Some(relative) = path.strip_prefix(root).ok() else {
+            continue; // outside the package root: not module surface
+        };
+        let Ok(source) = std::str::from_utf8(bytes) else {
+            continue; // a non-UTF-8 payload is not a JS module surface
+        };
+        files.insert(relative.to_string_lossy().to_string(), source.to_string());
+    }
+    let source = files.get(entry).ok_or_else(|| {
+        EvalError::custom(format!(
+            "the vendored entry {entry} is missing from the verified package"
+        ))
+    })?
+    .clone();
+    let engine = Rc::new(Engine::with_vendor_snapshot(files).map_err(js_error)?);
+    let namespace = engine
+        .load_vendor_entry(entry, &source)
+        .map_err(js_error)?;
+    let exports = engine.vendor_exports(namespace).map_err(js_error)?;
+    let mut slots = Vec::with_capacity(exports.len());
+    for (name, export) in exports {
+        match export {
+            crate::VendorExport::Function(handle) => {
+                let engine = Rc::clone(&engine);
+                let ctx = Rc::clone(ctx);
+                slots.push((
+                    name.clone(),
+                    native(&format!("js/vendor:{name}"), move |call_args, _| {
+                        require_js_capability(&ctx)?;
+                        let js_args = call_args
+                            .iter()
+                            .map(js_arg)
+                            .collect::<Result<Vec<_>, EvalError>>()?;
+                        let outcome = engine.call(handle, &js_args).map_err(js_error)?;
+                        vendor_outcome_value(&ctx, &engine, &outcome)
+                    }),
+                ));
+            }
+            crate::VendorExport::Value(outcome) => {
+                slots.push((name.clone(), outcome_value(&outcome)?));
+            }
+        }
+    }
+    Ok(slots)
+}
+
+/// ADR-087 D4.3/D6: a vendor call's result crosses as a callable when it
+/// IS a function — a factory returning a closure hands the Zio caller a
+/// real callable, not an opaque handle — and as a plain boundary value
+/// otherwise. The grant is re-checked on every call of the returned
+/// callable, fail closed.
+fn vendor_outcome_value(
+    ctx: &Rc<EvalContext>,
+    engine: &Rc<Engine>,
+    outcome: &JsOutcome,
+) -> Result<Value, EvalError> {
+    let JsOutcome::Handle(handle) = outcome else {
+        return outcome_value(outcome);
+    };
+    let callable = match engine.handle_is_function(*handle) {
+        Ok(true) => true,
+        Ok(false) => false,
+        Err(error) => return Err(js_error(error)),
+    };
+    if !callable {
+        return outcome_value(outcome);
+    }
+    let engine = Rc::clone(engine);
+    let ctx = Rc::clone(ctx);
+    let handle = *handle;
+    Ok(native("js/vendor:callable", move |call_args, _| {
+        require_js_capability(&ctx)?;
+        let js_args = call_args
+            .iter()
+            .map(js_arg)
+            .collect::<Result<Vec<_>, EvalError>>()?;
+        let outcome = engine.call(handle, &js_args).map_err(js_error)?;
+        vendor_outcome_value(&ctx, &engine, &outcome)
+    }))
 }

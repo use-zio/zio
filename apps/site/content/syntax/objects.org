@@ -5,16 +5,28 @@
 #+FUNCTIONS: defclass make-instance slot-value class-of defgeneric defmethod call-next-method
 
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defclass point () ((x :initarg :x) (y :initarg :y)))
 (def p (make-instance point :x 3 :y 4))
 [(slot-value p :x) (slot-value p :y) (class-of p)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[3 4 point]
+#+END_EXAMPLE
 
 泛型函数按参数类型分派；=call-next-method= 链到下一个方法。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 3 :y 4))
 (defgeneric area (shape))
 (defmethod area ((s point)) (* (slot-value s :x) (slot-value s :y)))
-(area p)
+(println (area p))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+12
+#+END_EXAMPLE

@@ -9,6 +9,8 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use im::Vector;
+    use std::sync::Arc;
     use crate::bootstrap;
 
     fn ctx() -> EvalContext {
@@ -165,6 +167,182 @@ mod tests {
         assert!(
             spent <= ceiling + FUEL_BLOCK,
             "refusal stays within one block of the ceiling: {spent} vs {ceiling}"
+        );
+    }
+
+    /// ADR-087 D1: a compound call head is refused at the head position
+    /// — before the head expression and any argument evaluate — so an
+    /// unreachable branch and a try body behave the same.
+    #[test]
+    fn compound_call_head_is_refused_at_runtime() {
+        let c = ctx();
+        let error = run_source(&c, "t", "(defn ten [x] x) ((identity #'ten) 3)").unwrap_err();
+        assert!(
+            error.to_string().contains("funcall"),
+            "the refusal must carry the funcall hint: {error}"
+        );
+        // The head never evaluates: the argument would blow up if it ran.
+        let error = run_source(&c, "t", "((error! 'head-ran) 1)").unwrap_err();
+        assert!(
+            !error.to_string().contains("head-ran"),
+            "the head expression must not evaluate: {error}"
+        );
+    }
+
+    /// ADR-087 D1: `(:k m)` reads as `(get m :k)` — the map form
+    /// evaluates exactly once, a missing key is get's own refusal, and
+    /// the arity is exactly one argument.
+    #[test]
+    fn keyword_call_head_is_a_get_call() {
+        let c = ctx();
+        assert_eq!(
+            run_source(&c, "t", "(:a {:a 42})").unwrap(),
+            Value::Integer(42)
+        );
+        assert_eq!(
+            run_source(
+                &c,
+                "t",
+                "(def hits 0) [(:a (do (set! hits (+ hits 1)) {:a 9})) hits]"
+            )
+            .unwrap(),
+            Value::Vector(Arc::new(im::vector![Value::Integer(9), Value::Integer(1)]))
+        );
+        let error = run_source(&c, "t", "(:missing {:a 1})").unwrap_err();
+        assert!(
+            error.to_string().contains("key not found"),
+            "a missing key is get's own refusal: {error}"
+        );
+        let error = run_source(&c, "t", "(:a)").unwrap_err();
+        assert!(
+            error.to_string().contains("exactly one argument"),
+            "the keyword head takes exactly one argument: {error}"
+        );
+    }
+
+    /// R-EVAL-10: the compiled face's defconstant — a same-value
+    /// redefinition is idempotent, a different value is the typed
+    /// rejection the AST face reports.
+    #[test]
+    fn defconstant_is_idempotent_and_rejects_a_different_value() {
+        let c = ctx();
+        assert_eq!(
+            run_source(&c, "t", "(defconstant limit 100) (defconstant limit 100) limit")
+                .unwrap(),
+            Value::Integer(100)
+        );
+        let error =
+            run_source(&c, "t", "(defconstant limit 100) (defconstant limit 200)").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("already bound to a different value"),
+            "a different value must be refused: {error}"
+        );
+    }
+    /// The validator refuses an out-of-range doc index on
+    /// `define-constant` and an out-of-range local slot on
+    /// `define-constant-local` — the validator, not a run-time panic.
+    #[test]
+    fn constant_instructions_validate_their_indexes() {
+        use crate::vm::convert::{value_to_instruction, validate_function};
+
+        let mut slots = Vec::new();
+        let bad_doc = value_to_instruction(
+            &Value::Vector(Arc::new(im::vector![
+                Value::Keyword("define-constant".into()),
+                Value::String("limit".into()),
+                Value::Integer(999),
+            ])),
+            &mut slots,
+        )
+        .unwrap();
+        let record = FunctionRecord {
+            name: None,
+            params: Vector::new(),
+            rest: None,
+            locals: 0,
+            state_locals: Vec::new(),
+            captures: Vector::new(),
+            code: Box::new([bad_doc]),
+            debug: Vector::new(),
+            doc: None,
+            doc_format: None,
+        };
+        let error = validate_function(&record, 1, 0, 0, 0).unwrap_err();
+        assert!(
+            error.to_string().contains("doc"),
+            "an out-of-range doc index must be refused: {error}"
+        );
+
+        let bad_slot = value_to_instruction(
+            &Value::Vector(Arc::new(im::vector![
+                Value::Keyword("define-constant-local".into()),
+                Value::Integer(7),
+                Value::String("limit".into()),
+            ])),
+            &mut slots,
+        )
+        .unwrap();
+        let record = FunctionRecord {
+            name: None,
+            params: Vector::new(),
+            rest: None,
+            locals: 1,
+            state_locals: Vec::new(),
+            captures: Vector::new(),
+            code: Box::new([bad_slot]),
+            debug: Vector::new(),
+            doc: None,
+            doc_format: None,
+        };
+        let error = validate_function(&record, 1, 0, 0, 0).unwrap_err();
+        assert!(
+            error.to_string().contains("local"),
+            "an out-of-range local slot must be refused: {error}"
+        );
+    }
+
+    #[test]
+    fn pause_capture_flushes_the_executed_tail_only() {
+        // The capture's freeze-adjacent flush must meter the EXECUTED
+        // tail: the in-flight dispatch has not run, and the resume
+        // re-executes and charges it there. Pre-charging its tick at the
+        // capture double-charges the instruction across the pause — the
+        // same accounting root as the reduction freeze's flush (P-4,
+        // ADR-092 L0).
+        //
+        // Deterministic: an ALWAYS-due request makes the capture land at
+        // the program's FIRST execution dispatch (no timing), and the
+        // resume goes through the loader's own continuation entry
+        // (`run_loop_resumed`, exactly what `run_forms` calls), so no
+        // re-read or re-bootstrap noise rides the comparison.
+        const PROGRAM: &str = "(loop [n 0] (if (< n 100) (recur (+ n 1)) n))";
+        let c = ctx();
+        let plain = run_source(&c, "t", PROGRAM).unwrap();
+        let plain_total = c.steps_spent();
+
+        let mut c2 = ctx();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        c2.observation.set_pause_request(std::sync::Arc::new(
+            crate::observer::PauseRequest::new(std::sync::Arc::clone(&flag)),
+        ));
+        let state = match run_source(&c2, "t", PROGRAM) {
+            Err(crate::error::EvalError::Paused { state, .. }) => *state,
+            other => panic!("the always-due pause must capture: {other:?}"),
+        };
+        // Disarm before resuming: the request is run-scoped (the harness
+        // stores the flag down before its resume too), and an always-due
+        // request would re-capture the resumed run's first dispatch.
+        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        let resumed = run_loop_resumed(&c2, &state.continuation).unwrap();
+        assert_eq!(resumed, plain, "the resumed activation finishes the loop");
+        assert_eq!(
+            c2.steps_spent(),
+            plain_total,
+            "the paused+resumed run must total exactly the uninterrupted \
+             run: a surplus of 1 is the capture flush pre-charging the \
+             interrupted dispatch the resume re-executes"
         );
     }
 }

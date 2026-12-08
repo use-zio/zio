@@ -13,6 +13,10 @@ use zio_core::gc;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
 
+use zio_core::bootstrap::{self, ModuleRoots};
+use zio_core::bytecode;
+use zio_core::io::BufferIoHost;
+
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
 }
@@ -28,6 +32,22 @@ fn items(out: &Value) -> im::Vector<Value> {
         Value::Vector(v) => (**v).clone(),
         other => panic!("expected vector, got {other}"),
     }
+}
+
+/// Compile on an UNARMED context, then execute the compiled module on a
+/// FRESH context armed with `fuel`: the meter holds the RUN's charges
+/// alone, not the meta-face compile's. The restart shape's compile costs
+/// ~204k steps today — more than `ESCAPE_BUDGET` — so a `Session::eval`
+/// ceiling refuses in the compiler before any unwind, which is why the
+/// G2 pair went red. The ADR-064 fold itself is a run-phase fact.
+fn run_budgeted(source: &str, fuel: u64) -> Result<Value, EvalError> {
+    let compile_ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let module = bytecode::compile_source(&compile_ctx, "g2", source).expect("compile");
+    let ctx =
+        bootstrap::language_context_with_io(ModuleRoots::empty(), Arc::new(BufferIoHost::new()))
+            .expect("bootstrap");
+    ctx.set_step_ceiling(fuel);
+    bytecode::execute_module(&ctx, &module)
 }
 
 /// Normal path: before runs, then the body, then after; the form's value
@@ -463,16 +483,26 @@ fn split_cleanup_error(error: EvalError) -> (EvalError, EvalError) {
     }
 }
 
+/// The typed ADR-064 double report: ONE `WithCleanupError` layer whose
+/// cause is the ORIGINAL condition and whose cleanup leaf is the budget
+/// failure. The layer is destructured, not string-matched — the `Display`
+/// form of `WithCleanupError` renders as `{cause}; during cleanup:
+/// {cleanup}` and never mentions the variant name, so a Display check
+/// cannot see a nested layer.
 fn assert_budget_double_report(error: EvalError, label: &str) -> (EvalError, EvalError) {
     let (cause, cleanup) = split_cleanup_error(error);
     assert!(
         cause.to_string().contains("original-failure"),
         "{label}: cause must remain the original error: {cause}"
     );
-    let cleanup_text = cleanup.to_string();
+    // The cleanup leaf is the budget failure — the VM's own step-ceiling
+    // refusal, not a program error.
+    let EvalError::Custom(message, _) = &cleanup else {
+        panic!("{label}: cleanup must be the budget error, got {cleanup:?}");
+    };
     assert!(
-        cleanup_text.contains("step ceiling reached") || cleanup_text.contains("step limit"),
-        "{label}: cleanup must report the budget error: {cleanup_text}"
+        message.contains("step ceiling reached"),
+        "{label}: cleanup must report the VM's step-ceiling refusal: {message}"
     );
     assert!(
         !matches!(&cause, EvalError::WithCleanupError { .. }),
@@ -604,27 +634,25 @@ fn budget_exhausted_inside_after_folds_once_under_the_original_error() {
 
 /// G2 — restart and unwind-protect exits expose the same typed fold: the
 /// original condition remains the cause, and the budget failure is cleanup.
+///
+/// The budget measures the compiled RUN, not the meta-face compile: both
+/// shapes must be compared on the same run-phase ceiling (`ESCAPE_BUDGET`
+/// is a compile-inclusive figure from before the frontend grew to ~204k).
+/// A run-phase ceiling high enough for the body's condition and the first
+/// cleanup charge, but far below an unbounded `ESCAPE_SPIN`, so the
+/// cleanup is where it runs out. Both shapes use the SAME budget.
 #[test]
 fn restart_shape_double_report_matches_unwind_protect() {
-    let budget = || {
-        Session::new(
-            CapabilitySet::empty(),
-            SessionDefaults {
-                fuel: Some(ESCAPE_BUDGET),
-                ..SessionDefaults::default()
-            },
-        )
-    };
-    let up = budget().eval(
-        "g2-unwind-protect",
+    const RUN_BUDGET: u64 = 10_000;
+    let up = run_budgeted(
         &format!(
             r#"(unwind-protect
                  (error! 'boom "original-failure")
                  {ESCAPE_SPIN})"#
         ),
+        RUN_BUDGET,
     );
-    let restart = budget().eval(
-        "g2-restart",
+    let restart = run_budgeted(
         &format!(
             r#"(restart-case
                  (with-handlers ((boom (fn [c] (invoke-restart 'rec 42))))
@@ -634,16 +662,14 @@ fn restart_shape_double_report_matches_unwind_protect() {
                      (fn [] {ESCAPE_SPIN})))
                  (rec [v] [v :recovered]))"#
         ),
+        RUN_BUDGET,
     );
     let (up_cause, up_cleanup) = assert_budget_double_report(
-        up.error
-            .expect("the budget must stop the unwind-protect cleanup"),
+        up.expect_err("the budget must stop the unwind-protect cleanup"),
         "unwind-protect",
     );
     let (restart_cause, restart_cleanup) = assert_budget_double_report(
-        restart
-            .error
-            .expect("the budget must stop the dynamic-wind after"),
+        restart.expect_err("the budget must stop the dynamic-wind after"),
         "restart-case",
     );
     assert!(matches!(up_cause, EvalError::Condition { .. }));

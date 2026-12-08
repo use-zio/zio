@@ -58,11 +58,15 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
   （ADR-052）：=~= 现在是普通符号字符（ADR-034），=(~ 5)= 读作调用
   未绑定符号 ~==（实测 =symbol not found: ~=）。reader 层把
   ='=、=`=、=,=、=,@= 读成 =(quote)=/(quasiquote)/(unquote)/
-  =(unquote-splicing)=（[[01-notation.org][R-NOTA-06]]）；裸
-  =(unquote …)= 出现在 quasiquote 外是 reader 错误。
+  =(unquote-splicing)=（[[01-notation.org][R-NOTA-06]]）。*解析与求值
+  分工*：reader 只做糖形转换，*接受*裸 =(unquote …)=；它出现在
+  quasiquote 外的拒绝发生在*求值面*——类型化错误，错误文案随执行面
+  而异（求值语义见 [[01-notation.org][R-NOTA-07]]）。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/reader/reader.rs:227-252（quasiquote 族）；langs/core/src/reader/lexer.rs:41-49（, 与 ,@ token）
-- 合同测试：reader_dispatch_contract.rs（misplaced unquote）
+- 实现锚点：langs/core/src/reader/reader.rs:227-252（quasiquote 族）；
+  langs/core/src/reader/lexer.rs:41-49（, 与 ,@ token）；
+  langs/core/src/special/data.rs 与 special/mod.rs:224-233（求值面拒绝）
+- 合同测试：runtime_contract.rs::misplaced_unquote_and_bad_splice_are_refused
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-052]]（~ 退役）、[[../adrs.org][ADR-034]]
 

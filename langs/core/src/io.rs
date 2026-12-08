@@ -1,6 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
 use parking_lot::Mutex;
 
 use crate::error::EvalError;
@@ -66,6 +65,55 @@ pub trait IoHost: Send + Sync {
     /// Every mirror resource entry name, sorted.
     fn list_resources(&self) -> Result<Vec<String>, EvalError> {
         Err(EvalError::custom("host does not mount a resource mirror"))
+    }
+
+    // ── ADR-091 Effect-First IO substrate (stream handles + FS ops) ──
+    //
+    // Every default is a named refusal: a host that cannot serve an
+    // operation says so instead of pretending success. The browser
+    // IoHost therefore fails closed for the whole FSEffect face
+    // (ADR-091 §3 platform rule) without extra code.
+
+    /// Open `path` under `mode` (ADR-091 `FSOpen`). The returned handle
+    /// is the substrate of a `FileStream`; the host must have verified
+    /// that the *final opened object* sits inside the granted roots
+    /// before the handle escapes.
+    fn open_file(&self, _path: &str, _mode: OpenMode) -> Result<Arc<dyn HostStream>, EvalError> {
+        Err(EvalError::custom("host does not grant file streams"))
+    }
+
+    /// Metadata for `path` (ADR-091 `FSStat`).
+    fn stat_path(&self, _path: &str) -> Result<EntryMeta, EvalError> {
+        Err(EvalError::custom("host does not grant file metadata"))
+    }
+
+    /// Direct child entry names of the directory `path`, sorted
+    /// (ADR-091 `FSListDir`).
+    fn list_dir(&self, _path: &str) -> Result<Vec<String>, EvalError> {
+        Err(EvalError::custom("host does not grant directory listing"))
+    }
+
+    /// Create the directory `path` (ADR-091 `FSMkdir`).
+    fn make_dir(&self, _path: &str, _recursive: bool) -> Result<(), EvalError> {
+        Err(EvalError::custom("host does not grant directory creation"))
+    }
+
+    /// Remove the file or directory `path` (ADR-091 `FSRemove`).
+    fn remove_path(&self, _path: &str, _recursive: bool) -> Result<(), EvalError> {
+        Err(EvalError::custom("host does not grant path removal"))
+    }
+
+    /// Rename `from` to `to` (ADR-091 `FSRename`). The host validates
+    /// both ends against the granted roots before touching anything.
+    fn rename_path(&self, _from: &str, _to: &str) -> Result<(), EvalError> {
+        Err(EvalError::custom("host does not grant path renaming"))
+    }
+
+    /// Byte write whose commit is a single atomic rename (ADR-091
+    /// `:mode :atomic`): either the previous bytes remain or the new
+    /// bytes appear whole; a refusal never disturbs the original.
+    fn write_file_bytes_atomic(&self, _path: &str, _data: &[u8]) -> Result<(), EvalError> {
+        Err(EvalError::custom("host does not grant atomic file write"))
     }
 }
 
@@ -215,6 +263,11 @@ impl IoHost for CapturingIoHost {
 #[derive(Debug, Default, Clone)]
 struct FileTable {
     entries: HashMap<String, Vec<u8>>,
+    /// Explicit virtual directories (ADR-091 FS face). Implicit
+    /// directories — any path that prefixes a stored file — also
+    /// answer as directories; this set only adds ones an explicit
+    /// `make_dir` created.
+    dirs: HashSet<String>,
     /// Total-bytes ceiling across the table. `None` = unbounded (the
     /// historical sandbox behavior).
     quota: Option<u64>,
@@ -227,6 +280,11 @@ impl FileTable {
     /// Typed [`EvalError::QuotaExceeded`] on breach; the table is left
     /// untouched on refusal.
     fn checked_insert(&mut self, path: &str, data: Vec<u8>) -> Result<(), EvalError> {
+        if self.dirs.contains(path) {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} is a directory"
+            )));
+        }
         let Some(quota) = self.quota else {
             self.used += data.len() as u64;
             self.entries.insert(path.to_string(), data);
@@ -243,6 +301,136 @@ impl FileTable {
         }
         self.used = after;
         self.entries.insert(path.to_string(), data);
+        Ok(())
+    }
+
+    /// `true` when `path` names a directory: an explicit `make_dir`
+    /// entry, the virtual root, or an implicit directory (some stored
+    /// file lives underneath it).
+    fn is_dir(&self, path: &str) -> bool {
+        if path == "/" {
+            return true;
+        }
+        if self.dirs.contains(path) {
+            return true;
+        }
+        let prefix = format!("{path}/");
+        self.entries.keys().any(|k| k.starts_with(&prefix))
+            || self.dirs.iter().any(|d| d.starts_with(&prefix))
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.entries.contains_key(path) || self.is_dir(path)
+    }
+
+    /// Direct child names of `path`, sorted. A stored file several
+    /// levels below still contributes its first segment below `path`.
+    fn children(&self, path: &str) -> Vec<String> {
+        let prefix = if path == "/" {
+            String::from("/")
+        } else {
+            format!("{path}/")
+        };
+        let mut names: HashSet<String> = HashSet::new();
+        for key in self.entries.keys().chain(self.dirs.iter()) {
+            let Some(rest) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let name = rest.split('/').next().unwrap_or(rest);
+            if !name.is_empty() {
+                names.insert(name.to_string());
+            }
+        }
+        let mut sorted: Vec<String> = names.into_iter().collect();
+        sorted.sort();
+        sorted
+    }
+
+    /// Remove a file or a directory (ADR-091 `FSRemove`). Returns
+    /// `false` when nothing by that name exists. A non-empty directory
+    /// without `recursive` is a typed refusal and touches nothing.
+    fn remove_entry(&mut self, path: &str, recursive: bool) -> Result<bool, EvalError> {
+        if let Some(bytes) = self.entries.remove(path) {
+            self.used = self.used.saturating_sub(bytes.len() as u64);
+            return Ok(true);
+        }
+        if !self.is_dir(path) {
+            return Ok(false);
+        }
+        let prefix = if path == "/" {
+            String::from("/")
+        } else {
+            format!("{path}/")
+        };
+        let files: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        if !files.is_empty() && !recursive {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} is not empty; pass recursive to remove it"
+            )));
+        }
+        for key in &files {
+            if let Some(bytes) = self.entries.remove(key) {
+                self.used = self.used.saturating_sub(bytes.len() as u64);
+            }
+        }
+        if path != "/" {
+            self.dirs.remove(path);
+        }
+        self.dirs.retain(|d| !d.starts_with(&prefix));
+        Ok(true)
+    }
+
+    /// Rename a file or a directory within the table (ADR-091
+    /// `FSRename`, virtual face). One locked critical section, so the
+    /// move is the single commit point; quota totals are unchanged
+    /// because the bytes only change address.
+    fn rename_entry(&mut self, from: &str, to: &str) -> Result<(), EvalError> {
+        if self.is_dir(to) {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {to} is a directory"
+            )));
+        }
+        if let Some(bytes) = self.entries.remove(from) {
+            self.entries.insert(to.to_string(), bytes);
+            return Ok(());
+        }
+        let inner = format!("{from}/");
+        if to == from || to.starts_with(&inner) {
+            return Err(EvalError::custom(
+                "invalid-input: rename target lies inside the source directory",
+            ));
+        }
+        let files: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|k| k.starts_with(&inner))
+            .cloned()
+            .collect();
+        for key in files {
+            if let Some(bytes) = self.entries.remove(&key) {
+                self.entries.insert(format!("{to}{}", &key[from.len()..]), bytes);
+            }
+        }
+        let subdirs: Vec<String> = self
+            .dirs
+            .iter()
+            .filter(|d| d.starts_with(&inner))
+            .cloned()
+            .collect();
+        for dir in subdirs {
+            self.dirs.remove(&dir);
+            self.dirs.insert(format!("{to}{}", &dir[from.len()..]));
+        }
+        self.dirs.remove(from);
+        self.dirs.insert(to.to_string());
         Ok(())
     }
 }
@@ -415,6 +603,437 @@ impl IoHost for BufferIoHost {
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         self.canonicalize_path(path)?;
         Ok(!self.files.lock().entries.contains_key(path))
+    }
+
+    // ── ADR-091 FS face over the virtual table ────────────────────────
+    //
+    // The FS face addresses canonical absolute virtual paths (the same
+    // rule `canonicalize_path` froze); the legacy relative-key file
+    // face above is untouched.
+
+    fn open_file(&self, path: &str, mode: OpenMode) -> Result<Arc<dyn HostStream>, EvalError> {
+        let mut table = self.files.lock();
+        if table.dirs.contains(path) {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} is a directory"
+            )));
+        }
+        match mode {
+            OpenMode::Read => {
+                let bytes = table
+                    .entries
+                    .get(path)
+                    .cloned()
+                    .ok_or_else(|| fs_unavailable("open", path))?;
+                Ok(Arc::new(BufferStream {
+                    files: Arc::clone(&self.files),
+                    key: path.to_string(),
+                    state: Mutex::new(BufferStreamState {
+                        bytes,
+                        pos: 0,
+                        writable: false,
+                        closed: false,
+                    }),
+                }))
+            }
+            OpenMode::Write => {
+                // Truncate is part of opening, not of the first write:
+                // the single locked insert is the commit point and a
+                // quota breach leaves the previous bytes untouched.
+                table.checked_insert(path, Vec::new())?;
+                Ok(Arc::new(BufferStream {
+                    files: Arc::clone(&self.files),
+                    key: path.to_string(),
+                    state: Mutex::new(BufferStreamState {
+                        bytes: Vec::new(),
+                        pos: 0,
+                        writable: true,
+                        closed: false,
+                    }),
+                }))
+            }
+            OpenMode::Append | OpenMode::ReadWrite => {
+                let bytes = table.entries.get(path).cloned().unwrap_or_default();
+                let pos = if mode == OpenMode::Append {
+                    bytes.len() as u64
+                } else {
+                    0
+                };
+                Ok(Arc::new(BufferStream {
+                    files: Arc::clone(&self.files),
+                    key: path.to_string(),
+                    state: Mutex::new(BufferStreamState {
+                        bytes,
+                        pos,
+                        writable: true,
+                        closed: false,
+                    }),
+                }))
+            }
+            OpenMode::CreateNew => {
+                if table.entries.contains_key(path) {
+                    return Err(EvalError::custom(format!(
+                        "already-exists: open: {path}"
+                    )));
+                }
+                table.checked_insert(path, Vec::new())?;
+                Ok(Arc::new(BufferStream {
+                    files: Arc::clone(&self.files),
+                    key: path.to_string(),
+                    state: Mutex::new(BufferStreamState {
+                        bytes: Vec::new(),
+                        pos: 0,
+                        writable: true,
+                        closed: false,
+                    }),
+                }))
+            }
+        }
+    }
+
+    fn stat_path(&self, path: &str) -> Result<EntryMeta, EvalError> {
+        let table = self.files.lock();
+        if let Some(bytes) = table.entries.get(path) {
+            return Ok(EntryMeta {
+                kind: EntryKind::File,
+                size: bytes.len() as u64,
+                readonly: false,
+                modified_ms: None,
+            });
+        }
+        if table.is_dir(path) {
+            return Ok(EntryMeta {
+                kind: EntryKind::Directory,
+                size: 0,
+                readonly: false,
+                modified_ms: None,
+            });
+        }
+        Err(fs_unavailable("stat", path))
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<String>, EvalError> {
+        let table = self.files.lock();
+        if table.entries.contains_key(path) {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} is not a directory"
+            )));
+        }
+        if !table.is_dir(path) {
+            return Err(fs_unavailable("list", path));
+        }
+        Ok(table.children(path))
+    }
+
+    fn make_dir(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        let mut table = self.files.lock();
+        if table.entries.contains_key(path) {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} already exists and is not a directory"
+            )));
+        }
+        if table.dirs.contains(path) {
+            return Ok(());
+        }
+        if recursive {
+            let mut ancestor = String::new();
+            for segment in path.split('/').filter(|s| !s.is_empty()) {
+                ancestor.push('/');
+                ancestor.push_str(segment);
+                if table.entries.contains_key(&ancestor) {
+                    return Err(EvalError::custom(format!(
+                        "invalid-input: {ancestor} already exists and is not a directory"
+                    )));
+                }
+                table.dirs.insert(ancestor.clone());
+            }
+            return Ok(());
+        }
+        let parent = match path.rfind('/') {
+            Some(0) => "/",
+            Some(i) => &path[..i],
+            None => return Err(EvalError::custom("invalid-input: virtual directories are absolute paths")),
+        };
+        if !table.is_dir(parent) {
+            return Err(fs_unavailable("mkdir (missing parent)", path));
+        }
+        table.dirs.insert(path.to_string());
+        Ok(())
+    }
+
+    fn remove_path(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        let mut table = self.files.lock();
+        if !table.remove_entry(path, recursive)? {
+            return Err(fs_unavailable("remove", path));
+        }
+        Ok(())
+    }
+
+    fn rename_path(&self, from: &str, to: &str) -> Result<(), EvalError> {
+        let mut table = self.files.lock();
+        // Both ends before any mutation: the source must exist and the
+        // target's parent directory must be there to receive it.
+        if !table.exists(from) {
+            return Err(fs_unavailable("rename source", from));
+        }
+        let parent = match to.rfind('/') {
+            Some(0) => "/",
+            Some(i) => &to[..i],
+            None => return Err(EvalError::custom("invalid-input: rename target must be an absolute path")),
+        };
+        if !table.is_dir(parent) {
+            return Err(fs_unavailable("rename target parent", to));
+        }
+        table.rename_entry(from, to)
+    }
+
+    fn write_file_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        // The in-memory commit point is the single locked
+        // `checked_insert`: either the whole new content replaces the
+        // old or the table — and the original bytes — are untouched
+        // (quota breach included).
+        self.write_file_bytes(path, data)
+    }
+}
+
+// ── ADR-091 Effect-First IO substrate: stream handles and FS ops ────
+//
+// The root-level `HostIOHandler` (ADR-091 §3) binds three things: the
+// host-injected [`IoHost`], the granted authorization roots, and the
+// session `CapabilitySet`. This section is the substrate that handler
+// stands on: an open-file stream handle, the stat/list/mkdir/remove/
+// rename face, and the atomic commit-point write. It is Rust-only
+// scaffolding — nothing here registers a user-visible entry point, so
+// no path reaches the language that bypasses the effect port.
+//
+// Error classes (the effect layer maps them onto the ADR-091
+// structured `IOError` family):
+//
+// - `capability-denied: …` — outside the granted roots, or a face the
+//   binding refuses; `FSPermissionDenied` / `CapabilityDenied`.
+// - `artifact-unavailable: …` — the path does not exist; `FSNotFound`.
+// - `already-exists: …` — `FSAlreadyExists`.
+// - `invalid-input: …` — wrong shape (not a directory, renaming a
+//   root, …).
+// - `stream-closed: …` — use of a closed stream handle.
+// - `backend-failed: …` — the OS refused for another reason.
+
+pub(crate) fn fs_unavailable(what: &str, path: &str) -> EvalError {
+    EvalError::custom(format!("artifact-unavailable: {what}: {path}"))
+}
+
+pub(crate) fn fs_invalid(detail: impl std::fmt::Display) -> EvalError {
+    EvalError::custom(format!("invalid-input: {detail}"))
+}
+
+pub(crate) fn fs_failed(what: &str, error: std::io::Error) -> EvalError {
+    EvalError::custom(format!("backend-failed: {what}: {error}"))
+}
+
+pub(crate) fn stream_closed(path: &str) -> EvalError {
+    EvalError::custom(format!("stream-closed: {path}"))
+}
+
+/// ADR-091 `FSOpen` mode set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    /// Existing file, read-only.
+    Read,
+    /// Create or truncate, write-only.
+    Write,
+    /// Create or open positioned at the end, write-only.
+    Append,
+    /// Create or open without truncating; reads and writes.
+    ReadWrite,
+    /// Fail unless the file does not exist yet.
+    CreateNew,
+}
+
+impl OpenMode {
+    /// The capability face of this mode: `(reads, writes)`.
+    pub(crate) fn reads_writes(self) -> (bool, bool) {
+        match self {
+            OpenMode::Read => (true, false),
+            OpenMode::Write | OpenMode::Append | OpenMode::CreateNew => (false, true),
+            OpenMode::ReadWrite => (true, true),
+        }
+    }
+}
+
+/// Whence for a stream reposition (ADR-091 `StreamSeek`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamPos {
+    Start(u64),
+    Current(i64),
+    End(i64),
+}
+
+/// Directory-entry kinds behind `FSStat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Directory,
+    Other,
+}
+
+/// Metadata behind `FSStat` (ADR-091: `:kind` `:size` `:readonly`
+/// `:mtime-ms`).
+#[derive(Clone, Copy, Debug)]
+pub struct EntryMeta {
+    pub kind: EntryKind,
+    pub size: u64,
+    pub readonly: bool,
+    pub modified_ms: Option<i64>,
+}
+
+/// One open host file handle — the substrate under ADR-091
+/// `FileStream`.
+///
+/// Handles are shared, not owned: `open_file` hands out an
+/// `Arc<dyn HostStream>` so a resumed continuation still addresses the
+/// same open object. `close` is idempotent and exact; afterwards every
+/// other operation is a typed `stream-closed` refusal. Dropping the
+/// last reference reclaims the underlying descriptor even without a
+/// language-level close.
+pub trait HostStream: Send + Sync {
+    /// Read up to `max_bytes` from the current position. An empty
+    /// vector is EOF, never an error (ADR-091 `StreamRead`).
+    fn read(&self, max_bytes: usize) -> Result<Vec<u8>, EvalError>;
+    /// Write all bytes at the current position; returns the count
+    /// (ADR-091 `StreamWrite`).
+    fn write(&self, bytes: &[u8]) -> Result<u64, EvalError>;
+    /// ADR-091 `StreamFlush`.
+    fn flush(&self) -> Result<(), EvalError>;
+    /// Reposition; returns the new absolute offset (ADR-091
+    /// `StreamSeek`).
+    fn seek(&self, pos: StreamPos) -> Result<u64, EvalError>;
+    /// Close exactly once; idempotent (ADR-091 `StreamClose`).
+    fn close(&self) -> Result<(), EvalError>;
+    fn is_closed(&self) -> bool;
+}
+
+// ── BufferStream: the FS face of the in-memory table ────────────────
+
+struct BufferStreamState {
+    bytes: Vec<u8>,
+    pos: u64,
+    writable: bool,
+    closed: bool,
+}
+
+/// A handle over the virtual file table. Reads address the snapshot
+/// taken at open; writes buffer locally and commit the whole content
+/// on `flush`/`close` (and on drop, best effort) — the commit is the
+/// table's single locked `checked_insert`, so a quota breach leaves
+/// the previous bytes untouched.
+struct BufferStream {
+    files: Arc<Mutex<FileTable>>,
+    key: String,
+    state: Mutex<BufferStreamState>,
+}
+
+impl BufferStream {
+    fn commit(&self, state: &BufferStreamState) -> Result<(), EvalError> {
+        self.files
+            .lock()
+            .checked_insert(&self.key, state.bytes.clone())
+    }
+}
+
+impl Drop for BufferStream {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        if state.writable && !state.closed {
+            let _ = self.files.lock().checked_insert(&self.key, state.bytes.clone());
+        }
+    }
+}
+
+impl HostStream for BufferStream {
+    fn read(&self, max_bytes: usize) -> Result<Vec<u8>, EvalError> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err(stream_closed(&self.key));
+        }
+        // ADR-091 StreamRead: reads consume from the current position —
+        // the cursor advances by the bytes returned, exactly like the
+        // OS-file stream's descriptor cursor (a read past the end is
+        // EOF: an empty chunk, never an error, and advances nothing).
+        let start = (state.pos as usize).min(state.bytes.len());
+        let end = start.saturating_add(max_bytes).min(state.bytes.len());
+        state.pos = end as u64;
+        Ok(state.bytes[start..end].to_vec())
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<u64, EvalError> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err(stream_closed(&self.key));
+        }
+        if !state.writable {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {} opened for reading is not writable",
+                self.key
+            )));
+        }
+        let pos = (state.pos as usize).min(state.bytes.len());
+        let needed = pos + bytes.len();
+        if state.bytes.len() < needed {
+            state.bytes.resize(needed, 0);
+        }
+        state.bytes[pos..needed].copy_from_slice(bytes);
+        state.pos = needed as u64;
+        Ok(bytes.len() as u64)
+    }
+
+    fn flush(&self) -> Result<(), EvalError> {
+        let state = self.state.lock();
+        if state.closed {
+            return Err(stream_closed(&self.key));
+        }
+        if state.writable {
+            self.commit(&state)?;
+        }
+        Ok(())
+    }
+
+    fn seek(&self, pos: StreamPos) -> Result<u64, EvalError> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err(stream_closed(&self.key));
+        }
+        let len = state.bytes.len() as i64;
+        let target = match pos {
+            StreamPos::Start(offset) => offset as i64,
+            StreamPos::Current(delta) => state.pos as i64 + delta,
+            StreamPos::End(delta) => len + delta,
+        };
+        if target < 0 {
+            return Err(EvalError::custom(format!(
+                "invalid-input: seek before the start of {}",
+                self.key
+            )));
+        }
+        state.pos = target as u64;
+        Ok(state.pos)
+    }
+
+    fn close(&self) -> Result<(), EvalError> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Ok(());
+        }
+        let result = if state.writable {
+            self.commit(&state)
+        } else {
+            Ok(())
+        };
+        state.closed = true;
+        result
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state.lock().closed
     }
 }
 

@@ -10,6 +10,8 @@
 
 Functions parameterize expressions. =fn= builds an anonymous function value; =defun= defines a global function slot. Fixed parameters match exactly, and =& rest= collects the remaining arguments into a list. Functions are first-class: they can be bound, passed around, and called on demand.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun square [x] (* x x))
 (println (square 6))
@@ -18,9 +20,7 @@ Functions parameterize expressions. =fn= builds an anonymous function value; =de
 (defun collect [head & remaining] [head remaining])
 (println (collect 1 2 3))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 36
 49
@@ -32,7 +32,7 @@ Zio is a Lisp-2: names live in two namespaces, function slots and value slots. =
 
 * Design notes
 
-"Functions are first-class values" and "function slots / value slots are separate" are a deliberate pair of trade-offs: first-classness makes higher-order functions, callbacks and composition everyday tools, while Lisp-2 keeps a =defun='d name callable no matter what variable shadows it. Common Lisp chose Lisp-2; Scheme and Clojure chose Lisp-1 — more uniform, at the cost that =(f x)= must find a function value under =f= in the environment. Zio offers both sides explicitly: =defun= (slot) and =defn= (value-semantics alias) make separate promises; see section 5 of the [[../../../../../docs/book/syntax-reference.org][syntax reference]].
+"Functions are first-class values" and "function slots / value slots are separate" are a deliberate pair of trade-offs: first-classness makes higher-order functions, callbacks and composition everyday tools, while Lisp-2 keeps a =defun='d name callable no matter what variable shadows it. Common Lisp chose Lisp-2; Scheme and Clojure chose Lisp-1 — more uniform, at the cost that =(f x)= must find a function value under =f= in the environment. Zio keeps the Lisp-2 contract explicit: =defun= and =defn= are synonymous — both place the definition in the function slot — and a function value stored in a value slot is called with =funcall=; see section 5 of the [[../../../../../docs/book/syntax-reference.org][syntax reference]].
 
 * Going further
 

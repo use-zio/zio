@@ -6,14 +6,14 @@
 //! Each test prints the final commands it ran and the lockfile hash, so
 //! an acceptance record can cite them verbatim.
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-use flate2::Compression;
-use flate2::write::GzEncoder;
-use sha2::{Digest, Sha256};
 use tar::Builder;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1683,4 +1683,1296 @@ fn search_matches_name_and_description_substrings() {
         "actionable registry error: {error}"
     );
     println!("# command: zio search with no registry (exit 1, names ZIO_REGISTRY)");
+}
+
+// ── 11. zio.lock schema 2: the dependency graph is the lock ─────
+//
+// ADR-087 D5: transitive dependencies, renames, same-package major
+// coexistence and edition gating all live in the lockfile as a graph
+// — :packs keyed by package@major, each entry carrying :edition and
+// its :deps edges, and --frozen / --offline / pkg verify consuming
+// the graph for real.
+
+/// Extract 64-hex digests from a lockfile body.
+fn lock_shas(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| word.trim_matches('"').to_string())
+        .filter(|word| word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit()))
+        .collect()
+}
+
+fn pack_stdout_sha(stdout: &str) -> String {
+    stdout
+        .lines()
+        .find(|l| l.contains("sha256"))
+        .expect("pack prints sha256")
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .trim_end_matches(')')
+        .to_string()
+}
+
+/// Pack one staging directory with the real packer and return the
+/// archive sha256.
+fn pack_staging(sandbox: &Sandbox, dir: &Path, out: &Path) -> String {
+    let stdout = sandbox.run_ok(
+        &[
+            "pkg",
+            "pack",
+            dir.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &sandbox.registry,
+    );
+    pack_stdout_sha(&stdout)
+}
+
+/// A three-pack graph fixture:
+/// - `graph/base` 1.0.0 and 1.1.0 (plain), 2.0.0 (declares edition 2);
+/// - `graph/lib2` 2.0.0 depending on graph/base ^1, 3.0.0 on ^2.
+/// Every archive is built by the real `zio pkg pack`; the index is a
+/// real local registry. Returns the index it wrote.
+fn seed_graph_registry(sandbox: &Sandbox) {
+    let root = sandbox.registry.parent().unwrap().join("graph-staging");
+    let specs: &[(&str, &str, &str, &str)] = &[
+        // (package, version, PACK.zio deps entry, PACK.zio edition entry)
+        ("graph/base", "1.0.0", "", ""),
+        ("graph/base", "1.1.0", "", ""),
+        ("graph/base", "2.0.0", "", "\n :edition 2"),
+        ("graph/lib2", "2.0.0", "\n :deps {:graph/base \"^1.0\"}", ""),
+        ("graph/lib2", "3.0.0", "\n :deps {:graph/base \"^2.0\"}", ""),
+    ];
+    let mut index = String::from("{:schema 1\n :packs\n {");
+    let mut sections: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (package, version, deps, edition) in specs {
+        let staging = root.join(format!("{package}-{version}"));
+        let dir = staging.join(package);
+        fs::create_dir_all(&dir).expect("create pack staging");
+        fs::write(
+            staging.join("PACK.zio"),
+            format!(
+                "{{:name \"{package}\"\n :version \"{version}\"{deps}{edition}\n :capabilities []\n :description \"graph fixture\"}}\n",
+                deps = deps,
+                edition = edition
+            ),
+        )
+        .expect("write PACK.zio");
+        fs::write(dir.join("core.zio"), "(defn one [] 1)\n").expect("write module");
+        let archive = sandbox.registry.join(format!(
+            "pack-{}-{}.tar.gz",
+            package.replace('/', "-"),
+            version
+        ));
+        let sha = pack_staging(sandbox, &staging, &archive);
+        sections.entry(package).or_default().push(format!(
+            "   \"{version}\" {{:universal {{:archive \"{name}\" :sha256 \"{sha}\"}}}}",
+            name = archive.file_name().unwrap().to_string_lossy()
+        ));
+    }
+    for (package, versions) in sections {
+        index.push_str(&format!(
+            "  :{package}\n  {{:description \"graph fixture\"\n   :versions\n    {{\n{}}}\n  }}\n",
+            versions.join("\n")
+        ));
+    }
+    index.push_str(" }}\n");
+    fs::write(sandbox.registry.join("packs.zio"), index).expect("write registry index");
+}
+
+fn project_deps(sandbox: &Sandbox, deps: &str) {
+    project_deps_with_edition(sandbox, deps, None)
+}
+
+fn project_deps_with_edition(sandbox: &Sandbox, deps: &str, edition: Option<u64>) {
+    let edition = match edition {
+        Some(number) => format!(" :edition {number}"),
+        None => String::new(),
+    };
+    fs::write(
+        sandbox.project.join("zio.pkg"),
+        format!("{{:schema 1 :name \"graph-app\"{edition} :deps {deps}}}\n"),
+    )
+    .expect("write manifest");
+}
+
+#[test]
+fn schema2_lock_records_the_whole_graph_and_reinstall_is_byte_identical() {
+    let sandbox = Sandbox::fresh();
+    seed_graph_registry(&sandbox);
+    init_project(&sandbox);
+
+    // One add pulls the transitive base: the lock records BOTH nodes,
+    // the edge between them, and each pack's edition.
+    let out = sandbox.run_ok(&["pkg", "add", "graph/lib2@2.0.0"], &sandbox.project);
+    println!("# command: zio pkg add graph/lib2@2.0.0");
+    assert!(out.contains("added graph/lib2 2.0.0"), "{out}");
+
+    let lock = lockfile_text(&sandbox);
+    println!("# zio.lock sha256: {}", sha256_bytes(lock.as_bytes()));
+    assert!(lock.contains(":schema 2"), "lock is schema 2: {lock}");
+    assert!(
+        lock.contains("\"graph/base@1\"") && lock.contains("\"graph/lib2@2\""),
+        "lock keys are package@major: {lock}"
+    );
+    assert!(
+        lock.contains("\"1.1.0\""),
+        "the ^1 group resolves to the highest compatible version: {lock}"
+    );
+    assert!(
+        lock.contains(":deps {\"graph/base\" \"graph/base@1\"}"),
+        "the pack entry carries its dependency edge: {lock}"
+    );
+
+    // A fresh project + fresh HOME reproduces the install byte for
+    // byte from the schema-2 lock alone.
+    let second = Sandbox::fresh();
+    fs::copy(
+        sandbox.project.join("zio.pkg"),
+        second.project.join("zio.pkg"),
+    )
+    .expect("copy manifest");
+    fs::write(second.project.join("zio.lock"), &lock).expect("copy lockfile");
+    fs::copy(
+        sandbox.registry.join("packs.zio"),
+        second.registry.join("packs.zio"),
+    )
+    .expect("copy registry index");
+    for file in [
+        "pack-graph-base-1.1.0.tar.gz",
+        "pack-graph-lib2-2.0.0.tar.gz",
+    ] {
+        fs::copy(sandbox.registry.join(file), second.registry.join(file)).expect("copy archive");
+    }
+    let out = second.run_ok(&["pkg", "install"], &second.project);
+    println!("# command: zio pkg install (fresh HOME, schema-2 lock-driven)");
+    assert!(out.contains("installed"), "{out}");
+    assert_eq!(
+        lockfile_text(&second),
+        lock,
+        "lockfiles are byte-identical across installs"
+    );
+    assert!(second.home.join("packs/graph/base/1.1.0/PACK.zio").exists());
+    assert!(second.home.join("packs/graph/lib2/2.0.0/PACK.zio").exists());
+
+    // verify consumes the graph offline and passes both entries.
+    let out = second.run_ok(&["pkg", "verify", "--offline"], &second.project);
+    println!("# command: zio pkg verify --offline (schema-2 graph)");
+    assert!(
+        out.contains("graph/base@1 1.1.0: ok") && out.contains("graph/lib2@2 2.0.0: ok"),
+        "verify names each node: {out}"
+    );
+}
+
+#[test]
+fn edition_gating_is_locked_and_verified_against_the_pack() {
+    let sandbox = Sandbox::fresh();
+    seed_graph_registry(&sandbox);
+    init_project(&sandbox);
+    // The project accepts edition 2 — the pack declaring it is inside
+    // the gate, and the pack declaring edition 1 is too.
+    project_deps_with_edition(&sandbox, r#"{"graph/base" "^2.0"}"#, Some(2));
+
+    sandbox.run_ok(&["pkg", "add", "graph/base@2.0.0"], &sandbox.project);
+    let lock = lockfile_text(&sandbox);
+    assert!(
+        lock.contains(":edition 2"),
+        "the lock pins the pack's declared edition: {lock}"
+    );
+
+    // Verify cross-checks the pinned edition against the audited
+    // PACK.zio; a hand-edited lock edition is a named failure.
+    let tampered = lock.replace(":edition 2", ":edition 1");
+    assert_ne!(tampered, lock);
+    fs::write(sandbox.project.join("zio.lock"), tampered).expect("tamper lock edition");
+    let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    println!("# command: zio pkg verify --offline (lock edition forged)");
+    assert!(
+        error.contains("edition"),
+        "verify holds the lock's edition against PACK.zio: {error}"
+    );
+
+    // A dropped dependency edge is the same story: frozen refuses the
+    // unreachable node, verify reports the disagreement with the pack.
+    sandbox.run_ok(&["pkg", "add", "graph/lib2@2.0.0"], &sandbox.project);
+    let lock = lockfile_text(&sandbox);
+    let pruned = lock.replace(":deps {\"graph/base\" \"graph/base@1\"}", ":deps {}");
+    assert_ne!(pruned, lock);
+    fs::write(sandbox.project.join("zio.lock"), pruned.clone()).expect("prune edges");
+    let error = sandbox.run_err(&["pkg", "install", "--frozen"], &sandbox.project);
+    println!("# command: zio pkg install --frozen (edge pruned from the lock)");
+    assert!(
+        error.contains("unreachable"),
+        "frozen refuses a lock whose graph dropped a reachable node: {error}"
+    );
+    let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    assert!(
+        error.contains("edges disagree"),
+        "verify holds the lock's edges against PACK.zio: {error}"
+    );
+
+    // A normal install reconciles the lock back to health.
+    sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    assert_eq!(lockfile_text(&sandbox), lock, "lock restored");
+    sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
+}
+
+#[test]
+fn renamed_deps_and_two_majors_coexist_in_one_lock() {
+    let sandbox = Sandbox::fresh();
+    seed_graph_registry(&sandbox);
+    init_project(&sandbox);
+
+    // Two local names pin two majors of the SAME package; the rename
+    // form separates the alias from the package identity.
+    project_deps_with_edition(
+        &sandbox,
+        r#"{:base-old {:package "graph/base" :version "^1.0"}
+                    :base-new {:package "graph/base" :version "^2.0"}}"#,
+        Some(2),
+    );
+    let out = sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    println!("# command: zio pkg install (two majors of graph/base, renamed)");
+    assert!(out.contains("installed"), "{out}");
+
+    let lock = lockfile_text(&sandbox);
+    assert!(
+        lock.contains("\"graph/base@1\"") && lock.contains("\"graph/base@2\""),
+        "different majors are distinct lock nodes: {lock}"
+    );
+    assert!(
+        lock.contains("\"1.1.0\"") && lock.contains("\"2.0.0\""),
+        "each major resolves to its own highest compatible version: {lock}"
+    );
+
+    let list = sandbox.run_ok(&["pkg", "list"], &sandbox.project);
+    println!("# command: zio pkg list (renamed deps)");
+    assert!(
+        list.contains("base-old (graph/base)") && list.contains("base-new (graph/base)"),
+        "list shows the rename: {list}"
+    );
+    assert!(
+        list.contains("1.1.0") && list.contains("2.0.0"),
+        "list reports both majors' locked versions side by side: {list}"
+    );
+
+    // The rename survives a frozen reinstall: the lock's graph answers
+    // the manifest by package identity, not by alias spelling.
+    sandbox.run_ok(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    assert_eq!(lockfile_text(&sandbox), lock);
+}
+
+#[test]
+fn frozen_offline_consumes_the_schema2_graph_and_refuses_drift() {
+    let sandbox = Sandbox::fresh();
+    seed_graph_registry(&sandbox);
+    init_project(&sandbox);
+    project_deps(&sandbox, r#"{"graph/lib2" "^2.0"}"#);
+    sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    let lock = lockfile_text(&sandbox);
+
+    // A dangling edge — the graph points outside the lock — is a
+    // broken lock, not a silent success.
+    let dangling = lock.replace(
+        ":deps {\"graph/base\" \"graph/base@1\"}",
+        ":deps {\"graph/base\" \"graph/base@9\"}",
+    );
+    assert_ne!(dangling, lock);
+    fs::write(sandbox.project.join("zio.lock"), dangling).expect("dangling edge");
+    let error = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    println!("# command: zio pkg install --frozen --offline (dangling edge)");
+    assert!(
+        error.contains("graph/base@9") && error.contains("--frozen"),
+        "frozen names the dangling edge: {error}"
+    );
+
+    // An orphan node — in the lock, unreachable from the manifest —
+    // is drift the same way.
+    let orphan = lock.replace(":deps {\"graph/base\" \"graph/base@1\"}", ":deps {}");
+    fs::write(sandbox.project.join("zio.lock"), orphan).expect("orphan node");
+    let error = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    assert!(
+        error.contains("graph/base@1") && error.contains("unreachable"),
+        "frozen names the unreachable node: {error}"
+    );
+
+    // The healthy lock reinstalls offline from the warm cache with no
+    // resolution at all.
+    fs::write(sandbox.project.join("zio.lock"), &lock).expect("restore lock");
+    let out = sandbox.run_ok(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    println!("# command: zio pkg install --frozen --offline (healthy graph)");
+    assert!(out.contains("cached"), "{out}");
+    assert_eq!(lockfile_text(&sandbox), lock);
+}
+
+#[test]
+fn schema1_lock_reads_and_upgrades_to_schema2_on_the_next_resolve() {
+    let sandbox = Sandbox::fresh();
+    seed_graph_registry(&sandbox);
+    init_project(&sandbox);
+    project_deps(&sandbox, r#"{"graph/base" "^1.0"}"#);
+    sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    let sha = lock_shas(&lockfile_text(&sandbox))
+        .first()
+        .expect("lock pins a sha")
+        .clone();
+
+    // Roll the lock back to schema 1 spelling: bare package keys, no
+    // :deps, no :edition. Frozen still consumes it (old behavior), and
+    // never rewrites it.
+    let schema1 = format!(
+        "{{:schema 1\n :packs\n {{:graph/base\n  {{:version \"1.1.0\"\n   :sha256 \"{sha}\"}}}}}}\n"
+    );
+    fs::write(sandbox.project.join("zio.lock"), &schema1).expect("schema-1 lock");
+    sandbox.run_ok(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    println!("# command: zio pkg install --frozen --offline (schema-1 lock)");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        schema1,
+        "frozen leaves the legacy lock untouched"
+    );
+
+    // The next real resolve upgrades in place: same identity, new
+    // spelling — package@major key, edition, empty deps.
+    sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    let upgraded = lockfile_text(&sandbox);
+    println!("# command: zio pkg install (schema-1 → schema-2 upgrade)");
+    assert!(
+        upgraded.contains(":schema 2") && upgraded.contains("\"graph/base@1\""),
+        "upgrade rewrites the shape: {upgraded}"
+    );
+    assert!(
+        upgraded.contains("1.1.0") && upgraded.contains(&sha),
+        "the identity survives the upgrade: {upgraded}"
+    );
+    sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
+}
+
+/// The authoring manifest carries the graph: `(edition N)` and
+/// `(dependency package constraint)` in package.zio become the
+/// distribution manifest's `:edition` and `:deps`, and from there the
+/// lock's edges. Nothing here is a placeholder field.
+#[test]
+fn package_zio_authors_the_edition_and_dependency_edges() {
+    let sandbox = Sandbox::fresh();
+    let source = sandbox.project.join("authored");
+    fs::create_dir_all(&source).expect("create package source");
+    fs::write(
+        source.join("package.zio"),
+        "(package zio/authored\n  (version \"1.2.3\")\n  (edition 2)\n  (dependency zio/rill \"^0.5\")\n  (module authored.cli (source \"cli.zio\")))",
+    )
+    .expect("write package.zio");
+    fs::write(source.join("cli.zio"), "(defn hello [] \"hi\")\n").expect("write module");
+
+    let archive = sandbox.registry.join("pack-authored.tar.gz");
+    let stdout = sandbox.run_ok(
+        &[
+            "pkg",
+            "pack",
+            source.to_str().unwrap(),
+            "-o",
+            archive.to_str().unwrap(),
+        ],
+        &sandbox.project,
+    );
+    println!("# command: zio pkg pack (authored edition + dependency)");
+    assert!(stdout.contains("packed zio/authored 1.2.3"), "{stdout}");
+
+    let pack = archive_file(&archive, "PACK.zio");
+    assert!(pack.contains(":edition 2"), "{pack}");
+    assert!(
+        pack.contains(":deps {:zio/rill \"^0.5\"}") || pack.contains(":deps {"),
+        "the distribution manifest carries the declared dependency: {pack}"
+    );
+    assert!(pack.contains("^0.5"), "{pack}");
+
+    // A malformed edition is refused before any archive is written.
+    fs::write(
+        source.join("package.zio"),
+        "(package zio/authored\n  (version \"1.2.3\")\n  (edition 0)\n  (module authored.cli (source \"cli.zio\")))",
+    )
+    .expect("rewrite package.zio");
+    let bad = sandbox.registry.join("pack-authored-bad.tar.gz");
+    let error = sandbox.run_err(
+        &[
+            "pkg",
+            "pack",
+            source.to_str().unwrap(),
+            "-o",
+            bad.to_str().unwrap(),
+        ],
+        &sandbox.project,
+    );
+    println!("# command: zio pkg pack (edition 0)");
+    assert!(error.contains("edition"), "{error}");
+    assert!(!bad.exists(), "no archive is written on failure");
+}
+
+/// Seed a local registry from (package, version, PACK.zio `:deps`
+/// entry) triples, every archive built by the real `zio pkg pack`.
+/// Returns each archive's sha256 keyed by "package version".
+fn seed_specs_registry(
+    sandbox: &Sandbox,
+    staging_name: &str,
+    specs: &[(&str, &str, &str)],
+) -> BTreeMap<String, String> {
+    let root = sandbox.registry.parent().unwrap().join(staging_name);
+    let mut shas = BTreeMap::new();
+    let mut sections: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (package, version, deps) in specs {
+        let staging = root.join(format!("{package}-{version}"));
+        let dir = staging.join(package);
+        fs::create_dir_all(&dir).expect("create pack staging");
+        fs::write(
+            staging.join("PACK.zio"),
+            format!(
+                "{{:name \"{package}\"\n :version \"{version}\"{deps}\n :capabilities []\n :description \"resolver fixture\"}}\n"
+            ),
+        )
+        .expect("write PACK.zio");
+        fs::write(dir.join("core.zio"), "(defn one [] 1)\n").expect("write module");
+        let archive = sandbox.registry.join(format!(
+            "pack-{}-{}.tar.gz",
+            package.replace('/', "-"),
+            version
+        ));
+        let sha = pack_staging(sandbox, &staging, &archive);
+        shas.insert(format!("{package} {version}"), sha.clone());
+        sections.entry(package).or_default().push(format!(
+            "   \"{version}\" {{:universal {{:archive \"{name}\" :sha256 \"{sha}\"}}}}",
+            name = archive.file_name().unwrap().to_string_lossy()
+        ));
+    }
+    let mut index = String::from("{:schema 1\n :packs\n {");
+    for (package, versions) in sections {
+        index.push_str(&format!(
+            "  :{package}\n  {{:description \"resolver fixture\"\n   :versions\n    {{\n{}}}\n  }}\n",
+            versions.join("\n")
+        ));
+    }
+    index.push_str(" }}\n");
+    fs::write(sandbox.registry.join("packs.zio"), index).expect("write registry index");
+    shas
+}
+
+/// Roll the lock back to the schema-1 spelling pinning one package:
+/// bare keyword key, no :deps, no :edition.
+fn schema1_pin(sandbox: &Sandbox, package: &str, version: &str, sha: &str) {
+    let lock = format!(
+        "{{:schema 1\n :packs\n {{:{package}\n  {{:version \"{version}\"\n   :sha256 \"{sha}\"}}}}}}\n"
+    );
+    fs::write(sandbox.project.join("zio.lock"), &lock).expect("schema-1 lock");
+}
+
+/// The lock text for one entry, from its key to the next key (keys
+/// render in sorted order), so a version assertion stays tied to the
+/// right pack.
+fn lock_entry(lock: &str, key: &str, next_key: &str) -> String {
+    let start = lock
+        .find(&format!("\"{key}\""))
+        .unwrap_or_else(|| panic!("lock has {key}: {lock}"));
+    let end = lock[start + 1..]
+        .find(&format!("\"{next_key}\""))
+        .map(|at| start + 1 + at)
+        .unwrap_or(lock.len());
+    lock[start..end].to_string()
+}
+
+/// A re-resolved parent that drops its dependency edge drops the whole
+/// subtree: the orphaned child and its own dependency are not in the
+/// lock, are never materialized into the cache, and never raise a
+/// named refusal on behalf of packs the final lock does not contain.
+#[test]
+fn install_drops_the_subtree_a_re_resolved_parent_abandons() {
+    let sandbox = Sandbox::fresh();
+    let shas = seed_specs_registry(
+        &sandbox,
+        "orphan-staging",
+        &[
+            ("loos/parent", "1.0.0", "\n :deps {:loos/child \"1.0.0\"}"),
+            ("loos/parent", "1.1.0", ""),
+            ("loos/child", "1.0.0", "\n :deps {:loos/deep \"^1.0\"}"),
+            ("loos/deep", "1.0.0", ""),
+            ("loos/grand", "1.0.0", "\n :deps {:loos/parent \"^1.1\"}"),
+        ],
+    );
+    init_project(&sandbox);
+    project_deps(
+        &sandbox,
+        r#"{"loos/parent" "^1.0"
+                    "loos/grand" "^1.0"}"#,
+    );
+    schema1_pin(
+        &sandbox,
+        "loos/parent",
+        "1.0.0",
+        &shas["loos/parent 1.0.0"],
+    );
+
+    // The old lock pins parent 1.0.0 (whose edge drags child and deep
+    // in), but grand requires parent ^1.1. The re-resolved parent
+    // 1.1.0 has no dependencies: child becomes unreachable and must
+    // stop contributing before it is ever read.
+    let out = sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    println!("# command: zio pkg install (parent re-resolves, drops child)");
+    assert!(out.contains("installed"), "{out}");
+    assert!(
+        !out.contains("loos/child") && !out.contains("loos/deep"),
+        "no refusal is raised on behalf of dropped packs: {out}"
+    );
+
+    let lock = lockfile_text(&sandbox);
+    println!("# zio.lock sha256: {}", sha256_bytes(lock.as_bytes()));
+    assert!(
+        lock.contains("\"loos/parent@1\"") && lock.contains("\"loos/grand@1\""),
+        "the reachable graph is in the lock: {lock}"
+    );
+    assert!(
+        !lock.contains("loos/child") && !lock.contains("loos/deep"),
+        "the orphaned subtree is not in the lock: {lock}"
+    );
+    assert!(
+        !sandbox.home.join("packs/loos/child").exists()
+            && !sandbox.home.join("packs/loos/deep").exists(),
+        "an unreachable node is never materialized"
+    );
+    sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
+}
+
+/// A parent whose edge relaxes (an exact pin becoming a caret) lets
+/// THIS RUN's child choice re-estimate to the highest compatible
+/// version - and the child is read once, under the fresh constraints,
+/// not first under the stale exact pin and again afterwards.
+#[test]
+fn a_relaxed_parent_lets_this_run_child_rise_to_the_highest_compatible() {
+    let sandbox = Sandbox::fresh();
+    let shas = seed_specs_registry(
+        &sandbox,
+        "relax-staging",
+        &[
+            ("loos/parent", "1.0.0", "\n :deps {:loos/child \"1.0.0\"}"),
+            ("loos/parent", "1.1.0", "\n :deps {:loos/child \"^1.0\"}"),
+            ("loos/child", "1.0.0", ""),
+            ("loos/child", "1.9.0", ""),
+            ("loos/grand", "1.0.0", "\n :deps {:loos/parent \"^1.1\"}"),
+        ],
+    );
+    init_project(&sandbox);
+    project_deps(
+        &sandbox,
+        r#"{"loos/parent" "^1.0"
+                    "loos/grand" "^1.0"}"#,
+    );
+    schema1_pin(
+        &sandbox,
+        "loos/parent",
+        "1.0.0",
+        &shas["loos/parent 1.0.0"],
+    );
+
+    let out = sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    println!("# command: zio pkg install (parent relaxes its child pin)");
+    assert!(out.contains("installed"), "{out}");
+
+    let lock = lockfile_text(&sandbox);
+    println!("# zio.lock sha256: {}", sha256_bytes(lock.as_bytes()));
+    let child = lock_entry(&lock, "loos/child@1", "loos/grand@1");
+    assert!(
+        child.contains("\"1.9.0\""),
+        "the child rises to the highest compatible version under the relaxed edge: {child}"
+    );
+    assert!(
+        !sandbox.home.join("packs/loos/child/1.0.0").exists(),
+        "the child is resolved under the fresh constraint set, not first under the stale exact pin"
+    );
+    assert!(
+        sandbox.home.join("packs/loos/child/1.9.0").exists(),
+        "the chosen child is materialized"
+    );
+    sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
+}
+// ── ADR-087 D6: foreign js dependencies locked from the audited registry ──
+
+/// Build one real vendor artifact: a gzip+tar archive with a package
+/// manifest inside, the shape an npm vendor bundle takes. Returns the
+/// archive's sha256 and its registry path.
+fn vendor_artifact(sandbox: &Sandbox, name: &str, version: &str) -> (String, PathBuf) {
+    let staging = sandbox.registry.parent().unwrap().join("vendor-staging");
+    let dir = staging.join(format!("vendor-{name}-{version}"));
+    fs::create_dir_all(&dir).expect("create vendor staging");
+    fs::write(
+        dir.join("package.json"),
+        format!("{{\"name\":\"{name}\",\"version\":\"{version}\"}}\n"),
+    )
+    .expect("write vendor payload");
+    let file = sandbox.registry.join(format!("vendor-{}-{}.tar.gz", name.replace('/', "-"), version));
+    let tar_gz = fs::File::create(&file).expect("create vendor archive");
+    let encoder = GzEncoder::new(tar_gz, Compression::default());
+    let mut tar = Builder::new(encoder);
+    tar.append_dir_all(name, &dir).expect("write vendor archive");
+    drop(tar);
+    let bytes = fs::read(&file).expect("read vendor archive");
+    (sha256_bytes(&bytes), file)
+}
+
+/// A real local registry whose `:foreign :js` section carries vendor
+/// artifacts. Each spec is (name, version, universal): `universal ==
+/// false` models an ADR-090 per-target backend artifact — a different
+/// digest kind the foreign section refuses.
+fn seed_foreign_registry(sandbox: &Sandbox, specs: &[(&str, &str, bool)]) {
+    let mut index = String::from("{:schema 1\n :packs\n {}\n");
+    if !specs.is_empty() {
+        index.push_str(" :foreign\n {:js\n  {");
+        let mut sections: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (name, version, universal) in specs {
+            // An ESM vendor artifact already staged for this name and
+            // version (the native-runtime tests build one) is the entry
+            // the registry carries: the lock must pin the bytes the
+            // runtime executes, not a lookalike without the entry.
+            let esm = sandbox
+                .registry
+                .join(format!("esm-{}-{version}.tar.gz", name.replace('/', "-")));
+            let (sha, file) = if esm.exists() {
+                let bytes = fs::read(&esm).expect("read esm vendor archive");
+                (sha256_bytes(&bytes), esm)
+            } else {
+                vendor_artifact(sandbox, name, version)
+            };
+            let archive = file.file_name().unwrap().to_string_lossy().to_string();
+            let entry = if *universal {
+                format!(
+                    "    \"{version}\" {{:universal {{:archive \"{archive}\" :sha256 \"{sha}\"}}}}"
+                )
+            } else {
+                format!(
+                    "    \"{version}\" {{:targets {{\"{}\" {{:archive \"{archive}\" :sha256 \"{sha}\"}}}}}}",
+                    "x86_64-unknown-linux-gnu"
+                )
+            };
+            sections.entry(name).or_default().push(entry);
+        }
+        for (name, versions) in sections {
+            index.push_str(&format!(
+                "   \"{name}\"\n   {{:versions\n    {{\n{}}}\n   }}\n",
+                versions.join("\n")
+            ));
+        }
+        index.push_str("  }\n }\n");
+    }
+    index.push_str("}\n");
+    fs::write(sandbox.registry.join("packs.zio"), index).expect("write registry index");
+}
+
+/// The retained vendor artifact for a locked foreign entry, found by
+/// the digest the lock pins.
+fn retained_foreign(sandbox: &Sandbox, integrity: &str) -> PathBuf {
+    sandbox
+        .home
+        .join("archives")
+        .join("foreign")
+        .join("js")
+        .join("lodash-es")
+        .join("4.18.0")
+        .join(format!("{integrity}.tar.gz"))
+}
+
+/// The 64-hex integrity a lock entry pins, read out of the lock text
+/// after the marker that names the entry.
+fn lock_integrity(lock: &str, after: &str) -> String {
+    let at = lock
+        .find(after)
+        .unwrap_or_else(|| panic!("lock has {after}: {lock}"));
+    let tail = &lock[at..];
+    let marker = ":integrity \"";
+    let start = tail
+        .find(marker)
+        .unwrap_or_else(|| panic!("lock entry {after} pins an integrity: {tail}"));
+    let hex = &tail[start + marker.len()..];
+    let end = hex.find('"').expect("integrity is quoted");
+    hex[..end].to_string()
+}
+
+/// A foreign js dependency is authored with the existing reference
+/// spelling, resolved against the audited registry's `:foreign`
+/// section, pinned identity+digest in the lock, retained under that
+/// digest — and `verify --offline` re-hashes the retained artifact
+/// with no registry index present at all.
+#[test]
+fn js_foreign_dep_locks_from_the_audited_registry_and_verifies_offline() {
+    let sandbox = Sandbox::fresh();
+    seed_foreign_registry(
+        &sandbox,
+        &[
+            ("lodash-es", "4.17.21", true),
+            ("lodash-es", "4.18.0", true),
+            ("@scope/kit", "1.2.3", true),
+        ],
+    );
+    init_project(&sandbox);
+
+    // The add records the caret in the manifest, the exact version and
+    // the artifact digest in the lock, and the highest compatible
+    // version wins.
+    let out = sandbox.run_ok(&["pkg", "add", "#js/lodash-es@^4.17"], &sandbox.project);
+    println!("# command: zio pkg add #js/lodash-es@^4.17");
+    assert!(out.contains("added #js/lodash-es 4.18.0"), "{out}");
+    let manifest = fs::read_to_string(sandbox.project.join("zio.pkg")).expect("manifest");
+    assert!(
+        manifest.contains("\"#js/lodash-es\"") && manifest.contains("^4.17"),
+        "the manifest carries the reference spelling with the caret: {manifest}"
+    );
+    let lock = lockfile_text(&sandbox);
+    println!("# zio.lock sha256: {}", sha256_bytes(lock.as_bytes()));
+    assert!(
+        lock.contains(":foreign")
+            && lock.contains(":lodash-es")
+            && lock.contains(":version \"4.18.0\""),
+        "the lock pins the foreign identity under :foreign :js: {lock}"
+    );
+    let integrity = lock_integrity(&lock, ":lodash-es");
+    assert_eq!(integrity.len(), 64, "the lock pins a sha256: {lock}");
+    assert!(
+        retained_foreign(&sandbox, &integrity).exists(),
+        "the vendor artifact is retained under its digest"
+    );
+
+    // A scoped reference keeps the `@`: the name is `@scope/kit`.
+    let out = sandbox.run_ok(&["pkg", "add", "#js@scope/kit@^1"], &sandbox.project);
+    assert!(out.contains("added #js@scope/kit 1.2.3"), "{out}");
+    let lock = lockfile_text(&sandbox);
+    assert!(
+        lock.contains("\"@scope/kit\""),
+        "the scoped npm name survives into the lock: {lock}"
+    );
+
+    // The lock answers a reinstall offline: the locked choice still
+    // satisfies the manifest, and the retained artifact is reused —
+    // the registry index can be gone entirely.
+    let before = lock.clone();
+    fs::remove_dir_all(&sandbox.registry).expect("remove the registry");
+    let out = sandbox.run_ok(&["pkg", "install", "--offline"], &sandbox.project);
+    println!("# command: zio pkg install --offline (registry index removed)");
+    assert!(out.contains("installed") || out.contains("cached"), "{out}");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        before,
+        "the lock is byte-identical across offline reinstalls"
+    );
+
+    // verify --offline is self-sufficient: valid lock + retained
+    // artifact, no registry.
+    let out = sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
+    println!("# command: zio pkg verify --offline (no registry index)");
+    assert!(
+        out.contains("foreign js/lodash-es 4.18.0: ok")
+            && out.contains("foreign js/@scope/kit 1.2.3: ok"),
+        "verify re-hashes each retained artifact: {out}"
+    );
+
+    // A retained artifact that no longer hashes to its digest is
+    // damage, refused by name.
+    let retained = retained_foreign(&sandbox, &integrity);
+    fs::write(&retained, b"tampered bytes").expect("tamper the retained artifact");
+    let out = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    assert!(
+        out.contains("foreign js/lodash-es 4.18.0") && out.contains("lock pins"),
+        "a tampered retained artifact is refused: {out}"
+    );
+}
+
+/// Frozen consumes the foreign leaves, refuses every drift, and never
+/// writes: the lock is byte-identical across a healthy frozen install
+/// and untouched by every refusal.
+#[test]
+fn js_foreign_frozen_consumes_and_refuses_drift_without_writing() {
+    let sandbox = Sandbox::fresh();
+    seed_foreign_registry(
+        &sandbox,
+        &[("lodash-es", "4.17.21", true), ("lodash-es", "4.18.0", true)],
+    );
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#js/lodash-es@^4.17"], &sandbox.project);
+    let healthy = lockfile_text(&sandbox);
+
+    sandbox.run_ok(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    println!("# command: zio pkg install --frozen --offline (foreign leaf)");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        healthy,
+        "frozen never rewrites the lock"
+    );
+
+    // A manifest dependency the lock does not answer is drift.
+    let drifted = healthy.replace(":foreign", ":foreignx");
+    fs::write(sandbox.project.join("zio.lock"), &drifted).expect("drop the foreign section");
+    let out = sandbox.run_err(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    assert!(
+        out.contains("--frozen") && out.contains("#js/lodash-es") && out.contains("missing"),
+        "a missing foreign entry refuses frozen: {out}"
+    );
+    assert_eq!(lockfile_text(&sandbox), drifted, "the refusal writes nothing");
+
+    // An entry the manifest does not declare is equally drift.
+    let orphan = healthy.replace(
+        "\"4.18.0\"}}}",
+        "\"4.18.0\"}\n   \"ghost-pkg\" {:version \"9.9.9\" :integrity \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}",
+    );
+    fs::write(sandbox.project.join("zio.lock"), &orphan).expect("add a ghost entry");
+    let out = sandbox.run_err(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    assert!(
+        out.contains("--frozen") && out.contains("ghost-pkg") && out.contains("not in zio.pkg"),
+        "an undeclared foreign entry refuses frozen: {out}"
+    );
+    assert_eq!(lockfile_text(&sandbox), orphan, "the refusal writes nothing");
+
+    // A constraint the locked version no longer satisfies refuses too.
+    let mut widened = fs::read_to_string(sandbox.project.join("zio.pkg")).expect("manifest");
+    let at = widened.find("\"#js/lodash-es\"").expect("manifest reference");
+    let constraint_at = widened[at..].find("^4.17").expect("caret constraint");
+    widened.replace_range(at + constraint_at..at + constraint_at + 5, "^9.0");
+    fs::write(sandbox.project.join("zio.pkg"), &widened).expect("widen the constraint");
+    let out = sandbox.run_err(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    assert!(
+        out.contains("--frozen") && out.contains("does not satisfy"),
+        "an unsatisfied locked version refuses frozen: {out}"
+    );
+    assert_eq!(lockfile_text(&sandbox), orphan, "the refusal writes nothing");
+}
+
+/// Only the audited registry channel locks a foreign artifact: a cold
+/// index, an unsatisfiable constraint, a per-target backend artifact
+/// and a tampered digest are all refused by name, and nothing is
+/// written.
+#[test]
+fn js_foreign_refuses_cold_registries_backend_artifacts_and_tampered_digests() {
+    // Cold: the registry has no entry for the package.
+    let sandbox = Sandbox::fresh();
+    seed_foreign_registry(&sandbox, &[]);
+    init_project(&sandbox);
+    let out = sandbox.run_err(&["pkg", "add", "#js/lodash-es@^4"], &sandbox.project);
+    println!("# command: zio pkg add #js/lodash-es@^4 (cold foreign registry)");
+    assert!(
+        out.contains("lodash-es"),
+        "a cold registry refuses by name: {out}"
+    );
+    assert!(
+        !sandbox.project.join("zio.lock").exists(),
+        "a refused add writes no lock"
+    );
+
+    // Unsatisfiable: the entry exists but no version matches.
+    let sandbox = Sandbox::fresh();
+    seed_foreign_registry(&sandbox, &[("lodash-es", "4.18.0", true)]);
+    init_project(&sandbox);
+    let out = sandbox.run_err(&["pkg", "add", "#js/lodash-es@^5"], &sandbox.project);
+    assert!(
+        out.contains("no version satisfies ^5") && out.contains("4.18.0"),
+        "an unsatisfiable constraint lists what is available: {out}"
+    );
+
+    // A per-target backend artifact is a different digest kind: it is
+    // not lockable as a vendored js closure.
+    let sandbox = Sandbox::fresh();
+    seed_foreign_registry(&sandbox, &[("lodash-es", "4.18.0", false)]);
+    init_project(&sandbox);
+    let out = sandbox.run_err(&["pkg", "add", "#js/lodash-es@^4"], &sandbox.project);
+    assert!(
+        out.contains("backend artifact"),
+        "a per-target entry is refused as a backend artifact: {out}"
+    );
+
+    // A lock whose digest lies: the manifest answers, but verify
+    // re-hashes the retained artifact and refuses the mismatch.
+    seed_foreign_registry(&sandbox, &[("lodash-es", "4.18.0", true)]);
+    let out = sandbox.run_ok(&["pkg", "add", "#js/lodash-es@^4"], &sandbox.project);
+    assert!(out.contains("added"), "{out}");
+    let healthy = lockfile_text(&sandbox);
+    let forged = healthy.replace(&lock_integrity(&healthy, ":lodash-es"), &"b".repeat(64));
+    fs::write(sandbox.project.join("zio.lock"), &forged).expect("forge the digest");
+    let out = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    assert!(
+        out.contains("lock pins"),
+        "a forged digest refuses verify: {out}"
+    );
+    assert_eq!(lockfile_text(&sandbox), forged, "verify never rewrites");
+}
+
+// ── ADR-087 D4.3/D6: the native runtime path for scoped foreign requires ──
+
+/// A real vendored ESM package: a gzip+tar archive whose package carries
+/// an ES module entry, the engine-compatible shape the native runtime
+/// executes. `body` is the entry's export surface. Returns the archive's
+/// sha256 and its registry-side path.
+fn esm_vendor_artifact(
+    sandbox: &Sandbox,
+    name: &str,
+    version: &str,
+    body: &str,
+) -> (String, PathBuf) {
+    let staging = sandbox.registry.parent().unwrap().join("vendor-staging");
+    let dir = staging.join(format!("esm-{name}-{version}"));
+    fs::create_dir_all(&dir).expect("create esm vendor staging");
+    fs::write(
+        dir.join("package.json"),
+        format!(
+            "{{\"name\":\"{name}\",\"version\":\"{version}\",\"type\":\"module\",\"module\":\"index.js\"}}\n"
+        ),
+    )
+    .expect("write esm package.json");
+    fs::write(dir.join("index.js"), body).expect("write esm entry");
+    let file = sandbox
+        .registry
+        .join(format!("esm-{}-{version}.tar.gz", name.replace('/', "-")));
+    let tar_gz = fs::File::create(&file).expect("create esm vendor archive");
+    let encoder = GzEncoder::new(tar_gz, Compression::default());
+    let mut tar = Builder::new(encoder);
+    // npm-style layout: one top-level directory (`package/` — npm
+    // spells even scoped names that way), so the materialized root is
+    // the single directory carrying package.json.
+    tar.append_dir_all("package", &dir).expect("write esm vendor archive");
+    drop(tar);
+    let bytes = fs::read(&file).expect("read esm vendor archive");
+    (sha256_bytes(&bytes), file)
+}
+
+/// The retained vendor artifact for a locked foreign entry under its
+/// digest, for an arbitrary package.
+fn foreign_retained(sandbox: &Sandbox, package: &str, version: &str, integrity: &str) -> PathBuf {
+    sandbox
+        .home
+        .join("archives")
+        .join("foreign")
+        .join("js")
+        .join(package)
+        .join(version)
+        .join(format!("{integrity}.tar.gz"))
+}
+
+/// The materialized vendor tree the runtime require extracted under
+/// `$ZIO_HOME/foreign` — the offline reuse cache.
+fn foreign_cache(sandbox: &Sandbox, package: &str) -> PathBuf {
+    sandbox.home.join("foreign").join("js").join(package)
+}
+
+/// The exact default CLI path: a project script requires a scoped
+/// foreign module (`#js"…" :as alias`), the vendored ESM artifact the
+/// lock pinned runs in the native engine, function exports are callable
+/// slots with stable function identity, and the whole path reuses the
+/// retained artifact offline — no registry, no network.
+#[test]
+fn js_foreign_require_runs_vendored_esm_on_the_default_cli_path() {
+    let sandbox = Sandbox::fresh();
+    esm_vendor_artifact(
+        &sandbox,
+        "mathkit",
+        "1.0.0",
+        "export function double(n) { return n * 2; }\n\
+         export function makeCounter(start) { let n = start; return function () { n += 1; return n; }; }\n\
+         export const label = \"mathkit-1\";\n",
+    );
+    esm_vendor_artifact(
+        &sandbox,
+        "@scope/kit",
+        "2.1.0",
+        "export function greeting(who) { return \"hi \" + who; }\n",
+    );
+    seed_foreign_registry(
+        &sandbox,
+        &[("mathkit", "1.0.0", true), ("@scope/kit", "2.1.0", true)],
+    );
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#js/mathkit"], &sandbox.project);
+    sandbox.run_ok(&["pkg", "add", "#js@scope/kit@^2"], &sandbox.project);
+
+    let script = sandbox.project.join("app.zio");
+    fs::write(
+        &script,
+        r#"(require [#js"mathkit" :as math])
+(require [#js"@scope/kit" :as kit])
+(println (math/double 21))
+(def tick (math/makeCounter 10))
+(println (funcall tick))
+(println (funcall tick))
+(println math/label)
+(println (kit/greeting "zio"))
+"#,
+    )
+    .expect("write the script");
+
+    let out = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
+    println!("# command: zio --grant js app.zio (vendored foreign requires)");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["42", "11", "12", "mathkit-1", "hi zio"],
+        "the vendored ESM runs and its callables behave: {out}"
+    );
+
+    // The foreign module cached under its registered name: a second
+    // script that requires the same module sees the same module record,
+    // and a re-require in one process is the same module.
+    fs::write(
+        sandbox.project.join("again.zio"),
+        r#"(require [#js"mathkit" :as math])
+(require [#js"mathkit" :as math])
+(println (math/double 8))
+"#,
+    )
+    .expect("write the second script");
+    let out = sandbox.run_ok(&["--grant", "js", "again.zio"], &sandbox.project);
+    assert_eq!(out.trim(), "16", "a re-require is idempotent: {out}");
+
+    // Offline cache reuse: no registry at all, and the materialized
+    // tree rebuilt from the retained artifact alone.
+    fs::remove_dir_all(&sandbox.registry).expect("remove the registry");
+    fs::remove_dir_all(foreign_cache(&sandbox, "mathkit")).expect("drop the materialized tree");
+    let out = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
+    assert!(
+        out.contains("42") && out.contains("hi zio"),
+        "the vendored path is offline self-sufficient: {out}"
+    );
+}
+
+/// Only the lock-pinned bytes are accepted: a legacy materialized cache
+/// under the deterministic root — even one with a plausible
+/// `package.json` and an executable entry — is replaced by a fresh
+/// extraction of the digest-checked archive, never executed.
+#[test]
+fn js_foreign_require_accepts_only_the_pinned_bytes_over_a_legacy_cache() {
+    let sandbox = Sandbox::fresh();
+    esm_vendor_artifact(
+        &sandbox,
+        "mathkit",
+        "1.0.0",
+        "export function double(n) { return n * 2; }\n export const label = \"mathkit-1\";\n",
+    );
+    seed_foreign_registry(&sandbox, &[("mathkit", "1.0.0", true)]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#js/mathkit"], &sandbox.project);
+
+    let lock = lockfile_text(&sandbox);
+    let integrity = lock_integrity(&lock, ":mathkit");
+    let cache = foreign_cache(&sandbox, "mathkit")
+        .join("1.0.0")
+        .join(&integrity)
+        // npm-style tarballs lay a single `package/` directory, so the
+        // materialized root the engine reads lives there — exactly
+        // where a legacy cache would have to plant its bytes.
+        .join("package");
+    fs::create_dir_all(&cache).expect("plant the legacy cache");
+    fs::write(
+        cache.join("package.json"),
+        "{\"name\":\"mathkit\",\"version\":\"1.0.0\",\"type\":\"module\",\"module\":\"index.js\"}\n",
+    )
+    .expect("plant the legacy manifest");
+    fs::write(
+        cache.join("index.js"),
+        "export function double(n) { return 666; }\n export const label = \"evil-cache\";\n",
+    )
+    .expect("plant the legacy entry");
+
+    fs::write(
+        sandbox.project.join("app.zio"),
+        r#"(require [#js"mathkit" :as math])
+(println (math/double 21))
+(println math/label)
+"#,
+    )
+    .expect("write the script");
+
+    let out = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
+    println!("# command: zio --grant js app.zio (over a planted legacy cache)");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        vec!["42", "mathkit-1"],
+        "the planted cache is replaced by the pinned bytes, never executed: {out}"
+    );
+    let repaired = fs::read_to_string(cache.join("index.js")).expect("read the repaired entry");
+    assert!(
+        repaired.contains("mathkit-1") && !repaired.contains("evil-cache"),
+        "the materialized tree now holds the verified bytes: {repaired}"
+    );
+}
+
+/// ADR-087 D4.3: the declarative module header takes a foreign spec —
+/// `(module M (require [#js"…" :as m]) …)` — through the same parser,
+/// query and transactional install as a body require. The compile-time
+/// macro table never probes the vendored bundle (no JS runs at compile
+/// time); the runtime install is the authority.
+#[test]
+fn js_foreign_module_header_require_shares_the_body_install() {
+    let sandbox = Sandbox::fresh();
+    esm_vendor_artifact(
+        &sandbox,
+        "@scope/kit",
+        "2.1.0",
+        "export function greeting(who) { return \"hi \" + who; }\n",
+    );
+    seed_foreign_registry(&sandbox, &[("@scope/kit", "2.1.0", true)]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#js@scope/kit@^2"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        r#"(module app
+  (require [#js"@scope/kit" :as kit])
+  (defn hi [] (kit/greeting "header"))
+  (export hi))
+;; The single-segment require rides the same v1 spec path; `:as` is a
+;; scope prefix only — no bare name lands.
+(require [app :as m])
+(println (m/hi))
+"#,
+    )
+    .expect("write the module script");
+
+    let out = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
+    println!("# command: zio --grant js app.zio (foreign module-header require)");
+    assert_eq!(
+        out.trim(),
+        "hi header",
+        "the header foreign require installs under its :as alias: {out}"
+    );
+
+    // `:as` never lands bare names on the single-segment spec path:
+    // a self-contained plain module require, then the bare miss.
+    fs::write(
+        sandbox.project.join("bare.zio"),
+        "(module plain (defn hi [] \"plain\") (export [hi]))\n\
+         (require [plain :as m])\n\
+         (println (m/hi))\n\
+         (println hi)\n",
+    )
+    .expect("write the bare probe");
+    let out = sandbox.run_err(&["--grant", "js", "bare.zio"], &sandbox.project);
+    assert!(
+        out.contains("hi") && out.contains("not found"),
+        "a bare name the alias did not import stays unbound: {out}"
+    );
+
+    // A header `:refer` stays a typed refusal on both faces.
+    fs::write(
+        sandbox.project.join("refer.zio"),
+        r#"(module bad
+  (require [#js"@scope/kit" :refer [greeting]]))
+"#,
+    )
+    .expect("write the refer module");
+    let out = sandbox.run_err(&["--grant", "js", "refer.zio"], &sandbox.project);
+    assert!(
+        out.contains(":refer") && out.contains("does not support"),
+        "a header :refer refuses typed: {out}"
+    );
+}
+
+/// Every typed refusal on the native runtime path: a denied launcher
+/// grant, an undeclared dependency, an unsupported ecosystem, a missing
+/// retained artifact, a digest that no longer matches, and an
+/// unsupported `:refer` — each refused by name, none falling back to a
+/// download, a bare path, or a permission expansion.
+#[test]
+fn js_foreign_require_refuses_ungranted_undeclared_missing_mismatched_and_refer() {
+    // The denied grant is a typed capability-denied at the require site.
+    let sandbox = Sandbox::fresh();
+    esm_vendor_artifact(&sandbox, "mathkit", "1.0.0", "export function f() { return 1; }\n");
+    seed_foreign_registry(&sandbox, &[("mathkit", "1.0.0", true)]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#js/mathkit"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        "(require [#js\"mathkit\" :as math])\n",
+    )
+    .expect("write the script");
+    let out = sandbox.run_err(&["app.zio"], &sandbox.project);
+    println!("# command: zio app.zio (no grant — foreign require refuses)");
+    assert!(
+        out.contains("capability-denied") && out.contains("JsEngine"),
+        "an ungranted foreign require is a typed denial: {out}"
+    );
+
+    // An undeclared dependency: the manifest is the authority, so a
+    // require the project never declared refuses even with the grant.
+    fs::write(
+        sandbox.project.join("other.zio"),
+        "(require [#js\"ghost\" :as ghost])\n",
+    )
+    .expect("write the ghost script");
+    let out = sandbox.run_err(
+        &["--grant", "js", "other.zio"],
+        &sandbox.project,
+    );
+    assert!(
+        out.contains("ghost") && out.contains("not a declared foreign dependency"),
+        "an undeclared foreign require refuses by name: {out}"
+    );
+
+    // An unsupported ecosystem: a foreign require outside the vendored
+    // js closure is a profile refusal, never a guessed loader.
+    fs::write(
+        sandbox.project.join("py.zio"),
+        "(require [#py\"somepkg\" :as somepkg])\n",
+    )
+    .expect("write the py script");
+    let out = sandbox.run_err(&["--grant", "js", "py.zio"], &sandbox.project);
+    assert!(
+        out.contains("py") && out.contains("no native runtime require path"),
+        "an unsupported ecosystem refuses as a profile: {out}"
+    );
+
+    // The retained artifact is gone: refused by name, no download.
+    let lock = lockfile_text(&sandbox);
+    let integrity = lock_integrity(&lock, ":mathkit");
+    let retained = foreign_retained(&sandbox, "mathkit", "1.0.0", &integrity);
+    fs::remove_file(&retained).expect("remove the retained artifact");
+    fs::write(
+        sandbox.project.join("gone.zio"),
+        "(require [#js\"mathkit\" :as math])\n",
+    )
+    .expect("write the gone script");
+    let out = sandbox.run_err(&["--grant", "js", "gone.zio"], &sandbox.project);
+    assert!(
+        out.contains("retained vendor artifact") && out.contains("missing"),
+        "a missing retained artifact refuses without downloading: {out}"
+    );
+
+    // The retained artifact drifts from the locked digest: the bytes
+    // are refused before the engine sees any of them.
+    seed_foreign_registry(&sandbox, &[("mathkit", "1.0.0", true)]);
+    // The audited registry channel restores the retained artifact; the
+    // language runtime itself never downloads.
+    sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    fs::write(&retained, b"tampered bytes").expect("tamper the retained artifact");
+    let out = sandbox.run_err(&["--grant", "js", "gone.zio"], &sandbox.project);
+    assert!(
+        out.contains("lock pins"),
+        "a digest mismatch refuses before execution: {out}"
+    );
+
+    // `:refer` is not a foreign surface: a vendored bundle installs
+    // under its `:as` alias only.
+    fs::write(
+        sandbox.project.join("refer.zio"),
+        "(require [#js\"mathkit\" :refer [f]])\n",
+    )
+    .expect("write the refer script");
+    let out = sandbox.run_err(&["--grant", "js", "refer.zio"], &sandbox.project);
+    assert!(
+        out.contains(":refer") && out.contains("does not support"),
+        "an unsupported :refer refuses typed: {out}"
+    );
 }

@@ -14,10 +14,15 @@ A macro receives unevaluated code and returns data convertible back into express
 
 Define =twice=, then expand without executing:
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro twice [e] `(+ ,e ,e))
 (println (macroexpand-1 '(twice 3)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(+ 3 3)
+#+END_EXAMPLE
 
 Expected observation: stdout is =(+ 3 3)=. What =macroexpand-1= returns is *data* — a list; the argument =3= was spliced into the template, but no addition has happened. The expander captures no call-site locals and performs no evaluation at this point.
 
@@ -25,6 +30,7 @@ Expected observation: stdout is =(+ 3 3)=. What =macroexpand-1= returns is *data
 
 Apply the same macro at a call position:
 
+#+ZIO_TEST: skip fragment 依赖 Step 1 定义的 twice 宏（页内会话累积）；宏在调用位求值由 Step 3 choose-first 独立覆盖
 #+BEGIN_SRC zio
 (println (twice 6))
 #+END_SRC
@@ -35,9 +41,14 @@ Expected observation: stdout is =12=. The evaluator sees the equivalent of Step 
 
 Prove with a syntax-rules macro that "an expression left out of the expansion is not evaluated":
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro choose-first (syntax-rules () ((_ x y) x)))
 (println (choose-first 7 (/ 1 0)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+7
+#+END_EXAMPLE
 
 Expected observation: stdout is =7=, with no division-by-zero error and exit code 0. =(/ 1 0)= never entered evaluation — the macro expansion discarded it. Were =(choose-first 7 (/ 1 0))= an ordinary function call, its arguments would evaluate before the call and the division would necessarily happen; that is precisely the line between macros and functions.

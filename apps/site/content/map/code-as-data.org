@@ -8,6 +8,7 @@
 
 Lisp 的中心思想：程序就是数据。代码以 S-expression 写出——与列表、向量、符号同一套语法——因此程序可以像数据一样被构造、遍历、变换，再交给求值器。=quote= 把表达式变回数据，=eval= 把数据变回程序：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (list '+ 1 2)
 ;; => (+ 1 2)
@@ -16,6 +17,10 @@ Lisp 的中心思想：程序就是数据。代码以 S-expression 写出——�
 (quote (if a b c))
 ;; => (if a b c)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(if a b c)
+#+END_EXAMPLE
 
 * 设计思路
 

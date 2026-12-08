@@ -1,0 +1,6 @@
+;; ADR-087 prelude 定制：`(prelude :exclude [count])` 不是声明——模块
+;; 顶层定义照常胜出（遮蔽优先级：模块定义 > prelude），无需 (shadow …)。
+(module m/t (prelude :exclude [count]) (export [f])
+  (defn count [x] 42)
+  (defn f [] (count '(a b))))
+(m/t/f)

@@ -134,11 +134,18 @@
   调用入口到返回的动态范围；域内捕获的续体在捕获点打 =boundary=
   标记。*被拒绝的唯一动作 = 用 barrier 域内捕获的续体在该域已退出后
   调用*——域内捕获合法、域内同步续体转移（=call_value= 通道）合法、
-  回调的正常返回与错误传播不变。invoke 点清单三处：=exec_call= 编译
-  调用面、=call_value= native/HOF 回调面、=funcall=/=apply= 路由；
-  新增可调用通道必须进清单。越界调用统一类型化拒绝
-  ={:type :continuation-barrier :boundary <入口>}=（入口词表：
-  =:host-callback=／=:js-callback=／=:py-sidecar=／=:wasm-export=）。
+  回调的正常返回与错误传播不变。invoke 点清单覆盖全部调用与恢复通道：
+  =exec_call= 编译调用面、=call_value= native/HOF 回调面、=funcall=/=apply=
+  路由，以及 [[../adrs.org::#adr-088][ADR-088]] 引入的局部 =resume= / =#'resume= /
+  =resume-with= / =throw-to= / 触发挂起清理的 =discard=；
+  新增可调用或恢复通道必须进清单。越界调用统一类型化拒绝
+  ={:type :continuation-barrier :boundary <入口>}=（完整五项入口词表：
+  =:host-callback=／=:js-callback=／=:py-sidecar=／=:wasm-export=／=:c-callback=，
+  外语块回调按对应宿主引擎入口归类）。
+  *C 回调与异步重入规则*：C 回调必须在原 VM 线程同步执行（Tier 1 严禁跨线程
+  C 回调）；外部异步回调重入原 VM 时严禁在外部线程直接调用 GC 句柄或 Zio
+  续体，必须仅投递纯宿主载荷与请求标识至原 VM 线程队列，由原 VM 线程经自身
+  回调或 =ParkEffect= 恢复协议裁决。
   跨 run 归属检查（run_token）独立于例外位有效；会话例外位
   =ContinuationEscape=（[[14-profiles.org][R-PROF-01]] 能力位集，
   已裁决未落地）只解除 invoke 点拒绝、不解除归属检查——唯一合法的
@@ -150,7 +157,7 @@
 - 合同测试：langs/core/tests/continuation_barrier_contract.rs（14 测）、langs/core/tests/wasm_barrier_contract.rs（4 测 + 1 条 wasm32 门控）、contribs/native/js/tests/barrier_contract.rs（3 测）、contribs/native/py/tests/barrier_contract.rs（2 测）、langs/core/tests/multiple_values_contract.rs（拒绝不留多值寄存器脏状态）、langs/core/tests/harness_contract.rs（例外位是会话位）
 - 落地取舍（2026-11-29 实施记录）：*只标记用户 =call-cc= 捕获*——ADR-043 的 pending/delimited-slice/exit 捕获与 pause 快照**不**标记（它们经 DeliverPending/resume 协议投递，不在 9.2 invoke 点清单内，标记会打断 effect resume 与 pause/resume 路径）；域开启按 NativeFunction 回调面计（含 Zio 自带内建 HOF），收窄为「仅嵌入方注册的 native」需给 NativeFn 加 host 标记位（动公开 API，留作开放问题）；wasm 导出面的「越界调用 → 拒绝」一条以 =#[cfg(target_arch = "wasm32")]= 门控（宿主目标上 wasm 面错误会 panic），宿主可跑的等价由宿主注册回调面承担
 - 验证用例：同上合同测试
-- 相关决定：[[../adrs.org][ADR-065]]（OPEN-5）、[[../adrs.org][ADR-079]]（条文 9 收口）
+- 相关决定：[[../adrs.org][ADR-065]]（OPEN-5）、[[../adrs.org][ADR-079]]（条文 9 收口）、[[../adrs.org][ADR-082]]（=:c-callback=）、[[../adrs.org::#adr-088][ADR-088]]（Gate 1–4）、[[../adrs.org::#adr-090][ADR-090]]
 
 *** R-FFI-08 C 面 Tier1（已裁决·落地中）
 
@@ -239,8 +246,8 @@
   回调一律套用 R-FFI-07 continuation barrier；异步对象经 =(await p)= ≡
   =(perform 'zio/await p)= 与 Fiber 调度器统一。
 - 适用：core 1.0（判词）
-- 实现锚点：待落地（langs/core/src/reader/reader.rs、assets/std/core.zio、langs/cli/src/pkg.rs、contribs/native/js/）
-- 合同测试：待补合同（ffi_module_v1_contract.rs + dot_interop_macro_contract.rs）
+- 实现锚点：langs/core/src/reader/reader.rs（头位 `.` 读为字面符号 `.`，不翻译成内部名；`.!` 为普通符号）、langs/core/src/bootstrap.rs（把 `.` 拼写绑定到 stdlib 的 core--dot 机制宏——裸点不能命名 defmacro，同名记号也是点尾标记——绑定值为改名副本，macroexpand 与观察者报告 `.`）、assets/std/core.zio（`.`/`.!` 程序性 defmacro，gensym 链式 let 保证仅一次与左到右；core--dot-fnref 机制宏统一 `#'.member` 选择器与 `#'(. obj … member)` 绑定面）、langs/core/src/eval.rs 与 langs/core/src/macros.rs（头位糖 =(.method obj a b)= → =(. obj (method a b))= 仅在执行头展开，quote/formatter 保留源码，显式函数绑定遮蔽糖）、langs/core/assets/compiler/compiler.zio（zc-expand-once 同一 sugar 节点级重写；zc-function-form 的 dot 面）、contribs/native/js/src/interop.rs（ffi/get、ffi/set!、ffi/invoke、ffi/bind、ffi/new，复用 js 句柄桥与 get_property/set_property/call_with_this/construct，按次复核 JsEngine 授权）、contribs/native/js/src/lib.rs（Engine::construct——真 QuickJS =new= 路径，非构造器按名拒绝）
+- 合同测试：contribs/native/js/tests/dot_interop_macro_contract.rs（真 QuickJS：四显式形式、接收者绑定、仅一次/左到右、能力门 fail-closed 与撤销后命中拒绝、quote/quasiquote 头位字面 `.`、fmt 往返、点尾不变、macroexpand-1 可观察性、头位糖执行与 quote 保留/显式绑定遮蔽、未绑定选择器按调用目标取成员、绑定面引用期一次解析且属性替换不重绑、ffi/new 真构造与非构造器拒绝、新面 fail-closed）；ffi_module_v1_contract.rs 待补
 - 相关决定：[[../adrs.org][ADR-087]]（决定 6）；[[../adrs.org][ADR-054]]；[[../adrs.org][ADR-065]]；[[../adrs.org][ADR-082]]
 
 *** R-FFI-12 固定词法外语块（=#tag<...>#=）与编译期工具链收敛（已裁决·待落地）
@@ -256,10 +263,12 @@
   *执行模式与工具链收敛*：托管脚本模式（JS/Python）预编译并受对应能力位
   （=:ffi-js= / =:ffi-py=）fail-closed 门控；需要外部编译器的 AOT 块（如
   TS/C/Rust/Zig/Shader）统一收敛至项目清单（=package.zio=）与启动器授权的
-  Toolchain Profile，构建期按内容哈希缓存并将指纹/产物哈希锁定进
-  =zio.lock= 的 =:foreign= 节，打包制品（=.zioge= / WASI / browser）运行期
+  Toolchain Profile，构建期按完整编译输入（=tag=、参数头、展开器标识与版本、
+  桥 ABI、工具链、标志、目标与锁定传递输入摘要、原始正文摘要）计算内容寻址
+  缓存并将指纹/产物哈希锁定进 =zio.lock= 的 =:foreign= 节，缓存命中仍须复核
+  当前授权与产物摘要，打包制品（=.zioge= / WASI / browser）运行期
   离线执行。候选代码、库、宏与 MOP 无权私自启动外部编译器；不兼容目标在构建
-  期按原始 =Span= 拒绝。跨界回调必须全部纳入 R-FFI-07 Continuation Barrier
+  期按原始 =Span= 拒绝。跨界回调必须全部纳入 R-FFI-07 五入口 Continuation Barrier
   并回映原始 =Span=。
 - 适用：core + 构建工具链（ADR-090 目标合同）
 - 实现锚点：待落地（langs/core/src/reader/、langs/cli/src/pkg.rs、contribs/native/）

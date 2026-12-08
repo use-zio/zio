@@ -220,7 +220,7 @@ fn lambda_calls_from_head_position() {
 #[test]
 fn lambda_is_a_function_value_through_every_door() {
     faces_value("(funcall #'(lambda (x) (* x 2)) 21)", "42");
-    faces_value("((function (lambda [x] (+ x 1))) 5)", "6");
+    faces_value("(funcall (function (lambda [x] (+ x 1))) 5)", "6");
     faces_value("(map (lambda [x] (* x x)) [1 2 3])", "(1 4 9)");
 }
 

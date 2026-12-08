@@ -4,7 +4,7 @@
 
 本文面向学过或正在学《计算机程序的构造和解释》(SICP)的读者:用 SICP 的经典程序逐个检验 zio,说明哪些思想直接落地、哪些需要绕道,以及绕道的具体写法。七个检验程序(S1–S7)对应 SICP 第 1–4 章的核心技术,每个都是完整可运行的程序。
 
-与[[syntax-reference.org][语法速查]]一样,本文每个 =zio=​ 代码块都是独立程序,可逐块送入 =zio -=​ 或存成文件用 CLI 运行;紧随其后的 =text=​ 块是实跑得到的预期 stdout,错误形态的块给出实际错误文本。本文全部示例在 2026-11-09 于基线 45e808c 的 release 构建(=cargo build --release -p zio-cli=)上逐一实跑核对。
+与[[syntax-reference.org][语法速查]]一样,本文每个 =zio=​ 代码块都是独立程序,可逐块送入 =zio -=​ 或存成文件用 CLI 运行;紧随其后的 =text=​ 块是实跑得到的预期 stdout,错误形态的块给出实际错误文本。2026-12-05 已按 ADR-087 彻底 Lisp-2 更新全部示例(值槽中的函数对象——cell、账户、环境 frame、续体、高阶回调——调用一律经 =funcall=),并在当前基线 CLI 逐块重跑核对;2026-11-09 基线 45e808c 的原始记录见 git 历史。
 
 * 1. 为什么用 SICP 检验一门语言
 
@@ -21,7 +21,7 @@ SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中�
 | =cons=​/​=car=​/​=cdr=​ 构造任意点对 | ADR-053 后原生成立:=(cons 1 2)=​ 就是 =(1 . 2)=​;=(cdr '(1 . 2))=​ 是 =2=​ | 无需绕道(2.1) |
 | =set-car!=​/​=set-cdr!=​ 变异结构 | 列表不可变 | 标准库 =make-cell=​/​=cell-get=​/​=cell-set!=​(ADR-041);教学绕道见 2.2 |
 | =delay=​/​=force=​/​=cons-stream=​ 特殊形式 | 标准库已提供 =delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=​ 与 =range-list=​(ADR-041) | 教学绕道:​=defmacro=​ + memo-proc(2.3),理解原理仍建议手写一遍 |
-| =amb=​ 内置于求值器 | 无内置;​=call-cc=​ 全位置可用(multi-shot,续体合同形态矩阵钉住) | CPS 显式传递成功/失败续体(S7;call-cc 版见 2.4 的已知恢复点异常) |
+| =amb=​ 内置于求值器 | 无内置;​=call-cc=​ 全位置可用(multi-shot,续体合同形态矩阵钉住;续体对象在值槽,经 =funcall= 调用) | CPS 显式传递成功/失败续体(S7;call-cc 版见 2.4 的已知恢复点异常) |
 | 全局 =put=​/​=get=​ 操作表 | put/get 是映射上的操作,没有全局注册表 | 嵌套映射 + =set!=​ 持有(2.5;此项目前仍需绕道) |
 
 标准库已内置 ADR-041 三组原语(=make-cell=​/​=cell-get=​/​=cell-set!=​、​=range-list=​、​=delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=,2026-11-09 落地)。本节保留手写绕道的原因是教学:SICP 要求你理解这些原语如何由过程与闭包构造。生产代码直接用标准库。
@@ -30,6 +30,7 @@ SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中�
 
 zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(ADR-053):点对是真数据,=(cons 1 2)=​ 就是 =(1 . 2)=​。SICP 式的"任意点对"因此不再需要绕道——SICP 第 2 章的抽象屏障(accessor 的名字)保持不变,表示层直接落地了教材的假设。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; zio 的 cons:第二参任意对象(CL 点对,ADR-053)
 (println (cons 1 (list 2 3)))
@@ -51,8 +52,7 @@ zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(
 (println (nil? '()) (eq? '() nil) (list? nil))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 (1 2 3)
 1
@@ -63,54 +63,57 @@ zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(
 true true true
 #+END_SRC
 
-对 SICP 读者的三个推论(ADR-053 后重写)。第一,点对代数完整可用:​=(cons 1 2)=​ 是 =​(1 . 2)​,=(car '(1 . 2))=​ 是 =1=​、​=(cdr '(1 . 2))=​ 是 =2=​;教材的 =make-rat=​/​=print-rat=​(§2.1)可以直接按 SICP 原文写——有理数也已进塔(​=(/ 3 2)=​ 现在就是 =3/2=​,不再截断)。第二,​='()=​ 与 =nil=​ 是同一个值(CL 语义):判空就是 =nil?=​,递归终止条件与教材一致,不再需要排除两种"空"的 dance;​=(list? nil)=​ 为 =true=​(空表是表)。第三,CL 三档相等各司其职:​=eq?=​ 身份、​=eql=​ 同型数值、​=equal?=​ 深结构、​=equalp=​ 跨型——SICP 用 =eq?=​ 判符号相等的地方在 zio 同样成立;​=member=​ 返回首匹配起的尾子表(CL 语义)而非布尔。​=nil=​ 不能 =car=​(=(car nil)=​ 是类型错误),这与 SICP 对空表的用法一致。
+对 SICP 读者的三个推论(ADR-053 后重写)。第一,点对代数完整可用:​=(cons 1 2)=​ 是 =​(1 . 2)​,=(car '(1 . 2))=​ 是 =1=​、​=(cdr '(1 . 2))=​ 是 =2=​;教材的 =make-rat=​/​=print-rat=​(§2.1)可以直接按 SICP 原文写——有理数也已进塔(​=(/ 3 2)=​ 现在就是 =3/2=​,不再截断)。第二,​='()=​ 与 =nil=​ 是同一个值(CL 语义):判空就是 =nil?=​,递归终止条件与教材一致,不再需要排除两种"空"的 dance;​=(list? nil)=​ 为 =true=​(空表是表)。第三,zio 核心三原语各司其职:​=eq?=​ 身份、​~=~​ 结构值相等(内容与类别都一样,Map/Set 键判定用这层)、​~==~​ 跨型数值等价;CL 拼写 =eql=​/​=equal?=​/​=equalp=​ 经 =(shape cl)=​ 提供(核心内仍注册、按 Shape 剩项移出,行为是 0.7.x 基线的历史记录)。SICP 用 =eq?=​ 判符号相等的地方在 zio 同样成立,用 =equal?=​ 判深结构的地方与核心 ~=~​ 同语义;​=member=​ 返回首匹配起的尾子表(CL 语义)而非布尔。​=nil=​ 不能 =car=​(=(car nil)=​ 是类型错误),这与 SICP 对空表的用法一致。
 
 ** 2.2 可变结构:闭包 cell
 
 SICP 用 =set-car!=​/​=set-cdr!=​ 修改数据结构来获得模块化状态;zio 的表不可变,但​*绑定可变*​。闭包捕获绑定 + =set!=​ 就是一个可变 cell——标准库的 =make-cell=​(ADR-041)就是这个构件的成品;这里手写一遍以理解机制,这也是本文所有"可变数据"的基本构件(S4 的账户与局部表、S5 的 memoize、S6 的环境 frame 都用它)。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 的可变结构(set-car!/set-cdr!)在 zio 里的等价物:
 ;; 闭包捕获绑定 + set! = 可变 cell
+;; (Lisp-2:cell 是值槽绑定,调用它必须经 funcall)
 (defun make-cell [v]
   (fn [m]
     (cond ((eq? m 'get) v)
           ((eq? m 'set!) (fn [nv] (set! v nv) nv))
           (else "unknown message"))))
 (def c (make-cell 10))
-(println (c 'get))
-((c 'set!) 42)
-(println (c 'get))
+(println (funcall c 'get))
+(funcall (funcall c 'set!) 42)
+(println (funcall c 'get))
 
 ;; 两个 cell 各自捕获独立绑定,互不影响
 (def d (make-cell 10))
-((d 'set!) 7)
-(println (c 'get) (d 'get))
+(funcall (funcall d 'set!) 7)
+(println (funcall c 'get) (funcall d 'get))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 10
 42
 42 7
 #+END_SRC
 
-=(c 'set!)=​ 返回一个修改函数,这和 SICP 的消息传递风格一致:​=dispatch=​ 按 =m=​ 选出内部过程,内部过程共享被捕获的绑定。
+=(funcall c 'set!)=​ 返回一个修改函数,这和 SICP 的消息传递风格一致:​=dispatch=​ 按 =m=​ 选出内部过程,内部过程共享被捕获的绑定。cell 本身是值槽绑定,调用它(取回内部过程)必须写 =funcall=——彻底 Lisp-2 下消息传递的固定写法,详见[[file:02-lisp2-bindings-params.org][第 2 章]]。
 
 ** 2.3 惰性:宏 + memoize
 
 标准库已有 =delay=​/​=force=​/​=cons-stream=​(ADR-041)——生产代码直接用。本节仍手写一遍:宏保证 =delay=​ 的体不在构造时刻求值,​=memo-proc=​ 的闭包用 =set!=​ 保证体只求值一次,这正是 stdlib 原语背后的机制。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 的 delay/force 在 zio 里用宏 + 闭包 memoize 手写
+;; (Lisp-2:thunk 是值槽形参,经 funcall 调用)
 (defun memo-proc [p]
   (let [ran? false result nil]
     (fn []
       (if ran? result
-        (do (set! result (p)) (set! ran? true) result)))))
+        (do (set! result (funcall p)) (set! ran? true) result)))))
 (defmacro delay [expr] (list 'memo-proc (list 'fn '[] expr)))
-(defun force [thunk] (thunk))
+(defun force [thunk] (funcall thunk))
 
 (def evaluations 0)
 (def slow-double
@@ -122,8 +125,7 @@ SICP 用 =set-car!=​/​=set-cdr!=​ 修改数据结构来获得模块化状�
 (println "force 两次后 evaluations =" evaluations)
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 force 前 evaluations = 0
 42
@@ -135,42 +137,46 @@ force 两次后 evaluations = 1
 
 ** 2.4 非确定性与 call-cc 的现状
 
-SICP 4.3 的经典 =amb=​ 求值器靠 =call/cc=​ 实现回溯。zio 有完整的一等续体 =call-cc=​(multi-shot,见[[language-reference.org][语言参考]]),​*全位置可用*——顶层、尾位置、实参位置、initializer 位置、嵌套表达式,恢复语义由续体合同的形态矩阵逐形态钉住(2026-11-09 修复后;本节示例 2026-11-10 全部实跑核对):
+SICP 4.3 的经典 =amb=​ 求值器靠 =call/cc=​ 实现回溯。zio 有完整的一等续体 =call-cc=​(multi-shot,见[[language-reference.org][语言参考]]),​*全位置可用*——顶层、尾位置、实参位置、initializer 位置、嵌套表达式,恢复语义由续体合同的形态矩阵逐形态钉住。彻底 Lisp-2 后续体对象在值槽交付:调用续体写 =(funcall k v)=,头位裸 =(k v)= 会按值槽头位规则报错。以下示例 2026-12-05 在当前基线逐块实跑核对:
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(println (+ 100 (call-cc (fn [k] (k 5)))))
+(println (+ 100 (call-cc (fn [k] (funcall k 5)))))
 #+END_SRC
-
+#+RESULTS:
 #+BEGIN_SRC text
 105
 #+END_SRC
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(println (let [x (call-cc (fn [k] (k 5)))] (+ x 1)))
+(println (let [x (call-cc (fn [k] (funcall k 5)))] (+ x 1)))
 #+END_SRC
-
+#+RESULTS:
 #+BEGIN_SRC text
 6
 #+END_SRC
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun f [] (call-cc (fn [k] (k 99) 42)))
+(defun f [] (call-cc (fn [k] (funcall k 99) 42)))
 (println (f))
 #+END_SRC
-
+#+RESULTS:
 #+BEGIN_SRC text
 99
 #+END_SRC
 
-两个当前边界(实跑实证,2026-11-10):
+两个当前边界(2026-12-05 重跑实证):
 
-1. *续体不能跨顶层 form 使用*:capturing 所在 form 的求值循环结束时,该续体的属主循环已退出。同一 form 内重入一切正常,把续体存到全局变量、在后续 form 里调用则不回溯。长生命的搜索过程要放在​*单个 form(或单个函数调用)内完成*​。
+1. *续体不能跨顶层 form 使用*:capturing 所在 form 的求值循环结束时,该续体的属主循环已退出——把续体存到全局变量、在后续顶层 form 里 =funcall= 报 =continuation escaped its run=。同一 form 内重入一切正常。长生命的搜索过程要放在​*单个 form(或单个函数调用)内完成*​。
 2. *嵌套跨帧回溯存在恢复点异常*:用 call-cc 写"教科书版 amb"(每个选择点 =set!=​ 一个回溯 thunk,失败时 =(k (amb (cdr choices)))=​ 重入)在两层以上选择点回溯时,跳转落地错位(恢复后值被交付到错误的续体,搜索退化为 nil 候选)。单层与单帧重入正常。 textbooks 版 amb 暂不可用,​*回溯仍用 CPS*​(见 S7)——CPS 恰好也是 SICP 4.3.3 分析式求值器的思路:把控制结构显式写进分析后的过程。该异常已记录(2026-11-10),待 VM 层排查后本文会补 call-cc 版 amb。
 
 ** 2.5 全局操作表:嵌套映射 + set!
 
 SICP 3.3.3 用一张全局表格支撑数据导向编程(=put=​/​=get=)。zio 的 =get=​ 是映射上的操作,没有全局注册表;绕道方式是一张嵌套映射加 =set!=​ 持有——二维键 =(操作, 类型)=​ 对应两层映射。​*此项目前仍需绕道*​(操作表原语已列入整改清单,未落地);注意 ZOS 的 =defgeneric=​/​=defmethod=​ 才是数据导向派发的生产机制,本节的表格是它的教学底层。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 3.3.3 的全局 put/get 操作表:嵌套映射 + set! 持有
 (def *op-table* {})
@@ -183,13 +189,12 @@ SICP 3.3.3 用一张全局表格支撑数据导向编程(=put=​/​=get=)。zi
 (table-put 'rectangular 'real-part (fn [z] (car z)))
 (table-put 'polar 'real-part (fn [z] "m*cos(a)"))
 
-(println ((table-get 'rectangular 'real-part) (list 3 4)))
-(println ((table-get 'polar 'real-part) (list 5 0)))
+(println (funcall (table-get 'rectangular 'real-part) (list 3 4)))
+(println (funcall (table-get 'polar 'real-part) (list 5 0)))
 (println (table-get 'rectangular 'imag-part))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 3
 m*cos(a)
@@ -206,40 +211,41 @@ nil
 
 =sum=​ 是"对 a 到 b 之间每个数求 term 之和"的抽象——把 =term=​ 和 =next=​ 作为参数传入,就是 SICP 1.3 的核心动作。​=compose=​/​=repeated=​ 展示过程作为一等值;不动点展示"过程的不动点"这一抽象,平均阻尼是 1.3.4 的经典技巧。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 1.3 —— 高阶过程:sum 抽象、一等过程、不动点
+;; (Lisp-2:过程形参在值槽,一律经 funcall 调用;命名函数作实参写 #'inc)
 (defun sum [term a next b]
-  (if (> a b) 0 (+ (term a) (sum term (next a) next b))))
+  (if (> a b) 0 (+ (funcall term a) (sum term (funcall next a) next b))))
 (defun inc [n] (+ n 1))
-(println (sum (fn [x] x) 1 inc 10))
+(println (sum (fn [x] x) 1 #'inc 10))
 
 (defun pi-term [x] (/ 1.0 (* x (+ x 2))))
-(println (* 8.0 (sum pi-term 1 (fn [x] (+ x 4)) 10000)))
+(println (* 8.0 (sum #'pi-term 1 (fn [x] (+ x 4)) 10000)))
 
 ;; 一等过程:compose 与 repeated 返回"过程的过程"
-(defun compose [f g] (fn [x] (f (g x))))
-(println ((compose inc (fn [x] (* x x))) 6))
+(defun compose [f g] (fn [x] (funcall f (funcall g x))))
+(println (funcall (compose #'inc (fn [x] (* x x))) 6))
 (defun repeated [f n]
   (fn [x]
     (loop [i 0 acc x]
-      (if (= i n) acc (recur (+ i 1) (f acc))))))
-(println ((repeated inc 3) 5))
+      (if (= i n) acc (recur (+ i 1) (funcall f acc))))))
+(println (funcall (repeated #'inc 3) 5))
 
 ;; 1.3.3 不动点:求 x ↦ 1 + 1/x 的不动点(黄金比)
 (def tolerance 0.00001)
 (defun fixed-point [f guess]
-  (let [next (f guess)]
+  (let [next (funcall f guess)]
     (if (< (abs (- guess next)) tolerance) next
         (fixed-point f next))))
 (println (fixed-point (fn [x] (+ 1.0 (/ 1.0 x))) 1.0))
 
 ;; x ↦ 1000/x 直接迭代会震荡,用平均阻尼抑制(1.3.4 的技巧)
-(defun average-damp [f] (fn [x] (/ (+ x (f x)) 2.0)))
+(defun average-damp [f] (fn [x] (/ (+ x (funcall f x)) 2.0)))
 (println (fixed-point (average-damp (fn [x] (/ 1000.0 x))) 10.0))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 55
 3.141392653591793
@@ -255,6 +261,7 @@ nil
 
 上半是有理数:构造函数约分并把符号放进分子,外部只见 =numer=​/​=denom=——抽象屏障。下半是数据导向:操作表用 §2.5 的嵌套映射实现,​=install-*=​ 包注册各表示的方法,​=apply-generic=​ 按数据的类型标签分派。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 2.1/2.4 —— 有理数数据抽象 + 数据导向操作表
 (defun cadr2 [x] (car (cdr x)))
@@ -304,8 +311,7 @@ nil
 (println (apply-generic 'imag-part (make-from-mag-ang 5.0 0.0)))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 5 / 6
 -1 / 2
@@ -321,6 +327,7 @@ no method for this type
 
 =quote=​ 让"表达式"成为可操作的数据;​=deriv=​ 对引用的表达式递归求导,​=make-sum=​/​=make-product=​ 顺便化简。这是"数据即程序"的第一课,也是 S6 元循环求值器的热身。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 2.3.2 —— 符号数据:对"引用的表达式"求导
 (defun pair? [x] (and (list? x) (not (nil? x)) (not= 0 (count x))))
@@ -358,8 +365,7 @@ no method for this type
 (println (deriv '(* (* x y) (+ x 3)) 'x))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 1
 y
@@ -372,18 +378,20 @@ y
 
 =make-withdraw=​ 的两次调用产生​*独立*​的 =balance=​ 绑定——这是环境模型:每次调用创建新 frame,闭包捕获各自的 frame。​=make-account=​ 再加一层:消息传递选出内部过程,内部过程共享同一个 =balance=​。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 3.1/3.3 —— 状态、赋值与环境模型
+;; (Lisp-2:账户/累加器/表对象在值槽,消息调用一律经 funcall)
 (defun make-withdraw [balance]
   (fn [amount]
     (if (>= balance amount)
       (do (set! balance (- balance amount)) balance)
       "Insufficient funds")))
 (def w1 (make-withdraw 100))
-(println (w1 30))
-(println (w1 80))
+(println (funcall w1 30))
+(println (funcall w1 80))
 (def w2 (make-withdraw 100))
-(println (w2 50))
+(println (funcall w2 50))
 
 ;; 消息传递:dispatch 按 m 选出内部过程,内部过程共享 balance
 (defun make-account [balance]
@@ -393,22 +401,22 @@ y
                      "Insufficient funds"))
         deposit (fn [amount]
                   (set! balance (+ balance amount))
-                  balance)
-        dispatch (fn [m]
-                   (cond ((eq? m 'withdraw) withdraw)
-                         ((eq? m 'deposit) deposit)
-                         (else "unknown request")))]
-    dispatch))
+                  balance)]
+    ;; dispatch 在 let body 中构造,闭包共享同一组 withdraw/deposit 绑定
+    (fn [m]
+      (cond ((eq? m 'withdraw) withdraw)
+            ((eq? m 'deposit) deposit)
+            (else "unknown request")))))
 (def acc (make-account 100))
-(println ((acc 'withdraw) 40))
-(println ((acc 'deposit) 25))
-(println ((acc 'withdraw) 100))
+(println (funcall (funcall acc 'withdraw) 40))
+(println (funcall (funcall acc 'deposit) 25))
+(println (funcall (funcall acc 'withdraw) 100))
 
 ;; 3.1.3 闭包共享内部状态:累加器
 (defun make-accumulator [total]
   (fn [n] (set! total (+ total n)) total))
 (def a1 (make-accumulator 10))
-(println (a1 5) (a1 10))
+(println (funcall a1 5) (funcall a1 10))
 
 ;; 3.3.3 局部表:闭包捕获可变映射 = 对象的内部状态
 (defun make-table []
@@ -418,13 +426,12 @@ y
             ((eq? m 'insert!) (fn [k v] (set! local-table (assoc local-table k v)) 'ok))
             (else "unknown")))))
 (def tbl (make-table))
-((tbl 'insert!) :key1 42)
-(println ((tbl 'lookup) :key1))
-(println ((tbl 'lookup) :missing))
+(funcall (funcall tbl 'insert!) :key1 42)
+(println (funcall (funcall tbl 'lookup) :key1))
+(println (funcall (funcall tbl 'lookup) :missing))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 70
 Insufficient funds
@@ -443,26 +450,28 @@ nil
 
 用 §2.3 的 =delay=​ 加一个 =cons-stream=​ 宏,zio 就有了 SICP 3.5 的全部流装备。​=cons-stream=​ 的 cdr 位置是承诺,​=sieve=​ 因此可以对无限表工作;​=memo-proc=​ 保证每个格子至多求值一次,没有 memoize 的筛会指数级重算。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 3.5 —— 在急切求值的 zio 上手写惰性流
+;; (Lisp-2:谓词/映射形参在值槽,一律经 funcall 调用)
 (defun memo-proc [p]
   (let [ran? false result nil]
     (fn []
       (if ran? result
-        (do (set! result (p)) (set! ran? true) result)))))
+        (do (set! result (funcall p)) (set! ran? true) result)))))
 (defmacro delay [expr] (list 'memo-proc (list 'fn '[] expr)))
 (defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '[] b))))
 (defun stream-car [s] (car s))
-(defun stream-cdr [s] ((car (cdr s))))
+(defun stream-cdr [s] (funcall (car (cdr s))))
 
 (defun stream-ref [s n]
   (if (= n 0) (stream-car s) (stream-ref (stream-cdr s) (- n 1))))
 (defun stream-map [f s]
   (if (nil? s) nil
-      (cons-stream (f (stream-car s)) (stream-map f (stream-cdr s)))))
+      (cons-stream (funcall f (stream-car s)) (stream-map f (stream-cdr s)))))
 (defun stream-filter [p s]
   (cond ((nil? s) nil)
-        ((p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
+        ((funcall p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
         (else (stream-filter p (stream-cdr s)))))
 
 ;; 3.5.1 正整数流与素数筛(3.5.2)
@@ -487,8 +496,7 @@ nil
 (println (stream-ref (add-streams integers (stream-cdr integers)) 5))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 1 1000
 2 29 541
@@ -504,8 +512,10 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
 
 *环境模型。*​ frame 是闭包捕获的可变映射,沿 parent 链查找与赋值:
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; ── 环境模型:frame = 闭包捕获的可变映射,沿 parent 链查找与赋值
+;; (Lisp-2:frame 对象在值槽,消息调用一律经 funcall)
 (defun make-env [parent]
   (let [bindings {}]
     (fn [m]
@@ -516,33 +526,33 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
             (else "unknown env message")))))
 (defun env-lookup [env var]
   (cond ((nil? env) "unbound variable")
-        ((not (eq? ((env 'lookup) var) '*unbound*)) ((env 'lookup) var))
-        (else (env-lookup (env 'parent) var))))
+        ((not (eq? (funcall (funcall env 'lookup) var) '*unbound*))
+         (funcall (funcall env 'lookup) var))
+        (else (env-lookup (funcall env 'parent) var))))
 (defun env-has? [env var]
   (cond ((nil? env) false)
-        (((env 'has?) var) true)
-        (else (env-has? (env 'parent) var))))
-(defun env-define! [env var val] ((env 'define!) var val))
+        ((funcall (funcall env 'has?) var) true)
+        (else (env-has? (funcall env 'parent) var))))
+(defun env-define! [env var val] (funcall (funcall env 'define!) var val))
 (defun env-set! [env var val]
   (cond ((nil? env) "cannot set unbound variable")
-        (((env 'has?) var) ((env 'define!) var val))
-        (else (env-set! (env 'parent) var val))))
+        ((funcall (funcall env 'has?) var) (funcall (funcall env 'define!) var val))
+        (else (env-set! (funcall env 'parent) var val))))
 
 ;; 一个 frame,两个持有者:一方 set!,另一方 lookup 立即可见
 (def frame (make-env nil))
 (env-define! frame 'bal 100)
 (def read-bal (fn [] (env-lookup frame 'bal)))
 (def spend (fn [amt] (env-set! frame 'bal (- (env-lookup frame 'bal) amt))))
-(println (read-bal))
-(spend 40)
-(println (read-bal))
+(println (funcall read-bal))
+(funcall spend 40)
+(println (funcall read-bal))
 ;; 子环境沿 parent 链查到父 frame 的绑定
 (def child (make-env frame))
 (println (env-lookup child 'bal))
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 100
 60
@@ -553,8 +563,10 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
 
 *eval/apply 闭环。*​ 完整程序(环境模型部分与上面相同,为可独立运行而原样重复):
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 4.1 —— 元循环求值器:用 zio 写一个解释 zio 子集的 eval/apply
+;; (Lisp-2:原语过程经 #' 读取函数对象;闭包内部经 funcall 调用)
 (defun cadr [x] (car (cdr x)))
 (defun caddr [x] (car (cdr (cdr x))))
 (defun cadddr [x] (car (cdr (cdr (cdr x)))))
@@ -571,17 +583,18 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
             (else "unknown env message")))))
 (defun env-lookup [env var]
   (cond ((nil? env) "unbound variable")
-        ((not (eq? ((env 'lookup) var) '*unbound*)) ((env 'lookup) var))
-        (else (env-lookup (env 'parent) var))))
+        ((not (eq? (funcall (funcall env 'lookup) var) '*unbound*))
+         (funcall (funcall env 'lookup) var))
+        (else (env-lookup (funcall env 'parent) var))))
 (defun env-has? [env var]
   (cond ((nil? env) false)
-        (((env 'has?) var) true)
-        (else (env-has? (env 'parent) var))))
-(defun env-define! [env var val] ((env 'define!) var val))
+        ((funcall (funcall env 'has?) var) true)
+        (else (env-has? (funcall env 'parent) var))))
+(defun env-define! [env var val] (funcall (funcall env 'define!) var val))
 (defun env-set! [env var val]
   (cond ((nil? env) "cannot set unbound variable")
-        (((env 'has?) var) ((env 'define!) var val))
-        (else (env-set! (env 'parent) var val))))
+        ((funcall (funcall env 'has?) var) (funcall (funcall env 'define!) var val))
+        (else (env-set! (funcall env 'parent) var val))))
 
 ;; ── eval:按形式的头分派(SICP 4.1.1)
 (defun self-evaluating? [exp]
@@ -623,7 +636,7 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
         (else "unknown expression type")))
 
 ;; ── apply:closure 扩展环境,primitive 交给底层 apply(SICP 4.1.4)
-(defun params-to-list [p] (if (vector? p) (apply list p) p))
+(defun params-to-list [p] (if (vector? p) (apply #'list p) p))
 (defun bind-params [params args env]
   (cond ((nil? params) 'ok)
         (else (do (env-define! env (car params) (car args))
@@ -639,22 +652,22 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
 ;; ── 全局环境与原语表(SICP 4.1.4)
 (defun setup-env []
   (let [env (make-env nil)]
-    (env-define! env 'car (list 'primitive car))
-    (env-define! env 'cdr (list 'primitive cdr))
-    (env-define! env 'cons (list 'primitive cons))
-    (env-define! env 'list (list 'primitive list))
-    (env-define! env 'nil? (list 'primitive nil?))
-    (env-define! env 'number? (list 'primitive number?))
-    (env-define! env 'symbol? (list 'primitive symbol?))
-    (env-define! env 'string? (list 'primitive string?))
-    (env-define! env 'eq? (list 'primitive eq?))
-    (env-define! env 'equal? (list 'primitive equal?))
-    (env-define! env 'not (list 'primitive not))
-    (env-define! env '+ (list 'primitive +))
-    (env-define! env '- (list 'primitive -))
-    (env-define! env '* (list 'primitive *))
-    (env-define! env '= (list 'primitive =))
-    (env-define! env 'apply (list 'primitive apply))
+    (env-define! env 'car (list 'primitive #'car))
+    (env-define! env 'cdr (list 'primitive #'cdr))
+    (env-define! env 'cons (list 'primitive #'cons))
+    (env-define! env 'list (list 'primitive #'list))
+    (env-define! env 'nil? (list 'primitive #'nil?))
+    (env-define! env 'number? (list 'primitive #'number?))
+    (env-define! env 'symbol? (list 'primitive #'symbol?))
+    (env-define! env 'string? (list 'primitive #'string?))
+    (env-define! env 'eq? (list 'primitive #'eq?))
+    (env-define! env 'equal? (list 'primitive #'=)) ;; 核心结构相等——CL equal? 的深结构用途与 ~=~ 同语义,别名行待 shape cl 收编
+    (env-define! env 'not (list 'primitive #'not))
+    (env-define! env '+ (list 'primitive #'+))
+    (env-define! env '- (list 'primitive #'-))
+    (env-define! env '* (list 'primitive #'*))
+    (env-define! env '= (list 'primitive #'=))
+    (env-define! env 'apply (list 'primitive #'apply))
     env))
 
 ;; ── 跑被解释的程序:递归、高阶、闭包 + set! 全部闭环
@@ -676,8 +689,7 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
 (run-meta)
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 3628800
 25
@@ -690,7 +702,7 @@ SICP 的核心论断在这里兑现:​=eval=​/​=apply=​ 两个函数构�
 
 - =(fact 10)=​ = 3628800:​=meta-apply=​ 遇到 closure 就"用 =make-env=​ 扩展环境、绑定参数、​=eval-sequence=​ 执行 body",被解释语言里的递归经由 =env-lookup=​ 在全局环境里找到 =fact=​ 自己——SICP 4.1.1 的全部机制。
 - =(twice (fn [x] (+ x 10)) 5)=​ = 25:高阶函数在元语言内部传递,​=fn=​ 求值为 closure(三元组:参数表、body、定义时环境)。
-- 账户部分是环境模型的关键验证:​=make-acc=​ 的参数 =bal=​ 在 =make-acc=​ 调用时创建的 frame 里;​=(fn [m] ...)=​ 的 closure 捕获那个 frame;两次 =(acc 'withdraw)=​ 的 =set!=​ 沿 parent 链找到​*同一个* =bal=​(100 → 60 → 20),​=(acc 'balance)=​ 读到 20。闭包 + 可变 frame 的语义在被解释的语言里重现——=eval=​/​=apply=​ 环闭合。
+- 账户部分是环境模型的关键验证:​=make-acc=​ 的参数 =bal=​ 在 =make-acc=​ 调用时创建的 frame 里;​=(fn [m] ...)=​ 的 closure 捕获那个 frame;两次 =(funcall acc 'withdraw)=​ 的 =set!=​ 沿 parent 链找到​*同一个* =bal=​(100 → 60 → 20),​=(funcall acc 'balance)=​ 读到 20。闭包 + 可变 frame 的语义在被解释的语言里重现——=eval=​/​=apply=​ 环闭合。
 
 zio 自己的 =fn=​ 参数表是向量,所以元实现里有 =params-to-list=​ 这样的适配;这本身就是"两种语言相遇"的真实痕迹,教材的 Scheme 版没有这一步。读懂这段程序后,惰性求值器、amb 求值器(S7 的 CPS 就是它的手工版)都只是 =eval-exp=​ 的变体——这是 SICP 第 4 章的教学路径,在 zio 上完全可行。
 
@@ -698,16 +710,19 @@ zio 自己的 =fn=​ 参数表是向量,所以元实现里有 =params-to-list=�
 
 SICP 4.3 给求值器加 =(amb e1 e2 ...)=:尝试每个候选,失败就回溯。§2.4 说明 call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常,所以这里用​*显式 CPS*:每个选择点把"成功续体"和"失败续体"作为普通函数参数传递。​=amb-cps=​ 把候选表交给 =succeed=;​=succeed=​ 拿到值后返回一个"期望 fail 续体"的函数,拒绝时沿 fail 回溯到其余候选——这正是 4.3.3 分析式求值器的思想,不需要底层跳转,也是教材建议的正式路径。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 4.3 —— 非确定性求值:显式 CPS 续体传递(不经 call-cc)
+;; (Lisp-2:succeed/fail 续体是值槽形参,一律经 funcall 调用)
 (defun range-l [a b] (if (> a b) nil (cons a (range-l (+ a 1) b))))
 
 ;; amb:给 succeed 当前候选;若被拒绝,沿 fail 续体回溯到其余候选
 (defun amb-cps [choices succeed fail]
   (if (nil? choices)
-    (fail)
-    ((succeed (car choices)) (fn [] (amb-cps (cdr choices) succeed fail)))))
-(defun require-cps [p succ fail] (if p (succ) (fail)))
+    (funcall fail)
+    (funcall (funcall succeed (car choices))
+             (fn [] (amb-cps (cdr choices) succeed fail)))))
+(defun require-cps [p succ fail] (if p (funcall succ) (funcall fail)))
 
 ;; 第一解:1..20 内的勾股三元组 a² + b² = c²
 (defun solve-c [a b fail-b]
@@ -733,7 +748,7 @@ SICP 4.3 给求值器加 =(amb e1 e2 ...)=:尝试每个候选,失败就回溯。
            (fn [c]
              (fn [fail-c]
                (require-cps (= (+ (* a a) (* b b)) (* c c))
-                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (fail-c)))
+                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (funcall fail-c)))
                             fail-c)))
            fail-b))
 (defun all-b [a fail-a]
@@ -747,8 +762,7 @@ SICP 4.3 给求值器加 =(amb e1 e2 ...)=:尝试每个候选,失败就回溯。
 (println (solve-all) "solutions=" *solutions*)
 #+END_SRC
 
-预期 stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 [3 4 5]
 counting done solutions= 12

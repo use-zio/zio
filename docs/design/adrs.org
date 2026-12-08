@@ -2075,7 +2075,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-085：类型层级与条件类型——Zio 的类型判定边界与槽协议五态（地基战役 D 轨 D4）
 
-决定 1 关于静态类型边界的修订见 [[#adr-093][ADR-093]]（维持动态基底并引入零语法侵入的可选渐进静态检查与编译器特化；槽五态与双判定入口保留）。
+决定 1、2、7、9 已由 [[#adr-093][ADR-093]] 修订（维持动态基底，引入零语法侵入的可选渐进静态检查与编译器特化，于 M1 正式启用 =defprotocol=/=satisfies?= 第二入口，并将约束扩展至 =defclass :type= 写入、=the= 与可选 =declare=）；决定 3 只读写入与决定 5 显式 =:arg= 跳过 =:init= 求值由 [[#adr-089][ADR-089]] 补齐。槽五态与动态基底保留。
 
 *状态：已采纳（语义裁决）；**实现已落地（2026-11-30）**——单一类型判定入口 =is-a=（按类身份 + C3 CPL + 已提交修订）、槽协议五态（未绑定槽读出 =UninitializedBinding=、=:initform= 实例创建时求值、=:initarg= 优先且后者覆盖）；=type_hierarchy_contract.rs= 6 项（覆盖 7 条合同）三面通过。Wave D 第四项，收 0.7 战役挂账 #73 第三项。五段全文存 [[drafts/adr-085-type-hierarchy-slots.org][adr-085-type-hierarchy-slots.org]]。*
 
@@ -2163,9 +2163,9 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *状态：已采纳（2026-12-04）。* 完整裁决与验收要点见 [[file:drafts/adr-089-zos-amop-assembly.org][ADR-089 全文]]。
 
-1. *完整 AMOP 五大协议族与快路径守门*：补齐元对象闭环（=StandardObject=/=StandardClass=/=DirectSlotDefinition=/=EffectiveSlotDefinition=/=StandardGenericFunction=/=StandardMethod=/=MethodCombination=/=Layer=），公开五大可定制泛型元协议族（类与继承、实例与槽、泛型分派、自定义方法组合、衔接 ADR-068 的重定义迁移）及槽写入原语 =set-slot!=。内置原生基础类锁定物理布局不强迫装箱；类与 =Layer= 维护快路径位图，未覆写自定义元方法时直走槽偏移直读与 PIC。
-2. *双轨局部装配（=Assembly=）*：拆分为编译期零运行成本的**词法静态装配**（=(with-syntax ...)=：局部 =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器，不引入全局可变 =*readtable*=）与运行期**动态 =Layer= 装配**（=(deflayer ...)= / =(defmethod ... :in Layer)= / =(with-layers ...)= / =(without-layers ...)=，挂接在 ADR-088 =Fluid= 动态链上，活跃层集合全局 intern 为 =u32= ID，空层 =0= 走原快路径、非零按 =(layer_id, class_versions...)= 命中 O(1) 缓存），并由 =(defassembly ...)= / =(with-assembly ...)= 统一打包组合语法、=Layer=、ADR-088 =handler= 与 tag 展开器。=Layer= 仅覆写行为，不局部篡改既有实例物理槽布局；提供 =(active-layers)= 与只读 =(explain-dispatch gf args...)= 观测。
-3. *精简槽语法*：=defclass= 支持裸符号槽 =x=、惰性默认值 =:init=、构造参数 =:arg=（默认自动推断为 =:<槽名>=，=:arg nil= 显式禁止外部构造传参）、=:scope :instance|:class=、=:readonly true=、=:required true=、=:type T=，并保留 =:reader= / =:writer= / =:accessor= 经典命名；支持 =(:metaclass ...)= 类选项。传统 CL 关键字（=:initarg=/=:initform=/=:allocation=）收口至 =zio/shape/cl=。
+1. *完整 AMOP 五大协议族与快路径守门*：补齐元对象闭环（=StandardObject=/=StandardClass=/=DirectSlotDefinition=/=EffectiveSlotDefinition=/=StandardGenericFunction=/=StandardMethod=/=MethodCombination=/=Layer=），公开五大可定制泛型元协议族（类与继承、实例与槽、泛型分派、自定义方法组合、衔接 ADR-068 的重定义迁移）及槽写入原语 =set-slot!=。内置原生基础类锁定物理布局不强迫装箱；类与 =Layer= 维护快路径位图，泛型函数维护单调 =gf_dispatch_epoch=，基础/层内方法增删、组合替换或类重定义均原子失效快路径、PIC 与 ADR-093 去虚化站点，在途调用保持进入时快照。
+2. *双轨局部装配（=Assembly=）*：拆分为编译期零运行成本的**词法静态装配**（=(with-syntax ...)=：局部 =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器，不引入全局可变 =*readtable*=）与运行期**动态 =Layer= 装配**（=(deflayer ...)= / =(defmethod ... :in Layer)= / =(with-layers ...)= / =(without-layers ...)=，挂接在 ADR-088 =Fluid= 动态链上——定界切片仅携带 Prompt 内层增量并叠放到恢复点目标外链，=without-layers :all= 作为外层屏蔽屏障帧；活跃层集合全局 intern 为 =u32= ID，空层 =0= 走原快路径、非零按 =(active_layer_id, gf_dispatch_epoch, arg_class_versions...)= 命中 O(1) 缓存），并由 =(defassembly ...)= / =(with-assembly ...)= 统一打包组合语法、=Layer=、ADR-088 =handler= 与 tag 展开器。=Layer= 仅覆写行为，不局部篡改既有实例物理槽布局；提供 =(active-layers)= 与只读 =(explain-dispatch gf args...)= 观测。
+3. *精简槽语法与初始化/回滚合同*：=defclass= 支持裸符号槽 =x=、惰性默认值 =:init=（显式传入 =:arg= 时跳过 =:init= 不求值）、构造参数 =:arg=（默认自动推断为 =:<槽名>=，=:arg nil= 显式禁止外部构造传参）、=:scope :instance|:class=（类共享槽 =:init= 在类完成时仅求值一次，失败原子回滚；构造不重跑 =:init=）、=:readonly true=（允许初始绑定，拒绝后续 =set-slot!= 与已绑定类共享槽二次覆写）、=:required true=、=:type T=，并保留 =:reader= / =:writer= / =:accessor= 经典命名；支持 =(:metaclass ...)= 类选项；实例构造失败原子回滚不留半初始化对象。传统 CL 关键字（=:initarg=/=:initform=/=:allocation=）收口至 =zio/shape/cl=。
 4. *缩写全大写命名规范*：类、元类、协议、条件、效应、=Layer=、=Assembly= 名采用 PascalCase 且公认首字母缩写（≥2 字母）全大写（如 =IOStream=、=IOEffect=、=IOError=、=FSEffect=、=TCPSocket=、=TLSSocket=、=HTTPRequest=、=JSONCodec=、=FFIHandle=），完整英文词及词干截断仅首字母大写（如 =Stream=、=NetEffect=、=SockRead=）；函数、槽名、关键字与模块路径保持全小写 =kebab-case=。
 
 * ADR-090：固定词法外语／DSL 块（=#tag<...>#=）与受控编译期工具链收敛
@@ -2175,9 +2175,9 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *状态：已采纳（2026-12-04）。* 完整裁决与验收要点见 [[file:drafts/adr-090-foreign-blocks-toolchain.org][ADR-090 全文]]。
 
-1. *固定词法外壳*：扩展 =#= dispatch 家族，引入 =#<tag>(params?)<delim>...<close-delim>#=（默认 =#js<...>#= / =#py<...>#= / =#c<...>#=，内部含 =>#= 时对称升级为 =<<...>>#=），不引入易冲突的 =@py{...}=。Reader 层零执行、零外语词法依赖，Rust reader 与自举 =reader.zio= 统一切分为携带精确 =body-span= 的 =(%raw-block <tag> <params-or-nil> <raw-text> <span-meta>)=。
+1. *固定词法外壳*：扩展 =#= dispatch 家族，引入 =#<tag>(params?)<delim>...<close-delim>#=（默认 =#js<...>#= / =#py<...>#= / =#c<...>#=；正文含 =>#= 时由作者显式升级为 =<<...>>#=，首个匹配结束符生效），不引入易冲突的 =@py{...}=。Reader 层零执行、零外语词法依赖，Rust reader 与自举 =reader.zio= 统一切分为 =(%raw-block <tag> <params-or-nil> <raw-text>)=（block-span 与 =body-span= 由节点携带）。
 2. *词法装配与参数化桥接*：=%raw-block= 按当前词法作用域（支持 ADR-089 =with-syntax= / =with-assembly= 局部替换）绑定的 Tag Handler 展开。通用形态推荐显式参数头 =#js(a b)<...>#=，编译期封装为参数化外部函数、运行期经标准 FFI 值/句柄协议传参，严禁字符串拼接 =eval=；特定 DSL tag 可在自身展开器内提供安全占位符绑定。
-3. *工具链收敛与离线制品*：托管脚本模式（JS/Python）预编译并受能力位 fail-closed 门控；AOT 外部编译器（TS/C/Rust/Zig 等）统一收敛于项目清单 =package.zio= 与启动器授权的 Toolchain Profile，构建期内容寻址缓存并锁定进 =zio.lock=，运行期与制品（=.zioge=/WASI）离线执行。候选代码、宏与 MOP 无权私自启动外部编译器；跨界回调一律进 R-FFI-07 Continuation Barrier 并回映原始 =Span=。
+3. *工具链收敛、完整输入缓存与离线制品*：托管脚本模式（JS/Python）预编译并受能力位 fail-closed 门控；AOT 外部编译器（TS/C/Rust/Zig 等）统一收敛于项目清单 =package.zio= 与启动器授权的 Toolchain Profile，构建期按完整编译输入（含 =tag=、参数头、展开器标识与版本、桥 ABI、工具链、标志、目标与传递输入摘要）计算内容寻址缓存并锁定进 =zio.lock=，缓存命中仍须复核当前授权与产物哈希，运行期与制品（=.zioge=/WASI）离线执行。候选代码、宏与 MOP 无权私自启动外部编译器；跨界回调一律进 R-FFI-07 五入口 Continuation Barrier 并回映原始 =Span=（C 回调限原 VM 线程同步执行，异步重入走原线程事件队列）。
 
 * ADR-091：Effect-First 文件与流 IO 协议（统一 =IOStream= 与代数效应栈）
 :PROPERTIES:
@@ -2186,9 +2186,9 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *状态：已采纳（2026-12-04）。* 完整裁决与验收要点见 [[file:drafts/adr-091-effect-first-io.org][ADR-091 全文]]。
 
-1. *三层正交 IO 体系*：资源层以 ZOS =IOStream= 统一文件（=FileStream=）、网络（=TCPSocket=/=TLSSocket=）、管道、控制台与纯 Zio 装饰流（=BufferedStream=/=UTF8Stream=/=MemoryStream=）；效应层以 =IOEffect= 下的 =FSEffect=（=FSOpen=/=FSStat=/=FSExists=/=FSListDir=/=FSMkdir=/=FSRemove=/=FSRename=）、通用 =StreamEffect=（=StreamRead=/=StreamWrite=/=StreamFlush=/=StreamSeek=/=StreamClose=）、=ConsoleEffect= 与 =NetEffect= 走 ADR-088 实例分派，结构化错误归 =IOError= 族且保持 =CapabilityDenied= 独立；库面 =zio/io= 以 =read-text=/=write-text=/=read-bytes=/=write-bytes=（支持 =:truncate=/=:append=/=:create-new=/=:atomic=）为主名并保留 =slurp=/=spit=/=slurp-bytes=/=spit-bytes= 兼容别名，提供 =(with-file ...)= 与目录/元数据操作，全部经 =perform= 实现。
+1. *三层正交 IO 体系*：资源层以 ZOS =IOStream= 统一文件（=FileStream=）、网络（=TCPSocket=/=TLSSocket=）、管道、控制台与纯 Zio 装饰流（=BufferedStream=/=UTF8Stream=/=MemoryStream=）；效应层以 =IOEffect= 下的 =FSEffect=（=FSOpen=/=FSStat=/=FSExists=/=FSListDir=/=FSMkdir=/=FSRemove=/=FSRename=）、通用 =StreamEffect=（=StreamRead=/=StreamWrite=/=StreamFlush=/=StreamSeek=/=StreamClose=）、=ConsoleEffect= 与 =NetEffect= 走 ADR-088 实例分派，结构化错误归 =IOError= 族（不可恢复，缺省回退走中止子句）且保持 =CapabilityDenied= 独立；库面 =zio/io= 以 =read-text=/=write-text=/=read-bytes=/=write-bytes=（支持 =:truncate=/=:append=/=:create-new=/=:atomic=，=:atomic= 以同目录临时文件落盘后原子 =rename= 为唯一提交点，提交前失败/取消删临时文件保旧文件完整）为主名并保留 =slurp=/=spit=/=slurp-bytes=/=spit-bytes= 兼容别名，提供 =(with-file ...)= 与目录/元数据操作，全部经 =perform= 实现。
 2. *作用域资源保护*：=with-file= / =with-open= 默认套用 ADR-088 =Extent(:cleanup :once :reentry :deny)=，确保独占 OS 句柄精确关闭一次，逃逸续体重入报 =continuation-reentered-released-resource=；无独占句柄的内存虚拟文件系统可按需使用 =:reentry :allow= 或 =&state= 分支隔离快照。
-3. *根级宿主 Handler 与双速执行*：VM 启动时自动安装根级 =HostIOHandler=（衔接宿主 =IoHost=、授权根与 =CapabilitySet=），自定义 Handler 仅可拦截、虚拟化、缩小权限或冒泡，绝不可绕过宿主授权。高频读写经 =BufferedStream= 归并为块级效应；同步根级 Handler 走 ADR-088 Tier 0 尾恢复零捕获快路径，异步调度器走 =(&once ...)= Tier 2 零拷贝移交与 =throw-to= 异常注入。
+3. *根级宿主 Handler、授权覆盖与双速执行*：VM 启动时自动安装根级 =HostIOHandler=（衔接宿主 =IoHost=、最终打开对象与 =FSRename= 两端授权根校验及 =CapabilitySet=），自定义 Handler 仅可拦截、虚拟化、缩小权限或冒泡，绝不可绕过宿主授权。高频读写经 =BufferedStream= 归并为块级效应；同步根级 Handler 走 ADR-088 Tier 0 尾恢复零捕获快路径；异步调度器经原 VM 线程 =ParkEffect= / 等待表独占接管挂起激活与 =Extent= 义务（严禁把 =#'resume= 或 GC 句柄交给后台线程或提前退出子句），后台线程仅收发纯宿主数据与 =request_id=，由原 VM 线程独占裁决完成与取消（含迟到 =FSOpen= 立即关闭原生 =fd=），正常恢复走 Tier 2 与 =throw-to=。
 
 * ADR-092：四级分层调度架构（Fiber / Thread / Process / Distributed）
 :PROPERTIES:
@@ -2200,7 +2200,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 1. *物理红线*：沿 ADR-014、ADR-078 与 [[file:zioge.org][zioge]]，绝不引入跨线程共享可变 VM 堆；已启动 Fiber 绑定创建它的 VM 线程（Thread-Pinned），跨线程/进程/节点调度的单位永远是未启动 =TaskSpec=（代码标识 + 可传递纯数据）或发往独立 Actor/Mailbox 的消息，绝不迁移活动栈或续体。
 2. *四级分层调度*：
    - *L0（同 VM 纤程，=langs/core=）*：VM 在调用/回边分别扣减硬 =fuel=（ADR-064）与时间片 =slice_reductions=，耗尽经 ADR-088 Tier 2 零拷贝续体移交自动让出；事件循环统一接入 ADR-091 非阻塞 IO Reactor 与 Mailbox Waker；结构化并发 =TaskScope= 绑定 =Extent(:cleanup :once :reentry :deny)=，取消经 =discard= 清理并按监督策略隔离错误。
-   - *L1（多核多线程，Share-Nothing 多 VM 池）*：三类固定池（每核 1 VM 的 Compute Pool + IO Reactor + Blocking/FFI Pool）；每个 Worker 持仅本线程访问的 =local_fibers= 与支持窃取未启动 =TaskSpec= 的 =spawn_deque=；跨线程遵循三级 =Transferable= 协议（不可变零拷贝只读共享 / 大型可变 =Buffer=/张量 =transfer!= 所有权转移后原句柄 =:detached= / 纯数据 ZOS 值深拷贝，闭包/续体/独占流拒传 =NotTransferable=）。
+   - *L1（多核多线程，Share-Nothing 多 VM 池）*：三类固定池（每核 1 VM 的 Compute Pool + IO Reactor + Blocking/FFI Pool）；每个 Worker 持仅本线程访问的 =local_fibers= 与支持窃取未启动 =TaskSpec= 的 =spawn_deque=；跨线程遵循三级 =Transferable= 有效性协议（Tier A 仅限经传递验证且脱堆的不可变载荷零拷贝只读共享；Tier B =transfer!= 要求无活别名/切片/原生借用，成功置 =:detached=、失败原子保所有权；Tier C 纯数据 ZOS 值递归校验深拷贝，闭包/续体/独占流及嵌套不可传值拒传 =NotTransferable=）。
    - *L2（多进程硬隔离，=contribs/=）*：=ProcessPoolSupervisor= 按能力 Profile 预热子进程池，UDS/Pipe 控制面与 Shm RingBuffer 数据面分离，逻辑取消宽限期超时后 =SIGKILL= 兜底隔离不可抢占原生/FFI 死循环与崩溃。
    - *L3（分布式计算，=libs/= + =contribs/=）*：基于 =.zioge=/=.zioc= 摘要的内容寻址代码分发（不传闭包）；无状态 DAG 走 Pull-Based Lease 调度、有状态服务走 =ActorRef= + 有界邮箱 + Credit-Based 流控；跨节点超时传相对剩余 =ttl-ms=，网络/节点故障显式化为 =ClusterError=。
 3. *统一效应面与防线*：以 =ScheduleEffect= / =ActorEffect= 效应族统一四层抽象，外层通过 ADR-089 =Assembly= 切换单线程/多核/多进程/集群及单线程确定性仿真（=SimClusterAssembly=）；=Channel= 与邮箱默认有界背压；子任务授权严格遵守权限衰减（Attenuation）；=TraceContext= 经 ADR-088 =Fluid= 自动透传四层。
@@ -2210,10 +2210,10 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 :CUSTOM_ID: adr-093
 :END:
 
-*状态：已采纳（2026-12-04；修订 ADR-085 决定 1）。* 完整裁决与验收要点见 [[file:drafts/adr-093-lisp-native-type-system.org][ADR-093 全文]]。
+*状态：已采纳（2026-12-04；修订 ADR-085 决定 1、2、7、9）。* 完整裁决与验收要点见 [[file:drafts/adr-093-lisp-native-type-system.org][ADR-093 全文]]。
 
 1. *零语法侵入与 Lisp-2 一致性*：不改 Reader，不引入 =:= / =->= / =<T>= 类型语法，不改动 =defun=/=fn=/=let=/=let*=/=loop= 原始形态，18 个核心特殊形式不变。类型描述符与协议均为一等 ZOS 对象（命名遵循 ADR-089 缩写全大写），删除声明后代码仍为合法动态 Zio；函数槽签名严格使用 =#'fn=，值槽使用裸符号。
 2. *L1 一等类型代数与行为协议*：在 ADR-085 名义类（=is-a=）之外正式兑现第二入口 =defprotocol= / =extend-protocol= / =satisfies?=；提供代数类型组合子（=Or= / =?= / =And= / =Not= / =OneOf= / =Vector= / =List= / =Set= / =Map= / =Tuple= / =MapShape= / =Fn=（纯前缀形态 + 可选 =:effects=）/ =Where= 精化谓词，内置 =Immutable= 与 =Transferable=）、=deftype=、=(type? v T)=、=(check-type v T)= 与 =defclass :type= 写入校验。
-3. *统一 =declare= 与 =the= 规则*：模块顶层（含单目标简写 =(declare #'f FnT)= / =(declare *v* T)=）与函数/=let=/=let*=/=loop= 块首共用同一子句词表（=type= / =ftype= / =returns= / =effects= / =safety= / =ignore= / =ignorable=）。块首 =declare= 须紧跟参数表或绑定向量且后接非空 body：并行 =let= 仅约束新绑定及 body（兼容向量/Map 解构），顺序 =let*= 立即对后续初始化表达式可见，=loop= 同时约束初值与 =recur=，自由变量声明仅在块内有效；单值与局部窄化使用表达式级 =(the T expr)=。顶层与函数内声明冲突报编译期错误。
-4. *L2 渐进静态检查、可选效应与 O(1) 容器证人*：模块头通过 =(typecheck :off|:warn|:strict)= 与 =(safety :strict|:boundary|:trust)= 渐进控制（默认 =:off= / =:boundary=）。支持 Occurrence Typing 谓词流缩窄；未写 =:effects= 在 =:strict= 下默认放行，显式写 =:effects (...)= 时严格校验效应闭环；不可变持久化容器携带只读类型证人缓存，跨静态/动态、线程与 FFI 边界摊还 O(1) 校验。
-5. *L3 编译器特化*：将已验证或显式声明的类型提供给 VM 与 M4（C/QBE/WASM）原生后端，支撑热循环数值拆箱（遵守 ADR-028 溢出提升 =BigInt=）、结合 ADR-089 快路径位图的精确类槽直读与单态分派去虚化。
+3. *统一 =declare= 与 =the= 规则*：模块顶层（含单目标简写 =(declare #'f FnT)= / =(declare *v* T)=）与函数/=let=/=let*=/=loop= 块首共用同一子句词表（=type= / =ftype= / =returns= / =effects= / =safety= / =ignore= / =ignorable=）。块首 =declare= 须紧跟参数表或绑定向量且后接非空 body：并行 =let= 仅约束新绑定及 body（解构缺项先求值一次默认式再检），顺序 =let*= 单次绑定立即向后可见、同名多次遮蔽归属末次绑定，=loop= 先求值全部 =recur= 实参校验全通过后原子提交，自由/局部变量经 =set!= 或可写共享槽跨越调用后窄化失效；单值与局部窄化使用表达式级 =(the T expr)=。顶层与函数内声明冲突报编译期错误。
+4. *L2 渐进静态检查、可判定 =:effects= 与容器证人*：模块头通过 =(typecheck :off|:warn|:strict)= 与 =(safety :strict|:boundary|:trust)= 渐进控制（默认 =:off= / =:boundary=，已登记进 =R-MOD-13=）。支持 Occurrence Typing 谓词流缩窄；未写 =:effects= 视为开放效应在无声明上下文放行，显式闭合 =:effects (...)= 内调用开放/未知函数须具可验证签名否则保守拒绝，仅静态已知 =handle= 可扣除已证命中且计入子句/=&result=/浅处理二次外泄；不可变持久化容器类型证人仅对可稳定证明的传递不可变类型成立并绑定类型/类/协议纪元，变槽或类/协议变更后失效重检。
+5. *L3 编译器特化*：将已验证或显式声明的类型提供给 VM 与 M4（C/QBE/WASM）原生后端，支撑热循环数值拆箱（严格保持 =R-NUM-03= / =ADR-028= 溢出类型化错误等价，不静默回绕亦不擅自改语义升格 =BigInt=）、消费 ADR-089 完整分派失效合同的精确类槽直读与单态去虚化。

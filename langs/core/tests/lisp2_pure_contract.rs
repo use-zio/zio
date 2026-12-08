@@ -174,3 +174,73 @@ fn flet_function_binding_cannot_be_mutated_as_a_value() {
         );
     }
 }
+
+// ── ADR-087 D1 call-head grammar ─────────────────────────────────────
+
+#[test]
+fn fn_and_lambda_heads_stay_direct_calls() {
+    assert_both("((fn [x] (* x x)) 5)", "Integer(25)");
+    assert_both("((lambda [x] (+ x 1)) 4)", "Integer(5)");
+}
+
+#[test]
+fn keyword_head_is_a_get_call() {
+    assert_both("(:a {:a 42})", "Integer(42)");
+    // The map form evaluates exactly once — as get's first argument.
+    assert_both(
+        "(def kw-hits 0) [(:a (do (set! kw-hits (+ kw-hits 1)) {:a 9})) kw-hits]",
+        "Vector([Integer(9), Integer(1)])",
+    );
+    // A missing key is get's typed refusal, not a nil read.
+    for (face, result) in [
+        ("bootstrap", bootstrap_eval("(:missing {:a 1})")),
+        ("vm", vm_eval("(:missing {:a 1})")),
+    ] {
+        let error = result.expect_err(face);
+        assert!(error.contains("key not found"), "{face}: {error}");
+    }
+}
+
+#[test]
+fn keyword_head_takes_exactly_one_argument() {
+    for (face, source) in [
+        ("bootstrap", "(:a)"),
+        ("bootstrap", "(:a {:a 1} 2)"),
+        ("vm", "(:a)"),
+        ("vm", "(:a {:a 1} 2)"),
+    ] {
+        let result = if face == "bootstrap" {
+            bootstrap_eval(source)
+        } else {
+            vm_eval(source)
+        };
+        let error = result.expect_err(&format!("{face}: {source}"));
+        assert!(
+            error.contains("exactly one argument"),
+            "{face}: {source} -> {error}"
+        );
+    }
+}
+
+#[test]
+fn compound_value_heads_are_typed_rejections_with_funcall_hint() {
+    for (face, source) in [
+        ("bootstrap", "(defn ten [x] x) ((identity #'ten) 3)"),
+        ("bootstrap", "([1 2 3] 0)"),
+        ("bootstrap", "(defn mk [k] (fn [x] (+ x k))) ((mk 10) 5)"),
+        ("vm", "(defn ten [x] x) ((identity #'ten) 3)"),
+        ("vm", "([1 2 3] 0)"),
+        ("vm", "(defn mk [k] (fn [x] (+ x k))) ((mk 10) 5)"),
+    ] {
+        let result = if face == "bootstrap" {
+            bootstrap_eval(source)
+        } else {
+            vm_eval(source)
+        };
+        let error = result.expect_err(&format!("{face}: {source}"));
+        assert!(
+            error.contains("funcall"),
+            "{face}: {source} must carry the funcall hint: {error}"
+        );
+    }
+}

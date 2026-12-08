@@ -8,26 +8,32 @@
 
 inline 模块声明出口，限定名访问。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (module arith (export double inc)
   (defun double [x] (* 2 x))
   (defun inc [x] (+ x 1)))
-arith/double 21
-(arith/inc 20)
+(println (arith/double 21))
+(println (arith/inc 20))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+21
+#+END_EXAMPLE
 
-文件即模块：文件名 = 模块名，顶层 =def=，=(export ...)= 声明出口，=(require :模块名)= 装载后同样用限定名访问（下面的形状演示，需要文件宿主）。
-
-#+BEGIN_SRC zio :eval no
-(require :std.pipeline)
-(pipeline/map inc [1 2 3])
-#+END_SRC
+文件即模块：文件名即模块名，顶层 =def=，=(export ...)= 声明出口，=(require ...)= 装载后同样用限定名访问。装载需要文件宿主授权根（CLI 侧 =--lib-dir libs=​），浏览器会话没有文件系统——可实跑的声明式 require 示例（​=:as= 别名 + =:refer= 裸名两条通道）与未出口名字的负例在[[/syntax/modules/][语法参考的模块页]]。
 
 包管理符号身份（ADR-024）：=defpackage= 声明包（铸一等 Package 身份），=in-package= 切换当前包，=intern= 造符号。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defpackage :demo :export (:run))
 (find-package :demo)
 (in-package :demo)
 (current-package)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+#<package :demo>
+#+END_EXAMPLE

@@ -46,7 +46,17 @@ struct State {
     environments: RefCell<Vec<Gc<Env>>>,
     environment_ids: RefCell<std::collections::HashMap<usize, usize>>,
     intrinsic_ids: HashSet<usize>,
+    // ADR-087 S6b: the compiled map/reduce/mapcar closures replaced the
+    // Rust traversal natives, but they carry no name metadata a descriptor
+    // could read. Registration captures their identities so the meta face
+    // keeps routing their walks in-machine (zi-e-hof) instead of across a
+    // nested host machine boundary that drops :handlers/:restarts frames.
+    hof_ids: std::collections::HashMap<usize, &'static str>,
     errors: RefCell<Vec<Option<EvalError>>>,
+    // ADR-087 决定 2: the meta face's class-catch projection, memoized
+    // per retained error handle — one episode projects its condition
+    // instance exactly once (the VM keeps the same per-episode cache).
+    catch_conditions: RefCell<std::collections::HashMap<usize, Option<Value>>>,
     loader_scope: Rc<Cell<usize>>,
 }
 
@@ -88,6 +98,7 @@ impl State {
         crate::builtins::setup_env(&self.implementation);
         crate::syntax::register(&self.implementation);
         self.install_source(engine, "<zio-interpreter/core>", crate::stdlib_source())?;
+        crate::bootstrap::bind_dot_mechanism_macro(&self.implementation);
         for (name, source) in SOURCES {
             self.install_source(engine, name, source)?;
         }
@@ -494,7 +505,30 @@ pub fn register(ctx: &EvalContext) {
     register_with_scope(ctx, Rc::new(Cell::new(0)));
 }
 
+/// The definition-site lane ops (ADR-087 privacy seam): reachable ONLY
+/// through the private `zio--env` binding in the compiler bundle's env
+/// and the meta-interpreter's implementation env. The public
+/// `interpreter/env` refuses them — the gate is the op NAME itself, never
+/// a user-controlled span, env handle, source name or provenance flag
+/// (procedural macro callbacks run inside expansion, so no such flag
+/// can distinguish a user caller).
+fn gated_lane_op(arg: Option<&Value>) -> Option<&'static str> {
+    const LANE_OPS: [&str; 6] = [
+        "defsite",
+        "defsite-fn",
+        "defsite-set",
+        "fn-owned",
+        "owned",
+        "identity",
+    ];
+    match arg {
+        Some(Value::Keyword(op)) => LANE_OPS.iter().copied().find(|lane| lane == op),
+        _ => None,
+    }
+}
+
 pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize>>) {
+    let base = crate::bootstrap::base_env(ctx);
     let state = Rc::new(State {
         implementation: Gc::new(Env::new(None)),
         installed: Cell::new(false),
@@ -526,7 +560,17 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
             },
         )
         .collect(),
+        hof_ids: ["map", "reduce", "mapcar"]
+            .into_iter()
+            .filter_map(|name| match base.get_fn(name) {
+                Some(Value::Function(function)) if function.compiled.is_some() => {
+                    Some((function.cell_id(), name))
+                }
+                _ => None,
+            })
+            .collect(),
         errors: RefCell::new(Vec::new()),
+        catch_conditions: RefCell::new(std::collections::HashMap::new()),
         loader_scope,
     });
     for name in [
@@ -560,6 +604,21 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
                 HandleScope::track(&state);
+                // ADR-087 privacy seam: the definition-site lane is
+                // private to the compiler bundle and the meta-interpreter.
+                // The PUBLIC surface refuses its ops outright — no env
+                // handle, no user-controlled span or source name decides
+                // anything; the ops simply do not exist here. The private
+                // routes reach the SAME dispatch through `zio--env`,
+                // registered only in the two private environments below.
+                if name == "env" {
+                    if let Some(op) = gated_lane_op(args.first()) {
+                        return Err(EvalError::custom(format!(
+                            "definition-site lane is private: interpreter/env {op} \
+                             is not reachable from user code"
+                        )));
+                    }
+                }
                 mechanism(&state, name, args.to_vec(), engine)
             })
             .with_metadata(interp_meta(name)),
@@ -572,6 +631,27 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         crate::bootstrap::base_env(ctx).set_fn(full_name.clone(), function.clone());
         state.implementation.set_fn(full_name, function);
     }
+
+    // The private lane dispatch: the SAME `env` mechanism without the
+    // public gate, registered ONLY in the two private environments —
+    // the meta-interpreter's implementation env and the compiler
+    // bundle's env (a sibling of the user root, never in its chain).
+    // User code reaches neither, so no spelling, handle or handle
+    // forgery routes a lane op; the public `interpreter/env` above
+    // refuses the lane ops outright.
+    let weak = Rc::downgrade(&state);
+    let lane = Value::NativeFunction(Arc::new(
+        NativeFn::new("zio--env", move |args, engine| {
+            let state = weak
+                .upgrade()
+                .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
+            HandleScope::track(&state);
+            mechanism(&state, "env", args.to_vec(), engine)
+        })
+        .with_metadata(interp_meta("env")),
+    ));
+    state.implementation.set_fn("zio--env".to_string(), lane.clone());
+    ctx.compiler_env.set_fn("zio--env".to_string(), lane);
 
     for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
         let state = state.clone();
@@ -699,6 +779,9 @@ fn mechanism(
                 // reach their `|#`.
                 "malformed-number" => ReaderError::MalformedNumber(string(&args[1])?.into()),
                 "unterminated-block-comment" => ReaderError::UnterminatedBlockComment,
+                // ADR-090: raw foreign/DSL blocks whose symmetric
+                // closer never arrives before EOF.
+                "unterminated-raw-block" => ReaderError::UnterminatedRawBlock,
                 // ADR-053: the meta reader refuses the new literal
                 // syntax instead of diverging silently.
                 "meta-unsupported" => ReaderError::MetaFaceUnsupported(string(&args[1])?.into()),
@@ -917,6 +1000,91 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
     }
     let env = state.env(&args[1], engine)?;
     match op {
+        // The REAL environment identity behind a retained handle. The
+        // portable defsite pass (expand.zio zi--hyg-defsite-bind) mints
+        // its operational spelling from this — the SAME reference
+        // identity the Rust hygiene layer uses (`name__ds<Env::id>`),
+        // so a cross-module require install and a VM/meta-face
+        // expansion agree on one mirror per private binding, never two
+        // alias sets at the caller.
+        "id" => {
+            arity(args, 2)?;
+            Ok(Value::Integer(env.id() as i64))
+        }
+        // The DURABLE identity the defsite lane key derives from
+        // (ADR-087 定义处卫生): the module display path when this env
+        // owns a module, else the process-internal env id. The portable
+        // defsite pass (expand.zio zi--hyg-defsite-bind) mints its lane
+        // key from this, and the Rust hygiene layer mints the same key
+        // from `Env::defsite_identity` — one key per private binding,
+        // never two alias sets.
+        "identity" => {
+            arity(args, 2)?;
+            Ok(Value::String(env.defsite_identity()))
+        }
+        // The private lane (ADR-087 定义处卫生 scoped route): the ONLY
+        // resolution path to a definition-site private binding. Plain
+        // symbol resolution never consults the lane, so no user
+        // spelling — source-typed, forged through string→symbol, or
+        // extracted from a published expansion — can address it.
+        "defsite" => {
+            arity(args, 3)?;
+            let key = string(&args[2])?;
+            let value = env
+                .get_defsite(&key)
+                .or_else(|| crate::special::module_forms::defsite_relocate(engine, &key))
+                .and_then(|(_, v)| v);
+            Ok(Value::Vector(Arc::new(vector![
+                Value::Boolean(value.is_some()),
+                value.unwrap_or(Value::Nil)
+            ])))
+        }
+        // The lane's FUNCTION slot — the strict Lisp-2 head route.
+        "defsite-fn" => {
+            arity(args, 3)?;
+            let key = string(&args[2])?;
+            let fn_value = env
+                .get_defsite(&key)
+                .or_else(|| crate::special::module_forms::defsite_relocate(engine, &key))
+                .and_then(|(f, _)| f);
+            Ok(Value::Vector(Arc::new(vector![
+                Value::Boolean(fn_value.is_some()),
+                fn_value.unwrap_or(Value::Nil)
+            ])))
+        }
+        // Register one private binding in this env's lane. The portable
+        // defsite pass calls it on the DEFINITION env (same-file
+        // resolution); the require install calls it on the IMPORTING env
+        // (cross-module resolution). Idempotent per key.
+        "defsite-set" => {
+            arity(args, 5)?;
+            let key = string(&args[2])?;
+            let fn_value = match &args[3] {
+                Value::Nil => None,
+                other => Some(other.clone()),
+            };
+            let value = match &args[4] {
+                Value::Nil => None,
+                other => Some(other.clone()),
+            };
+            env.set_defsite(&key, fn_value, value);
+            Ok(Value::Nil)
+        }
+        // Strictly-owned function-slot probe ([exists, value]) — NO
+        // root fallback. The defsite ownership test (expand.zio
+        // zi--hyg-defsite-fn-owned) must mistake neither a root/core
+        // binding nor another module's export for a definition-site
+        // dependency: only bindings the DEFINITION env owns are
+        // mirrored, matching hygiene.rs defsite_slots (get_fn_owned).
+        "fn-owned" => {
+            arity(args, 3)?;
+            let name = string(&args[2])?;
+            let value = env.get_fn_owned(name);
+            Ok(Value::Vector(Arc::new(vector![
+                Value::Boolean(value.is_some()),
+                value.unwrap_or(Value::Nil)
+            ])))
+        }
         "reserve-definitions" => {
             arity(args, 3)?;
             let nodes = vector_value(&args[2])?;
@@ -932,8 +1100,16 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         "get" => {
             arity(args, 3)?;
             let name = string(&args[2])?;
+            // ADR-087 定义处卫生: a plain symbol spelling of a lane key
+            // is never a route — the lane is reachable only through the
+            // expander's dsref node. A user-supplied spelling (forged
+            // via string→symbol or extracted from a published expansion)
+            // gets the typed capture-conflict refusal.
+            if crate::hygiene::is_defsite_spelling(&name) {
+                return Err(crate::hygiene::defsite_capture_conflict(&name));
+            }
             env.get_checked(name)?
-                .or_else(|| crate::special::module_forms::resolve_qualified(engine, name))
+                .or_else(|| crate::special::module_forms::resolve_qualified_in(engine, &env, name))
                 .ok_or_else(|| {
                     // ADR-044 L1 增补注: the value-position hint matches the
                     // AST/VM faces — a name that only exists in the function
@@ -961,7 +1137,7 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             let name = string(&args[2])?;
             let value = env
                 .get_checked(name)?
-                .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
+                .or_else(|| crate::special::module_forms::resolve_qualified_in(engine, &env, name));
             Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
@@ -972,13 +1148,30 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         // this name" decides local-slot vs global-fn emission for local
         // heads.
         "lookup-fn" => {
-            arity(args, 3)?;
+            // Arity 3 is the plain probe; arity 4 carries an explicit
+            // prelude-hide flag (ADR-087 prelude 定制) — the compile
+            // face's mask table rides THIS flag into the same gated
+            // lookup the runtime uses, so a module's prelude mask hides
+            // only the base tier while script and enclosing-module
+            // macros keep expanding. No second table, no new visibility.
+            if args.len() != 3 && args.len() != 4 {
+                return Err(EvalError::invalid_form(
+                    "lookup-fn expects [env name] with an optional hide-prelude flag",
+                ));
+            }
             let name = string(&args[2])?;
+            let explicit_hide = args
+                .get(3)
+                .is_some_and(|flag| matches!(flag, Value::Boolean(true)));
             let root = engine.env();
+            // ONE mask for both legs: the frame chain's own mask OR the
+            // compile face's explicit flag. Both filter only the shared
+            // base env at the walk's outermost frame.
+            let hide = env.prelude_hides_from(name) || explicit_hide;
             let value = env
-                .get_fn(name)
-                .or_else(|| root.get_fn(name))
-                .or_else(|| crate::special::module_forms::resolve_qualified_fn(engine, name));
+                .get_fn_gated(name, hide)
+                .or_else(move || root.get_fn_gated(name, hide))
+                .or_else(|| crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name));
             Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
@@ -992,8 +1185,13 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             let root = engine.env();
             let value = env
                 .get_fn(name)
-                .or_else(|| root.get_fn(name))
-                .or_else(|| crate::special::module_forms::resolve_qualified_fn(engine, name));
+                .or_else({
+                    // ADR-087 prelude 定制: same root-walk gate as
+                    // `lookup-fn`.
+                    let hide = env.prelude_hides_from(name);
+                    move || root.get_fn_gated(name, hide)
+                })
+                .or_else(|| crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name));
             if op == "lookup-callable" {
                 Ok(Value::Vector(Arc::new(vector![
                     Value::Boolean(value.is_some()),
@@ -1016,17 +1214,31 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         "get-head-callable" => {
             arity(args, 3)?;
             let name = string(&args[2])?;
+            // ADR-087 定义处卫生: the head position never resolves a
+            // lane-key spelling as a plain symbol — the dsref node is the
+            // only route (see the :dsref branch of zi-e-evaluate).
+            if crate::hygiene::is_defsite_spelling(&name) {
+                return Err(crate::hygiene::defsite_capture_conflict(&name));
+            }
             let root = engine.env();
             if let Some(value) = env.get_fn_checked(name)? {
                 return Ok(value);
             }
-            if let Some(value) = root.get_fn_checked(name)? {
+            // ADR-087 prelude 定制: the root walk re-enters the prelude
+            // tier behind the module env that owns the mask.
+            if let Some(value) =
+                root.get_fn_checked_gated(name, env.prelude_hides_from(name))?
+            {
                 return Ok(value);
             }
-            if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, name) {
+            if let Some(value) =
+                crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name)
+            {
                 return Ok(value);
             }
-            if env.get_checked(name)?.is_some() || root.get_checked(name)?.is_some() {
+            if env.get_checked(name)?.is_some()
+                || root.get_checked_gated(name, env.prelude_hides_from(name))?.is_some()
+            {
                 Err(EvalError::head_value_hint(name))
             } else if crate::special::is_special_form_name(name) {
                 Err(EvalError::special_form_hint(name))
@@ -1037,12 +1249,18 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         "begin-define" => {
             arity(args, 4)?;
             let name = string(&args[2])?;
-            env.begin_definition(name.to_string(), span(&args[3], engine)?);
+            env.begin_definition(name.to_string(), span(&args[3], engine)?)?;
             Ok(Value::Nil)
         }
         "set" | "update" => {
             arity(args, 4)?;
             let name = string(&args[2])?;
+            // ADR-087 定义处卫生: a lane key is never a bindable or
+            // assignable name — the meta write seam matches the VM's
+            // SetGlobal guard.
+            if crate::hygiene::is_defsite_spelling(&name) {
+                return Err(crate::hygiene::defsite_capture_conflict(&name));
+            }
             if op == "set" || !env.set_global(name, args[3].clone()) {
                 env.set(name.into(), args[3].clone());
             }
@@ -1052,6 +1270,12 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         "set-fn" => {
             arity(args, 4)?;
             let name = string(&args[2])?;
+            // ADR-087 定义处卫生: a lane key is never a bindable name —
+            // the meta function-slot install matches the VM's DefineFn
+            // guard.
+            if crate::hygiene::is_defsite_spelling(&name) {
+                return Err(crate::hygiene::defsite_capture_conflict(&name));
+            }
             env.set_fn(name.into(), args[3].clone());
             Ok(args[3].clone())
         }
@@ -1145,6 +1369,67 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
                 },
             ))))
         }
+        // ADR-087 决定 2: the meta face's class-catch plumbing. The three
+        // ops read the RETAINED error handle (the envelope keeps it until
+        // the meta evaluator re-raises) and route through the ONE shared
+        // projection (zos_forms.rs catch_class_condition) — the same
+        // judgment as the VM table dispatch and the AST face.
+        "catch-select" => {
+            arity(args, 2)?;
+            // Validation only: the resolved selector must be a class
+            // object under the kernel Error root — the typed rejection
+            // BEFORE the protected body.
+            if crate::zos::class::class_object_ref(&args[1])
+                .is_none_or(|class| !crate::zos::class::is_error_class(&class))
+            {
+                Err(crate::special::zos_forms::catch_class_selector_error(&args[1]))
+            } else {
+                Ok(Value::Boolean(true))
+            }
+        }
+        "catch-match" => {
+            arity(args, 3)?;
+            let handle = integer(&args[1])?;
+            // ADR-087 决定 2: the projection is lazy and memoized per
+            // error handle — every class clause of one episode matches
+            // against (and the matched clause binds) the SAME projected
+            // instance, computed exactly once, like the VM's per-episode
+            // cache and the AST face's per-try memo. Returns the matched
+            // instance (truthy) or nil, so the meta dispatch binds the
+            // object the match tested without a second projection.
+            if !state.catch_conditions.borrow().contains_key(&handle) {
+                let error = state
+                    .errors
+                    .borrow()
+                    .get(handle)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| EvalError::invalid_form("invalid interpreter error handle"))?
+                    .clone();
+                let projected =
+                    crate::special::zos_forms::catch_class_condition(&error, engine.env());
+                state.catch_conditions.borrow_mut().insert(handle, projected);
+            }
+            let projected = state
+                .catch_conditions
+                .borrow()
+                .get(&handle)
+                .cloned()
+                .unwrap_or(None);
+            Ok(projected
+                .and_then(|instance| {
+                    crate::zos::class::effect_instance_class(&instance).and_then(
+                        |instance_class| {
+                            crate::zos::class::class_object_ref(&args[2]).and_then(
+                                |selector_class| {
+                                    crate::zos::class::is_subclass_of(&instance_class, &selector_class)
+                                        .then_some(instance)
+                                },
+                            )
+                        },
+                    )
+                })
+                .unwrap_or(Value::Nil))
+        }
         "cleanup" => {
             arity(args, 4)?;
             let cause_handle = integer(&args[1])?;
@@ -1214,6 +1499,25 @@ fn callable_info(
                 ("body", Value::Vector(Arc::new(body))),
                 ("compiled-callable", callable),
             ]));
+        }
+    }
+    // ADR-087 S6b: the compiled map/reduce/mapcar closures carry no name
+    // metadata, so without this capture the meta face would dispatch their
+    // callbacks through a nested host machine and drop the machine's
+    // :handlers/:restarts frames mid-transfer. The registration-time
+    // identities re-arm the in-machine zi-e-hof route: the three closures
+    // present as intrinsics, exactly like the deleted Rust natives did.
+    if let Value::Function(function) = value {
+        if function.compiled.is_some() {
+            if let Some(name) = state.hof_ids.get(&function.cell_id()) {
+                return Ok(map([
+                    ("kind", keyword("native")),
+                    ("name", Value::String((*name).to_string())),
+                    ("callable", value.clone()),
+                    ("intrinsic", Value::Boolean(true)),
+                ]));
+            }
+            return Ok(Value::Nil);
         }
     }
     let (kind, name, params, rest, body, env) = match value {
@@ -1551,7 +1855,7 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
             // ADR-083 决议 1: the meta face marks a module body mid-definition
             // exactly like the AST/VM faces, so `require` of this name inside
             // the body is the shared circular error, never a loader miss.
-            engine.begin_module_definition(&module_name(string(&args[2])?)?);
+            engine.begin_module_definition(&module_name(string(&args[2])?)?)?;
             Ok(Value::Nil)
         }
         "end-defining" => {
@@ -1667,6 +1971,64 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                 ("env", state.retain_env(&module.env)),
             ]))
         }
+        // R-MOD-13 v1: the meta face's module header — the SAME
+        // declarative parse and install the AST and VM faces run
+        // (parse_header_clauses + install_require_spec +
+        // install_prelude_mask), so a v1 header's requires, shadow and
+        // prelude mask land in the module env before the body runs, and
+        // the header's export surface rides back to the register. The
+        // module is marked defining across the install (ADR-083 决议 1),
+        // and a failed install ends the definition so a retry starts
+        // clean — the same discipline do_module_v1 applies.
+        "install-scope" => {
+            arity(args, 4)?;
+            let name = module_name(string(&args[2])?)?;
+            let clauses = vector_value(&args[3])?;
+            let mut datums = Vec::with_capacity(clauses.len());
+            for value in clauses.iter() {
+                datums.push(crate::macros::value_to_sexp(value)?);
+            }
+            let header = crate::module::parse_header_clauses(&datums)?;
+            engine.begin_module_definition(&name)?;
+            let mut scope = crate::module::ModuleScope {
+                module: Some(name.join(".")),
+                ..Default::default()
+            };
+            let mut reexported: Vec<String> = Vec::new();
+            if let Err(error) = (|| -> Result<(), EvalError> {
+                for spec in &header.requires {
+                    crate::special::module_forms::install_require_spec(
+                        spec, &mut scope, &env, engine,
+                    )?;
+                }
+                scope.shadow.extend(header.shadow.iter().cloned());
+                crate::special::module_forms::install_prelude_mask(&header, &mut scope, engine)?;
+                // ADR-087 R-MOD-13: the header's reexports install into the
+                // module env BEFORE the body and join the export surface —
+                // the same order and union do_module_v1 applies, so the
+                // meta face's v1 header never marks a partially-supported
+                // grammar.
+                for reexport in &header.reexports {
+                    reexported.extend(crate::special::module_forms::install_reexport(
+                        &env, reexport, engine,
+                    )?);
+                }
+                env.set_module_scope(scope);
+                Ok(())
+            })() {
+                engine.end_module_definition(&name);
+                return Err(error);
+            }
+            let mut exports = header.exports.clone();
+            for name in reexported {
+                if !exports.contains(&name) {
+                    exports.push(name);
+                }
+            }
+            Ok(Value::Vector(Arc::new(
+                exports.into_iter().map(Value::String).collect(),
+            )))
+        }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter module operation",
         )),
@@ -1674,11 +2036,16 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
 }
 
 fn module_name(name: &str) -> Result<Vec<String>, EvalError> {
-    let parts: Vec<String> = name.split('.').map(str::to_string).collect();
-    if parts
-        .iter()
-        .any(|part| part.is_empty() || part.contains(['/', '\\', ':']))
-    {
+    // R-MOD-13 v1 统一: the meta face's module header path normalizes
+    // names through the SAME resolution as module_forms and the VM —
+    // `crate::module::module_path_segments`, one segment family for
+    // legacy dotted spellings and v1 `/`-paths (`m/t` and `m.t` map to
+    // the same segments). No extra rejection on this face: whatever the
+    // VM/AST declarative and legacy paths accept, the meta path accepts
+    // with the same segmentation, and only the empty segmentation is a
+    // typed refusal here.
+    let parts = crate::module::module_path_segments(name);
+    if parts.is_empty() {
         return Err(EvalError::custom(format!("invalid module name: {name}")));
     }
     Ok(parts)
@@ -1690,7 +2057,24 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
         "class" => {
-            arity(args, 6)?;
+            // Arity 6 is the plain definition; arity 7 carries the
+            // `(:metaclass MC)` option as the metaclass NAME (nil =
+            // the standard metaclass), resolved to the class object
+            // where the class identity lives (ADR-089).
+            if args.len() != 6 && args.len() != 7 {
+                return Err(EvalError::wrong_arg_count_range(6, 7, args.len()));
+            }
+            let metaclass = if args.len() == 7 {
+                match &args[6] {
+                    Value::Nil => None,
+                    other => Some(crate::zos::class::resolve_metaclass(
+                        &env,
+                        string(other)?,
+                    )?),
+                }
+            } else {
+                None
+            };
             let name = string(&args[2])?.to_string();
             let parent_names = strings(&args[3])?;
             let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
@@ -1699,7 +2083,9 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             // The class identity, the revision chain and the transaction
             // live in the ZOS layer (ADR-068) — the meta face shares them
             // with the AST and instruction faces.
-            let class = crate::zos::class::define_class(&env, &name, parents, slots, doc)?;
+            let class = crate::zos::class::define_class(
+                &env, &name, parents, slots, doc, metaclass, engine,
+            )?;
             Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
             ))))
@@ -1711,8 +2097,9 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
             let slots = interpreter_slots(&args[4], &env, engine)?;
             let migrations = crate::special::zos_forms::migration_map_from_value(&args[5])?;
-            let class =
-                crate::zos::class::update_class(&env, &name, parents, slots, migrations, None)?;
+            let class = crate::zos::class::update_class(
+                &env, &name, parents, slots, migrations, None, None, engine,
+            )?;
             Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
             ))))
@@ -1983,6 +2370,21 @@ macro_rules! delegate_modules {
             ) -> Option<Result<Module, EvalError>> {
                 self.underlying.call_loader(name, source, parent)
             }
+            fn call_path_loader(
+                &self,
+                query: &crate::context::PathRequireQuery,
+            ) -> Option<Result<Module, EvalError>> {
+                self.underlying.call_path_loader(query)
+            }
+            fn call_foreign_loader(
+                &self,
+                query: &crate::context::ForeignRequireQuery,
+            ) -> Option<Result<Module, EvalError>> {
+                self.underlying.call_foreign_loader(query)
+            }
+            fn is_module_file(&self) -> bool {
+                self.underlying.is_module_file()
+            }
             fn begin_loading(&self, path: &Path) -> Result<(), EvalError> {
                 self.underlying.begin_loading(path)
             }
@@ -1998,8 +2400,8 @@ macro_rules! delegate_modules {
             fn take_module_exports(&self) -> Vec<String> {
                 self.underlying.take_module_exports()
             }
-            fn begin_module_definition(&self, name: &[String]) {
-                self.underlying.begin_module_definition(name);
+            fn begin_module_definition(&self, name: &[String]) -> Result<(), EvalError> {
+                self.underlying.begin_module_definition(name)
             }
             fn end_module_definition(&self, name: &[String]) {
                 self.underlying.end_module_definition(name);
@@ -2026,6 +2428,14 @@ delegate_modules!(RootEngine<'_>);
 delegate_modules!(MetaEngine<'_>);
 
 impl EvalEngine for RootEngine<'_> {
+    fn root_io_handler(&self) -> Option<Value> {
+        self.underlying.root_io_handler()
+    }
+
+    fn assemble_root_io_handler(&self, op: &Value) -> Result<Option<Value>, EvalError> {
+        self.underlying.assemble_root_io_handler(op)
+    }
+
     fn compiler_env(&self) -> Option<Gc<Env>> {
         self.underlying.compiler_env()
     }
@@ -2043,6 +2453,14 @@ impl EvalEngine for RootEngine<'_> {
 }
 
 impl EvalEngine for MetaEngine<'_> {
+    fn root_io_handler(&self) -> Option<Value> {
+        self.underlying.root_io_handler()
+    }
+
+    fn assemble_root_io_handler(&self, op: &Value) -> Result<Option<Value>, EvalError> {
+        self.underlying.assemble_root_io_handler(op)
+    }
+
     fn compiler_env(&self) -> Option<Gc<Env>> {
         self.underlying.compiler_env()
     }
@@ -2102,8 +2520,14 @@ impl EvalEngine for MetaEngine<'_> {
                 vec![descriptor, arguments, call_node],
                 self.underlying,
             )?;
-            self.state
-                .implementation_call("syntax->data", vec![expanded], self.underlying)
+            // The private implementation route converts in Rust and
+            // keeps the token: the expansion's `Sexp::DsRef` lanes must
+            // survive as `Value::DsRef` (the public `syntax->data`
+            // degrades them to refused marker spellings, which would
+            // break the meta face's defsite resolution).
+            let expanded_node = SyntaxNode::from_value(&expanded)
+                .ok_or_else(|| EvalError::invalid_form("malformed macro expansion node"))?;
+            Ok(Value::from(expanded_node.to_sexp()?))
         })())
     }
 }
@@ -2135,6 +2559,7 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::ContinuationTransfer { span: context, .. }
         | EvalError::Paused { span: context, .. } => context,
         EvalError::ParkEffect(p) => &mut p.span,
+        EvalError::ResumeWithRequest { span: context, .. } => context,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }
@@ -2142,10 +2567,13 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::WrongArgCountRange { span, .. }
         | EvalError::IndexOutOfBounds { span, .. }
         | EvalError::TypeError { span, .. }
+        | EvalError::TypeCheck { span, .. }
         | EvalError::DivisionByZero { span }
         | EvalError::RecurNotTail { span }
         | EvalError::RecurWithoutLoop { span }
         | EvalError::Cancelled { span, .. }
+        | EvalError::FiberCancelled { span, .. }
+        | EvalError::CleanupSuspensionRefused { span, .. }
         | EvalError::CapabilityDenied { span, .. }
         | EvalError::ContinuationBarrier { span, .. }
         | EvalError::TimedOut { span, .. }
@@ -2156,7 +2584,10 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::ReadOnlyPath { span, .. }
         | EvalError::QuotaExceeded { span, .. }
         | EvalError::EncodingError { span, .. }
-        | EvalError::Cffi { span, .. } => span,
+        | EvalError::Cffi { span, .. }
+        | EvalError::ReleasedResourceReentered { span, .. }
+        | EvalError::EffectCannotResume { span }
+        | EvalError::InvalidExtentOptionCombination { span, .. } => span,
         EvalError::UninitializedBinding { span, .. } => span,
         EvalError::NotAGenericFunction { span, .. } => span,
         EvalError::PerformRequest(p) => &mut p.span,
@@ -2234,9 +2665,46 @@ fn interpreter_slots(
                 .get(&keyword(name))
                 .ok_or_else(|| EvalError::invalid_form("malformed interpreter slot metadata"))
         };
-        let type_name = match fields.get(&keyword("type")) {
-            Some(value) => optional_string(value)?,
-            None => None,
+        // ADR-093 L1: the declared slot type. A leaf arrives as its name
+        // (symbol or string); a combinator form arrives as the raw syntax
+        // node (the `:initform` precedent). Either way it resolves ONCE,
+        // at this definition site.
+        let (type_name, type_spec) = match fields.get(&keyword("type")) {
+            Some(map @ Value::Map(_)) => {
+                let node = SyntaxNode::from_value(map)
+                    .ok_or_else(|| {
+                        EvalError::invalid_form("malformed interpreter slot type form")
+                    })?;
+                validate_node(&node, engine)?;
+                let form = Value::from(node.to_sexp()?);
+                (
+                    Some(crate::builtins::types::render_descriptor(&form)),
+                    Some(crate::zos::slot_type::resolve(&form, env, engine)?),
+                )
+            }
+            Some(Value::Symbol(name)) => {
+                let name = name.trim_start_matches(':').to_string();
+                (
+                    Some(name.clone()),
+                    Some(crate::zos::slot_type::resolve(
+                        &Value::Symbol(name),
+                        env,
+                        engine,
+                    )?),
+                )
+            }
+            Some(value) => match optional_string(value)? {
+                Some(name) => (
+                    Some(name.clone()),
+                    Some(crate::zos::slot_type::resolve(
+                        &Value::Symbol(name),
+                        env,
+                        engine,
+                    )?),
+                ),
+                None => (None, None),
+            },
+            None => (None, None),
         };
         let has_initform = matches!(
             fields.get(&keyword("has-initform")),
@@ -2266,7 +2734,35 @@ fn interpreter_slots(
             name: string(field("name")?)?.into(),
             initargs: strings(field("initargs")?)?.into_iter().collect(),
             accessor: optional_string(field("accessor")?)?,
+            // ADR-089: `:arg nil` bars the constructor argument; an
+            // inherited alias must not slip past that ban.
+            arg_banned: matches!(
+                fields.get(&keyword("arg-banned")),
+                Some(Value::Boolean(true))
+            ),
+            reader: match fields.get(&keyword("reader")) {
+                Some(value) => optional_string(value)?,
+                None => None,
+            },
+            writer: match fields.get(&keyword("writer")) {
+                Some(value) => optional_string(value)?,
+                None => None,
+            },
+            scope: match fields.get(&keyword("scope")) {
+                Some(value) if optional_string(value)?.as_deref() == Some("class") => {
+                    crate::zos::object::SlotScope::Class
+                }
+                _ => crate::zos::object::SlotScope::Instance,
+            },
+            required: matches!(fields.get(&keyword("required")), Some(Value::Boolean(true))),
+            readonly: matches!(fields.get(&keyword("readonly")), Some(Value::Boolean(true))),
             type_name,
+            type_spec,
+            type_env: if fields.contains_key(&keyword("type")) {
+                Some(env.clone())
+            } else {
+                None
+            },
             initform,
             initform_sexp,
             initform_env,

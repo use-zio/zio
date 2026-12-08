@@ -34,8 +34,10 @@ pub mod gc;
 pub mod harness;
 pub mod hygiene;
 pub mod image;
+pub mod hof;
 pub mod interpreter;
 pub mod io;
+pub mod hostio;
 pub mod macros;
 pub mod module;
 pub mod mvalues;
@@ -64,4 +66,18 @@ pub use vm::engine::{effect_pending_peak, effect_pending_probe_reset};
 /// Return the embedded core standard library source.
 pub fn stdlib_source() -> &'static str {
     include_str!("../assets/std/core.zio")
+}
+
+/// Return the embedded S6b higher-order traversal source — the single
+/// readable authority for `map`/`reduce`/`mapcar` (ADR-087 §2.3 补丁 6).
+pub fn hof_source() -> &'static str {
+    include_str!("../assets/std/hof.zio")
+}
+
+/// Return the embedded compiled S6b traversal artifact: the canonical
+/// wire JSON of [`hof_source`], regenerated with
+/// `zio compile hof.zio -o hof.wire.json` from `assets/std`. The drift
+/// guard contract test recompiles the source and byte-compares.
+pub fn hof_artifact_wire() -> &'static str {
+    include_str!("../assets/std/hof.wire.json")
 }

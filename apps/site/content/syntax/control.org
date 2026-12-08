@@ -7,6 +7,7 @@
 
 =cond= 的每个子句是一个列表 =(测试 结果)=；=else= 子句兜底。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun sign [n]
   (cond
@@ -15,32 +16,56 @@
     (else :zero)))
 [(sign -1) (sign 0) (sign 9)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:neg :zero :pos]
+#+END_EXAMPLE
 
 =case= 的测试值*不求值*，尾子句 =(else ...)= 是默认。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun size-name [n]
   (case n 1 :small 2 :medium (else :large)))
 [(size-name 1) (size-name 3)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:small :large]
+#+END_EXAMPLE
 
 =and= / =or= 短路。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [(and 1 2 3) (and 1 nil 3) (or nil false 7) (or)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[3 nil 7 nil]
+#+END_EXAMPLE
 
 =do= 顺序求值取最后一个；=if= 无 else 分支时返回 nil。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [(do 1 2 3) (if false :then)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[3 nil]
+#+END_EXAMPLE
 
 =loop/recur= 不消耗栈；函数尾调用同理。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (loop [i 0 acc 1]
   (if (= i 10)
     acc
     (recur (+ i 1) (* acc 2))))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1024
+#+END_EXAMPLE

@@ -94,10 +94,13 @@ fn protocol_library_contract() {
             "dispatch-dog",
             "dispatch-cat",
             "multi-arg",
-            "generic-function-name",
+            "satisfies-dog",
+            "satisfies-cat",
+            "satisfies-integer",
         ],
     );
 }
+
 
 #[test]
 fn entity_library_contract() {

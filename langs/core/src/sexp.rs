@@ -28,6 +28,14 @@ pub enum Sexp {
     String(String, Option<Span>),
     Symbol(String, Option<Span>),
     Keyword(String, Option<Span>),
+    /// A definition-site binding reference (ADR-087 定义处卫生): the
+    /// hygiene expander's lowering of a free template identifier the
+    /// definition env owns. Never produced by the reader and never
+    /// constructible from runtime data, so a user-extracted expansion
+    /// cannot re-enter the private binding through `eval`. The payload
+    /// is the opaque lane key; resolution goes through the env lane
+    /// table only (see `Env::get_defsite`).
+    DsRef(String, Option<Span>),
     List(Vector<Sexp>, Option<Span>),
     /// A dotted pair read from `(a . b)` (ADR-053): spine items plus the
     /// form after the dot. The evaluator refuses it in form position and
@@ -68,6 +76,7 @@ impl Hash for Sexp {
             }
             Sexp::Vector(v, _) => v.hash(state),
             Sexp::Map(m, _) => m.hash(state),
+            Sexp::DsRef(s, _) => s.hash(state),
             Sexp::Char(c, _) => c.hash(state),
         }
     }
@@ -140,6 +149,7 @@ impl std::fmt::Display for Sexp {
                 }
                 write!(f, "}}")
             }
+            Sexp::DsRef(s, _) => write!(f, "{s}"),
             Sexp::Char(c, _) => write!(f, "#\\{c}"),
         }
     }
@@ -163,6 +173,7 @@ impl Sexp {
             Sexp::Dotted(_, _, _) => "dotted pair",
             Sexp::Vector(_, _) => "vector",
             Sexp::Map(_, _) => "map",
+            Sexp::DsRef(_, _) => "dsref",
             Sexp::Char(_, _) => "character",
         }
     }
@@ -180,6 +191,7 @@ impl Sexp {
             | Sexp::Symbol(_, s)
             | Sexp::Keyword(_, s)
             | Sexp::List(_, s)
+            | Sexp::DsRef(_, s)
             | Sexp::Dotted(_, _, s)
             | Sexp::Vector(_, s)
             | Sexp::Map(_, s)
@@ -204,6 +216,7 @@ impl Sexp {
             Sexp::Dotted(l, t, _) => Sexp::Dotted(l, t, span),
             Sexp::Vector(v, _) => Sexp::Vector(v, span),
             Sexp::Map(m, _) => Sexp::Map(m, span),
+            Sexp::DsRef(s, _) => Sexp::DsRef(s, span),
             Sexp::Char(c, _) => Sexp::Char(c, span),
         }
     }

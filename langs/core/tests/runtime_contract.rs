@@ -11,12 +11,24 @@ use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
 use zio_core::context::EvalRuntime;
 use zio_core::error::EvalError;
 use zio_core::value::Value;
+use zio_core::{CapabilitySet, Session, SessionDefaults};
 
 // ── numeric comparison ────────────────────────────────────────────
 
 fn run(src: &str) -> Result<Value, EvalError> {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
     eval_source(&ctx, "probe", src)
+}
+
+/// The VM face — the compiler path the CLI runs. The threading macros
+/// expand on both faces, and the two expanders are separate code.
+fn vm_run(src: &str) -> Result<Value, EvalError> {
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let result = session.eval("probe", src);
+    match result.error {
+        Some(error) => Err(error),
+        None => Ok(result.value.expect("VM evaluation must produce a value")),
+    }
 }
 
 #[test]
@@ -745,6 +757,52 @@ fn threading_composes_with_macros_and_zos_calls() {
          (-> (make-instance pt :x 5) (slot-value :x) (+ 5))")
     .unwrap_or_else(|e| panic!("zos chain failed: {e}"));
     assert_eq!(zos.to_string(), "10");
+}
+
+#[test]
+fn threading_splices_inline_caller_data_verbatim() {
+    for (src, expected) in [
+        // The red case: an inline (fn …) step AFTER the first step. The
+        // pattern variable `x` must not leak into the caller's fn
+        // parameter — the corrupted expansion (fn [[1 2 3]] …) used to
+        // die in destructuring validation.
+        ("(->> [1 2 3] (map #'inc) (map (fn [x] (* x x))))", "(4 9 16)"),
+        // First-step inline fn.
+        ("(->> [1 2 3] (map (fn [x] (* x x))))", "(1 4 9)"),
+        // -> and call steps with inline fns.
+        ("(-> 3 ((fn [x] (* x x))))", "9"),
+        ("(-> 3 (call (fn [x y] (* x y)) 5))", "15"),
+        ("(->> [1 2 3] (call (fn [xs] (reduce #'+ 0 xs))))", "6"),
+        // cond->>/cond-> share the expansion path; their template temp
+        // spelling (g) must not corrupt a caller fn parameter named g.
+        (
+            "(cond->> [1 2 3] true (map #'inc) true (map (fn [g] (* g g))))",
+            "(4 9 16)",
+        ),
+        ("(cond-> [1 2 3] true ((fn [g] (reduce #'+ 0 g))))", "6"),
+        // Caller binding names reused inside as->/dotimes bodies keep
+        // their spelling: a caller (fn [x] …) shadows the threaded name
+        // instead of being rewritten to it.
+        ("(as-> [1 2 3] x (map (fn [x] (* x x)) x))", "(1 4 9)"),
+        (
+            "(do (defvar acc nil) \
+             (dotimes [i 3] (set! acc (cons ((fn [i] (* i 10)) i) acc))) \
+             acc)",
+            "(20 10 0)",
+        ),
+        // The threaded value is evaluated exactly once.
+        (
+            "(do (defvar bumps 0) \
+             (defun bumped [] (set! bumps (+ bumps 1)) [1 2 3]) \
+             [(->> (bumped) (map #'inc) (map (fn [x] (* x x)))) bumps])",
+            "[(4 9 16) 1]",
+        ),
+    ] {
+        for (face, result) in [("ast", run(src)), ("vm", vm_run(src))] {
+            let value = result.unwrap_or_else(|e| panic!("{face}: {src} failed: {e}"));
+            assert_eq!(value.to_string(), expected, "{face}: {src} produced {value}");
+        }
+    }
 }
 
 // ── transcendental functions ──────────────────────────────────────

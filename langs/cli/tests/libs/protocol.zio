@@ -1,5 +1,11 @@
-;; libs/std/protocol.zio contract — defprotocol + extend-type + dispatch.
-(load "libs/std/protocol.zio")
+;; ADR-093 protocol surface contract — defprotocol / extend-protocol /
+;; protocol-dispatch / satisfies?.
+;;
+;; The former experiment (libs/std/protocol.zio) declared each method as
+;; a ZOS generic function; ADR-085 决定 2/9 as revised by ADR-093 §2.2
+;; replaces it with the kernel protocol objects in core.zio: a protocol
+;; is a first-class object, methods are invoked by explicit
+;; protocol-dispatch, and satisfies?/is-a stay separate judgments.
 
 (defn check [label actual expected]
   (if (= actual expected)
@@ -10,14 +16,16 @@
 (defclass dog nil ())
 (defclass cat nil ())
 
-(extend-type dog Speak
+(extend-protocol Speak dog
   (say [this] "woof")
   (greet [this other] (str "dog meets " other)))
 
-(extend-type cat Speak
+(extend-protocol Speak cat
   (say [this] "meow"))
 
-(check "dispatch-dog" (say (make-instance dog)) "woof")
-(check "dispatch-cat" (say (make-instance cat)) "meow")
-(check "multi-arg" (greet (make-instance dog) "cat") "dog meets cat")
-(check "generic-function-name" (generic-function-name #'say) 'say)
+(check "dispatch-dog" (protocol-dispatch Speak 'say (make-instance dog)) "woof")
+(check "dispatch-cat" (protocol-dispatch Speak 'say (make-instance cat)) "meow")
+(check "multi-arg" (protocol-dispatch Speak 'greet (make-instance dog) "cat") "dog meets cat")
+(check "satisfies-dog" (satisfies? (make-instance dog) Speak) true)
+(check "satisfies-cat" (satisfies? (make-instance cat) Speak) false)
+(check "satisfies-integer" (satisfies? 42 Speak) false)

@@ -7,13 +7,13 @@
 //! SourceMap and IoHost so a module body never quietly gets its own
 //! filesystem or its own source registry.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use unicode_normalization::UnicodeNormalization;
 
 use crate::builtins;
-use crate::context::{EvalContext, EvalRuntime, ModuleLoader, ModuleRegistry};
+use crate::context::{EvalContext, EvalRuntime, ModuleLoader, ModuleRegistry, PathModuleLoader};
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
@@ -76,6 +76,26 @@ impl ModuleRoots {
         module_path: &str,
         io: &dyn IoHost,
     ) -> Result<PathBuf, EvalError> {
+        match self.probe_with_io(module_path, io)? {
+            Some(file) => Ok(file),
+            None => Err(EvalError::custom(format!(
+                "module not found: {module_path} (searched the granted roots only)"
+            ))),
+        }
+    }
+
+    /// Resolution-only probe (ADR-091 §3.1 fallback gate): `Ok(Some(file))`
+    /// names the file the loader would read; `Ok(None)` is ONLY the
+    /// canonical not-found — the name addresses no `.zio` file under any
+    /// granted root. Every other refusal (invalid name, non-NFC spelling,
+    /// outside the roots, IO failure) is `Err`. The probe never reads,
+    /// evaluates or registers anything, so a caller can gate a fallback on
+    /// it without folding real failures into not-found.
+    pub fn probe_with_io(
+        &self,
+        module_path: &str,
+        io: &dyn IoHost,
+    ) -> Result<Option<PathBuf>, EvalError> {
         let parts: Vec<_> = module_path.split('.').collect();
         if parts
             .iter()
@@ -110,11 +130,9 @@ impl ModuleRoots {
                     "module {module_path} does not name a .zio file"
                 )));
             }
-            return Ok(real_file);
+            return Ok(Some(real_file));
         }
-        Err(EvalError::custom(format!(
-            "module not found: {module_path} (searched the granted roots only)"
-        )))
+        Ok(None)
     }
 }
 
@@ -134,6 +152,10 @@ pub struct LoadProfile {
     /// would assemble its own empty compiler env and fail to find the
     /// frontend, and a per-load frontend would break module semantics.
     compiler_env: Option<Gc<Env>>,
+    /// ADR-087 D4/D5: the package resolution graph, when the host
+    /// assembled one. Present arms the package-aware require loader;
+    /// absent keeps the legacy name-based resolution.
+    packages: Option<std::rc::Rc<crate::module::PackageGraph>>,
 }
 
 pub type SourceEvaluator = fn(&EvalContext, &str, &str) -> Result<Value, EvalError>;
@@ -148,6 +170,7 @@ impl LoadProfile {
             evaluator: crate::bytecode::run_source,
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
             compiler_env: None,
+            packages: None,
         }
     }
 
@@ -175,74 +198,251 @@ impl LoadProfile {
         self
     }
 
+    /// Arm package-aware require resolution (ADR-087 D4/D5).
+    pub fn with_package_graph(
+        mut self,
+        graph: std::rc::Rc<crate::module::PackageGraph>,
+    ) -> Self {
+        self.packages = Some(graph);
+        self
+    }
+
+    pub fn package_graph(&self) -> Option<&std::rc::Rc<crate::module::PackageGraph>> {
+        self.packages.as_ref()
+    }
+
+    /// The child context every load builds: shared modules table,
+    /// compiler env, SourceMap and IoHost, plus the package-aware
+    /// loader when this profile carries a package graph.
+    fn load_context(&self, module_env: Gc<Env>, path: &Path) -> EvalContext {
+        let ctx = EvalContext::with_shared_modules_and_compiler(
+            module_env,
+            self.loader(),
+            Arc::clone(&self.io),
+            Arc::clone(&self.source_map),
+            self.modules.clone(),
+            self.compiler_env.clone(),
+        );
+        if self.packages.is_some() {
+            ctx.set_path_loader(self.path_loader());
+        }
+        *ctx.source_dir.borrow_mut() = path.parent().map(|dir| dir.to_path_buf());
+        ctx.module_file.set(true);
+        ctx
+    }
+
+    /// Load a module by segmented name through the granted roots —
+    /// the legacy resolution path, shared by the name loader and the
+    /// package loader's `Plain` fallback.
+    fn load_by_name(&self, mod_name: &[String], parent_env: &Gc<Env>) -> Result<Module, EvalError> {
+        let name_str = mod_name.join(".");
+        if let Some(module) = self.modules.borrow().find(mod_name).cloned() {
+            return Ok(module);
+        }
+        let path = self
+            .roots
+            .resolve_with_io(&name_str, self.io.as_ref())?;
+        self.modules.borrow_mut().begin_loading(&path)?;
+        let result = (|| {
+            let source = self.io.read_file(&path.to_string_lossy())?;
+            let module_env = Gc::new(Env::new(Some(parent_env.clone())));
+            let ctx = self.load_context(module_env.clone(), &path);
+            ctx.push_module_exports();
+            let evaluation = if self.meta_scope.get() != 0 {
+                crate::interpreter::register_with_scope(&ctx, self.meta_scope.clone());
+                crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
+            } else {
+                (self.evaluator)(&ctx, &path.to_string_lossy(), &source)
+            };
+            let exports = ctx.take_module_exports();
+            evaluation?;
+            // FIX-MOD-1: the file may have defined itself through the
+            // wrapped `(module :name :export [...] …)` form. That path
+            // already registered the real module into the shared table
+            // during evaluation (own child env owning the exported
+            // bindings + merged export surface). Reuse it instead of
+            // replacing it with the synthetic module below, whose
+            // surface only knows top-level `(export …)` calls and
+            // whose env is the file env — neither matches the wrapped
+            // form's owned bindings. (Stray loader-frame exports from
+            // outside the wrapper are dropped: they would fail
+            // `validate_exports` here anyway, since the file env does
+            // not own the module's bindings.)
+            if let Some(module) = self.modules.borrow().find(mod_name).cloned() {
+                return Ok(module);
+            }
+            let module = Module {
+                name: mod_name.to_vec(),
+                env: module_env,
+                exports,
+                source: ctx.source_map.get_latest_id(&path.to_string_lossy()),
+                doc: std::cell::RefCell::new(None),
+            };
+            module.validate_exports()?;
+            Ok(module)
+        })();
+        self.modules.borrow_mut().end_loading(&path);
+        if let Ok(module) = &result {
+            self.modules.borrow_mut().register(module.clone());
+        }
+        result
+    }
+
+    /// Load one resolved module file under its identity (ADR-087
+    /// D4/D5): the file is registered under the resolved display name
+    /// (pack majors suffixed) and cached by the identity tuple, so two
+    /// majors of one package load side by side and the same identity
+    /// loads once.
+    fn load_resolved(
+        &self,
+        resolved: &crate::module::ResolvedModule,
+        parent_env: &Gc<Env>,
+    ) -> Result<Module, EvalError> {
+        let path = resolved.file.clone();
+        self.modules.borrow_mut().begin_loading(&path)?;
+        let result = (|| {
+            let source = self.io.read_file(&path.to_string_lossy())?;
+            let module_env = Gc::new(Env::new(Some(parent_env.clone())));
+            let ctx = self.load_context(module_env.clone(), &path);
+            ctx.push_module_exports();
+            let evaluation = if self.meta_scope.get() != 0 {
+                crate::interpreter::register_with_scope(&ctx, self.meta_scope.clone());
+                crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
+            } else {
+                (self.evaluator)(&ctx, &path.to_string_lossy(), &source)
+            };
+            let exports = ctx.take_module_exports();
+            evaluation?;
+            // The file's own `(module …)` form registers under its
+            // written (unversioned) name with an env owned by the file.
+            // Reuse that module under the resolved display name so pack
+            // majors never share a table entry; a same-display entry
+            // (cache race across scopes) wins as-is.
+            let written = crate::module::module_path_segments(&resolved.identity.path);
+            let registered = self
+                .modules
+                .borrow()
+                .find(&written)
+                .cloned()
+                .filter(|module| {
+                    crate::gc::ptr_eq(&module.env, &module_env)
+                        || module
+                            .env
+                            .parent()
+                            .is_some_and(|parent| crate::gc::ptr_eq(&parent, &module_env))
+                })
+                .map(|mut module| {
+                    module.name = resolved.display.clone();
+                    module
+                });
+            if let Some(module) = registered {
+                return Ok(module);
+            }
+            if let Some(module) = self.modules.borrow().find(&resolved.display).cloned() {
+                return Ok(module);
+            }
+            let module = Module {
+                name: resolved.display.clone(),
+                env: module_env,
+                exports,
+                source: ctx.source_map.get_latest_id(&path.to_string_lossy()),
+                doc: std::cell::RefCell::new(None),
+            };
+            module.validate_exports()?;
+            Ok(module)
+        })();
+        self.modules.borrow_mut().end_loading(&path);
+        if let Ok(module) = &result {
+            let mut table = self.modules.borrow_mut();
+            table.register_identity(resolved.identity.clone(), &module.name);
+            table.register_with_identity(module.clone(), Some(&resolved.identity));
+        }
+        result
+    }
+
+    /// Build the package-aware `require` loader for this profile
+    /// (ADR-087 D4/D5). It answers for every v1 spec path shape:
+    /// package-relative, root-anchored and version-suffixed paths
+    /// resolve through the package graph; a plain path that names no
+    /// locked package falls back to the legacy granted-roots loader.
+    pub fn path_loader(&self) -> Box<PathModuleLoader> {
+        let profile = self.clone();
+        Box::new(move |query: &crate::context::PathRequireQuery| {
+            let Some(graph) = &profile.packages else {
+                return Err(EvalError::custom(format!(
+                    "no package graph assembled: require spec {} cannot be resolved",
+                    query.path
+                )));
+            };
+            match graph.resolve(
+                &query.path,
+                query.source_dir.as_deref(),
+                query.file_backed,
+                profile.io.as_ref(),
+            )? {
+                crate::module::Resolution::Plain(segments) => {
+                    profile.load_by_name(&segments, &query.parent_env)
+                }
+                crate::module::Resolution::Graph(resolved) => {
+                    // Cache first: the identity tuple is the module
+                    // cache key (ADR-087 D5.3) — same content, same
+                    // identity, one loaded module.
+                    let cached = {
+                        let table = profile.modules.borrow();
+                        table
+                            .identity_name(&resolved.identity)
+                            .and_then(|name| table.find(name))
+                            .cloned()
+                    };
+                    if let Some(module) = cached {
+                        return Ok(module);
+                    }
+                    if profile.modules.borrow().is_defining(&resolved.display) {
+                        return Err(EvalError::custom(format!(
+                            "circular require: module {} is still being defined",
+                            resolved.display.join(".")
+                        )));
+                    }
+                    profile.load_resolved(&resolved, &query.parent_env)
+                }
+            }
+        })
+    }
+
     /// Build the `require` loader for this profile.
     pub fn loader(&self) -> Box<ModuleLoader> {
         let profile = self.clone();
         Box::new(
             move |mod_name: &[String], _source: &str, parent_env: &Gc<Env>| {
-                let name_str = mod_name.join(".");
-                if let Some(module) = profile.modules.borrow().find(mod_name).cloned() {
-                    return Ok(module);
-                }
-                let path = profile
-                    .roots
-                    .resolve_with_io(&name_str, profile.io.as_ref())?;
-                profile.modules.borrow_mut().begin_loading(&path)?;
-                let result = (|| {
-                    let source = profile.io.read_file(&path.to_string_lossy())?;
-                    let module_env = Gc::new(Env::new(Some(parent_env.clone())));
-                    let ctx = EvalContext::with_shared_modules_and_compiler(
-                        module_env.clone(),
-                        profile.loader(),
-                        Arc::clone(&profile.io),
-                        Arc::clone(&profile.source_map),
-                        profile.modules.clone(),
-                        profile.compiler_env.clone(),
-                    );
-                    *ctx.source_dir.borrow_mut() = path.parent().map(|dir| dir.to_path_buf());
-                    ctx.push_module_exports();
-                    let evaluation = if profile.meta_scope.get() != 0 {
-                        crate::interpreter::register_with_scope(&ctx, profile.meta_scope.clone());
-                        crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
-                    } else {
-                        (profile.evaluator)(&ctx, &path.to_string_lossy(), &source)
-                    };
-                    let exports = ctx.take_module_exports();
-                    evaluation?;
-                    // FIX-MOD-1: the file may have defined itself through the
-                    // wrapped `(module :name :export [...] …)` form. That path
-                    // already registered the real module into the shared table
-                    // during evaluation (own child env owning the exported
-                    // bindings + merged export surface). Reuse it instead of
-                    // replacing it with the synthetic module below, whose
-                    // surface only knows top-level `(export …)` calls and
-                    // whose env is the file env — neither matches the wrapped
-                    // form's owned bindings. (Stray loader-frame exports from
-                    // outside the wrapper are dropped: they would fail
-                    // `validate_exports` here anyway, since the file env does
-                    // not own the module's bindings.)
-                    if let Some(module) = profile.modules.borrow().find(mod_name).cloned() {
-                        return Ok(module);
-                    }
-                    let module = Module {
-                        name: mod_name.to_vec(),
-                        env: module_env,
-                        exports,
-                        source: ctx.source_map.get_latest_id(&path.to_string_lossy()),
-                        doc: std::cell::RefCell::new(None),
-                    };
-                    module.validate_exports()?;
-                    Ok(module)
-                })();
-                profile.modules.borrow_mut().end_loading(&path);
-                if let Ok(module) = &result {
-                    profile.modules.borrow_mut().register(module.clone());
-                }
-                result
+                profile.load_by_name(mod_name, parent_env)
             },
         )
     }
+
+    /// The resolution-only probe the root-IO installer gates its
+    /// documented not-found fallback on (ADR-091 §3.1): `Ok(false)` is
+    /// ONLY `mod_name`'s canonical not-found under the granted roots
+    /// (or its absence from the shared table). A module that resolves
+    /// reports `Ok(true)` whether or not its body or its own
+    /// dependencies load — those failures surface from the real load,
+    /// never folded into the fallback.
+    pub fn resolves(&self, mod_name: &[String]) -> Result<bool, EvalError> {
+        if self.modules.borrow().find(mod_name).is_some() {
+            return Ok(true);
+        }
+        Ok(self
+            .roots
+            .probe_with_io(&mod_name.join("."), self.io.as_ref())?
+            .is_some())
+    }
+
+    /// Box the probe for the context slot the root-IO installer reads.
+    pub fn root_resolver(&self) -> Box<crate::context::RootModuleResolver> {
+        let profile = self.clone();
+        Box::new(move |mod_name: &[String]| profile.resolves(mod_name))
+    }
 }
+
 
 /// The shared base environment: natives, syntax helpers and stdlib —
 /// everything both user code and the compiler resolve mechanism names
@@ -253,18 +453,72 @@ pub fn base_env(ctx: &EvalContext) -> Gc<Env> {
     ctx.env.parent().unwrap_or_else(|| ctx.env.clone())
 }
 
+/// ADR-087 D6: bind the `.` interop mechanism macro's literal spelling.
+/// The stdlib defines the macro under `core--dot` — the bare dot cannot
+/// name a `defmacro` (the same token is the dotted-pair marker) — so the
+/// bootstrap binds the spelling the reader produces for a head-dot call
+/// to a renamed copy: `macroexpand` and the observer report `.`, not the
+/// internal name, and user code cannot accidentally rebind the internal
+/// one and change `.`'s meaning.
+pub fn bind_dot_mechanism_macro(env: &Gc<Env>) {
+    let Some(Value::Macro(mac)) = env.get_fn("core--dot") else {
+        return;
+    };
+    let mut aliased = (*mac).clone();
+    aliased.name = ".".into();
+    env.set_fn(".".into(), Value::Macro(Gc::new(aliased)));
+}
+
 /// Load the embedded core standard library into `ctx`.
 ///
 /// Errors are returned, never downgraded to warnings: a half-loaded
 /// stdlib makes every later symbol resolution a guess.
 pub fn bootstrap(ctx: &EvalContext) -> Result<(), EvalError> {
     let base = base_env(ctx);
+    crate::zos::class::install_meta_protocol(&base);
+    // ADR-088 §2: the kernel Effect/Condition/Error roots — after the
+    // metaclass protocol (the roots' reflection resolves the canonical
+    // StandardClass), before any source can define a class.
+    crate::zos::class::install_effect_roots(&base);
     bootstrap_source_in_kind(ctx, "core.zio", crate::stdlib_source(), &base, true)?;
+    bind_dot_mechanism_macro(&base);
     crate::syntax::register(&base);
     crate::bytecode::register(ctx);
+    // ADR-087 S6b: the compiled Zio map/reduce/mapcar replace the deleted
+    // Rust natives BEFORE anything can resolve them — the wire artifact
+    // deserializes and binds without a compiler run, so there is no
+    // stage-0 self-dependence and no native callback boundary left on
+    // the runtime path.
+    crate::hof::install(ctx)?;
     crate::bytecode::bootstrap_compiler(ctx)?;
     crate::interpreter::register(ctx);
+    register_prelude_module(ctx);
     Ok(())
+}
+
+/// ADR-087: the public prelude surface is addressable as the `zio/core`
+/// module. The record reuses the ONE shared base env — the very bindings
+/// the prelude tier resolves through — so an explicit require never
+/// copies the prelude and the require route cannot drift from the
+/// prelude tier. The export list is derived
+/// (`ModuleScope::prelude_export_names`), never a second table of
+/// installed primitives. Registered last so every bootstrap install
+/// (stdlib, syntax, bytecode, HOF) is already on the surface.
+fn register_prelude_module(ctx: &EvalContext) {
+    let base = base_env(ctx);
+    let module = crate::module::Module {
+        name: vec!["zio".into(), "core".into()],
+        exports: crate::module::ModuleScope::prelude_export_names(&base),
+        env: base,
+        source: None,
+        doc: std::cell::RefCell::new(None),
+    };
+    if let Err(error) = module.validate_exports() {
+        // A derived surface cannot miss its own bindings; a failure here
+        // is a bootstrap assembly bug and must be loud, not a half-prelude.
+        panic!("zio/core prelude surface failed to validate: {error}");
+    }
+    ctx.register_module(module);
 }
 
 /// Parse and evaluate every top-level form of `source` into `env`,
@@ -307,7 +561,7 @@ pub fn bootstrap_source(ctx: &EvalContext, name: &str, source: &str) -> Result<(
 /// A language context: builtins, a granted-roots `require` loader sharing
 /// this context's SourceMap and IoHost, and the core stdlib.
 pub fn language_context(roots: ModuleRoots) -> Result<EvalContext, EvalError> {
-    language_context_with_io(roots, Arc::new(crate::io::StdIoHost))
+    language_context_with_graph(roots, None)
 }
 
 /// Same as [`language_context`] but with a caller-supplied IoHost, so a
@@ -315,6 +569,39 @@ pub fn language_context(roots: ModuleRoots) -> Result<EvalContext, EvalError> {
 pub fn language_context_with_io(
     roots: ModuleRoots,
     io: Arc<dyn IoHost>,
+) -> Result<EvalContext, EvalError> {
+    language_context_full(roots, io, None)
+}
+
+/// [`language_context_with_io`] with a package resolution graph
+/// (ADR-087 D4/D5): a launcher that owns both the IoHost composition
+/// and the project graph assembles the context in one step — the
+/// loader profile captures the SAME host the context exposes, so
+/// module source reads and the run-time `ctx.io` face never diverge.
+pub fn language_context_with_io_and_graph(
+    roots: ModuleRoots,
+    io: Arc<dyn IoHost>,
+    graph: Option<std::rc::Rc<crate::module::PackageGraph>>,
+) -> Result<EvalContext, EvalError> {
+    language_context_full(roots, io, graph)
+}
+
+/// [`language_context`] with a package resolution graph (ADR-087
+/// D4/D5): v1 require spec paths resolve package-relative, root
+/// anchored and version-suffixed spellings through the graph, and
+/// module identity keys the cache. `None` keeps the legacy name-based
+/// resolution exactly.
+pub fn language_context_with_graph(
+    roots: ModuleRoots,
+    graph: Option<std::rc::Rc<crate::module::PackageGraph>>,
+) -> Result<EvalContext, EvalError> {
+    language_context_full(roots, Arc::new(crate::io::StdIoHost), graph)
+}
+
+fn language_context_full(
+    roots: ModuleRoots,
+    io: Arc<dyn IoHost>,
+    graph: Option<std::rc::Rc<crate::module::PackageGraph>>,
 ) -> Result<EvalContext, EvalError> {
     // Natives live in the shared base; the user root (`ctx.env`) is a
     // child of it, and the compiler env (built by `EvalContext`) is a
@@ -324,11 +611,25 @@ pub fn language_context_with_io(
     builtins::setup_env(&base);
     let env = Gc::new(Env::new(Some(base)));
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
-    let profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
+    let mut profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
         .with_evaluator(crate::bytecode::run_source)
         .with_compiler_env(ctx.compiler_env.clone());
+    if let Some(graph) = graph {
+        profile = profile.with_package_graph(graph);
+    }
     *ctx.loader.borrow_mut() = Some(profile.loader());
+    // The root-IO installer's fallback gate reads the SAME granted
+    // roots the loader resolves through — one authority, one probe.
+    *ctx.root_resolver.borrow_mut() = Some(profile.root_resolver());
+    // The top-level script/REPL context answers v1 require spec paths
+    // through the same package-aware loader module loads use (ADR-087
+    // D4/D5): version-suffixed spellings, undeclared-pack refusals and
+    // `self/…` anchoring are graph decisions, not name-loader guesses.
+    // Without a graph nothing is installed and the legacy refusals hold.
+    if profile.packages.is_some() {
+        ctx.set_path_loader(profile.path_loader());
+    }
     bootstrap(&ctx)?;
     crate::interpreter::register_with_scope(&ctx, profile.meta_scope.clone());
     Ok(ctx)

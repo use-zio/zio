@@ -6,18 +6,22 @@
 //! - `convert`   — module value <-> artifact, instruction <-> Value
 //! - `wire`      — canonical JSON wire format with bounded validation
 //! - `frontend`  — native `compiler/*` hooks and compiled-frontend install
+//! - `syntax_frame` — the compile-time lexical tag-assembly frame (ADR-089/090)
+//! - `assembly`   — the ADR-089 §2.3 Assembly lane reader intrinsic
 //!
 //! `crate::bytecode` remains the public façade: every historical
 //! `crate::bytecode::*` path resolves here through its re-exports.
 
 mod convert;
-pub(crate) mod engine;
-mod frontend;
-mod loader;
+pub(crate) mod assembly;
+pub(crate) mod frontend;
+pub(crate) mod loader;
 pub(crate) mod scheduler;
+mod syntax_frame;
 #[cfg(test)]
 mod tests;
 mod types;
+pub(crate) mod engine;
 mod wire;
 
 pub(crate) use convert::*;

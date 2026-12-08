@@ -92,8 +92,10 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
   消解：它们是两条不同的运算（[[../adrs.org][ADR-071]] 定版）。非有限浮点
   *必须不*参与有序比较（=<= 等报错），*必须不*进入 sqrt 等要求有限的域
   函数；=inf= 与 =nan= 裸名不是 zio 数值字面量（R-NOTA-02，读作符号），
-  =string->number= 对它们拒绝（R-NUM-13）。Float×Float 按 IEEE 位型相等：
-  NaN 自等，=0.0= 与 =-0.0= 不等（R-NUM-07）。
+  =string->number= 对它们拒绝（R-NUM-13）。Float×Float 的相等在 1.0 按
+  R-NUM-07 裁决：=0.0= 与 =-0.0= 是同一个值（=(= 0.0 -0.0)= 真），
+  NaN 只与同位型的 NaN 相等——此前的 0.7.x 位型语义（=0.0= 与 =-0.0=
+  不等）属历史范围，已由 R-NUM-07 取代。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/builtins/numeric.rs:261-284（除零）、:483-538（单参 div 注释）、:936-1044（compare/numeric_eq 非有限分支）
 - 合同测试：runtime_contract.rs::float_ordering_rejects_non_finite_operands；numeric_boundary_contract.rs（=(/ 0.0 0.0)= 除零行）；nonfinite_float_contract.rs::single_argument_division_is_the_multiplicative_inverse 与 ::binary_and_exact_division_refuse_a_zero_divisor（ADR-071 正式合同）
@@ -102,28 +104,36 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 
 * 比较
 
-*** R-NUM-07 数值相等 =（跨型）
+*** R-NUM-07 相等原语 =（结构）、==（跨型数值）
 
-- 级别：必须
-- 正文：=*= 为跨型数值相等（ADR-053 决定 2，相对 ADR-028 翻转）：精确数之间
-  跨宽度/跨子类型按数值相等（=(= 1 1n)=、=(= 1 1/1)= 真）；Float 与精确数按
-  浮点→精确比值相等（=(= 1/2 0.5)= 真，=(= 1/3 0.333…)= 假；非有限一律假）；
-  Float×Float 按位型；Complex 逐部（虚部为精确零的复数等于其实数）。
-  =*= 与 =not== 为 N 元；少于 2 参时 =*= 为真。
-- 适用：core，全版本（跨型语义 0.7.0 起）
-- 实现锚点：langs/core/src/builtins/numeric.rs:1046-1101（numeric_eq）、:1090-1103（eq/not=）
-- 合同测试：numeric_tower_contract.rs::equality_is_numeric_across_levels
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 2（翻转 ADR-028）
+- 级别：必须（v1.0 判词——[[../adrs.org][ADR-087]] 决定 3）
+- 正文：v1.0 的相等收敛为三个正交原语。①==（结构值相等，与 Map/Set
+  的 Hash 100% 绑定）：同一键/成员判定，精确整数跨宽度相等（=(= 1 1n)= 真），
+  精确数与浮点分属精确/非精确两侧（=(= 1 1.0)= 与 =(= 1/2 0.5)= 假），
+  浮点按值相等——两个有符号零是同一个值（=(= 0.0 -0.0)= 真）、NaN 只与
+  同位型的 NaN 相等，复数逐部（复数与其实部不相等）；非数值按结构相等。
+  ②===（跨型数值相等，仅接受数值，非数值报 type-error）：按真实数值比较，
+  精确数经比值、浮点经其精确二进制展开（=(== 1 1.0)= 与 =(== 1/2 0.5)= 真，
+  =(== 1/3 0.333…)= 假），浮点对浮点按数值（两个有符号零相等），NaN 不等于
+  任何数（包括自身）。③==eq?=（身份，见 R-VAL-07）。
+  = 与 ==not== 为 N 元；少于 2 参时 = 为真、=not== 为假。=not== 是结构
+  = 的否定（同一套规则），不是 === 的否定。
+- 适用：core 1.0（判词；0.7.x 的跨型 = 语义见 R-VAL-07..10）
+- 实现锚点：langs/core/src/builtins/numeric.rs（numeric_eq、cross_type_eq、eq/not=）；langs/core/src/value.rs（Value 的 PartialEq/Hash，即 = 的唯一实现）
+- 合同测试：equality_v1_contract.rs；numeric_tower_contract.rs::equality_is_structural_within_a_tower_level
+- 验证用例：tests/conformance/03-numbers/006-signed-zero-equal.zio、011-cross-type-equal.zio
+- 相关决定：[[../adrs.org][ADR-087]] 决定 3；[[../adrs.org][ADR-053]] 决定 2（0.7.x 的跨型 =）
 
 *** R-NUM-08 有序比较限定实数
 
 - 级别：必须
-- 正文：=< <= > >= min max= 只接受实数：Complex 一律类型化拒绝；跨宽度与
+- 正文：=&lt;= =<= =>= min max= 只接受实数：Complex 一律类型化拒绝；跨宽度与
   跨子类型比较按精确值（Integer×Float 经 i128 与 2^53 特判，Rational×Float
   经精确比值）；BigInt×Float 拒绝（R-NUM-05）；非有限浮点拒绝（R-NUM-06）。
-  =min=/=max= 并列时保留首个实参（ADR-035）。非数值进入比较是类型化错误
-  （字符串不是有序类型）。
+  对可排序的成对实数，比较结果为「相等」时与 ===（跨型数值相等）同义
+  ——精确数与浮点在结构 = 下分属两侧（=(= 1 1.0)= 假），但在同一数值
+  线上相等（=(<= 1 1.0)= 真、=(== 1 1.0)= 真）。=min=/=max= 并列时保留
+  首个实参（ADR-035）。非数值进入比较是类型化错误（字符串不是有序类型）。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/builtins/numeric.rs:936-1044（compare）、:1105-1134（cmp/lt/gt/le/ge）、:1136-1165（min/max）
 - 合同测试：numeric_tower_contract.rs::ordering_stays_real；runtime_contract.rs::non_numeric_ordering_is_a_type_error；stdlib_surface_contract.rs::min_and_max_pick_by_the_existing_numeric_ordering
@@ -145,18 +155,20 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-053]] 决定 3
 
-*** R-NUM-10 mod 与 rem
+*** R-NUM-10 mod 与 rem 与 quot
 
 - 级别：必须
 - 正文：=mod= 取 floor 余（结果符号随除数）；=rem= 取 truncated 余（符号随
-  被除数）。均为二元；精确对按 r = a − b·q 计算；浮点对先按 Rust =%= 再按
+  被除数）；=quot= 取 truncated 商（向零取整，与 =rem= 配套，a − b·quot =
+  余数）。均为二元；精确对按 r = a − b·q 计算；浮点对先按 Rust =%= 再按
   各自规则修正符号；除以零报 =division by zero=；BigInt×Float 拒绝。
-  =(mod i64-min -1)= 是 0（除尽）。
-- 适用：core，全版本（=mod= 的 floor 语义 0.7.0 起；=rem= 保留旧 =mod= 行为）
-- 实现锚点：langs/core/src/builtins/numeric.rs:694-755（remainder 共享核心、mod_fn/rem_fn）
-- 合同测试：numeric_tower_contract.rs::mod_is_floor_and_rem_is_truncated；numeric_boundary_contract.rs::exact_division_and_floor_remainder_hold（i64-min mod -1）
+  =(mod i64-min -1)= 是 0（除尽）。=quot= 于 v1.0 新增
+  （[[../adrs.org][ADR-087]] 决定 3）。
+- 适用：core，全版本（=mod= 的 floor 语义 0.7.0 起；=rem= 保留旧 =mod= 行为；=quot= 1.0 起）
+- 实现锚点：langs/core/src/builtins/numeric.rs:694-755（remainder 共享核心、mod_fn/rem_fn）、quot（截断商）
+- 合同测试：numeric_tower_contract.rs::mod_is_floor_and_rem_is_truncated；numeric_boundary_contract.rs::exact_division_and_floor_remainder_hold（i64-min mod -1）；equality_v1_contract.rs::quot_truncates_toward_zero_exactly
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 3
+- 相关决定：[[../adrs.org][ADR-053]] 决定 3；[[../adrs.org][ADR-087]] 决定 3
 
 * 函数与转换
 

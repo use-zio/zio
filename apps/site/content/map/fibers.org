@@ -8,12 +8,17 @@
 
 效应（effect）把"程序要什么"与"怎么给"分离：=perform= 请求效应，=handle= 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(handle
+(println (handle
   (perform 'ask :name)
-  (fn [req] (case (:kind req) :ask "zio" ...)))
-;; 效应请求在 handle 处被解释——测试时换成 mock 解释器即可
+  (:on ask [req] k (funcall k "zio"))))
+;; 效应请求在 handle 处被解释——把子句换成 mock 解释器即可观察
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+zio
+#+END_EXAMPLE
 
 * 设计思路
 

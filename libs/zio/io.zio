@@ -1,0 +1,791 @@
+;; ── zio.io — ADR-091 IOStream 泛型表与纯 Zio 流组合 ──────────────────
+;; ADR-091 资源抽象层的纯 Zio 部分：IOStream 根类、通用流操作泛型表
+;; (read-chunk / write-all / read-line / each-line / copy-stream /
+;; flush / seek / close)、行写入普通函数 write-line 与四个纯 Zio 流:
+;; - MemoryStream:内存字节流(读写下标可 seek);
+;; - BufferedStream:缓冲装饰流(缓冲命中零底层调用,写满才落盘一次);
+;; - UTF8Stream:UTF-8 文本装饰流(严格解码,多字节序列可跨块边界);
+;; - LimitStream:限长装饰流(外部视角在限额字节处终止,底层可续用)。
+;;
+;; 装载：模块名 zio.io，经 (require :zio.io :refer [...]) 与
+;; --lib-dir libs（或 ZIO_PATH 指向本仓库 libs/）解析到 zio/io.zio；
+;; 最终 zio/io 模块路径归模块系统收口，本文件是可执行组合的真身。
+;;
+;; 命名说明：行读取泛型定名 read-line（ADR-091 §1.4）。defgeneric 是
+;; env 局部定义：泛型落在本模块自己的函数槽（模块局部双槽面），只在
+;; 本模块内遮蔽宿主 stdin 的原生 read-line，绝不覆盖全局面。用户经
+;; (require [zio/io :as io]) 写 (io/read-line stream)；裸 (read-line)
+;; 保持零参 stdin 语义不变。print 同理不设泛型。
+;;
+;; IOEffect op 类（FSOpen/Stream*）与 with-file、read-text/write-text
+;; 族在本文件落地（ADR-091 §2）；perform 的实例分派机制与根级
+;; HostIOHandler 的宿主桥归 ADR-088 效应内核。纯 Zio 流（MemoryStream
+;; 等）仍是纯值组合，不持有 OS 句柄。
+;;
+;; 合同：
+;; - read-chunk 返回 Buffer，长度 0 表示 EOF；
+;; - write-all 返回实际写入字节数；
+;; - write-line 把行文本按 UTF-8 编码、末尾追加一个 LF，一次 write-all
+;;   写入并返回写入字节数（含 LF；0 长度文本返回 1）；
+;; - close 幂等；已关闭流上的任何操作发出 StreamClosed 条件；
+;; - 参数形状错误发出 StreamArgument 条件；
+;; - UTF-8 解码严格：非法首字节、非法续字节、截断、超长、代理、
+;;   超范围一律发出 EncodingError，绝不静默替换字节。
+;;
+;; 内部表示：字节序列一律用 vector（字节整数），取片与拼接走本文件自带的
+;; 向量辅助，不依赖 stdlib 对 list 的 take/drop 索引语义。
+
+(defclass IOStream nil
+  ((closed :arg nil :init false)))
+
+;; ── 通用流操作泛型表 ─────────────────────────────────────────────
+
+(defgeneric read-chunk (stream max-bytes))
+(defgeneric write-all (stream bytes))
+(defgeneric read-line (stream))
+(defgeneric each-line (stream f))
+(defgeneric copy-stream (in out))
+(defgeneric flush (stream))
+(defgeneric seek (stream offset whence))
+(defgeneric close (stream))
+
+;; 独占性声明：资源的*名义类成员资格*（按类身份的 is-a，不是用户可
+;; 覆写的 GF 方法，也不是 CPL 同名 symbol 比对——class-of 对实例返回
+;; 类名 symbol，同名类会混淆）。OS 句柄流由宿主/open-file 桥派生本
+;; 标记类，用户无法让独占资源"声称非独占"；反向（把自有内存资源标为
+;; 独占）只会更严格，无洞。
+(defclass ExclusiveResource IOStream ())
+
+;; 装饰流（Buffered/UTF8/Limit）持有 :inner 底层流：包裹独占资源时
+;; 独占性沿装饰链透传——包装不得洗掉所有权，否则 :reentry :allow 会
+;; 对独占底层重入。装饰子类按类身份识别（is-a 既有装饰类，不看直接
+;; 槽表）——子类不重声明 :inner 也照常透传其继承的 :inner 槽值；
+;; walk 只复用既有装饰流表示，不另设授权路径。
+;;
+;; 公开谓词：with-open 的 :reentry 约束与其同源。判定按类身份（is-a
+;; 本模块 ExclusiveResource 类对象），装饰链任一环节命中即独占。宏
+;; 展开引用本模块限定名，调用点同名绑定不影响判定。
+(defun exclusive-resource? [r]
+  (loop [s r]
+    (if (is-a s ExclusiveResource)
+      true
+      (if (and (is-a s IOStream)
+               (or (is-a s BufferedStream)
+                   (is-a s UTF8Stream)
+                   (is-a s LimitStream)))
+        (recur (slot-value s :inner))
+        false))))
+
+;; close / flush 的 IOStream 默认方法：幂等关闭与空刷新。
+(defmethod close ((s IOStream))
+  (set-slot! s :closed true)
+  nil)
+
+(defmethod flush ((s IOStream)) nil)
+
+;; copy-stream 的通用字节级方法：块读块写，返回拷贝总字节数。
+(defmethod copy-stream ((in IOStream) (out IOStream))
+  (loop [total 0]
+    (let [chunk (read-chunk in 256)]
+      (if (= 0 (buffer-length chunk))
+        total
+        (recur (+ total (write-all out chunk)))))))
+
+;; ── write-line：行写入（普通函数，经 write-all 泛型）──────────────
+;; (write-line stream text) — 把 text 按 UTF-8 编码、末尾追加一个 LF，
+;; 整块经 write-all 写入一次，返回实际写入字节数（UTF-8 字节数 + 1；
+;; 0 长度文本也写出行尾 LF，返回 1）。LF 是 ASCII：先拼行尾再编码与
+;; 先编码后追加字节 10 完全一致，取前者只需一次编码。行尾恒定追加一
+;; 个 LF，不对既有行尾去重；text 必须是 String，否则沿 io 参数形状
+;; 约定发出 StreamArgument。write-line 不是泛型：它只依赖 write-all
+;; 泛型，对任何 IOStream（FileStream / MemoryStream / 装饰流）都成立。
+(defun write-line [stream text]
+  (if (not (= (type text) :string))
+    (error! 'StreamArgument "write-line requires a String")
+    (write-all stream (bytes (str text "\n")))))
+
+;; ── 内部辅助 ─────────────────────────────────────────────────────
+
+(defun io--ensure-open [s]
+  (if (slot-value s :closed)
+    (error! 'StreamClosed "stream is closed")
+    nil))
+
+(defun io--require-count [n]
+  (if (and (= (type n) :integer) (not (< n 0)))
+    n
+    (error! 'StreamArgument
+            "read-chunk requires a non-negative integer byte count")))
+
+(defun io--require-buffer [v what]
+  (if (= (type v) :buffer)
+    v
+    (error! 'StreamArgument (str what " requires a Buffer"))))
+
+;; (io--buffer->vector buf) — buf 的字节按顺序组成的向量。
+(defun io--buffer->vector [buf]
+  (loop [i 0 acc []]
+    (if (= i (buffer-length buf))
+      acc
+      (recur (+ i 1) (vector-conj acc (buffer-get buf i))))))
+
+;; (io--vec-append a b) — a 与 b 依次拼接成的向量。
+(defun io--vec-append [a b]
+  (loop [i 0 acc a]
+    (if (= i (count b))
+      acc
+      (recur (+ i 1) (vector-conj acc (get b i))))))
+
+;; (io--vec-slice v from n) — v 从下标 from 起的 n 个元素；越界处截断。
+(defun io--vec-slice [v from n]
+  (loop [i 0 acc []]
+    (if (or (= i n) (>= (+ from i) (count v)))
+      acc
+      (recur (+ i 1) (vector-conj acc (get v (+ from i)))))))
+
+;; (io--list->buffer lst) — 字节整数列表构成的 Buffer。
+(defun io--list->buffer [lst]
+  (if (nil? lst) (bytes 0) (bytes lst)))
+
+;; ── MemoryStream ─────────────────────────────────────────────────
+;; 纯内存字节流：data 是字节整数向量，pos 是读写下标。
+;; seek 支持 :start / :current / :end，终点越界收敛到流末尾。
+
+(defclass MemoryStream IOStream
+  ((data :arg nil :init [])
+   (pos :arg nil :init 0)))
+
+(defmethod read-chunk ((s MemoryStream) max-bytes)
+  (io--ensure-open s)
+  (io--require-count max-bytes)
+  (let* [data (slot-value s :data)
+         pos (slot-value s :pos)
+         avail (- (count data) pos)
+         n (if (< max-bytes avail) max-bytes avail)]
+    (set-slot! s :pos (+ pos n))
+    (bytes (io--vec-slice data pos n))))
+
+(defmethod write-all ((s MemoryStream) buf)
+  (io--ensure-open s)
+  (io--require-buffer buf "MemoryStream write-all")
+  (set-slot! s :data
+             (io--vec-append (slot-value s :data) (io--buffer->vector buf)))
+  (buffer-length buf))
+
+(defmethod seek ((s MemoryStream) offset whence)
+  (io--ensure-open s)
+  (if (not (= (type offset) :integer))
+    (error! 'StreamArgument "seek requires an integer offset")
+    (let* [len (count (slot-value s :data))
+           base (cond
+                  ((eq whence :start) 0)
+                  ((eq whence :current) (slot-value s :pos))
+                  ((eq whence :end) len)
+                  (else
+                    (error! 'StreamArgument
+                            "seek whence must be :start, :current or :end")))
+           target (+ base offset)]
+      (if (< target 0)
+        (error! 'StreamArgument "seek before the start of the stream")
+        (let [clamped (if (< len target) len target)]
+          (set-slot! s :pos clamped)
+          clamped)))))
+
+(defmethod flush ((s MemoryStream)) nil)
+
+;; ── BufferedStream ───────────────────────────────────────────────
+;; 缓冲装饰流（ADR-091"块级效应 + 缓冲装饰"的纯 Zio 面）：
+;; 读命中 rbuf 时零次底层 read-chunk，仅在缓冲空时按 size 拉一块；
+;; 写入累积到 wbuf，满 size 字节才触发一次底层 write-all。
+;; close 先冲净写缓冲再关闭底层流。
+
+(defclass BufferedStream IOStream
+  ((inner :required true)
+   (size :init 8)
+   (rbuf :arg nil :init [])
+   (wbuf :arg nil :init [])))
+
+(defmethod read-chunk ((s BufferedStream) max-bytes)
+  (io--ensure-open s)
+  (io--require-count max-bytes)
+  (if (= max-bytes 0)
+    (bytes 0)
+    (loop [acc [] need max-bytes]
+      (if (= need 0)
+        (bytes acc)
+        (let [rbuf (slot-value s :rbuf)]
+          (if (= 0 (count rbuf))
+            (let [chunk (read-chunk (slot-value s :inner) (slot-value s :size))]
+              (if (= 0 (buffer-length chunk))
+                ;; EOF：先交付已经读到的
+                (bytes acc)
+                (do (set-slot! s :rbuf (io--buffer->vector chunk))
+                    (recur acc need))))
+            (let [n (if (< need (count rbuf)) need (count rbuf))]
+              (set-slot! s :rbuf (io--vec-slice rbuf n (- (count rbuf) n)))
+              (recur (io--vec-append acc (io--vec-slice rbuf 0 n)) (- need n)))))))))
+
+(defun io--drain-write-buffer [s]
+  (let [wbuf (slot-value s :wbuf)]
+    (if (= 0 (count wbuf))
+      nil
+      (do (write-all (slot-value s :inner) (bytes wbuf))
+          (set-slot! s :wbuf [])
+          nil))))
+
+(defmethod write-all ((s BufferedStream) buf)
+  (io--ensure-open s)
+  (io--require-buffer buf "BufferedStream write-all")
+  (let [n (buffer-length buf)]
+    (if (= n 0)
+      0
+      (do (set-slot! s :wbuf
+                     (io--vec-append (slot-value s :wbuf) (io--buffer->vector buf)))
+          (if (>= (count (slot-value s :wbuf)) (slot-value s :size))
+            (io--drain-write-buffer s)
+            nil)
+          n))))
+
+(defmethod flush ((s BufferedStream))
+  (io--ensure-open s)
+  (io--drain-write-buffer s))
+
+(defmethod seek ((s BufferedStream) offset whence)
+  (io--ensure-open s)
+  (io--drain-write-buffer s)
+  (set-slot! s :rbuf [])
+  (seek (slot-value s :inner) offset whence))
+
+(defmethod close ((s BufferedStream))
+  (if (slot-value s :closed)
+    nil
+    (do (io--drain-write-buffer s)
+        (close (slot-value s :inner))
+        (set-slot! s :closed true)
+        nil)))
+
+;; ── UTF8Stream ───────────────────────────────────────────────────
+;; UTF-8 文本装饰流：从底层字节流解码 Unicode 标量值。
+;; 多字节序列可任意跨越底层块边界（含逐字节底层流）；
+;; 解码严格：非法首字节、非法续字节、EOF 截断、超长、代理码点、
+;; 超范围一律发出 EncodingError。write-all 接受 String（编码为
+;; UTF-8 字节写入底层）或 Buffer（原样透传）。
+
+(defclass UTF8Stream IOStream
+  ((inner :required true)
+   (pend :arg nil :init [])))
+
+(defmethod close ((s UTF8Stream))
+  (if (slot-value s :closed)
+    nil
+    (do (close (slot-value s :inner))
+        (set-slot! s :closed true)
+        nil)))
+
+;; 从底层拉一块字节进 pend；返回是否拉到了新字节。
+(defun io--utf8-refill [s]
+  (let [chunk (read-chunk (slot-value s :inner) 64)]
+    (if (= 0 (buffer-length chunk))
+      false
+      (do (set-slot! s :pend
+                     (io--vec-append (slot-value s :pend) (io--buffer->vector chunk)))
+          true))))
+
+;; 取下一个待解码字节；EOF 时返回 'eof。
+(defun io--utf8-next-byte [s]
+  (let [pend (slot-value s :pend)]
+    (if (= 0 (count pend))
+      (if (io--utf8-refill s)
+        (io--utf8-next-byte s)
+        'eof)
+      (do (set-slot! s :pend (io--vec-slice pend 1 (- (count pend) 1)))
+          (get pend 0)))))
+
+(defun io--utf8-cont? [b] (and (>= b 128) (<= b 191)))
+
+;; 收完 extra 个续字节并做超长/代理/范围校验，返回码点。
+(defun io--utf8-continue [s cp extra min-cp]
+  (if (= extra 0)
+    (cond
+      ((< cp min-cp)
+       (error! 'EncodingError "overlong UTF-8 sequence"))
+      ((and (>= cp 55296) (<= cp 57343))
+       (error! 'EncodingError "UTF-8 surrogate code point"))
+      ((> cp 1114111)
+       (error! 'EncodingError "UTF-8 code point out of range"))
+      (else cp))
+    (let [b (io--utf8-next-byte s)]
+      (if (eq b 'eof)
+        (error! 'EncodingError "truncated UTF-8 sequence at end of stream")
+        (if (not (io--utf8-cont? b))
+          (error! 'EncodingError "invalid UTF-8 continuation byte")
+          (io--utf8-continue s (+ (* cp 64) (- b 128)) (- extra 1) min-cp))))))
+
+;; 解码下一个 Unicode 标量值；EOF 返回 'eof，非法序列发 EncodingError。
+(defun io--utf8-decode [s]
+  (let [b0 (io--utf8-next-byte s)]
+    (if (eq b0 'eof)
+      'eof
+      (cond
+        ((< b0 128) b0)
+        ((< b0 192)
+         (error! 'EncodingError "unexpected UTF-8 continuation byte"))
+        ((< b0 224) (io--utf8-continue s (- b0 192) 1 128))
+        ((< b0 240) (io--utf8-continue s (- b0 224) 2 2048))
+        ((< b0 248) (io--utf8-continue s (- b0 240) 3 65536))
+        (else
+          (error! 'EncodingError "invalid UTF-8 leading byte"))))))
+
+;; 按出现顺序拼接行字符，剥掉 CRLF 的行尾 \r。
+(defun io--line-join [chars]
+  (let [rs (reverse chars)]
+    (if (and (not (nil? rs)) (str-ends-with? (first rs) "\r"))
+      (str-join "" (rest rs))
+      (str-join "" rs))))
+
+(defmethod read-line ((s UTF8Stream))
+  (io--ensure-open s)
+  (loop [chars nil]
+    (let [cp (io--utf8-decode s)]
+      (cond
+        ((eq cp 'eof)
+         (if (nil? chars) nil (io--line-join chars)))
+        ((= cp 10) (io--line-join chars))
+        (else
+          (recur (cons (char->string (integer->char cp)) chars)))))))
+
+(defun io--each-line-run [s f]
+  (let [line (read-line s)]
+    (if (nil? line)
+      nil
+      (do (funcall f line) (io--each-line-run s f)))))
+
+(defmethod each-line ((s UTF8Stream) f)
+  (io--ensure-open s)
+  (io--each-line-run s f))
+
+(defmethod write-all ((s UTF8Stream) text)
+  (io--ensure-open s)
+  (cond
+    ((= (type text) :string)
+     (write-all (slot-value s :inner) (bytes text)))
+    ((= (type text) :buffer)
+     (write-all (slot-value s :inner) text))
+    (else
+      (error! 'StreamArgument
+              "UTF8Stream write-all requires a String or Buffer"))))
+
+;; ── LimitStream ─────────────────────────────────────────────────
+;; 限长装饰流（ADR-091 装饰流族）：外部视角恰好在 limit 字节处终止——
+;; 读满限额后 read-chunk 返回 0 长度（视图 EOF），即使底层流还有字节；
+;; 底层停在限额位置，可继续用于下一段（容器分节读取）。只读：write-all
+;; 发 StreamArgument；不可 seek（不定义 seek 方法）。close 沿装饰流约定
+;; 关闭底层流。limit 必须是非负整数，首次读取时惰性校验。
+
+(defclass LimitStream IOStream
+  ((inner :required true)
+   (limit :required true)
+   (remaining :arg nil :init -1)))
+
+;; 首次读取把 remaining 初始化为 limit（-1 哨兵 = 未初始化）。
+(defun io--limit-init [s]
+  (let [remaining (slot-value s :remaining)]
+    (if (not (= remaining -1))
+      remaining
+      (let [limit (slot-value s :limit)]
+        (if (and (= (type limit) :integer) (not (< limit 0)))
+          (do (set-slot! s :remaining limit) limit)
+          (error! 'StreamArgument
+                  "LimitStream requires a non-negative integer :limit"))))))
+
+(defmethod read-chunk ((s LimitStream) max-bytes)
+  (io--ensure-open s)
+  (io--require-count max-bytes)
+  (let [remaining (io--limit-init s)]
+    (if (= remaining 0)
+      (bytes 0)
+      (let* [want (if (< max-bytes remaining) max-bytes remaining)
+             chunk (read-chunk (slot-value s :inner) want)
+             n (buffer-length chunk)]
+        (set-slot! s :remaining (- remaining n))
+        chunk))))
+
+(defmethod write-all ((s LimitStream) buf)
+  (io--ensure-open s)
+  (error! 'StreamArgument "LimitStream is read-only"))
+
+(defmethod close ((s LimitStream))
+  (if (slot-value s :closed)
+    nil
+    (do (close (slot-value s :inner))
+        (set-slot! s :closed true)
+        nil)))
+
+;; ── ADR-091 效应协议层：IOEffect op 类（实例分派面）────────────────
+;; 效应 op 类层级（ADR-091 §2.1）：perform 收到的恰是一个实例
+;; （(perform (make-instance FSOpen :path p :mode m))），子句按类身份
+;; + CPL 匹配（ADR-088 实例分派）。类在此定义并导出，用户 handler
+;; 直接以类名作子句选择器；本模块所有高层函数（open-file、with-file、
+;; read-text/write-text 族、目录族）一律经 perform 走效应链路，绝不
+;; 直连宿主原语——根级 HostIOHandler 兜底（ADR-091 §3.1），自定义
+;; handler 只能拦截/虚拟化/缩小/冒泡，不可旁路宿主授权。
+
+(defclass IOEffect Effect ())
+
+(defclass FSEffect IOEffect ())
+
+(defclass FSOpen FSEffect
+  ((path :required true)
+   (mode :required true)))
+
+(defclass FSStat FSEffect
+  ((path :required true)))
+
+(defclass FSExists FSEffect
+  ((path :required true)))
+
+(defclass FSListDir FSEffect
+  ((path :required true)))
+
+(defclass FSMkdir FSEffect
+  ((path :required true)
+   (recursive :arg nil :init false)))
+
+(defclass FSRemove FSEffect
+  ((path :required true)
+   (recursive :arg nil :init false)))
+
+(defclass FSRename FSEffect
+  ((from :required true)
+   (to :required true)))
+
+(defclass StreamEffect IOEffect ())
+
+(defclass StreamRead StreamEffect
+  ((stream :required true)
+   (max-bytes :required true)))
+
+(defclass StreamWrite StreamEffect
+  ((stream :required true)
+   (bytes :required true)))
+
+(defclass StreamFlush StreamEffect
+  ((stream :required true)))
+
+(defclass StreamSeek StreamEffect
+  ((stream :required true)
+   (offset :required true)
+   (whence :required true)))
+
+(defclass StreamClose StreamEffect
+  ((stream :required true)))
+
+;; ── FileStream：宿主独占资源流（ADR-091 资源层）──────────────────
+;; 由根级 HostIOHandler 在 FSOpen 命中时构造：:handle 是私有
+;; zio--host-stream 类的不透明能力对象（零槽、运行身份由对象运行时
+;; 铸造，只读防改指；真正的流绑定在打开它的 context 的注册表里，
+;; 桥原语按"当前 context 注册表成员资格"校验——伪造/跨会话/已关闭
+;; 一律 typed stream-closed 拒绝，context 退出即随注册表释放）。
+;; :path 记录打开时请求的路径（诊断用）。FileStream 派生
+;; ExclusiveResource，with-file 的 :reentry :allow 对它拒绝。方法全部
+;; perform 对应 Stream* 效应；拦截 FSOpen 时返回纯 Zio 流（如
+;; MemoryStream）即可整体虚拟化——纯 Zio 流的方法不发起任何效应。
+
+(defclass FileStream ExclusiveResource
+  ((handle :required true :readonly true)
+   (path :arg :path :init nil)))
+
+(defmethod read-chunk ((s FileStream) max-bytes)
+  (io--ensure-open s)
+  (io--require-count max-bytes)
+  (perform (make-instance StreamRead :stream s :max-bytes max-bytes)))
+
+(defmethod write-all ((s FileStream) buf)
+  (io--ensure-open s)
+  (io--require-buffer buf "FileStream write-all")
+  (perform (make-instance StreamWrite :stream s :bytes buf)))
+
+(defmethod flush ((s FileStream))
+  (io--ensure-open s)
+  (perform (make-instance StreamFlush :stream s)))
+
+(defmethod seek ((s FileStream) offset whence)
+  (io--ensure-open s)
+  (if (not (= (type offset) :integer))
+    (error! 'StreamArgument "seek requires an integer offset")
+    (if (not (or (eq whence :start) (eq whence :current) (eq whence :end)))
+      (error! 'StreamArgument "seek whence must be :start, :current or :end")
+      (perform (make-instance StreamSeek :stream s :offset offset :whence whence)))))
+
+(defmethod close ((s FileStream))
+  (if (slot-value s :closed)
+    nil
+    (do (perform (make-instance StreamClose :stream s))
+        (set-slot! s :closed true)
+        nil)))
+
+;; ── FSOpen 模式词表与 open-file ──────────────────────────────────
+
+(defun io--fs-mode [mode]
+  (if (or (eq mode :read) (eq mode :write) (eq mode :append)
+          (eq mode :read-write) (eq mode :create-new))
+    mode
+    (error! 'StreamArgument
+            "FSOpen mode must be one of :read :write :append :read-write :create-new")))
+
+;; (open-file path mode) — 效应面打开：命中用户 handler 或根级
+;; HostIOHandler，返回 IOStream（宿主下默认 FileStream）。
+(defun open-file [path mode]
+  (io--fs-mode mode)
+  (perform (make-instance FSOpen :path path :mode mode)))
+
+;; ── with-file：FSOpen + Extent 的作用域资源宏（ADR-091 §2.1）─────
+;; (with-file [f path mode] body...) / (with-file [f path mode (:options ...)] body...)
+;; / (with-file [f path (:options ...)] body...)（mode 缺省 :read）。
+;; 展开与 with-open 同一形状：open-file（即 FSOpen perform）在 extent
+;; 外求值，%with-extent {:cleanup :once :reentry :deny :after (fn ()
+;; (close f))} 保证精确一次关闭；选项文法复用 io--with-open-options，
+;; :reentry :allow 遇独占资源（FileStream 必然是）在 body 前拒绝，
+;; cleanup 同一路径恰好关闭一次。
+
+(defmacro with-file [bindings & body]
+  (if (not (vector? bindings))
+    (error! 'InvalidResourceOption
+            "invalid-resource-option: with-file requires a [resource path mode (:options ...)] binding vector")
+    (let [n (count bindings)]
+      (if (or (< n 2) (> n 4))
+        (error! 'InvalidResourceOption
+                "invalid-resource-option: with-file requires [resource path mode] with an optional (:options ...) clause")
+        (let [name (get bindings 0)]
+          (if (not (symbol? name))
+            (error! 'InvalidResourceOption
+                    "invalid-resource-option: with-file resource binding must be a symbol")
+            (if (= (count body) 0)
+              (error! 'InvalidResourceOption
+                      "invalid-resource-option: with-file requires a non-empty body")
+              (let* [third (get bindings 2)
+                     opts (if (= n 4) (get bindings 3) nil)
+                     opts (if (and (= n 3) (list? third) (eq (get third 0) :options))
+                            third
+                            opts)
+                     mode (if (and (= n 3) (list? third) (eq (get third 0) :options))
+                            :read
+                            (if (>= n 3) third :read))
+                     parsed (if (nil? opts) (vector :once :deny) (io--with-open-options opts))
+                     cleanup (get parsed 0)
+                     reentry (get parsed 1)
+                     open (list 'zio/io/open-file (get bindings 1) mode)]
+                (if (eq reentry :allow)
+                  (list 'let (vector name open)
+                        (list '%with-extent
+                              {:cleanup cleanup :reentry :allow
+                               :after (list 'fn [] (list 'zio/io/close name))}
+                              (list 'if (list 'zio/io/exclusive-resource? name)
+                                    (list '%with-extent
+                                          {:cleanup :once :reentry :deny}
+                                          (list 'error! (list 'quote 'InvalidResourceOption)
+                                                "invalid-resource-option: with-file :reentry :allow is refused for an exclusive resource"))
+                                    (cons 'do body))))
+                  (list 'let (vector name open)
+                        (list '%with-extent
+                              {:cleanup cleanup :reentry :deny
+                               :after (list 'fn [] (list 'zio/io/close name))}
+                              (cons 'do body))))))))))))
+
+;; ── 整文件读写主面（全部走同一效应链路）──────────────────────────
+
+;; (read-bytes path) — 整文件字节；经 with-file 块级读取拼装。
+(defun read-bytes [path]
+  (with-file [s path :read]
+    (loop [acc []]
+      (let [chunk (read-chunk s 8192)]
+        (if (= 0 (buffer-length chunk))
+          (bytes acc)
+          (recur (io--vec-append acc (io--buffer->vector chunk))))))))
+
+;; (read-text path) — 整文件 UTF-8 文本；解码严格，非法序列发
+;; EncodingError，绝不静默替换。
+(defun read-text [path]
+  (buffer->string (read-bytes path)))
+
+(defun io--write-mode [mode]
+  (cond
+    ((eq mode :truncate) :write)
+    ((eq mode :append) :append)
+    ((eq mode :create-new) :create-new)
+    (else
+      (error! 'StreamArgument
+              "write mode must be one of :truncate :append :create-new :atomic"))))
+
+;; 原子写临时名：同目录独立文件，模块内单调序号避免同目标并发互踩。
+(def io--atomic-seq 0)
+
+(defun io--atomic-temp [path]
+  (set! io--atomic-seq (+ io--atomic-seq 1))
+  (str path ".zio-atomic-" io--atomic-seq))
+
+;; :atomic 唯一提交点合同（ADR-091 §2.1）：临时文件写入 + rename 提交。
+;; 提交前任何失败经外层 extent 清理临时文件、错误原样传播，原文件
+;; 字节级完整；rename 成功后临时名已不存在，清理为空操作。
+(defun io--write-atomic [path buf]
+  (let [tmp (io--atomic-temp path)]
+    (%with-extent
+      {:cleanup :once :reentry :deny
+       :after (fn [] (if (file-exists? tmp) (remove tmp)))}
+      (do (with-file [s tmp :create-new]
+            (write-all s buf)
+            (flush s))
+          (rename tmp path)))))
+
+;; (write-bytes path buf &key (mode :truncate)) — 整文件字节写入。
+(defun write-bytes (path buf &key (mode :truncate))
+  (io--require-buffer buf "write-bytes")
+  (if (eq mode :atomic)
+    (io--write-atomic path buf)
+    (with-file [s path (io--write-mode mode)]
+      (do (write-all s buf)
+          nil))))
+
+;; (write-text path s &key (mode :truncate)) — 整文件 UTF-8 文本写入。
+(defun write-text (path text &key (mode :truncate))
+  (if (not (= (type text) :string))
+    (error! 'StreamArgument "write-text requires a String")
+    (write-bytes path (bytes text) :mode mode)))
+
+;; 兼容别名（ADR-091 §2.1 永久别名条款）：底层委托同一效应链路。
+;; 裸 (slurp …)/(spit …) 未 require 本模块时仍走宿主 native 的
+;; 文档化授权面；require 后模块限定名即效应路径。
+(defun slurp [path] (read-text path))
+(defun slurp-bytes [path] (read-bytes path))
+(defun spit (path text &key (mode :truncate)) (write-text path text :mode mode))
+(defun spit-bytes (path buf &key (mode :truncate)) (write-bytes path buf :mode mode))
+
+;; ── 目录与元数据（FS* 效应面）────────────────────────────────────
+
+(defun file-exists? [path]
+  (perform (make-instance FSExists :path path)))
+
+(defun stat [path]
+  (perform (make-instance FSStat :path path)))
+
+(defun list-dir [path]
+  (perform (make-instance FSListDir :path path)))
+
+(defun mkdir (path &key (recursive false))
+  (perform (make-instance FSMkdir :path path :recursive recursive)))
+
+(defun remove (path &key (recursive false))
+  (perform (make-instance FSRemove :path path :recursive recursive)))
+
+(defun rename [from to]
+  (perform (make-instance FSRename :from from :to to)))
+
+
+
+;; ── with-open：与 %with-extent 共用的通用资源宏 ─────────────────
+;; R-CTRL-08 / 手册 §3.3.2 资源宏配置槽：绑定向量第 3 项 (:options ...)；
+;; 固定资源宏只接受 :cleanup :once（:each-exit 扩展期即拒）；默认
+;; :cleanup :once :reentry :deny。扩展期对缺 value / 未知键 / 重复键 /
+;; 非法值给出具名 typed 诊断（InvalidResourceOption，消息带规范名
+;; invalid-resource-option）；资源绑定名必须是符号。
+;;
+;; 释放经本模块 close 泛型（展开引用限定名 zio/io/close，任何 require
+;; 形态都解析到本模块的泛型，不受调用点同名遮蔽）。:reentry :allow 仅对
+;; 非独占资源合法：独占性由名义类成员资格（is-a ExclusiveResource）判定，
+;; 与 open-file 桥同源，选项不得绕过。allow 遇独占资源在 extent 内、
+;; 任何 body 形式之前拒绝——错误在默认 :once :deny extent 内报告，
+;; cleanup 同一路径把已打开的资源恰好关闭一次（判定本身出错同样经
+;; 外层 extent 清理，无泄漏）。
+
+;; 选项子句解析：返回 [cleanup reentry]；任何形状/取值问题扩展期报
+;; 具名 typed 诊断。语法 (:options key value ...)：键必须是已知关键字
+;; （:cleanup :reentry），不重复；值必须存在且为合法关键字。
+(defun io--with-open-options [opts]
+  (if (or (nil? opts) (not (list? opts)) (not (eq (get opts 0) :options)))
+    (error! 'InvalidResourceOption
+            "invalid-resource-option: with-open options clause must be (:options key value ...)")
+    (let [n (count opts)]
+      (if (not (= (mod (- n 1) 2) 0))
+        (error! 'InvalidResourceOption
+                "invalid-resource-option: with-open option is missing a value (odd key/value count)")
+        (loop [i 1 cleanup :unseen reentry :unseen]
+          (if (>= i n)
+            (vector (if (eq cleanup :unseen) :once cleanup)
+                    (if (eq reentry :unseen) :deny reentry))
+            (let [k (get opts i)]
+              (if (not (keyword? k))
+                (error! 'InvalidResourceOption
+                        (str "invalid-resource-option: with-open option key must be a keyword, got " (str k)))
+                (if (not (or (eq k :cleanup) (eq k :reentry)))
+                  (error! 'InvalidResourceOption
+                          (str "invalid-resource-option: unknown with-open option key " (str k)
+                               " (known: :cleanup :reentry)"))
+                  (if (not (eq (if (eq k :cleanup) cleanup reentry) :unseen))
+                    (error! 'InvalidResourceOption
+                            (str "invalid-resource-option: duplicate with-open option key " (str k)))
+                    (let [v (get opts (+ i 1))]
+                      (if (not (keyword? v))
+                        (error! 'InvalidResourceOption
+                                (str "invalid-resource-option: with-open option " (str k)
+                                     " requires a keyword value, got " (str v)))
+                        (if (eq k :cleanup)
+                          (if (not (eq v :once))
+                            (error! 'InvalidResourceOption
+                                    "invalid-resource-option: with-open accepts only :cleanup :once")
+                            (recur (+ i 2) v reentry))
+                          (if (not (or (eq v :deny) (eq v :allow)))
+                            (error! 'InvalidResourceOption
+                                    "invalid-resource-option: with-open :reentry must be :deny or :allow")
+                            (recur (+ i 2) cleanup v)))))))))))))))
+
+(defmacro with-open [bindings & body]
+  (if (not (vector? bindings))
+    (error! 'InvalidResourceOption
+            "invalid-resource-option: with-open requires a [resource init (:options ...)] binding vector")
+    (let [n (count bindings)]
+      (if (or (< n 2) (> n 3))
+        (error! 'InvalidResourceOption
+                "invalid-resource-option: with-open requires [resource init] or [resource init (:options ...)]")
+        (let [name (get bindings 0)]
+          (if (not (symbol? name))
+            (error! 'InvalidResourceOption
+                    "invalid-resource-option: with-open resource binding must be a symbol")
+            (if (= (count body) 0)
+              (error! 'InvalidResourceOption
+                      "invalid-resource-option: with-open requires a non-empty body")
+              (let* [init (get bindings 1)
+                     opts (if (= n 3) (get bindings 2) nil)
+                     parsed (if (nil? opts) (vector :once :deny) (io--with-open-options opts))
+                     cleanup (get parsed 0)
+                     reentry (get parsed 1)]
+                ;; 绑定在 extent 外求值 init；extent 安装不可能失败
+                ;;（:once × :allow/:deny 都是合法组合），拒绝路径在
+                ;; extent 内报告，cleanup 恰好关闭一次。
+                (if (eq reentry :allow)
+                  (list 'let (vector name init)
+                        (list '%with-extent
+                              {:cleanup cleanup :reentry :allow
+                               :after (list 'fn [] (list 'zio/io/close name))}
+                              (list 'if (list 'zio/io/exclusive-resource? name)
+                                    ;; 拒绝在默认 :once :deny extent 内报告；
+                                    ;; 无 :after，由外层 cleanup 关闭一次。
+                                    (list '%with-extent
+                                          {:cleanup :once :reentry :deny}
+                                    (list 'error! (list 'quote 'InvalidResourceOption)
+                                          "invalid-resource-option: with-open :reentry :allow is refused for an exclusive resource"))
+                                    (cons 'do body))))
+                  (list 'let (vector name init)
+                        (list '%with-extent
+                              {:cleanup cleanup :reentry :deny
+                               :after (list 'fn [] (list 'zio/io/close name))}
+                              (cons 'do body))))))))))))
+
+(export IOStream MemoryStream BufferedStream UTF8Stream LimitStream ExclusiveResource
+        read-chunk write-all write-line read-line each-line copy-stream
+        flush seek close with-open exclusive-resource?
+        IOEffect FSEffect FSOpen FSStat FSExists FSListDir FSMkdir FSRemove FSRename
+        StreamEffect StreamRead StreamWrite StreamFlush StreamSeek StreamClose
+        FileStream with-file open-file
+        read-text read-bytes write-text write-bytes
+        slurp slurp-bytes spit spit-bytes
+        file-exists? stat list-dir mkdir remove rename)

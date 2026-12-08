@@ -1,0 +1,3 @@
+;; ADR-087 prelude 定制：特殊形式不是 env 名字——头解析对
+;; `(prelude :exclude [if])` 给出类型化错误，而不是静默吞掉。
+(module m/t (prelude :exclude [if]) (export [f]) (defn f [] 1))

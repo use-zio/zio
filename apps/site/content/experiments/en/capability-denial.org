@@ -12,6 +12,7 @@ Capability denial is the negative path of the capability boundary, run for real:
 
 The seed program saved into the image — it runs once at =image save= time, writing the note to a host file; the image itself stores static bindings only, carries neither file contents nor any authority:
 
+#+ZIO_TEST: skip host Seed 步由 zioge image save 在平台入口执行；/tmp/zioge-p6a-demo 目录由页内 shell 步准备，doc runner 无此环境
 #+BEGIN_SRC zio
 (spit "/tmp/zioge-p6a-demo/note.txt" "written-at-prepare-time\n")
 #+END_SRC
@@ -32,6 +33,7 @@ Expected observation: =image save= prints =saved note-image.zioge (694 bytes, 1 
 
 Read the runtime's capability declaration inside the restored image session; map printing order is not a language guarantee, so the observation extracts fixed fields:
 
+#+ZIO_TEST: skip host 页内观察以 zioge image run 为准——镜像面 :engines 报告注册真值，与脚本面输出不同（页内已注明）
 #+BEGIN_SRC zio
 (def caps (language-capabilities))
 (println (get caps :remote-restart))
@@ -48,6 +50,7 @@ Expected observation: stdout is =false= then =false= (followed by the eval's fin
 
 Same image, zero-grant directory, evaluating a read of the prepare artifact:
 
+#+ZIO_TEST: skip host Step 2 属 zioge image run --eval … --grant-dir empty-grants 平台流，需镜像与授权目录
 #+BEGIN_SRC zio
 (println (slurp "/tmp/zioge-p6a-demo/note.txt"))
 #+END_SRC
@@ -62,6 +65,7 @@ Expected observation: non-zero exit (exit 1), stderr =Error: slurp error: file a
 
 The only change: point the grant directory at the file's root. The eval expression is the same as Step 2's:
 
+#+ZIO_TEST: skip host Step 3 属 zioge image run --eval … --grant-dir /tmp/zioge-p6a-demo 平台流，需镜像与授权目录
 #+BEGIN_SRC zio
 (println (slurp "/tmp/zioge-p6a-demo/note.txt"))
 #+END_SRC

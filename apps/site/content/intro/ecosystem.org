@@ -12,6 +12,7 @@ Zio 不试图重写整个世界：数值、HTTP、机器学习这些领域，复
 
 sidecar 进程跑真实解释器（=python -I=​）：NDJSON 帧协议、进程组隔离、严格 JSON 值映射。任何装进授权解释器的包都能用——numpy、requests、scikit-learn。
 
+#+ZIO_TEST: skip host py/start 需 --app-py-python / --app-py-bridge 双授权的 Python sidecar 宿主
 #+BEGIN_SRC zio
 ;; 需要 --app-py-python / --app-py-bridge 双授权
 (py/start)

@@ -156,3 +156,27 @@ fn loop_recur_still_iterates_after_the_fix() {
         "45",
     );
 }
+
+/// The loop body is ALWAYS evaluated with tail=true (recur legality), so
+/// a body whose exit calls an interpreted Zio function — not a native,
+/// which finishes in place — yields a `TailCall` even when the loop
+/// itself sits in a non-tail position. The loop owns that call: in a
+/// non-tail context it must apply it and return the value. Forwarding
+/// leaked the `TailCall` into the enclosing non-tail consumer, whose
+/// `into_value()` seal panicked the host ("cannot convert TailCall … to
+/// Value") — the face the bootstrap compiler hit raising the
+/// `%with-extent` unknown-option diagnostic from its parse loop.
+#[test]
+fn loop_exit_call_to_interpreted_function_returns_value_in_non_tail_position() {
+    let (ctx, _io) = context();
+    assert_faces_value(
+        &ctx,
+        "(defn g [x] (* x 2)) (let [r (loop [i 0] (if (< i 1) (recur (+ i 1)) (g 21)))] r)",
+        "42",
+    );
+    assert_faces_value(
+        &ctx,
+        "(let [r (loop [i 0] (if (< i 1) (recur (+ i 1)) ((fn [] 21))))] [r 9])",
+        "[21 9]",
+    );
+}

@@ -129,7 +129,15 @@ pub trait ModuleRegistry {
     /// requires of a defining module — including self-reference — are
     /// typed errors. Engines without the tracking simply never report a
     /// defining module.
-    fn begin_module_definition(&self, _name: &[String]) {}
+    ///
+    /// ADR-087 D4.5 热重载边界: this entry is also the re-registration
+    /// gate. It runs BEFORE the new body (and its header requires)
+    /// evaluate, so a refused same-name re-definition leaves no side
+    /// effects. The default allows every definition; hosts that own a
+    /// real module table enforce the production refusal themselves.
+    fn begin_module_definition(&self, _name: &[String]) -> Result<(), EvalError> {
+        Ok(())
+    }
     fn end_module_definition(&self, _name: &[String]) {}
     fn is_module_defining(&self, _name: &[String]) -> bool {
         false
@@ -149,6 +157,34 @@ pub trait ModuleRegistry {
     fn current_package(&self) -> Option<Gc<crate::zos::package::Package>> {
         None
     }
+    /// The foreign-module require loader seam (ADR-087 D4.3/D6), when
+    /// the host armed one. `None` refuses every foreign require by
+    /// name — foreign code never resolves through the module roots or
+    /// the package graph's Zio packs, and there is no fallback.
+    fn call_foreign_loader(
+        &self,
+        _query: &ForeignRequireQuery,
+    ) -> Option<Result<Module, EvalError>> {
+        None
+    }
+
+    /// The package-aware require loader seam (ADR-087 D4/D5), when the
+    /// host assembled a package graph. `None` keeps the legacy
+    /// name-based resolution and its refusal of relative/self paths.
+    fn call_path_loader(
+        &self,
+        _query: &PathRequireQuery,
+    ) -> Option<Result<Module, EvalError>> {
+        None
+    }
+
+
+    /// Whether this context evaluates the body of a module file the
+    /// loader loaded from disk (ADR-087 D4). Only such a context
+    /// resolves package-relative requires.
+    fn is_module_file(&self) -> bool {
+        false
+    }
     fn set_current_package(&self, _pkg: Option<Gc<crate::zos::package::Package>>) {}
 }
 
@@ -160,6 +196,40 @@ pub trait ModuleRegistry {
 /// ADR-005 split: embedders can implement `EvalRuntime` alone when modules
 /// are not needed; CLI and ZOS scenarios implement all three traits.
 pub trait EvalEngine: EvalRuntime + ModuleRegistry {
+    /// The installed root IO handler (ADR-091 §3.1), if the host assembled
+    /// one. The effect dispatch's no-clause fallback consults it after the
+    /// language handler chain and the scheduler fallback decline; `None`
+    /// fails closed with the typed unhandled-effect error.
+    fn root_io_handler(&self) -> Option<Value> {
+        None
+    }
+    /// The live host stream behind a minted handle identity, if THIS
+    /// engine's context opened it (ADR-091 §3.2). The root handler's
+    /// bridge resolves `FileStream` handles through here, so ownership
+    /// follows the context that opened the stream: forged values,
+    /// foreign-context handles and closed handles all read `None` and
+    /// refuse typed. Default `None` — engines without a context-owned
+    /// registry have no host stream face.
+    fn host_stream(&self, _identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
+        None
+    }
+    /// Register a stream under a minted handle identity (the open path).
+    fn host_stream_put(&self, _identity: u64, _stream: Arc<dyn crate::io::HostStream>) {}
+    /// Take a stream out of the registry (the close path).
+    fn host_stream_take(&self, _identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
+        None
+    }
+    /// ADR-091 §3.1 lazy-once root IO assembly: consulted by the
+    /// dispatch's no-clause fallback when `root_io_handler()` is `None`.
+    /// The unmatched op value lets the assembler judge — from the
+    /// loader's committed module identity and the module env's committed
+    /// class objects, never user bindings or bare names — whether this
+    /// is a real IO op worth assembling for. Default `Ok(None)`: the
+    /// typed unhandled-effect refusal stands.
+    fn assemble_root_io_handler(&self, _op: &Value) -> Result<Option<Value>, EvalError> {
+        Ok(None)
+    }
+
     /// Whether an armed pause request is due for capture right now
     /// (WP-06 slice 3, ADR-032) — the per-instruction poll half of the
     /// dispatch checkpoint, split out of the AR-09 fused `tick` by the
@@ -252,10 +322,97 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     fn find_restart(&self, _name: &str) -> Result<Value, EvalError> {
         Ok(Value::Nil)
     }
+
+    // ── dynamic Layer activation chain (ADR-089 决定 2) ──
+
+    /// The active layer snapshot, if any layer increment is open.
+    /// Engines without layer support return `None` — the layer-free
+    /// base dispatch path.
+    fn active_layers(&self) -> Option<std::rc::Rc<crate::zos::layer::ActiveLayers>> {
+        None
+    }
+
+    /// Push one `with-layers` / `without-layers` increment for the
+    /// dynamic extent of its body. Engines without layer support ignore
+    /// the frame.
+    fn push_layer_frame(&self, _frame: crate::zos::layer::LayerFrame) {}
+
+    /// Pop the innermost layer increment when the body exits, on every
+    /// exit path.
+    fn pop_layer_frame(&self) {}
+
+    // ── host-only default tag-handler registry (ADR-090 §2.1) ──
+
+    /// The host-installed default tag handler for a raw foreign block
+    /// tag (`#js<…>#`), consulted by the compiler's `%raw-block` seam
+    /// only after every lexical `with-syntax` / `with-assembly` frame
+    /// missed. Engines without a host assembly return `None` — the
+    /// unassembled-tag typed refusal stands. The registry is written
+    /// only through the host's Rust API
+    /// ([`EvalContext::set_tag_default`]); no native binding reaches
+    /// it, so a program can never forge an implicit global default by
+    /// defining a same-named function.
+    fn tag_default(&self, _tag: &str) -> Option<Value> {
+        None
+    }
 }
+
+/// ADR-087 D4/D5: the query a package-aware require loader answers.
+/// The name-based [`ModuleLoader`] sees only segmented module names; a
+/// v1 require spec path carries package-relative (`./util`), root
+/// anchored (`self/config`) and version-suffixed (`vendor/http/client@2`)
+/// spellings whose resolution needs the requiring context.
+pub struct PathRequireQuery {
+    /// The v1 require path exactly as written.
+    pub path: String,
+    /// Directory of the source whose body is requiring, when the host
+    /// named one.
+    pub source_dir: Option<std::path::PathBuf>,
+    /// Whether this context evaluates a module file the loader loaded
+    /// from disk. Package-relative requires are a module-file
+    /// capability: inline forms and scripts never resolve one.
+    pub file_backed: bool,
+    /// The requiring environment; a loaded module's env hangs off it.
+    pub parent_env: Gc<Env>,
+}
+
+/// ADR-087 D4.3/D6: the query a foreign-module require loader answers.
+/// A `#js"lodash-es"` specifier reads as the node
+/// `(%foreign-module :js "lodash-es")`; a require spec whose head
+/// carries it is a vendored foreign dependency the host runtime
+/// executes. Resolution is never the reader's or the evaluator's
+/// business: the loader the host armed owns the lock identity, the
+/// artifact digest, the launcher grant and the engine.
+pub struct ForeignRequireQuery {
+    /// The ecosystem tag: `js` for `#js"…"`.
+    pub ecosystem: String,
+    /// The package name exactly as written, scope included (`@scope/kit`).
+    pub package: String,
+    /// The requiring environment; the foreign module's bindings install
+    /// into a child of it.
+    pub parent_env: Gc<Env>,
+    /// ADR-087 D4.3: the require specifier exactly as written, for
+    /// error messages (`#js"lodash-es"`).
+    pub specifier: String,
+}
+
+/// Type for the injectable foreign-module require loader (ADR-087 D4.3).
+pub type ForeignModuleLoader = dyn Fn(&ForeignRequireQuery) -> Result<Module, EvalError>;
+
+/// Type for the injectable package-aware require loader (ADR-087 D4).
+pub type PathModuleLoader = dyn Fn(&PathRequireQuery) -> Result<Module, EvalError>;
 
 /// Type for the injectable module loader function.
 pub type ModuleLoader = dyn Fn(&[String], &str, &Gc<Env>) -> Result<Module, EvalError>;
+
+/// ADR-091 §3.1: resolution-only probe over the granted module roots,
+/// armed by the same assembly that installs the name loader.
+/// `Ok(false)` is ONLY the exact module's canonical not-found; every
+/// other refusal (outside the roots, invalid name, IO failure) is
+/// `Err`. The root-IO installer gates its documented no-library
+/// fallback on it — the probe never reads, evaluates or registers
+/// anything, so real failures never fold into not-found.
+pub type RootModuleResolver = dyn Fn(&[String]) -> Result<bool, EvalError>;
 
 /// Evaluation context — holds all mutable state needed during eval.
 pub struct EvalContext {
@@ -269,6 +426,30 @@ pub struct EvalContext {
     pub compiler_env: Gc<Env>,
     pub modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     pub loader: std::cell::RefCell<Option<Box<ModuleLoader>>>,
+    /// Foreign-module loader (foreign syntax DSL requires); installed by
+    /// the host, consulted when the path loader has no binding.
+    pub foreign_loader: std::cell::RefCell<Option<Box<ForeignModuleLoader>>>,
+    /// Package-aware require loader (ADR-087 D4/D5); installed only by
+    /// an assembly that built a package graph. Absent keeps the legacy
+    /// name-based loader and its refusals of relative/self paths.
+    pub path_loader: std::cell::RefCell<Option<Box<PathModuleLoader>>>,
+    /// ADR-091 §3.1: the resolution-only module probe (see
+    /// [`RootModuleResolver`]), armed beside the name loader. Absent:
+    /// the root-IO installer treats every load error as real — it never
+    /// guesses a fallback.
+    pub root_resolver: std::cell::RefCell<Option<Box<RootModuleResolver>>>,
+    /// Whether this context evaluates the body of a module file the
+    /// loader loaded from disk (ADR-087 D4). Package-relative requires
+    /// are a module-file capability.
+    pub module_file: std::cell::Cell<bool>,
+    /// ADR-087 D4.5 热重载边界: whether same-name module re-registration
+    /// is allowed in this run. Production by default — a repeated
+    /// registration is refused before the new body runs. A development
+    /// launcher (REPL, `--watch`) opts in. Loader-created module-file
+    /// contexts are exempt regardless: the loader, not this gate, owns
+    /// identity dedup, and distinct locked identities (pack majors)
+    /// legitimately re-enter their written module name.
+    pub dev_module_reload: std::cell::Cell<bool>,
     pub io: Arc<dyn crate::io::IoHost>,
     /// Registry of parsed sources; spans from eval errors resolve here.
     pub source_map: Arc<crate::span::SourceMap>,
@@ -312,6 +493,47 @@ pub struct EvalContext {
     /// state the run envelope reports, and `require`/`import` never
     /// adds to it (decision 5).
     capabilities: std::cell::RefCell<CapabilitySet>,
+    /// ADR-089 决定 2: the dynamic Layer activation chain
+    /// (`with-layers` / `without-layers` increments, outermost first)
+    /// and the folded active-layer snapshot recomputed on every
+    /// push/pop. Never a thread-local "current layer" global: the state
+    /// lives on the evaluation context and is read through the engine
+    /// handle at dispatch time, so GC, fibers, pauses and exception
+    /// re-entry see one consistent snapshot.
+    pub layer_frames: std::cell::RefCell<Vec<crate::zos::layer::LayerFrame>>,
+    pub active_layers: std::cell::RefCell<Option<std::rc::Rc<crate::zos::layer::ActiveLayers>>>,
+    /// ADR-091 §3.2: the host stream handles opened by THIS context,
+    /// keyed by the minted opaque handle object's run identity. The
+    /// only reader is the root handler's bridge, which resolves a
+    /// `FileStream`'s `:handle` through the CURRENT context's registry —
+    /// so a handle is a capability: a forged or foreign-context handle
+    /// value has no entry here and refuses typed. Dropping the context
+    /// drops the registry, and with it every still-open stream (the
+    /// OS descriptor closes / the buffer commits on drop) — the
+    /// context-exit release path.
+    host_streams:
+        std::cell::RefCell<std::collections::HashMap<u64, Arc<dyn crate::io::HostStream>>>,
+    /// ADR-091 §3.1: the installed root-level `HostIOHandler` value.
+    /// Set by `crate::hostio::install_root_io_handler` (eager launchers)
+    /// or by the lazy-once `ensure_root_io_handler` on the first
+    /// unmatched real IO op (the script-run launcher defers — a normal
+    /// run never pays the full-library load it never uses); the effect
+    /// dispatch's no-clause fallback consults it after the language
+    /// handler chain and the scheduler fallback decline. Absent: every
+    /// FS/stream `perform` refuses with the typed unhandled-effect
+    /// error — no implicit backend.
+    root_io_handler: std::cell::RefCell<Option<Value>>,
+    /// ADR-091 §3.1 lazy-once assembly: a REAL failure of the one
+    /// assembly attempt, cached so later unmatched IO ops re-raise the
+    /// same error instead of re-running an expensive broken load.
+    /// `Ok(None)` outcomes never latch.
+    root_io_failure: std::cell::RefCell<Option<EvalError>>,
+    /// ADR-090 §2.1 模块默认装配: host-installed default tag handlers
+    /// for raw foreign blocks, keyed by tag. Written only through the
+    /// host-only [`EvalContext::set_tag_default`] — never from a native
+    /// binding or Zio code — so the default is exactly what the host
+    /// assembled, never a program-minted env name.
+    pub(crate) tag_defaults: std::cell::RefCell<std::collections::BTreeMap<String, Value>>,
 }
 
 impl EvalContext {
@@ -330,6 +552,12 @@ impl EvalContext {
             env,
             modules: std::rc::Rc::new(std::cell::RefCell::new(ModuleTable::new())),
             loader: std::cell::RefCell::new(None),
+            path_loader: std::cell::RefCell::new(None),
+            root_resolver: std::cell::RefCell::new(None),
+            root_io_failure: std::cell::RefCell::new(None),
+            foreign_loader: std::cell::RefCell::new(None),
+            module_file: std::cell::Cell::new(false),
+            dev_module_reload: std::cell::Cell::new(false),
             io,
             source_map,
             source_dir: std::cell::RefCell::new(None),
@@ -337,9 +565,14 @@ impl EvalContext {
             observation: crate::observer::Observation::default(),
             handler_frames: std::cell::RefCell::new(Vec::new()),
             restart_frames: std::cell::RefCell::new(Vec::new()),
+            layer_frames: std::cell::RefCell::new(Vec::new()),
+            active_layers: std::cell::RefCell::new(None),
             installed_bundle_names: std::cell::RefCell::new(Vec::new()),
             current_package: std::cell::RefCell::new(None),
             capabilities: std::cell::RefCell::new(CapabilitySet::empty()),
+            root_io_handler: std::cell::RefCell::new(None),
+            host_streams: std::cell::RefCell::new(std::collections::HashMap::new()),
+            tag_defaults: std::cell::RefCell::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -349,10 +582,103 @@ impl EvalContext {
         self.capabilities.borrow().clone()
     }
 
+    /// ADR-089 决定 2: re-fold the activation chain into the active
+    /// layer snapshot. Runs on every push/pop — never per dispatch — so
+    /// a layer-free program interns nothing and a layered one reads a
+    /// frozen `Rc` per call.
+    pub(crate) fn refresh_active_layers(&self) {
+        *self.active_layers.borrow_mut() =
+            crate::zos::layer::snapshot(&self.layer_frames.borrow());
+    }
+
     /// Replace the granted set. Only a launcher calls this: candidate
     /// code, modules, and macros have no path to it (decision 5).
     pub fn set_capabilities(&self, capabilities: CapabilitySet) {
         *self.capabilities.borrow_mut() = capabilities;
+    }
+    /// ADR-090 §2.1: install the host's default tag handler for a raw
+    /// foreign block tag. Host-only: the embedding runtime calls this
+    /// once per registered backend (e.g. the native JS engine); no
+    /// native binding reaches it, so a program cannot mint its own
+    /// default. The handler is a function value the `%raw-block` seam
+    /// applies at compile time after every lexical frame missed.
+    pub fn set_tag_default(&self, tag: impl Into<String>, handler: Value) {
+        self.tag_defaults.borrow_mut().insert(tag.into(), handler);
+    }
+    /// ADR-087 D4.5: opt this run into same-name module re-registration
+    /// (hot reload). Only a development launcher (REPL, `--watch`) calls
+    /// this; script and application contexts keep the production refusal.
+    pub fn set_dev_module_reload(&self, allowed: bool) {
+        self.dev_module_reload.set(allowed);
+    }
+
+    /// Install the root-level IO handler (ADR-091 §3.1). Only the
+    /// launcher's host assembly calls this — user code has no path to
+    /// the slot, so every FS/stream operation still reaches the host
+    /// substrate through `perform` only.
+    pub fn set_root_io_handler(&self, handler: Value) {
+        *self.root_io_handler.borrow_mut() = Some(handler);
+    }
+
+    /// The installed root IO handler, if any (ADR-091 §3.1). Read by
+    /// the effect dispatch's no-clause fallback.
+    pub fn root_io_handler(&self) -> Option<Value> {
+        self.root_io_handler.borrow().clone()
+    }
+    /// ADR-091 §3.1 lazy-once assembly: cache a REAL assembly failure.
+    /// Only `hostio::ensure_root_io_handler` writes this.
+    pub(crate) fn cache_root_io_failure(&self, error: EvalError) {
+        *self.root_io_failure.borrow_mut() = Some(error);
+    }
+
+    /// ADR-091 §3.1 lazy-once assembly: the cached real failure, if the
+    /// one attempt already failed. Later unmatched IO ops re-raise it —
+    /// never a second expensive load.
+    pub(crate) fn root_io_failure(&self) -> Option<EvalError> {
+        self.root_io_failure.borrow().clone()
+    }
+
+
+    /// Register a host stream under a minted handle object's identity
+    /// (ADR-091 §3.2). Only the root handler's bridge calls this.
+    pub fn host_stream_put(&self, identity: u64, stream: Arc<dyn crate::io::HostStream>) {
+        self.host_streams.borrow_mut().insert(identity, stream);
+    }
+
+    /// The live stream behind a handle identity, if THIS context opened
+    /// it. `None` for forged values, foreign-context handles and handles
+    /// already taken by close — all refuse typed at the bridge.
+    pub fn host_stream(&self, identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
+        self.host_streams.borrow().get(&identity).cloned()
+    }
+
+    /// Take a stream out of the registry (the close path). Idempotent:
+    /// an already-taken identity returns `None` and closes nothing.
+    pub fn host_stream_take(&self, identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
+        self.host_streams.borrow_mut().remove(&identity)
+    }
+
+    pub fn with_io(env: Gc<Env>, io: Arc<dyn crate::io::IoHost>) -> Self {
+        Self::build(env, io, Arc::new(crate::span::SourceMap::new()))
+    }
+
+    /// Install the package-aware require loader (ADR-087 D4/D5). Only
+    /// an assembly that built a package graph calls this; without it
+    /// `require` keeps the legacy name-based loader and its refusals.
+    pub fn set_path_loader(&self, loader: Box<PathModuleLoader>) {
+        *self.path_loader.borrow_mut() = Some(loader);
+    }
+
+    /// Arm the foreign-module require loader (ADR-087 D4.3/D6). Only a
+    /// host that owns the vendored foreign runtime calls this; without
+    /// it every foreign require refuses by name.
+    pub fn set_foreign_loader(&self, loader: Box<ForeignModuleLoader>) {
+        *self.foreign_loader.borrow_mut() = Some(loader);
+    }
+
+    /// Whether a package graph is assembled for this context.
+    pub fn has_path_loader(&self) -> bool {
+        self.path_loader.borrow().is_some()
     }
 
     /// Whether `bit` is granted. The query a capability-gated binding
@@ -418,9 +744,6 @@ impl EvalContext {
         }
     }
 
-    pub fn with_io(env: Gc<Env>, io: Arc<dyn crate::io::IoHost>) -> Self {
-        Self::build(env, io, Arc::new(crate::span::SourceMap::new()))
-    }
 
     /// Full assembly: loader, I/O, and the SourceMap a nested module
     /// registers its own source into, so every span — script, REPL input,

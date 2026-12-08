@@ -188,22 +188,32 @@ fn exact_division_and_floor_remainder_hold() {
 fn int_float_ordering_at_i64_edges() {
     // 9223372036854775806.0 rounds to 2^63 in f64, so the integer on
     // the left is strictly smaller; -9223372036854775807.0 rounds to
-    // -2^63, so ordering sees it as equal to i64::MIN. `=` is the
-    // CROSS-TYPE numeric equality (ADR-053, CL semantics): an integer
-    // equals the float that carries the same number; the ordering
-    // operators are the numeric comparison.
+    // -2^63, so ordering sees it as equal to i64::MIN. The ordering
+    // operators stay numeric across tower levels (ADR-053 决定 2);
+    // `=` is the structural equivalence (ADR-087 决定 3) — exact and
+    // float are different levels, so even a float carrying the same
+    // value is not `=`. The cross-type question is `==`'s, which
+    // compares the true mathematical values.
     for (source, expected) in [
         ("(> 9223372036854775807 9223372036854775806.0)", "false"),
         ("(< 9223372036854775807 9223372036854775806.0)", "true"),
         ("(<= -9223372036854775808 -9223372036854775807.0)", "true"),
         ("(< -9223372036854775808 -9223372036854775807.0)", "false"),
-        // Cross-type numeric equality: the float must carry the SAME
-        // number. 2^53+1 has no exact float, so the pair differs.
-        ("(= -9223372036854775808 -9223372036854775808.0)", "true"),
+        // `=` is structural within a level; the exact/inexact boundary
+        // answers false at every width, including the float that
+        // carries the same number.
+        ("(= -9223372036854775808 -9223372036854775808.0)", "false"),
         ("(= 9007199254740993 9007199254740993.0)", "false"),
         ("(= (+ 9007199254740992 1) 9007199254740992.0)", "false"),
-        ("(= 2 2.0)", "true"),
+        ("(= 2 2.0)", "false"),
         ("(= 2.0 2.0)", "true"),
+        // `==` crosses the boundary by true value: 2.0 is exactly 2,
+        // 2^53+1 has no exact float, and -2^63 IS exactly i64::MIN —
+        // the same fact the ordering cases above pin (<= true, < false).
+        ("(== 2 2.0)", "true"),
+        ("(== 9007199254740993 9007199254740993.0)", "false"),
+        ("(== (+ 9007199254740992 1) 9007199254740992.0)", "false"),
+        ("(== -9223372036854775808 -9223372036854775808.0)", "true"),
     ] {
         let value = run(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
         assert_eq!(value.to_string(), expected, "{source}");

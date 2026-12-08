@@ -253,9 +253,11 @@ for (const exp of zhExperiments) {
   contains(conceptId, `experiment/${exp.id}`);
 }
 
-// 旧路由的星图入口（逐项可达）。
-addNode({ id: 'roadmap-page', kind: 'page', module: 'lang-intro', title: '能力路线', summary: '语言与环境的阶段规划与特性状态。', route: '/roadmap/' });
+// 旧路由与核心功能页的星图入口（逐项可达）。
+addNode({ id: 'roadmap-page', kind: 'page', module: 'lang-intro', title: '特性地图与进度', summary: '按落地页结构精简的核心特性地图、ADR 定案与真实实现进度。', route: '/roadmap/' });
 contains('lang-intro', 'roadmap-page');
+addNode({ id: 'benchmark-page', kind: 'page', module: 'lang-intro', title: '性能基准', summary: 'Release 实测执行性能：跨语言冷进程对照、热 VM 分项与续体捕获成本。', route: '/benchmarks/' });
+contains('lang-intro', 'benchmark-page');
 addNode({ id: 'agent-page', kind: 'page', module: 'apps', title: 'Agent 场景', summary: '把 Zio 用作 Agent 执行与探索环境的场景与入口。', route: '/agent/' });
 contains('apps', 'agent-page');
 addNode({ id: 'download-page', kind: 'page', module: 'apps', title: '下载', summary: 'CLI 与各平台发行物的获取方式。', route: '/download/' });

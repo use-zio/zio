@@ -75,7 +75,7 @@ ZOS 属于语言核心，但其高层策略可以由 Zio 实现；属于核心�
 
 - *L1 一等类型代数与行为协议*：类型描述符（名义类、=defprotocol=/=satisfies?=、=Or=/=?=/=And=/=OneOf=/=Vector=/=MapShape=/=Fn=/=Where= 精化谓词）均为一等 ZOS 对象，统一服务 =defclass :type=、FFI 边界、=Transferable= 跨线程守门与元数据自描述。
 - *L2 零侵入渐进静态分析*：通过模块头 =(typecheck :off|:warn|:strict)= / =(safety :strict|:boundary|:trust)=、顶层及函数/=let=/=let*=/=loop= 块首统一 =declare=（遵循 Lisp-2 =#'=）与表达式级 =(the T expr)= 实现渐进检查，配备 Occurrence Typing 谓词窄化、可选 =:effects= 效应闭环核对（未声明默认放行）以及不可变持久化容器的 O(1) 类型证人缓存。
-- *L3 编译器类型特化*：向字节码 VM 与 M4（C/QBE/WASM）原生后端提供局部数值拆箱（溢出安全提升 =BigInt=）、结合 [[file:adrs.org::#adr-089][ADR-089]] 快路径位图的精确类槽直读与单态去虚化依据。
+- *L3 编译器类型特化*：向字节码 VM 与 M4（C/QBE/WASM）原生后端提供局部数值拆箱（严格保持 [[file:spec/03-numbers.org][R-NUM-03]] / [[file:adrs.org][ADR-028]] 溢出类型化错误语义等价，不回绕亦不擅自改语义）、消费 [[file:adrs.org::#adr-089][ADR-089]] 完整分派失效合同的精确类槽直读与单态去虚化依据。
 
 * Zio 实现与可信内核
 

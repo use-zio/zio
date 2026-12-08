@@ -166,32 +166,280 @@ fn cyclic_environment_terminates_with_mutual_refs() {
 }
 
 #[test]
-fn zos_identity_shares_but_anonymous_instances_clone() {
+fn every_instance_is_one_node_and_an_alias_shares_it() {
+    // ADR-087 决定 3: every instance carries a unique identity, so a
+    // live instance is exactly one graph node however many roots reach
+    // it, and an alias of that instance is the SAME node.
     let class = zio_core::gc::Gc::new(zio_core::zos::object::Class {
         version: None,
         name: "Box".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
         cpl: vec!["Box".into()],
+        shared: Default::default(),
         doc: Default::default(),
+        metaclass: Default::default(),
     });
-    let mut shared = zio_core::value::ZosInstance::new(class.clone());
-    shared.header.identity = Some(7);
-    let mut twin = zio_core::value::ZosInstance::new(class.clone());
-    twin.header.identity = Some(7);
-    let anonymous = zio_core::value::ZosInstance::new(class);
-    let image = encode(&[
-        Value::object(Box::new(shared)),
-        Value::object(Box::new(twin)),
-        Value::object(Box::new(anonymous.clone())),
-        Value::object(Box::new(anonymous)),
-    ]);
+    let first = zio_core::value::ZosInstance::new(class.clone());
+    let second = zio_core::value::ZosInstance::new(class);
+    let first_value = Value::object(Box::new(first));
+    let alias = first_value.clone();
+    let image = encode(&[first_value, alias, Value::object(Box::new(second))]);
     let objects: Vec<_> = image
         .nodes
         .iter()
         .filter(|n| n.kind == "instance")
         .collect();
-    assert_eq!(objects.len(), 3, "identity 7 interns; anonymous clones");
+    assert_eq!(
+        objects.len(),
+        2,
+        "the alias shares the first instance's node; the second instance is its own"
+    );
+}
+
+#[test]
+fn a_restored_instance_is_a_fresh_object_with_the_saved_label() {
+    // The id an image records is the object's PERSISTENT label (its
+    // name across runs). The run identity is always fresh, so two
+    // restores of one image are two distinct live objects — while the
+    // aliases inside one image share one node.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "identity.zio",
+        "(defclass Box () ((n :init 1)))\n\
+         (def b (make-instance 'Box))\n\
+         (set-slot! b :n 5)\n\
+         [b b]",
+    )
+    .expect("roots");
+    let Value::Vector(items) = &roots else {
+        panic!("expected a vector of roots");
+    };
+    assert!(
+        same_object(&items[0], &items[1]),
+        "the two roots are the same live object"
+    );
+    let image = encode(&[items[0].clone()]);
+    let instances: Vec<_> = image
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "instance")
+        .collect();
+    assert_eq!(instances.len(), 1, "the alias shares one node");
+
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    let ctx3 = context();
+    let restored_again =
+        restore::restore_image(&ctx3, &image, &ImageLimits::default()).expect("restore again");
+    assert!(
+        !same_object(&restored[0], &restored_again[0]),
+        "two restores are two distinct live objects"
+    );
+    let Value::Object(cell) = &restored[0] else {
+        panic!("expected an object");
+    };
+    let instance = cell
+        .inner()
+        .as_any()
+        .downcast_ref::<zio_core::value::ZosInstance>()
+        .expect("an instance");
+    assert_eq!(
+        instance.header.persistent_id,
+        instances[0].payload["identity"].as_u64(),
+        "the persistent label survives the round trip"
+    );
+}
+
+#[test]
+fn a_restored_graph_keeps_its_aliases_values_and_shared_slots() {
+    // The restore must reproduce what the save recorded: the two roots
+    // are the SAME live object again, the written instance slot value
+    // survives, and the class-shared value survives.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "graph.zio",
+        "(defclass Counter () ((n :init 1) (total :init 0 :scope :class)))\n\
+         (def c (make-instance 'Counter))\n\
+         (set-slot! c :n 5)\n\
+         (set-slot! c :total 9)\n\
+         [c c]",
+    )
+    .expect("roots");
+    let Value::Vector(items) = &roots else {
+        panic!("expected a vector of roots");
+    };
+    // TWO roots into the graph — the alias must survive the round trip.
+    let image = encode(&[items[0].clone(), items[1].clone()]);
+    let instances: Vec<_> = image
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "instance")
+        .collect();
+    assert_eq!(instances.len(), 1, "the alias shares one node");
+
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    assert_eq!(restored.len(), 2, "both roots came back");
+    assert!(
+        same_object(&restored[0], &restored[1]),
+        "the two restored roots are the same live object"
+    );
+    let instance = instance_of(&restored[0]);
+    assert_eq!(
+        instance.slots.borrow().get("n"),
+        Some(&Value::Integer(5)),
+        "the written instance slot value survived"
+    );
+    // The class-shared value lives on the class node, not the instance.
+    let shared = instance.header.class.shared.borrow().get("total").cloned();
+    assert_eq!(
+        shared,
+        Some(Value::Integer(9)),
+        "the class-shared value survived"
+    );
+}
+
+#[test]
+fn a_self_referencing_instance_survives_the_round_trip() {
+    // `(set-slot! b :next b)` closes a cycle through the instance's own
+    // slots. The image must record it and the restore must rebuild it —
+    // not produce an image the restore cannot open.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "cycle.zio",
+        "(defclass Node () ((next :init 0)))\n\
+         (def b (make-instance 'Node))\n\
+         (set-slot! b :next b)\n\
+         b",
+    )
+    .expect("roots");
+    let image = encode(&[roots.clone()]);
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    let instance = instance_of(&restored[0]);
+    let next = instance.slots.borrow().get("next").cloned();
+    assert!(
+        matches!(&next, Some(Value::Object(cell))
+        if zio_core::gc::ptr_eq(cell, match &restored[0] {
+            Value::Object(cell) => cell,
+            _ => unreachable!(),
+        })),
+        "the restored instance points at itself"
+    );
+}
+
+#[test]
+fn a_class_shared_slot_may_hold_an_instance_of_that_class() {
+    // Class → Instance → Class: the shared storage holds an instance of
+    // the very class that owns it.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "classcycle.zio",
+        "(defclass Holder () ((self :scope :class :arg :self)))\n\
+         (def h (make-instance 'Holder :self (make-instance 'Holder)))\n\
+         h",
+    )
+    .expect("roots");
+    let image = encode(&[roots.clone()]);
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    let instance = instance_of(&restored[0]);
+    let held = instance.header.class.shared.borrow().get("self").cloned();
+    assert!(
+        matches!(&held, Some(Value::Object(_))),
+        "the shared storage still holds an instance: {held:?}"
+    );
+}
+
+#[test]
+fn encoding_the_same_live_graph_twice_produces_the_same_image() {
+    // The node numbers follow the encoding order, so the order must be
+    // deterministic — the class-shared map is sorted by slot name for
+    // exactly this reason.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "determinism.zio",
+        "(defclass Multi () ((a :init 1 :scope :class) (b :init 2 :scope :class)\n\
+                           (c :init 3 :scope :class)))\n\
+         (def m (make-instance 'Multi))\n\
+         m",
+    )
+    .expect("roots");
+    let first = encode(&[roots.clone()]).canonical().expect("canonical");
+    let second = encode(&[roots.clone()]).canonical().expect("canonical");
+    assert_eq!(first, second, "the same live graph encodes identically");
+}
+
+/// The instance behind an object value.
+fn instance_of(value: &Value) -> &zio_core::value::ZosInstance {
+    let Value::Object(cell) = value else {
+        panic!("expected an object");
+    };
+    cell.inner()
+        .as_any()
+        .downcast_ref::<zio_core::value::ZosInstance>()
+        .expect("an instance")
+}
+
+/// Whether two values are the same live object (ADR-087 决定 3: the
+/// run identity is what makes an object the object it is).
+fn same_object(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(a), Value::Object(b)) => zio_core::gc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+#[test]
+fn restored_generic_functions_keep_their_distinct_identities() {
+    // `GFObject::new` mints a unique identity. A restore must do the
+    // same: two distinct generic functions of the same class must not
+    // collapse into one equality/hash key.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "gfs.zio",
+        "(defgeneric one (x))\n\
+         (defgeneric two (x))\n\
+         [#'one #'two]",
+    )
+    .expect("roots");
+    let Value::Vector(items) = &roots else {
+        panic!("expected a vector of roots");
+    };
+    assert!(
+        !same_object(&items[0], &items[1]),
+        "two live GFs are distinct"
+    );
+    let image = encode(&[items[0].clone(), items[1].clone()]);
+    let nodes: Vec<_> = image
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "generic-function")
+        .collect();
+    assert_eq!(nodes.len(), 2, "two GFs are two graph nodes");
+
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    assert_eq!(restored.len(), 2);
+    assert!(
+        !same_object(&restored[0], &restored[1]),
+        "two restored GFs are distinct live objects"
+    );
+    assert_ne!(
+        restored[0], restored[1],
+        "the GF identity is part of its equality — they must not compare equal"
+    );
+    let mut keys = std::collections::HashSet::new();
+    keys.insert(restored[0].clone());
+    keys.insert(restored[1].clone());
+    assert_eq!(keys.len(), 2, "two restored GFs are two hash keys");
 }
 
 #[test]
@@ -459,8 +707,16 @@ fn module_exports_survive_the_round_trip() {
     )
     .expect("module");
     let image = save::save_image(&ctx1, &[], &ImageLimits::default()).expect("save");
-    assert_eq!(image.modules.len(), 1, "module table travels");
-    assert_eq!(image.modules[0].exports, vec!["answer".to_string()]);
+    // The image walks the whole loaded module table, so the bootstrap's
+    // `zio/core` prelude module rides along with `session` — expected
+    // graph, not a failure. The user record is addressed by NAME.
+    let session = image
+        .modules
+        .iter()
+        .filter(|record| record.name == "session")
+        .collect::<Vec<_>>();
+    assert_eq!(session.len(), 1, "exactly one `session` record travels");
+    assert_eq!(session[0].exports, vec!["answer".to_string()]);
     let ctx2 = context();
     restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
     let exported = ctx2
@@ -638,4 +894,238 @@ fn save_is_deterministic_across_runs() {
         .canonical()
         .expect("canonical");
     assert_eq!(first, second);
+}
+
+// ── ADR-089: the metaclass closure in the image ───────────────────
+
+#[test]
+fn a_class_records_its_metaclass_and_the_closure_survives_the_round_trip() {
+    // The metaclass is part of the class's identity: the image records
+    // the chain Widget → MC → StandardClass → (itself) as class refs,
+    // and a restore keeps the dispatch going through MC.
+    let ctx = context();
+    let roots = bootstrap::eval_source(
+        &ctx,
+        "meta.zio",
+        "(defclass MC (StandardClass) ())\n\
+         (defclass Widget () ((n :init 1)) (:metaclass MC))\n\
+         Widget",
+    )
+    .expect("roots");
+    let image = encode(&[roots]);
+    fn class_node<'a>(
+        image: &'a zio_core::image::wire::Image,
+        name: &str,
+    ) -> &'a zio_core::image::wire::Node {
+        image
+            .nodes
+            .iter()
+            .find(|n| n.kind == "class" && n.payload["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("no class node {name}"))
+    }
+    let widget = class_node(&image, "Widget");
+    let mc = class_node(&image, "MC");
+    let standard = class_node(&image, "StandardClass");
+    assert_eq!(
+        widget.payload["metaclass"]["$ref"].as_u64(),
+        Some(mc.id as u64),
+        "Widget records MC as its metaclass"
+    );
+    assert_eq!(
+        mc.payload["metaclass"]["$ref"].as_u64(),
+        Some(standard.id as u64),
+        "MC records StandardClass as its metaclass"
+    );
+    assert_eq!(
+        standard.payload["metaclass"]["$ref"].as_u64(),
+        Some(standard.id as u64),
+        "the meta bottom closes on itself as a self-ref"
+    );
+
+    let ctx2 = context();
+    let restored =
+        image::restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    assert_eq!(restored.len(), 1);
+    let effective = zio_core::zos::class::value_class_ref(&restored[0], &ctx2)
+        .expect("the restored class object dispatches");
+    assert_eq!(
+        effective.name, "MC",
+        "the restored class still dispatches through its metaclass"
+    );
+}
+
+#[test]
+fn an_image_without_metaclass_records_keeps_the_default_dispatch() {
+    // 旧记录兼容: an image written before the metaclass field existed
+    // has no key on its class nodes; the restore keeps metaclass None —
+    // which IS the standard metaclass — so the dispatch falls back to
+    // the session's canonical StandardClass instead of degrading.
+    let ctx = context();
+    let roots = bootstrap::eval_source(&ctx, "old.zio", "(defclass Box () ((n :init 1))) Box")
+        .expect("roots");
+    let mut image = encode(&[roots]);
+    for node in &mut image.nodes {
+        if node.kind == "class" {
+            if let Some(object) = node.payload.as_object_mut() {
+                object.remove("metaclass");
+            }
+        }
+    }
+    let ctx2 = context();
+    let restored =
+        image::restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    let effective = zio_core::zos::class::value_class_ref(&restored[0], &ctx2)
+        .expect("the restored class object dispatches");
+    assert_eq!(
+        effective.name, "StandardClass",
+        "an old record's classes dispatch through the standard metaclass"
+    );
+}
+
+// ── ADR-088 §2: lexical effect tags in the image ─────────────────
+
+/// A `make-effect` label saved into an image restores as a label of the
+/// DESTINATION session's kernel registry: the exact gate
+/// `resolve_perform_op` applies (`effect_instance_class`) accepts it, a
+/// target VM handler matches it by identity and passes the payload, and
+/// the readonly diagnostic name survived the wire.
+#[test]
+fn a_restored_lexical_effect_tag_is_a_performable_op_again() {
+    let ctx1 = context();
+    let tag = bootstrap::eval_source(&ctx1, "tag.zio", "(make-effect :count)").expect("tag");
+    let image = save::save_image(&ctx1, &[tag], &ImageLimits::default()).expect("save");
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    assert!(
+        zio_core::zos::class::effect_instance_class(&restored[0]).is_some(),
+        "the restored label must rebind onto the destination kernel Effect root"
+    );
+    bind(&ctx2, "op", restored[0].clone());
+    // The diagnostic name is preserved.
+    assert_eq!(
+        zio_core::bytecode::run_source(&ctx2, "name.zio", "(slot-value op 'name)").unwrap(),
+        Value::Keyword("count".into())
+    );
+    // A target VM handler accepts its own restored label and the
+    // payload passes through the clause parameters untouched.
+    assert_eq!(
+        zio_core::bytecode::run_source(
+            &ctx2,
+            "dispatch.zio",
+            "(handle (perform op 3 4) (op (a b) (+ a b)))"
+        )
+        .unwrap(),
+        Value::Integer(7)
+    );
+}
+
+/// Graph aliasing: one label referenced twice in one image interns to
+/// one node and restores as ONE object — never two copies.
+#[test]
+fn two_aliases_of_one_label_in_one_image_restore_as_one_object() {
+    let ctx1 = context();
+    let tag = bootstrap::eval_source(&ctx1, "tag.zio", "(make-effect :tally)").expect("tag");
+    let image = save::save_image(&ctx1, &[tag.clone(), tag], &ImageLimits::default()).expect("save");
+    let tag_nodes = image
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "instance" && n.payload["flags"].as_u64().unwrap_or(0) & 16 != 0)
+        .count();
+    assert_eq!(
+        tag_nodes, 1,
+        "one label is one EFFECT_TAG instance node however many roots reach it"
+    );
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    assert_eq!(
+        restored[0], restored[1],
+        "both aliases must resolve to the same restored object"
+    );
+}
+
+/// Fresh runtime identity (ADR-087 决定 3): two independent restores of
+/// one image are two runs — the tags are distinct objects, each
+/// dispatchable in its own context.
+#[test]
+fn two_restores_of_one_label_are_two_distinct_runs() {
+    let ctx1 = context();
+    let tag = bootstrap::eval_source(&ctx1, "tag.zio", "(make-effect :tick)").expect("tag");
+    let image = save::save_image(&ctx1, &[tag], &ImageLimits::default()).expect("save");
+    let ctx2 = context();
+    let ctx3 = context();
+    let a = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore a");
+    let b = restore::restore_image(&ctx3, &image, &ImageLimits::default()).expect("restore b");
+    assert_ne!(
+        a[0], b[0],
+        "two restores are two runs: fresh runtime identity, not eq"
+    );
+    for (ctx, tag) in [(&ctx2, a[0].clone()), (&ctx3, b[0].clone())] {
+        bind(ctx, "op", tag);
+        // Each context's own VM handler accepts ITS OWN restored label
+        // and the payload passes through the clause parameter.
+        assert_eq!(
+            zio_core::bytecode::run_source(
+                ctx,
+                "dispatch.zio",
+                "(handle (perform op :payload) (op (x) x))"
+            )
+            .unwrap(),
+            Value::Keyword("payload".into()),
+            "the restored label dispatches in its own restored context"
+        );
+    }
+}
+
+/// The rebind is the kernel Effect root and NOTHING the image carried:
+/// no restoration of arbitrary class ancestry — the label's class is the
+/// destination session's kernel root identity, never the version-less
+/// class graph the wire recorded.
+#[test]
+fn a_restored_label_rebinds_onto_the_kernel_root_and_nothing_else() {
+    let ctx1 = context();
+    let tag = bootstrap::eval_source(&ctx1, "tag.zio", "(make-effect :count)").expect("tag");
+    let image = save::save_image(&ctx1, &[tag], &ImageLimits::default()).expect("save");
+    let ctx2 = context();
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    let class = zio_core::zos::class::effect_instance_class(&restored[0])
+        .expect("the restored label classifies");
+    // Cell identity against the DESTINATION context's own registry: the
+    // restored label's class IS this context's kernel Effect root
+    // handle — the same cell `effect_root` resolves — and never any
+    // version-less class graph the image carried.
+    let destination_root = zio_core::zos::class::effect_root(&ctx2.env)
+        .expect("the destination context bootstrapped its kernel roots");
+    assert!(
+        zio_core::gc::ptr_eq(&class, &destination_root),
+        "the restored label's class must be the destination effect_root cell"
+    );
+}
+
+/// Invalid mixed kernel metadata is refused typed: a node cannot be a
+/// lexical label AND a kernel type descriptor / protocol record — the
+/// rebind targets would contradict, so the restore fails by name
+/// instead of silently picking one.
+#[test]
+fn mixed_kernel_metadata_on_a_tag_node_is_refused_typed() {
+    let ctx1 = context();
+    let tag = bootstrap::eval_source(&ctx1, "tag.zio", "(make-effect :count)").expect("tag");
+    for extra in [4u64, 8] {
+        // 4 = TYPE_DESCRIPTOR, 8 = PROTOCOL_OBJECT.
+        let mut image =
+            save::save_image(&ctx1, &[tag.clone()], &ImageLimits::default()).expect("save");
+        for node in &mut image.nodes {
+            if node.kind == "instance" {
+                let flags = node.payload["flags"].as_u64().expect("flags");
+                node.payload["flags"] = serde_json::json!(flags | extra);
+            }
+        }
+        let ctx2 = context();
+        let error =
+            restore::restore_image(&ctx2, &image, &ImageLimits::default()).unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("effect tag") && text.contains("kernel"),
+            "expected a typed mixed-metadata refusal, got: {error}"
+        );
+    }
 }

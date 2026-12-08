@@ -1,0 +1,5 @@
+;; ADR-087 prelude 定制：排除的名字在模块体内不可解析（函数槽头位），
+;; 而脚本层不受模块掩码影响——(m/t/f) 进入模块体后才命中掩码。
+(module m/t (prelude :exclude [count]) (export [f])
+  (defn f [] (count '(a b))))
+(m/t/f)

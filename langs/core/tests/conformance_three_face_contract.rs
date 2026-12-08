@@ -179,9 +179,13 @@ fn all_conformance_cases_run_on_all_three_faces() {
     assert!(!cases.is_empty(), "conformance manifest is empty");
 
     let faces = [Face::Bootstrap, Face::Interpreter, Face::Bytecode];
+    // 每 worker 独立建 language context：bootstrap 编译束的暖机高水位
+    // ~124MB/线程（内核根 + 2 个 context 的环图滞留，ADR-031 自收集
+    // 有界），峰值随 worker 数线性放大——并发封顶 4，低核机器取更低值。
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(cases.len())
+        .min(4)
         .max(1);
     let next = AtomicUsize::new(0);
     let mut indexed_failures: Vec<(usize, usize, Face, &str, String)> = std::thread::scope(|s| {

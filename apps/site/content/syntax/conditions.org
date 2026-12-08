@@ -7,41 +7,79 @@
 
 =error!= 发信号（条件用符号命名）；=condition?= 检查。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun validate [n]
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))
-(validate 42)
+(println (validate 42))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+#+END_EXAMPLE
 
 =with-handlers= 的 handler **返回即 decline**——条件继续外传。
 
-#+BEGIN_SRC zio :eval no
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
 (with-handlers ((bad-age (fn [c] :declining-only)))
   (validate -5))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+uncaught-condition: bad-age
+#+END_EXAMPLE
 
 恢复 = handler 内 =invoke-restart= + =restart-case= 声明策略。=find-restart= 探测可用 restart。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
 (with-handlers ((bad-age (fn [c] (invoke-restart 'use-value 0))))
   (restart-case (validate -5)
     (use-value (fallback) fallback)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+0
+#+END_EXAMPLE
 
 =try/catch= 是简化的兜底形状：错误串绑定在 =*error*=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
 (try (validate -1) (catch error (println *error*)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+uncaught-condition: bad-age at line 3, col 13 -1
+#+END_EXAMPLE
 
 形状决策：=(catch e ...)= 会把 =e= 当类型名而永不匹配——第一位置必须是条件类型名。
 
 =unwind-protect= 保证清理段运行。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (unwind-protect
   :body
   (println "cleanup ran"))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+cleanup ran
+:body
+#+END_EXAMPLE

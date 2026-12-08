@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use im::{HashMap as ImHashMap, Vector, vector};
 
+use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::value::Value;
 
 use super::*;
@@ -228,6 +230,29 @@ pub(crate) fn value_to_record(
             )));
         }
     };
+    // ADR-088 §1.1: optional `&state` descriptor locals of a clause
+    // function — absent on every artifact the current compiler emits for
+    // stateless clauses, so the field defaults to empty.
+    let state_locals = match map
+        .get(&Value::Keyword("state-locals".into()))
+        .or_else(|| map.get(&Value::String("state-locals".into())))
+    {
+        None | Some(Value::Nil) => Vec::new(),
+        Some(Value::Vector(v)) | Some(Value::List(v, _)) => v
+            .iter()
+            .map(|x| match x {
+                Value::Integer(i) if *i >= 0 => Ok(*i as u32),
+                other => Err(EvalError::custom(format!(
+                    "state-locals entries must be non-negative integers, got {other}"
+                ))),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(other) => {
+            return Err(EvalError::custom(format!(
+                "state-locals must be a vector/list, got {other}"
+            )));
+        }
+    };
     // The compiler emits lexical descriptors. Closure creation resolves them
     // to shared cells, including reservations that have not been defined yet.
     let captures: Vector<Value> = match get("captures")? {
@@ -295,6 +320,7 @@ pub(crate) fn value_to_record(
         params,
         rest,
         locals,
+        state_locals,
         captures,
         code: code.into_boxed_slice(),
         debug,
@@ -313,6 +339,32 @@ pub(crate) fn validate_declarations(record: &FunctionRecord) -> Result<(), EvalE
         .and_then(|count| count.checked_add(usize::from(record.rest.is_some())))
         .ok_or_else(|| EvalError::invalid_form("local count overflow"))?;
     let size = record.locals.max(bound);
+    // ADR-088 §1.1: the `&state` descriptor locals are run-frame private
+    // metadata the dispatcher fills before the clause body runs. They must
+    // name real locals, strictly increasing in slot order (one descriptor
+    // per slot, no duplicate), and must never overlap the parameter /
+    // capture / rest binding range they would shadow.
+    if record.state_locals.len() > 1usize << 16 {
+        return Err(EvalError::invalid_form("state-locals list too large"));
+    }
+    for (slot, index) in record.state_locals.iter().enumerate() {
+        let index = *index as usize;
+        if index >= size {
+            return Err(EvalError::invalid_form(format!(
+                "state local index {index} out of range"
+            )));
+        }
+        if index < bound {
+            return Err(EvalError::invalid_form(format!(
+                "state local index {index} overlaps a binding slot"
+            )));
+        }
+        if slot > 0 && index <= record.state_locals[slot - 1] as usize {
+            return Err(EvalError::invalid_form(
+                "state local slots must be strictly increasing and unique",
+            ));
+        }
+    }
     for instruction in &record.code {
         if let Instruction::Declare(index, _, fallback) = instruction {
             if *index < bound || *index >= size {
@@ -479,6 +531,20 @@ pub(crate) fn validate_function(
                     return Err(index_err("doc", *idx));
                 }
             }
+            // R-EVAL-10 defconstant carries an optional doc index the
+            // engine reads on the fresh-bind path — an out-of-range
+            // index must be refused here, not panic at run time.
+            Instruction::DefineConstant(_, Some(idx)) => {
+                if *idx >= doc_count {
+                    return Err(index_err("doc", *idx));
+                }
+            }
+            // The lexical defconstant writes into a reserved local slot.
+            Instruction::DefineConstantLocal(slot, _) => {
+                if *slot >= local_size {
+                    return Err(index_err("local", *slot));
+                }
+            }
             Instruction::AttachClassDoc(class_doc, slot_docs) => {
                 if let Some(idx) = class_doc
                     && *idx >= doc_count
@@ -496,7 +562,50 @@ pub(crate) fn validate_function(
                     }
                 }
             }
+            Instruction::StateLoad(index) | Instruction::StateStore(index) => {
+                if *index >= local_size {
+                    return Err(index_err("state local", *index));
+                }
+            }
+            Instruction::ExtractResume(cont, states) => {
+                if *cont >= local_size {
+                    return Err(index_err("local", *cont));
+                }
+                if states.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form(
+                        "extract-resume state list too large",
+                    ));
+                }
+                for (slot, local) in states {
+                    if *local as usize >= local_size {
+                        return Err(index_err("state local", *local as usize));
+                    }
+                    if *slot >= MAX_STRUCTURED as u32 {
+                        return Err(EvalError::invalid_form(format!(
+                            "state slot {} exceeds ceiling",
+                            *slot
+                        )));
+                    }
+                }
+                if states.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+                    return Err(EvalError::invalid_form(
+                        "extract-resume state slots must be strictly increasing and unique",
+                    ));
+                }
+            }
             _ => {}
+        }
+    }
+    // ADR-088 §1.1: the ATOMIC stateful install carries its own counts —
+    // bounded far below usize::MAX so the arm's `2 * clauses + states`
+    // stack accounting is overflow-safe.
+    for instruction in &record.code {
+        if let Instruction::EffectHandlerWithStates(clauses, states) = instruction {
+            if *clauses > 1usize << 16 || *states > 1usize << 16 {
+                return Err(EvalError::invalid_form(
+                    "effect-handler-with-states counts exceed ceiling",
+                ));
+            }
         }
     }
     Ok(())
@@ -549,7 +658,13 @@ pub(crate) fn value_to_instruction(
             other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
         }
     };
-    let table_arg = |i: usize| -> Result<Vec<(String, usize, Option<String>)>, EvalError> {
+    // ADR-087 决定 2: a table entry is either the legacy category shape
+    // `["name" target binding?]` (byte-identical with every older
+    // artifact) or a class selector `[:class target binding?]` — the
+    // selector VALUE itself was pushed by the compiler before the
+    // `handler` instruction and is popped by the install, never carried
+    // here.
+    let table_arg = |i: usize| -> Result<Vec<(CatchSelector, usize, Option<String>)>, EvalError> {
         let v = list_arg(i)?;
         let mut out = Vec::with_capacity(v.len());
         for entry in v.iter() {
@@ -562,14 +677,6 @@ pub(crate) fn value_to_instruction(
                     "handler entry must be [name target binding?]",
                 ));
             }
-            let name = match &pair[0] {
-                Value::String(s) => s.clone(),
-                other => {
-                    return Err(EvalError::custom(format!(
-                        "handler name must be string, got {other}"
-                    )));
-                }
-            };
             let target = match &pair[1] {
                 Value::Integer(i) => *i as usize,
                 other => {
@@ -590,7 +697,16 @@ pub(crate) fn value_to_instruction(
                     )));
                 }
             };
-            out.push((name, target, binding));
+            let selector = match &pair[0] {
+                Value::String(s) => CatchSelector::Category(s.clone()),
+                Value::Keyword(k) if k == "class" => CatchSelector::Class,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "handler name must be string, got {other}"
+                    )));
+                }
+            };
+            out.push((selector, target, binding));
         }
         Ok(out)
     };
@@ -713,6 +829,30 @@ pub(crate) fn value_to_instruction(
         "define" => Instruction::Define(str_arg(1)?),
         "define-fn" => Instruction::DefineFn(str_arg(1)?),
         "define-if-unbound" => Instruction::DefineIfUnbound(str_arg(1)?),
+        "define-constant" => {
+            if items.len() != 3 {
+                return Err(EvalError::invalid_form(
+                    "define-constant requires name and optional doc index",
+                ));
+            }
+            let doc = match arg(2)? {
+                Value::Nil => None,
+                Value::Integer(index) => Some(
+                    usize::try_from(index)
+                        .map_err(|_| EvalError::invalid_form("negative doc index"))?,
+                ),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "define-constant doc index must be int, got {other}"
+                    )));
+                }
+            };
+            Instruction::DefineConstant(str_arg(1)?, doc)
+        }
+        "define-constant-local" => {
+            Instruction::DefineConstantLocal(int_arg(1)?, str_arg(2)?)
+        }
+        "head-not-callable" => Instruction::HeadNotCallable,
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
         "jump-true" => Instruction::JumpTrue(int_arg(1)?),
@@ -746,6 +886,54 @@ pub(crate) fn value_to_instruction(
         "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
         "dynamic-wind" if items.len() == 1 => Instruction::DynamicWind,
         "end-dynamic-wind" if items.len() == 1 => Instruction::EndDynamicWind,
+        "with-extent" => match (items.len(), arg(1)?, arg(2)?) {
+            (3, Value::Keyword(cleanup), Value::Keyword(reentry)) => {
+                let cleanup = match cleanup.as_str() {
+                    "each-exit" => crate::vm::types::ExtentCleanup::EachExit,
+                    "once" => crate::vm::types::ExtentCleanup::Once,
+                    other => {
+                        return Err(EvalError::invalid_form(format!(
+                            "with-extent cleanup must be :each-exit or :once, got :{other}"
+                        )));
+                    }
+                };
+                let reentry = match reentry.as_str() {
+                    "allow" => crate::vm::types::ExtentReentry::Allow,
+                    "deny" => crate::vm::types::ExtentReentry::Deny,
+                    other => {
+                        return Err(EvalError::invalid_form(format!(
+                            "with-extent reentry must be :allow or :deny, got :{other}"
+                        )));
+                    }
+                };
+                Instruction::WithExtent(cleanup, reentry)
+            }
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "with-extent requires one cleanup and one reentry keyword",
+                ));
+            }
+        },
+        "layer-begin" => match (items.len(), arg(1)?) {
+            (2, Value::Keyword(kind)) => {
+                let op = match crate::vm::types::LayerOp::from_keyword(kind.as_str()) {
+                    Some(op) => op,
+                    None => {
+                        return Err(EvalError::invalid_form(format!(
+                            "layer-begin op must be :activate, :mask or :mask-all, got :{}",
+                            kind.as_str()
+                        )));
+                    }
+                };
+                Instruction::LayerBegin(op)
+            }
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "layer-begin requires one op keyword",
+                ));
+            }
+        },
+        "layer-end" if items.len() == 1 => Instruction::LayerEnd,
         "effect-handler" => match (items.len(), arg(1)?) {
             (2, Value::Integer(n)) if n >= 0 => Instruction::EffectHandler(n as usize),
             _ => {
@@ -763,10 +951,88 @@ pub(crate) fn value_to_instruction(
             }
         },
         "set-effect-handler-return" if items.len() == 1 => Instruction::SetEffectHandlerReturn,
+        "set-effect-handler-else" if items.len() == 1 => Instruction::SetEffectHandlerElse,
+        "set-effect-handler-once" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::SetEffectHandlerOnce(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "set-effect-handler-once requires one non-negative clause index",
+                ));
+            }
+        },
+        "set-effect-handler-shallow" if items.len() == 1 => Instruction::SetEffectHandlerShallow,
         "run-effect-handler-return" if items.len() == 1 => Instruction::RunEffectHandlerReturn,
         "end-effect-handler-return" if items.len() == 1 => Instruction::EndEffectHandlerReturn,
         "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
         "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
+        "effect-handler-with-states" => match (items.len(), arg(1)?, arg(2)?) {
+            (3, Value::Integer(c), Value::Integer(s)) if c >= 0 && s >= 0 => {
+                Instruction::EffectHandlerWithStates(c as usize, s as usize)
+            }
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "effect-handler-with-states requires a clause count and a state count",
+                ));
+            }
+        },
+        "state-load" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::StateLoad(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "state-load requires one non-negative local index",
+                ));
+            }
+        },
+        "state-store" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::StateStore(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "state-store requires one non-negative local index",
+                ));
+            }
+        },
+        "extract-resume" => match (items.len(), arg(1)?, arg(2)?) {
+            (3, Value::Integer(cont), Value::Vector(states) | Value::List(states, _))
+                if cont >= 0 =>
+            {
+                let mut pairs: Vec<(u32, usize)> = Vec::with_capacity(states.len());
+                for pair in states.iter() {
+                    let (Value::Vector(entry) | Value::List(entry, _)) = pair else {
+                        return Err(EvalError::invalid_form(
+                            "extract-resume state entries must be [slot local] pairs",
+                        ));
+                    };
+                    if entry.len() != 2 {
+                        return Err(EvalError::invalid_form(
+                            "extract-resume state entries must be [slot local] pairs",
+                        ));
+                    }
+                    let slot = match &entry[0] {
+                        Value::Integer(n) if *n >= 0 => *n as u32,
+                        other => {
+                            return Err(EvalError::invalid_form(format!(
+                                "extract-resume state slot must be a non-negative integer, got {other}"
+                            )));
+                        }
+                    };
+                    let local = match &entry[1] {
+                        Value::Integer(n) if *n >= 0 => *n as usize,
+                        other => {
+                            return Err(EvalError::invalid_form(format!(
+                                "extract-resume state local must be a non-negative integer, got {other}"
+                            )));
+                        }
+                    };
+                    pairs.push((slot, local));
+                }
+                Instruction::ExtractResume(cont as usize, pairs)
+            }
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "extract-resume requires a cont local and a state-pair list",
+                ));
+            }
+        },
         "values" => match (items.len(), arg(1)?) {
             (2, Value::Integer(n)) if n >= 0 => Instruction::Values(n as u32),
             _ => {
@@ -1199,7 +1465,18 @@ pub(crate) fn value_to_constant_map(
     })
 }
 
-pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value, EvalError> {
+/// ADR-087 §4.3 (R-MOD-13): namespace keywords (`::foo` / `::alias/foo`,
+/// whose keyword text keeps the leading colon) resolve at VALUE
+/// PRODUCTION under the defining module's lexical scope — the same seam
+/// the AST face uses — so a quoted datum or composite constant carries
+/// the expansion too. The raw text rides the wire/image unchanged; the
+/// env-free callers (image inspection, metadata) pass `None` and keep
+/// the raw spelling. Plain `:foo` never enters the expansion.
+pub(crate) fn constant_to_value(
+    _all: &[Constant],
+    c: &Constant,
+    env: Option<&Gc<Env>>,
+) -> Result<Value, EvalError> {
     Ok(match c {
         Constant::Nil => Value::Nil,
         Constant::Boolean(b) => Value::Boolean(*b),
@@ -1208,13 +1485,24 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
         Constant::FloatBits(b) => Value::Float(f64::from_bits(*b)),
         Constant::String(s) => Value::String(s.clone()),
         Constant::Symbol(s) => Value::Symbol(s.clone()),
-        Constant::Keyword(s) => Value::Keyword(s.clone()),
+        Constant::Keyword(s) => {
+            if s.starts_with(':') {
+                match env {
+                    Some(env) => Value::Keyword(
+                        crate::special::module_forms::expand_ns_keyword_in_env(s, env)?,
+                    ),
+                    None => Value::Keyword(s.clone()),
+                }
+            } else {
+                Value::Keyword(s.clone())
+            }
+        }
         Constant::Char(c) => Value::Char(*c),
         Constant::List(idxs) | Constant::Vector(idxs) => {
             let kind_matches = matches!(c, Constant::Vector(_));
             let mut out: Vector<Value> = Vector::new();
             for i in idxs.iter() {
-                out.push_back(indexed_constant(_all, *i)?);
+                out.push_back(indexed_constant(_all, *i, env)?);
             }
             if kind_matches {
                 Value::Vector(Arc::new(out))
@@ -1225,7 +1513,7 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
         Constant::Map(entries) => {
             let mut map: ImHashMap<Value, Value> = ImHashMap::new();
             for (k, v) in entries.iter() {
-                map.insert(indexed_constant(_all, *k)?, indexed_constant(_all, *v)?);
+                map.insert(indexed_constant(_all, *k, env)?, indexed_constant(_all, *v, env)?);
             }
             Value::Map(map)
         }
@@ -1240,9 +1528,9 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
                 .ok_or_else(|| EvalError::custom("dotted constant needs a tail"))?;
             let mut spine_values: Vector<Value> = Vector::new();
             for i in idxs.iter().take(last) {
-                spine_values.push_back(indexed_constant(_all, *i)?);
+                spine_values.push_back(indexed_constant(_all, *i, env)?);
             }
-            let tail = indexed_constant(_all, idxs[last])?;
+            let tail = indexed_constant(_all, idxs[last], env)?;
             Value::dotted(spine_values, tail)
         }
         Constant::Rational(r) => {
@@ -1258,8 +1546,8 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
             }
         }
         Constant::Complex(real, imag) => Value::Complex(Arc::new((
-            indexed_constant(_all, *real)?,
-            indexed_constant(_all, *imag)?,
+            indexed_constant(_all, *real, env)?,
+            indexed_constant(_all, *imag, env)?,
         ))),
     })
 }
@@ -1286,11 +1574,15 @@ fn exact_ratio_from_text(text: &str) -> Result<num_rational::Ratio<num_bigint::B
     Ok(num_rational::Ratio::new(n, d))
 }
 
-pub(crate) fn indexed_constant(all: &[Constant], i: usize) -> Result<Value, EvalError> {
+pub(crate) fn indexed_constant(
+    all: &[Constant],
+    i: usize,
+    env: Option<&Gc<Env>>,
+) -> Result<Value, EvalError> {
     let c = all
         .get(i)
         .ok_or_else(|| EvalError::custom(format!("constant index {i} out of range")))?;
-    constant_to_value(all, c)
+    constant_to_value(all, c, env)
 }
 
 pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
@@ -1362,6 +1654,18 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
         Value::Keyword("locals".into()),
         Value::Integer(r.locals as i64),
     );
+
+    if !r.state_locals.is_empty() {
+        map.insert(
+            Value::Keyword("state-locals".into()),
+            Value::Vector(Arc::new(
+                r.state_locals
+                    .iter()
+                    .map(|s| Value::Integer(*s as i64))
+                    .collect(),
+            )),
+        );
+    }
     map.insert(
         Value::Keyword("captures".into()),
         Value::Vector(Arc::new(r.captures.clone())),
@@ -1407,6 +1711,7 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
 pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Value {
     let v = |x: Value| Value::Vector(Arc::new(vector![x]));
     let vv = |a: Value, b: Value| Value::Vector(Arc::new(vector![a, b]));
+    let vvv = |a: Value, b: Value, c: Value| Value::Vector(Arc::new(vector![a, b, c]));
     // Slot operands render back to the wire-visible payload: the global
     // slot table is internal structure, so a Global(slot) instruction
     // round-trips as the compiler's original `[:global "name"]`.
@@ -1485,6 +1790,17 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("define-if-unbound".into()),
             Value::String(s.clone()),
         ),
+        Instruction::DefineConstant(name, doc) => vvv(
+            Value::Keyword("define-constant".into()),
+            Value::String(name.clone()),
+            doc.map_or(Value::Nil, |index| Value::Integer(index as i64)),
+        ),
+        Instruction::DefineConstantLocal(slot, name) => vvv(
+            Value::Keyword("define-constant-local".into()),
+            Value::Integer(*slot as i64),
+            Value::String(name.clone()),
+        ),
+        Instruction::HeadNotCallable => v(Value::Keyword("head-not-callable".into())),
         Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
         Instruction::JumpFalse(n) => vv(
             Value::Keyword("jump-false".into()),
@@ -1516,9 +1832,19 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Vector(Arc::new(
                 table
                     .iter()
-                    .map(|(name, target, binding)| {
+                    .map(|(selector, target, binding)| {
+                        let head = match selector {
+                            // Legacy category entry — the historical
+                            // three-vector, byte-identical.
+                            CatchSelector::Category(name) => Value::String(name.clone()),
+                            // ADR-087 决定 2: a class selector entry. The
+                            // selector VALUE rode the operand stack before
+                            // this instruction; only the target and binding
+                            // are recorded.
+                            CatchSelector::Class => Value::Keyword("class".into()),
+                        };
                         Value::Vector(Arc::new(vector![
-                            Value::String(name.clone()),
+                            head,
                             Value::Integer(*target as i64),
                             // Three-element catch binding name, or nil for
                             // the two-element shape.
@@ -1560,6 +1886,16 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
         Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
         Instruction::EndDynamicWind => v(Value::Keyword("end-dynamic-wind".into())),
+        Instruction::WithExtent(cleanup, reentry) => Value::Vector(Arc::new(vector![
+            Value::Keyword("with-extent".into()),
+            Value::Keyword(cleanup.keyword().into()),
+            Value::Keyword(reentry.keyword().into()),
+        ])),
+        Instruction::LayerBegin(op) => vv(
+            Value::Keyword("layer-begin".into()),
+            Value::Keyword(op.keyword().into()),
+        ),
+        Instruction::LayerEnd => v(Value::Keyword("layer-end".into())),
         Instruction::EffectHandler(n) => vv(
             Value::Keyword("effect-handler".into()),
             Value::Integer(*n as i64),
@@ -1567,6 +1903,16 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::Perform(n) => vv(Value::Keyword("perform".into()), Value::Integer(*n as i64)),
         Instruction::SetEffectHandlerReturn => {
             v(Value::Keyword("set-effect-handler-return".into()))
+        }
+        Instruction::SetEffectHandlerElse => {
+            v(Value::Keyword("set-effect-handler-else".into()))
+        }
+        Instruction::SetEffectHandlerOnce(n) => vv(
+            Value::Keyword("set-effect-handler-once".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::SetEffectHandlerShallow => {
+            v(Value::Keyword("set-effect-handler-shallow".into()))
         }
         Instruction::RunEffectHandlerReturn => {
             v(Value::Keyword("run-effect-handler-return".into()))
@@ -1576,6 +1922,36 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         }
         Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
         Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
+        Instruction::EffectHandlerWithStates(clauses, states) => {
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("effect-handler-with-states".into()),
+                Value::Integer(*clauses as i64),
+                Value::Integer(*states as i64),
+            ]))
+        }
+        Instruction::StateLoad(n) => vv(
+            Value::Keyword("state-load".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::StateStore(n) => vv(
+            Value::Keyword("state-store".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::ExtractResume(cont, states) => Value::Vector(Arc::new(vector![
+            Value::Keyword("extract-resume".into()),
+            Value::Integer(*cont as i64),
+            Value::Vector(Arc::new(
+                states
+                    .iter()
+                    .map(|(slot, local)| {
+                        Value::Vector(Arc::new(vector![
+                            Value::Integer(*slot as i64),
+                            Value::Integer(*local as i64),
+                        ]))
+                    })
+                    .collect(),
+            )),
+        ])),
         Instruction::Values(n) => vv(Value::Keyword("values".into()), Value::Integer(*n as i64)),
         Instruction::MvBind(first, count) => vv(
             Value::Keyword("mv-bind".into()),

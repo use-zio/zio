@@ -183,11 +183,13 @@ ID 一旦出现在规范正文、ADR 或合同测试注释里即视为占用。�
   =sizeof(Value)=**（与 [[../adrs.org][ADR-077]] 的表示政策互锁）。
 - *打印与往返*：doc 是元数据非语法——打印往返不携带；制品（wire/image）
   携带，见 [[13-ffi-embed.org][R-FFI-10]]。
-- *实现覆盖面（2026-11-30 实测，缺口）*：以上合同目前**只在 AST 面
-  实现**——meta 面与 VM 面既不归附注释块，也没有 =documentation= /
-  =set-documentation= 两个访问器（实测 meta/VM 两面报 =symbol not
-  found: documentation=）。规范是三面一致要求，故这是实现缺口不是
-  规范让步；补齐排进下一批，见 [[09-objects-zos.org][VERIFY-ZOS-2]]。
+- *实现覆盖面*：注释归附读取与 =documentation=／=set-documentation=
+  两个访问器已在三个执行面统一实现（AST 面 =special/doc_forms.rs=
+  注册，meta 面 =assets/interpreter/evaluator.zio= 的同名分派，VM 面
+  =vm/types.rs= 的 =set-documentation-name=／=set-documentation-value=
+  编译 op 及 wire 配对）；合同 =docstring_contract.rs= 按 AST/meta/VM
+  三面跑法钉住。非 def 形式的 doc 只住语法层（见上），属 ADR-061
+  语法对象阶段的既定设计，不是缺口。
 
 * 待裁决登记（本章收口的全局语义问题）
 
@@ -372,10 +374,6 @@ ADR-062 的编译器警告级静态诊断（决定 3）依赖警告通道基础�
 以下文档表述与已采纳决定/实现不一致，修正属于 book/design 文档维护，
 此处登记以免规范读者被误导：
 
-- D1 绑定顺序：[[../../book/syntax-reference.org]] 称 =let= 与 =let*= 「两者
-  当前均顺序绑定」；实现是 =let= 并行、=let*= 顺序（ADR-051；
-  langs/core/src/special/letloop.rs:18-23、:56-58、:98）。规范按实现写
-  （[[04-evaluation.org][04 章 R-EVAL-05/06]]）。
 - D2 =set!= 未绑定名：[[../../book/syntax-reference.org]] 与
   [[../../book/language-reference.org]] 称未绑定名会在当前作用域创建绑定；
   实现报类型化错误 =cannot set! undefined variable: {name}=

@@ -2,7 +2,7 @@ use im::{Vector, vector};
 use num_traits::ToPrimitive;
 
 use crate::error::ReaderError;
-use crate::reader::lexer::{Token, tokenize};
+use crate::reader::lexer::{RawBlock, Token, tokenize};
 use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, Span};
 
@@ -22,7 +22,7 @@ pub fn read(input: &str) -> Result<Sexp, ReaderError> {
     let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0, false)?;
     if let Some(token) = tokens.peek() {
         return Err(
-            ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
+            ReaderError::UnexpectedToken(token_text(input, token)).at(token_span(
                 input,
                 SourceId::NONE,
                 token.start,
@@ -57,6 +57,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
             Sexp::Map(m, _) => {
                 Sexp::Map(m.into_iter().map(|(k, v)| (go(k), go(v))).collect(), None)
             }
+            Sexp::DsRef(s, _) => Sexp::DsRef(s, None),
             Sexp::Char(c, _) => Sexp::Char(c, None),
         }
     }
@@ -70,7 +71,7 @@ pub fn read_with_source(input: &str, source_id: SourceId) -> Result<Sexp, Reader
     let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0, false)?;
     if let Some(token) = tokens.peek() {
         return Err(
-            ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
+            ReaderError::UnexpectedToken(token_text(input, token)).at(token_span(
                 input,
                 source_id,
                 token.start,
@@ -128,6 +129,18 @@ fn is_package_reference(token: &str) -> bool {
         .any(|prefix| token.starts_with(prefix))
 }
 
+/// The text of a token, for error messages. A raw foreign/DSL block
+/// token carries no text of its own — the reader reads its parts
+/// straight from the source — so the message rebuilds it there.
+fn token_text(input: &str, token: &Token) -> String {
+    match &token.raw_block {
+        RawBlock::Body(parts) => {
+            let len = parts.len as usize;
+            input[token.start.0..token.start.0 + len].to_string()
+        }
+        _ => token.text.clone(),
+    }
+}
 fn token_span(input: &str, source_id: SourceId, start: BytePos, end: BytePos) -> Span {
     let (line, col) = crate::span::line_col_of(input, &crate::span::line_starts_of(input), start.0);
     Span {
@@ -593,6 +606,48 @@ fn read_from_tokens(
                     return Err(ReaderError::UnterminatedBlockComment
                         .at(span_of(start, BytePos(input.len()))));
                 }
+                if token.raw_block == RawBlock::Unterminated {
+                    // ADR-090: the lexer consumed a raw foreign/DSL
+                    // block whose symmetric closer never arrived; the
+                    // typed error spans from the block opener to EOF.
+                    return Err(
+                        ReaderError::UnterminatedRawBlock.at(span_of(start, BytePos(input.len())))
+                    );
+                }
+                if matches!(token.raw_block, RawBlock::Body(_)) {
+                    // ADR-090: a complete raw block is one opaque
+                    // lexeme; decode it into the standard node. The
+                    // reader performs zero execution and zero foreign
+                    // lexing here — the body is raw bytes.
+                    let val = build_raw_block(&token, input, &span_of)?;
+                    if let Some(parent) = stack.last_mut() {
+                        push_form(parent, val)?;
+                    } else {
+                        return Ok((val, tokens.peek().is_some()));
+                    }
+                    continue;
+                }
+                if let Some(tag_end) = foreign_module_tag(&token.text) {
+                    // ADR-087 D6: `#js"…"` / `#py"…"` / `#c"…"` decode
+                    // into the standard node `(%foreign-module <tag>
+                    // <name>)` — the same list-of-existing-atoms shape
+                    // as `%raw-block`, with the same span conventions.
+                    // The reader loads nothing and binds no loader.
+                    let val = build_foreign_module(
+                        &token.text,
+                        tag_end,
+                        start,
+                        end,
+                        &span_of,
+                    )
+                    .map_err(|e| e.at(span_of(start, end)))?;
+                    if let Some(parent) = stack.last_mut() {
+                        push_form(parent, val)?;
+                    } else {
+                        return Ok((val, tokens.peek().is_some()));
+                    }
+                    continue;
+                }
                 if token.text.starts_with('#')
                     && !(package_refs && is_package_reference(&token.text))
                 {
@@ -603,9 +658,26 @@ fn read_from_tokens(
                         ReaderError::UnknownDispatch(token.text.clone()).at(span_of(start, end))
                     );
                 }
-                // ADR-053: a lone `.` is pair syntax. Outside a paren
                 // list — or inside [ ] / { } — it is not a dot at all.
                 if token.text == "." {
+                    // ADR-087 D6: a dot at the HEAD of a paren list is
+                    // the interop mechanism macro's call spelling, not
+                    // dot notation — there is nothing before it to be a
+                    // tail of. It reads as the LITERAL symbol `.`, so
+                    // quote, fmt and the syntax objects all observe
+                    // what the source wrote; the mechanism macro is
+                    // bound to this spelling by the bootstrap (the dot
+                    // cannot name a defmacro — the same token is the
+                    // dotted-pair marker). The `.!` head is an ordinary
+                    // symbol and reads as itself.
+                    if matches!(stack.last(), Some(frame) if frame.open == "(" && frame.items.is_empty())
+                    {
+                        let span = Some(span_of(start, end));
+                        let val = Sexp::Symbol(".".into(), span);
+                        let parent = stack.last_mut().expect("checked above");
+                        push_form(parent, val)?;
+                        continue;
+                    }
                     let Some(frame) = stack.last_mut() else {
                         return Err(
                             ReaderError::UnexpectedToken(".".into()).at(span_of(start, end))
@@ -613,9 +685,6 @@ fn read_from_tokens(
                     };
                     if frame.open != "(" {
                         return Err(ReaderError::DottedTailOutsideParenList.at(span_of(start, end)));
-                    }
-                    if frame.items.is_empty() {
-                        return Err(ReaderError::NothingBeforeDot.at(span_of(start, end)));
                     }
                     if frame.dot != Dot::None {
                         return Err(
@@ -646,41 +715,180 @@ fn read_from_tokens(
     }
 }
 
-fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
-    Ok(if token.starts_with('"') {
-        let escaped_last_quote = token.as_bytes()[..token.len().saturating_sub(1)]
-            .iter()
-            .rev()
-            .take_while(|c| **c == b'\\')
-            .count()
-            % 2
-            == 1;
-        if token.len() < 2 || !token.ends_with('"') || escaped_last_quote {
-            return Err(ReaderError::MalformedString("unterminated literal".into()));
-        }
-        // Basic unescaping for common characters
-        let s = &token[1..token.len() - 1];
-        let mut unescaped = String::new();
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('n') => unescaped.push('\n'),
-                    Some('t') => unescaped.push('\t'),
-                    Some('r') => unescaped.push('\r'),
-                    Some('\\') => unescaped.push('\\'),
-                    Some('"') => unescaped.push('"'),
-                    Some(c) => {
-                        unescaped.push('\\');
-                        unescaped.push(c);
-                    }
-                    None => return Err(ReaderError::MalformedString("dangling escape".into())),
+/// ADR-090: decode a raw foreign/DSL block token into the standard
+/// syntax node `(%raw-block <tag> <params-or-nil> <raw-text>)`. The
+/// tag is a keyword; the list node carries the whole lexeme's span,
+/// the raw-text string node carries the body span (UTF-8 byte range,
+/// line/col of the body's first byte), and the parameter header — when
+/// present — is a list of ordinary atoms re-parsed at their absolute
+/// positions (nil when the block has no header). All boundaries come
+/// from the lexer probe's single scan (`RawBlockParts`, offsets
+/// relative to the token's `#`); the reader never rescans the body.
+fn build_raw_block(
+    token: &Token,
+    input: &str,
+    span_of: &dyn Fn(BytePos, BytePos) -> Span,
+) -> Result<Sexp, ReaderError> {
+    let RawBlock::Body(parts) = &token.raw_block else {
+        unreachable!("build_raw_block is only called on Body tokens");
+    };
+    let base = token.start.0;
+    let rel = |n: u32| usize::try_from(n).expect("offset fits usize");
+    // The raw lexeme's bytes are read straight from the source at the
+    // offsets the lexer's one scan recorded; the token carries no
+    // copy of them.
+    let lexeme = &input[base..base + rel(parts.len)];
+    let tag = &lexeme[1..rel(parts.tag_end)];
+    let tag_span = span_of(BytePos(base + 1), BytePos(base + rel(parts.tag_end)));
+    let params_inner = parts.params;
+    let body_start = rel(parts.body.0);
+    let body_end = rel(parts.body.1);
+    let body = &lexeme[body_start..body_end];
+    let params = match params_inner {
+        None => Sexp::Nil,
+        Some((inner_start, inner_end)) => {
+            // Parameter atoms are re-parsed at their absolute source
+            // positions; whitespace splitting is Unicode-aware on both
+            // reader faces.
+            let inner_start = rel(inner_start);
+            let inner_end = rel(inner_end);
+            let mut items = Vector::new();
+            let mut idx = inner_start;
+            while idx < inner_end {
+                let ch = lexeme[idx..].chars().next().expect("char boundary");
+                if ch.is_whitespace() {
+                    idx += ch.len_utf8();
+                    continue;
                 }
-            } else {
-                unescaped.push(c);
+                let piece_start = idx;
+                while idx < inner_end {
+                    let ch = lexeme[idx..].chars().next().expect("char boundary");
+                    if ch.is_whitespace() {
+                        break;
+                    }
+                    idx += ch.len_utf8();
+                }
+                let span = span_of(BytePos(base + piece_start), BytePos(base + idx));
+                items.push_back(
+                    parse_atom(&lexeme[piece_start..idx], Some(span)).map_err(|e| e.at(span))?,
+                );
+            }
+            Sexp::List(
+                items,
+                Some(span_of(
+                    BytePos(base + inner_start - 1),
+                    BytePos(base + inner_end + 1),
+                )),
+            )
+        }
+    };
+    Ok(Sexp::List(
+        vector![
+            Sexp::Symbol(
+                "%raw-block".into(),
+                Some(span_of(BytePos(base), BytePos(base)))
+            ),
+            Sexp::Keyword(tag.into(), Some(tag_span)),
+            params,
+            Sexp::String(
+                body.into(),
+                Some(span_of(
+                    BytePos(base + body_start),
+                    BytePos(base + body_end)
+                )),
+            ),
+        ],
+        Some(span_of(BytePos(base), BytePos(base + rel(parts.len)))),
+    ))
+}
+
+/// ADR-087 D6: the byte length of the tag of a quoted foreign module
+/// specifier token (`#js"…"`, `#py"…"`, `#c"…"`, returned length
+/// covering `#` plus tag — the offset of the opening quote), or `None`.
+/// The lexer claims the whole lexeme, so a token of this shape can only
+/// come from its scan: `"` never joins an ordinary atom.
+fn foreign_module_tag(token: &str) -> Option<usize> {
+    let rest = token.strip_prefix('#')?;
+    for tag in ["js", "py", "c"] {
+        if let Some(after) = rest.strip_prefix(tag) {
+            if after.starts_with('"') {
+                return Some(1 + tag.len());
             }
         }
-        Sexp::String(unescaped, span)
+    }
+    None
+}
+
+/// ADR-087 D6: decode a foreign module specifier token into the
+/// standard syntax node `(%foreign-module <tag> <name>)`. The tag is a
+/// keyword carrying its span, the name an ordinary unescaped string
+/// carrying the full `"…"` literal's span (quotes included, like every
+/// string atom), and the list node the whole lexeme's span — the same
+/// conventions `build_raw_block` established.
+fn build_foreign_module(
+    token: &str,
+    tag_end: usize,
+    start: BytePos,
+    end: BytePos,
+    span_of: &dyn Fn(BytePos, BytePos) -> Span,
+) -> Result<Sexp, ReaderError> {
+    let name = unescape_string_literal(&token[tag_end..])?;
+    let tag = &token[1..tag_end];
+    Ok(Sexp::List(
+        vector![
+            Sexp::Symbol("%foreign-module".into(), Some(span_of(start, start))),
+            Sexp::Keyword(
+                tag.into(),
+                Some(span_of(BytePos(start.0 + 1), BytePos(start.0 + tag_end))),
+            ),
+            Sexp::String(name, Some(span_of(BytePos(start.0 + tag_end), end))),
+        ],
+        Some(span_of(start, end)),
+    ))
+}
+
+/// The unescaping of one string-literal token (quotes included), shared
+/// by ordinary strings and the ADR-087 foreign module name: the same
+/// escape set and the same typed refusals on both paths.
+fn unescape_string_literal(token: &str) -> Result<String, ReaderError> {
+    let escaped_last_quote = token.as_bytes()[..token.len().saturating_sub(1)]
+        .iter()
+        .rev()
+        .take_while(|c| **c == b'\\')
+        .count()
+        % 2
+        == 1;
+    if token.len() < 2 || !token.ends_with('"') || escaped_last_quote {
+        return Err(ReaderError::MalformedString("unterminated literal".into()));
+    }
+    // Basic unescaping for common characters
+    let s = &token[1..token.len() - 1];
+    let mut unescaped = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => unescaped.push('\n'),
+                Some('t') => unescaped.push('\t'),
+                Some('r') => unescaped.push('\r'),
+                Some('\\') => unescaped.push('\\'),
+                Some('"') => unescaped.push('"'),
+                Some(c) => {
+                    unescaped.push('\\');
+                    unescaped.push(c);
+                }
+                None => return Err(ReaderError::MalformedString("dangling escape".into())),
+            }
+        } else {
+            unescaped.push(c);
+        }
+    }
+    Ok(unescaped)
+}
+
+fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
+    Ok(if token.starts_with('"') {
+        Sexp::String(unescape_string_literal(token)?, span)
     } else if let Some(name) = token.strip_prefix(':') {
         Sexp::Keyword(name.to_string(), span)
     } else {

@@ -168,6 +168,18 @@ pub struct FunctionRecord {
     pub params: Vector<String>,
     pub rest: Option<String>,
     pub locals: usize,
+    /// ADR-088 §1.1: one local index per `&state` slot of a clause /
+    /// `&result` function, in slot order (empty otherwise). The
+    /// DISPATCHING run fills each listed local with the selected prompt's
+    /// state descriptor for THIS call — the state view rides run-frame
+    /// private metadata, never a user parameter, so `&rest`, `&optional`,
+    /// `&key` and multi-value `&result` arity are untouched. A descriptor
+    /// is a shared `BindingCell::State` cell (source identity, slot,
+    /// origin cell); nested closures capture it through the ordinary
+    /// capture plan, so a closure created inside a branch resolves its
+    /// state references against that branch and falls back to its origin
+    /// slot outside any derived mapping.
+    pub state_locals: Vec<u32>,
     /// Capture descriptors, in enclosing-scope order: `[:local n]` or
     /// `[:capture n]`. Runtime closures resolve these to shared binding cells.
     pub captures: Vector<Value>,
@@ -364,7 +376,7 @@ impl SourceProvenance {
 /// The self-hosted frontend bundle, in load order. Stage 0 evaluates each
 /// part as ordinary Zio source; every later stage executes the same
 /// content as one compiled artifact.
-pub(crate) const COMPILER_PARTS: [(&str, &str); 5] = [
+pub(crate) const COMPILER_PARTS: [(&str, &str); 6] = [
     (
         "reader.zio",
         include_str!("../../assets/interpreter/reader.zio"),
@@ -380,6 +392,10 @@ pub(crate) const COMPILER_PARTS: [(&str, &str); 5] = [
     (
         "analyze.zio",
         include_str!("../../assets/compiler/analyze.zio"),
+    ),
+    (
+        "declare.zio",
+        include_str!("../../assets/compiler/declare.zio"),
     ),
     (
         "compiler.zio",
@@ -446,6 +462,129 @@ pub enum BindingSource {
     Global(String),
 }
 
+/// ADR-088 §5.1 extent cleanup policy: run the exit hook at every real
+/// exit, or discharge the shared release token so it runs at most once
+/// per logical extent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtentCleanup {
+    EachExit,
+    Once,
+}
+
+impl ExtentCleanup {
+    /// Wire/convert code: 0 = `:each-exit`, 1 = `:once`.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::EachExit => 0,
+            Self::Once => 1,
+        }
+    }
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::EachExit),
+            1 => Some(Self::Once),
+            _ => None,
+        }
+    }
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::EachExit => "each-exit",
+            Self::Once => "once",
+        }
+    }
+}
+
+/// ADR-088 §5.1 extent re-entry policy: a continuation may re-enter the
+/// extent, or the exclusive activation refuses any post-release re-mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtentReentry {
+    Allow,
+    Deny,
+}
+
+impl ExtentReentry {
+    /// Wire/convert code: 0 = `:allow`, 1 = `:deny`.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Allow => 0,
+            Self::Deny => 1,
+        }
+    }
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Allow),
+            1 => Some(Self::Deny),
+            _ => None,
+        }
+    }
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// ADR-089 决定 2: the kind of one layer activation increment. Mirrors
+/// `zos::layer::LayerFrame`: `Activate` from `(with-layers [L…])`,
+/// `Mask` from `(without-layers [L…])`, `MaskAll` from the
+/// `(without-layers :all …)` barrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerOp {
+    Activate,
+    Mask,
+    MaskAll,
+}
+
+impl LayerOp {
+    /// Wire/convert code: 0 = `:activate`, 1 = `:mask`, 2 = `:mask-all`.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Activate => 0,
+            Self::Mask => 1,
+            Self::MaskAll => 2,
+        }
+    }
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Activate),
+            1 => Some(Self::Mask),
+            2 => Some(Self::MaskAll),
+            _ => None,
+        }
+    }
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Activate => "activate",
+            Self::Mask => "mask",
+            Self::MaskAll => "mask-all",
+        }
+    }
+
+    pub fn from_keyword(keyword: &str) -> Option<Self> {
+        match keyword {
+            "activate" => Some(Self::Activate),
+            "mask" => Some(Self::Mask),
+            "mask-all" => Some(Self::MaskAll),
+            _ => None,
+        }
+    }
+}
+
+/// ADR-088 §1.1: the frozen state seed an extracted `#'resume` handle
+/// carries. `source_identity` is the identity of the state context the
+/// alias was extracted under; `values` are slot-ordered (slot, cell)
+/// pairs — the resolved cells at extraction time. Every funcall of the
+/// handle forks independent branch cells from this seed (shallow value
+/// clones — the stored values stay shared by reference); siblings never
+/// share it, and the compose fork keys the branch's derived mapping on
+/// `source_identity` so pre-resume closures map onto the branch.
+#[derive(Debug, Clone)]
+pub(crate) struct SeedFork {
+    pub source_identity: u64,
+    pub values: Vec<(u32, Gc<RefCell<BindingCell>>)>,
+}
+
 /// One VM instruction. Opcodes mirror what `langs/core/assets/compiler/compiler.zio`
 /// emits; operands are typed so the VM dispatch is a tight match.
 #[derive(Debug, Clone)]
@@ -506,6 +645,33 @@ pub enum Instruction {
     /// documented divergence from CL's never-evaluate (the binding
     /// OUTCOME is CL-correct). Wire form `[:define-if-unbound "name"]`.
     DefineIfUnbound(String),
+    /// R-EVAL-10 `defconstant`: the value on top of the stack installs
+    /// only when `name` is unbound chain-wide; an already-bound name
+    /// keeps its binding when the new value is EQUAL (same-value
+    /// redefinition is idempotent — the CURRENT value is pushed, and the
+    /// optional doc index is attached only on the fresh-bind path, never
+    /// overwriting an existing binding's doc), and a different value is
+    /// the same typed invalid-form rejection as the AST face ("already
+    /// bound to a different value"). The initializer has already
+    /// evaluated — CL defconstant re-evaluates too. Wire form
+    /// `[:define-constant "name" doc-index-or-nil]`.
+    DefineConstant(String, Option<usize>),
+    /// R-EVAL-10 `defconstant` in a LEXICAL scope: the local slot was
+    /// reserved by the compiler (`zc-reserve`, so an unbound cell falls
+    /// back to the outer binding). The value on top of the stack is
+    /// compared with the chain-wide existing value read through the
+    /// slot: equal → idempotent keep (the slot stays as-is, the current
+    /// value is pushed), different → the typed rejection, unbound → the
+    /// value installs into the slot. Wire form
+    /// `[:define-constant-local slot "name"]`.
+    DefineConstantLocal(usize, String),
+    /// ADR-087 D1: a compound call head that is neither a symbol, a
+    /// `(fn …)`/`(lambda …)` form nor a keyword. Raised at RUNTIME at the
+    /// head position — before the head expression and any argument
+    /// evaluate — so all three faces agree, including on unreachable
+    /// branches and inside try. Catchable as `invalid-form`; the message
+    /// carries the `funcall` hint. Wire form `[:head-not-callable]`.
+    HeadNotCallable,
     Jump(usize),
     JumpFalse(usize),
     JumpTrue(usize),
@@ -526,12 +692,16 @@ pub enum Instruction {
     MapN(usize),
     QuasiConj(bool),
     QuasiList,
-    /// Protect a stack region. Targets are tested in the compiler's order,
-    /// matching AST catch precedence; the catch gets a child `*error*` binding.
-    /// Each entry optionally names the three-element catch binding — when
-    /// present, the dispatch binds it to the error object exactly like the
-    /// Rust special form does (FIX-CATCH-BIND).
-    Handler(Vec<(String, usize, Option<String>)>),
+    /// Protect a stack region. Targets are tested in the compiler's order
+    /// (written order — ADR-087 决定 2: category and class clauses mix in
+    /// one pass, first match wins); the catch gets a child `*error*`
+    /// binding. Each entry optionally names the three-element catch
+    /// binding — when present, the dispatch binds it to the error object
+    /// exactly like the Rust special form does (FIX-CATCH-BIND). A
+    /// [`CatchSelector::Class`] entry matches against the selector VALUE
+    /// the compiler pushed before this instruction (the k-th class entry
+    /// consumes the k-th pushed value, written order).
+    Handler(Vec<(CatchSelector, usize, Option<String>)>),
     Unhandler,
     ClearError,
     /// `(with-handlers ((name handler-fn) ...) body ...)` — dynamic handler
@@ -567,6 +737,25 @@ pub enum Instruction {
     /// live at the invoke site.
     DynamicWind,
     EndDynamicWind,
+    /// ADR-089 决定 2: `(with-layers [L1 L2 …] body…)` / `(without-layers
+    /// [L1 …] body…)` / `(without-layers :all body…)`. Pops the evaluated
+    /// layer list (a vector of layer values, `nil` for the `:all`
+    /// barrier), pushes the matching `LayerFrame` increment onto the
+    /// engine's layer chain and a `DynFrame::Layer` owner frame; the body
+    /// follows INLINE and `LayerEnd` pops both on every exit path,
+    /// error unwinding included.
+    LayerBegin(LayerOp),
+    /// Closes the innermost compiled layer increment (the `LayerBegin`
+    /// owner twin). The body's value is already on the operand stack.
+    LayerEnd,
+    /// `%with-extent {:cleanup … :reentry … :before … :after …} body…` —
+    /// the VM's extent primitive (ADR-088 §5.1, ADR-091 §2.3). Pops
+    /// `after` then `before` (`after` on top, both possibly `nil`), calls
+    /// `before` while no extent exists yet, and opens a policy-carrying
+    /// `DynFrame::Wind`; the body follows inline and `EndDynamicWind`
+    /// closes it. `:cleanup :each-exit` × `:reentry :deny` is refused
+    /// here, before install, with `invalid-extent-option-combination`.
+    WithExtent(ExtentCleanup, ExtentReentry),
     /// `(error! / signal-condition! name payload...)` — raise a typed
     /// condition (contract §2): pops `n` payload values then the name
     /// symbol (name evaluated first, payloads left-to-right) and raises
@@ -599,17 +788,72 @@ pub enum Instruction {
     /// Attach the optional normal-completion clause closure to the newest
     /// effect handler. The closure is evaluated at handler installation.
     SetEffectHandlerReturn,
+    /// Attach the optional `&else` fallback clause closure (ADR-088 §1)
+    /// to the newest effect handler. Evaluated at handler installation;
+    /// dispatch consults it only when no exact op clause in the same
+    /// handler matches, before looking at outer handlers.
+    SetEffectHandlerElse,
+    /// Mark clause `index` of the newest effect handler as an ADR-088 §1
+    /// `&once` clause: its slice continuation gets the shared
+    /// single-consumption gate at dispatch.
+    SetEffectHandlerOnce(usize),
+    /// Declare the newest effect handler shallow (ADR-088 §1): the first
+    /// hit unloads its dispatch eligibility and `&result` adapter.
+    SetEffectHandlerShallow,
     /// Prepare the current handler's `:return` clause as the callee for the
     /// following ordinary `Call(1)`. The handler stays inactive until the
     /// paired EndEffectHandlerReturn instruction.
     RunEffectHandlerReturn,
     /// Reactivate the handler after its `:return` clause completes.
     EndEffectHandlerReturn,
+    /// ADR-088 §1.1 `&state`: the ATOMIC stateful install — one opcode
+    /// pops the `states` ALREADY-EVALUATED init values (each compiled and
+    /// executed as an ordinary zero-arg call BEFORE this instruction,
+    /// left-to-right, so an initform `perform` dispatches to the handlers
+    /// outside the install point and a resume into it runs through the
+    /// normal call machinery) and the `2 × clauses` `[op, clause]` pair
+    /// values, then installs ONE prompt whose fresh activation carries
+    /// the state cells minted from those values. ATOMIC because a
+    /// staging-plus-consume pair across two opcodes could lose the staged
+    /// values or attach them to a foreign prompt across a fuel/host
+    /// pause, a continuation transfer, or a jump — adjacency validation
+    /// cannot rule out a stop/resume between the two dispatches. The
+    /// engine arm reuses the existing `EffectHandler` install path.
+    /// Stateless handlers keep emitting the plain `[:effect-handler n]`
+    /// opcode — old wire and layout untouched.
+    EffectHandlerWithStates(usize, usize),
+    /// ADR-088 §1.1: read the state slot whose descriptor cell lives at
+    /// `local`. The descriptor (`BindingCell::State`: source identity,
+    /// slot, origin cell) resolves innermost-first through the dynamic
+    /// chain — a frame carrying the descriptor's identity serves its own
+    /// cell, a forked frame's derived mapping (keyed by SOURCE identity +
+    /// slot, folded over the fork's ancestor chain so closures survive at
+    /// least three derivation levels, never carrying siblings) serves the
+    /// branch cell, and a full miss falls back to the descriptor's origin
+    /// cell — the closure's own original slot, alive as long as the
+    /// closure.
+    StateLoad(usize),
+    /// ADR-088 §1.1: assign through the same resolution as `StateLoad`;
+    /// the write lands in the resolved branch/activation cell. Isolation
+    /// is slot-level only — the stored value is shared by reference, and
+    /// normal mutable lexicals keep their untouched `Shared` semantics.
+    StateStore(usize),
+    /// ADR-088 §1.1: the VALUE-POSITION reference of a clause-local
+    /// `resume` fn slot (`#'resume`; any flet/let shadow named `resume`
+    /// compiles as an ordinary binding and never reaches here). Loads the
+    /// raw `%effect-k` continuation from `cont` and mints the extracted
+    /// handle: a continuation that shares every captured segment and the
+    /// `&once` gate but carries its OWN state seed — the (identity,
+    /// value) snapshot of the `states` locals (operand
+    /// `[cont-local, [[slot state-local] …]]`) resolved at THIS reference
+    /// point. Every funcall of the handle forks independent branch cells
+    /// from that frozen seed; the raw continuation keeps forking live at
+    /// its call points. The engine arm shares the captured frames instead
+    /// of deep-cloning them — allocation is the seed only.
+    ExtractResume(usize, Vec<(u32, usize)>),
     /// `(perform (op arg...))` — raise a computational effect (ADR-043
     /// S1). Pops `n` args then the op symbol (op evaluated first, args
     /// left-to-right); dispatches to the nearest dynamic EffectHandler
-    /// clause matching `op`: captures the delimited continuation from the
-    /// perform point to the handler's boundary and invokes the clause
     /// closure with the pattern arguments plus the resume continuation.
     /// No matching clause raises `UnhandledEffect`.
     Perform(usize),
@@ -677,6 +921,36 @@ pub enum Instruction {
     MethodDoc(usize),
     /// ADR-080: install module with `docs[idx]`.
     ModuleDoc(usize),
+}
+
+/// One catch-table entry's selector (ADR-087 决定 2 / R-ERR-08/09): a
+/// legacy R-ERR-05 category name, or a class selector whose value rides
+/// the operand stack at install time.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CatchSelector {
+    /// A frozen R-ERR-05 category name (`extract_error_type` output, or
+    /// the wildcard `any`). Matched against the error's category exactly
+    /// as before.
+    Category(String),
+    /// A class selector: matches when the error projects onto a kernel
+    /// Error-family instance whose class is the selector class or
+    /// inherits from it (`is_subclass_of`, the same judgment the ONE
+    /// effect selection uses). The selector VALUE is not on the wire or
+    /// in this entry — the compiler evaluates it (ordinary value
+    /// resolution, never compile-time eval) and pushes it before the
+    /// `handler` instruction; the install pops the values into the
+    /// frame in written order.
+    Class,
+}
+
+impl CatchSelector {
+    /// The legacy category name of a `Category` entry.
+    pub(crate) fn category(&self) -> Option<&str> {
+        match self {
+            CatchSelector::Category(name) => Some(name),
+            CatchSelector::Class => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

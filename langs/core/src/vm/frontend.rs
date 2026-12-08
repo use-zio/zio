@@ -8,7 +8,7 @@ use crate::context::{EvalContext, EvalEngine, EvalRuntime};
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::macros;
-use crate::value::{Macro, Value};
+use crate::value::{Function, Macro, Value};
 
 use super::*;
 use crate::gc::Gc;
@@ -55,6 +55,18 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
             }
             Value::Map(map)
         }
+        // ADR-087 定义处卫生 scoped route: a dsref node lowers to its
+        // marker spelling as a plain symbol, so the compiler's ordinary
+        // load/head path carries the lane key — and the VM's slot
+        // resolution routes a defsite spelling to the private lane (a
+        // plain symbol read of that spelling is refused, so no user
+        // route re-enters it).
+        NodeKind::DsRef => Value::Symbol(match node.value.as_deref() {
+            Some(key) => key.to_string(),
+            None => return Err(crate::error::EvalError::invalid_form(
+                "malformed definition-site reference node",
+            )),
+        }),
         _ => Value::from(node.to_sexp()?),
     })
 }
@@ -187,7 +199,13 @@ pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
             pairs.sort();
             serde_json::to_value(pairs).map_err(|error| EvalError::custom(error.to_string()))?
         }
-        Value::Float(number) => serde_json::Value::from(number.to_bits()),
+        // The signed zeros are one value under `=` (R-VAL-11), so
+        // they key alike — the same fold the value-layer Hash does.
+        Value::Float(number) => serde_json::Value::from(if *number == 0.0 {
+            0.0f64.to_bits()
+        } else {
+            number.to_bits()
+        }),
         Value::Nil
         | Value::Boolean(_)
         | Value::Integer(_)
@@ -195,6 +213,20 @@ pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
         | Value::Symbol(_)
         | Value::Keyword(_)
         | Value::Char(_) => serde_json::Value::String(value.to_string()),
+        // The rest of the numeric tower keys the same equality the
+        // value layer answers (ADR-087 决定 3): a bigint or rational
+        // prints as its exact text (an integral one never reaches here
+        // — the tower absorbs it), and a complex key is its real and
+        // imaginary parts. An exact integer and a bigint with the same
+        // value collide ON PURPOSE: `=` says they are one value, so
+        // they are one key.
+        Value::BigInt(_) | Value::Rational(_) => {
+            serde_json::Value::String(value.to_string())
+        }
+        Value::Complex(c) => serde_json::Value::Array(vec![
+            serde_json::Value::String(canonical_key(&c.0)?),
+            serde_json::Value::String(canonical_key(&c.1)?),
+        ]),
         other => {
             return Err(EvalError::type_error(
                 "portable map key",
@@ -251,6 +283,12 @@ pub(crate) fn compiler_fail(
         "invalid-effect-parameters" => {
             Some(crate::error::CompilerDiagnosticKind::InvalidEffectParameters)
         }
+        "invalid-declare-clause" => {
+            Some(crate::error::CompilerDiagnosticKind::InvalidDeclareClause)
+        }
+        "declare-conflict" => Some(crate::error::CompilerDiagnosticKind::DeclareConflict),
+        "open-effect-call" => Some(crate::error::CompilerDiagnosticKind::OpenEffectCall),
+        "undeclared-export" => Some(crate::error::CompilerDiagnosticKind::UndeclaredExport),
         _ => None,
     };
     let error = match kind.as_str() {
@@ -329,7 +367,9 @@ pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, Eval
         return Err(EvalError::invalid_form("invalid capture descriptor"));
     }
     let kind = match &parts[0] {
-        Value::String(kind) | Value::Keyword(kind) if kind == "local" || kind == "capture" => {
+        Value::String(kind) | Value::Keyword(kind)
+            if kind == "local" || kind == "capture" || kind == "state-load" =>
+        {
             kind.clone()
         }
         _ => return Err(EvalError::invalid_form("invalid capture kind")),
@@ -356,6 +396,8 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
     let Value::Symbol(name) = name_val else {
         return Err(EvalError::type_error("symbol", name_val.value_type()));
     };
+    // R-MOD-13 遮蔽登记: the unified user-definition gate.
+    env.check_definition_shadow(&name)?;
     // ADR-061: the defsyntax install path passes the rules as a syntax
     // node so the definition span rides the head symbol into the stored
     // body; plain datum rules (the legacy defmacro path) keep the old
@@ -382,6 +424,42 @@ pub(crate) fn install_macro(
     env: Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<(), EvalError> {
+    let value = macro_from_artifact(args, engine)?;
+    let Value::Symbol(name) = &args[0] else {
+        return Err(EvalError::type_error("symbol", args[0].value_type()));
+    };
+    // R-MOD-13 遮蔽登记: the unified user-definition gate, then the
+    // compiled macro occupies the function namespace exclusively — the
+    // same two steps install_macro_function applies to a raw Function.
+    env.check_definition_shadow(name)?;
+    env.set_fn(name.clone(), value);
+    Ok(())
+}
+
+/// The shared Function→Macro conversion (compiled macros occupy the
+/// function namespace exclusively): one ABI for install_macro,
+/// `install_macro_function` and the compile-time macro table.
+pub(crate) fn macro_of_function(name: &str, function: &Function) -> Value {
+    Value::Macro(Gc::new(Macro {
+        name: name.to_string(),
+        params: function.params.clone(),
+        rest_param: function.rest_param.clone(),
+        body: function.body.clone(),
+        env: function.env.clone(),
+        compiled: function.compiled.clone(),
+        doc: std::cell::RefCell::new(function.doc.borrow().clone()),
+    }))
+}
+
+/// Build the compiled macro's Macro value from its artifact WITHOUT
+/// installing it anywhere (ADR-087 §3 compile-time seam): the module
+/// body compilation puts this value into the compile-state macro table
+/// so later forms of the same body expand it, while the runtime
+/// `[:macro]` instruction installs it into the module env.
+pub(crate) fn macro_from_artifact(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -398,17 +476,55 @@ pub(crate) fn install_macro(
         .functions
         .get(entry)
         .ok_or_else(|| EvalError::custom("entry function missing"))?;
-    let function = bind_call(
+    let function_value = bind_call(
         module.clone(),
         entry,
         Vector::new(),
         record,
         Vec::new(),
-        &env,
+        engine.env(),
         engine,
     )?;
-    install_macro_function(name.clone(), function, &env)?;
-    Ok(())
+    // bind_call yields a Value; only a compiled function macro can be
+    // wrapped here — the same shape install_macro_function accepts.
+    let Value::Function(function) = function_value else {
+        return Err(EvalError::type_error(
+            "function",
+            function_value.value_type(),
+        ));
+    };
+    Ok(macro_of_function(name, &function))
+}
+
+
+/// Build a defsyntax macro value from its rules form WITHOUT installing
+/// it (ADR-087 §3 compile-time seam): the module body compilation puts
+/// this value into the compile-state macro table; the runtime
+/// `[:macro-rules]` instruction installs the module-env copy.
+pub(crate) fn rules_value(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let mut iter = args.iter();
+    let name_val = iter
+        .next()
+        .ok_or_else(|| EvalError::wrong_arg_count(2, 0))?;
+    let body_val = iter
+        .next()
+        .ok_or_else(|| EvalError::wrong_arg_count(2, 1))?;
+    let Value::Symbol(name) = name_val else {
+        return Err(EvalError::type_error("symbol", name_val.value_type()));
+    };
+    let body_sexp = match crate::syntax::SyntaxNode::from_value(body_val) {
+        Some(node) => node.to_sexp()?,
+        None => macros::value_to_sexp(body_val)?,
+    };
+    Ok(Value::Macro(Gc::new(Macro {
+        name: name.clone(),
+        params: vector![],
+        rest_param: None,
+        body: body_sexp,
+        env: engine.env().clone(),
+        compiled: None,
+        doc: std::cell::RefCell::new(None),
+    })))
 }
 
 /// Install a compiled frontend bundle from `module` into `ctx`.

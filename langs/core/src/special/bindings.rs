@@ -29,7 +29,7 @@ pub fn do_def(
             )));
         }
     };
-    env.begin_definition(name.clone(), definition_site);
+    env.begin_definition(name.clone(), definition_site)?;
     let val = engine.eval_expr(&args[1], env, false)?.into_value();
     // ADR-066: the def value position consumes a single value — seal.
     crate::mvalues::clear();
@@ -58,8 +58,13 @@ pub fn do_defn(
         }
         None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
     };
-    // Multi-arity clauses share the same slot as defun: defn is a
-    // permanent spelling alias, not a Lisp-1 compatibility form.
+    // ADR-087 定义处卫生: a lane key is never a bindable name — refused
+    // before any install, same contract as the VM's DefineFn guard.
+    crate::hygiene::check_defsite_binder(&name, None)?;
+    // R-MOD-13 遮蔽登记: the unified user-definition gate — a module
+    // top-level defn over an unshadowed import is refused before the
+    // install (both the dispatcher and single-arity branches share it).
+    env.check_definition_shadow(&name)?;
     if args.len() >= 2 && is_clause_list(&args[1]) {
         let fn_val = dispatcher_function(&args[1..], env)?;
         crate::doc::set_value_documentation(&fn_val, doc.clone());
@@ -142,6 +147,9 @@ pub fn do_defmacro(
         }
     };
 
+    // R-MOD-13 遮蔽登记: the unified user-definition gate.
+    env.check_definition_shadow(&name)?;
+
     // Check if this is a syntax-rules macro (no explicit params)
     let is_syntax_rules = matches!(&args[1], Sexp::List(list, _) if !list.is_empty()
         && matches!(&list[0], Sexp::Symbol(s, _) if s == "syntax-rules"));
@@ -214,6 +222,8 @@ pub fn do_defsyntax(
             )));
         }
     };
+    // R-MOD-13 遮蔽登记: the unified user-definition gate.
+    env.check_definition_shadow(&name)?;
 
     // (defsyntax-rules <literals> <clause>+): the head symbol carries
     // the definition span — the one fact the hygiene layer needs that
@@ -264,6 +274,11 @@ pub fn do_defun(
         }
         None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
     };
+    // ADR-087 定义处卫生: a lane key is never a bindable name — refused
+    // before any install, same contract as the VM's DefineFn guard.
+    crate::hygiene::check_defsite_binder(&name, None)?;
+    // R-MOD-13 遮蔽登记: the unified user-definition gate.
+    env.check_definition_shadow(&name)?;
     if args.len() >= 2 && is_clause_list(&args[1]) {
         let fn_val = dispatcher_function(&args[1..], env)?;
         // ADR-080: the attached doc lifts onto the function value.
@@ -310,13 +325,51 @@ pub fn do_function(
             if let Some(value) = env.get_fn_checked(s)?.or(engine.env().get_fn_checked(s)?) {
                 return Ok(TailResult::Value(value));
             }
-            if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, s) {
+            if let Some(value) =
+                crate::special::module_forms::resolve_qualified_fn_in(engine, env, s)
+            {
                 return Ok(TailResult::Value(value));
             }
             // A special-form name dispatches by name and never sits in a
             // slot, so a `(function x)` read of one is a rejection, not a
             // miss: same `symbol-not-found` catch category, but the message
             // teaches the introspection path instead of a dead end.
+            // ADR-087 D6: `#'.member` — a dot-initial symbol that names
+            // no function binding — is the unbound method selector; an
+            // explicit function binding of the same name shadows it
+            // (checked above). The expansion contract lives in the
+            // stdlib's core--dot-fnref, so every face expands alike.
+            if crate::macros::dot_head_member(s).is_some() {
+                if let Some(expanded) = crate::macros::try_expand_by_name(
+                    "core--dot-fnref",
+                    std::slice::from_ref(args.first().expect("a symbol arg")),
+                    env,
+                    engine,
+                )? {
+                    return crate::eval::eval_in_env(&expanded, engine, env)
+                        .map(TailResult::Value);
+                }
+            }
+            // ADR-087 §6.2: `#'obj.fn` — a dotted symbol with no `/`
+            // (module-qualified names keep the module function face)
+            // and no function binding is the bound method reference
+            // `#'(. obj fn)`, through the same stdlib expansion.
+            if s.contains('.')
+                && !s.contains('/')
+                && !s.starts_with('.')
+                && !s.contains("..")
+                && !s.ends_with('.')
+            {
+                if let Some(expanded) = crate::macros::try_expand_by_name(
+                    "core--dot-fnref",
+                    std::slice::from_ref(args.first().expect("a symbol arg")),
+                    env,
+                    engine,
+                )? {
+                    return crate::eval::eval_in_env(&expanded, engine, env)
+                        .map(TailResult::Value);
+                }
+            }
             if crate::special::is_special_form_name(s) {
                 return Err(EvalError::special_form_hint(s.clone()));
             }
@@ -333,6 +386,21 @@ pub fn do_function(
             {
                 crate::eval::eval_in_env(expr, engine, env).map(TailResult::Value)
             } else {
+                // ADR-087 D6: #'(. obj … member) — the bound-method face.
+                // The receiver chain evaluates once and the method VALUE is
+                // read once, both at reference time, through the same
+                // stdlib expansion the symbol face uses.
+                if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == ".") {
+                    if let Some(expanded) = crate::macros::try_expand_by_name(
+                        "core--dot-fnref",
+                        std::slice::from_ref(args.first().expect("a list arg")),
+                        env,
+                        engine,
+                    )? {
+                        return crate::eval::eval_in_env(&expanded, engine, env)
+                            .map(TailResult::Value);
+                    }
+                }
                 Err(EvalError::invalid_form(
                     "function requires a symbol or a (fn …) expression",
                 ))
@@ -402,6 +470,9 @@ fn do_flet_labels(
                 )));
             }
         };
+        // ADR-087 定义处卫生: a lane key is never a bindable name — the
+        // flet/labels scope must never shadow a defsite lane key.
+        crate::hygiene::check_defsite_binder(&name, None)?;
         // ADR-044 L1 增补注: the same three-state param dispatch as defun —
         // clause list → multi-arity dispatcher, paren list → CL
         // lambda-list (&optional/&rest/&key), vector → the fn machinery.
@@ -489,7 +560,7 @@ pub fn do_defvar(
     if let Some(current) = env.get_checked(&name)? {
         return Ok(TailResult::Value(current));
     }
-    env.begin_definition(name.clone(), definition_site);
+    env.begin_definition(name.clone(), definition_site)?;
     if args.len() == 1 {
         env.set(name.clone(), Value::Nil);
         env.set_doc(&name, doc.clone());
@@ -525,6 +596,9 @@ pub fn do_defparameter(
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
     }
+    // R-MOD-13 遮蔽登记: the unified user-definition gate — refused
+    // before the initializer evaluates.
+    env.check_definition_shadow(&name)?;
     let value = crate::eval::eval_in_env(&args[1], engine, env)?;
     env.set(name.clone(), value.clone());
     // ADR-080: the binding's doc rides the binding unit.
@@ -554,6 +628,9 @@ pub fn do_defconstant(
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
     }
+    // R-MOD-13 遮蔽登记: the unified user-definition gate — refused
+    // before the initializer evaluates.
+    env.check_definition_shadow(&name)?;
     let value = crate::eval::eval_in_env(&args[1], engine, env)?;
     if let Some(existing) = env.get_checked(&name)? {
         if existing != value {

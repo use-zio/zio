@@ -16,7 +16,9 @@ static JSON_STRINGIFY_META: NativeMetadata = NativeMetadata {
     doc: "(json-stringify v) — 把值 v 编码为 JSON 字符串并返回。
 对象键只接受字符串与 keyword（keyword 在数组位置按其名字编码）；
 keyword/符号在对象值位置编码为 {\"$keyword\":...}/{\"$symbol\":...} 标签形式，
-映射键按名排序，键冲突与 $ 前缀键被拒绝；超出 i64 的 bigint、
+有理数没有保真的 JSON 数字形态（json-parse 读回浮点，1/3 没有精确浮点），
+编码为 {\"$rational\":\"1/2\"} 标签形式（与 keyword/符号同一约定，可无损读回）；
+超出 i64 的 bigint、
 非有限数与不支持的类型报错。
 
   (json-stringify {:a 1})
@@ -29,7 +31,8 @@ static JSON_PARSE_META: NativeMetadata = NativeMetadata {
     rest: None,
     doc: "(json-parse s) — 把 JSON 字符串 s 解码为语言值。
 数组得到向量；带单个 $ 前缀键的对象还原为 keyword/符号；
-能放进 i64 的整数精确解码，2^63..2^64 的整数被拒绝，其余数字按浮点。
+单个 $rational 键且文本是既约非整数的规范形（如 \"-3/4\"）时还原为精确有理数，
+文本不合规范形或对象带多余键时按普通映射解析（与 keyword/符号同一纪律）；
 非字符串参数按类型拒绝，解析失败带错误位置信息。
 
   (json-parse \"{\\\"a\\\":1}\")
@@ -60,6 +63,12 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
             serde_json::Number::from_f64(*v)
                 .ok_or_else(|| EvalError::custom("JSON requires finite numbers"))?,
         ),
+        // ADR-087 决定 3: an exact rational has no JSON number form
+        // that survives a round trip (json-parse reads numbers as
+        // floats, and 1/3 has no exact float), so it encodes as the
+        // tagged form the keyword/symbol values use — the rational
+        // reads back exactly, with no value drift.
+        Value::Rational(r) => tagged("$rational", &r.to_string()),
         Value::String(v) => Json::String(v.clone()),
         Value::List(items, _) | Value::Vector(items) => {
             Json::Array(items.iter().map(to_json).collect::<Result<_, _>>()?)
@@ -121,6 +130,28 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
     })
 }
 
+/// Read a canonical rational display ("-3/4") back as the exact
+/// value. `None` for anything that is not one — a plain string stays
+/// a plain string.
+fn rational_from_display(text: &str) -> Option<num_rational::Ratio<num_bigint::BigInt>> {
+    let (numerator, denominator) = text.split_once('/')?;
+    if numerator.is_empty() || denominator.is_empty() {
+        return None;
+    }
+    let numerator: num_bigint::BigInt = numerator.parse().ok()?;
+    let denominator: num_bigint::BigInt = denominator.parse().ok()?;
+    if denominator == num_bigint::BigInt::from(0u8) {
+        return None;
+    }
+    let ratio = num_rational::Ratio::new(numerator, denominator);
+    // The canonical form is the reduced one: "2/4" is not a rational
+    // display, it is two numbers around a slash.
+    if ratio.to_string() != text {
+        return None;
+    }
+    Some(ratio)
+}
+
 /// The tagged form of a keyword or symbol in JSON value position.
 fn tagged(tag: &str, name: &str) -> serde_json::Value {
     let mut map = serde_json::Map::new();
@@ -169,6 +200,11 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
                 if let Some(Json::String(name)) = items.get("$symbol") {
                     return Ok(Value::Symbol(name.clone()));
                 }
+                if let Some(Json::String(display)) = items.get("$rational") {
+                    if let Some(rational) = rational_from_display(display) {
+                        return Ok(Value::Rational(Arc::new(rational)));
+                    }
+                }
             }
             Value::Map(
                 items
@@ -178,6 +214,14 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
             )
         }
     })
+}
+
+/// The library face of `json-parse`: a host that must read a JSON
+/// document itself (the vendored foreign package manifest, ADR-087
+/// D4.3/D6) parses through the same engine as the binding, so the two
+/// faces cannot drift on what JSON means.
+pub fn parse_str(source: &str) -> Result<serde_json::Value, EvalError> {
+    serde_json::from_str(source).map_err(|e| EvalError::custom(format!("JSON parse error: {e}")))
 }
 
 pub fn json_stringify_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {

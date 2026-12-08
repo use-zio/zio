@@ -22,7 +22,7 @@
 //! `host/http-request` capability surface. Local directory sources and
 //! offline installs never touch the network at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ const REDIRECT_LIMIT: u32 = 5;
 
 // ── Shared plumbing ─────────────────────────────────────────────
 
-fn zio_home() -> PathBuf {
+pub(crate) fn zio_home() -> PathBuf {
     if let Some(home) = std::env::var_os("ZIO_HOME") {
         return PathBuf::from(home);
     }
@@ -74,7 +74,7 @@ fn archives_dir() -> PathBuf {
     zio_home().join("archives")
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -310,25 +310,32 @@ fn render_pretty(value: &Data, brace_col: usize) -> String {
     }
 }
 
-fn write_data(path: &Path, header: Option<&str>, value: &Data) -> Result<(), String> {
+/// Render a data file: optional comment header, pretty layout, newline.
+fn render_data_text(header: Option<&str>, value: &Data) -> String {
     let mut text = String::new();
     if let Some(header) = header {
         text.push_str(&format!(";; {header}\n"));
     }
     text.push_str(&render_pretty(value, 0));
     text.push('\n');
-    fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    text
+}
+
+fn write_data(path: &Path, header: Option<&str>, value: &Data) -> Result<(), String> {
+    fs::write(path, render_data_text(header, value))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ── Version constraints ─────────────────────────────────────────
 // Three forms only (docs/design/packages.org): exact "X.Y.Z", caret
-// "^X.Y" / "^X.Y.Z" (>= floor, same major), and the implicit "any" an
-// unconstrained `pkg add NAME` produces. Anything else is rejected —
-// the grammar is a contract, not a measure of parser tolerance.
+// "^X" / "^X.Y" / "^X.Y.Z" (>= floor, same major), and the implicit
+// "any" an unconstrained `pkg add NAME` produces. Anything else is
+// rejected — the grammar is a contract, not a measure of parser
+// tolerance.
 
 type Version = (u64, u64, u64);
 
-fn parse_version(text: &str) -> Result<Version, String> {
+pub(crate) fn parse_version(text: &str) -> Result<Version, String> {
     let parts: Vec<&str> = text.split('.').collect();
     if parts.len() != 3 {
         return Err(format!("version \"{text}\" is not X.Y.Z"));
@@ -346,17 +353,24 @@ fn format_version(version: &Version) -> String {
     format!("{}.{}.{}", version.0, version.1, version.2)
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum Constraint {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Constraint {
     Exact(Version),
     Caret(Version),
     Any,
 }
 
-fn parse_constraint(text: &str) -> Result<Constraint, String> {
+pub(crate) fn parse_constraint(text: &str) -> Result<Constraint, String> {
     if let Some(rest) = text.strip_prefix('^') {
-        // "^X.Y" is the common shorthand: floor X.Y.0, same major.
+        // "^X" and "^X.Y" are the common shorthands: floor X.0.0 /
+        // X.Y.0, same major.
         let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() == 1 {
+            let major = parts[0]
+                .parse::<u64>()
+                .map_err(|_| format!("constraint \"{text}\" component is not a number"))?;
+            return Ok(Constraint::Caret((major, 0, 0)));
+        }
         if parts.len() == 2 {
             let major = parts[0]
                 .parse::<u64>()
@@ -402,16 +416,143 @@ fn require_manifest(project: &Path) -> Result<(), String> {
     }
 }
 
-fn manifest_deps(project: &Path) -> Result<BTreeMap<String, String>, String> {
+/// A declared dependency: target package plus constraint. Two spellings
+/// (docs/design/packages.org): the plain `{:rill "^0.5"}` form — the
+/// package is the alias — and the renamed `{:http {:package
+/// "vendor/http" :version "^2"}}` form that separates the local name
+/// the project writes in source from the package that ships it.
+#[derive(Clone, Debug, PartialEq)]
+struct DepSpec {
+    package: String,
+    constraint: String,
+}
+
+fn parse_dep_spec(alias: &str, value: &Data, what: &str) -> Result<DepSpec, String> {
+    match value {
+        Data::Str(constraint) => Ok(DepSpec {
+            package: alias.to_string(),
+            constraint: constraint.clone(),
+        }),
+        Data::Map(_) => {
+            let package = value.get("package").and_then(Data::as_str).unwrap_or(alias);
+            let constraint = value
+                .get("version")
+                .and_then(Data::as_str)
+                .ok_or_else(|| {
+                    format!("{what}: dependency \"{alias}\" has no :version constraint")
+                })?
+                .to_string();
+            Ok(DepSpec {
+                package: package.to_string(),
+                constraint,
+            })
+        }
+        _ => Err(format!(
+            "{what}: dependency \"{alias}\" is neither a constraint string nor a {{:package :version}} map"
+        )),
+    }
+}
+
+/// A dependency's lock key: the package pinned to the major its
+/// constraint implies. Two majors of one package are two keys — that
+/// is the coexistence contract; one major is one key, whatever the
+/// aliases pointing at it.
+fn dep_key(spec: &DepSpec) -> Result<String, String> {
+    let constraint = parse_constraint(&spec.constraint)
+        .map_err(|error| format!("dependency {}: {error}", spec.package))?;
+    let major = match constraint {
+        Constraint::Exact(version) | Constraint::Caret(version) => version.0,
+        Constraint::Any => {
+            return Err(format!(
+                "dependency {}: no version constraint; add one with `zio pkg add {}@^X.Y`",
+                spec.package, spec.package
+            ));
+        }
+    };
+    Ok(pack_key(&spec.package, major))
+}
+
+fn pack_key(package: &str, major: u64) -> String {
+    format!("{package}@{major}")
+}
+
+/// Split `"package@major"` back into its parts.
+fn split_pack_key(key: &str) -> Result<(String, u64), String> {
+    let Some((package, major)) = key.rsplit_once('@') else {
+        return Err(format!("pack key \"{key}\" is not package@major"));
+    };
+    if package.is_empty() || major.is_empty() || !major.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("pack key \"{key}\" is not package@major"));
+    }
+    let major = major
+        .parse::<u64>()
+        .map_err(|_| format!("pack key \"{key}\" has a major that is not a number"))?;
+    Ok((package.to_string(), major))
+}
+/// A foreign dependency reference: `#js/lodash-es` or the scoped
+/// `#js@scope/name`. The head names the ecosystem; the rest is the
+/// real upstream package name — the `@` of a scope belongs to the
+/// name and is never dropped.
+fn foreign_ref(reference: &str) -> Result<Option<(String, String)>, String> {
+    let Some(rest) = reference.strip_prefix('#') else {
+        return Ok(None);
+    };
+    let Some(sep) = rest.find(['/', '@']) else {
+        return Err(format!(
+            "foreign dependency \"{reference}\" is not #<ecosystem>/<name>"
+        ));
+    };
+    let ecosystem = &rest[..sep];
+    let package = match rest.as_bytes()[sep] {
+        b'@' => &rest[sep..],   // `#js@scope/name` -> `@scope/name`
+        _ => &rest[sep + 1..],  // `#js/lodash-es` -> `lodash-es`
+    };
+    if ecosystem.is_empty()
+        || package.is_empty()
+        || package == "@"
+        || !ecosystem.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(format!(
+            "foreign dependency \"{reference}\" is not #<ecosystem>/<name>"
+        ));
+    }
+    if package.split('/').any(|part| part == "..") || package.starts_with('.') {
+        return Err(format!(
+            "foreign dependency \"{reference}\": invalid package name"
+        ));
+    }
+    Ok(Some((ecosystem.to_string(), package.to_string())))
+}
+
+/// The project roots partitioned: pack roots feed the resolution
+/// fixpoint; foreign references (`#js/...`) are graph leaves resolved
+/// against the registry's audited foreign section. The foreign tuple
+/// is (alias, ecosystem, package, spec).
+fn partition_roots(
+    roots: &BTreeMap<String, DepSpec>,
+) -> Result<(BTreeMap<String, DepSpec>, Vec<(String, String, String, DepSpec)>), String> {
+    let mut packs = BTreeMap::new();
+    let mut foreign = Vec::new();
+    for (alias, spec) in roots {
+        match foreign_ref(&spec.package)? {
+            Some((ecosystem, package)) => {
+                foreign.push((alias.clone(), ecosystem, package, spec.clone()));
+            }
+            None => {
+                packs.insert(alias.clone(), spec.clone());
+            }
+        }
+    }
+    Ok((packs, foreign))
+}
+
+fn manifest_deps(project: &Path) -> Result<BTreeMap<String, DepSpec>, String> {
     let manifest = read_manifest(project)?;
     let mut deps = BTreeMap::new();
     match manifest.get("deps") {
         Some(Data::Map(map)) => {
-            for (name, constraint) in map {
-                let constraint = constraint
-                    .as_str()
-                    .ok_or_else(|| format!("{MANIFEST}: dep \"{name}\" is not a string"))?;
-                deps.insert(name.clone(), constraint.to_string());
+            for (name, value) in map {
+                deps.insert(name.clone(), parse_dep_spec(name, value, MANIFEST)?);
             }
         }
         Some(_) => return Err(format!("{MANIFEST}: \"deps\" must be a map")),
@@ -428,59 +569,268 @@ fn manifest_registry(project: &Path) -> Result<Option<String>, String> {
         .map(str::to_string))
 }
 
-/// Locked packs: name → (version, sha256). An empty map with no file.
-fn read_lock(project: &Path) -> Result<BTreeMap<String, (String, String)>, String> {
+/// The language edition the project accepts. A dependency whose own
+/// edition is newer than this is refused: edition gating is what makes
+/// a future incompatible syntax change a resolution error instead of
+/// a runtime surprise. Absent means edition 1.
+fn manifest_edition(project: &Path) -> Result<u64, String> {
+    let manifest = read_manifest(project)?;
+    match manifest.get("edition") {
+        None => Ok(1),
+        Some(Data::Int(number)) if *number >= 1 => Ok(*number as u64),
+        Some(_) => Err(format!("{MANIFEST}: \"edition\" must be an integer >= 1")),
+    }
+}
+
+/// One locked pack: the resolved identity a reinstall must reproduce.
+#[derive(Clone)]
+struct LockPack {
+    package: String,
+    major: u64,
+    version: String,
+    sha256: String,
+    edition: u64,
+    /// Dependency edges: local alias -> child lock key.
+    deps: BTreeMap<String, String>,
+}
+
+/// The project lockfile. Schema 2 (ADR-087 D5): `:packs` keyed by
+/// `package@major`, each entry recording `:version`, `:sha256`,
+/// `:edition` and its `:deps` edges, plus a `:foreign` section per
+/// ecosystem. Schema 1 files read as before and upgrade on the next
+/// write: the key loses nothing (package = key, major = the version's
+/// major), edges and editions default empty / 1.
+#[derive(Clone, Default)]
+struct LockFile {
+    /// The schema the file declared: 1 (legacy), 2, or 0 when no file
+    /// exists yet. Writes always emit schema 2; the field only tells
+    /// consumers how much of the entry they may trust.
+    schema: u64,
+    packs: BTreeMap<String, LockPack>,
+    /// ecosystem -> package -> (version, integrity). Only entries with
+    /// a complete identity and digest are ever accepted — a foreign
+    /// line without both is refused with the cause, never carried.
+    foreign: BTreeMap<String, BTreeMap<String, (String, String)>>,
+}
+
+fn parse_foreign(
+    value: &Data,
+    what: &str,
+) -> Result<BTreeMap<String, BTreeMap<String, (String, String)>>, String> {
+    let mut out = BTreeMap::new();
+    let Some(Data::Map(sections)) = value.get("foreign") else {
+        if value.get("foreign").is_some() {
+            return Err(format!("{what}: \"foreign\" must be a map"));
+        }
+        return Ok(out);
+    };
+    for (ecosystem, names) in sections {
+        let Data::Map(names) = names else {
+            return Err(format!("{what}: foreign \"{ecosystem}\" must be a map"));
+        };
+        let mut section = BTreeMap::new();
+        for (name, entry) in names {
+            let version = entry
+                .get("version")
+                .and_then(Data::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| format!("{what}: foreign {ecosystem}/{name} has no :version"))?
+                .to_string();
+            let integrity = entry
+                .get("integrity")
+                .and_then(Data::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "{what}: foreign {ecosystem}/{name} has no :integrity — only entries with a complete identity and digest are accepted"
+                    )
+                })?
+                .to_string();
+            section.insert(name.clone(), (version, integrity));
+        }
+        out.insert(ecosystem.clone(), section);
+    }
+    Ok(out)
+}
+
+/// Locked packs: key -> identity. An empty map with no file.
+fn read_lock(project: &Path) -> Result<LockFile, String> {
     let path = project.join(LOCK);
     if !path.exists() {
-        return Ok(BTreeMap::new());
+        return Ok(LockFile::default());
     }
-    let value = read_data(&path)?;
-    if value.get("schema").and_then(Data::as_int) != Some(1) {
-        return Err(format!("{}: unsupported schema (want 1)", path.display()));
+    read_lock_value(&read_data(&path)?, &path)
+}
+
+fn read_lock_value(value: &Data, path: &Path) -> Result<LockFile, String> {
+    let what = path.display().to_string();
+    let mut lock = LockFile {
+        schema: value.get("schema").and_then(Data::as_int).unwrap_or(0) as u64,
+        ..LockFile::default()
+    };
+    match value.get("schema").and_then(Data::as_int) {
+        Some(1) | Some(2) => {}
+        other => {
+            return Err(format!(
+                "{what}: unsupported schema (want 1 or 2, got {})",
+                other
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "none".to_string())
+            ));
+        }
     }
-    let mut packs = BTreeMap::new();
     match value.get("packs") {
         Some(Data::Map(map)) => {
-            for (name, entry) in map {
+            for (key, entry) in map {
                 let version = entry
                     .get("version")
                     .and_then(Data::as_str)
-                    .ok_or_else(|| format!("{LOCK}: pack \"{name}\" has no version"))?
+                    .ok_or_else(|| format!("{what}: pack \"{key}\" has no version"))?
                     .to_string();
                 let sha256 = entry
                     .get("sha256")
                     .and_then(Data::as_str)
-                    .ok_or_else(|| format!("{LOCK}: pack \"{name}\" has no sha256"))?
+                    .ok_or_else(|| format!("{what}: pack \"{key}\" has no sha256"))?
                     .to_string();
-                packs.insert(name.clone(), (version, sha256));
+                // Schema 2 keys are `package@major`; schema 1 spelled
+                // the bare package and the major rides on the version.
+                let (package, major) = match split_pack_key(key) {
+                    Ok(parts) => parts,
+                    Err(_) => {
+                        let parsed = parse_version(&version)
+                            .map_err(|error| format!("{what}: pack \"{key}\": {error}"))?;
+                        (key.clone(), parsed.0)
+                    }
+                };
+                if major != parse_version(&version)?.0 {
+                    return Err(format!(
+                        "{what}: pack \"{key}\" declares version {version} but its key pins major {major}"
+                    ));
+                }
+                let edition = match entry.get("edition") {
+                    None => 1,
+                    Some(Data::Int(n)) if *n >= 1 => *n as u64,
+                    Some(_) => {
+                        return Err(format!(
+                            "{what}: pack \"{key}\" edition must be an integer >= 1"
+                        ));
+                    }
+                };
+                let mut deps = BTreeMap::new();
+                match entry.get("deps") {
+                    None => {}
+                    Some(Data::Map(edges)) => {
+                        for (alias, child) in edges {
+                            let child = child.as_str().ok_or_else(|| {
+                                format!("{what}: pack \"{key}\" edge \"{alias}\" is not a lock key")
+                            })?;
+                            split_pack_key(child).map_err(|error| {
+                                format!("{what}: pack \"{key}\" edge \"{alias}\": {error}")
+                            })?;
+                            deps.insert(alias.clone(), child.to_string());
+                        }
+                    }
+                    Some(_) => {
+                        return Err(format!("{what}: pack \"{key}\" \"deps\" must be a map"));
+                    }
+                }
+                lock.packs.insert(
+                    pack_key(&package, major),
+                    LockPack {
+                        package,
+                        major,
+                        version,
+                        sha256,
+                        edition,
+                        deps,
+                    },
+                );
             }
         }
-        Some(_) => return Err(format!("{LOCK}: \"packs\" must be a map")),
+        Some(_) => return Err(format!("{what}: \"packs\" must be a map")),
         None => {}
     }
-    Ok(packs)
+    lock.foreign = parse_foreign(value, &what)?;
+    Ok(lock)
 }
 
-fn write_lock(project: &Path, packs: &BTreeMap<String, (String, String)>) -> Result<(), String> {
-    let mut entries = BTreeMap::new();
-    for (name, (version, sha256)) in packs {
-        entries.insert(
-            name.clone(),
-            Data::Map(BTreeMap::from([
-                ("version".to_string(), Data::Str(version.clone())),
-                ("sha256".to_string(), Data::Str(sha256.clone())),
-            ])),
+fn lock_data(lock: &LockFile) -> Data {
+    let mut packs = BTreeMap::new();
+    for (key, pack) in &lock.packs {
+        let mut entry = BTreeMap::new();
+        entry.insert(
+            "deps".to_string(),
+            Data::Map(
+                pack.deps
+                    .iter()
+                    .map(|(alias, child)| (alias.clone(), Data::Str(child.clone())))
+                    .collect(),
+            ),
+        );
+        entry.insert("edition".to_string(), Data::Int(pack.edition as i64));
+        entry.insert("sha256".to_string(), Data::Str(pack.sha256.clone()));
+        entry.insert("version".to_string(), Data::Str(pack.version.clone()));
+        packs.insert(key.clone(), Data::Map(entry));
+    }
+    let mut top = BTreeMap::new();
+    top.insert("packs".to_string(), Data::Map(packs));
+    top.insert("schema".to_string(), Data::Int(2));
+    if !lock.foreign.is_empty() {
+        top.insert(
+            "foreign".to_string(),
+            Data::Map(
+                lock.foreign
+                    .iter()
+                    .map(|(ecosystem, names)| {
+                        (
+                            ecosystem.clone(),
+                            Data::Map(
+                                names
+                                    .iter()
+                                    .map(|(name, (version, integrity))| {
+                                        (
+                                            name.clone(),
+                                            Data::Map(BTreeMap::from([
+                                                (
+                                                    "integrity".to_string(),
+                                                    Data::Str(integrity.clone()),
+                                                ),
+                                                ("version".to_string(), Data::Str(version.clone())),
+                                            ])),
+                                        )
+                                    })
+                                    .collect(),
+                            ),
+                        )
+                    })
+                    .collect(),
+            ),
         );
     }
-    let lock = Data::Map(BTreeMap::from([
-        ("schema".to_string(), Data::Int(1)),
-        ("packs".to_string(), Data::Map(entries)),
-    ]));
-    write_data(
-        &project.join(LOCK),
+    Data::Map(top)
+}
+
+fn render_lock(lock: &LockFile) -> String {
+    render_data_text(
         Some("Generated by zio pkg — resolve deps in zio.pkg, not here."),
-        &lock,
+        &lock_data(lock),
     )
+}
+
+/// Write the lock only when the rendered bytes differ from what is on
+/// disk — regeneration must not diff, and a no-op install must not
+/// touch the file at all. A failed update never reaches this call, so
+/// the previous lock survives untouched.
+fn write_lock_if_changed(project: &Path, lock: &LockFile) -> Result<(), String> {
+    let text = render_lock(lock);
+    let path = project.join(LOCK);
+    if path.exists()
+        && fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
+            == text
+    {
+        return Ok(());
+    }
+    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Global packs, in the same shape as a project lockfile but stored at
@@ -572,21 +922,104 @@ fn drop_manifest_dep(project: &Path, name: &str) -> Result<(), String> {
     write_data(&path, None, &Data::Map(manifest))
 }
 
-// ── Module roots: locked packs become granted roots ─────────────
+// ── Lock → language boundary: module identity queries ───────────
 
-/// Cache roots for every pack the project lockfile pins, in name order.
+/// One locked pack as the language layer sees it. The module identity
+/// tuple (ADR-087 D5.3) is (package, major, sha256, module path): the
+/// first three plus the authorization root live here, the path is the
+/// module's own location under `root`.
+pub struct LockedPack {
+    /// Lock key: `package@major`.
+    pub key: String,
+    pub package: String,
+    pub major: u64,
+    pub version: String,
+    pub sha256: String,
+    pub edition: u64,
+    /// Cache root the loader mounts for this pack.
+    pub root: PathBuf,
+    /// Dependency edges: local alias -> child lock key. The graph stays
+    /// queryable so a resolver can scope requires to the edges instead
+    /// of flat-granting every locked root, and disambiguate same-name
+    /// majors by the (package, major) identity.
+    pub deps: BTreeMap<String, String>,
+}
+
+/// A foreign dependency pinned in the lock's `:foreign` section.
+pub struct ForeignLock {
+    pub ecosystem: String,
+    pub name: String,
+    pub version: String,
+    pub integrity: String,
+}
+
+/// The locked graph, queryable exactly like the schema-2 lock: packs
+/// by key with their alias edges, the project's root aliases resolved
+/// to nodes, and the foreign section. `locked_pack_roots` stays the
+/// flat-roots convenience; consumers that must respect dependency
+/// edges (module identity, same-name major disambiguation) read this.
+pub struct LockedGraph {
+    pub packs: BTreeMap<String, LockedPack>,
+    /// Manifest alias -> lock key, for the roots the project declared.
+    pub roots: BTreeMap<String, String>,
+    pub foreign: Vec<ForeignLock>,
+}
+
+pub fn locked_graph(project: &Path) -> Result<LockedGraph, String> {
+    let mut graph = LockedGraph {
+        packs: BTreeMap::new(),
+        roots: BTreeMap::new(),
+        foreign: Vec::new(),
+    };
+    if !project.join(LOCK).exists() {
+        return Ok(graph);
+    }
+    let lock = read_lock(project)?;
+    for (key, pack) in &lock.packs {
+        graph.packs.insert(
+            key.clone(),
+            LockedPack {
+                key: key.clone(),
+                package: pack.package.clone(),
+                major: pack.major,
+                version: pack.version.clone(),
+                sha256: pack.sha256.clone(),
+                edition: pack.edition,
+                root: packs_dir().join(&pack.package).join(&pack.version),
+                deps: pack.deps.clone(),
+            },
+        );
+    }
+    if project.join(MANIFEST).exists() {
+        for (alias, spec) in manifest_deps(project)? {
+            let key = dep_key(&spec)?;
+            if graph.packs.contains_key(&key) {
+                graph.roots.insert(alias, key);
+            }
+        }
+    }
+    for (ecosystem, names) in &lock.foreign {
+        for (name, (version, integrity)) in names {
+            graph.foreign.push(ForeignLock {
+                ecosystem: ecosystem.clone(),
+                name: name.clone(),
+                version: version.clone(),
+                integrity: integrity.clone(),
+            });
+        }
+    }
+    Ok(graph)
+}
+
+/// Cache roots for every pack the project lockfile pins, in key order.
 /// Called from `language_roots`, so a corrupt lockfile fails the run
 /// instead of silently dropping the roots — a lockfile that lies about
 /// its packs is exactly the wrong answer this layer exists to prevent.
 pub fn locked_pack_roots(project: &Path) -> Result<Vec<PathBuf>, String> {
-    let lock_path = project.join(LOCK);
-    if !lock_path.exists() {
-        return Ok(Vec::new());
-    }
-    let packs = read_lock(project)?;
-    Ok(packs
-        .keys()
-        .map(|name| packs_dir().join(name).join(&packs[name].0))
+    Ok(locked_graph(project)?
+        .packs
+        .values()
+        .map(|pack| pack.root.clone())
         .collect())
 }
 
@@ -734,13 +1167,13 @@ fn current_target() -> String {
     }
 }
 
-/// Pick the highest version satisfying the constraint and locate its
-/// archive: per-target builds first (exact triple, then universal),
-/// then a universal entry.
-fn find_archive(
+/// Pick the highest version satisfying ALL the constraints and locate
+/// its archive: per-target builds first (exact triple, then
+/// universal), then a universal entry.
+fn find_archive_all(
     registry: &Data,
     name: &str,
-    constraint: &Constraint,
+    constraints: &[Constraint],
 ) -> Result<(String, ArchiveRef), String> {
     let pack = registry
         .get("packs")
@@ -753,7 +1186,7 @@ fn find_archive(
     let mut candidates: Vec<Version> = Vec::new();
     for key in versions.keys() {
         let version = parse_version(key)?;
-        if constraint_matches(constraint, &version) {
+        if constraints.iter().all(|c| constraint_matches(c, &version)) {
             candidates.push(version);
         }
     }
@@ -764,8 +1197,18 @@ fn find_archive(
         None => {
             let mut all: Vec<&String> = versions.keys().collect();
             all.sort();
+            let wanted = constraints
+                .iter()
+                .map(format_constraint)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if constraints.len() == 1 {
+                "constraint"
+            } else {
+                "constraints"
+            };
             return Err(format!(
-                "pack \"{name}\": no version satisfies the constraint (available: {})",
+                "pack \"{name}\": no version satisfies the {noun} {wanted} (available: {})",
                 all.into_iter().cloned().collect::<Vec<_>>().join(", ")
             ));
         }
@@ -793,6 +1236,81 @@ fn find_archive(
         ));
     };
     Ok((version, archive_ref))
+}
+
+fn find_archive(
+    registry: &Data,
+    name: &str,
+    constraint: &Constraint,
+) -> Result<(String, ArchiveRef), String> {
+    find_archive_all(registry, name, std::slice::from_ref(constraint))
+}
+/// Pick the highest foreign version satisfying the constraint from the
+/// registry index's `:foreign` section. A foreign artifact is a
+/// vendored bundle whose digest covers the whole external dependency
+/// closure; it is universal by construction — a per-target entry is an
+/// ADR-090 backend artifact, a different digest kind, and is refused
+/// here rather than conflated under one (ecosystem, name, version).
+fn find_foreign(
+    registry: &Data,
+    ecosystem: &str,
+    package: &str,
+    constraint: &Constraint,
+) -> Result<(String, ArchiveRef), String> {
+    let section = registry
+        .get("foreign")
+        .and_then(|foreign| foreign.get(ecosystem))
+        .and_then(Data::as_map)
+        .ok_or_else(|| {
+            format!("registry has no foreign {ecosystem} section (looking for \"{package}\")")
+        })?;
+    let entry = section
+        .get(package)
+        .ok_or_else(|| format!("registry foreign {ecosystem} has no \"{package}\""))?;
+    let versions = entry
+        .get("versions")
+        .and_then(Data::as_map)
+        .ok_or_else(|| format!("foreign {ecosystem}/{package}: registry entry has no versions"))?;
+    let mut candidates: Vec<Version> = Vec::new();
+    for key in versions.keys() {
+        let version = parse_version(key)?;
+        if constraint_matches(constraint, &version) {
+            candidates.push(version);
+        }
+    }
+    candidates.sort();
+    candidates.reverse();
+    let chosen = match candidates.first() {
+        Some(version) => *version,
+        None => {
+            let mut all: Vec<&String> = versions.keys().collect();
+            all.sort();
+            return Err(format!(
+                "foreign {ecosystem}/{package}: no version satisfies {} (available: {})",
+                format_constraint(constraint),
+                all.into_iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    };
+    let version = format_version(&chosen);
+    let artifact = versions[&version]
+        .get("universal")
+        .ok_or_else(|| {
+            format!(
+                "foreign {ecosystem}/{package} {version}: a per-target entry is a backend \
+                 artifact, not a vendored closure; only :universal is lockable"
+            )
+        })?;
+    let archive_ref = archive_of(artifact, package, &version)?;
+    Ok((version, archive_ref))
+}
+
+fn format_constraint(constraint: &Constraint) -> String {
+    match constraint {
+        Constraint::Exact(version) => format_version(version),
+        Constraint::Caret(version) => format!("^{}", format_version(version)),
+        Constraint::Any => "any".to_string(),
+    }
 }
 
 fn find_locked_archive(
@@ -1205,6 +1723,43 @@ fn extract_pack_archive<R: Read>(
     Ok(())
 }
 
+/// The pack metadata resolution and verify consume from an installed
+/// pack: its edition and its own dependency declarations. The archive
+/// is the authority — a lock's edges and edition are derived from this
+/// file, and verify holds the two against each other.
+struct PackMeta {
+    edition: u64,
+    deps: BTreeMap<String, DepSpec>,
+}
+
+fn read_pack_meta(cache: &Path, package: &str, version: &str) -> Result<PackMeta, String> {
+    let path = cache.join(PACK_MANIFEST);
+    let pack = read_data(&path)?;
+    let name = pack.get("name").and_then(Data::as_str).unwrap_or("");
+    let declared = pack.get("version").and_then(Data::as_str).unwrap_or("");
+    if name != package || declared != version {
+        return Err(format!(
+            "{PACK_MANIFEST} declares {name} {declared}, expected {package} {version}"
+        ));
+    }
+    let edition = match pack.get("edition") {
+        None => 1,
+        Some(Data::Int(n)) if *n >= 1 => *n as u64,
+        Some(_) => return Err(format!("{PACK_MANIFEST}: edition must be an integer >= 1")),
+    };
+    let mut deps = BTreeMap::new();
+    match pack.get("deps") {
+        Some(Data::Map(map)) => {
+            for (alias, value) in map {
+                deps.insert(alias.clone(), parse_dep_spec(alias, value, PACK_MANIFEST)?);
+            }
+        }
+        Some(_) => return Err(format!("{PACK_MANIFEST}: \"deps\" must be a map")),
+        None => {}
+    }
+    Ok(PackMeta { edition, deps })
+}
+
 /// Unpack a pack archive into `<cache>/<name>/<version>/`.
 ///
 /// The per-entry defense line (no absolute paths, no `..`, no links, no
@@ -1379,6 +1934,550 @@ fn resolve_and_install(
     Ok((version, archive_ref.sha256))
 }
 
+/// One resolved group identity.
+#[derive(Clone)]
+struct Chosen {
+    version: String,
+    sha256: String,
+    edition: u64,
+}
+
+/// Materialize one locked identity: a cache hit is reused, anything
+/// else is refetched by the LOCKED sha — the lock is the identity a
+/// reproducible install must hit. The registry index loads lazily, so
+/// a fully cached install never touches it. Returns false on a hit.
+fn materialize_locked(
+    project: Option<&Path>,
+    package: &str,
+    version: &str,
+    sha256: &str,
+    offline: bool,
+    registry: &mut Option<(Data, RegistryLocation)>,
+    announce: bool,
+) -> Result<bool, String> {
+    let cache = packs_dir().join(package).join(version);
+    match cache_mismatch(&cache, sha256)? {
+        None => {
+            if announce {
+                println!("{package} {version}: cached");
+            }
+            return Ok(false);
+        }
+        Some(reason) if offline => {
+            return Err(offline_cache_refusal(package, version, &cache, &reason));
+        }
+        Some(_) => {}
+    }
+    if registry.is_none() {
+        *registry = Some(load_registry(project)?);
+    }
+    let (index, location) = registry.as_ref().unwrap();
+    let entry = find_locked_archive(index, package, version, sha256)?;
+    let source = registry_source(index, location)?;
+    let archive = fetch_archive(&source, &entry.archive, sha256)?;
+    unpack(&archive, package, version, sha256)?;
+    if announce {
+        println!("{package} {version}: installed");
+    }
+    Ok(true)
+}
+/// The foreign references the project manifest declares, as
+/// (ecosystem, package) pairs — the declared-dependency authority the
+/// runtime require path re-checks before any vendored artifact is
+/// touched (ADR-087 D4.3/D6). A malformed foreign reference is an
+/// error, never a silently skipped declaration.
+pub(crate) fn declared_foreign(project: &Path) -> Result<Vec<(String, String)>, String> {
+    if !project.join(MANIFEST).exists() {
+        return Ok(Vec::new());
+    }
+    let mut declared = Vec::new();
+    for (_alias, spec) in manifest_deps(project)? {
+        if let Some((ecosystem, package)) = foreign_ref(&spec.package)? {
+            declared.push((ecosystem, package));
+        }
+    }
+    Ok(declared)
+}
+
+/// The retained vendor artifact for a locked foreign entry: a
+/// digest-named archive in the same retained store the pack archives
+/// use, so an offline verify re-hashes it against the lock with no
+/// registry index or network involved.
+pub(crate) fn foreign_artifact_path(
+    ecosystem: &str,
+    package: &str,
+    version: &str,
+    integrity: &str,
+) -> PathBuf {
+    retained_archive_path(&format!("foreign/{ecosystem}/{package}"), version, integrity)
+}
+
+/// Retain one foreign artifact under its digest: a digest-matching
+/// retained copy is reused; anything else is fetched through the
+/// audited registry channel, whose sha256 must agree with the lock's
+/// integrity — two channels claiming one identity with different bytes
+/// is exactly the drift this layer exists to refuse. The artifact is
+/// kept as the original archive: it is data for the build-time vendor
+/// step, never executed by the package layer.
+fn retain_foreign_artifact(
+    project: Option<&Path>,
+    ecosystem: &str,
+    package: &str,
+    version: &str,
+    integrity: &str,
+    offline: bool,
+    registry: &mut Option<(Data, RegistryLocation)>,
+    announce: bool,
+) -> Result<(), String> {
+    let retained = foreign_artifact_path(ecosystem, package, version, integrity);
+    if retained.exists() && sha256_file(&retained)? == integrity {
+        if announce {
+            println!("foreign {ecosystem}/{package} {version}: cached");
+        }
+        return Ok(());
+    }
+    if offline {
+        return Err(format!(
+            "foreign {ecosystem}/{package} {version} is not retained at its locked integrity and --offline forbids downloads"
+        ));
+    }
+    if registry.is_none() {
+        *registry = Some(load_registry(project)?);
+    }
+    let (index, location) = registry.as_ref().unwrap();
+    let wanted = Constraint::Exact(parse_version(version)?);
+    let (_locked_version, archive_ref) = find_foreign(index, ecosystem, package, &wanted)?;
+    if archive_ref.sha256 != integrity {
+        return Err(format!(
+            "foreign {ecosystem}/{package} {version}: registry sha256 {} disagrees with the locked integrity {integrity}",
+            archive_ref.sha256
+        ));
+    }
+    let source = registry_source(index, location)?;
+    let artifact = fetch_archive(&source, &archive_ref.archive, integrity)?;
+    let parent = retained
+        .parent()
+        .ok_or_else(|| format!("cannot retain {}: no parent", retained.display()))?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    artifact.write_to(&retained)?;
+    if announce {
+        println!("foreign {ecosystem}/{package} {version}: installed");
+    }
+    Ok(())
+}
+
+/// Every lock key reachable from the root keys over the resolved edges.
+fn reachable_from(
+    root_keys: &[String],
+    edges: &BTreeMap<String, BTreeMap<String, (String, DepSpec)>>,
+) -> Vec<String> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<String> = root_keys.iter().cloned().collect();
+    while let Some(key) = queue.pop_front() {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(specs) = edges.get(&key) {
+            for (child, _) in specs.values() {
+                queue.push_back(child.clone());
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+fn roots_keys(roots: &BTreeMap<String, DepSpec>) -> Result<Vec<String>, String> {
+    roots.values().map(dep_key).collect()
+}
+
+/// Entries reachable from the manifest roots over the LOCK's edges,
+/// plus the edges that dangle (point outside the lock). Frozen treats
+/// a dangling edge as a broken lock; list and remove just report or
+/// prune around it.
+fn walk_from_roots(
+    lock: &LockFile,
+    roots: &BTreeMap<String, DepSpec>,
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let mut seen = BTreeSet::new();
+    let mut dangling = Vec::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for spec in roots.values() {
+        queue.push_back(dep_key(spec)?);
+    }
+    while let Some(key) = queue.pop_front() {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let Some(pack) = lock.packs.get(&key) else {
+            dangling.push(key);
+            continue;
+        };
+        for child in pack.deps.values() {
+            queue.push_back(child.clone());
+        }
+    }
+    Ok((seen, dangling))
+}
+/// The constraints pointing at each group under the current graph: the
+/// project roots plus the outgoing edges of the packs the graph still
+/// reaches. A node the graph no longer reaches contributes nothing —
+/// an orphan's own dependencies must not constrain the solve.
+fn incoming_constraints(
+    roots: &BTreeMap<String, DepSpec>,
+    edges: &BTreeMap<String, BTreeMap<String, (String, DepSpec)>>,
+    keep: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<Constraint>>, String> {
+    let mut incoming: BTreeMap<String, Vec<Constraint>> = BTreeMap::new();
+    for spec in roots.values() {
+        let constraint = parse_constraint(&spec.constraint)
+            .map_err(|error| format!("dependency {}: {error}", spec.package))?;
+        incoming.entry(dep_key(spec)?).or_default().push(constraint);
+    }
+    for key in keep {
+        let Some(specs) = edges.get(key) else {
+            continue;
+        };
+        for (_, spec) in specs.values() {
+            let constraint = parse_constraint(&spec.constraint)
+                .map_err(|error| format!("dependency {}: {error}", spec.package))?;
+            incoming.entry(dep_key(spec)?).or_default().push(constraint);
+        }
+    }
+    Ok(incoming)
+}
+
+/// The normalized form of a constraint set: sorted and deduplicated, so
+/// two rounds that see the same requirements compare equal.
+fn normalized_constraints(constraints: &[Constraint]) -> Vec<Constraint> {
+    let mut out = constraints.to_vec();
+    out.sort();
+    out.dedup();
+    out
+}
+/// The distance from the roots to each key over the current edges.
+/// A parent is always closer to the roots than its child, so ordering
+/// the work by depth lets a parent be re-resolved before its children
+/// are read — a child the re-resolved parent dropped is then dropped
+/// before it is ever materialized.
+fn depths_from_roots(
+    root_keys: &[String],
+    edges: &BTreeMap<String, BTreeMap<String, (String, DepSpec)>>,
+) -> BTreeMap<String, usize> {
+    let mut depth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for key in root_keys {
+        depth.entry(key.clone()).or_insert(0);
+        queue.push_back(key.clone());
+    }
+    while let Some(key) = queue.pop_front() {
+        let Some(specs) = edges.get(&key) else {
+            continue;
+        };
+        let here = depth.get(&key).copied().unwrap_or(0);
+        for (child, _) in specs.values() {
+            let next = here + 1;
+            match depth.get(child) {
+                Some(existing) if *existing <= next => {}
+                _ => {
+                    depth.insert(child.clone(), next);
+                    queue.push_back(child.clone());
+                }
+            }
+        }
+    }
+    depth
+}
+
+/// The resolution fixpoint (ADR-087 D5.1): every (package, major) pair
+/// requested anywhere in the graph is one group, and the group resolves
+/// to the highest registry version satisfying ALL constraints pointing
+/// at it. Each group's choice is read back from its installed PACK.zio —
+/// the archive is the authority for a pack's own dependency edges and
+/// edition — and the loop runs until no choice is invalidated by a new
+/// edge.
+///
+/// Three disciplines keep the fixpoint honest:
+///
+/// * Reachability first. Constraints are accumulated over the edges of
+///   the packs the CURRENT graph still reaches, and the work is ordered
+///   by distance from the roots, so a parent is re-resolved before its
+///   children are read. A child the re-resolved parent dropped is
+///   dropped before it is ever materialized: an orphan contributes no
+///   constraint, is not written to the lock, and never raises a named
+///   refusal on behalf of a pack the final lock does not contain.
+/// * A changed constraint set re-estimates. A group is re-resolved when
+///   the set of constraints pointing at it changed, not merely when its
+///   current pick still satisfies them. A parent that relaxes its
+///   requirement (an exact pin becoming a caret) therefore lets its
+///   child rise to the highest compatible version instead of keeping
+///   the pick made under the old, stricter constraint.
+/// * The stable-lock discipline applies across runs. A legal entry of
+///   the old lockfile is preferred over the registry tip, so an install
+///   keeps a healthy lock stable and works offline. `refresh`
+///   (`zio pkg update`) drops that preference and re-resolves at the
+///   tip.
+fn resolve_graph(
+    project: Option<&Path>,
+    roots: &BTreeMap<String, DepSpec>,
+    old: &LockFile,
+    offline: bool,
+    refresh: bool,
+    announce: bool,
+) -> Result<LockFile, String> {
+    let mut chosen: BTreeMap<String, Chosen> = BTreeMap::new();
+    // parent key -> (alias -> child key, child spec)
+    let mut edges: BTreeMap<String, BTreeMap<String, (String, DepSpec)>> = BTreeMap::new();
+    // The constraint set each group's CURRENT pick was selected under.
+    // A set that differs from this one is a change to react to.
+    let mut settled: BTreeMap<String, Vec<Constraint>> = BTreeMap::new();
+    // Groups whose current pick is a legal entry of the old lockfile.
+    // Such a pin survives a changed constraint set — an install keeps a
+    // healthy lock stable — while a value THIS run chose is re-estimated
+    // when the requirements around it change.
+    let mut pinned: BTreeSet<String> = BTreeSet::new();
+    let mut registry: Option<(Data, RegistryLocation)> = None;
+    // Edition gate: a pack declaring a newer edition than the project
+    // accepts is refused by name, before it enters the graph.
+    let accepted_edition = match project {
+        Some(path) => manifest_edition(path)?,
+        None => u64::MAX,
+    };
+    let (pack_roots, foreign_roots) = partition_roots(roots)?;
+    let root_keys = roots_keys(&pack_roots)?;
+
+    for _round in 0..64 {
+        // The graph as it stands: the packs the roots still reach over
+        // the edges chosen so far. A node the graph no longer reaches
+        // contributes nothing — an orphan's own dependencies must not
+        // constrain the solve.
+        let keep: BTreeSet<String> = reachable_from(&root_keys, &edges).into_iter().collect();
+        let incoming = incoming_constraints(&pack_roots, &edges, &keep)?;
+        let mut todo: Vec<String> = Vec::new();
+        for (key, constraints) in &incoming {
+            let normalized = normalized_constraints(constraints);
+            let satisfied = match chosen.get(key) {
+                Some(picked) => {
+                    let version = parse_version(&picked.version)?;
+                    constraints
+                        .iter()
+                        .all(|constraint| constraint_matches(constraint, &version))
+                }
+                None => false,
+            };
+            if !satisfied {
+                todo.push(key.clone());
+            } else if settled.get(key) != Some(&normalized) && !pinned.contains(key) {
+                // This run chose this value under a different constraint
+                // set: re-estimate it against the new set, so a parent
+                // that relaxes its requirement lets its child rise to
+                // the highest compatible version.
+                todo.push(key.clone());
+            }
+        }
+        if todo.is_empty() {
+            // Converged: assemble the reachable graph. Groups nothing
+            // points at anymore (a re-resolved parent dropped them) are
+            // left out — install reconciles, it never leaves orphans.
+            let keep = reachable_from(&root_keys, &edges);
+            let mut lock = LockFile::default();
+            for key in keep {
+                let Some(picked) = chosen.get(&key) else {
+                    continue;
+                };
+                let (package, major) = split_pack_key(&key)?;
+                let mut deps = BTreeMap::new();
+                if let Some(specs) = edges.get(&key) {
+                    for (alias, (child, _)) in specs {
+                        deps.insert(alias.clone(), child.clone());
+                    }
+                }
+                lock.packs.insert(
+                    key,
+                    LockPack {
+                        package,
+                        major,
+                        version: picked.version.clone(),
+                        sha256: picked.sha256.clone(),
+                        edition: picked.edition,
+                        deps,
+                    },
+                );
+            }
+            // Foreign dependencies are graph leaves: they never enter
+            // the pack fixpoint above. Each declared reference resolves
+            // against the registry's audited foreign section — the
+            // locked choice kept while it still satisfies, the tip
+            // otherwise — and the vendor artifact (whose digest covers
+            // the whole external dependency closure) is retained under
+            // its digest. References the manifest no longer declares
+            // drop out, exactly like unreachable packs.
+            let mut foreign: BTreeMap<String, BTreeMap<String, (String, String)>> =
+                BTreeMap::new();
+            for (alias, ecosystem, package, spec) in &foreign_roots {
+                let constraint = parse_constraint(&spec.constraint)
+                    .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
+                let mut locked = None;
+                if !refresh {
+                    if let Some((version, integrity)) = old
+                        .foreign
+                        .get(ecosystem)
+                        .and_then(|names| names.get(package))
+                    {
+                        if parse_version(version)
+                            .map(|parsed| constraint_matches(&constraint, &parsed))
+                            == Ok(true)
+                        {
+                            locked = Some((version.clone(), integrity.clone()));
+                        }
+                    }
+                }
+                let (version, integrity) = match locked {
+                    Some((version, integrity)) => {
+                        retain_foreign_artifact(
+                            project,
+                            ecosystem,
+                            package,
+                            &version,
+                            &integrity,
+                            offline,
+                            &mut registry,
+                            announce,
+                        )?;
+                        (version, integrity)
+                    }
+                    None => {
+                        if offline {
+                            return Err(format!(
+                                "dependency {}: no locked version satisfies {} and --offline forbids downloads",
+                                spec.package,
+                                format_constraint(&constraint)
+                            ));
+                        }
+                        if registry.is_none() {
+                            registry = Some(load_registry(project)?);
+                        }
+                        let (index, _location) = registry.as_ref().unwrap();
+                        let (version, archive_ref) =
+                            find_foreign(index, ecosystem, package, &constraint)?;
+                        retain_foreign_artifact(
+                            project,
+                            ecosystem,
+                            package,
+                            &version,
+                            &archive_ref.sha256,
+                            offline,
+                            &mut registry,
+                            announce,
+                        )?;
+                        (version, archive_ref.sha256)
+                    }
+                };
+                foreign
+                    .entry(ecosystem.clone())
+                    .or_default()
+                    .insert(package.clone(), (version, integrity));
+            }
+            lock.foreign = foreign;
+            return Ok(lock);
+        }
+        // Shallowest first: a parent is re-resolved before its children
+        // are read, so a child the re-resolved parent dropped is dropped
+        // before it is ever materialized.
+        let depth = depths_from_roots(&root_keys, &edges);
+        todo.sort_by_key(|key| (depth.get(key).copied().unwrap_or(usize::MAX), key.clone()));
+        for key in todo {
+            // Re-read the graph: a parent resolved earlier in this round
+            // may have dropped this node, and the constraints around it
+            // may have changed.
+            let keep: BTreeSet<String> = reachable_from(&root_keys, &edges).into_iter().collect();
+            if !keep.contains(&key) {
+                continue;
+            }
+            let incoming = incoming_constraints(&pack_roots, &edges, &keep)?;
+            let Some(constraints) = incoming.get(&key) else {
+                continue;
+            };
+            let normalized = normalized_constraints(constraints);
+            let satisfied = match chosen.get(&key) {
+                Some(picked) => {
+                    let version = parse_version(&picked.version)?;
+                    constraints
+                        .iter()
+                        .all(|constraint| constraint_matches(constraint, &version))
+                }
+                None => false,
+            };
+            let changed = settled.get(&key) != Some(&normalized);
+            if satisfied && (!changed || pinned.contains(&key)) {
+                continue;
+            }
+            let package = split_pack_key(&key)?.0;
+            // Candidate order: the old lockfile's entry when it is
+            // legal — a healthy lock stays stable and offline-friendly —
+            // then the registry tip: the highest version satisfying ALL
+            // the constraints pointing at this group.
+            let mut candidate = None;
+            if !refresh {
+                if let Some(entry) = old.packs.get(&key) {
+                    let version = parse_version(&entry.version)?;
+                    if constraints.iter().all(|c| constraint_matches(c, &version)) {
+                        candidate = Some((entry.version.clone(), entry.sha256.clone()));
+                    }
+                }
+            }
+            let from_lock = candidate.is_some();
+            let (version, sha256) = match candidate {
+                Some((version, sha256)) => (version, sha256),
+                None => {
+                    if registry.is_none() {
+                        registry = Some(load_registry(project)?);
+                    }
+                    let (index, _location) = registry.as_ref().unwrap();
+                    let (version, archive_ref) = find_archive_all(index, &package, &constraints)?;
+                    (version, archive_ref.sha256)
+                }
+            };
+            materialize_locked(
+                project,
+                &package,
+                &version,
+                &sha256,
+                offline,
+                &mut registry,
+                announce,
+            )?;
+            let cache = packs_dir().join(&package).join(&version);
+            let meta = read_pack_meta(&cache, &package, &version)?;
+            if meta.edition > accepted_edition {
+                return Err(format!(
+                    "pack {package} {version} declares edition {} but the project accepts edition {accepted_edition}",
+                    meta.edition
+                ));
+            }
+            let mut pack_edges = BTreeMap::new();
+            for (alias, spec) in &meta.deps {
+                pack_edges.insert(alias.clone(), (dep_key(spec)?, spec.clone()));
+            }
+            chosen.insert(
+                key.clone(),
+                Chosen {
+                    version,
+                    sha256,
+                    edition: meta.edition,
+                },
+            );
+            edges.insert(key.clone(), pack_edges);
+            settled.insert(key.clone(), normalized);
+            if from_lock {
+                pinned.insert(key.clone());
+            } else {
+                pinned.remove(&key);
+            }
+        }
+    }
+    Err("dependency graph did not converge in 64 rounds — check for packages whose dependency edges flip-flop between versions".to_string())
+}
+
 fn cmd_init(project: &Path, args: &[String]) -> Result<(), String> {
     let name = match args
         .iter()
@@ -1414,51 +2513,99 @@ fn cmd_add(project: &Path, args: &[String]) -> Result<(), String> {
         .iter()
         .find(|a| !a.starts_with("--"))
         .ok_or_else(|| "usage: zio pkg add <name>[@constraint] [--offline]".to_string())?;
-    let (name, constraint) = match target.split_once('@') {
-        Some((name, constraint)) => (name.to_string(), constraint.to_string()),
-        None => (target.clone(), String::new()),
-    };
-    if constraint.is_empty() {
-        // Unconstrained add: highest available version, recorded in the
-        // lockfile as the exact one chosen.
-        require_manifest(project)?;
-        let mut packs = read_lock(project)?;
-        let (registry, location) = load_registry(Some(project))?;
-        let (version, archive_ref) = find_archive(&registry, &name, &Constraint::Any)?;
-        if !packs_dir()
-            .join(&name)
-            .join(&version)
-            .join(PACK_MANIFEST)
-            .exists()
-        {
-            if offline {
-                return Err(format!(
-                    "pack {name} {version} is not in the cache and --offline forbids downloads"
-                ));
+    // A foreign reference owns its `@`: a scoped npm name is
+    // `#js@scope/name`, so the constraint splits at the LAST `@` and
+    // only when the head is still a valid reference.
+    let (name, constraint) = if target.starts_with('#') {
+        match target.rsplit_once('@') {
+            Some((head, tail))
+                if !tail.is_empty()
+                    && matches!(foreign_ref(head), Ok(Some(_)))
+                    && (tail.starts_with('^')
+                        || (tail.starts_with(|c: char| c.is_ascii_digit())
+                            && tail.bytes().all(|b| b.is_ascii_digit() || b == b'.'))) =>
+            {
+                // A constraint-shaped tail means the `@` is the
+                // constraint separator: parse it or refuse by name —
+                // never fall through and mangle the reference into a
+                // package lookup that reports the wrong absence.
+                parse_constraint(tail)
+                    .map_err(|error| format!("foreign dependency \"{target}\": {error}"))?;
+                (head.to_string(), tail.to_string())
             }
-            let source = registry_source(&registry, &location)?;
-            let archive = fetch_archive(&source, &archive_ref.archive, &archive_ref.sha256)?;
-            unpack(&archive, &name, &version, &archive_ref.sha256)?;
+            _ => {
+                if !matches!(foreign_ref(target), Ok(Some(_))) {
+                    return Err(format!(
+                        "foreign dependency \"{target}\" is not #<ecosystem>/<name>"
+                    ));
+                }
+                (target.clone(), String::new())
+            }
         }
-        packs.insert(name.clone(), (version.clone(), archive_ref.sha256.clone()));
-        // ADR-054 §4: the manifest records ^X.Y of the resolved
-        // version (>= that minor, same major); only the lockfile pins
-        // the exact version and content identity.
-        let parsed = parse_version(&version)?;
-        let caret = format!("^{}.{}", parsed.0, parsed.1);
-        set_manifest_dep(project, &name, &caret)?;
-        write_lock(project, &packs)?;
-        println!("added {} {} (sha256 {})", name, version, archive_ref.sha256);
+    } else {
+        match target.split_once('@') {
+            Some((name, constraint)) => (name.to_string(), constraint.to_string()),
+            None => (target.clone(), String::new()),
+        }
+    };
+    require_manifest(project)?;
+    // ADR-054 §4: an unconstrained add resolves the highest available
+    // version and records ^X.Y in the manifest; only the lockfile pins
+    // the exact version and content identity.
+    let constraint = if constraint.is_empty() {
+        if let Some((ecosystem, package)) = foreign_ref(&name)? {
+            let (registry, _location) = load_registry(Some(project))?;
+            let (version, _artifact) =
+                find_foreign(&registry, &ecosystem, &package, &Constraint::Any)?;
+            let parsed = parse_version(&version)?;
+            format!("^{}.{}", parsed.0, parsed.1)
+        } else {
+            let (registry, _location) = load_registry(Some(project))?;
+            let (version, _archive) = find_archive(&registry, &name, &Constraint::Any)?;
+            let parsed = parse_version(&version)?;
+            format!("^{}.{}", parsed.0, parsed.1)
+        }
+    } else {
+        parse_constraint(&constraint)?; // reject early, before touching files
+        constraint
+    };
+    // Adding a dependency resolves the WHOLE graph: the new root plus
+    // every pack it transitively pulls in, on top of the existing roots.
+    let mut roots = manifest_deps(project)?;
+    roots.insert(
+        name.clone(),
+        DepSpec {
+            package: name.clone(),
+            constraint: constraint.clone(),
+        },
+    );
+    let old = read_lock(project)?;
+    let lock = resolve_graph(Some(project), &roots, &old, offline, false, false)?;
+    if let Some((ecosystem, package)) = foreign_ref(&name)? {
+        let (version, integrity) = lock
+            .foreign
+            .get(&ecosystem)
+            .and_then(|names| names.get(&package))
+            .ok_or_else(|| format!("dependency {name} did not resolve"))?;
+        set_manifest_dep(project, &name, &constraint)?;
+        write_lock_if_changed(project, &lock)?;
+        println!("added {name} {version} (integrity {integrity})");
         return Ok(());
     }
-    parse_constraint(&constraint)?; // reject early, before touching files
-    require_manifest(project)?;
-    let mut packs = read_lock(project)?;
-    let (version, sha256) = resolve_and_install(Some(project), &name, &constraint, offline)?;
-    packs.insert(name.clone(), (version.clone(), sha256.clone()));
+    let key = dep_key(&DepSpec {
+        package: name.clone(),
+        constraint: constraint.clone(),
+    })?;
+    let resolved = lock
+        .packs
+        .get(&key)
+        .ok_or_else(|| format!("dependency {name} did not resolve"))?;
     set_manifest_dep(project, &name, &constraint)?;
-    write_lock(project, &packs)?;
-    println!("added {name} {version} (sha256 {sha256})");
+    write_lock_if_changed(project, &lock)?;
+    println!(
+        "added {name} {} (sha256 {})",
+        resolved.version, resolved.sha256
+    );
     Ok(())
 }
 
@@ -1467,15 +2614,44 @@ fn cmd_remove(project: &Path, args: &[String]) -> Result<(), String> {
         .iter()
         .find(|a| !a.starts_with("--"))
         .ok_or_else(|| "usage: zio pkg remove <name>".to_string())?;
-    let mut packs = read_lock(project)?;
-    if packs.remove(name).is_none() {
+    if let Some((ecosystem, package)) = foreign_ref(name)? {
+        let roots = manifest_deps(project)?;
+        if roots.get(name).is_none() {
+            return Err(format!(
+                "foreign dependency \"{name}\" is not in {}",
+                project.join(MANIFEST).display()
+            ));
+        }
+        drop_manifest_dep(project, name)?;
+        let mut lock = read_lock(project)?;
+        if let Some(names) = lock.foreign.get_mut(&ecosystem) {
+            names.remove(&package);
+            if names.is_empty() {
+                lock.foreign.remove(&ecosystem);
+            }
+        }
+        write_lock_if_changed(project, &lock)?;
+        println!("removed {name} (retained artifact kept: content-addressed, no GC)");
+        return Ok(());
+    }
+    let mut roots = manifest_deps(project)?;
+    if !project.join(LOCK).exists() {
         return Err(format!(
             "pack \"{name}\" is not in {}",
             project.join(LOCK).display()
         ));
     }
+    // Validate and compute the pruned lock before touching the
+    // manifest: a broken lock or a broken remaining graph refuses with
+    // the manifest untouched. The dropped dependency must leave the
+    // root set first, or the walk keeps the removed pack pinned in the
+    // lock; every other root keeps its own subtree.
+    let mut lock = read_lock(project)?;
+    roots.remove(name);
+    let (keep, _) = walk_from_roots(&lock, &roots)?;
+    lock.packs.retain(|key, _| keep.contains(key));
+    write_lock_if_changed(project, &lock)?;
     drop_manifest_dep(project, name)?;
-    write_lock(project, &packs)?;
     println!("removed {name} (cache kept: packs are content-addressed, no GC)");
     Ok(())
 }
@@ -1483,14 +2659,16 @@ fn cmd_remove(project: &Path, args: &[String]) -> Result<(), String> {
 fn cmd_update(project: &Path, args: &[String]) -> Result<(), String> {
     let offline = args.iter().any(|a| a == "--offline");
     require_manifest(project)?;
-    let deps = manifest_deps(project)?;
-    let mut packs = BTreeMap::new();
-    for (name, constraint) in &deps {
-        let (version, sha256) = resolve_and_install(Some(project), name, constraint, offline)?;
-        println!("{name} -> {version}");
-        packs.insert(name.clone(), (version, sha256));
+    let roots = manifest_deps(project)?;
+    let old = read_lock(project)?;
+    // Refresh: re-resolve every root at the registry tip instead of
+    // keeping the locked choice; majors still come from the manifest
+    // constraints, so an update never jumps majors.
+    let lock = resolve_graph(Some(project), &roots, &old, offline, true, true)?;
+    write_lock_if_changed(project, &lock)?;
+    if lock.packs.is_empty() && lock.foreign.is_empty() {
+        println!("nothing to update");
     }
-    write_lock(project, &packs)?;
     Ok(())
 }
 
@@ -1498,74 +2676,162 @@ fn cmd_install(project: &Path, args: &[String]) -> Result<(), String> {
     let offline = args.iter().any(|a| a == "--offline");
     let frozen = args.iter().any(|a| a == "--frozen");
     require_manifest(project)?;
-    let deps = manifest_deps(project)?;
+    let roots = manifest_deps(project)?;
     let lock_exists = project.join(LOCK).try_exists().map_err(|e| e.to_string())?;
     if frozen && !lock_exists {
         return Err(format!(
             "--frozen requires {LOCK}; run `zio pkg install` first"
         ));
     }
-    let mut existing_lock = read_lock(project)?;
-    let mut packs = BTreeMap::new();
-    let mut unresolved = Vec::new();
-    for (name, constraint_text) in &deps {
-        let constraint = parse_constraint(constraint_text)
-            .map_err(|error| format!("{MANIFEST}: dependency {name}: {error}"))?;
-        let locked = existing_lock.remove(name);
-        if let Some((version, sha256)) = &locked
-            && constraint_matches(&constraint, &parse_version(version)?)
-        {
-            packs.insert(name.clone(), (version.clone(), sha256.clone()));
-            continue;
+    let lock = read_lock(project)?;
+    if frozen {
+        // The edition gate applies to a frozen install exactly as it
+        // applies to a fresh resolve: a lock that pins a pack the
+        // project cannot accept is a broken lock, and refusing it
+        // before anything is written keeps the promise that a refused
+        // install changes nothing on disk.
+        let accepted_edition = manifest_edition(project)?;
+        let (pack_roots, foreign_roots) = partition_roots(&roots)?;
+        for pack in lock.packs.values() {
+            if pack.edition > accepted_edition {
+                return Err(format!(
+                    "--frozen: pack {} {} declares edition {} but the project accepts edition {accepted_edition}; run `zio pkg install`",
+                    pack.package, pack.version, pack.edition
+                ));
+            }
         }
-        if frozen {
-            let detail = match locked {
-                Some((version, _)) => {
-                    format!("locked version {version} does not satisfy {constraint_text}")
-                }
-                None => format!("dependency is missing from {LOCK}"),
+        // The lock must already answer the manifest: every declared
+        // dependency present at a satisfying version, every entry
+        // reachable over the recorded edges, nothing dangling. Nothing
+        // is re-resolved and the lock is never rewritten.
+        for (alias, spec) in &pack_roots {
+            let constraint = parse_constraint(&spec.constraint)
+                .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
+            let matching: Vec<&LockPack> = lock
+                .packs
+                .values()
+                .filter(|pack| pack.package == spec.package)
+                .collect();
+            let covered = matching.iter().any(|pack| {
+                parse_version(&pack.version)
+                    .map(|version| constraint_matches(&constraint, &version))
+                    == Ok(true)
+            });
+            if !covered {
+                let detail = match matching.first() {
+                    Some(pack) => format!(
+                        "locked version {} does not satisfy {}",
+                        pack.version, spec.constraint
+                    ),
+                    None => format!("dependency is missing from {LOCK}"),
+                };
+                return Err(format!(
+                    "--frozen: {alias}: {detail}; run `zio pkg install`"
+                ));
+            }
+        }
+        let (reachable, dangling) = walk_from_roots(&lock, &pack_roots)?;
+        if let Some(key) = dangling.first() {
+            return Err(format!(
+                "--frozen: dependency edge points at {key} which is not in {LOCK}; run `zio pkg install`"
+            ));
+        }
+        for key in lock.packs.keys() {
+            if !reachable.contains(key) {
+                return Err(format!(
+                    "--frozen: {key} is in {LOCK} but unreachable from {MANIFEST}; run `zio pkg install`"
+                ));
+            }
+        }
+        let mut registry = None;
+        for (key, pack) in &lock.packs {
+            materialize_locked(
+                Some(project),
+                &pack.package,
+                &pack.version,
+                &pack.sha256,
+                offline,
+                &mut registry,
+                true,
+            )?;
+            // The pack is the authority for its own edition: the lock's
+            // recorded edition must agree with the PACK.zio that was
+            // just installed, and the pack's edition must be one the
+            // project accepts. A frozen install refuses both instead of
+            // installing on a lock that lies about what it pins.
+            let cache = packs_dir().join(&pack.package).join(&pack.version);
+            let meta = read_pack_meta(&cache, &pack.package, &pack.version)?;
+            if meta.edition > accepted_edition {
+                return Err(format!(
+                    "--frozen: pack {} {} declares edition {} but the project accepts edition {accepted_edition}; run `zio pkg install`",
+                    pack.package, pack.version, meta.edition
+                ));
+            }
+            if lock.schema >= 2 && meta.edition != pack.edition {
+                return Err(format!(
+                    "--frozen: {key} {}: lock pins edition {}, {PACK_MANIFEST} declares {}; run `zio pkg install`",
+                    pack.version, pack.edition, meta.edition
+                ));
+            }
+        }
+        // Foreign leaves answer the manifest the same way packs do,
+        // and the frozen promise is identical: the retained artifact
+        // must already hash to the locked integrity, and nothing is
+        // written.
+        let mut declared_foreign: BTreeSet<(String, String)> = BTreeSet::new();
+        for (alias, ecosystem, package, spec) in &foreign_roots {
+            let constraint = parse_constraint(&spec.constraint)
+                .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
+            declared_foreign.insert((ecosystem.clone(), package.clone()));
+            let Some((version, integrity)) = lock
+                .foreign
+                .get(ecosystem)
+                .and_then(|names| names.get(package))
+            else {
+                return Err(format!(
+                    "--frozen: {alias}: dependency is missing from {LOCK}; run `zio pkg install`"
+                ));
             };
-            return Err(format!("--frozen: {name}: {detail}; run `zio pkg install`"));
-        }
-        unresolved.push((name, constraint_text));
-    }
-    if frozen && let Some((name, _)) = existing_lock.first_key_value() {
-        return Err(format!(
-            "--frozen: {name} is in {LOCK} but absent from {MANIFEST}; run `zio pkg install`"
-        ));
-    }
-    let lock_changed = !lock_exists || !unresolved.is_empty() || !existing_lock.is_empty();
-
-    for (name, (version, sha256)) in &packs {
-        let cache = packs_dir().join(name).join(version);
-        match cache_mismatch(&cache, sha256)? {
-            None => {
-                println!("{name} {version}: cached");
-                continue;
+            let parsed =
+                parse_version(version).map_err(|error| format!("--frozen: {alias}: {error}"))?;
+            if !constraint_matches(&constraint, &parsed) {
+                return Err(format!(
+                    "--frozen: {alias}: locked version {version} does not satisfy {}; run `zio pkg install`",
+                    spec.constraint
+                ));
             }
-            Some(reason) if offline => {
-                return Err(offline_cache_refusal(name, version, &cache, &reason));
+            let retained = foreign_artifact_path(ecosystem, package, version, integrity);
+            match sha256_file(&retained) {
+                Ok(actual) if actual == *integrity => {}
+                Ok(actual) => {
+                    return Err(format!(
+                        "--frozen: foreign {ecosystem}/{package} {version}: retained artifact hashes to {actual}, lock pins {integrity}; run `zio pkg install`"
+                    ));
+                }
+                Err(reason) => {
+                    return Err(format!(
+                        "--frozen: foreign {ecosystem}/{package} {version}: {reason}; run `zio pkg install`"
+                    ));
+                }
             }
-            Some(_) => {}
         }
-        // Reinstall path: fetch by the LOCKED sha, not the registry's —
-        // the lockfile is the identity a reproducible install must hit.
-        let (registry, location) = load_registry(Some(project))?;
-        let entry = find_locked_archive(&registry, name, version, sha256)?;
-        let source = registry_source(&registry, &location)?;
-        let archive = fetch_archive(&source, &entry.archive, sha256)?;
-        unpack(&archive, name, version, sha256)?;
-        println!("{name} {version}: installed");
+        for (ecosystem, names) in &lock.foreign {
+            for name in names.keys() {
+                if !declared_foreign.contains(&(ecosystem.clone(), name.clone())) {
+                    return Err(format!(
+                        "--frozen: foreign {ecosystem}/{name} is in {LOCK} but not in {MANIFEST}; run `zio pkg install`"
+                    ));
+                }
+            }
+        }
+        if lock.packs.is_empty() && lock.foreign.is_empty() {
+            println!("nothing to install");
+        }
+        return Ok(());
     }
-    for (name, constraint) in unresolved {
-        let (version, sha256) = resolve_and_install(Some(project), name, constraint, offline)?;
-        println!("{name} {version}: installed");
-        packs.insert(name.clone(), (version, sha256));
-    }
-    if lock_changed {
-        write_lock(project, &packs)?;
-    }
-    if packs.is_empty() {
+    let new_lock = resolve_graph(Some(project), &roots, &lock, offline, false, true)?;
+    write_lock_if_changed(project, &new_lock)?;
+    if new_lock.packs.is_empty() && new_lock.foreign.is_empty() {
         println!("nothing to install");
     }
     Ok(())
@@ -1580,45 +2846,74 @@ fn cmd_list(project: &Path) -> Result<(), String> {
         BTreeMap::new()
     };
     let lock = read_lock(project)?;
+    let cache_state = |pack: &LockPack| {
+        if packs_dir()
+            .join(&pack.package)
+            .join(&pack.version)
+            .join(PACK_MANIFEST)
+            .exists()
+        {
+            "yes"
+        } else {
+            "no"
+        }
+    };
     println!("{:<16} {:<10} {:<10} cache", "pack", "constraint", "locked");
-    for (name, constraint) in &deps {
-        let locked = lock
-            .get(name)
-            .map(|(version, _)| version.clone())
-            .unwrap_or_else(|| "-".to_string());
-        let cached = lock.get(name).map(|(version, _)| {
-            if packs_dir()
-                .join(name)
-                .join(version)
-                .join(PACK_MANIFEST)
-                .exists()
-            {
-                "yes".to_string()
-            } else {
-                "no".to_string()
-            }
-        });
+    let mut covered = BTreeSet::new();
+    for (alias, spec) in &deps {
+        let key = dep_key(spec)?;
+        covered.insert(key.clone());
+        let pack = lock.packs.get(&key);
+        let name = if spec.package == *alias {
+            alias.clone()
+        } else {
+            format!("{alias} ({})", spec.package)
+        };
         println!(
             "{:<16} {:<10} {:<10} {}",
             name,
-            constraint,
-            locked,
-            cached.unwrap_or_else(|| "-".to_string())
+            spec.constraint,
+            pack.map(|p| p.version.clone())
+                .unwrap_or_else(|| "-".to_string()),
+            pack.map(cache_state).unwrap_or("-"),
         );
     }
-    for (name, (version, _)) in &lock {
-        if !deps.contains_key(name) {
-            let cached = packs_dir()
-                .join(name)
-                .join(version)
-                .join(PACK_MANIFEST)
-                .exists();
+    // Transitive entries show how they got there ("-": a dependency
+    // edge); anything no edge reaches anymore is an honest orphan.
+    let (reachable, _) = walk_from_roots(&lock, &deps)?;
+    for (key, pack) in &lock.packs {
+        if covered.contains(key) {
+            continue;
+        }
+        let constraint = if reachable.contains(key) {
+            "-"
+        } else {
+            "(orphan)"
+        };
+        println!(
+            "{:<16} {:<10} {:<10} {}",
+            key,
+            constraint,
+            pack.version,
+            cache_state(pack)
+        );
+    }
+    // Foreign leaves: the dependency key as declared, the locked
+    // upstream version, and whether the digest-named artifact is
+    // retained.
+    for (ecosystem, names) in &lock.foreign {
+        for (name, (version, integrity)) in names {
+            let retained = foreign_artifact_path(ecosystem, name, version, integrity);
             println!(
                 "{:<16} {:<10} {:<10} {}",
-                name,
-                "(orphan)",
+                format!("{ecosystem}/{name}"),
+                "-",
                 version,
-                if cached { "yes" } else { "no" }
+                if retained.exists() {
+                    format!("retained ({integrity})")
+                } else {
+                    "-".to_string()
+                }
             );
         }
     }
@@ -1692,6 +2987,21 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             // same as for a hand-written pack.
             let mut distribution = std::collections::BTreeMap::new();
             distribution.insert("capabilities".to_string(), Data::Vec(Vec::new()));
+            if !source.deps.is_empty() {
+                distribution.insert(
+                    "deps".to_string(),
+                    Data::Map(
+                        source
+                            .deps
+                            .iter()
+                            .map(|(package, constraint)| {
+                                (package.clone(), Data::Str(constraint.clone()))
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+            distribution.insert("edition".to_string(), Data::Int(source.edition as i64));
             distribution.insert("name".to_string(), Data::Str(source.name.clone()));
             distribution.insert("version".to_string(), Data::Str(source.version.clone()));
             let mut text = render_pretty(&Data::Map(distribution), 0);
@@ -1758,22 +3068,25 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
     }
     require_manifest(project)?;
     let lock = read_lock(project)?;
-    if lock.is_empty() {
+    if lock.packs.is_empty() && lock.foreign.is_empty() {
         println!("nothing locked");
         return Ok(());
     }
     let mut failures: Vec<String> = Vec::new();
-    for (name, (version, sha256)) in &lock {
+    for (key, pack) in &lock.packs {
+        let name = &pack.package;
+        let version = &pack.version;
+        let sha256 = &pack.sha256;
         let cache = packs_dir().join(name).join(version);
         if !cache.exists() {
             failures.push(format!(
-                "{name} {version}: not in the cache — run `zio pkg install`"
+                "{key} {version}: not in the cache — run `zio pkg install`"
             ));
             continue;
         }
         if let Some(reason) = cache_mismatch(&cache, sha256)? {
             failures.push(format!(
-                "{name} {version}: {reason} — run `zio pkg install` to repair"
+                "{key} {version}: {reason} — run `zio pkg install` to repair"
             ));
             continue;
         }
@@ -1786,7 +3099,7 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
         let retained = retained_archive_path(name, version, sha256);
         if !retained.exists() {
             failures.push(format!(
-                "{name} {version}: no retained archive for verification — run `zio pkg install` to repair"
+                "{key} {version}: no retained archive for verification — run `zio pkg install` to repair"
             ));
             continue;
         }
@@ -1794,12 +3107,12 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
             Ok(actual) if actual == *sha256 => {}
             Ok(actual) => {
                 failures.push(format!(
-                    "{name} {version}: retained archive hashes to {actual}, lock pins {sha256} — run `zio pkg install` to repair"
+                    "{key} {version}: retained archive hashes to {actual}, lock pins {sha256} — run `zio pkg install` to repair"
                 ));
                 continue;
             }
             Err(reason) => {
-                failures.push(format!("{name} {version}: {reason}"));
+                failures.push(format!("{key} {version}: {reason}"));
                 continue;
             }
         }
@@ -1818,11 +3131,114 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
         let _ = fs::remove_dir_all(&staging);
         if let Err(reason) = audit {
             failures.push(format!(
-                "{name} {version}: {reason} — run `zio pkg install` to repair"
+                "{key} {version}: {reason} — run `zio pkg install` to repair"
             ));
             continue;
         }
-        println!("{name} {version}: ok");
+        // The bytes match the lock. Now the GRAPH must match the pack:
+        // the recorded edition and dependency edges against what the
+        // audited PACK.zio actually declares (the cached tree is
+        // byte-identical to the retained archive, so this holds the
+        // lock against the pack the lock claims to come from).
+        for (alias, child) in &pack.deps {
+            if !lock.packs.contains_key(child) {
+                failures.push(format!(
+                    "{key} {version}: edge \"{alias}\" points at {child} which is not in {LOCK}"
+                ));
+            }
+        }
+        if lock.schema >= 2 {
+            match read_pack_meta(&cache, name, version) {
+                Ok(meta) => {
+                    if meta.edition != pack.edition {
+                        failures.push(format!(
+                            "{key} {version}: lock pins edition {}, {PACK_MANIFEST} declares {}",
+                            pack.edition, meta.edition
+                        ));
+                    }
+                    let mut declared = BTreeMap::new();
+                    for (alias, spec) in &meta.deps {
+                        match dep_key(spec) {
+                            Ok(child) => {
+                                declared.insert(alias.clone(), child);
+                            }
+                            Err(error) => {
+                                failures.push(format!("{key} {version}: {error}"));
+                            }
+                        }
+                    }
+                    if declared != pack.deps {
+                        failures.push(format!(
+                            "{key} {version}: lock edges disagree with {PACK_MANIFEST} dependencies"
+                        ));
+                    }
+                }
+                Err(reason) => failures.push(format!("{key} {version}: {reason}")),
+            }
+        }
+        if !failures
+            .iter()
+            .any(|failure| failure.starts_with(&format!("{key} ")))
+        {
+            println!("{key} {version}: ok");
+        }
+    }
+    // Foreign leaves are verified the same self-sufficient way: the
+    // retained, digest-named artifact is the authority, and re-hashing
+    // it against the lock needs no registry index or network.
+    for (ecosystem, names) in &lock.foreign {
+        for (name, (version, integrity)) in names {
+            let retained = foreign_artifact_path(ecosystem, name, version, integrity);
+            if !retained.exists() {
+                // A digest-named sibling under the same version tells
+                // the truth about what is retained: a lock whose
+                // integrity lies is reported as the mismatch it is,
+                // not as a bare miss.
+                let mut sibling = None;
+                if let Some(version_dir) = retained.parent() {
+                    if let Ok(entries) = fs::read_dir(version_dir) {
+                        let archives: Vec<PathBuf> = entries
+                            .flatten()
+                            .map(|entry| entry.path())
+                            .filter(|path| {
+                                path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().ends_with(".tar.gz"))
+                                    .unwrap_or(false)
+                            })
+                            .collect();
+                        if archives.len() == 1 {
+                            sibling = archives.into_iter().next();
+                        }
+                    }
+                }
+                match sibling {
+                    Some(path) => match sha256_file(&path) {
+                        Ok(actual) => failures.push(format!(
+                            "foreign {ecosystem}/{name} {version}: retained artifact hashes to {actual}, lock pins {integrity} — run `zio pkg install` to repair"
+                        )),
+                        Err(reason) => {
+                            failures.push(format!("foreign {ecosystem}/{name} {version}: {reason}"))
+                        }
+                    },
+                    None => failures.push(format!(
+                        "foreign {ecosystem}/{name} {version}: not retained — run `zio pkg install`"
+                    )),
+                }
+                continue;
+            }
+            match sha256_file(&retained) {
+                Ok(actual) if actual == *integrity => {
+                    println!("foreign {ecosystem}/{name} {version}: ok");
+                }
+                Ok(actual) => failures.push(format!(
+                    "foreign {ecosystem}/{name} {version}: retained artifact hashes to {actual}, lock pins {integrity} — run `zio pkg install` to repair"
+                )),
+                Err(reason) => {
+                    failures.push(format!("foreign {ecosystem}/{name} {version}: {reason}"))
+                }
+            }
+        }
     }
     if failures.is_empty() {
         println!("all locked packs verified against the cache");
@@ -2366,12 +3782,21 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
 pub fn run_mcp(args: &[String]) -> Result<(), String> {
     let project = std::env::current_dir().map_err(|e| e.to_string())?;
     let lock = read_lock(&project)?;
-    let (name, (version, _)) = lock
-        .get_key_value("zio/mcp")
-        .or_else(|| lock.get_key_value("mcp"))
+    let (_key, pack) = lock
+        .packs
+        .get_key_value("zio/mcp@1")
+        .or_else(|| lock.packs.get_key_value("mcp@1"))
+        .or_else(|| {
+            lock.packs
+                .iter()
+                .find(|(key, _)| key.starts_with("zio/mcp@"))
+        })
+        .or_else(|| lock.packs.iter().find(|(key, _)| key.starts_with("mcp@")))
         .ok_or_else(|| {
             "no zio/mcp pack in zio.lock — install it with `zio pkg add zio/mcp`".to_string()
         })?;
+    let name = &pack.package;
+    let version = &pack.version;
     let bin = packs_dir().join(name).join(version).join("bin/zio-mcp");
     if !bin.exists() {
         return Err(format!(

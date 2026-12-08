@@ -8,16 +8,28 @@
 
 help / describe-symbol / apropos 是语言内的一等探索通道——你（或 agent）用它查任何符号。
 
+#+ZIO_TEST: skip fragment help 全文转储含 core.zio 源码 span 与 revision 字段，随源码漂移，不作逐字合同
 #+BEGIN_SRC zio
 (help (quote take))
 #+END_SRC
 
+#+ZIO_TEST: skip fragment apropos 分页转储含宿主版本与源码 span 字段，非稳定合同
 #+BEGIN_SRC zio
 (apropos "string" 0 10)
 #+END_SRC
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(describe-symbol (quote take))
+(def info (describe-symbol 'take))
+(println (get info :name))
+(println (get info :params))
+(println (get info :status))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+take
+["n" "coll"]
+:found
+#+END_EXAMPLE
 
 更多函数见[[/reference/functions/][函数地图]]；完整语法形状见[[/syntax/][语法参考]]；形状决策与语义边界（为什么 =~= 不是逗号、=catch= 怎么绑定、=monotonic-ms= 原点在哪）见[[https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org][语言参考]]。

@@ -8,12 +8,17 @@
 
 能力（capability）是"可以做某类事"的授权位：=file-read=​、​=file-write=​、​=network=​、​=process-spawn=​、​=environment=​、​=js-engine=​。启动器在启动时授予一个集合，运行期不可扩大。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(language-capabilities)
-;; => {:schema 2, :runtime-version "0.6.0-dev",
-;;     :engines {:js false, :py false, :host false}, ...}
-;; engines 表报告注册真值——不是授权状态
+(println (get (language-capabilities) :schema-version))
+(println (get (language-capabilities) :remote-restart))
+;; => 2 / false；engines 表报告注册真值——不是授权状态
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+2
+false
+#+END_EXAMPLE
 
 * 设计思路
 

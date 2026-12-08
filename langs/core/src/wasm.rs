@@ -125,6 +125,8 @@ thread_local! {
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["js-object".into()],
+            shared: Default::default(),
+            metaclass: Default::default(),
         });
 }
 
@@ -142,6 +144,7 @@ impl ForeignJs {
                 class: JS_OBJECT_CLASS.with(|c| c.clone()),
                 flags: crate::zos::object::ObjectFlags::NONE,
                 identity: Some(NEXT_JS_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+                persistent_id: None,
             },
             value,
         }

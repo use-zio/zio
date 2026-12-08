@@ -7,20 +7,31 @@
 
 =call-cc= 全位置可用（顶层/尾位置/实参位/初始化位），可多次调用。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(+ 100 (call-cc (fn [k] (k 5))))
+(+ 100 (call-cc (fn [k] (funcall k 5))))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+105
+#+END_EXAMPLE
 
 逃逸即跳过剩余计算。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(call-cc (fn [k] (k :escaped) :unreached))
+(call-cc (fn [k] (funcall k :escaped) :unreached))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+:escaped
+#+END_EXAMPLE
 
 续体的作用域是当前顶层 form——跨 form 调用是已知的 0.3 边界（详见语言参考）。
 
 =dynamic-wind= 包装进出钩子；逃逸跑 after，续体重入装 before。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def trace [])
 (dynamic-wind
@@ -29,3 +40,7 @@
   (fn [] (set! trace (conj trace :out))))
 trace
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:in :body :out]
+#+END_EXAMPLE

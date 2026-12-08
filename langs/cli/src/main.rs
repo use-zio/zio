@@ -17,8 +17,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
+use zio_core::bootstrap::{
+    ModuleRoots, language_context, language_context_with_graph, language_context_with_io,
+};
 use zio_core::context::EvalContext;
+use zio_core::module::{ForeignPin, PackageGraph, PackageNode};
 use zio_core::error::EvalError;
 use zio_core::harness::{Capability, CapabilitySet};
 use zio_core::io::CapturingIoHost;
@@ -31,51 +34,124 @@ mod commands;
 // prepare / run pre-validation); lean builds keep the plain run only.
 #[cfg(feature = "host-platform")]
 mod image_lifecycle;
+mod foreign_require;
 mod package_manifest;
 mod package_target;
 mod pkg;
 
 // ── Context setup ───────────────────────────────────────────────
 
-/// Module roots the language entry point is allowed to load from.
+/// Module roots the language entry point is allowed to load from,
+/// paired with the package resolution graph the same project lock
+/// yields (ADR-087 D4/D5).
 ///
 /// The explicit `--lib-dir`/`ZIO_PATH` roots come first; the process
 /// CWD is appended last so a local script tree still works. Both are
 /// real paths — no ambient "searched the CWD and also ZIO_PATH" inside
 /// the core, and no symlink out of a granted root.
-fn language_roots(explicit: &[PathBuf]) -> Result<ModuleRoots, EvalError> {
+///
+/// The flat roots stay the filesystem authority only. Which pack a
+/// `require` means is decided by the graph's declared dependency edges:
+/// a pack reachable only because its root is granted is not a
+/// dependency, and the flat order never picks a resolution.
+fn language_parts(
+    explicit: &[PathBuf],
+) -> Result<(ModuleRoots, Option<Rc<PackageGraph>>), EvalError> {
     let mut roots: Vec<PathBuf> = explicit.to_vec();
     if let Some(paths) = std::env::var_os("ZIO_PATH") {
         roots.extend(std::env::split_paths(&paths));
     }
+    let mut graph: Option<Rc<PackageGraph>> = None;
     // Locked packs from a project zio.lock become granted roots — the
     // same mechanism as --lib-dir, nothing new. A corrupt lockfile fails
     // the run rather than silently dropping the roots it names.
     if let Ok(cwd) = std::env::current_dir() {
-        let pack_roots = pkg::locked_pack_roots(&cwd).map_err(EvalError::custom)?;
-        roots.extend(pack_roots);
-        roots.push(cwd);
+        let locked = pkg::locked_graph(&cwd).map_err(EvalError::custom)?;
+        roots.extend(locked.packs.values().map(|pack| pack.root.clone()));
+        roots.push(cwd.clone());
+        // The same lock, queryable as a resolution graph: identity
+        // triple per pack, alias → lock-key edges, the manifest's own
+        // roots. The project root anchors `self/…` when the run starts
+        // in a project; a bare script without either file is granted no
+        // package root and never gets one guessed.
+        let mut packs = std::collections::BTreeMap::new();
+        for (key, pack) in locked.packs {
+            let root = pack.root.canonicalize().map_err(|error| {
+                EvalError::custom(format!(
+                    "locked pack {key} is not materialized at {}: {error}",
+                    pack.root.display()
+                ))
+            })?;
+            packs.insert(
+                key.clone(),
+                PackageNode {
+                    key,
+                    package: pack.package,
+                    major: pack.major,
+                    sha256: pack.sha256,
+                    root,
+                    deps: pack.deps,
+                },
+            );
+        }
+        let project_root = if cwd.join("zio.pkg").exists() || cwd.join("zio.lock").exists() {
+            cwd.canonicalize().ok()
+        } else {
+            None
+        };
+        graph = Some(Rc::new(PackageGraph {
+            packs,
+            roots: locked.roots,
+            foreign: locked
+                .foreign
+                .iter()
+                .map(|entry| ForeignPin {
+                    ecosystem: entry.ecosystem.clone(),
+                    package: entry.name.clone(),
+                    version: entry.version.clone(),
+                    integrity: entry.integrity.clone(),
+                })
+                .collect(),
+            project_root,
+        }));
     }
-    ModuleRoots::new(roots)
+    Ok((ModuleRoots::new(roots)?, graph))
 }
 
 /// Build the REPL/script evaluation context. The context owns the
 /// SourceMap: every parsed source (script, REPL input, required module,
 /// loaded file) registers there so spans resolve against one registry.
-fn make_ctx(roots: ModuleRoots) -> Result<EvalContext, EvalError> {
-    language_context(roots)
+fn make_ctx(parts: (ModuleRoots, Option<Rc<PackageGraph>>)) -> Result<EvalContext, EvalError> {
+    let (roots, graph) = parts;
+    language_context_with_graph(roots, graph)
 }
 
 fn repl_ctx() -> Result<EvalContext, EvalError> {
     // The REPL outlives its inputs; a runaway recursive experiment must
     // report an error, not take the whole session down with the stack.
-    let ctx = make_ctx(language_roots(&[])?)?;
+    let (roots, graph) = language_parts(&[])?;
+    repl_ctx_from((roots, graph))
+}
+
+fn repl_ctx_from(parts: (ModuleRoots, Option<Rc<PackageGraph>>)) -> Result<EvalContext, EvalError> {
+    let ctx = make_ctx(parts)?;
     ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
+    // ADR-087 D4.5 热重载边界: the REPL is a development run — same-name
+    // module re-registration (hot reload) is allowed here and keeps the
+    // replace-on-redefine semantics. Script and application contexts
+    // keep the production refusal.
+    ctx.set_dev_module_reload(true);
     Ok(ctx)
 }
 
 fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
-    let ctx = Rc::new(repl_ctx()?);
+    let (roots, graph) = language_parts(&[])?;
+    let ctx = Rc::new(repl_ctx_from((roots, graph.clone()))?);
+    // ADR-087 D4.3/D6: the same lock the graph came from arms the
+    // native runtime path for scoped foreign module requires.
+    if let Some(graph) = &graph {
+        foreign_require::install(&ctx, graph);
+    }
     #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
     Ok(ctx)
@@ -147,7 +223,63 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
     {
         roots.push(parent.to_path_buf());
     }
-    let ctx = Rc::new(make_ctx(language_roots(&roots)?)?);
+    let (roots, graph) = language_parts(&roots)?;
+    // ADR-091 §3.1 script-run assembly, injected at construction so the
+    // module loader profile captures the same host the run-time face
+    // exposes: the stream face (print/stdin/cwd) and the legacy text/
+    // byte file face stay with the base host, so a script's current
+    // grants and the loader's source reads are unchanged; the ADR-091
+    // FS face (with-file / open-file / read-text / write-text / slurp /
+    // spit aliases) delegates to the script-directory-authorized file
+    // host — the same Authority openat descriptor boundary the mounts
+    // use. The root-level HostIOHandler is installed below as the
+    // effect dispatch's no-clause fallback; user handlers may
+    // intercept, virtualize or forward, never bypass the host's
+    // authority (the check lives inside the authorized host). A lean
+    // build has no authorized file host: the FS face stays absent and
+    // the first IO perform refuses typed (fail-closed).
+    #[cfg(feature = "host-platform")]
+    let ctx = {
+        // The authorization root is the script's own directory; a bare
+        // filename runs against the process CWD, which is that
+        // directory in every real invocation.
+        let script_dir = match Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            Some(parent) => std::fs::canonicalize(parent),
+            None => std::env::current_dir(),
+        }
+        .map_err(|error| {
+            EvalError::custom(format!("cannot resolve script authorization root {path}: {error}"))
+        })?;
+        let files = zio_host::authority_file_host(&script_dir)?;
+        zio_core::bootstrap::language_context_with_io_and_graph(
+            roots,
+            Arc::new(zio_core::hostio::ScopedFsHost::new(
+                Arc::new(zio_core::io::StdIoHost),
+                files,
+            )),
+            graph.clone(),
+        )?
+    };
+    #[cfg(not(feature = "host-platform"))]
+    let ctx = make_ctx((roots, graph.clone()))?;
+    // ADR-091 §3.1 lazy-once assembly: the script run installs NOTHING
+    // eagerly — a normal run must not pay the full-`zio.io` load it
+    // never uses (measured ~49s per invocation under `--lib-dir`). The
+    // ScopedFsHost composition above is the whole startup IO face; the
+    // dispatch's no-clause fallback assembles the root handler once, on
+    // the first unmatched real IO op, only when the authoritative
+    // `zio.io` module is already loaded. No loadable library → the
+    // first IO `perform` refuses typed (fail-closed); a broken library
+    // or a failed handler assembly surfaces as a real error.
+    let ctx = Rc::new(ctx);
+    // ADR-087 D4.3/D6: the same lock the graph came from arms the
+    // native runtime path for scoped foreign module requires.
+    if let Some(graph) = &graph {
+        foreign_require::install(&ctx, graph);
+    }
     #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
     Ok(ctx)
@@ -623,7 +755,7 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     // `language_roots` would also read `ZIO_PATH` and the CWD; the app
     // gets exactly the roots named here, so a stray `ZIO_PATH` cannot
     // widen what an installed application loads.
-    let ctx = make_ctx(ModuleRoots::new(roots)?)?;
+    let ctx = make_ctx((ModuleRoots::new(roots)?, None))?;
 
     // The host platform is an engine family, not the language surface: a
     // binary built without it refuses the app path instead of running the
@@ -819,7 +951,18 @@ fn run_app_image(
             .get(index)
             .cloned()
             .unwrap_or_else(|| format!("root-{index}"));
-        ctx.env.set(name, value.clone());
+        // ADR-087 D1: a callable root binds in the function namespace so
+        // the entry lookup below resolves it there first; value roots
+        // keep the value slot legacy images stored them in. One root,
+        // one slot.
+        if matches!(
+            value,
+            Value::Function(_) | Value::NativeFunction(_) | Value::Macro(_)
+        ) {
+            ctx.env.set_fn(name, value.clone());
+        } else {
+            ctx.env.set(name, value.clone());
+        }
     }
     // Application resources serve from the container itself (§11.4-1):
     // content JSON and static assets read through host/resource-*.
@@ -950,8 +1093,10 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --grant LIST     comma-separated host capabilities for a script run\n\
        \x20                (--grant argv: (host/argv) reads the args after '--';\n\
        \x20                 --grant exit: (host/exit n) terminates with code n;\n\
-       \x20                 default: no grants — host/argv and host/exit are\n\
-       \x20                 bound but refuse with capability-denied)\n\
+       \x20                 --grant js: vendored foreign requires run (#js\"pkg\",\n\
+       \x20                 ADR-087 D4.3/D6); default: no grants — host/argv,\n\
+       \x20                 host/exit and foreign requires refuse with\n\
+       \x20                 capability-denied)\n\
        '-- ARGS'        script arguments, readable through (host/argv)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
        '-'              read the source from stdin\n";
@@ -1033,7 +1178,7 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
     }
     let final_ctx =
         final_ctx.ok_or_else(|| EvalError::custom("self-build has no final compiler"))?;
-    let answer = "(defn total [xs] (loop [i 0 acc 0] (if (= i (count xs)) acc (recur (+ i 1) (+ acc (nth xs i)))))) (defn adder [k] (fn [x] (+ x k))) {:sum (total [1 2 3 4]) :closure ((adder 10) 5)}";
+    let answer = "(defn total [xs] (loop [i 0 acc 0] (if (= i (count xs)) acc (recur (+ i 1) (+ acc (nth xs i)))))) (defn adder [k] (fn [x] (+ x k))) {:sum (total [1 2 3 4]) :closure (funcall (adder 10) 5)}";
     let module = bytecode::compile_source(&final_ctx, "self-build-answer.zio", answer)?;
     let value = bytecode::execute_module(&final_ctx, &module)?;
     let Value::Map(values) = value else {

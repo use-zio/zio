@@ -337,3 +337,167 @@
     .progression-note { margin-left: 44px; }
     .roadmap-actions .btn { font-size: .8rem; padding: 10px 14px; }
   }
+
+/* ── 精简特性地图与进度页（/roadmap/，参考落地页节律） ── */
+.feature-status[data-state="done"] { color: var(--accent-green); }
+.feature-status[data-state="baseline"] { color: var(--accent-cyan); }
+.feature-status[data-state="adopted"] { color: var(--accent-amber); }
+
+.fmap-page, .bench-page { padding-bottom: 56px; }
+.fmap-page .section, .bench-page .section { padding: 36px 0 8px; }
+.fmap-page .section-header, .bench-page .section-header { text-align: left; margin-bottom: 18px; }
+.fmap-page .section-header h2, .bench-page .section-header h2 { font-size: 1.35rem; margin-bottom: 6px; }
+.fmap-page .section-header p, .bench-page .section-header p { margin: 0; max-width: 760px; font-size: .88rem; }
+.fmap-head { padding: 12px 0 24px; border-bottom: 1px solid var(--border-color); }
+.fmap-head h1 { font-size: clamp(1.75rem, 3.6vw, 2.5rem); line-height: 1.25; margin: 4px 0 12px; }
+.fmap-lead { color: var(--text-muted); max-width: 760px; font-size: .95rem; line-height: 1.8; }
+.fmap-lead strong { color: var(--text-main); font-weight: 600; }
+
+.fmap-summary-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  margin-top: 20px; padding: 14px 18px;
+  background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 12px;
+}
+.fmap-stat { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; }
+.fmap-stat b { color: var(--text-main); font-size: 1rem; }
+.fmap-stat i { font-style: normal; }
+.fmap-stat-links { display: flex; flex-wrap: wrap; gap: 14px; margin-left: auto; font-size: .82rem; }
+.fmap-stat-links a { color: var(--accent-cyan); text-decoration: none; }
+.fmap-stat-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.fmap-stages {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px;
+}
+.fmap-stage-card {
+  display: flex; flex-direction: column; gap: 8px; padding: 18px;
+  background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 12px;
+}
+.fmap-stage-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fmap-stage-code { font: 700 .8rem/1 var(--font-mono); color: var(--accent-cyan); letter-spacing: .06em; }
+.fmap-stage-card h3 { font-size: 1rem; margin: 2px 0; }
+.fmap-stage-card p { font-size: .84rem; line-height: 1.7; color: var(--text-muted); margin: 0; }
+.fmap-stage-meta {
+  margin-top: auto !important; padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  font: .72rem/1.5 var(--font-mono) !important; color: var(--text-dim) !important;
+}
+
+.fmap-group { padding-top: 28px; }
+.fmap-list {
+  border: 1px solid var(--border-color); border-radius: 12px;
+  background: var(--bg-card); overflow: hidden;
+}
+.fmap-row { border-bottom: 1px solid var(--border-color); scroll-margin-top: 96px; }
+.fmap-row:last-child { border-bottom: 0; }
+.fmap-row:target { outline: 2px solid var(--accent-cyan); outline-offset: -2px; }
+.fmap-row-summary {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 16px 20px; cursor: pointer; list-style: none;
+}
+.fmap-row-summary::-webkit-details-marker { display: none; }
+.fmap-row-summary:hover { background: var(--bg-card-hover); }
+.fmap-row[open] .fmap-row-summary { border-bottom: 1px solid var(--border-color); }
+.fmap-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.fmap-row-title { font-size: 1rem; font-weight: 600; color: var(--text-main); }
+.fmap-chip {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  background: var(--bg-dark); border: 1px solid var(--border-color);
+  font: .7rem/1.5 var(--font-mono); color: var(--text-muted);
+}
+.fmap-chip-adr { color: var(--accent-cyan); border-color: color-mix(in srgb, var(--accent-cyan) 35%, var(--border-color)); }
+.fmap-row-sub { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.fmap-row-desc { font-size: .88rem; color: var(--text-muted); line-height: 1.7; }
+.fmap-row-toggle { flex: 0 0 auto; font-size: .75rem; color: var(--accent-cyan); white-space: nowrap; }
+.fmap-row[open] .fmap-row-toggle { opacity: .65; }
+.fmap-row-body { padding: 18px 20px 20px; background: color-mix(in srgb, var(--bg-dark) 45%, var(--bg-card)); }
+.fmap-row-body .environment-tags { margin: 14px 0 0; }
+
+/* ── 执行性能基准页（/benchmarks/） ── */
+.bench-env-strip {
+  display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 18px;
+  padding: 12px 16px; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-card); font-size: .78rem; color: var(--text-muted);
+}
+.bench-env-strip b { color: var(--text-main); font-weight: 600; margin-right: 4px; }
+.bench-env-strip code { font: .92em var(--font-mono); color: var(--accent-cyan); }
+
+.bench-kpis {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px;
+  margin: 24px 0 8px;
+}
+.bench-kpi {
+  display: flex; flex-direction: column; gap: 6px; padding: 18px;
+  background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 12px;
+  border-top: 3px solid var(--accent-cyan);
+}
+.bench-kpi[data-tone="green"] { border-top-color: var(--accent-green); }
+.bench-kpi[data-tone="amber"] { border-top-color: var(--accent-amber); }
+.bench-kpi-label { font-size: .78rem; color: var(--text-muted); }
+.bench-kpi-val { font: 700 1.65rem/1.2 var(--font-mono); color: var(--text-main); }
+.bench-kpi-detail { font-size: .76rem; color: var(--text-muted); line-height: 1.55; margin: 0; }
+
+.bench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; }
+.bench-roadmap-grid, .bench-repro-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.bench-card {
+  padding: 20px; background: var(--bg-card);
+  border: 1px solid var(--border-color); border-radius: 12px; min-width: 0;
+}
+.bench-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.bench-card h3 { font-size: 1rem; margin: 0 0 8px; color: var(--text-main); }
+.bench-card-head h3 { margin-bottom: 0; }
+.bench-card-desc { font-size: .83rem; color: var(--text-muted); line-height: 1.7; margin: 0 0 12px; }
+.bench-card-desc:last-child { margin-bottom: 0; }
+.bench-card-desc b { color: var(--text-main); }
+
+.bench-bars { display: flex; flex-direction: column; gap: 12px; }
+.bench-bar-row { display: flex; flex-direction: column; gap: 5px; }
+.bench-bar-row + .bench-bar-row { margin-top: 2px; }
+.bench-bar-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: .82rem; }
+.bench-bar-name { color: var(--text-main); font-weight: 500; }
+.bench-bar-name small { color: var(--text-dim); font-weight: 400; font-family: var(--font-mono); font-size: .74rem; }
+.bench-bar-val { color: var(--text-muted); font-family: var(--font-mono); font-size: .8rem; white-space: nowrap; }
+.bench-bar-val strong { color: var(--text-main); }
+.bench-bar-val small { color: var(--text-dim); margin-left: 6px; font-size: .72rem; }
+.bench-bar-track {
+  width: 100%; height: 9px; border-radius: 999px;
+  background: var(--bg-dark); border: 1px solid var(--border-color); overflow: hidden;
+}
+.bench-bar-fill { height: 100%; border-radius: 999px; background: var(--accent-cyan); }
+.bench-bar-row.is-zio .bench-bar-name { color: var(--accent-amber); font-weight: 600; }
+.bench-bar-row.is-zio .bench-bar-fill { background: var(--accent-amber); }
+.bench-bar-row.is-skipped .bench-bar-name,
+.bench-bar-row.is-skipped .bench-bar-val { color: var(--text-dim); font-style: italic; }
+.bench-bar-note { font-size: .74rem; color: var(--text-dim); margin: 0; }
+.bench-bar-inline { min-width: 120px; }
+
+.bench-callout {
+  margin-top: 18px; padding: 16px 20px; border-radius: 12px;
+  background: var(--bg-card); border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent-amber);
+}
+.bench-callout strong { display: block; font-size: .82rem; color: var(--accent-amber); margin-bottom: 6px; }
+.bench-callout p { margin: 0; font-size: .85rem; color: var(--text-muted); line-height: 1.75; }
+
+.bench-table small { color: var(--text-dim); font-size: .74rem; }
+.bench-hl-cell strong { color: var(--accent-cyan); }
+.bench-subhead { font-size: 1rem; margin: 26px 0 12px; color: var(--text-main); }
+
+.bench-tc-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; font-size: .84rem; }
+.bench-tc-list li { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border-color); }
+.bench-tc-list li:last-child { border-bottom: 0; padding-bottom: 0; }
+.bench-tc-list span { font-family: var(--font-mono); font-size: .78rem; color: var(--text-muted); text-align: right; }
+.bench-cmd {
+  margin: 0; padding: 14px; border-radius: 8px; overflow-x: auto;
+  background: var(--bg-terminal); border: 1px solid var(--border-color);
+  font: .76rem/1.75 var(--font-mono); color: var(--text-main);
+}
+.bench-cmd code { font: inherit; }
+
+@media (max-width: 1020px) {
+  .fmap-stages, .bench-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .fmap-stages, .bench-kpis, .bench-grid, .bench-roadmap-grid, .bench-repro-grid { grid-template-columns: minmax(0, 1fr); }
+  .fmap-stat-links { margin-left: 0; }
+  .fmap-row-sub { flex-direction: column; gap: 6px; }
+}

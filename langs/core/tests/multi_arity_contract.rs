@@ -160,9 +160,12 @@ fn tail_calls_through_the_dispatcher_do_not_grow_the_stack() {
 #[test]
 fn dispatcher_clauses_capture_the_definition_scope() {
     // The clause functions close over the fn's captured environment.
-    assert_faces_value("(((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3)", "8");
     assert_faces_value(
-        "(((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3 4)",
+        "(funcall ((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3)",
+        "8",
+    );
+    assert_faces_value(
+        "(funcall ((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3 4)",
         "12",
     );
 }

@@ -71,6 +71,9 @@ enum Kind {
     /// A comment with no form after it: free-floating to the end of
     /// the source, printed on its own line.
     Comment { text: String },
+    /// An ADR-090 raw foreign/DSL block: its bytes are reproduced
+    /// exactly, including any line breaks inside the body.
+    Raw { text: String },
     /// The slot a reader prefix fills with its target. It never
     /// survives parsing.
     Empty,
@@ -80,7 +83,14 @@ enum Kind {
 struct Token {
     text: String,
     line: usize,
+    /// The last line the token occupies — a raw foreign/DSL block
+    /// (ADR-090) can span several lines, and the blank-line decisions
+    /// need its real end.
+    end_line: usize,
     standalone: bool,
+    /// A raw foreign/DSL block lexeme: printed exactly as written,
+    /// never re-laid-out.
+    raw: bool,
 }
 
 /// A formatter error: unbalanced input is reported with its line, the
@@ -96,6 +106,21 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
     // on its line. `seen_on_line` tracks whether this line produced one.
     let mut seen_on_line = false;
     let chars: Vec<char> = source.chars().collect();
+    // The byte offset of every scalar, so the reader's own raw-block
+    // probe can be asked about a `#` (ADR-090). Sources without a `#`
+    // never need them, so the table is built only then.
+    let offsets: Vec<usize> = if source.contains('#') {
+        let mut table = Vec::with_capacity(chars.len() + 1);
+        let mut byte = 0usize;
+        for &c in &chars {
+            table.push(byte);
+            byte += c.len_utf8();
+        }
+        table.push(byte);
+        table
+    } else {
+        Vec::new()
+    };
     let mut index = 0usize;
 
     while index < chars.len() {
@@ -112,6 +137,70 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
         }
         let start_line = line;
         let standalone = !seen_on_line;
+
+        // ADR-090: a raw foreign/DSL block is one opaque lexeme. The
+        // reader's own probe decides where it ends, so the formatter
+        // never re-interprets the body's brackets, quotes or
+        // semicolons — the block is reproduced byte for byte.
+        if c == '#' {
+            if let Some(lexeme) = crate::reader::lexer::raw_lexeme(source, offsets[index]) {
+                let (text, next, end_line) = match lexeme {
+                    crate::reader::lexer::RawLexeme::Complete(len) => {
+                        let text = source[offsets[index]..offsets[index] + len].to_string();
+                        let next = index + text.chars().count();
+                        let end_line = start_line + text.matches('\n').count();
+                        (text, next, end_line)
+                    }
+                    crate::reader::lexer::RawLexeme::Unterminated => {
+                        return Err(fmt_error(start_line, "unterminated raw foreign block"));
+                    }
+                };
+                tokens.push(Token {
+                    text,
+                    line: start_line,
+                    end_line,
+                    standalone,
+                    raw: true,
+                });
+                line = end_line;
+                seen_on_line = true;
+                index = next;
+                continue;
+            }
+        }
+
+        // ADR-087 D6: a quoted foreign module specifier (`#js"…"`,
+        // `#py"…"`, `#c"…"`) is one opaque lexeme as well: the
+        // reader's own scan decides where it ends and the formatter
+        // reproduces it byte for byte, like an ADR-090 block.
+        if c == '#' {
+            match crate::reader::lexer::scan_foreign_module(source, offsets[index]) {
+                Some(crate::reader::lexer::ForeignModuleScan::Complete { end }) => {
+                    let text = source[offsets[index]..end].to_string();
+                    let next = index + text.chars().count();
+                    let end_line = start_line + text.matches('\n').count();
+                    tokens.push(Token {
+                        text,
+                        line: start_line,
+                        end_line,
+                        standalone,
+                        raw: true,
+                    });
+                    line = end_line;
+                    seen_on_line = true;
+                    index = next;
+                    continue;
+                }
+                Some(crate::reader::lexer::ForeignModuleScan::Unterminated { .. }) => {
+                    return Err(fmt_error(
+                        start_line,
+                        "unterminated foreign module specifier",
+                    ));
+                }
+                None => {}
+            }
+        }
+
         let (text, next) = match c {
             ';' => {
                 let mut text = String::new();
@@ -179,7 +268,9 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
         tokens.push(Token {
             text,
             line: start_line,
+            end_line: start_line,
             standalone,
+            raw: false,
         });
         seen_on_line = true;
         index = next.max(index + 1);
@@ -308,7 +399,20 @@ fn parse(tokens: &[Token]) -> Result<Vec<Node>, EvalError> {
                 pending.push((token.line, text.to_string()));
             }
             _ => {
-                let node = if token.text.starts_with(';') {
+                let node = if token.raw {
+                    // ADR-090: a raw foreign/DSL block is reproduced
+                    // byte for byte — the body is opaque, so the
+                    // formatter never re-interprets it.
+                    let mut node = Node::new(
+                        Kind::Raw {
+                            text: token.text.clone(),
+                        },
+                        token.line,
+                    );
+                    node.end_line = token.end_line;
+                    attach_pending(&mut node, &mut pending);
+                    node
+                } else if token.text.starts_with(';') {
                     Node::new(
                         Kind::Comment {
                             text: token.text.clone(),
@@ -444,12 +548,23 @@ impl Printer {
         self.col += text.chars().count();
         self.at_line_start = false;
     }
-
     fn newline(&mut self, indent: usize) {
         self.out.push('\n');
         self.out.push_str(&" ".repeat(indent));
         self.col = indent;
         self.at_line_start = true;
+    }
+
+    /// Print an ADR-090 raw foreign/DSL block exactly as written. Its
+    /// body may span lines; the text goes out unchanged, and the
+    /// column follows the last line of the block.
+    fn push_raw(&mut self, text: &str) {
+        self.out.push_str(text);
+        self.col = match text.rfind('\n') {
+            Some(index) => text[index + 1..].chars().count(),
+            None => self.col + text.chars().count(),
+        };
+        self.at_line_start = false;
     }
 
     /// Print a form at `indent`: the comments it carries, then the form,
@@ -467,6 +582,9 @@ impl Printer {
         }
         match &node.kind {
             Kind::Atom(text) | Kind::Comment { text } => self.push(text),
+            // ADR-090: the raw lexeme is reproduced byte for byte, its
+            // line breaks included.
+            Kind::Raw { text } => self.push_raw(text),
             Kind::Empty => {}
             Kind::Reader { prefix, target } => {
                 self.push(prefix);
@@ -593,6 +711,9 @@ fn forbids_inline(node: &Node) -> bool {
             .iter()
             .any(|child| !child.comment_free() || forbids_inline(child)),
         Kind::Reader { target, .. } => !target.comment_free() || forbids_inline(target),
+        // ADR-090: a raw block may span lines, so a form holding one
+        // is never collapsed onto a single line.
+        Kind::Raw { .. } => true,
         Kind::Atom(_) | Kind::Comment { .. } | Kind::Empty => false,
     }
 }
@@ -635,6 +756,9 @@ fn inline_node(node: &Node) -> String {
     match &node.kind {
         Kind::Atom(text) => text.clone(),
         Kind::Comment { text } => text.clone(),
+        // ADR-090: the raw lexeme is one opaque token; it is never
+        // re-laid-out.
+        Kind::Raw { text } => text.clone(),
         Kind::Empty => String::new(),
         Kind::Reader { prefix, target } => format!("{prefix}{}", inline_node(target)),
         Kind::Compound {
@@ -689,6 +813,144 @@ pub fn is_formatted(source: &str) -> Result<bool, EvalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// ADR-090: a raw foreign/DSL block is one opaque lexeme. The
+    /// formatter reproduces it byte for byte — the body's brackets,
+    /// quotes and semicolons are never re-interpreted — and the
+    /// formatted source still reads as the same forms.
+    #[test]
+    fn raw_blocks_are_reproduced_verbatim() {
+        for source in [
+            "#js< return x; >#",
+            "#js(x y)< a + b >#",
+            "#js< a ; b ) \" c >#",
+            "#js<< a ># b >>#",
+        ] {
+            let formatted = format_source(source).unwrap();
+            assert_eq!(
+                formatted.trim_end(),
+                source,
+                "{source}: the raw lexeme must survive verbatim"
+            );
+            // Idempotent.
+            assert_eq!(format_source(&formatted).unwrap(), formatted, "{source}");
+        }
+    }
+
+    #[test]
+    fn adjacent_raw_blocks_keep_their_own_bytes() {
+        // Two blocks side by side: the formatter may put a space
+        // between them, but each lexeme keeps its bytes — and the
+        // source still reads as the same forms.
+        let source = "[#js< a >##py< b ># 3]";
+        let formatted = format_source(source).unwrap();
+        assert!(formatted.contains("#js< a >#"), "{formatted}");
+        assert!(formatted.contains("#py< b >#"), "{formatted}");
+        let before = crate::reader::reader::read_program(source).unwrap();
+        let after = crate::reader::reader::read_program(&formatted).unwrap();
+        assert_eq!(before, after, "{source}: formatting changed the meaning");
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn a_complex_dispatch_is_not_a_raw_block() {
+        // `#c(1 2)` is the ADR-053 complex dispatch, not an ADR-090 raw
+        // block: the formatter may lay it out, but what it reads must
+        // not change.
+        let source = "#c(1 2)";
+        let formatted = format_source(source).unwrap();
+        let before = crate::reader::reader::read_program(source).unwrap();
+        let after = crate::reader::reader::read_program(&formatted).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn a_raw_block_inside_a_form_keeps_its_bytes() {
+        let source = "(def add #js(s n)< return s.length + n; >#)";
+        let formatted = format_source(source).unwrap();
+        assert!(
+            formatted.contains("#js(s n)< return s.length + n; >#"),
+            "{formatted}"
+        );
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn a_multiline_raw_block_keeps_its_line_breaks() {
+        let source = "(def f #js<\n  let x = 1;\n  return x;\n>#)";
+        let formatted = format_source(source).unwrap();
+        assert!(
+            formatted.contains("#js<\n  let x = 1;\n  return x;\n>#"),
+            "{formatted}"
+        );
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+    }
+
+    #[test]
+    fn formatting_a_raw_block_keeps_what_it_reads() {
+        // The formatter is a layout pass: the forms a source reads as
+        // must survive formatting unchanged.
+        for source in [
+            "#js< return x; >#",
+            "#js(x y)< a + b >#",
+            "#js< a ; b ) \" c >#",
+            "(def add #js(s n)< return s.length + n; >#)",
+        ] {
+            let formatted = format_source(source).unwrap();
+            let before = crate::reader::reader::read_program(source).unwrap();
+            let after = crate::reader::reader::read_program(&formatted).unwrap();
+            assert_eq!(before, after, "{source}: formatting changed the meaning");
+        }
+    }
+
+    #[test]
+    fn an_unterminated_raw_block_is_reported_with_its_line() {
+        let err = format_source("#js< return x;").unwrap_err().to_string();
+        assert!(err.contains("line 1"), "{err}");
+    }
+
+    /// ADR-087 D6: a quoted foreign module specifier is one opaque
+    /// lexeme. The formatter reproduces it byte for byte and the
+    /// formatted source still reads as the same forms.
+    #[test]
+    fn foreign_module_specifiers_are_reproduced_verbatim() {
+        for source in [
+            "#js\"lodash-es\"",
+            "#js\"@scope/pkg/sub\"",
+            "#py\"numpy\"",
+            "#c\"sqlite3\"",
+            "#py\"a ; b ) ,\"",
+        ] {
+            let formatted = format_source(source).unwrap();
+            assert_eq!(
+                formatted.trim_end(),
+                source,
+                "{source}: the specifier lexeme must survive verbatim"
+            );
+            assert_eq!(format_source(&formatted).unwrap(), formatted, "{source}");
+        }
+    }
+
+    #[test]
+    fn formatting_a_foreign_module_keeps_what_it_reads() {
+        for source in [
+            "#js\"lodash-es\"",
+            "(require [#js\"lodash-es\" :as _])",
+            "[#js< a >##py\"numpy\" 3]",
+        ] {
+            let formatted = format_source(source).unwrap();
+            let before = crate::reader::reader::read_program(source).unwrap();
+            let after = crate::reader::reader::read_program(&formatted).unwrap();
+            assert_eq!(before, after, "{source}: formatting changed the meaning");
+            assert_eq!(format_source(&formatted).unwrap(), formatted, "{source}");
+        }
+    }
+
+    #[test]
+    fn an_unterminated_foreign_module_name_is_reported_with_its_line() {
+        let err = format_source("#js\"lodash").unwrap_err().to_string();
+        assert!(err.contains("line 1"), "{err}");
+    }
 
     #[test]
     fn short_forms_stay_on_one_line() {

@@ -1,18 +1,28 @@
 #+TITLE: 相等与谓词
-#+DESCRIPTION: eq? / eqv? / equal? 三档相等，以及类型谓词族。
+#+DESCRIPTION: eq? / = / == 三原语相等，以及类型谓词族。
 #+ORDER: 10
 #+RELATED: map/equality
-#+FUNCTIONS: eq? eqv? equal? nil? integer? keyword? fn?
+#+FUNCTIONS: eq? = == nil? integer? keyword? fn?
 
+三原语相等（ADR-087 决定 3）：=eq?=（身份，含对象与续体自反）＝~=~（结构值相等，与 Map/Set 的 =Hash= 100% 绑定：~(= 1 1.0)~ 是 =false=，精确与非精确分侧）＝====（跨类型数值相等，仅数值，~(== 1 1.0)~ 是 =true=，=NaN= 不等任何数）。
 
-三档相等：=eq?=（身份）＝=eqv?=（含数值等价）＝=equal?=（结构）。
-
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-[(eq? :a :a) (eqv? 1 1) (equal? [1 2] [1 2]) (= 1 1.0)]
+[(eq? :a :a) (= 1 1) (= 1 1.0) (== 1 1.0) (== 1/2 0.5)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true true false true true]
+#+END_EXAMPLE
 
 类型谓词族：=nil? boolean? number? integer? float? bigint? string? symbol? keyword? list? vector? map? fn? char?=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-[(integer? 1) (integer? 1.5) (bigint? 99999999999999999999999) (keyword? :k) (fn? square)]
+(defn square [x] (* x x))
+[(integer? 1) (integer? 1.5) (bigint? 99999999999999999999999) (keyword? :k) (fn? #'square)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true false true true true]
+#+END_EXAMPLE

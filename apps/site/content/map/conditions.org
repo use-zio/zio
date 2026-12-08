@@ -8,15 +8,18 @@
 
 condition/restart 把"出错"与"如何恢复"分离。抛出 condition 后程序在抛出点悬挂；上层安装的 handler 从一组*重启项*（restart）里选择恢复方式，恢复发生在抛出点现场。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 重启项在抛出点定义；handler 在外层选择
-(handle
-  (perform 'restart-parse :fallback "0")
-  (fn [c]
-    (case (condition-kind c)
-      :parse-failure (invoke-restart c :fallback)
-      :rethrow c)))
+(println (with-handlers ((parse-failure
+              (fn [c] (invoke-restart 'use-value "0"))))
+  (restart-case (error! 'parse-failure "bad input")
+    (use-value (fallback) fallback))))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+0
+#+END_EXAMPLE
 
 * 设计思路
 

@@ -1,0 +1,653 @@
+;; ADR-093 §3/§4 — the compile-time declaration pass for `declare`.
+;;
+;; This file owns every decision about declaration CLAUSES: parsing and
+;; normalizing block-head `declare` forms (including the top-level
+;; single-target sugar into the same clause structure), enforcing the
+;; position discipline, merging declarations into the compiler state,
+;; the static effect gate, and the declaration-derived runtime type
+;; checks at binding points. Code selection for everything else stays
+;; in compiler.zio; the identity of a declared name is the analyze.zio
+;; binding it names — a declaration never invents a second scope.
+;;
+;; No new wire opcode and no new VM instruction. The only emitted shape
+;; is an ordinary call to the base-env `check-type` native with a
+;; quoted type datum — the same shape `(the T e)` expands to (L1).
+;; Source declarations and `Instruction::Declare` (the forward-slot
+;; reservation) stay fully independent; code without declares compiles
+;; byte-identically to the pre-pass compiler.
+;;
+;; Runtime check policy (ADR-093 §4.4), resolved from the module modes
+;; the module header installs into the state (`:typecheck-mode`, default
+;; :off; `:safety-mode`, default :boundary):
+;;   - function-entry parameter checks: emitted unless safety is :trust
+;;     — the dynamic↔static call boundary is checked even for a
+;;     statically verified module under :boundary;
+;;   - let/let*/loop binding checks and recur re-binding checks (module
+;;     internals): :strict always; :boundary unless the module itself is
+;;     statically verified (typecheck :strict — its internals are then
+;;     the static checker's authority, so the runtime check would be
+;;     redundant); :trust never.
+;;
+;; Static effect gate (ADR-093 §4.3): only a block with an EXPLICIT
+;; closed `:effects (E...)` set is checked, and only under typecheck
+;; :warn / :strict. A callee without a verifiable closed effect
+;; signature is OPEN — never misread as the empty set. :strict rejects
+;; at compile time; :warn reports through the compile-time warning
+;; channel; :off never checks.
+
+;; ── 1. Failure routing ──────────────────────────────────────────────
+;; zc-fail routes the prefixed categories to their typed compiler
+;; diagnostics (error.rs CompilerDiagnosticKind).
+
+(defun zd-fail [s kind message]
+  (zc-fail s (str (subs (str kind) 1) ": " message)))
+
+;; ── 2. Modes ────────────────────────────────────────────────────────
+;; Defensive accessors: a state key explicitly holding nil falls back to
+;; the ADR default (:off / :boundary), same as a missing key.
+
+(defun zd-safety-mode [s]
+  (let [m (get s :safety-mode nil)] (if m m :boundary)))
+(defun zd-typecheck-mode [s]
+  (let [m (get s :typecheck-mode nil)] (if m m :off)))
+
+;; Function entry is the dynamic↔static call boundary.
+(defun zd-entry-check? [s] (not (= (zd-safety-mode s) :trust)))
+;; Module-internal binding/recur checks (ADR-093 §4.4).
+(defun zd-internal-check? [s]
+  (let [sf (zd-safety-mode s)]
+    (cond
+      ((= sf :trust) false)
+      ;; ADR-093 §4.4: a dropped module-internal check needs the value
+      ;; ACTUALLY verified by the static checker. A typecheck :strict
+      ;; MODE alone is policy, never proof — the compile pass has no
+      ;; integrated static verifier yet, so :boundary and :strict safety
+      ;; both keep the checks instead of silently passing unverified
+      ;; values.
+      (else true))))
+
+;; ── 3. Declare-form recognition and body stripping ──────────────────
+
+(defun zd-declare-form? [raw]
+  (let [x (compiler/form raw)]
+    (if (list? x)
+      (if (> (count x) 0)
+        (let [head (compiler/form (get x 0))]
+          (if (symbol? head) (= head 'declare) false))
+        false)
+      false)))
+
+(defun zd-later-declare? [body i]
+  (loop [j i]
+    (if (>= j (count body)) false
+      (if (zd-declare-form? (get body j)) true (recur (+ j 1))))))
+
+;; Split a function/let/loop/flet body into [declares rest]. Declares
+;; are legal only as a contiguous run before the first executable
+;; expression; a later one is a typed compile error, never a silent
+;; skip. The split result keeps the container's own shape (list or
+;; vector) for the rest.
+(defun zd-strip [s body]
+  (loop [i 0 declares []]
+    (if (>= i (count body))
+      [declares []]
+      (if (zd-declare-form? (get body i))
+        (recur (+ i 1) (vector-conj declares (get body i)))
+        (if (zd-later-declare? body (+ i 1))
+          (zd-fail s :invalid-declare-clause
+            "declare must appear at the head of the body, before the first executable expression")
+          [declares (slice body i (count body))])))))
+
+;; ADR-093 §3.3: declares are not executable expressions, so a body of
+;; declares only is EMPTY. The lambda-list desugar sites run this on the
+;; USER body before composing their extraction wrap — the wrap is
+;; machinery and must never satisfy the non-empty-body contract.
+(defun zd-require-body [s declares body]
+  (if (if (> (count declares) 0) (= (count body) 0) false)
+    (zd-fail s :invalid-declare-clause
+      "declare requires at least one executable body expression")
+    s))
+
+;; Top-level sequences (script root, module body): declares are legal
+;; top-level forms in ANY position (the ADR example interleaves them
+;; with defuns). They are lifted out in order and applied to the state
+;; before the remaining forms compile.
+(defun zd-strip-top [s forms]
+  (loop [i 0 declares [] rest []]
+    (if (>= i (count forms))
+      [declares rest]
+      (if (zd-declare-form? (get forms i))
+        (recur (+ i 1) (vector-conj declares (get forms i)) rest)
+        (recur (+ i 1) declares (vector-conj rest (get forms i)))))))
+
+;; ADR-093 §3: the loader compiles a source unit form by form (the REPL
+;; discipline), so the unit's top-level declares must ride EVERY
+;; per-form compile call or the declaration state dies with the form
+;; that carried it. Same recognition as zd-strip-top: the loader calls
+;; this prepass once per unit and prepends the result to each
+;; zio--compile call — execution order, macro/require turns and
+;; pause/resume are untouched, only the compile INPUT gains the lifted
+;; declares.
+(defun zio--top-declares [forms]
+  (get (zd-strip-top nil forms) 0))
+
+;; ── 4. Clause parsing and normalization ─────────────────────────────
+;; Normalized clause map:
+;;   {:types    {name → type datum}
+;;    :ftypes   {name → FnT datum}
+;;    :returns  type datum | nil
+;;    :effects  {effect → true} | nil   (nil = clause absent)
+;;    :safety   keyword | nil
+;;    :ignore   [name ...]}
+
+(defun zd-function-ref? [x]
+  (if (list? x)
+    (if (= (count x) 2)
+      (let [head (get x 0)]
+        (if (symbol? head) (= head 'function) false))
+      false)
+    false))
+
+(defun zd-fn-form? [x]
+  (if (list? x)
+    (if (> (count x) 0)
+      (let [head (get x 0)]
+        (if (symbol? head) (= head 'Fn) false))
+      false)
+    false))
+
+(defun zd-sugar-target? [x]
+  (if (symbol? x) true (zd-function-ref? x)))
+
+;; The closed effect set carried by an Fn signature: the payload list
+;; after a top-level :effects keyword. nil = open effects (never the
+;; empty set — a closed empty set is the empty map).
+(defun zd-fn-effects [s sig]
+  (loop [i 1]
+    (if (>= i (count sig)) nil
+      (if (= (get sig i) :effects)
+        (let [payload (get sig (+ i 1) nil)]
+          (if (or (list? payload) (vector? payload))
+            (reduce (fn [m e] (put m e true)) {} (into [] payload))
+            (zd-fail s :invalid-declare-clause
+              ":effects in an Fn signature must be a list of effect names")))
+        (recur (+ i 1))))))
+
+;; The declared return type of an Fn signature: the element after the
+;; argument list (never a keyword tail option).
+(defun zd-fn-returns [sig]
+  (if (> (count sig) 2)
+    (let [ret (get sig 2)]
+      (if (keyword? ret) nil ret))
+    nil))
+
+(defun zd-merge-type [s types name t]
+  (let [existing (get types name nil)]
+    (if (nil? existing)
+      (put types name t)
+      (if (= existing t) types
+        (zd-fail s :declare-conflict
+          (str "conflicting type declarations for " (str name)))))))
+
+(defun zd-merge-effects [s existing declared]
+  (cond
+    ((nil? existing) declared)
+    ((= existing declared) existing)
+    ((zd-effects-subset? declared existing) existing)
+    (else
+      (zd-fail s :declare-conflict
+        "conflicting :effects declarations in the same lexical block"))))
+
+;; Every effect of `inner` must be allowed by `outer`.
+(defun zd-effects-subset? [inner outer]
+  (loop [keys (zc-order inner)]
+    (if (= (count keys) 0) true
+      (if (get outer (get keys 0) nil)
+        (recur (slice keys 1 (count keys)))
+        false))))
+
+;; Clause position discipline (ADR-093 §3.1 适用位置 column).
+(defun zd-clause-position-ok? [head context]
+  (cond
+    ((= head 'type) true)
+    ((= head 'safety) true)
+    ((= head 'ftype) (or (= context :top) (= context :localfns)))
+    ((or (= head 'returns) (= head 'effects))
+      (or (= context :function) (= context :let)))
+    ((or (= head 'ignore) (= head 'ignorable)) (not (= context :top)))
+    (else false)))
+
+(defun zd-parse-clauses [s declares context]
+  (loop [i 0 acc {:types {} :ftypes {} :returns nil :effects nil
+                  :safety nil :ignore []}]
+    (if (>= i (count declares)) acc
+      (recur (+ i 1)
+        (zd-parse-one s acc (compiler/datum (get declares i)) context)))))
+
+(defun zd-parse-one [s acc form context]
+  (if (> (count form) 1)
+    (let [args (slice form 1 (count form))]
+      (if (if (= (count args) 2) (zd-sugar-target? (get args 0)) false)
+        ;; Top-level single-target sugar normalizes into the same
+        ;; clause structure (ADR-093 §3.2).
+        (let [target (get args 0)]
+          (if (symbol? target)
+            (zd-parse-clause s acc (list 'type (get args 1) target) context)
+            (zd-parse-clause s acc
+              (list 'ftype (get args 1) (list 'function (get target 1)))
+              context)))
+        (loop [i 0 state acc]
+          (if (>= i (count args)) state
+            (recur (+ i 1)
+              (zd-parse-clause s state (get args i) context))))))
+    (zd-fail s :invalid-declare-clause "declare requires at least one clause")))
+
+(defun zd-parse-clause [s acc clause context]
+  (if (if (list? clause) (> (count clause) 0) false)
+    (let [head (get clause 0)]
+      (if (symbol? head)
+        (if (zd-clause-position-ok? head context)
+          (cond
+            ;; (type T v1 v2 ...) — every name must be a symbol.
+            ((= head 'type)
+              (zc-check s (> (count clause) 2)
+                "invalid-declare-clause: type requires a type and at least one name")
+              (loop [i 2 state acc]
+                (if (>= i (count clause)) state
+                  (let [name (get clause i)]
+                    (zc-check s (symbol? name) "invalid-declare-clause: declared name must be a symbol")
+                    (recur (+ i 1)
+                      (put state :types
+                        (zd-merge-type s (get state :types {}) name (get clause 1))))))))
+            ;; (ftype FnT #'f1 #'f2 ...) — strict Lisp-2 function refs.
+            ((= head 'ftype)
+              (zc-check s (zd-fn-form? (get clause 1))
+                "invalid-declare-clause: ftype requires an (Fn ...) signature")
+              (zc-check s (> (count clause) 2)
+                "invalid-declare-clause: ftype requires at least one function ref")
+              (loop [i 2 state acc]
+                (if (>= i (count clause)) state
+                  (let [ref (get clause i)]
+                    (zc-check s (zd-function-ref? ref)
+                      "invalid-declare-clause: ftype target must be a #'function ref")
+                    (recur (+ i 1)
+                      (put state :ftypes
+                        (zd-merge-ftype s (get state :ftypes {}) (get ref 1)
+                          (get clause 1))))))))
+            ;; (returns T)
+            ((= head 'returns)
+              (zc-check s (= (count clause) 2) "invalid-declare-clause: returns requires exactly one type")
+              (put acc :returns (get clause 1)))
+            ;; (effects (E1 E2 ...)) — () is the closed empty set.
+            ((= head 'effects)
+              (zc-check s (= (count clause) 2) "invalid-declare-clause: effects requires exactly one payload")
+              (let [payload (get clause 1)]
+                (zc-check s (or (list? payload) (vector? payload))
+                  "invalid-declare-clause: effects requires a list of effect names")
+                (put acc :effects
+                  (reduce (fn [m e] (put m e true)) {} (into [] payload)))))
+            ;; (safety :strict | :boundary | :trust)
+            ((= head 'safety)
+              (zc-check s (= (count clause) 2) "invalid-declare-clause: safety requires exactly one mode")
+              (let* [v (get clause 1)
+                    mode (if (keyword? v) v (if (symbol? v) (keyword (str v)) nil))]
+                (zc-check s
+                  (or (= mode :strict) (= mode :boundary) (= mode :trust))
+                  "invalid-declare-clause: safety mode must be :strict, :boundary or :trust")
+                (put acc :safety mode)))
+            ;; (ignore v1 ...) / (ignorable v1 ...)
+            ((or (= head 'ignore) (= head 'ignorable))
+              (zc-check s (> (count clause) 1)
+                "invalid-declare-clause: ignore requires at least one name")
+              (loop [i 1 state acc]
+                (if (>= i (count clause)) state
+                  (let [name (get clause i)]
+                    (zc-check s (symbol? name) "invalid-declare-clause: ignored name must be a symbol")
+                    (recur (+ i 1) (put state :ignore
+                      (vector-conj (get state :ignore []) name)))))))
+            (else
+              (zd-fail s :invalid-declare-clause
+                (str "unknown declare clause " (str head)))))
+          (zd-fail s :invalid-declare-clause
+            (str "the " (str head) " declare clause is not legal in this position")))
+        (zd-fail s :invalid-declare-clause "declare clause head must be a symbol")))
+    (zd-fail s :invalid-declare-clause "declare clause must be a list")))
+
+(defun zd-merge-ftype [s ftypes name sig]
+  (let [existing (get ftypes name nil)]
+    (if (nil? existing)
+      (put ftypes name sig)
+      (if (= existing sig) ftypes
+        (zd-fail s :declare-conflict
+          (str "function " (str name) " is declared with two different signatures"))))))
+
+;; ── 5. State merge ──────────────────────────────────────────────────
+
+(defun zd-record-signature [s name sig]
+  (let* [table (or (get s :fn-signatures nil) {})
+        existing (get table name nil)]
+    (if (nil? existing)
+      (put s :fn-signatures
+        (put table name {:sig sig :effects (zd-fn-effects s sig)
+                         :returns (zd-fn-returns sig)}))
+      (if (= (get existing :sig nil) sig) s
+        (zd-fail s :declare-conflict
+          (str "function " (str name) " is already declared with a different signature"))))))
+
+(defun zd-apply [s parsed context]
+  (let* [s1 (loop [st s keys (zc-order (get parsed :types))]
+              (if (= (count keys) 0) st
+                (let [name (get keys 0)]
+                  (recur (put st :decl-types
+                           (zd-merge-type st (or (get st :decl-types nil) {}) name
+                             (get (get parsed :types) name)))
+                    (slice keys 1 (count keys))))))
+         s2 (loop [st s1 keys (zc-order (get parsed :ftypes))]
+              (if (= (count keys) 0) st
+                (let [name (get keys 0)]
+                  (recur (zd-record-signature st name (get (get parsed :ftypes) name))
+                    (slice keys 1 (count keys))))))
+         s3 (if (get parsed :returns nil) (put s2 :decl-returns (get parsed :returns)) s2)
+         s4 (if (get parsed :effects nil)
+              (put s3 :decl-effects
+                (zd-merge-effects s (get s3 :decl-effects nil) (get parsed :effects)))
+              s3)
+         s5 (if (get parsed :safety nil) (put s4 :safety-mode (get parsed :safety)) s4)]
+    s5))
+
+
+;; ── 6. Runtime check emission ───────────────────────────────────────
+;; One shape only: check-type(slot-value, quoted type datum) — an
+;; ordinary global call to the base-env native, result popped. Stack
+;; discipline: [] → [].
+
+(defun zd-emit-check [s binding t]
+  ;; `binding` is the load instruction itself — [:local n], [:capture n]
+  ;; or [:global "name"] — so a declared capture or global checks the
+  ;; very cell the body reads, never a wrong-frame slot.
+  (let* [callee (zc-emit s [:global-call "check-type"])
+         loaded (zc-emit callee binding)
+         typed (zc-constant loaded t)
+         called (zc-emit typed [:call 2])]
+    (zc-emit called [:pop])))
+
+;; Parallel `let`: every final binding value is validated in binding
+;; order after all binds, before the body compiles (ADR-093 §3.4).
+(defun zd-check-parallel [s bindings]
+  (loop [i 0 state s]
+    (if (>= i (count bindings)) state
+      (recur (+ i 2) (zd-check-binding state (compiler/datum (get bindings i)))))))
+
+;; Sequential `let*`: true when no later pair re-binds `name` — the
+;; head declare belongs to the final (body-visible) binding only.
+(defun zd-final-occurrence? [bindings i name]
+  (loop [j (+ i 2)]
+    (if (>= j (count bindings)) true
+      (if (= (compiler/datum (get bindings j)) name) false
+        (recur (+ j 2))))))
+
+;; Gated binding check: the value of `name`'s binding (the slot analyze.zio
+;; allocated — a new binding of this block, or the outer cell for a free
+;; variable declaration) is validated when `emit?` holds.
+(defun zd-check-binding-gated [s name emit?]
+  (let [t (get (get s :decl-types {}) name nil)]
+    (if (if (nil? t) true (not emit?)) s
+      (let [binding (get (get s :env) name nil)]
+        (if binding (zd-emit-check s binding t) s)))))
+
+;; let/let*/loop bindings and recur re-bindings are module internals.
+(defun zd-check-binding [s name]
+  (zd-check-binding-gated s name (zd-internal-check? s)))
+
+;; Function parameters sit on the call boundary.
+(defun zd-check-param [s name]
+  (zd-check-binding-gated s name (zd-entry-check? s)))
+
+;; Top-level definition site: the freshly computed value is parked in a
+;; scratch slot, validated, and reloaded for the define instruction.
+;; Stack discipline: [value] → [value].
+(defun zd-check-global [s name]
+  (let [t (get (get s :decl-types {}) name nil)]
+    (if (if (nil? t) true (not (zd-internal-check? s))) s
+      (let* [slot (get s :locals)
+             parked (put s :locals (+ slot 1))
+             checked (zd-emit-check (zc-emit parked [:bind slot]) [:local slot] t)]
+        (zc-emit checked [:local slot])))))
+
+;; A block-head declare naming a variable that is NOT a binding of this
+;; block is an entry assertion on the outer cell (ADR-093 §3): a lexical
+;; outer or a global. Block bindings were validated by zc-bindings; a
+;; name this block defines later (a forward reservation) waits for its
+;; definition site. zc-zlet runs this once after the block's binds and
+;; BEFORE the loop jump target, so a recur never re-runs the assertion.
+(defun zd-check-free [s parsed]
+  (if (zd-internal-check? s)
+    (loop [keys (zc-order (get parsed :types)) state s]
+      (if (= (count keys) 0) state
+        (let [name (get keys 0)
+              rest (slice keys 1 (count keys))]
+          (if (or (get (get state :owned) name nil)
+                  (get (get state :forward) name nil))
+            (recur rest state)
+            (let [binding (get (get state :env) name [:global (str name)])]
+              (recur rest
+                (zd-emit-check state binding (get (get parsed :types) name))))))))
+    s))
+
+;; ── 7. Loop/recur atomic validation ─────────────────────────────────
+;; One declared type datum per loop slot, in binding order; false marks
+;; an untyped slot.
+
+;; One declared type datum per loop slot, in binding order; false marks
+;; an untyped slot. The canonical bindings may still be the raw form
+;; node (the byte-stable flat path), so each item goes through
+;; form/datum before the declared-type lookup.
+(defun zd-loop-types [parsed canon]
+  (let [items (compiler/form canon)]
+    (loop [i 0 out []]
+      (if (>= i (count items)) out
+        (let [t (get (get parsed :types {}) (compiler/datum (get items i nil)) nil)]
+          (recur (+ i 2) (vector-conj out (if (nil? t) false t))))))))
+
+(defun zd-any-type? [types]
+  (loop [i 0]
+    (if (>= i (count types)) false
+      (if (get types i nil) true (recur (+ i 1))))))
+
+;; zc-recur calls this after every recur argument has been evaluated and
+;; parked in a scratch slot and before any loop slot is written: every
+;; declared loop variable is validated first; only when ALL checks pass
+;; are the loop slots committed atomically (ADR-093 §3.4). A failed
+;; check raises at the recur site with no half-covered loop state.
+(defun zd-recur-commit [s frame n temp-base]
+  (let* [types (get frame :types nil)
+         checked (loop [i 0 state s]
+                   (if (>= i n) state
+                     (let [t (if types (get types i nil) nil)]
+                       (recur (+ i 1)
+                         (if t (zd-emit-check state [:local (+ temp-base i)] t) state)))))
+         committed (loop [i 0 state checked]
+                     (if (>= i n) state
+                       (recur (+ i 1)
+                         (zc-emit
+                           (zc-emit state [:local (+ temp-base i)])
+                           [:bind (get (get frame :slots) i)]))))]
+    committed))
+
+;; ── 8. Static effect gate ───────────────────────────────────────────
+
+(defun zd-effect-violation [s message]
+  (let [mode (zd-typecheck-mode s)]
+    (cond
+      ((= mode :strict) (zc-fail s (str "open-effect-call: " message)))
+      ((= mode :warn) (do (println (str "warning: " message)) s))
+      (else s))))
+
+(defun zd-closed-effects? [s] (not (nil? (get s :decl-effects nil))))
+
+;; A call inside a body with an explicit closed :effects set: the callee
+;; must carry a verifiable closed effect signature that is a subset of
+;; the declared set, or be a compiler-proven pure native. An undeclared
+;; (open) callee is never mistaken for the empty set.
+
+;; The compiler-provable PURE primitives: value operations the
+;; bootstrap's own generated code relies on. None of them can perform
+;; an algebraic effect or invoke unknown code, so a closed :effects
+;; body may call them without a signature. Everything else — host I/O,
+;; FFI, concurrency and every unannotated native — stays open
+;; (ADR-093 §4.3): a :native kind alone is never purity.
+(def zd-pure-primitives
+  {"+" true "-" true "*" true "mod" true
+   "=" true "not=" true ">" true "<" true ">=" true "<=" true
+   "count" true "nth" true "get" true "slice" true "into" true
+   "vector" true "list" true "hash-map" true
+   "keyword?" true "symbol?" true "error!" true})
+
+;; A primitive callee is compiler-proven only when ALL hold: the name is
+;; on the pure-primitive whitelist; this compile unit neither defines it
+;; (:defined-fns) nor binds it lexically (:env / :fn-slots — a rebinding
+;; is the user's own function); and the live binding still resolves to a
+;; native (a shadowing definition anywhere upstream shows up as a
+;; closure kind). Unannotated natives fail the whitelist and stay open.
+(defun zd-primitive-callee? [s callee]
+  (if (get zd-pure-primitives (str callee) nil)
+    (if (or (get (get s :defined-fns {}) callee nil)
+            (get (get s :env) callee nil)
+            (get (get s :fn-slots {}) callee nil))
+      false
+      (= (get (describe-symbol callee) :kind nil) :native))
+    false))
+
+;; A compiler-proven pure callee inside a closed :effects body. The
+;; apply check comes FIRST: apply itself is never exempted as a native
+;; (it invokes unknown code), but the desugar's own generated shape
+;; (apply #'native …) puts the invoked identity on the form, so a
+;; literal native reference is proven through the same primitive rule.
+(defun zd-proven-pure? [s callee x]
+  (cond
+    ((= (str callee) "apply")
+      (let [ref (compiler/datum (get x 1 nil))]
+        (if (zd-function-ref? ref)
+          (let [target (get ref 1)]
+            (if (symbol? target) (zd-primitive-callee? s target) false))
+          false)))
+    (else (zd-primitive-callee? s callee))))
+
+(defun zd-check-call-effect [s callee x]
+  (if (if (symbol? callee) (zd-closed-effects? s) false)
+    (let [sig (get (get s :fn-signatures {}) callee nil)]
+      (cond
+        ((nil? sig)
+          (if (zd-proven-pure? s callee x) s
+            (zd-effect-violation s
+              (str "call to " (str callee) " has unknown (open) effects inside a closed :effects body"))))
+        ((nil? (get sig :effects nil))
+          (zd-effect-violation s
+            (str "call to " (str callee) " has open effects (no :effects signature) inside a closed :effects body")))
+        (else (zd-check-subset s callee (get sig :effects nil)))))
+    s))
+
+(defun zd-check-subset [s callee callee-effects]
+  (loop [keys (zc-order callee-effects)]
+    (if (= (count keys) 0) s
+      (if (get (get s :decl-effects {}) (get keys 0) nil)
+        (recur (slice keys 1 (count keys)))
+        (zd-effect-violation s
+          (str "call to " (str callee) " may trigger effect " (str (get keys 0))
+               " outside the declared closed :effects set"))))))
+
+;; perform inside a closed :effects body: the op must belong to the set,
+;; unless an enclosing handle form covers it (the deep-handle deduction;
+;; the &shallow second-trigger conservatism is Stage 2).
+(defun zd-check-perform [s op]
+  (if (if (symbol? op) (zd-closed-effects? s) false)
+    (if (or (get (get s :decl-effects {}) op nil)
+            (get (get s :handled-effects {}) op nil))
+      s
+      (zd-effect-violation s
+        (str "perform of " (str op) " is outside the declared closed :effects set")))
+    s))
+
+;; ── 9. Signature bookkeeping ────────────────────────────────────────
+
+;; zc-register-function merges a NAMED function's own block-head
+;; (effects ...)/(returns ...) declaration back into the enclosing
+;; state, so sibling code (and the module export gate) sees it. A
+;; conflicting top-level declaration is a compile error, never a silent
+;; override (ADR-093 §3.2).
+(defun zd-merge-own-signature [s name own]
+  (let* [table (or (get s :fn-signatures nil) {})
+        existing (get table name nil)]
+    (cond
+      ((nil? existing)
+        (put s :fn-signatures (put table name own)))
+      ((if (if (get own :effects nil) (get existing :effects nil) false)
+         (not (= (get own :effects nil) (get existing :effects nil))) false)
+        (zd-fail s :declare-conflict
+          (str "function " (str name) " declares a different effect set than its signature")))
+      ((if (if (get own :returns nil) (get existing :returns nil) false)
+         (not (= (get own :returns nil) (get existing :returns nil))) false)
+        (zd-fail s :declare-conflict
+          (str "function " (str name) " declares a different return type than its signature")))
+      (else
+        (put s :fn-signatures
+          (put table name
+            {:sig (get existing :sig nil)
+             :effects (or (get own :effects nil) (get existing :effects nil))
+             :returns (or (get own :returns nil) (get existing :returns nil))}))))))
+
+;; ── 10. Module export gate (typecheck :strict) ──────────────────────
+
+(defun zd-export-names [clauses]
+  (loop [i 0 out []]
+    (if (>= i (count clauses)) out
+      (let [c (get clauses i)]
+        (if (if (list? c) (if (> (count c) 1) (= (get c 0) 'export) false) false)
+          (let [payload (get c 1)]
+            (recur (+ i 1)
+              (into out
+                (if (or (list? payload) (vector? payload))
+                  (reduce (fn [acc x] (if (symbol? x) (vector-conj acc x) acc))
+                    [] (into [] payload))
+                  []))))
+          ;; Both loop bindings ride every recur — a bare (recur (+ i 1))
+          ;; is a WrongArgCount at the first non-export clause.
+          (recur (+ i 1) out))))))
+
+;; ADR-093 §4.1: under typecheck :strict every EXPORTED FUNCTION must
+;; carry a declaration. Exported values stay free of the requirement.
+(defun zd-check-exports [s clauses]
+  (if (= (zd-typecheck-mode s) :strict)
+    (loop [names (zd-export-names clauses)]
+      (if (= (count names) 0) s
+        (let [name (get names 0)]
+          (if (if (get (get s :defined-fns {}) name nil)
+                (get (get s :fn-signatures {}) name nil))
+            (recur (slice names 1 (count names)))
+            (if (get (get s :defined-fns {}) name nil)
+              (zd-fail s :undeclared-export
+                (str "typecheck :strict requires a signature declaration for exported function "
+                     (str name)))
+              (recur (slice names 1 (count names))))))))
+    s))
+
+;; ── 11. Handle coverage (the deep-handle deduction) ─────────────────
+
+;; The op set an enclosing handle form covers: the literal op datums of
+;; its clauses. Non-literal op expressions contribute nothing. A quoted
+;; symbol/keyword op — the new grammar's spelling for a symbol op-expr
+;; (ADR-088 §1) — is unwrapped so its key matches the static op
+;; zd-check-perform sees at the perform site.
+(defun zd-handled-op [op]
+  (if (or (symbol? op) (keyword? op)) op
+    (if (if (list? op) (= (count op) 2) false)
+      (if (= (get op 0) 'quote)
+        (let [inner (get op 1)]
+          (if (or (symbol? inner) (keyword? inner)) inner op))
+        op)
+      op)))
+(defun zd-handled-map [ops]
+  (reduce (fn [m op]
+            (let [k (zd-handled-op op)]
+              (if (or (symbol? k) (keyword? k)) (put m k true) m)))
+    {} ops))

@@ -102,7 +102,7 @@ fn handles_effect_query_routes_as_a_callable_and_through_callbacks() {
              (handle (perform :probe)
                (:on :probe [] k
                  [(%handles-effect? :outer)
-                  (#'%handles-effect? :outer)
+                  (funcall #'%handles-effect? :outer)
                   (funcall query :outer)
                   (apply query [:outer])
                   (first (map (fn [op] (funcall query op)) [:outer]))
@@ -114,7 +114,7 @@ fn handles_effect_query_routes_as_a_callable_and_through_callbacks() {
     assert_eq!(text.matches("Boolean(false)").count(), 1, "{text}");
 
     let error = vm_eval("fx", "(funcall #'%handles-effect? 1)").unwrap_err();
-    assert!(error.contains("symbol or keyword"), "{error}");
+    assert!(error.contains("invalid-effect-id"), "{error}");
 }
 
 #[test]
@@ -225,17 +225,33 @@ fn effect_clause_cl_parameter_tables_exclude_k_and_accept_keyword_values() {
     assert_text(&value, "fast");
 }
 
+/// ADR-088 §3: the direct continuation-invoke face delivers zero (→ nil)
+/// or the full argument sequence, so arity is no longer refused there;
+/// the labeled-face global `resume` builtin keeps its strict
+/// (continuation, value) arity until S7 retires the labeled grammar.
 #[test]
 fn effect_resume_rejects_zero_or_multiple_arguments() {
     for source in [
-        "(handle (perform :x) (:on :x [] k (funcall k)))",
-        "(handle (perform :x) (:on :x [] k (funcall k 1 2)))",
         "(handle (perform :x) (:on :x [] k (resume k)))",
         "(handle (perform :x) (:on :x [] k (apply #'resume [k])))",
     ] {
         let error = vm_eval("fx", source).unwrap_err();
         assert!(error.contains("wrong argument count"), "{source}: {error}");
     }
+    // The full sequence lands at the perform point's multiple-value
+    // context: zero → nil primary, one → bare primary, many → primary +
+    // register (ADR-088 §3, same face as the local (resume ...)).
+    let value = vm_value(
+        "[(handle (multiple-value-bind (a b) (perform :x) [a b])
+            (:on :x [] k (funcall k)))
+         (handle (multiple-value-bind (a b) (perform :x) [a b])
+            (:on :x [] k (funcall k 1 2)))]",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Vector([Nil, Nil]), Vector([Integer(1), Integer(2)])])",
+        "the escaped handle delivers zero → nil and the full sequence"
+    );
 }
 
 #[test]
@@ -324,13 +340,13 @@ fn labeled_handle_return_clause_maps_normal_completion() {
 fn perform_dispatches_and_resume_returns_rest_of_body_value() {
     // Body is exactly the perform: rest-of-body from the perform point is
     // "return from body", so its value is the resume argument itself.
-    let value = vm_value("(handle (perform 'add 1 2) ((add a b r) (funcall r (+ a b))))");
+    let value = vm_value("(handle (perform 'add 1 2) ('add (a b) (resume (+ a b))))");
     assert_text(&value, "3");
 }
 
 #[test]
 fn perform_value_flows_into_the_body_continuation() {
-    let value = vm_value("(handle (+ 1 (perform 'add 1 2) 10) ((add a b r) (funcall r (+ a b))))");
+    let value = vm_value("(handle (+ 1 (perform 'add 1 2) 10) ('add (a b) (resume (+ a b))))");
     assert_text(&value, "14");
 }
 
@@ -338,7 +354,7 @@ fn perform_value_flows_into_the_body_continuation() {
 fn resume_not_called_returns_the_replacement_value() {
     // Decline: the clause body's value replaces the handle value and the
     // body continuation after the perform point is abandoned.
-    let value = vm_value("(handle (+ 1 (perform 'boom 1) 10) ((boom a r) :fallback))");
+    let value = vm_value("(handle (+ 1 (perform 'boom 1) 10) ('boom (a) :fallback))");
     assert_text(&value, "fallback");
 }
 
@@ -347,7 +363,7 @@ fn handle_value_is_the_clause_body_last_expression() {
     // Code after the resume call runs (call-style) and its value is what
     // the handle expression evaluates to.
     let value = vm_value(
-        "(handle (perform 'tick 1) ((tick n r) (let [x (funcall r (* n 10))] [x :after-resume])))",
+        "(handle (perform 'tick 1) ('tick (n) (let [x (resume (* n 10))] [x :after-resume])))",
     );
     // x = rest-of-body value = 10; then [10 :after-resume]
     assert_text(&value, "after-resume");
@@ -389,7 +405,7 @@ fn resume_is_multi_shot_each_call_reenters_from_the_perform_point() {
     // The same resume value called twice: each call re-runs the rest of
     // the body from the perform point (the perform takes the new value).
     let value = vm_value(
-        "(handle (perform 'tick 0) ((tick n r) (let [x (funcall r 1)] [x (funcall r 2)])))",
+        "(handle (perform 'tick 0) ('tick (n) (let [x (resume 1)] [x (resume 2)])))",
     );
     assert_text(&value, "1");
     assert_text(&value, "2");
@@ -408,7 +424,7 @@ fn effect_resume_restores_a_deep_non_tail_call_chain() {
 #[test]
 fn successive_performs_each_dispatch_and_resume() {
     let value = vm_value(
-        "(handle (list (perform 'tick 0) (perform 'tick 1)) ((tick n r) (funcall r (+ n 100))))",
+        "(handle (list (perform 'tick 0) (perform 'tick 1)) ('tick (n) (resume (+ n 100))))",
     );
     assert_text(&value, "100");
     assert_text(&value, "101");
@@ -427,7 +443,7 @@ fn stored_resume_stays_callable_after_the_handle_returns() {
     let value = vm_value(
         "(let [saved (make-cell nil) out (make-cell nil) seen (make-cell nil)]
            (let [handled (handle (do (cell-set! seen (perform 'tick 0)) :body-end)
-                                 ((tick n r) (do (cell-set! saved r) :handled)))]
+                                 ('tick (n) (do (cell-set! saved #'resume) :handled)))]
              (cell-set! out (funcall (cell-get saved) 42))
              [handled (cell-get seen) (cell-get out)]))",
     );
@@ -443,7 +459,7 @@ fn perform_inside_a_wind_before_thunk_is_a_typed_boundary() {
     // The typed refusal names the boundary; S3 revisits.
     let value = vm_value(
         "(try (handle (dynamic-wind (fn [] (perform 'enter 1)) (fn [] :body) (fn [] :after))
-                     ((enter x r) (funcall r x)))
+                     ('enter (x) (resume x)))
              (catch any *error*))",
     );
     let text = format!("{value:?}");
@@ -456,8 +472,8 @@ fn perform_inside_a_wind_before_thunk_is_a_typed_boundary() {
 fn nested_handle_same_op_nearest_clause_wins() {
     let value = vm_value(
         "(handle
-           (handle (perform 'op 1) ((op a r) (funcall r [:inner a])))
-           ((op a r) (funcall r [:outer a])))",
+           (handle (perform 'op 1) ('op (a) (resume [:inner a])))
+           ('op (a) (resume [:outer a])))",
     );
     assert_text(&value, "inner");
 }
@@ -466,8 +482,8 @@ fn nested_handle_same_op_nearest_clause_wins() {
 fn nested_handle_foreign_op_propagates_to_the_outer_handler() {
     let value = vm_value(
         "(handle
-           (handle (perform 'b 2) ((a x r) (funcall r :never)))
-           ((b x r) (funcall r [:outer x])))",
+           (handle (perform 'b 2) ('a (x) (resume :never)))
+           ('b (x) (resume [:outer x])))",
     );
     assert_text(&value, "outer");
     assert_text(&value, "2");
@@ -513,7 +529,7 @@ fn perform_inside_wind_body_resume_in_order() {
            (dynamic-wind (fn [] :enter)
                          (fn [] (perform 'mid 2))
                          (fn [] :after))
-           ((mid x r) (funcall r [:mid x])))",
+           ('mid (x) (resume [:mid x])))",
     );
     assert_text(&value, "mid");
 }
@@ -526,7 +542,7 @@ fn condition_machinery_works_inside_a_handler_body() {
     // bodies: the two mechanisms do not capture each other's frames.
     let value = vm_value(
         "(handle (perform 'op 1)
-           ((op x r) (try (error! 'boom \"handler-internal\") (catch any :err-caught))))",
+           ('op (x) (try (error! 'boom \"handler-internal\") (catch any :err-caught))))",
     );
     assert_text(&value, "err-caught");
 }
@@ -534,7 +550,7 @@ fn condition_machinery_works_inside_a_handler_body() {
 #[test]
 fn perform_inside_a_catch_body_still_dispatches() {
     let value = vm_value(
-        "(try (handle (perform 'op 1) ((op x r) (funcall r [:ok x])))
+        "(try (handle (perform 'op 1) ('op (x) (resume [:ok x])))
              (catch any :never))",
     );
     assert_text(&value, "ok");
@@ -570,7 +586,7 @@ fn effect_resume_delivers_only_the_primary_value() {
 fn resume_builtin_supports_direct_funcall_apply_and_callback_routes() {
     let value = vm_value(
         "[(handle (perform :x) (:on :x [] k (resume k :direct)))
-         (handle (perform :x) (:on :x [] k (#'resume k :function-reference)))
+         (handle (perform :x) (:on :x [] k (funcall #'resume k :function-reference)))
          (handle (perform :x) (:on :x [] k (funcall #'resume k :funcall)))
          (handle (perform :x) (:on :x [] k (apply #'resume [k :apply])))
          (handle (perform :x) (:on :x [] k
@@ -591,7 +607,7 @@ fn perform_helper_supports_function_reference_apply_and_callback_routes() {
     let value = vm_value(
         "(defun send [op value] (perform op value))
          [(handle (send :echo 7) (:on :echo [v] k (resume k v)))
-          (handle (#'send :echo 8) (:on :echo [v] k (resume k v)))
+          (handle (funcall #'send :echo 8) (:on :echo [v] k (resume k v)))
           (handle (funcall #'send :echo 9) (:on :echo [v] k (resume k v)))
           (handle (apply #'send [:echo 10]) (:on :echo [v] k (resume k v)))]",
     );
@@ -602,23 +618,44 @@ fn perform_helper_supports_function_reference_apply_and_callback_routes() {
     );
 }
 
-/// S6b 待转绿: `map`/`reduce` remain Rust native HOFs — the callback runs
-/// in a nested run_loop whose frame chain cannot reach the handle exit.
-/// S2 pins the TYPED ADR-043 S1 native-callback boundary explicitly (no
-/// `#[ignore]`); S6b (ADR-087 §2.3 补丁 6, 细案 v2 §7) moves map/reduce
-/// into core.zio bytecode and this route turns green as pass-through.
+/// S6b 绿（ADR-087 §2.3 补丁 6）：`map`/`reduce` 是编译后的 Zio 遍历
+/// （assets/std/hof.zio，bootstrap 安装），回调经调用方 VM 帧链的
+/// Lisp-2 调用原语（funcall/apply）分发——perform/resume 穿透外层
+/// handle，不再触及已删除原生 HOF 的 ADR-043 S1 边界。
 #[test]
-fn perform_inside_a_map_callback_stays_the_native_callback_boundary() {
-    let error = vm_eval(
-        "fx",
+fn perform_inside_a_map_callback_traverses_the_outer_handle() {
+    let value = vm_value(
         "(defun send [op value] (perform op value))
          (handle (first (map (fn [op] (send op 10)) [:echo]))
            (:on :echo [v] k (resume k v)))",
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("ADR-043 S1 boundary"),
-        "map callback perform must refuse at the native-callback boundary: {error}"
+    );
+    assert_eq!(
+        value,
+        Value::Integer(10),
+        "the map callback's perform must resume through the outer handle"
+    );
+}
+
+/// S6b 绿：reduce 回调同样穿透；map 的效果按遍历顺序逐元素发生，
+/// 每次 resume 都把计算送回遍历（walk）本身——顺序是左到右，一次遍历。
+#[test]
+fn perform_inside_reduce_and_map_walk_in_traversal_order() {
+    let reduce = vm_value(
+        "(handle (reduce (fn [acc x] (perform 'add acc x)) 0 [1 2 3])
+           ('add (a b) (resume (+ a b))))",
+    );
+    assert_eq!(reduce, Value::Integer(6), "reduce callback perform must resume");
+
+    let order = vm_value(
+        "(do (def log (make-cell []))
+           (def out (handle (map (fn [x] (perform :tick x)) [1 2 3])
+                      (:on :tick [v] k (do (cell-set! log (conj (cell-get log) v))
+                                           (funcall k (* v 10))))))
+           [out (cell-get log)])",
+    );
+    assert_text(
+        &order,
+        "Vector([List([Integer(10), Integer(20), Integer(30)], None), Vector([Integer(1), Integer(2), Integer(3)])])",
     );
 }
 
@@ -630,7 +667,7 @@ fn perform_inside_a_map_callback_stays_the_native_callback_boundary() {
 fn perform_slot_routes_match_the_syntax_face_semantics() {
     let value = vm_value(
         "(let [c (make-cell [])]
-           [(handle (#'perform :reference 41)
+           [(handle (funcall #'perform :reference 41)
               (:on :reference [n] k (resume k n)))
             (handle (funcall #'perform
                              (do (cell-set! c (conj (cell-get c) :op1)) :ping)
@@ -649,7 +686,7 @@ fn perform_slot_routes_match_the_syntax_face_semantics() {
 
     let error = vm_eval("fx", "(funcall #'perform 42)").unwrap_err();
     assert!(
-        error.contains("symbol or keyword"),
+        error.contains("invalid-effect-id"),
         "the slot route type-checks the op like the syntax face: {error}"
     );
 }
@@ -717,17 +754,22 @@ fn labeled_handle_first_body_is_never_read_as_a_clause() {
         "Integer(5)"
     );
 
+    // The first form is always the body. Under the keyword-callable face
+    // (ADR-087 D1: a keyword head reads as (get m :k)) a clause-shaped
+    // body EVALUATES as an ordinary call instead of being parsed as an
+    // :options/:on/:return clause — the lookup result flows through the
+    // trailing :return clause unchanged.
     for body in [
         "(:options {:options 1})",
         "(:on {:on 1})",
         "(:return {:return 1})",
     ] {
         let source = format!("(handle {body} (:return [v] v))");
-        let error = vm_eval("fx", &source).unwrap_err();
-        assert!(error.contains("not a function"), "{source}: {error}");
-        assert!(
-            !error.contains("invalid-handle-clause"),
-            "{source}: {error}"
+        let value = vm_value(&source);
+        assert_eq!(
+            format!("{value:?}"),
+            "Integer(1)",
+            "{source}: body evaluated as an expression, not read as a clause"
         );
     }
 }
@@ -737,7 +779,10 @@ fn handle_diagnostics_carry_the_five_fine_categories() {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
     for (source, expected) in [
         (
-            "(handle :body (:otherwise [] :x))",
+            // ADR-088 §1: any keyword op-expr is a legal new-shape clause,
+            // so the fine invalid-handle-clause surface moves to the
+            // reserved-tag order rules (:return is unique and final).
+            "(handle :body (:return [v] :x) (:on :x [] k :v))",
             zio_core::error::CompilerDiagnosticKind::InvalidHandleClause,
         ),
         (
@@ -786,7 +831,10 @@ fn handle_diagnostics_carry_the_five_fine_categories() {
         "unknown keys diagnose first: {error}"
     );
 
-    let error = vm_eval("fx", "(handle :body (:otherwise [] :x))").unwrap_err();
+    // ADR-088 §1: (:otherwise [] :x) is a legal new-shape clause now —
+    // the vm-level invalid-handle-clause surface is the reserved-tag
+    // order rule.
+    let error = vm_eval("fx", "(handle :body (:return [v] :x) (:on :x [] k :v))").unwrap_err();
     assert!(error.contains("invalid-handle-clause"), "{error}");
 
     for source in [
@@ -804,7 +852,7 @@ fn handle_diagnostics_carry_the_five_fine_categories() {
     for source in [
         "(handle :body (:on (choose-op) [] k :v))",
         "(handle :body (:on 'x [] k :v))",
-        "(handle :body (:otherwise [] :v))",
+        "(handle :body (:on :x [] k))",
     ] {
         let error = vm_eval("fx", source).unwrap_err();
         assert!(error.contains("invalid-handle-clause"), "{source}: {error}");
@@ -940,7 +988,7 @@ fn perform_rejects_operation_ids_other_than_symbols_and_keywords() {
     for op in ["42", "\"not-an-op\""] {
         let source = format!("(perform {op})");
         let error = vm_eval("fx", &source).unwrap_err();
-        assert!(error.contains("symbol or keyword"), "{op}: {error}");
+        assert!(error.contains("invalid-effect-id"), "{op}: {error}");
     }
 }
 
@@ -948,7 +996,7 @@ fn perform_rejects_operation_ids_other_than_symbols_and_keywords() {
 fn effect_args_are_evaluated_before_dispatch() {
     let value = vm_value(
         "(let [c (make-cell 0)]
-           [(handle (perform 'op (cell-set! c (+ (cell-get c) 1))) ((op x r) x))
+           [(handle (perform 'op (cell-set! c (+ (cell-get c) 1))) ('op (x) x))
             (cell-get c)])",
     );
     // The arg was evaluated exactly once (cell now 1) and the handler
@@ -965,7 +1013,7 @@ fn tail_perform_through_deep_recursion_keeps_the_stack_flat() {
     let value = vm_eval(
         "fx-tco",
         "(defun deep [n] (if (= n 0) (perform 'done 0) (deep (- n 1))))
-         (handle (deep 200000) ((done x r) (funcall r x)))",
+         (handle (deep 200000) ('done (x) (resume x)))",
     )
     .unwrap_or_else(|e| panic!("vm: {e}"));
     assert_text(&value, "0");
@@ -976,7 +1024,7 @@ fn tail_perform_through_deep_recursion_keeps_the_stack_flat() {
 #[test]
 fn handle_works_in_argument_and_initializer_positions() {
     let value = vm_value(
-        "(defun wrap [x] (handle (perform 'tick x) ((tick n r) (funcall r (+ n 1)))))
+        "(defun wrap [x] (handle (perform 'tick x) ('tick (n) (resume (+ n 1)))))
          (list (+ 100 (wrap 5)) (let [v (wrap 1)] v))",
     );
     assert_text(&value, "106");
@@ -988,7 +1036,7 @@ fn handle_works_in_argument_and_initializer_positions() {
 #[test]
 fn bootstrap_face_rejects_perform_and_handle_as_typed_refusals() {
     for (src, form) in [
-        ("(handle nil ((op a r) a))", "handle"),
+        ("(handle nil ('op (a) a))", "handle"),
         ("(perform 'op 1)", "perform"),
     ] {
         let error = bootstrap_eval("fx-refusal", src).unwrap_err();
@@ -1000,3 +1048,661 @@ fn bootstrap_face_rejects_perform_and_handle_as_typed_refusals() {
     }
 }
 //
+
+// ── 12. ADR-088 §1: first-class handlers, new clause shape, resume slot ─
+
+/// A first-class `(handler …)` value evaluates each op-expr exactly
+/// once at construction and can be installed repeatedly.
+#[test]
+fn handler_constructs_op_exprs_once_and_reinstalls() {
+    let value = vm_value(
+        "(let* [c (make-cell 0)
+              h (handler ((do (cell-set! c (+ (cell-get c) 1)) 'tick) () :hit))]
+           [(cell-get c)
+            (with-handler h (fn [] (perform 'tick)))
+            (with-handler h (fn [] (perform 'tick)))
+            (cell-get c)])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(1), Keyword(\"hit\"), Keyword(\"hit\"), Integer(1)])"
+    );
+}
+
+/// The new `(handle body clause…)` shape: keyword op-exprs and quoted
+/// symbol op-exprs both dispatch by their evaluated identity.
+#[test]
+fn handle_new_clause_shape_keyword_and_quoted_symbol_ops() {
+    let value = vm_value(
+        "[(handle (perform :ask 7) (:ask (n) (* n 2)))
+          (handle (perform 'tick 5) ('tick (n) (+ n 1)))]",
+    );
+    assert_eq!(format!("{value:?}"), "Vector([Integer(14), Integer(6)])");
+}
+
+/// The inline computed selector IS the first clause: a LIST head is an
+/// ordinary op-expr evaluated once, left to right, at the handle site —
+/// the position the deleted legacy `((op params... resume) …)`
+/// discriminator used to steal. The `(do … :tick)` selector appends its
+/// step exactly once (no double evaluation, no legacy misroute), its
+/// clause matches first, and the `&else` fallback never fires.
+#[test]
+fn inline_computed_selector_is_the_first_clause_and_evaluates_once() {
+    let value = vm_value(
+        "(let [c (make-cell [])]
+           [(handle (perform :tick 5)
+              ((do (cell-set! c (conj (cell-get c) :op)) :tick)
+               (n)
+               (do (cell-set! c (conj (cell-get c) :clause)) (* n 10)))
+              (&else (o args) :else))
+            (cell-get c)])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(50), Vector([Keyword(\"op\"), Keyword(\"clause\")])])",
+        "the computed selector runs once, left to right, and its clause is the first match"
+    );
+}
+
+/// An all-symbol LIST op-expr — `(identity op)` — is an ordinary value
+/// expression on BOTH faces: the inline `handle` form and the
+/// first-class `(handler …)` + `with-handler` install evaluate the same
+/// selector to the same op identity and deliver the same result.
+#[test]
+fn inline_symbol_list_selector_matches_the_first_class_face() {
+    let value = vm_value(
+        "(let [op 'echo]
+           [(handle (perform op 4) ((identity op) (v) (resume (* v 3))))
+            (with-handler
+              (handler ((identity op) (v) (resume (* v 3))))
+              (fn [] (perform op 4)))])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(12), Integer(12)])",
+        "the (identity op) selector dispatches identically on both faces"
+    );
+}
+
+/// `(handle body clause…)` ≡ `(with-handler (handler clause…) (fn ()
+/// body))` on the compiled call face. Every install route — the inlined
+/// form, the `with-handler` native, `funcall` and `apply` of the
+/// handler value — completes an abortive clause identically; the
+/// resuming routes are pinned by the regression tests below.
+#[test]
+fn handle_equiv_with_handler_of_handler_and_plain_function_call() {
+    let value = vm_value(
+        "(let* [h (handler (:echo (x) :declined))]
+           [(handle (perform :echo 4) (:echo (x) :declined))
+            (with-handler h (fn [] (perform :echo 4)))
+            (funcall #'with-handler h (fn [] (perform :echo 4)))
+            (funcall h (fn [] (perform :echo 4)))])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Keyword(\"declined\"), Keyword(\"declined\"), Keyword(\"declined\"), Keyword(\"declined\")])",
+        "every install route must complete an abortive clause identically"
+    );
+    let value = vm_value(
+        "(let* [h (handler (:echo (x) (resume (* x 3))))]
+           [(handle (perform :echo 4) (:echo (x) (resume (* x 3))))
+            (with-handler h (fn [] (perform :echo 4)))])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(12), Integer(12)])",
+        "the compiled call face resumes identically on both routes"
+    );
+}
+
+/// A first-class handler installed through the ordinary call faces —
+/// `funcall` and `apply` dispatch the install closure IN-FRAME, so a
+/// resuming clause delivers through the same channel the inlined handle
+/// form uses. The former slice capture trimmed the holder frame out of
+/// the restored call chain while the dynamic frames kept their absolute
+/// owner depths: the deeper funcall/apply install made every resumed
+/// slice misread its own Return as an unclosed dynamic scope.
+#[test]
+fn handler_installed_through_funcall_and_apply_resumes() {
+    let value = vm_value(
+        "(let [h (handler (:echo (x) (resume (* x 3))))]
+           [(funcall h (fn [] (perform :echo 4)))
+            (apply h [(fn [] (perform :echo 4))])])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(12), Integer(12)])",
+        "both first-class install routes resume identically"
+    );
+}
+
+/// `(multiple-value-call #'resume producer)` in argument position is a
+/// call like any other: the resumed body value flows back as ITS result
+/// and the surrounding expression completes. The former MvCall face
+/// raised the transfer without the caller's rest, so the body value
+/// replaced the whole handle value and the enclosing context vanished.
+#[test]
+fn multiple_value_call_of_resume_keeps_call_site_context() {
+    let value = vm_value(
+        "(handle (do (perform :mv) :body-value)
+           (:mv () (list :clause (multiple-value-call #'resume (values 1 2)))))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "List([Keyword(\"clause\"), Keyword(\"body-value\")], None)",
+        "the resumed value lands inside the enclosing call, not on the handle"
+    );
+}
+
+/// The same route passes the full value sequence through to the perform
+/// point (ADR-088 §3): the multiple-value-bind at the request site takes
+/// the whole delivery, primary and register alike.
+#[test]
+fn multiple_value_call_resume_delivers_full_sequence_at_perform_point() {
+    let value = vm_value(
+        "(handle (multiple-value-bind (x y) (perform :mv) (list x y))
+           (:mv () (multiple-value-call #'resume (values 1 2))))",
+    );
+    assert_eq!(format!("{value:?}"), "List([Integer(1), Integer(2)], None)");
+}
+#[test]
+fn placeholder_equivalence_tail() {
+    assert_eq!(format!("{:?}", vm_value(":ok")), "Keyword(\"ok\")");
+}
+
+/// Parameter tables are recognized at the SyntaxNode layer: an empty
+/// `()` is no parameters, literal `nil` and multi-arity clause shapes
+/// are invalid-effect-parameters.
+#[test]
+fn new_clause_params_distinguish_empty_paren_from_literal_nil() {
+    let value = vm_value("(handle (perform :nop) (:nop () :zero-args))");
+    assert_text(&value, "zero-args");
+    for source in ["(handler (:op nil :x))", "(handler (:op ((a) (b)) :x))"] {
+        let error = vm_eval("fx", source).unwrap_err();
+        assert!(error.contains("invalid-effect-parameters"), "{source}: {error}");
+    }
+}
+
+/// The clause-local `resume` function slot: head-call delivery of zero,
+/// one, and many values (ADR-088 §3).
+#[test]
+fn resume_slot_delivers_zero_one_and_many_values() {
+    let value = vm_value(
+        "[(handle (perform :a) (:a () (resume)))
+          (handle (perform :b 3) (:b (n) (resume (* n 2))))]",
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("Nil") && text.contains("Integer(6)"), "{text}");
+    let value = vm_value(
+        "(handle (multiple-value-bind (x y) (perform :mv) (list x y))\n (:mv () (resume 1 2)))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("Integer(1)") && text.contains("Integer(2)"),
+        "multi-value resume delivers the value sequence at the perform point: {text}"
+    );
+}
+
+/// `#'resume` is a first-class continuation handle: escaping the clause
+/// and funcalling it later re-enters the slice from the perform point,
+/// multi-shot (the tail after the handle replays per resume).
+#[test]
+fn resume_slot_function_ref_escapes_and_multishots() {
+    let value = vm_value(
+        "(let* [saved (make-cell nil) count (make-cell 0)]
+           (handle (do (perform :step) (cell-set! count (+ (cell-get count) 1)))
+             (:step () (do (cell-set! saved #'resume) :captured)))
+           (funcall (cell-get saved) nil)
+           (funcall (cell-get saved) nil)
+           (cell-get count))",
+    );
+    assert_eq!(format!("{value:?}"), "Integer(2)");
+}
+
+/// The clause-local `resume` is invisible to &optional/&key initforms
+/// (they compile before the slot exists) and its name is reserved in
+/// the parameter table.
+#[test]
+fn new_clause_initforms_cannot_see_local_resume() {
+    let error = vm_eval(
+        "fx",
+        "(let [h (handler (:op (&optional (a resume)) a))]
+           (with-handler h (fn [] (perform :op))))",
+    )
+    .unwrap_err();
+    assert!(error.contains("resume"), "{error}");
+    let error = vm_eval("fx", "(handler (:op (resume) :x))").unwrap_err();
+    assert!(error.contains("invalid-effect-parameters"), "{error}");
+}
+
+/// Deep handling: a perform inside a clause body re-dispatches from the
+/// prompt's outer side, so the outer handler sees subsequent effects.
+#[test]
+fn deep_handling_forwards_subsequent_perform_to_outer_handler() {
+    let value = vm_value(
+        "(handle (handle (perform 'a 1) ('a (x) (perform 'b x)))
+           ('b (y) [:outer y]))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Keyword(\"outer\"), Integer(1)])"
+    );
+}
+
+/// Nested handles: the inner clause's `resume` shadows per ordinary
+/// lexical function rules, and `(let [outer #'resume] …)` reaches the
+/// outer continuation across the inner prompt.
+#[test]
+fn nested_handle_inner_resume_shadows_and_outer_is_reachable() {
+    let value = vm_value(
+        "(handle (handle (perform :a 1) (:a (x) (resume (+ x 10))))
+           (:a (x) (resume (+ x 100))))",
+    );
+    assert_eq!(format!("{value:?}"), "Integer(11)");
+    let value = vm_value(
+        "(handle (handle (perform :a 1)
+                    (:a (x) (let [outer #'resume]
+                              (handle (perform :b 2) (:b (y) (funcall outer (+ x y)))))))
+           (:a (x) (resume (+ x 1000))))",
+    );
+    assert_eq!(format!("{value:?}"), "Integer(3)");
+}
+
+/// A symbol op-expr resolves as an ordinary value expression (ADR-088
+/// §2): literal symbols must be quoted.
+#[test]
+fn handler_symbol_op_expr_resolves_as_value_expression() {
+    let value = vm_value(
+        "(let [op :outer-op]
+           (handle (perform op 1)
+             (op (x) [:got x])))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Keyword(\"got\"), Integer(1)])"
+    );
+    let error = vm_eval("fx", "(handle (perform 'tick 5) (tick (n) n))").unwrap_err();
+    assert!(error.contains("tick"), "{error}");
+}
+
+/// A repeated literal op identity is a duplicate-effect-clause with the
+/// related span pointing at the first clause.
+#[test]
+fn new_clause_rejects_duplicate_literal_ops() {
+    let error = vm_eval(
+        "fx",
+        "(handle :body (:x () :v) (:x () :w))",
+    )
+    .unwrap_err();
+    assert!(error.contains("duplicate-effect-clause"), "{error}");
+}
+
+/// The AST face refuses `handler` under the same stage-0 rule as
+/// handle/perform (ADR-021, ADR-088).
+#[test]
+fn bootstrap_face_rejects_handler_as_typed_refusal() {
+    let error = bootstrap_eval("fx-refusal", "(handler (:op () :x))").unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("requires the instruction VM") && text.contains("(ADR-088)"),
+        "handler: {text}"
+    );
+}
+
+// ── 13. ADR-088 §1/§4: deep &result, meta-clause residuals ──────────────
+
+/// Deep handling: the &result adapter wraps the body's normal completion
+/// and every resumed-slice completion, but an abortive clause skips it.
+#[test]
+fn deep_result_wraps_normal_and_resumed_completions_and_skips_abortive() {
+    let value = vm_value(
+        "(handle (perform :op 2) (:op (x) (resume (* x 10))) (&result (v) (* v 100)))",
+    );
+    assert_eq!(format!("{value:?}"), "Integer(2000)");
+    let value = vm_value("(handle 100 (&result (v) (* v 100)))");
+    assert_eq!(format!("{value:?}"), "Integer(10000)");
+    let value = vm_value(
+        "(handle (perform :op 2) (:op (x) :aborted) (&result (v) (* v 100)))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Keyword(\"aborted\")",
+        "an abortive clause completes the handle without passing &result"
+    );
+}
+
+/// The first-class face carries &result the same way: the install wraps
+/// the user thunk inside the prompt boundary, so normal and resumed
+/// completions pass the adapter and abortive completions cut past it.
+#[test]
+fn deep_result_works_through_the_first_class_handler_face() {
+    let value = vm_value(
+        "(let* [h (handler (:op (x) (resume (* x 10))) (&result (v) (* v 100)))]
+           (with-handler h (fn [] (perform :op 3))))",
+    );
+    assert_eq!(format!("{value:?}"), "Integer(3000)");
+    let value = vm_value(
+        "(let* [h (handler (:op (x) :aborted) (&result (v) (* v 100)))]
+           (with-handler h (fn [] (perform :op 3))))",
+    );
+    assert_eq!(format!("{value:?}"), "Keyword(\"aborted\")");
+}
+
+/// &result appears at most once per handler.
+#[test]
+fn deep_result_is_unique_per_handler() {
+    let error = vm_eval("fx", "(handle :body (&result (v) v) (&result (v) v))").unwrap_err();
+    assert!(error.contains("&result must appear at most once"), "{error}");
+}
+
+/// (&state ((acc 0)) :m) carries an extra tail after the bindings
+/// table — a malformed meta clause, refused by the &state prescan with
+/// its invalid-handle-clause diagnostic (ADR-088 §1: &state is adopted
+/// grammar; a bad shape never silently passes).
+#[test]
+fn malformed_state_meta_clause_refuses_at_compile_time() {
+    let source = "(handle (perform :op) (:op () :v) (&state ((acc 0)) :m))";
+    let error = vm_eval("fx", source).unwrap_err();
+    assert!(
+        error.contains("invalid-handle-clause") && error.contains("&state"),
+        "{source}: {error}"
+    );
+}
+
+// ── 14. ADR-088 §1: &else fallback ──────────────────────────────────────
+
+/// Book target example 3 (trimmed to the symbolic/keyword surface): exact
+/// clauses win in written order, unmatched ops fall to &else with the
+/// original op and the payload list, and the &else body resumes like any
+/// op clause.
+#[test]
+fn else_clause_catches_unmatched_ops_with_op_and_payload_list() {
+    let value = vm_value(
+        "(handle (list (perform :known) (perform 'legacy-tag 7) (perform :unknown 1 2)) \
+           (:known () (resume 100)) \
+           ('legacy-tag (n) (resume (* n 2))) \
+           (&else (op args) (resume (list :proxied op args))))",
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("100"), "{text}");
+    assert!(text.contains("14"), "{text}");
+    assert!(text.contains("proxied") && text.contains("unknown"), "{text}");
+    assert!(text.contains("Integer(1), Integer(2)"), "{text}");
+}
+
+/// ADR-088 §1/§4.1 dispatch order: an inner prompt's &else outranks any
+/// outer exact hit (the walk is innermost-first and &else belongs to its
+/// own prompt's turn), while an exact clause in the same prompt beats
+/// that prompt's &else.
+#[test]
+fn inner_else_outranks_outer_exact_and_exact_beats_same_prompt_else() {
+    let inner_else_beats_outer_exact = vm_value(
+        "(handle (handle (perform :x) (:other () (resume :other))) \
+           (&else (op args) (resume :inner-else)))",
+    );
+    assert_eq!(
+        format!("{inner_else_beats_outer_exact:?}"),
+        "Keyword(\"inner-else\")"
+    );
+    let exact_beats_same_prompt_else = vm_value(
+        "(handle (perform :x) (:x () (resume :exact)) (&else (op args) (resume :fallback)))",
+    );
+    assert_eq!(
+        format!("{exact_beats_same_prompt_else:?}"),
+        "Keyword(\"exact\")"
+    );
+}
+
+/// The first-class face shares ONE clause surface with the inline face
+/// (design directive): the same &else desugars through the same install
+/// emitter and dispatches through the same dynamic frame.
+#[test]
+fn first_class_handler_else_matches_the_inline_face() {
+    let value = vm_value(
+        "(let* [h (handler (&else (op args) (resume (list :proxied op args))))]
+           (with-handler h (fn [] (perform :anything 1 2))))",
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("proxied") && text.contains("anything"), "{text}");
+    assert!(text.contains("Integer(1), Integer(2)"), "{text}");
+}
+
+/// An &else-only handle is legal (ADR-088 §1: at least one op clause,
+/// &else, or &result) and a handle with NO clause at all is refused.
+#[test]
+fn else_only_handle_is_legal_and_bare_handle_is_refused() {
+    let value = vm_value("(handle :body-only (&else (op args) :else-ran))");
+    assert_eq!(format!("{value:?}"), "Keyword(\"body-only\")");
+    // The refusal is the TYPED `invalid-handle-clause` diagnostic, and its
+    // message names the clause kinds the handle is missing. The assertion
+    // pins the stable error CATEGORY and those missing items — not the
+    // sentence's wording, which the diagnostic may rephrase.
+    let run = session().eval("fx", "(handle :body)");
+    let error = run
+        .error
+        .expect("a handle with no clause at all must be refused");
+    match &error {
+        EvalError::CompilerDiagnostic {
+            category, message, ..
+        } => {
+            assert_eq!(
+                *category,
+                zio_core::error::CompilerDiagnosticKind::InvalidHandleClause,
+                "{error:?}"
+            );
+            for missing in ["op clause", "&else", "&result"] {
+                assert!(
+                    message.contains(missing),
+                    "{missing:?} must be named as a missing clause kind: {message:?}"
+                );
+            }
+        }
+        other => panic!("expected the invalid-handle-clause diagnostic, got {other:?}"),
+    }
+}
+
+/// &else appears at most once per handler, on both faces, and keeps the
+/// shared parameter-shape rules (a literal nil param table is
+/// invalid-effect-parameters).
+#[test]
+fn else_clause_rejects() {
+    let dup = vm_eval(
+        "fx",
+        "(handle :body (&else (op args) :a) (&else (op args) :b))",
+    )
+    .unwrap_err();
+    assert!(dup.contains("&else must appear at most once"), "{dup}");
+    let dup_handler = vm_eval(
+        "fx",
+        "(handler (&else (op args) :a) (&else (op args) :b))",
+    )
+    .unwrap_err();
+    assert!(
+        dup_handler.contains("&else must appear at most once"),
+        "{dup_handler}"
+    );
+    let nil_params = vm_eval("fx", "(handle :body (&else nil :v))").unwrap_err();
+    assert!(nil_params.contains("invalid-effect-parameters"), "{nil_params}");
+    let bare = vm_eval("fx", "(handle :body (&else (op args)))").unwrap_err();
+    assert!(bare.contains("&else needs params and a body"), "{bare}");
+}
+// ── 15. ADR-088 §3.1/§4.1: shallow resume grafts the resume call point's evidence root ──
+
+/// The published §3.1 example: the shallow hit unloads the outer prompt's
+/// dispatch AND &result; the second :step dispatches to the handler
+/// installed INSIDE the clause body (the resume call point's evidence
+/// root), whose clause resumes the outer tail with 42; the inner &result
+/// wraps the value the resumed body delivers back to the resume caller,
+/// and the unloaded outer &result passes it through unchanged.
+#[test]
+fn shallow_resume_grafts_the_resume_call_point_evidence_root() {
+    let value = vm_value(
+        "(handle
+           (do (perform :step) (perform :step))
+           (&shallow)
+           (&once :step ()
+             (handle (resume nil)
+               (:step () (resume 42))
+               (&result (v) (list :inner v))))
+           (&result (v) (list :outer v)))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "List([Keyword(\"inner\"), Integer(42)], None)"
+    );
+}
+
+/// The same shape through the first-class handler/with-handler face.
+#[test]
+fn shallow_resume_graft_survives_the_first_class_face() {
+    let value = vm_value(
+        "(let* [h (handler (&shallow)
+                    (:step ()
+                      (handle (resume nil)
+                        (:step () (resume 42))
+                        (&result (v) (list :inner v))))
+                    (&result (v) (list :outer v)))]
+           (with-handler h (fn [] (do (perform :step) (perform :step)))))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "List([Keyword(\"inner\"), Integer(42)], None)"
+    );
+}
+
+
+/// After the shallow hit the outer prompt's dispatch stays unloaded: the
+/// second perform inside the resumed body is NOT re-intercepted by it and
+/// reaches the handler installed at the resume call point; once that
+/// handler's extent ends, an outer deep handler takes over.
+#[test]
+fn second_perform_outside_the_shallow_prompt_propagates_outward() {
+    let value = vm_value(
+        "(let [log (make-cell [])]
+           (handle
+             (handle (do (perform :step) (perform :step))
+               (&shallow)
+               (:step ()
+                 (do (cell-set! log (conj (cell-get log) :inner))
+                     (resume :i))))
+             (:step ()
+               (do (cell-set! log (conj (cell-get log) :outer))
+                   (resume :o))))
+           (cell-get log))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Keyword(\"inner\"), Keyword(\"outer\")])"
+    );
+}
+
+/// A deep prompt re-mounts on resume: a perform inside the resumed body
+/// re-enters the SAME deep prompt (dispatch-active again), so the clause
+/// fires once per perform and the &result adapter still applies.
+#[test]
+fn deep_prompt_rearms_for_performs_inside_the_resumed_body() {
+    let value = vm_value(
+        "(let [log (make-cell [])]
+           [(handle (do (perform :step) (perform :step))
+              (:step ()
+                (do (cell-set! log (conj (cell-get log) :hit))
+                    (resume 7))))
+            (cell-get log)])",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(7), Vector([Keyword(\"hit\"), Keyword(\"hit\")])])"
+    );
+}
+
+// ── 16. extent × continuation pairing (book 3.3 acceptance) ─────────────
+
+/// Book 3.3.1: call-cc escape closes the unwind-protect, then the
+/// dynamic-wind pairs its enter/leave around the work.
+#[test]
+fn extent_pairing_call_cc_escape_then_dynamic_wind() {
+    let value = vm_value(
+        "(let [log (make-cell [])]
+           (let [escaped (call-cc
+                           (fn [exit]
+                             (unwind-protect
+                               (do (cell-set! log (conj (cell-get log) :body))
+                                   (funcall exit 42))
+                               (cell-set! log (conj (cell-get log) :cleanup)))))]
+             (dynamic-wind
+               (fn [] (cell-set! log (conj (cell-get log) :enter)))
+               (fn [] (cell-set! log (conj (cell-get log) :work)))
+               (fn [] (cell-set! log (conj (cell-get log) :leave))))
+             [escaped (cell-get log)]))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Integer(42), Vector([Keyword(\"body\"), Keyword(\"cleanup\"), \
+         Keyword(\"enter\"), Keyword(\"work\"), Keyword(\"leave\")])])"
+    );
+}
+
+/// Book 3.3.2: %with-extent :once × :allow — the escape fires :after
+/// once, the re-entry does not re-run it.
+#[test]
+fn extent_pairing_once_allow_escape_then_reentry() {
+    let value = vm_value(
+        "(let [trace (make-cell [])
+               k (make-cell nil)
+               stage (make-cell 0)]
+           (let [r (%with-extent {:cleanup :once :reentry :allow
+                                  :after (fn [] (cell-set! trace (conj (cell-get trace) :exit)))}
+                     (do (call-cc (fn [c] (cell-set! k c)))
+                         (cell-set! trace (conj (cell-get trace) :body-end))
+                         :first))]
+             (cell-set! stage (+ (cell-get stage) 1))
+             (if (= (cell-get stage) 1) (funcall (cell-get k) :reentry) nil)
+             [(cell-get trace) r]))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Vector([Keyword(\"body-end\"), Keyword(\"exit\"), \
+         Keyword(\"body-end\")]), Keyword(\"first\")])"
+    );
+}
+
+/// Book 3.3.2: %with-extent :each-exit × :allow — the re-entry replays
+/// :before and every leave runs :after.
+#[test]
+fn extent_pairing_each_exit_allow_replays_entry() {
+    let value = vm_value(
+        "(let [log (make-cell [])
+               saved (make-cell nil)
+               stage (make-cell 0)]
+           (%with-extent {:cleanup :each-exit :reentry :allow
+                          :before (fn [] (cell-set! log (conj (cell-get log) :enter)))
+                          :after  (fn [] (cell-set! log (conj (cell-get log) :exit)))}
+             (call-cc (fn [c] (cell-set! saved c))))
+           (cell-set! stage (+ (cell-get stage) 1))
+           (if (= (cell-get stage) 1) (funcall (cell-get saved) :resumed) nil)
+           (cell-get log))",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([Keyword(\"enter\"), Keyword(\"exit\"), \
+         Keyword(\"enter\"), Keyword(\"exit\")])"
+    );
+}
+
+/// Book 3.3.2 stable negative: :once × :deny refuses a re-entry after the
+/// resource was released.
+#[test]
+fn extent_pairing_once_deny_refuses_reentry_after_release() {
+    let error = vm_eval(
+        "fx",
+        "(let [k (make-cell nil)]
+           (%with-extent {:cleanup :once :reentry :deny}
+             (call-cc (fn [c] (cell-set! k c))))
+           (funcall (cell-get k) :again))",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("continuation-reentered-released-resource"),
+        "{error}"
+    );
+}

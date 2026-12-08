@@ -11,6 +11,8 @@
 
 Modules put bindings inside named fences: =module= defines bindings in a fresh scope and =:export= declares which names cross the wall; =require= imports public names, and an alias is a map from keywords to values. Mutable bindings inside a module still obey lexical rules — exported names are live, and re-registration is immediately visible.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (module :demo.wallet :export [balance deposit]
   (def balance 0)
@@ -18,12 +20,10 @@ Modules put bindings inside named fences: =module= defines bindings in a fresh s
 (require :demo.wallet :as wallet)
 (println (demo.wallet/deposit 5))
 (println demo.wallet/balance)
-(println ((get wallet :deposit) 10))
+(println (funcall (get wallet :deposit) 10))
 (println demo.wallet/balance)
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 5
 5
@@ -33,15 +33,15 @@ Expected stdout:
 
 =deposit= updates the module-scoped =balance= via =set!=; code outside the module can only touch it through the export surface — shared state inside a fence. Capabilities are the other boundary: what a program may touch (files, network, processes) is granted by the launcher and cannot grow at runtime. =(language-capabilities)= reports the current runtime's capability declaration surface; map printing order is not a language guarantee, so the example extracts fixed fields:
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def caps (language-capabilities))
 (println (get caps :schema-version))
 (println (get caps :remote-restart))
 (println (get (get caps :engines) :js))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 2
 false

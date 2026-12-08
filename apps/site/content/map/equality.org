@@ -6,16 +6,27 @@
 
 * 概念
 
-三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​==​：数学上相等吗）、*结构相等*（=equal?=​：内容一样吗）。
+三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​====：数学上相等吗，仅数值）、*结构相等*（​~=~：内容与类别都一样吗，Map/Set 键判定用这层）。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def a [1 2 3])
 (def b [1 2 3])
 (def c a)
-(= a b)     ;; => true  结构相等
-(eq? a c)   ;; => true  同一对象
-(eq? a b)   ;; => false（实现定义，勿依赖）
+(println (= a b))     ;; => true  结构相等
+(println (= 1 1.0))   ;; => false 类别不同
+(println (== 1 1.0))  ;; => true  数值等价（跨型）
+(println (eq? a c))   ;; => true  同一对象
+(println (eq? a b))   ;; => false（实现定义，勿依赖）
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+true
+false
+true
+true
+false
+#+END_EXAMPLE
 
 * 设计思路
 

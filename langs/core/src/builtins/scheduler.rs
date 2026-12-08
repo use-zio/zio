@@ -147,6 +147,55 @@ static SCOPE_EXIT_META: NativeMetadata = NativeMetadata {
     category: "scheduler",
 };
 
+static WAIT_RESOLVE_META: NativeMetadata = NativeMetadata {
+    params: &["sched", "request", "value"],
+    rest: None,
+    doc: "(scheduler-wait-resolve! sched request value) — 以纯结果 value 唤醒挂起在
+request 上的纤程（ADR-091 §3.3 的通用挂起入口），返回 nil。request 是
+VM 在挂起时分配的整数请求号（进程内唯一，不复用）；已消费、已取消、
+属于别的调度器或不存在的请求号一律拒绝，不会唤醒任何纤程。
+
+  (scheduler-wait-resolve! sched 1 42)
+  ;; => nil",
+    category: "scheduler",
+};
+
+static WAIT_CANCEL_META: NativeMetadata = NativeMetadata {
+    params: &["sched", "request"],
+    rest: None,
+    doc: "(scheduler-wait-cancel! sched request) — 取消挂起在 request 上的请求：该纤程的
+Extent 清理恰好执行一次（ADR-088 §5.1），返回 true；重复取消幂等返回
+false；取消后再 resolve 按已释放激活拒绝。
+
+  (scheduler-wait-cancel! sched 1)
+  ;; => true",
+    category: "scheduler",
+};
+
+static WAIT_REQUESTS_META: NativeMetadata = NativeMetadata {
+    params: &["sched"],
+    rest: None,
+    doc: "(scheduler-wait-requests sched) — 返回调度器 sched 上当前活跃的挂起请求号
+向量（ADR-091 §3.3）。请求号是 VM 分配的整数身份，与挂起时的标签
+无关；请求被唤醒或取消后即从表中移除，迟到项按“不在活跃表”拒绝。
+
+  (scheduler-wait-requests sched)
+  ;; => [1 2]",
+    category: "scheduler",
+};
+
+static WAIT_LABEL_META: NativeMetadata = NativeMetadata {
+    params: &["sched", "request"],
+    rest: None,
+    doc: "(scheduler-wait-label sched request) — 返回请求号 request 对应的纯标签
+（ADR-091 §3.3）。标签只是宿主传输用的纯描述符，不是请求身份：两个活跃
+请求可以有同一标签，完成请求靠的是请求号。请求不在活跃表里时报错。
+
+  (scheduler-wait-label sched 1)
+  ;; => \"req-1\"",
+    category: "scheduler",
+};
+
 thread_local! {
     static REGISTRY: RefCell<HashMap<u64, Rc<RefCell<SchedulerState>>>> =
         RefCell::new(HashMap::new());
@@ -210,10 +259,20 @@ fn scheduler_spawn(
         Fiber {
             snapshot: None,
             entry: Some(args[1].clone()),
+            // ADR-089 决定 2: the creation-time frozen layer snapshot
+            // becomes the fiber's base chain; later activations and
+            // masks on either side must not pollute each other.
+            base_layers: crate::vm::engine::current_layer_frames()
+                .unwrap_or_default(),
             scope: None,
             future: None,
             identity,
             waiting: None,
+            wait_request: None,
+            deliver: None,
+            cancelled: false,
+            cancel_reason: None,
+            preempted: false,
         },
     );
     state.ready.push_back(id);
@@ -351,6 +410,102 @@ fn scope_exit(
     Ok(Value::Nil)
 }
 
+/// ADR-091 §3.3: resolve a parked generic suspension with a pure result.
+fn scheduler_wait_resolve(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let request = request_id(&args[1])?;
+    sched
+        .borrow_mut()
+        .wait_resolve(request, args[2].clone())
+        .map_err(|message| EvalError::custom(message))?;
+    Ok(Value::Nil)
+}
+
+/// ADR-091 §3.3: cancel a parked generic suspension — the fiber's
+/// extents close exactly once on the queued unwind.
+fn scheduler_wait_cancel(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let request = request_id(&args[1])?;
+    let harvested = sched
+        .borrow_mut()
+        .wait_cancel(request, "wait request cancelled")
+        .map_err(|message| EvalError::custom(message))?;
+    Ok(Value::Boolean(harvested))
+}
+
+/// ADR-091 §3.3: the live wait-request identities of a scheduler — the
+/// request ids a host can complete or cancel. The list is the LIVE
+/// table: a resolved or cancelled request is gone (a late completion
+/// is refused by the same lookup).
+fn scheduler_wait_requests(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let mut requests: Vec<u64> = sched.borrow().waits.keys().copied().collect();
+    requests.sort_unstable();
+    Ok(Value::Vector(std::sync::Arc::new(
+        requests
+            .into_iter()
+            .map(|id| Value::Integer(id as i64))
+            .collect(),
+    )))
+}
+
+/// ADR-091 §3.3: the pure request label of a LIVE wait request — the
+/// descriptor a host transport carries to match its own pending list.
+/// The label is NEVER the request identity: two live requests may
+/// share a label, and the request id is what completes one.
+fn scheduler_wait_label(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let request = request_id(&args[1])?;
+    let label = sched
+        .borrow()
+        .waits
+        .get(&request)
+        .map(|entry| entry.label.clone())
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "wait request {request} is not live on this scheduler (ADR-091 §3.3)"
+            ))
+        })?;
+    Ok(label)
+}
+
+/// The wait-request identity: an integer token the VM minted when it
+/// booked the park. The identity is PROCESS-wide and never a user key,
+/// so a stale or foreign token is refused by the live-table lookup.
+fn request_id(value: &Value) -> Result<u64, EvalError> {
+    match value {
+        Value::Integer(n) if *n > 0 => Ok(*n as u64),
+        other => Err(EvalError::type_error(
+            "wait request id (integer)",
+            other.value_type(),
+        )),
+    }
+}
+
 pub fn register(env: &Gc<Env>) {
     fn install(
         env: &Gc<Env>,
@@ -401,6 +556,30 @@ pub fn register(env: &Gc<Env>) {
     );
     install(env, "scope-enter!", scope_enter, &SCOPE_ENTER_META);
     install(env, "scope-exit!", scope_exit, &SCOPE_EXIT_META);
+    install(
+        env,
+        "scheduler-wait-resolve!",
+        scheduler_wait_resolve,
+        &WAIT_RESOLVE_META,
+    );
+    install(
+        env,
+        "scheduler-wait-cancel!",
+        scheduler_wait_cancel,
+        &WAIT_CANCEL_META,
+    );
+    install(
+        env,
+        "scheduler-wait-requests",
+        scheduler_wait_requests,
+        &WAIT_REQUESTS_META,
+    );
+    install(
+        env,
+        "scheduler-wait-label",
+        scheduler_wait_label,
+        &WAIT_LABEL_META,
+    );
 }
 
 use crate::env::Env;

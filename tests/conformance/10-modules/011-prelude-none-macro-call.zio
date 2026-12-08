@@ -1,0 +1,6 @@
+;; ADR-087 prelude 定制：`(prelude :none)` 之下 prelude 宏不得展开。
+;; 编译面在 live-env 回退之前必须先查模块头掩码——若只在运行时遮蔽，
+;; `when` 会照常展开成 (if true 1) 并打印 1（正是该用例要拒绝的跨面分歧）。
+(module m/t (prelude :none) (export [run])
+  (defn run [] (when true 1)))
+(m/t/run)

@@ -7,55 +7,86 @@
 
 cl.zio 是 CL *形状* 兼容层：名字和求值习惯对齐 Common Lisp，底层是 zio 的 defun/letfn/条件系统。它不是完整 CL——语义差异逐项写在每个形状的文档里，不做清单见文末。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 (defun double [x] (* x 2))
 (println (double 21))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+#+END_EXAMPLE
 
 注意：本页示例每次运行都需要先 =(require :std.cl)=（同一会话内 require 幂等）。文件模块的加载需要文件宿主授权根；浏览器会话里若模块不可用，形状清单见[[/syntax/][语法参考]]对应原形状。
 
 * defun
 
-形状是 defun，参数仍用 zio 向量 =(defun name [x y] body…)=——CL 括号参数表 =(x y)= 会被类型化拒绝。多子句请直接用 zio 原生形状（见[[/tutorial/][教程]]多 arity 节）。
+形状是 defun，参数用 zio 向量 =(defun name [x y] body…)=；CL 括号参数表 =(x y)= 同样可用（含 =&optional=／=&rest=／=&key=，默认值 initform 仅在对应实参缺失时求值、显式传 =nil= 也算已提供——见下文 labels 节）。多子句请直接用 zio 原生形状（见[[/tutorial/][教程]]多 arity 节）。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 (defun sq [x] (* x x))
 (sq 9)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+81
+#+END_EXAMPLE
 
 * defvar / defparameter / defconstant
 
-三者对应 CL 的三种顶层定义习惯：=defvar= *已绑定不重置*（value 不求值）；=defparameter= 与 =defconstant= 总是重置。注意 defvar 的"非 nil 才绑定"与 Clojure 的"false 也绑定"不同——这里对齐的是 CL 习惯。名字用符号（关键字拒绝）。
+三者对应 CL 的三种顶层定义习惯：=defvar= *已绑定不重置且不求值 init*——既有值保留，=99= 不会被求值（对齐 CL：initform 只在未绑定时求值）。"已绑定"只看绑定是否存在：绑定的值是 =nil= 或 =false= 也算已绑定，同样不重置、不求值 init。=defparameter= 总是求值并重置；=defconstant= 同值重定义幂等，异值重定义是类型化拒绝（=invalid form: … already bound to a different value=，拒绝时既有绑定原样保留）。注意这层保护只约束 defconstant 再定义：普通 =set!= 不受限制——zio 不实施 CL 的常量不可变性。名字用符号（关键字拒绝）。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 (defvar counter 0)
 (defvar counter 99)
+(defvar maybe nil)
+(defvar maybe :later)
+(defvar off false)
+(defvar off :later)
 (defparameter flag :yes)
 (defconstant limit 100)
-[counter flag limit]
+(defconstant limit 100)
+[counter maybe off flag limit]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[0 nil false :yes 100]
+#+END_EXAMPLE
 
 * labels / flet（核心原生，不再需要 std.cl）
 
 labels 与 flet 是核心特殊形式（ADR-044 L1 增补注，2026-11-18）：flet 闭包捕获外层作用域（CL 隔离语义——闭包体内不能调用兄弟或自身），labels 闭包捕获 labels 作用域（自递归与相互递归）；参数与 defun 同一三态判别（向量、case-lambda 子句、CL 括号 lambda-list 含 =&optional=​／​=&rest=​／​=&key=​）。body 内头位可见全部绑定；std.cl 的同名展开宏已退役，加载与否不影响语义。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (labels ((scale [n] (* n 10))
          (twice [n] (scale (scale n))))
   (twice 4))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+400
+#+END_EXAMPLE
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 括号 lambda-list 参数同样可用
 (labels ((pow (b &optional (e 2)) (if (< e 1) 1 (* b (pow b (- e 1))))))
   (list (pow 3) (pow 3 3)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(9 27)
+#+END_EXAMPLE
 
 * dolist
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 (def seen [])
@@ -63,51 +94,68 @@ labels 与 flet 是核心特殊形式（ADR-044 L1 增补注，2026-11-18）：f
   (set! seen (conj seen (* x x))))
 seen
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[1 4 9]
+#+END_EXAMPLE
 
 * prog1 / prog2
 
 返回第一个/第二个表达式的值，其余只求值不返回。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 [(prog1 (+ 1 2) :after) (prog2 :before (+ 1 2) :after)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[3 3]
+#+END_EXAMPLE
 
 * ignore-errors
 
 错误时返回 nil（内部用 =try/catch= 展开——zio 的 =with-handlers= 返回即 decline，不可用于捕获语义），成功返回值。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 [(ignore-errors (error "boom")) (ignore-errors (+ 1 2))]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[nil 3]
+#+END_EXAMPLE
 
 * when-let / if-let
 
 绑定表达式非 nil 才执行（zio 的 when-let/if-let 由 stdlib 提供，cl.zio re-export）。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)
 [(if-let [x nil] :then :else) (when-let [y 42] (* y 2))]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:else 84]
+#+END_EXAMPLE
 
 * 不做清单（有意排除）
 
 | 形状 | 原因 |
 |---|---|
 | setf 泛化位置 setter | zio 是 =set!= + slot；泛化 place 需大改 |
-| optional / :key 参数 | 仅有 =& rest=；手写分发可模拟，建议明写 |
 | tagbody / go | 与条件系统/递归风格冲突 |
 | return-from | 无块机制；用 call-cc 逃逸（见[[/tutorial/][教程]]） |
-| 多值 | 无 multiple-value 机制 |
 
 * 语义差异速查
 
 | 形状 | 与 CL 的差异 |
 |---|---|
-| defun | 参数是 zio 向量 =[x y]=，非 =(x y)=；多子句走 zio 原生 |
-| defvar | 非 nil 才绑定（对齐 CL，异于 Clojure false） |
-| defconstant | 名字必须符号；不实施 CL 不可变性 |
+| defun | 向量 =[x y]= 与 CL 圆括号 =(x y)= 参数表都可用（=&optional=/​=&key= 默认值仅缺参时求值）；多子句走 zio 原生 |
+| defvar | 已绑定即保留且不求值 init（nil/false 也是绑定，不是"未绑定"） |
+| defconstant | 名字必须符号；同值重定义幂等、异值重定义类型化拒绝（既有绑定原样保留）；普通 =set!= 仍可改写（不实施 CL 不可变性） |
 | labels/flet | （核心原生，已出兼容层清单）flet 隔离、labels 可递归、括号 lambda-list 参数 |
 | dolist | 返回 nil（无 :result 形式） |
 | ignore-errors | 错误返回 nil，不返回 error 对象 |

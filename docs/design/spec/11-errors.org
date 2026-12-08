@@ -86,9 +86,13 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 *** R-ERR-05 catch 类别与错误对象
 
 - 级别：必须
-- 正文：=try= 的 catch 子句尾置；类别名*只有七个*：=any=、=error=、
-  =symbol-not-found=、=uninitialized-binding=、=type-error=、
-  =wrong-arg-count=、=division-by-zero=。错误到类别的映射：符号解析四变体
+- 正文：=try= 的 catch 子句尾置（=finally= 必须最后）；冻结的类别名
+  是历史七项：=any=、=error=、=symbol-not-found=、=uninitialized-binding=、
+  =type-error=、=wrong-arg-count=、=division-by-zero=；ADR-088/091 的
+  三个 extent 类别（=cleanup-suspension-refused=、
+  =continuation-reentered-released-resource=、
+  =invalid-extent-option-combination=）随后按各自 ADR 并入同一冻结表
+  ——共十项，其余名字*不是*类别。错误到类别的映射：符号解析四变体
   → =symbol-not-found=；未初始化绑定 → =uninitialized-binding=；TypeError
   → =type-error=；参数计数四变体 → =wrong-arg-count=；DivisionByZero →
   =division-by-zero=；UnhandledEffect → =unhandled-effect=（可被 =any=
@@ -96,15 +100,25 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   RestartRequested（restart 控制转移）*不被* catch 拦截。两元素 catch
   （=(catch type body)=）在 =*error*= 绑定消息串；三元素
   （=(catch type e body)=）另把 =e= 绑定为错误对象 map（含 =:type= 与
-  =:message=）。未知类别名在 AST/meta 面是 parse 时拒绝（面差异见本章
-  已知偏差 FIX-ERR-1）。*类别与类型是两件事*（[[../adrs.org][ADR-067]]）：
-  ADR-067 的自 deref 死锁其 **catch 类别是 =error=**（七类清单不新增
-  第八类），但错误对象的 =:type= 是 =deadlock= 并带 =:future= <id>
-  ——「类别」回答「能被哪种 catch 接住」，「类型」回答「是什么错」。
+  =:message=；类别子句）或投影的条件*实例*（类子句，[[#r-err-09][R-ERR-09]]）。
+  [[../adrs.org][ADR-087]] 决定 2：冻结表之外的名字或关键字是 *CLASS
+  selector*——按普通值解析一次、在保护体求值之前（词法类值保持普通值
+  解析，绝不做编译期 eval）；未绑定名字以其自身解析错误失败
+  （如 =(catch nope …)= → symbol not found），解析到非类值或不处在内核
+  =Error= 根之下的类是类型化拒绝（catch class selector must be a class
+  under the kernel Error root / … not under the kernel Error root）。
+  类子句与类别子句按*书写正序*混合匹配，首个命中胜出；类匹配只处理
+  中止型错误（=perform=/=signal= 可继续），绑定 eq?-同一的原实例
+  （显式 =(error inst)= 交付原对象）。子句在保护体之前对无类/非
+  Error 族选择器给类型化拒绝，三面同一。*类别与类型是两件事*
+  （[[../adrs.org][ADR-067]]）：ADR-067 的自 deref 死锁其 **catch 类别是
+  =error=**（具名清单不新增），但错误对象的 =:type= 是 =deadlock= 并带
+  =:future= <id>——「类别」回答「能被哪种 catch 接住」，「类型」回答
+  「是什么错」。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/zos_forms.rs（类别表、extract_error_type、do_try、error_object）
-- 合同测试：try_catch_category_contract.rs；uninitialized_binding_contract.rs；condition_restart_contract.rs；meta_condition_contract.rs
-- 验证用例：未初始化绑定触发 =uninitialized-binding=，三元素 catch 的 =:type= 返回字符串；=(try (/ 1 0) (catch division-by-zero "caught"))= → "caught"
+- 实现锚点：langs/core/src/special/zos_forms.rs（类别表、parse_catch_clause、extract_error_type、do_try、error_object、catch_class_condition）；langs/core/src/interpreter.rs（meta 面 catch-match）；langs/core/assets/interpreter/evaluator.zio（zi-e-try / zi-e-exit-step）；langs/core/src/vm/engine.rs（handler 表装配与 unwind 匹配）
+- 合同测试：try_catch_category_contract.rs；class_catch_contract.rs；uninitialized_binding_contract.rs；condition_restart_contract.rs；meta_condition_contract.rs
+- 验证用例：未初始化绑定触发 =uninitialized-binding=，三元素 catch 的 =:type= 返回字符串；=(try (/ 1 0) (catch division-by-zero "caught"))= → "caught"；=(try (/ 1 0) (catch DivisionByZero e (slot-value e :message)))= → "division by zero"（纯文本、位置在 =:span=）；未知名 =(catch nope …)= 三面同报 symbol not found
 - 相关决定：[[../adrs.org][ADR-043]]（unhandled-effect 类别）、[[../adrs.org][ADR-062]]（未初始化绑定类别）
 
 * 条件、动态处理器与清理
@@ -195,8 +209,10 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 
 * 已知偏差
 
-- *FIX-ERR-1（catch 未知类别的面差异）*：AST/interpreter 面 parse 时
-  拒绝未知 catch 类别名（zos_forms.rs:554-562）；编译面 zc-try
-  （compiler.zio:631-673）不校验类别名，未知类型成为永不匹配的死子句
-  （实测 =(try 1 (catch nope 2 3))= 编译面无错返回 1）。编译面宽于
-  AST 面；修齐方向是把类别校验移植进 zc-try。
+- *FIX-ERR-1（catch 未知类别的面差异）——已修齐*：ADR-087 决定 2 落地后
+  冻结表外的名字在*三面*都是 CLASS selector，按普通值在保护体之前解析：
+  AST 面（zos_forms.rs parse_catch_clause + do_try 选择器预解析）、
+  meta 面（evaluator.zio :try-selectors + interpreter.rs catch-select）、
+  编译面（compiler.zio zc-try-core 选择器预压栈 + engine.rs 装配期
+  校验）同一拒绝；未知名以自身解析错误失败，不再有永不匹配的死子句。
+  合同：try_catch_category_contract.rs、class_catch_contract.rs。

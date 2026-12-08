@@ -10,6 +10,7 @@
 //! through an environment, never through a function directly.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -76,9 +77,11 @@ pub fn restore_image(
         classes: HashMap::new(),
         packages: HashMap::new(),
         building: HashSet::new(),
-        pending_envs: Vec::new(),
-        pending_cells: Vec::new(),
-        pending_packages: Vec::new(),
+        pending_envs: VecDeque::new(),
+        pending_cells: VecDeque::new(),
+        pending_instances: VecDeque::new(),
+        pending_classes: VecDeque::new(),
+        pending_packages: VecDeque::new(),
         depth: 0,
         limits,
         ctx,
@@ -101,17 +104,35 @@ pub fn restore_image(
     }
     // Link phase: every value now exists, so env bindings and capture
     // cells resolve to the shared objects instead of half-built ones.
-    while let Some(id) = builder.pending_envs.first().copied() {
-        builder.pending_envs.remove(0);
-        builder.fill_env(id)?;
-    }
-    while let Some(id) = builder.pending_cells.first().copied() {
-        builder.pending_cells.remove(0);
-        builder.fill_cell(id)?;
-    }
-    while let Some(id) = builder.pending_packages.first().copied() {
-        builder.pending_packages.remove(0);
-        builder.fill_package(id)?;
+    //
+    // The class and instance fills can publish further nodes (a shared
+    // slot holding an instance, an instance slot holding another
+    // instance), so the lists are drained until nothing is left.
+    loop {
+        let mut progressed = false;
+        while let Some(id) = builder.pending_envs.pop_front() {
+            builder.fill_env(id)?;
+            progressed = true;
+        }
+        while let Some(id) = builder.pending_cells.pop_front() {
+            builder.fill_cell(id)?;
+            progressed = true;
+        }
+        while let Some(id) = builder.pending_packages.pop_front() {
+            builder.fill_package(id)?;
+            progressed = true;
+        }
+        while let Some(id) = builder.pending_classes.pop_front() {
+            builder.fill_class(id)?;
+            progressed = true;
+        }
+        while let Some(id) = builder.pending_instances.pop_front() {
+            builder.fill_instance(id)?;
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
     }
 
     // Commit point: everything above built without touching `ctx`.
@@ -169,14 +190,23 @@ struct Builder<'a> {
     modules: HashMap<usize, Arc<ModuleArtifact>>,
     classes: HashMap<usize, Gc<Class>>,
     packages: HashMap<usize, Gc<crate::zos::package::Package>>,
-    pending_packages: Vec<usize>,
     /// Function/macro nodes currently being built — a direct value cycle
     /// through them is unrepresentable and named here instead of hanging.
     building: HashSet<usize>,
-    /// Env/cell nodes reserved but not yet linked; filled once every
-    /// value exists.
-    pending_envs: Vec<usize>,
-    pending_cells: Vec<usize>,
+    /// Env/cell/package nodes reserved but not yet linked; filled once
+    /// every value exists.
+    pending_envs: VecDeque<usize>,
+    pending_cells: VecDeque<usize>,
+    pending_packages: VecDeque<usize>,
+    /// Instance nodes reserved but not yet linked. An instance may
+    /// close a cycle through its own slots (`(set-slot! b :next b)`),
+    /// so the instance is published before its slots are filled and
+    /// the fill happens in the link phase.
+    pending_instances: VecDeque<usize>,
+    /// Class nodes reserved but not yet linked. A class-shared slot may
+    /// hold an instance of that very class (Class → Instance → Class),
+    /// so the class is published before its shared storage is filled.
+    pending_classes: VecDeque<usize>,
     depth: usize,
     limits: &'a ImageLimits,
     ctx: &'a EvalContext,
@@ -238,6 +268,10 @@ impl Builder<'_> {
                     let coerced = match map.get("kind").and_then(|k| k.as_str()) {
                         Some("symbol") => match inner {
                             Value::String(name) => Value::Symbol(name),
+                            other => other,
+                        },
+                        Some("dsref") => match inner {
+                            Value::String(name) => Value::DsRef(name),
                             other => other,
                         },
                         Some("keyword") => match inner {
@@ -312,8 +346,12 @@ impl Builder<'_> {
             return Ok(built.clone());
         }
         if !self.building.insert(id) {
+            // Instances and classes close their cycles by being PUBLISHED
+            // before their contents are filled, so a re-entry finds them
+            // in `values` above; a cycle that reaches this point goes
+            // through a kind that cannot be published early.
             return Err(EvalError::invalid_form(format!(
-                "value cycle through node {id}; only environments can close cycles"
+                "value cycle through node {id}; only environments and published objects can close cycles"
             )));
         }
         let node = self.node(id)?.clone();
@@ -456,7 +494,7 @@ impl Builder<'_> {
             env.mark_frame();
         }
         self.envs.insert(id, env.clone());
-        self.pending_envs.push(id);
+        self.pending_envs.push_back(id);
         Ok(env)
     }
 
@@ -510,6 +548,13 @@ impl Builder<'_> {
                 env.mark_import(name, source);
                 env.note_required(source);
             }
+        }
+        // R-MOD-13 + ADR-087 prelude 定制: the module scope restores with
+        // the env — a masked module keeps its prelude filter, a scoped
+        // script keeps its prefix table. Plain data, validated when the
+        // image was written.
+        if let Some(scope) = node.payload.get("scope") {
+            env.set_module_scope(decode_scope(scope, &path)?);
         }
         Ok(())
     }
@@ -649,7 +694,7 @@ impl Builder<'_> {
         }
         let reserved = Gc::new(RefCell::new(BindingCell::Bound(Value::Nil)));
         self.cells.insert(id, reserved.clone());
-        self.pending_cells.push(id);
+        self.pending_cells.push_back(id);
         Ok(reserved)
     }
 
@@ -688,7 +733,7 @@ impl Builder<'_> {
                 .to_string(),
         ));
         self.packages.insert(id, pkg.clone());
-        self.pending_packages.push(id);
+        self.pending_packages.push_back(id);
         Ok(pkg)
     }
 
@@ -743,6 +788,13 @@ impl Builder<'_> {
         Ok(artifact)
     }
 
+    /// Build a class node.
+    ///
+    /// A class-shared slot may hold an instance of that very class
+    /// (Class → Instance → Class), so the class is PUBLISHED before its
+    /// shared storage is filled, and the fill happens in the link
+    /// phase — the same reservation discipline the environment nodes
+    /// use.
     fn class(&mut self, id: usize) -> Result<Gc<Class>, EvalError> {
         if let Some(built) = self.classes.get(&id) {
             return Ok(built.clone());
@@ -765,6 +817,38 @@ impl Builder<'_> {
                     }
                     _ => None,
                 };
+                // ADR-093 L1: the declared slot type on the image. The
+                // resolved spec travels as an inline leaf name or a
+                // descriptor node carrying its captured predicate
+                // closure. An image written before the field existed
+                // has none — but a slot that declared `:type <Name>`
+                // must not silently forget it: the declared NAME
+                // survives the wire, so the restored slot keeps judging
+                // it as a nominal leaf (the write-time environment
+                // resolves the name; `type_env` is `None` after a
+                // restore — the `initform_env` degradation precedent).
+                let type_spec = match def.get("type-spec") {
+                    Some(payload) if !payload.is_null() => Some(self.payload_value(
+                        payload,
+                        &format!("{path}.slots.type-spec"),
+                    )?),
+                    _ => def["type"]
+                        .as_str()
+                        .map(|declared| Value::Symbol(declared.to_string())),
+                };
+                // The definition environment rides the env graph (the
+                // node reserves before its bindings fill, so an env ↔
+                // class cycle cannot recurse). An image written before
+                // the field existed has none — the old-image fallback
+                // judges the leaf through the engine environment.
+                let type_env = match def.get("type-env") {
+                    Some(payload) if !payload.is_null() => {
+                        let env_id =
+                            Self::ref_id(payload, &format!("{path}.slots.type-env"))?;
+                        Some(self.env(env_id)?)
+                    }
+                    _ => None,
+                };
                 slots.push(SlotDefinition {
                     name: def["name"].as_str().unwrap_or_default().into(),
                     initargs: def["initargs"]
@@ -781,7 +865,20 @@ impl Builder<'_> {
                     initform_env: None,
                     definition_site: None,
                     accessor: def["accessor"].as_str().map(str::to_string),
+                    reader: def["reader"].as_str().map(str::to_string),
+                    writer: def["writer"].as_str().map(str::to_string),
+                    // An image written before the ban flag existed has
+                    // none — the slot keeps its declared aliases.
+                    arg_banned: def["arg_banned"].as_bool().unwrap_or(false),
+                    scope: match def["scope"].as_str() {
+                        Some("class") => crate::zos::object::SlotScope::Class,
+                        _ => crate::zos::object::SlotScope::Instance,
+                    },
+                    required: def["required"].as_bool().unwrap_or(false),
+                    readonly: def["readonly"].as_bool().unwrap_or(false),
                     type_name: def["type"].as_str().map(str::to_string),
+                    type_spec,
+                    type_env,
                     doc: std::cell::RefCell::new(crate::doc::from_payload(&def["doc"])),
                 });
             }
@@ -792,6 +889,10 @@ impl Builder<'_> {
             name: node.payload["name"].as_str().unwrap_or_default().into(),
             superclasses,
             slots,
+            // The shared storage is filled in the link phase — a shared
+            // slot may hold an instance of this very class.
+            shared: std::cell::RefCell::new(std::collections::HashMap::new()),
+            metaclass: Default::default(),
             cpl: node.payload["cpl"]
                 .as_array()
                 .map(|items| {
@@ -803,23 +904,142 @@ impl Builder<'_> {
                 .unwrap_or_default(),
         });
         self.classes.insert(id, class.clone());
+        self.pending_classes.push_back(id);
         Ok(class)
     }
 
+    /// Fill a class's shared storage. The class is already published,
+    /// so a shared slot may hold an instance of it.
+    fn fill_class(&mut self, id: usize) -> Result<(), EvalError> {
+        let node = self.node(id)?.clone();
+        let path = format!("nodes[{id}]");
+        let class = self.classes[&id].clone();
+        if let Some(entries) = node.payload["shared"].as_object() {
+            for (name, encoded) in entries {
+                let value = self.payload_value(encoded, &format!("{path}.shared.{name}"))?;
+                class.shared.borrow_mut().insert(name.clone(), value);
+            }
+        }
+        // ADR-089 元对象闭环: the metaclass ref is linked here, in the
+        // link phase — the metaclass may itself reference this class
+        // (`StandardClass` is its own metaclass), and every class node
+        // is published in `self.classes` before its fill runs, so the
+        // cycle resolves without recursion. An image written before the
+        // field existed has no key: metaclass `None` IS the standard
+        // metaclass, so old records keep their default.
+        if !node.payload["metaclass"].is_null() {
+            let meta_id = Self::ref_id(&node.payload["metaclass"], &format!("{path}.metaclass"))?;
+            let metaclass = self.class(meta_id)?;
+            *class.metaclass.borrow_mut() = Some(metaclass);
+        }
+        Ok(())
+    }
+
+    /// Build an instance node.
+    ///
+    /// An instance may close a cycle through its own slots — `(set-slot!
+    /// b :next b)` — so the instance is PUBLISHED before its slots are
+    /// filled, and the fill happens in the link phase.
     fn instance(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
         let class_id = Self::ref_id(&node.payload["class"], &format!("{path}.class"))?;
         let class = self.class(class_id)?;
         let mut instance = crate::value::ZosInstance::new(class);
-        instance.header.identity = node.payload["identity"].as_u64();
+        // ADR-087 决定 3: the restored instance gets a FRESH run
+        // identity — two restores of one image are two runs, so they
+        // must be two distinct live objects. The id the image recorded
+        // is kept as the object's persistent label (its name across
+        // runs), isolated from the run identity. An image written
+        // before the identity field existed has none.
+        instance.header.persistent_id = node.payload["identity"].as_u64();
         instance.header.flags =
             ObjectFlags::from_bits(node.payload["flags"].as_u64().unwrap_or(0) as u8);
+        // ADR-088 §2: a `make-effect` LEXICAL LABEL rebinds onto the
+        // DESTINATION session's kernel `Effect` root, resolved from the
+        // environment's own registry — the same pattern as the
+        // Type/Protocol rebinds below. The image's class node records the
+        // saving run's class, whose version-less rebuild can never carry
+        // the kernel identity mark, so `effect_instance_class` — the gate
+        // `resolve_perform_op` and every clause walk read — would refuse
+        // a label whose mint bit survived the wire. Matching is identity:
+        // only the kernel root is restored, never the image's recorded
+        // ancestry (no class graph, no capability comes with it), and the
+        // run identity stays fresh per restore above.
+        if instance
+            .header
+            .flags
+            .contains(crate::zos::object::ObjectFlags::EFFECT_TAG)
+        {
+            if instance.header.flags.contains(ObjectFlags::TYPE_DESCRIPTOR)
+                || instance
+                    .header
+                    .flags
+                    .contains(ObjectFlags::PROTOCOL_OBJECT)
+            {
+                return Err(EvalError::invalid_form(format!(
+                    "effect tag with mixed kernel metadata at {path}: the EFFECT_TAG mark is incompatible with TYPE_DESCRIPTOR/PROTOCOL_OBJECT"
+                )));
+            }
+            let Some(effect) = crate::zos::class::effect_root(&self.ctx.env) else {
+                return Err(EvalError::invalid_form(format!(
+                    "effect tag at {path} requires the bootstrapped kernel Effect root (ADR-088 §2)"
+                )));
+            };
+            instance.header.class = effect;
+        }
+        // ADR-093 L1: kernel descriptor/protocol instances rebind onto the
+        // CURRENT session's canonical kernel class. The image recorded a
+        // class node from the saving run, whose Gc identity cannot carry
+        // across runs; all such instances shared one kernel class there,
+        // so they share the rebound one here (image-internal sharing is
+        // preserved — cross-VM pointer identity is not claimed).
+        else if instance
+            .header
+            .flags
+            .contains(crate::zos::object::ObjectFlags::TYPE_DESCRIPTOR)
+        {
+            instance.header.class = crate::builtins::types::type_class();
+        }
+        else if instance
+            .header
+            .flags
+            .contains(crate::zos::object::ObjectFlags::PROTOCOL_OBJECT)
+        {
+            instance.header.class = crate::builtins::protocols::protocol_class();
+        }
+        let value = Value::object(Box::new(instance));
+        self.values.insert(node.id, value.clone());
+        self.pending_instances.push_back(node.id);
+        Ok(value)
+    }
+
+    /// Fill an instance's slots. The instance is already published, so
+    /// a slot may hold the instance itself (a self-cycle) or another
+    /// instance of the same class.
+    fn fill_instance(&mut self, id: usize) -> Result<(), EvalError> {
+        let node = self.node(id)?.clone();
+        let path = format!("nodes[{id}]");
+        let value = self.values[&id].clone();
+        let Value::Object(cell) = &value else {
+            return Err(EvalError::invalid_form(format!(
+                "node {id} is not an instance"
+            )));
+        };
+        let Some(instance) = cell
+            .inner()
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+        else {
+            return Err(EvalError::invalid_form(format!(
+                "node {id} is not an instance"
+            )));
+        };
         if let Some(slots) = node.payload["slots"].as_object() {
             for (name, encoded) in slots {
                 let value = self.payload_value(encoded, &format!("{path}.{name}"))?;
-                instance.slots.insert(name.clone(), value);
+                instance.slots.borrow_mut().insert(name.clone(), value);
             }
         }
-        Ok(Value::object(Box::new(instance)))
+        Ok(())
     }
 
     fn generic_function(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
@@ -881,7 +1101,12 @@ impl Builder<'_> {
             header: crate::zos::object::ObjectHeader {
                 class,
                 flags: ObjectFlags::NONE,
-                identity: None,
+                // ADR-087 决定 3: a restored generic function mints its
+                // own run identity, exactly as `GFObject::new` does —
+                // `identity: None` made every restored GF compare equal
+                // to every other one and collapse into one map key.
+                identity: Some(crate::value::next_object_identity()),
+                persistent_id: None,
             },
             gf: Gc::new(gf),
         })))
@@ -902,4 +1127,81 @@ fn params_of(node: &Node) -> im::Vector<String> {
 
 fn rest_of(node: &Node) -> Option<String> {
     node.payload["rest"].as_str().map(str::to_string)
+}
+
+/// Rebuild the plain-data module scope payload (R-MOD-13 + ADR-087
+/// prelude 定制) written by the encoder.
+fn decode_scope(
+    payload: &serde_json::Value,
+    path: &str,
+) -> Result<crate::module::ModuleScope, EvalError> {
+    let invalid = |what: &str| EvalError::invalid_form(format!("env {path} scope payload: {what}"));
+    let mut scope = crate::module::ModuleScope::default();
+    if let Some(module) = payload.get("module") {
+        scope.module = Some(
+            module
+                .as_str()
+                .ok_or_else(|| invalid("module must be a string"))?
+                .to_string(),
+        );
+    }
+    if let Some(prefixes) = payload.get("prefixes") {
+        for (prefix, target) in prefixes
+            .as_object()
+            .ok_or_else(|| invalid("prefixes must be an object"))?
+        {
+            scope.prefixes.insert(
+                prefix.clone(),
+                target
+                    .as_str()
+                    .ok_or_else(|| invalid("prefix target must be a string"))?
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(required) = payload.get("required") {
+        for name in required
+            .as_array()
+            .ok_or_else(|| invalid("required must be an array"))?
+        {
+            scope.required.insert(
+                name
+                    .as_str()
+                    .ok_or_else(|| invalid("required entry must be a string"))?
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(shadow) = payload.get("shadow") {
+        for name in shadow
+            .as_array()
+            .ok_or_else(|| invalid("shadow must be an array"))?
+        {
+            scope.shadow.push(
+                name
+                    .as_str()
+                    .ok_or_else(|| invalid("shadow entry must be a string"))?
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(flag) = payload.get("prelude-none") {
+        scope.prelude_none = flag
+            .as_bool()
+            .ok_or_else(|| invalid("prelude-none must be a boolean"))?;
+    }
+    if let Some(hidden) = payload.get("prelude-hidden") {
+        for name in hidden
+            .as_array()
+            .ok_or_else(|| invalid("prelude-hidden must be an array"))?
+        {
+            scope.prelude_hidden.push(
+                name
+                    .as_str()
+                    .ok_or_else(|| invalid("prelude-hidden entry must be a string"))?
+                    .to_string(),
+            );
+        }
+    }
+    Ok(scope)
 }

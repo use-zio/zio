@@ -26,7 +26,14 @@ pub fn apply_macro(
                     return expand_syntax_rules(&m.body, args);
                 }
                 if name == crate::hygiene::HYGIENIC_RULES_HEAD {
-                    return crate::hygiene::expand_hygienic_rules(&m.body, args);
+                    // ADR-087 定义处卫生: the macro's captured env is
+                    // the definition site its free template references
+                    // resolve against.
+                    return crate::hygiene::expand_hygienic_rules_in(
+                        &m.body,
+                        args,
+                        Some(&m.env),
+                    );
                 }
             }
         }
@@ -74,6 +81,113 @@ pub fn try_expand_by_name(
     }
 }
 
+/// ADR-087 D6: the `(.method obj args…)` head sugar's member — the part
+/// of a dot-initial head symbol after its leading dot. `.` (the
+/// mechanism macro itself), `.!` (the write face) and dotted symbols
+/// (`a.b.c` lands with the module migration) are not sugar; their
+/// heads resolve — or reject — exactly as they did before.
+pub fn dot_head_member(name: &str) -> Option<&str> {
+    if name == ".!" {
+        return None;
+    }
+    let member = name.strip_prefix('.')?;
+    if member.is_empty() || member.starts_with('.') {
+        None
+    } else {
+        Some(member)
+    }
+}
+
+/// ADR-087 D6: the node-level head rewrite `(.method obj args…)` →
+/// `(. obj (method args…))`. The span rides the original form and the
+/// member keeps its symbol spelling inside the method-call member, so
+/// quote and the formatter never see a rewritten source.
+pub fn dot_head_rewrite(
+    name: &str,
+    list: &Vector<Sexp>,
+    span: Option<crate::span::Span>,
+) -> Option<Sexp> {
+    let member = dot_head_member(name)?;
+    if list.len() < 2 {
+        return None;
+    }
+    let mut rewritten: Vector<Sexp> = Vector::new();
+    rewritten.push_back(Sexp::Symbol(".".into(), span));
+    rewritten.push_back(list[1].clone());
+    let mut call: Vector<Sexp> = Vector::new();
+    call.push_back(Sexp::Symbol(member.to_string(), span));
+    for item in list.iter().skip(2) {
+        call.push_back(item.clone());
+    }
+    rewritten.push_back(Sexp::List(call, span));
+    Some(Sexp::List(rewritten, span))
+}
+
+/// ADR-087 D6: the `a.b.c` dot-chain symbol's segments. A dotted symbol
+/// that is neither dot-initial (the selector face) nor slashed (a
+/// module-qualified name keeps `demo.math/run` and `#'_/debounce` on the
+/// module faces), with no empty segment, splits into the chain members.
+/// Numbers never reach here — the reader lexes `1.5` as a number — and
+/// quoted data never does (quote keeps the symbol a symbol).
+pub fn dot_chain_segments(name: &str) -> Option<Vec<&str>> {
+    if name.contains('/')
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains("..")
+    {
+        return None;
+    }
+    let segments: Vec<&str> = name.split('.').collect();
+    if segments.len() < 2 || segments.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(segments)
+}
+
+/// ADR-087 D6: the node-level head rewrite `(a.b.c x y)` →
+/// `(. a b (c x y))`. The receiver chain evaluates once and the last
+/// member stays a method call, so its `this` binding is the object the
+/// chain read it from. Spans ride the original forms, so quote and the
+/// formatter keep the source spelling.
+pub fn dot_chain_head_rewrite(
+    name: &str,
+    list: &Vector<Sexp>,
+    span: Option<crate::span::Span>,
+) -> Option<Sexp> {
+    let segments = dot_chain_segments(name)?;
+    let mut rewritten: Vector<Sexp> = Vector::new();
+    rewritten.push_back(Sexp::Symbol(".".into(), span));
+    for segment in &segments[..segments.len() - 1] {
+        rewritten.push_back(Sexp::Symbol((*segment).to_string(), span));
+    }
+    let mut call: Vector<Sexp> = Vector::new();
+    call.push_back(Sexp::Symbol(
+        segments[segments.len() - 1].to_string(),
+        span,
+    ));
+    for item in list.iter().skip(1) {
+        call.push_back(item.clone());
+    }
+    rewritten.push_back(Sexp::List(call, span));
+    Some(Sexp::List(rewritten, span))
+}
+
+/// ADR-087 D6: the value-position rewrite `a.b.c` → `(. a b c)` — the
+/// same chain the explicit spelling evaluates, one evaluation per
+/// receiver step through the mechanism macro's gensym lets.
+pub fn dot_chain_value_rewrite(
+    name: &str,
+    span: Option<crate::span::Span>,
+) -> Option<Sexp> {
+    let segments = dot_chain_segments(name)?;
+    let mut rewritten: Vector<Sexp> = Vector::new();
+    rewritten.push_back(Sexp::Symbol(".".into(), span));
+    for segment in segments {
+        rewritten.push_back(Sexp::Symbol(segment.to_string(), span));
+    }
+    Some(Sexp::List(rewritten, span))
+}
+
 /// Apply a macro directly from the macro value (for computed-expression macros).
 /// Same as apply_macro but exposed with a clearer name for the computed-macro path.
 pub fn apply_macro_for_value(
@@ -103,6 +217,11 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::String(s) => Ok(Sexp::String(s.clone(), None)),
         Value::Symbol(s) => Ok(Sexp::Symbol(s.clone(), None)),
         Value::Keyword(k) => Ok(Sexp::Keyword(k.clone(), None)),
+        // ADR-087 定义处卫生: a published ref value lowers to its marker
+        // spelling as a PLAIN symbol — deliberately lossy. Re-entering
+        // the spelling through `eval` is refused at every resolution
+        // seam; only a hygiene-lowered `Sexp::DsRef` resolves the lane.
+        Value::DsRef(key) => Ok(Sexp::Symbol(key.clone(), None)),
         Value::List(l, _) => {
             let mut new_list = Vector::new();
             for item in l.iter() {
@@ -627,25 +746,21 @@ fn expand_template_scoped(
                             let pattern_item = &items[i];
                             if let Sexp::Symbol(var_name, _) = pattern_item {
                                 // Find all bindings for this variable (from ellipsis matching)
-                                let vals: Vec<&Sexp> = bindings
+                                let vals = bindings
                                     .iter()
                                     .filter(|(k, _)| k == var_name)
-                                    .map(|(_, v)| v)
-                                    .collect();
+                                    .map(|(_, v)| v);
                                 for val in vals {
-                                    // Repeated segments are matched caller data;
-                                    // expand with a fresh scope so template
-                                    // binders do not leak into them.
-                                    // ponytail: a caller symbol colliding with a
-                                    // template binder name can still be renamed;
-                                    // upgrade path is a marked-identifier pass.
-                                    result.push_back(expand_template_scoped(
-                                        val,
-                                        bindings,
-                                        literals,
-                                        hygiene_map,
-                                        &mut Vec::new(),
-                                    ));
+                                    // Repeated segments are matched caller
+                                    // data: splice verbatim. Caller input
+                                    // contains no pattern variables, so
+                                    // re-expanding it here would only
+                                    // corrupt it — a caller symbol sharing a
+                                    // pattern-variable name (e.g. the x of
+                                    // (->> xs (map #'inc) (map (fn [x] …))))
+                                    // was substituted with the bound value,
+                                    // and caller binders were renamed.
+                                    result.push_back(val.clone());
                                 }
                             }
                             i += 2; // skip var and ...
@@ -918,5 +1033,17 @@ mod tests {
             .err()
             .expect("(eq2 5 6) must not match");
         assert!(format!("{err}").contains("no matching syntax-rules clause"));
+    }
+
+    #[test]
+    fn test_syntax_rules_ellipsis_splices_caller_data_verbatim() {
+        // The repeated segment is matched caller data: it keeps its own
+        // spelling, even when it collides with the pattern variable's
+        // name. Re-walking it with the bindings in scope substituted the
+        // caller's x with the bound value.
+        let rules = read("(syntax-rules () ((m x rest ...) (list x rest ...)))");
+        let args = read("1 (fn [x] (* x x))");
+        let expanded = expand_syntax_rules(&rules[0], &args).unwrap();
+        assert_eq!(expanded.to_string(), "(list 1 (fn [x] (* x x)))");
     }
 }

@@ -5,13 +5,24 @@
 #+FUNCTIONS: defpackage in-package intern find-package current-package
 
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defpackage :demo :export (:run))
 (find-package :demo)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+#<package :demo>
+#+END_EXAMPLE
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+(defpackage :demo :export (:run))
 (in-package :demo)
 (current-package)
 (intern (quote helper))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+helper
+#+END_EXAMPLE

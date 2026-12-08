@@ -5,48 +5,102 @@
 #+FUNCTIONS: def defun fn let let* set!
 
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def the-answer 42)
 (defun square [x] (* x x))
 (square the-answer)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1764
+#+END_EXAMPLE
 
 =fn= 是匿名函数；=let= 并行绑定（init 看外层，ADR-051），顺序依赖用 =let*=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def outer-x 10)
 (let ((x 2) (y outer-x)) (+ x y))               ;; 并行：y 的 init 看外层 → 12
 (let* ((a 1) (b (inc a)) (c (inc b))) [a b c])  ;; 顺序：[1 2 3]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[1 2 3]
+#+END_EXAMPLE
 
 可变参数 =& rest=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun greet [name & titles]
   (str "hi " name " " (if (nil? titles) "" titles)))
 (greet "Ada" :dr)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+"hi Ada (:dr)"
+#+END_EXAMPLE
 
 =set!= 重绑定已存在的名字。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def counter 0)
 (set! counter (+ counter 1))
 counter
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1
+#+END_EXAMPLE
+
+=defn= 是 =defun= 的永久同义拼写，同写*函数槽*；把命名函数当值传递写 =#'name=。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defn add (a b) (+ a b))
+(map #'add [1 2] [10 20])
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(11 22)
+#+END_EXAMPLE
+
+调用头只查函数槽、不回退值槽：值绑定必须经 =funcall= 显式调用。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(def x :value)
+(x)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: head 'x' names no function: a value binding of 'x' exists — call it explicitly with (funcall x ...) at line 2, col 1
+#+END_EXAMPLE
 
 * 多 arity 子句
 
 =fn= / =defun= 的参数表可以是多个子句 =( [params] body… )…=：按源顺序首匹配——精确子句要求实参个数相等，=& rest= 子句要求不小于。零匹配发出条件 =no-matching-arity=（payload 为期望 arity 向量与实参个数），可被 =with-handlers= 捕获。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun pair ([x] [x x]) ([x y] [x y]))
 [(pair 1) (pair 1 2)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[[1 1] [1 2]]
+#+END_EXAMPLE
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ((fn ([& args] (count args)) ([x y] :two)) 1 2)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+2
+#+END_EXAMPLE
 
 决策：=defmacro= 与 =defmethod= 保持严格单 arity 符号参数——多子句/解构参数显式拒绝。
 
@@ -54,14 +108,24 @@ counter
 
 =let= / =let*= 与 fn/defun 参数支持模式绑定，可任意嵌套：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (let [[a b & rest :as all] [1 2 3 4]]
   [a b rest all])
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[1 2 (3 4) [1 2 3 4]]
+#+END_EXAMPLE
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (let [{:keys [name] :as u} {:name "zio"}]
   [name u])
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["zio" {:name "zio"}]
+#+END_EXAMPLE
 
 向量模式语义：=rest= 恒为 list（与 =& rest= 一致）；元素不足报 =index out of bounds=；多余元素丢弃。map 模式当前支持 =:keys= 与 =:as=；=:strs= / =:syms= / =:or= 显式拒绝（留作后续）。=loop= 保持严格符号绑定（=recur= 不能重绑 pattern）。

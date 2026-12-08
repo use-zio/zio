@@ -95,7 +95,7 @@ fn bundled_image_app_keeps_restored_state() {
         .arg(&image)
         .args(["--target", "native", "-o"])
         .arg(&app)
-        .args(["--entry", "((get root-0 :bump))"])
+        .args(["--entry", "(funcall (get root-0 :bump))"])
         .output()
         .expect("build runs");
     assert!(
@@ -270,7 +270,7 @@ fn wasi_image_entry_keeps_restored_state() {
         .expect("save runs");
     assert!(save.status.success());
     let app = work.join("img.wasm");
-    let build = build_wasi(&image, &app, Some("((get root-0 :bump))"));
+    let build = build_wasi(&image, &app, Some("(funcall (get root-0 :bump))"));
     assert!(
         build.status.success(),
         "wasi image build failed: {}",

@@ -29,6 +29,11 @@ pub enum ReaderError {
     /// reader refuses instead of silently eating the rest of the source.
     #[error("unterminated block comment")]
     UnterminatedBlockComment,
+    /// ADR-090: a raw foreign/DSL block (`#tag<…>#`) that reached EOF
+    /// without its symmetric closer. Typed, like the unterminated block
+    /// comment, so the rest of the source is never silently eaten.
+    #[error("unterminated raw foreign block")]
+    UnterminatedRawBlock,
     /// ADR-053: the dot of `(a . b)` arrived with no form before it.
     #[error("dotted pair needs at least one form before the dot")]
     NothingBeforeDot,
@@ -135,9 +140,28 @@ impl std::fmt::Display for SpanContext {
     }
 }
 
+/// The wire shape a projected condition's `:span` slot carries (R-ERR-08/09:
+/// 位置归 =:span=): the same map the syntax layer's provenance uses
+/// (`:source :start :end :line :col`), with a missing span staying `nil` —
+/// the projection never invents a position. The message carries NO location
+/// suffix; this map is the only place a catch handler reads one from.
+pub(crate) fn condition_span_value(span: Option<Span>) -> Value {
+    let Some(span) = span else {
+        return Value::Nil;
+    };
+    let mut map = im::HashMap::new();
+    map.insert(Value::Keyword("source".into()), Value::Integer(span.source_id.0 as i64));
+    map.insert(Value::Keyword("start".into()), Value::Integer(span.start.0 as i64));
+    map.insert(Value::Keyword("end".into()), Value::Integer(span.end.0 as i64));
+    map.insert(Value::Keyword("line".into()), Value::Integer(span.line as i64));
+    map.insert(Value::Keyword("col".into()), Value::Integer(span.col as i64));
+    Value::Map(map)
+}
+
 /// Closed set of the fine-grained S1 handle/effect compiler diagnostics
-/// (P1-7). The category is part of the typed error envelope, not only a
-/// prefix embedded in its message; catch/error objects can therefore expose
+/// (P1-7) and the ADR-093 §3/§4 declaration-pass diagnostics. The
+/// category is part of the typed error envelope, not only a prefix
+/// embedded in its message; catch/error objects can therefore expose
 /// the exact stable category name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompilerDiagnosticKind {
@@ -146,6 +170,21 @@ pub enum CompilerDiagnosticKind {
     InvalidHandleOption,
     UnsupportedHandleOption,
     InvalidEffectParameters,
+    /// ADR-093 §3: a malformed `declare` clause, a clause illegal in
+    /// its position, a misplaced or mid-body `declare`, or a body left
+    /// without an executable expression after its declares.
+    InvalidDeclareClause,
+    /// ADR-093 §3.2: the same function (or name) declared with two
+    /// different signatures / types / effect sets — never a silent
+    /// override.
+    DeclareConflict,
+    /// ADR-093 §4.3: a call or `perform` inside a body with an explicit
+    /// closed `:effects` set whose (open or out-of-set) effects are not
+    /// provably covered.
+    OpenEffectCall,
+    /// ADR-093 §4.1: under `typecheck :strict`, an exported function
+    /// without a signature declaration.
+    UndeclaredExport,
 }
 
 impl CompilerDiagnosticKind {
@@ -156,6 +195,10 @@ impl CompilerDiagnosticKind {
             Self::InvalidHandleOption => "invalid-handle-option",
             Self::UnsupportedHandleOption => "unsupported-handle-option",
             Self::InvalidEffectParameters => "invalid-effect-parameters",
+            Self::InvalidDeclareClause => "invalid-declare-clause",
+            Self::DeclareConflict => "declare-conflict",
+            Self::OpenEffectCall => "open-effect-call",
+            Self::UndeclaredExport => "undeclared-export",
         }
     }
 }
@@ -223,6 +266,20 @@ pub enum EvalError {
     /// 到它时按 ADR-043 S1 边界拒绝 — 那里的嵌套 run_loop 无法到达
     /// handle exit. 与 `ParkEffect` 同样的装箱纪律 (result_large_err).
     PerformRequest(Box<PerformRequest>),
+    /// ADR-088 §3: `resume-with` — the native body has no VM state, so
+    /// the request rides the error channel to the nearest VM call site
+    /// (the same face `#'perform` uses), which runs the gate stack,
+    /// captures the caller's rest as the pending target, and raises the
+    /// transfer whose slice carries the thunk. Same boxing discipline as
+    /// `PerformRequest` (result_large_err).
+    ResumeWithRequest {
+        continuation: Box<crate::vm::engine::Continuation>,
+        /// ADR-088 §3: the mutually exclusive delivery — the `resume-with`
+        /// zero-arg thunk or the UNCONVERTED `throw-to` payload the resume
+        /// point's dispatch owns.
+        delivery: Box<crate::vm::engine::ResumeDelivery>,
+        span: SpanContext,
+    },
     /// P0-5 ②: Gate 3 归属诊断 — 续体所属的 run 已退出后的调用. 独立
     /// 类型化类别 (不再是裸 custom), 独立于 ContinuationEscape 例外位.
     EffectContinuationWrongRun {
@@ -316,6 +373,16 @@ pub enum EvalError {
         got: String,
         span: SpanContext,
     },
+    /// ADR-093 L1: a value failed a first-class type-descriptor check
+    /// (`check-type` / `the` / slot `:type` writes). Like `TypeError` but
+    /// with a dynamic expected description (the rendered descriptor), so
+    /// it cannot reuse the `&'static str` field. Same catch category:
+    /// `type-error`.
+    TypeCheck {
+        expected: String,
+        got: String,
+        span: SpanContext,
+    },
     DivisionByZero {
         span: SpanContext,
     },
@@ -332,6 +399,59 @@ pub enum EvalError {
     /// the program did not do anything wrong, and a retry is legitimate.
     Cancelled {
         fuel_spent: u64,
+        span: SpanContext,
+    },
+    /// A scheduler fiber was cancelled while parked (ADR-088 §5.1, ADR-091
+    /// §3.3): the cancellation unwind runs the suspended activation's
+    /// extents innermost-first. Not a program error and not catchable —
+    /// legacy catch tables and restart cases pop past it, conditions never
+    /// see it — so a harvested fiber cannot resume past its cancellation.
+    FiberCancelled {
+        reason: String,
+        span: SpanContext,
+    },
+    /// A cleanup tried to SUSPEND while a cancellation unwind was closing
+    /// the suspended activation's extents (ADR-088 §5.1): a park, a
+    /// sleep, a yield or a deref of an undelivered future. The freeze
+    /// would carry the half-unwound state (the remaining extents
+    /// included) out of the unwind machinery inside the error and drop
+    /// it, so the suspension is refused AT THE PERFORM POINT — before
+    /// any take-down, before any registration. The refusal is a
+    /// catchable program error: the cleanup may handle it, and the
+    /// unwind keeps closing the remaining extents. Typed, so the
+    /// refusal is not a generic failure: `{:type :cleanup-suspension-refused}`.
+    CleanupSuspensionRefused {
+        op: String,
+        span: SpanContext,
+    },
+    /// A continuation tried to RE-ENTER an exclusive-resource extent
+    /// whose resource was already released (ADR-088 §5.1, ADR-091 §2.3):
+    /// the extent's `:cleanup :once` discharge already ran, and the
+    /// `:reentry :deny` policy refuses the re-entry at the boundary
+    /// BEFORE any hook or resource side effect happens — the extent's
+    /// `before` hook never runs, the released resource is never touched
+    /// again. Typed, so the refusal is not a generic failure:
+    /// `{:type :continuation-reentered-released-resource}`.
+    ReleasedResourceReentered {
+        span: SpanContext,
+    },
+    /// A resume was attempted on an abortive effect handle (ADR-088 §2 /
+    /// R-ERR-09): an `error` delivery's handle, or the legacy
+    /// `zio/error` symbol's. The refusal runs at either invoke face
+    /// BEFORE anything is captured or consumed — fetching `#'resume`
+    /// without invoking it is silent. Typed, so the refusal is not a
+    /// generic failure: `{:type :effect-cannot-resume}`.
+    EffectCannotResume {
+        span: SpanContext,
+    },
+    /// A `%with-extent` install declared an illegal policy combination
+    /// (ADR-088 §5.1: `:cleanup :each-exit` with `:reentry :deny`). The
+    /// refusal happens at the open instruction, before the frame is
+    /// installed and before the body or any hook runs. Typed, so the
+    /// rejection is not a generic failure:
+    /// `{:type :invalid-extent-option-combination}`.
+    InvalidExtentOptionCombination {
+        detail: String,
         span: SpanContext,
     },
     /// A capability-gated host call was refused (harness contract
@@ -465,16 +585,56 @@ pub struct ParkedEffect {
     pub deadline: Option<std::time::Instant>,
     pub args: Vector<Value>,
     pub span: SpanContext,
+    /// ADR-092 L0: true only for the VM's soft reduction yield. The
+    /// driver reads this TYPED flag — never the op string — to tell the
+    /// yield from a park, so a user or host label that happens to spell
+    /// the internal op name still books an ordinary park.
+    pub(crate) reduction_yield: bool,
+}
+
+/// ADR-088 §2: the internal delivery mode riding an instance request.
+/// `signal` and `error` reuse the ONE instance dispatch (the same
+/// selection walk, clause faces, and resume machinery as `perform`) and
+/// differ only in this mode, so the request — never the op's spelling —
+/// decides the delivery contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryMode {
+    /// Ordinary `perform`: unmatched falls through the scheduler and the
+    /// root-IO consult, then refuses `unhandled-effect`; matched requests
+    /// are resumable — even when the instance's class is under the
+    /// kernel `Error` root.
+    Perform,
+    /// `signal`: unmatched delivers `nil` at the signal point and the
+    /// dynamic range continues (no scheduler, no consult, no refusal);
+    /// matched requests are resumable like `perform`.
+    Signal,
+    /// `error`: the instance is abortive — a matched request's slice is
+    /// recorded non-resumable, so a resume attempt at either invoke face
+    /// reports `effect-cannot-resume` (fetching `#'resume` without
+    /// invoking it is silent); unmatched propagates the original
+    /// instance as a typed error.
+    Error,
 }
 
 /// The payload of a `perform` invocation through the function slot
-/// (`#'perform` / `funcall` / `apply`). The nearest VM call site converts
-/// it into the same dispatch the `Perform` instruction runs.
+/// (`#'perform` / `funcall` / `apply`, and now the `signal` / `error`
+/// instance faces). The nearest VM call site converts it into the same
+/// dispatch the `Perform` instruction runs, honoring the delivery mode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerformRequest {
     pub op: Value,
     pub args: Vec<Value>,
     pub span: SpanContext,
+    /// ADR-088 §2: the delivery mode above. The root-IO reperform and
+    /// the `#'perform` function face both preserve it — the mode rides
+    /// the request, so a re-raised instance keeps its delivery contract.
+    pub mode: DeliveryMode,
+    /// ADR-091 §3.1: set ONLY by the root IO consult's synthetic
+    /// re-perform thunk — the trusted internal request telling the
+    /// nearest VM call site to mark the freshly installed consult prompt
+    /// (`is_root_io_consult`). Ordinary `perform` requests never set it,
+    /// so a user prompt can never be mistaken for the consult's.
+    pub root_consult: bool,
 }
 
 /// Shared tail of every `EvalError::Display` arm that reports a span:
@@ -549,6 +709,10 @@ impl std::fmt::Display for EvalError {
             PerformRequest(_) => write!(
                 f,
                 "internal: perform request escaped the VM call site without a dispatch"
+            ),
+            ResumeWithRequest { .. } => write!(
+                f,
+                "internal: resume-with request escaped the VM call site without a dispatch"
             ),
             EffectContinuationWrongRun { detail, span: ctx } => with_loc(
                 f,
@@ -656,6 +820,15 @@ impl std::fmt::Display for EvalError {
                 format_args!("type error: expected {expected}, got {got}"),
                 ctx,
             ),
+            TypeCheck {
+                expected,
+                got,
+                span: ctx,
+            } => with_loc(
+                f,
+                format_args!("type error: expected {expected}, got {got}"),
+                ctx,
+            ),
             DivisionByZero { span: ctx } => with_loc(f, format_args!("division by zero"), ctx),
             InvalidForm(msg, ctx) => with_loc(f, format_args!("invalid form: {msg}"), ctx),
             MacroError(msg, ctx) => with_loc(f, format_args!("macro error: {msg}"), ctx),
@@ -671,6 +844,35 @@ impl std::fmt::Display for EvalError {
             } => with_loc(
                 f,
                 format_args!("run cancelled after {fuel_spent} evaluation steps"),
+                ctx,
+            ),
+            FiberCancelled { reason, span: ctx } => {
+                with_loc(f, format_args!("fiber cancelled: {reason}"), ctx)
+            }
+            CleanupSuspensionRefused { op, span: ctx } => with_loc(
+                f,
+                format_args!(
+                    "cleanup-suspension-refused: a cleanup cannot suspend during a cancellation unwind ('{op}')"
+                ),
+                ctx,
+            ),
+            EffectCannotResume { span: ctx } => with_loc(
+                f,
+                format_args!(
+                    "effect-cannot-resume: this handle is abortive — the request was delivered with the non-resumable mode"
+                ),
+                ctx,
+            ),
+            ReleasedResourceReentered { span: ctx } => with_loc(
+                f,
+                format_args!(
+                    "continuation-reentered-released-resource: a continuation tried to re-enter an exclusive resource extent whose resource was already released"
+                ),
+                ctx,
+            ),
+            InvalidExtentOptionCombination { detail, span: ctx } => with_loc(
+                f,
+                format_args!("invalid-extent-option-combination: {detail}"),
                 ctx,
             ),
             CapabilityDenied {
@@ -698,7 +900,11 @@ impl std::fmt::Display for EvalError {
                             write!(f, " {p}")?;
                         }
                     }
-                    _ => with_loc(f, format_args!("<invalid condition>"), ctx)?,
+                    _ => with_loc(
+                        f,
+                        format_args!("{}", crate::zos::object::value_short(condition)),
+                        ctx,
+                    )?,
                 }
                 Ok(())
             }
@@ -762,6 +968,16 @@ impl EvalError {
             span: SpanContext::DUMMY,
         }
     }
+    /// ADR-093 L1: dynamic-expected counterpart of [`EvalError::type_error`]
+    /// for first-class type descriptors.
+    pub fn type_check_error(expected: impl Into<String>, got: impl AsRef<str>) -> Self {
+        EvalError::TypeCheck {
+            expected: expected.into(),
+            got: got.as_ref().to_string(),
+            span: SpanContext::DUMMY,
+        }
+    }
+
 
     pub fn symbol_not_found(name: impl Into<String>) -> Self {
         EvalError::SymbolNotFound(name.into(), SpanContext::DUMMY)
@@ -934,6 +1150,52 @@ impl EvalError {
             span: SpanContext::DUMMY,
         }
     }
+    /// A parked scheduler fiber was cancelled (ADR-088 §5.1): the
+    /// cancellation unwind delivers this error through the suspended
+    /// activation's extents.
+    pub fn fiber_cancelled(reason: impl Into<String>) -> Self {
+        EvalError::FiberCancelled {
+            reason: reason.into(),
+            span: SpanContext::DUMMY,
+        }
+    }
+    /// A cleanup tried to suspend during a cancellation unwind (ADR-088
+    /// §5.1): the suspension is refused at the perform point, before any
+    /// take-down. `op` names the refused op.
+    pub fn cleanup_suspension_refused(op: &str) -> Self {
+        EvalError::CleanupSuspensionRefused {
+            op: op.to_string(),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// A resume was attempted on an abortive effect handle (ADR-088 §2 /
+    /// R-ERR-09). The refusal happens at either invoke face, before any
+    /// capture consumption.
+    pub fn effect_cannot_resume() -> Self {
+        EvalError::EffectCannotResume {
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// A continuation tried to re-enter an exclusive-resource extent
+    /// whose resource was already released (ADR-088 §5.1, ADR-091 §2.3).
+    /// The refusal happens at the boundary, before any hook runs.
+    pub fn released_resource_reentered() -> Self {
+        EvalError::ReleasedResourceReentered {
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// A `%with-extent` install declared an illegal policy combination
+    /// (ADR-088 §5.1): `:cleanup :each-exit` with `:reentry :deny`. The
+    /// refusal happens at the open instruction, before install.
+    pub fn invalid_extent_option_combination(detail: impl Into<String>) -> Self {
+        EvalError::InvalidExtentOptionCombination {
+            detail: detail.into(),
+            span: SpanContext::DUMMY,
+        }
+    }
 
     /// A capability-gated host call was refused (harness contract
     /// §10/§12). `cap` names the missing bit, e.g. "FileRead".
@@ -1013,6 +1275,37 @@ impl EvalError {
         }
     }
 
+    /// ADR-088 §3: `resume-with` — the native raises the evaluated thunk
+    /// with its target continuation; the nearest VM call site converts
+    /// it into the gated transfer (the same conversion face as
+    /// `PerformRequest`).
+    pub(crate) fn resume_with_request(
+        continuation: crate::vm::engine::Continuation,
+        thunk: Value,
+    ) -> Self {
+        EvalError::ResumeWithRequest {
+            continuation: Box::new(continuation),
+            delivery: Box::new(crate::vm::engine::ResumeDelivery::Thunk(thunk)),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-088 §3: `throw-to` — the thrown value rides the same request
+    /// channel UNCONVERTED; the resume point's dispatch owns the
+    /// `do_error_fn` conversion (legacy message → custom, kernel Error
+    /// instance → the ONE class dispatch with the abortive mode,
+    /// non-Error kernel-Effect instance → typed refusal).
+    pub(crate) fn throw_to_request(
+        continuation: crate::vm::engine::Continuation,
+        thrown: Value,
+    ) -> Self {
+        EvalError::ResumeWithRequest {
+            continuation: Box::new(continuation),
+            delivery: Box::new(crate::vm::engine::ResumeDelivery::Throw(thrown)),
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// ADR-043 S1: no dynamic handler clause matched the performed op.
     /// Raised from the VM dispatch arm, which carries no span context —
     /// the same convention as the other exec-arm refusals.
@@ -1034,9 +1327,26 @@ impl EvalError {
             deadline,
             args,
             span: SpanContext::DUMMY,
+            reduction_yield: false,
         }))
     }
 
+    /// ADR-092 L0: the VM's soft reduction yield at a safe point (a
+    /// function call or a loop back edge). NOT a user park: the op is
+    /// never registered, so a user `perform` of any same-named label
+    /// still raises UnhandledEffect (or books a true park), and the
+    /// driver tells the yield from a park by this typed flag alone.
+    /// Freeze semantics — no handler dispatch, no cleanup, no wind.
+    pub(crate) fn reduction_yield(slice: crate::vm::engine::Continuation) -> Self {
+        EvalError::ParkEffect(Box::new(ParkedEffect {
+            slice: Box::new(slice),
+            op: String::new(),
+            deadline: None,
+            args: Vector::new(),
+            span: SpanContext::DUMMY,
+            reduction_yield: true,
+        }))
+    }
     /// Internal control transfer for a host pause (WP-06 slice 3).
     pub(crate) fn paused(state: crate::vm::engine::PausedRunState) -> Self {
         EvalError::Paused {
@@ -1099,10 +1409,16 @@ impl EvalError {
             | WrongArgCountRange { span, .. }
             | IndexOutOfBounds { span, .. }
             | TypeError { span, .. }
+            | TypeCheck { span, .. }
             | DivisionByZero { span }
             | RecurNotTail { span }
             | RecurWithoutLoop { span }
             | Cancelled { span, .. }
+            | FiberCancelled { span, .. }
+            | CleanupSuspensionRefused { span, .. }
+            | EffectCannotResume { span }
+            | ReleasedResourceReentered { span, .. }
+            | InvalidExtentOptionCombination { span, .. }
             | CapabilityDenied { span, .. }
             | ContinuationBarrier { span, .. }
             | TimedOut { span, .. }
@@ -1117,9 +1433,84 @@ impl EvalError {
             | Cffi { span, .. } => span,
             FuturePark { span, .. } | FutureDeadlock { span, .. } => span,
             PerformRequest(p) => &p.span,
+            ResumeWithRequest { span, .. } => span,
             EffectContinuationWrongRun { span, .. }
             | EffectContinuationWrongFiber { span, .. }
             | CompilerDiagnostic { span, .. } => span,
+        }
+    }
+
+    /// Whether this error may enter a LANGUAGE capture at all (ADR-087
+    /// 决定 2 / R-ERR-09). The closed excluded set is exactly the errors
+    /// that are NOT program failures riding the error channel to a
+    /// language-visible face:
+    ///
+    /// - internal control transfers (`RestartRequested`,
+    ///   `ContinuationTransfer`, `PerformRequest`, `ResumeWithRequest`) —
+    ///   the VM's own dispatch machinery consumes these; intercepting
+    ///   one would swallow a transfer in flight;
+    /// - termination envelopes (`Cancelled`, `FiberCancelled`) — the
+    ///   program did nothing wrong; catch tables and restart cases pop
+    ///   past them by contract;
+    /// - pauses (`Paused`, `ParkEffect`, `FuturePark`) — suspension
+    ///   requests, not errors: no cleanup runs, no handler fires;
+    /// - budgets (`TimedOut`) and the harness boundary (`LoadError`,
+    ///   which surfaces before any program code can catch anything).
+    ///
+    /// A caller that projects with [`EvalError::condition_message`] /
+    /// `zos::class::project_error_condition` keeps the original
+    /// `EvalError` for every `false` here — legacy report surfaces and
+    /// unmatched-display still render it through `Display`.
+    pub(crate) fn is_language_catchable(&self) -> bool {
+        !matches!(
+            self,
+            Self::RestartRequested { .. }
+                | Self::ContinuationTransfer { .. }
+                | Self::PerformRequest(_)
+                | Self::ResumeWithRequest { .. }
+                | Self::Cancelled { .. }
+                | Self::FiberCancelled { .. }
+                | Self::Paused { .. }
+                | Self::ParkEffect(_)
+                | Self::FuturePark { .. }
+                | Self::TimedOut { .. }
+                | Self::LoadError(..)
+        )
+    }
+
+    /// The plain-text condition message a projected condition instance
+    /// carries in its `:message` slot (ADR-087 决定 2 / R-ERR-08: the
+    /// message is 纯文本 — no debug quotes on a message string, and the
+    /// ` at line X, col Y` location suffix belongs to `:span`, not to
+    /// the message).
+    ///
+    /// The original `EvalError` is never altered: legacy report surfaces
+    /// and the unmatched-catch display keep rendering it through
+    /// `Display`, which still appends the location.
+    pub(crate) fn condition_message(&self) -> String {
+        // The uncaught-condition face keeps its structured data apart:
+        // the NAME is the message (the payload list rides `:data`), and
+        // a real kernel `Error` instance projects as itself — the
+        // short rendering here only serves diagnostics.
+        if let Self::Condition { condition, .. } = self {
+            return match &**condition {
+                Value::Condition(legacy) => legacy.name.clone(),
+                other => crate::zos::object::value_short(other),
+            };
+        }
+        let text = self.to_string();
+        let location = self.span_context().location();
+        if location.is_empty() {
+            return text;
+        }
+        // Every `with_loc` arm ends Display's output with exactly the
+        // suffix `SpanContext::location` renders from the same span, so
+        // stripping it recovers the message body verbatim; an arm that
+        // did not append it (e.g. the folded-cleanup Display) fails the
+        // strip and keeps its full text.
+        match text.strip_suffix(&location) {
+            Some(body) => body.to_string(),
+            None => text,
         }
     }
 
@@ -1212,6 +1603,12 @@ impl EvalError {
                 // before any user-visible surface. No span re-dress.
                 self
             }
+            Self::ResumeWithRequest { .. } => {
+                // Internal channel: the nearest VM call site converts it
+                // before any user-visible surface. No span re-dress.
+                self
+            }
+            Self::EffectCannotResume { .. } => self,
             Self::EffectContinuationWrongRun { detail, .. } => {
                 Self::EffectContinuationWrongRun { detail, span: ctx }
             }
@@ -1265,6 +1662,11 @@ impl EvalError {
                 got,
                 span: ctx,
             },
+            Self::TypeCheck { expected, got, .. } => Self::TypeCheck {
+                expected,
+                got,
+                span: ctx,
+            },
             Self::DivisionByZero { .. } => Self::DivisionByZero { span: ctx },
             Self::InvalidForm(s, _) => Self::InvalidForm(s, ctx),
             Self::MacroError(s, _) => Self::MacroError(s, ctx),
@@ -1274,6 +1676,14 @@ impl EvalError {
                 fuel_spent,
                 span: ctx,
             },
+            Self::FiberCancelled { reason, .. } => Self::FiberCancelled { reason, span: ctx },
+            Self::CleanupSuspensionRefused { op, .. } => {
+                Self::CleanupSuspensionRefused { op, span: ctx }
+            }
+            Self::ReleasedResourceReentered { .. } => Self::ReleasedResourceReentered { span: ctx },
+            Self::InvalidExtentOptionCombination { detail, .. } => {
+                Self::InvalidExtentOptionCombination { detail, span: ctx }
+            }
             Self::CapabilityDenied { capability, .. } => Self::CapabilityDenied {
                 capability,
                 span: ctx,
@@ -1394,10 +1804,15 @@ impl EvalError {
             | Self::WrongArgCountRange { span, .. }
             | Self::IndexOutOfBounds { span, .. }
             | Self::TypeError { span, .. }
+            | Self::TypeCheck { span, .. }
             | Self::DivisionByZero { span }
             | Self::RecurNotTail { span }
             | Self::RecurWithoutLoop { span }
             | Self::Cancelled { span, .. }
+            | Self::FiberCancelled { span, .. }
+            | Self::CleanupSuspensionRefused { span, .. }
+            | Self::ReleasedResourceReentered { span, .. }
+            | Self::InvalidExtentOptionCombination { span, .. }
             | Self::CapabilityDenied { span, .. }
             | Self::ContinuationBarrier { span, .. }
             | Self::TimedOut { span, .. }
@@ -1410,9 +1825,11 @@ impl EvalError {
             | Self::ReadOnlyPath { span, .. }
             | Self::QuotaExceeded { span, .. }
             | Self::EncodingError { span, .. }
-            | Self::Cffi { span, .. } => span,
+            | Self::Cffi { span, .. }
+            | Self::EffectCannotResume { span } => span,
             Self::FuturePark { span, .. } | Self::FutureDeadlock { span, .. } => span,
             Self::PerformRequest(p) => &p.span,
+            Self::ResumeWithRequest { span, .. } => span,
             Self::EffectContinuationWrongRun { span, .. }
             | Self::EffectContinuationWrongFiber { span, .. }
             | Self::CompilerDiagnostic { span, .. } => span,

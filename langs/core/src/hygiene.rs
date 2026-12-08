@@ -37,6 +37,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::EvalError;
+use crate::env::Env;
+use crate::gc::Gc;
+use crate::value::Value;
 use crate::sexp::Sexp;
 use crate::span::Span;
 
@@ -45,6 +48,47 @@ use crate::span::Span;
 /// route the two contracts apart. The head symbol carries the
 /// definition-site span wherever the creating face preserved one.
 pub const HYGIENIC_RULES_HEAD: &str = "defsyntax-rules";
+
+/// The private-spelling marker of the defsite lane (ADR-087 定义处卫生
+/// scoped route). Every lane key embeds it, and `,` terminates a lexer
+/// atom (it is the unquote prefix), so NO source spelling can carry it:
+/// a marker symbol can only exist as fabricated runtime data, and every
+/// resolution seam refuses one before any lookup. The lane itself is a
+/// separate env table plain resolution never consults, so the marker is
+/// display/refusal hardening, not the privacy mechanism.
+pub const DEFSITE_MARK: char = ',';
+
+/// Whether a spelling is a private defsite lane key.
+pub fn is_defsite_spelling(name: &str) -> bool {
+    name.contains(DEFSITE_MARK)
+}
+
+/// The typed refusal for a private spelling used as a public route:
+/// the lane key appears in published expansions (an honest display of
+/// what the expansion references), but it addresses a binding only
+/// through the scoped reference route.
+pub fn defsite_capture_conflict(name: &str) -> EvalError {
+    EvalError::custom(format!(
+        "private binding: {name} is a definition-site lane key, not a public name — it cannot be read, bound or exported"
+    ))
+}
+
+/// The typed refusal at binder seams (AST `def`/`defn`/`defun`/
+/// `flet`/`labels`/`let` binders, the meta env's `:set`/`:set-fn`
+/// writes, the meta `:begin-define` through `Env::begin_definition`):
+/// a lane key can never be BOUND by a user form. The key appears in
+/// published expansions as honest display data; binding it would be a
+/// silent shadow of the definition module's private binding — one of
+/// the three behaviors no ordinary import allows. Compiled faces
+/// refuse at the instruction guards (`Declare`/`SetGlobal`/`Define`/
+/// `DefineFn` in the VM engine); this helper is the interpreted faces'
+/// same contract, so every face raises the identical typed error.
+pub fn check_defsite_binder(name: &str, span: Option<Span>) -> Result<(), EvalError> {
+    if is_defsite_spelling(name) {
+        return Err(defsite_capture_conflict(name).with_opt_span(span));
+    }
+    Ok(())
+}
 
 /// How an identifier came into existence — the 绑定引入位/引用位
 /// distinction the binding analysis assigns.
@@ -58,8 +102,10 @@ pub enum IdentRole {
     /// this to `Binder`/`Use`; a free template reference stays
     /// `Template` and resolves at the call site.
     Template,
-    /// Introduced by a macro template in a binder position (绑定引入位:
-    /// the macro definition, recorded in `def_site`).
+    /// A definition-site reference the hygiene layer lowered to a
+    /// scoped route (`Sexp::DsRef` at lowering): resolves ONLY through
+    /// the defsite lane, never as a plain symbol.
+    Defsite,
     Binder,
     /// A template reference that the binding analysis paired with an
     /// introduced binder (引用位).
@@ -171,8 +217,22 @@ impl Session {
 /// `args` are the unevaluated call-site forms. Errors raised here carry
 /// the definition span — the ADR-061 rule that expansion-time failures
 /// attribute to the macro definition, while `defmacro` keeps attributing
-/// to the call site.
 pub fn expand_hygienic_rules(rules: &Sexp, args: &[Sexp]) -> Result<Sexp, EvalError> {
+    expand_hygienic_rules_in(rules, args, None)
+}
+
+/// [`expand_hygienic_rules`] with the macro's definition environment
+/// attached (ADR-087 定义处卫生): a template identifier the binding
+/// analysis leaves free — no introduced binder pairs it — names a
+/// binding of the DEFINITION env when that env owns it, and is lowered
+/// to the defsite operational spelling (see `resolve_defsite`). Free
+/// identifiers the definition env does not own keep the frozen legacy
+/// reading: a bare name resolved at the call site.
+pub fn expand_hygienic_rules_in(
+    rules: &Sexp,
+    args: &[Sexp],
+    def_env: Option<&Gc<Env>>,
+) -> Result<Sexp, EvalError> {
     let list = match rules {
         Sexp::List(l, _) => l,
         _ => return Err(macro_def_error("defsyntax rules must be a list form", None)),
@@ -260,6 +320,9 @@ pub fn expand_hygienic_rules(rules: &Sexp, args: &[Sexp]) -> Result<Sexp, EvalEr
         if crate::macros::match_pattern(pattern, &adjusted, &literals, &mut bindings) {
             let mut tree = build_tree(template, &bindings, &literals, &mut session);
             resolve_tree(&mut tree, &mut session);
+            if let Some(def_env) = def_env {
+                resolve_defsite(&mut tree, def_env);
+            }
             return lower(&tree);
         }
     }
@@ -410,22 +473,20 @@ fn build_items(
             .is_some_and(|s| matches!(s, Sexp::Symbol(t, _) if t == "..."));
         if next_is_ellipsis {
             // Repeat the preceding element per binding. Repeated
-            // segments hold caller data, so each repetition expands with
-            // nothing in scope — but caller data is opaque anyway; the
-            // fresh walk exists to keep nested template syntax from
-            // inheriting this position's structure.
+            // segments hold matched caller data: splice it verbatim as
+            // opaque caller subtrees, exactly like build_tree's normal
+            // capture branch. Re-walking the data with the bindings in
+            // scope would corrupt it — a caller symbol sharing a
+            // pattern-variable name (e.g. the x of
+            // (->> xs (map #'inc) (map (fn [x] …)))) was substituted
+            // with the bound value instead of kept.
             if let Sexp::Symbol(var, _) = &items[i] {
                 // Ellipsis repetition walks bindings in match order —
-                // the order the elements matched in.
-                let values: Vec<&Sexp> = bindings
-                    .iter()
-                    .filter(|(k, _)| k == var)
-                    .map(|(_, v)| v)
-                    .collect();
-                // An unbound variable under ellipsis contributes
-                // nothing — same reading the legacy walker had.
-                for value in &values {
-                    out.push(build_tree(value, bindings, literals, session));
+                // the order the elements matched in. A variable with no
+                // binding contributes nothing — same reading the legacy
+                // walker had.
+                for (_, value) in bindings.iter().filter(|(k, _)| k == var) {
+                    out.push(HNode::Caller(value.clone()));
                 }
             }
             i += 2;
@@ -650,6 +711,317 @@ fn introduce_binder(binder: &mut HNode, session: &mut Session, scope: &mut Scope
     }
 }
 
+// ── 2b. definition-site resolution (ADR-087 定义处卫生) ────────────
+
+/// One definition-site dependency a caller env must install when it
+/// imports the macro (the Loader 前置 of the require path): a free
+/// template identifier the definition env owns, its operational
+/// spelling, and the owned slots it occupies.
+pub struct DefsiteDep {
+    /// The template spelling the macro's free reference uses.
+    pub ident: String,
+    /// The opaque lane key the expander lowers the reference to.
+    pub operational: String,
+    /// Function-slot binding, when the definition env owns one.
+    pub fn_value: Option<Value>,
+    /// Value-slot binding, when the definition env owns one.
+    pub value: Option<Value>,
+}
+
+/// The opaque lane key of a definition-site reference: deterministic
+/// per (binding name, definition env), so repeated expansions mint the
+/// same key and the lane entry is registered once. The identity is the
+/// definition env's DURABLE module identity — the module display path
+/// stamped at registration — so a compiled artifact's `[:ds …]`
+/// reference survives a wire reload (fresh process, fresh env ids, same
+/// module name). An env without a module identity (a plain script)
+/// falls back to its process-internal id: same-process stability only,
+/// the same durability the pre-lane mirror spellings had.
+fn defsite_key(name: &str, def_env: &Gc<Env>) -> String {
+    format!("{name}{DEFSITE_MARK}ds-{}", def_env.defsite_identity())
+}
+
+/// The definition env's OWNED slots for `name` (function slot first,
+/// then value slot — dual-slot fidelity). `None` when the definition
+/// env owns nothing under this spelling: the reference is not a
+/// definition-site reference and keeps the frozen legacy reading (bare
+/// name, resolved at the call site). Only owned slots qualify — names
+/// inherited from outer scopes or the global root (builtins, core
+/// forms) stay call-site-resolved on every face.
+fn defsite_slots(name: &str, def_env: &Gc<Env>) -> Option<(Option<Value>, Option<Value>)> {
+    let fn_value = def_env.get_fn_owned(name);
+    let value = def_env.get_owned(name);
+    if fn_value.is_none() && value.is_none() {
+        None
+    } else {
+        Some((fn_value, value))
+    }
+}
+
+/// Bind a free template identifier to its definition-site binding:
+/// probe the owned slots and register them in the DEFINITION env's
+/// private lane under the opaque lane key — the same Gc values, so one
+/// ABI, no recompilation, and NO binding ever lands in any public
+/// namespace (`data`/`fns` stay untouched; the caller-side lane entries
+/// come from the require install). Plain symbol resolution never
+/// consults the lane, so the key is not a name anything user-reachable
+/// can resolve. Idempotent: an unchanged entry is not rewritten.
+/// Returns the lane key, or `None` when the definition env does not own
+/// the name.
+fn defsite_bind(name: &str, def_env: &Gc<Env>) -> Option<String> {
+    let (fn_value, value) = defsite_slots(name, def_env)?;
+    let key = defsite_key(name, def_env);
+    def_env.set_defsite(&key, fn_value, value);
+    Some(key)
+}
+
+/// Lower the tree's definition-site references: a template identifier
+/// the binding analysis left free (no introduced binder pairs it) whose
+/// name the definition env OWNS is a reference into the macro's
+/// definition world — lowered to a scoped route (`Sexp::DsRef` carrying
+/// the opaque lane key) so a consumer's same-name binding can never
+/// capture it and no published spelling can address the binding.
+/// depth rule the evaluator's own `quasi` applies (see [`QuasiDepth`]):
+/// a depth-1 `unquote`/`unquote-splicing` form is CODE the caller's
+/// evaluation runs, so its free identifiers ARE references.
+fn resolve_defsite(tree: &mut HNode, def_env: &Gc<Env>) {
+    resolve_defsite_at(tree, def_env, QuasiDepth::Code);
+}
+
+fn resolve_defsite_at(tree: &mut HNode, def_env: &Gc<Env>, depth: QuasiDepth) {
+    match tree {
+        HNode::Ident { name, ctx } => {
+            // Data positions (inside a quasiquote, outside an active
+            // unquote) hold literal symbols, never references.
+            if depth == QuasiDepth::Code
+                && ctx.role == IdentRole::Template
+                && name != "_"
+            {
+                if let Some(key) = defsite_bind(name, def_env) {
+                    *name = key;
+                    ctx.role = IdentRole::Defsite;
+                }
+            }
+        }
+        HNode::List(items) | HNode::Vector(items) => {
+            let head = match items.first() {
+                Some(HNode::Ident { name, .. }) => Some(name.as_str()),
+                _ => None,
+            };
+            match head.and_then(|h| quasi_split(h, items.len(), depth)) {
+                Some((skip, inner)) => {
+                    for item in items.iter_mut().skip(skip) {
+                        resolve_defsite_at(item, def_env, inner);
+                    }
+                }
+                None => {
+                    for item in items {
+                        resolve_defsite_at(item, def_env, depth);
+                    }
+                }
+            }
+        }
+        HNode::Map(pairs) => {
+            for (k, v) in pairs {
+                resolve_defsite_at(k, def_env, depth);
+                resolve_defsite_at(v, def_env, depth);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The quote/quasiquote state a template position walks under — the
+/// shared contract of the defsite pass and the free-ident collection,
+/// mirroring `quasi` in `special/data.rs` (what the caller's evaluation
+/// of the expansion will actually run):
+///
+/// - `quote` is opaque data at every depth;
+/// - inside `quasiquote`, a depth-1 `unquote`/`unquote-splicing` form is
+///   CODE — its inner form is evaluated/spliced, so template
+///   identifiers there are references, not data;
+/// - a deeper `unquote`/`unquote-splicing` is inactive: rebuilt
+///   literally, its inner form staying data at depth-1 (so a further
+///   unquote under an inactive one re-activates, exactly like
+///   `` `(a ,,(b)) `` evaluates);
+/// - a nested `quasiquote` increases depth.
+#[derive(Clone, Copy, PartialEq)]
+enum QuasiDepth {
+    /// Code position — template identifiers here are references.
+    Code,
+    /// Data position inside a quasiquote at this depth.
+    Data(u32),
+}
+
+/// How one form splits under the depth walker: `None` for an ordinary
+/// form (every item walks at `depth`), `Some((skip, inner))` when the
+/// head is a structural `quote`/`quasiquote`/`unquote` marker — the
+/// head stays verbatim and the remaining items walk at `inner`. `skip`
+/// covers the whole form for `quote` (fully opaque). Mirrors the
+/// `wrapping_form` dispatch of `quasi` in `special/data.rs`.
+fn quasi_split(head: &str, len: usize, depth: QuasiDepth) -> Option<(usize, QuasiDepth)> {
+    match (head, depth) {
+        ("quote", _) => Some((len, depth)),
+        ("quasiquote", QuasiDepth::Code) => Some((1, QuasiDepth::Data(1))),
+        ("quasiquote", QuasiDepth::Data(d)) => Some((1, QuasiDepth::Data(d + 1))),
+        ("unquote", QuasiDepth::Data(1)) | ("unquote-splicing", QuasiDepth::Data(1)) => {
+            Some((1, QuasiDepth::Code))
+        }
+        ("unquote", QuasiDepth::Data(d)) | ("unquote-splicing", QuasiDepth::Data(d)) => {
+            Some((1, QuasiDepth::Data(d - 1)))
+        }
+        // An unquote outside any quasiquote is a typed runtime error
+        // (special/data.rs) — the form never evaluates; the head stays
+        // structural and the inner form keeps the code reading so the
+        // free-ident collection stays complete.
+        ("unquote" | "unquote-splicing", QuasiDepth::Code) => Some((1, QuasiDepth::Code)),
+        _ => None,
+    }
+}
+
+/// Collect a pattern's own symbols — the superset of names a template
+/// of this clause may reference as pattern variables or introduced
+/// binders. Template identifiers inside this set are paired (or
+/// substituted) by the binding analysis, never free.
+fn pattern_symbols(pattern: &Sexp, literals: &[String], out: &mut Vec<String>) {
+    match pattern {
+        Sexp::Symbol(s, _) => {
+            if s != "_" && s != "..." && !literals.contains(s) && !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+            for item in items.iter() {
+                pattern_symbols(item, literals, out);
+            }
+        }
+        Sexp::Map(map, _) => {
+            for (k, v) in map.iter() {
+                pattern_symbols(k, literals, out);
+                pattern_symbols(v, literals, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collect a template's free identifiers: template symbols that are not
+/// literals, not the wildcard, not pattern-variable spellings, and not
+/// data under the [`QuasiDepth`] contract (quote opaque at every depth;
+/// a depth-1 `unquote`/`unquote-splicing` form IS code; deeper ones
+/// inactive). These are the candidates the require-install path
+/// resolves against the definition env — the same reading
+/// `resolve_defsite` applies when the expander lowers a call.
+fn template_free_idents(
+    template: &Sexp,
+    literals: &[String],
+    pattern_syms: &[String],
+    out: &mut Vec<String>,
+) {
+    template_free_idents_at(template, literals, pattern_syms, out, QuasiDepth::Code);
+}
+
+fn template_free_idents_at(
+    template: &Sexp,
+    literals: &[String],
+    pattern_syms: &[String],
+    out: &mut Vec<String>,
+    depth: QuasiDepth,
+) {
+    match template {
+        Sexp::Symbol(s, _) => {
+            if depth == QuasiDepth::Code
+                && s != "_"
+                && s != "..."
+                && !literals.contains(s)
+                && !pattern_syms.contains(s)
+                && !out.contains(s)
+            {
+                out.push(s.clone());
+            }
+        }
+        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+            let head = match items.front() {
+                Some(Sexp::Symbol(h, _)) => Some(h.as_str()),
+                _ => None,
+            };
+            match head.and_then(|h| quasi_split(h, items.len(), depth)) {
+                Some((skip, inner)) => {
+                    for item in items.iter().skip(skip) {
+                        template_free_idents_at(item, literals, pattern_syms, out, inner);
+                    }
+                }
+                None => {
+                    for item in items.iter() {
+                        template_free_idents_at(item, literals, pattern_syms, out, depth);
+                    }
+                }
+            }
+        }
+        Sexp::Map(map, _) => {
+            for (k, v) in map.iter() {
+                template_free_idents_at(k, literals, pattern_syms, out, depth);
+                template_free_idents_at(v, literals, pattern_syms, out, depth);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The cross-module install surface for the require path (the Loader
+/// 前置 of ADR-087 定义处卫生): a caller env that imports a defsyntax
+/// macro resolves the macro's free template references against the
+/// DEFINITION env, but the mirror bindings live in the definition
+/// chain — the caller's chain cannot answer them. The require-install
+/// path calls this per imported defsyntax macro and installs every
+/// returned pair into the importing env (`fn_value` via `set_fn`,
+/// `value` via `set`) alongside the macro itself. The installed values
+/// are the same Gc values the definition env owns — never recompiled
+/// copies — and the operational names derive from the definition env's
+/// internal identity, never from the module path or a public symbol, so
+/// nothing here opens a guessable route to the private bindings.
+pub fn defsite_deps(rules: &Sexp, def_env: &Gc<Env>) -> Vec<DefsiteDep> {
+    let list = match rules {
+        Sexp::List(l, _) => l,
+        _ => return Vec::new(),
+    };
+    let literals: Vec<String> = match list.get(1) {
+        Some(Sexp::List(l, _)) | Some(Sexp::Vector(l, _)) => l
+            .iter()
+            .filter_map(|item| match item {
+                Sexp::Symbol(s, _) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut deps: Vec<DefsiteDep> = Vec::new();
+    for clause in list.iter().skip(2) {
+        let Some((items, template)) = clause_pair(clause) else {
+            continue;
+        };
+        let pattern = &items[0];
+        let mut pattern_syms = Vec::new();
+        pattern_symbols(pattern, &literals, &mut pattern_syms);
+        let mut idents = Vec::new();
+        template_free_idents(template, &literals, &pattern_syms, &mut idents);
+        for ident in idents {
+            if deps.iter().any(|d| d.ident == ident) {
+                continue;
+            }
+            if let Some((fn_value, value)) = defsite_slots(&ident, def_env) {
+                deps.push(DefsiteDep {
+                    operational: defsite_key(&ident, def_env),
+                    ident,
+                    fn_value,
+                    value,
+                });
+            }
+        }
+    }
+    deps
+}
+
 // ── 3. lowering: back to plain Sexp ─────────────────────────────────
 
 /// Lower the tree to plain `Sexp`. Template-origin spans are dropped —
@@ -658,6 +1030,9 @@ fn introduce_binder(binder: &mut HNode, session: &mut Session, scope: &mut Scope
 /// data). Caller subtrees lower verbatim, keeping caller spans.
 fn lower(tree: &HNode) -> Result<Sexp, EvalError> {
     Ok(match tree {
+        HNode::Ident { name, ctx } if ctx.role == IdentRole::Defsite => {
+            Sexp::DsRef(name.clone(), None)
+        }
         HNode::Ident { name, .. } => Sexp::Symbol(name.clone(), None),
         HNode::Caller(sexp) => sexp.clone(),
         HNode::Lit(sexp) => {
@@ -830,5 +1205,228 @@ mod tests {
             &["t-9", "5", "(+ t-9 t-9)"],
         );
         assert_eq!(out, "(let [t-9 5] (+ t-9 t-9))");
+    }
+
+    #[test]
+    fn ellipsis_splices_caller_data_verbatim() {
+        // The repeated segment is matched caller data: it keeps its own
+        // spelling, even when it collides with the pattern variable's
+        // name. Re-walking it with the bindings in scope substituted the
+        // caller's x with the bound value.
+        let out = expand(
+            "(defsyntax-rules () ((_ x rest ...) (list x rest ...)))",
+            &["1", "(fn [x] (* x x))"],
+        );
+        assert_eq!(out, "(list 1 (fn [x] (* x x)))");
+    }
+
+    // ── definition-site resolution (ADR-087 定义处卫生) ────────────
+
+    use crate::value::Value;
+
+    fn def_env_with(slots: &[(&str, Value)]) -> Gc<Env> {
+        let env = Gc::new(Env::new(None));
+        for (name, value) in slots {
+            env.set_fn((*name).to_string(), value.clone());
+        }
+        env
+    }
+    fn ds_key(env: &Gc<Env>, name: &str) -> String {
+        format!("{name}{}ds-env{}", crate::hygiene::DEFSITE_MARK, env.id())
+    }
+    fn expand_in(
+        def_env: Option<&Gc<Env>>,
+        rules_src: &str,
+        args: &[&str],
+    ) -> String {
+        let rules = one(rules_src);
+        let args: Vec<Sexp> = args.iter().map(|a| one(a)).collect();
+        expand_hygienic_rules_in(&rules, &args, def_env)
+            .unwrap_or_else(|e| panic!("expand failed: {e}"))
+            .to_string()
+    }
+
+    #[test]
+    fn free_reference_to_a_defsite_private_helper_binds_to_the_definition_env() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out =
+            expand_in(Some(&env), "(defsyntax-rules () ((call x) (helper x)))", &["21"]);
+        let key = ds_key(&env, "helper");
+        assert_eq!(out, format!("({key} 21)"), "got {out}");
+        // The private binding lives ONLY in the definition env's lane —
+        // never in a public namespace, a caller scope or the global env.
+        assert_eq!(
+            env.get_defsite_owned(&key),
+            Some((Some(Value::Integer(1)), None))
+        );
+        assert_eq!(env.get_fn_owned(&key), None);
+    }
+
+    #[test]
+    fn unowned_free_reference_keeps_the_frozen_call_site_reading() {
+        let env = def_env_with(&[("other", Value::Integer(1))]);
+        let out =
+            expand_in(Some(&env), "(defsyntax-rules () ((call x) (helper x)))", &["21"]);
+        assert_eq!(out, "(helper 21)");
+        // No definition env attached: the pre-defsite reading, unchanged.
+        let out = expand_in(None, "(defsyntax-rules () ((call x) (helper x)))", &["21"]);
+        assert_eq!(out, "(helper 21)");
+    }
+
+    #[test]
+    fn consumer_binding_cannot_capture_a_defsite_reference() {
+        // The macro body binds its own local AND references the
+        // definition env's private helper; a consumer binding spelled
+        // `helper` never enters the picture — the reference lowers to
+        // the operational spelling.
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (let [local 1] (helper local))))",
+            &["2"],
+        );
+        assert!(out.starts_with("(let [local__hyg_"), "got {out}");
+        assert!(out.contains(&format!("({} local__hyg_", ds_key(&env, "helper"))), "got {out}");
+    }
+
+    #[test]
+    fn quoted_template_data_is_not_defsite_renamed() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out =
+            expand_in(Some(&env), "(defsyntax-rules () ((call x) (list 'helper x)))", &["21"]);
+        assert_eq!(out, "(list (quote helper) 21)");
+    }
+
+    #[test]
+    fn caller_data_colliding_with_a_defsite_name_stays_verbatim() {
+        // The caller substitutes its own `helper` symbol as DATA —
+        // opacity wins: the substituted spelling resolves at the call
+        // site while the template's own free reference binds at the
+        // definition site.
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call f x) (helper (f x))))",
+            &["(fn [v] v)", "helper"],
+        );
+        assert_eq!(out, format!("({} ((fn [v] v) helper))", ds_key(&env, "helper")));
+    }
+
+    #[test]
+    fn defsite_deps_reports_owned_bindings_for_the_require_install() {
+        let env = Gc::new(Env::new(None));
+        env.set_fn("hidden-helper".into(), Value::Integer(7));
+        env.set("tagged".into(), Value::Integer(8));
+        let rules =
+            one("(defsyntax-rules () ((m x) (list (hidden-helper x) tagged (list 'quoted))))");
+        let deps = defsite_deps(&rules, &env);
+        let idents: Vec<&str> = deps.iter().map(|d| d.ident.as_str()).collect();
+        assert_eq!(idents, vec!["hidden-helper", "tagged"]);
+        assert_eq!(deps[0].operational, ds_key(&env, "hidden-helper"));
+        assert_eq!(deps[0].fn_value, Some(Value::Integer(7)));
+        assert_eq!(deps[1].value, Some(Value::Integer(8)));
+        // Pattern variables and quoted template data are not deps.
+        let rules = one("(defsyntax-rules () ((m x) (list x (quote helper))))");
+        assert!(defsite_deps(&rules, &env).is_empty());
+    }
+
+    // ── quote/quasiquote depth (mirrors quasi in special/data.rs) ──
+
+    #[test]
+    fn depth1_unquote_in_a_template_is_defsite_code() {
+        // `` `(tag ,(helper x)) `` — the caller's evaluation of the
+        // expansion runs the unquoted form, so the template's free
+        // reference inside it is a defsite reference, not frozen data.
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (list (quasiquote (tag (unquote (helper x)))))))",
+            &["21"],
+        );
+        assert_eq!(
+            out,
+            format!(
+                "(list (quasiquote (tag (unquote ({} 21)))))",
+                ds_key(&env, "helper")
+            ),
+            "got {out}"
+        );
+    }
+
+    #[test]
+    fn depth1_unquote_splicing_is_defsite_code_too() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (list (quasiquote (tag (unquote-splicing (helper x)))))))",
+            &["21"],
+        );
+        assert_eq!(
+            out,
+            format!(
+                "(list (quasiquote (tag (unquote-splicing ({} 21)))))",
+                ds_key(&env, "helper")
+            ),
+            "got {out}"
+        );
+    }
+
+    #[test]
+    fn nested_backquote_inactive_unquote_stays_data() {
+        // The inner unquote sits under TWO backquotes: inactive at this
+        // depth, rebuilt literally — `helper` stays a data symbol, the
+        // exact reading quasi in data.rs gives the same shape.
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (list (quasiquote (outer (quasiquote (inner (unquote (helper x)))))))))",
+            &["21"],
+        );
+        assert_eq!(
+            out,
+            "(list (quasiquote (outer (quasiquote (inner (unquote (helper 21)))))))",
+            "got {out}"
+        );
+    }
+
+    #[test]
+    fn quoted_data_inside_a_quasiquote_stays_data() {
+        // Quote is opaque at every depth: the quoted helper inside the
+        // quasiquote is never a reference even though an active unquote
+        // sits beside it.
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (list (quasiquote (tag (quote helper) (unquote (helper x)))))))",
+            &["21"],
+        );
+        assert_eq!(
+            out,
+            format!(
+                "(list (quasiquote (tag (quote helper) (unquote ({} 21)))))",
+                ds_key(&env, "helper")
+            ),
+            "got {out}"
+        );
+    }
+
+    #[test]
+    fn defsite_deps_tracks_quasiquote_depth() {
+        // The require-install path must agree with the expander: an
+        // active depth-1 unquote reference IS a dep, an inactive nested
+        // -backquote one is not.
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let active = one(
+            "(defsyntax-rules () ((m x) (list (quasiquote (tag (unquote (helper x)))))))",
+        );
+        let idents: Vec<String> = defsite_deps(&active, &env)
+            .into_iter()
+            .map(|d| d.ident)
+            .collect();
+        assert_eq!(idents, vec!["helper".to_string()]);
+        let inactive = one(
+            "(defsyntax-rules () ((m x) (list (quasiquote (outer (quasiquote (inner (unquote (helper x)))))))))",
+        );
+        assert!(defsite_deps(&inactive, &env).is_empty());
     }
 }

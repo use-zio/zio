@@ -179,32 +179,38 @@ fn report(name: &str, start: Instant, result: i64) {
     println!("RESULT {} {}", name, result);
 }
 fn main() {
-    let start = Instant::now();
-    let mut s: i64 = 0;
-    for i in 0..$N { s = s.wrapping_add(black_box(i)); }
-    report("sum_10M", start, s);
-
-    fn a1(x: i64) -> i64 { x.wrapping_add(1) }
-    let start = Instant::now();
-    let mut v: i64 = 0;
-    for _ in 0..$N { v = a1(black_box(v)); }
-    report("fn_call_10M", start, v);
-
-    let seq: Vec<i64> = (0..$MN).collect();
-    let start = Instant::now();
-    let mut last: i64 = 0;
-    for _ in 0..$MI { last = seq.iter().map(|x| black_box(x)*2).last().unwrap_or(0); }
-    report("map_${MN}x${MI}", start, last);
-
-    fn fib(x: u32) -> u64 { match black_box(x) { 0=>0,1=>1,_=>fib(x-1)+fib(x-2) } }
-    let start = Instant::now();
-    let r = fib($FN) as i64;
-    report("fib_$FN", start, r);
+    let target = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
+    if target == "all" || target == "sum_10M" {
+        let start = Instant::now();
+        let mut s: i64 = 0;
+        for i in 0..$N { s = s.wrapping_add(black_box(i)); }
+        report("sum_10M", start, s);
+    }
+    if target == "all" || target == "fn_call_10M" {
+        fn a1(x: i64) -> i64 { x.wrapping_add(1) }
+        let start = Instant::now();
+        let mut v: i64 = 0;
+        for _ in 0..$N { v = a1(black_box(v)); }
+        report("fn_call_10M", start, v);
+    }
+    if target == "all" || target == "map_${MN}x${MI}" {
+        let seq: Vec<i64> = (0..$MN).collect();
+        let start = Instant::now();
+        let mut last: i64 = 0;
+        for _ in 0..$MI { last = seq.iter().map(|x| black_box(x)*2).last().unwrap_or(0); }
+        report("map_${MN}x${MI}", start, last);
+    }
+    if target == "all" || target == "fib_$FN" {
+        fn fib(x: u32) -> u64 { match black_box(x) { 0=>0,1=>1,_=>fib(x-1)+fib(x-2) } }
+        let start = Instant::now();
+        let r = fib($FN) as i64;
+        report("fib_$FN", start, r);
+    }
 }
 RUSTEOF
   if rustc -O "$BENCH_DIR/bench.rs" -o "$BENCH_DIR/bench_rust" 2>/dev/null; then
     for spec in "sum_10M:$SUM_EXPECTED" "fn_call_10M:$FNCALL_EXPECTED" "map_${MN}x${MI}:$MAP_EXPECTED" "fib_$FN:$FIB_EXPECTED"; do
-      classify "Rust" "${spec%%:*}" 120 "${spec##*:}" -- "$BENCH_DIR/bench_rust"
+      classify "Rust" "${spec%%:*}" 120 "${spec##*:}" -- "$BENCH_DIR/bench_rust" "${spec%%:*}"
       OVERALL_STATUS+=($?)
     done
   else
@@ -222,27 +228,32 @@ if have python3; then
   ENGINE="cpython3"
   header "Python/CPython (fresh process)"
   cat > "$BENCH_DIR/py.py" << PYEOF
-import time
+import sys, time
+target = sys.argv[1] if len(sys.argv) > 1 else "all"
 def report(name, t1, result):
     print("SELF_MS %s %.3f" % (name, (time.perf_counter()-t1)*1000))
     print("RESULT %s %d" % (name, result))
-s=0; t1=time.perf_counter()
-for i in range($N): s+=i
-report("sum_10M", t1, s)
-def a1(x): return x+1
-v=0; t1=time.perf_counter()
-for _ in range($N): v=a1(v)
-report("fn_call_10M", t1, v)
-seq=list(range($MN))
-t1=time.perf_counter(); last=0
-for _ in range($MI): last=[x*2 for x in seq][-1]
-report("map_${MN}x${MI}", t1, last)
-def fib(x): return x if x<2 else fib(x-1)+fib(x-2)
-t1=time.perf_counter()
-report("fib_$FN", t1, fib($FN))
+if target in ("all", "sum_10M"):
+    s=0; t1=time.perf_counter()
+    for i in range($N): s+=i
+    report("sum_10M", t1, s)
+if target in ("all", "fn_call_10M"):
+    def a1(x): return x+1
+    v=0; t1=time.perf_counter()
+    for _ in range($N): v=a1(v)
+    report("fn_call_10M", t1, v)
+if target in ("all", "map_${MN}x${MI}"):
+    seq=list(range($MN))
+    t1=time.perf_counter(); last=0
+    for _ in range($MI): last=[x*2 for x in seq][-1]
+    report("map_${MN}x${MI}", t1, last)
+if target in ("all", "fib_$FN"):
+    def fib(x): return x if x<2 else fib(x-1)+fib(x-2)
+    t1=time.perf_counter()
+    report("fib_$FN", t1, fib($FN))
 PYEOF
   for spec in "sum_10M:$SUM_EXPECTED" "fn_call_10M:$FNCALL_EXPECTED" "map_${MN}x${MI}:$MAP_EXPECTED" "fib_$FN:$FIB_EXPECTED"; do
-    classify "Python" "${spec%%:*}" 120 "${spec##*:}" -- python3 "$BENCH_DIR/py.py"
+    classify "Python" "${spec%%:*}" 120 "${spec##*:}" -- python3 "$BENCH_DIR/py.py" "${spec%%:*}"
     OVERALL_STATUS+=($?)
   done
 else
@@ -255,27 +266,36 @@ if have node; then
   ENGINE="node-v8"
   header "Node/V8 (fresh process)"
   cat > "$BENCH_DIR/bench.js" << JSEOF
+const target = process.argv[2] || 'all';
 function report(name, t1, result) {
   console.log('SELF_MS ' + name + ' ' + (performance.now()-t1).toFixed(3));
   console.log('RESULT ' + name + ' ' + result);
 }
-let s=0; let t1=performance.now();
-for(let i=0;i<$N;i++) s+=i;
-report('sum_10M', t1, s);
-function a1(x){return x+1}
-let v=0; t1=performance.now();
-for(let i=0;i<$N;i++) v=a1(v);
-report('fn_call_10M', t1, v);
-const seq=Array.from({length:$MN},(_,i)=>i);
-t1=performance.now(); let last=0;
-for(let it=0;it<$MI;it++) last=seq.map(x=>x*2)[$MN-1];
-report('map_${MN}x${MI}', t1, last);
-function fib(x){return x<2?x:fib(x-1)+fib(x-2)}
-t1=performance.now();
-report('fib_$FN', t1, fib($FN));
+if (target === 'all' || target === 'sum_10M') {
+  let s=0; let t1=performance.now();
+  for(let i=0;i<$N;i++) s+=i;
+  report('sum_10M', t1, s);
+}
+if (target === 'all' || target === 'fn_call_10M') {
+  function a1(x){return x+1}
+  let v=0; let t1=performance.now();
+  for(let i=0;i<$N;i++) v=a1(v);
+  report('fn_call_10M', t1, v);
+}
+if (target === 'all' || target === 'map_${MN}x${MI}') {
+  const seq=Array.from({length:$MN},(_,i)=>i);
+  let t1=performance.now(); let last=0;
+  for(let it=0;it<$MI;it++) last=seq.map(x=>x*2)[$MN-1];
+  report('map_${MN}x${MI}', t1, last);
+}
+if (target === 'all' || target === 'fib_$FN') {
+  function fib(x){return x<2?x:fib(x-1)+fib(x-2)}
+  let t1=performance.now();
+  report('fib_$FN', t1, fib($FN));
+}
 JSEOF
   for spec in "sum_10M:$SUM_EXPECTED" "fn_call_10M:$FNCALL_EXPECTED" "map_${MN}x${MI}:$MAP_EXPECTED" "fib_$FN:$FIB_EXPECTED"; do
-    classify "Node" "${spec%%:*}" 120 "${spec##*:}" -- node "$BENCH_DIR/bench.js"
+    classify "Node" "${spec%%:*}" 120 "${spec##*:}" -- node "$BENCH_DIR/bench.js" "${spec%%:*}"
     OVERALL_STATUS+=($?)
   done
 else
@@ -315,6 +335,7 @@ CLEOF
     OVERALL_STATUS+=($?)
   done
 else
+  ENGINE="sbcl"
   header "SBCL"; warn_line "SBCL" "skipped (sbcl not installed)"
   emit "SBCL" "all" "skipped" "-" "-" "-" "sbcl missing"
 fi
@@ -333,13 +354,13 @@ run_zio() {
     classify "Zio" "$name" 120 "$expected" -- "$ZIO_BIN" "$BENCH_DIR/bench_$name.zio"
 }
 if [[ -x "$ZIO_BIN" ]]; then
-  run_zio sum_10M    "(def total (loop [i 0 s 0] (if (< i $N) (recur (+ i 1) (+ s i)) s))) (println (str \"RESULT sum_10M \" total))" "$SUM_EXPECTED"
+  run_zio sum_10M    "(def t0 (monotonic-ms)) (def total (loop [i 0 s 0] (if (< i $N) (recur (+ i 1) (+ s i)) s))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS sum_10M \" dt)) (println (str \"RESULT sum_10M \" total))" "$SUM_EXPECTED"
   OVERALL_STATUS+=($?)
-  run_zio fn_call_10M "(defn a1 [x] (+ x 1))(def v (loop [i 0 v 0] (if (< i $N) (recur (+ i 1) (a1 v)) v))) (println (str \"RESULT fn_call_10M \" v))" "$FNCALL_EXPECTED"
+  run_zio fn_call_10M "(defn a1 [x] (+ x 1)) (def t0 (monotonic-ms)) (def v (loop [i 0 v 0] (if (< i $N) (recur (+ i 1) (a1 v)) v))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS fn_call_10M \" dt)) (println (str \"RESULT fn_call_10M \" v))" "$FNCALL_EXPECTED"
   OVERALL_STATUS+=($?)
-  run_zio "map_${MN}x${MI}" "(def seq (range $MN))(defn dbl [x] (* x 2))(def final (loop [i 0 acc 0] (if (< i $MI) (recur (+ i 1) (nth (map dbl seq) $(($MN - 1)))) acc))) (println (str \"RESULT map_${MN}x${MI} \" final))" "$MAP_EXPECTED"
+  run_zio "map_${MN}x${MI}" "(def seq (range $MN)) (defn dbl [x] (* x 2)) (def t0 (monotonic-ms)) (def final (loop [i 0 acc 0] (if (< i $MI) (recur (+ i 1) (nth (map #'dbl seq) $(($MN - 1)))) acc))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS map_${MN}x${MI} \" dt)) (println (str \"RESULT map_${MN}x${MI} \" final))" "$MAP_EXPECTED"
   OVERALL_STATUS+=($?)
-  run_zio fib_$FN    "(defn fib [n] (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))(println (str \"RESULT fib_$FN \" (fib $FN)))" "$FIB_EXPECTED"
+  run_zio fib_$FN    "(defn fib [n] (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (def t0 (monotonic-ms)) (def r (fib $FN)) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS fib_$FN \" dt)) (println (str \"RESULT fib_$FN \" r))" "$FIB_EXPECTED"
   OVERALL_STATUS+=($?)
 else
   bad_line "Zio" "failed (release zio-cli not built and cargo build failed)"

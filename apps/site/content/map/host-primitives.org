@@ -8,6 +8,7 @@
 
 =host/*= 是宿主能力的具体面：HTTP 客户端与服务端、子进程与协议管道、原子文件写与目录操作、环境变量、张量后端。每个原语在授权检查后注册；同名 =rs/*= 别名是 Rust 实现的另一入口。
 
+#+ZIO_TEST: skip fragment 示意伪码：含 … 占位与 host 授权语境（:network / :process-spawn），非完整可执行程序
 #+BEGIN_SRC zio
 ;; :network 授权后
 (host/http-request {:method "GET" :url "https://example.com" :headers {}})

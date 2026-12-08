@@ -165,11 +165,17 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   点记法只允许出现在括号 list 内；点前必须至少有一个元素；tail 位置之后
   闭合括号前恰有一个表达式。非 list 上下文中的点、点前无元素是类型化错误。
   读出的点对经规范化进入值层（[[02-values.org]] R-VAL-03）。
-- 适用：core，全版本（ADR-053 于 0.7.0 起生效）
-- 实现锚点：langs/core/src/reader/reader.rs:153-157（Dot 状态机）、:537-557（两处类型化拒绝）、:494-499（闭括号交互）
+  *ADR-087 D6 位置例外*：括号 list 的*头位*（点前无任何元素、且帧为
+  =（= 括号）的裸 =.= 不进入 dotted-tail 状态机，读作字面符号 =.=——
+  它是点链机制宏的调用拼写，=(. obj step…)= 至少一个 =obj= 与一个
+  =step= 属展开参数合同（R-FFI-11），不是 reader 拒绝；quote、
+  quasiquote 与 formatter 观察该字面拼写。除头位例外外，点仍是
+  dotted-tail 标记：有前项才进入 dotted-tail；无头数据的 standalone
+  =.= 与 vector/map 内的点依旧类型化拒绝。
+- 实现锚点：langs/core/src/reader/reader.rs:153-157（Dot 状态机）、:537-557（两处类型化拒绝）、:494-499（闭括号交互）、:661-679（头位字面 =.= 例外）；langs/core/src/bootstrap.rs（bind_dot_mechanism_macro——=.= 拼写到机制宏的函数槽绑定）
 - 合同测试：reader_dispatch_contract.rs::dot_pair_reading_is_a_pair_not_three_elements；
-  cl_pair_contract.rs::length_refuses_improper_lists、::apply_spreads_a_dotted_argument_list
-- 相关决定：[[../adrs.org][ADR-053]] 决定 1
+  cl_pair_contract.rs::length_refuses_improper_lists、::apply_spreads_a_dotted_argument_list；
+  contribs/native/js/tests/dot_interop_macro_contract.rs::a_head_dot_reads_as_the_literal_mechanism_macro_name、::dot_notation_is_untouched_by_the_head_dot、::fmt_round_trips_the_head_dot_and_the_dotted_pair
 
 * # dispatch 与包引用
 
@@ -178,11 +184,15 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 级别：必须
 - 正文：=#= 之后只允许已知 dispatch 续字符：=(=（vector）、={=（set）、
   =\=（字符）、='=（function 引用）、="=（*类型化拒绝*，无字符串 dispatch）、
-  =C=/=c= 仅在跟 =(= 时构成复数 dispatch。未知 dispatch 是类型化 reader
-  错误，整 token 拒绝，且在自举 meta reader 中同样拒绝。裸 =#=（后随空白
-  或 EOF）是错误；=#= 出现在符号非首位不触发 dispatch（R-NOTA-01）。
+  =C=/=c= 仅在跟 =(= 时构成复数 dispatch。固定词法外语／DSL 原始块
+  =#<tag>(params?)<delim>…<close-delim>#= 同属 =#= dispatch 家族
+  （R-NOTA-14）。未知 dispatch 是类型化 reader 错误，整 token 拒绝，且在
+  自举 meta reader 中同样拒绝。裸 =#=（后随空白或 EOF）是错误；=#= 出现在
+  符号非首位不触发 dispatch（R-NOTA-01）。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/reader/lexer.rs:56-121（dispatch 切分）；langs/core/src/reader/reader.rs:259-457、:439-456（#" 拒绝与未知 dispatch）、:529-536
+- 实现锚点：langs/core/src/reader/lexer.rs（dispatch 切分与 ADR-090 原始块探测
+  scan_raw_block／raw_lexeme）；langs/core/src/reader/reader.rs（# 分派读取、
+  #" 拒绝与未知 dispatch；build_raw_block 与 UnterminatedRawBlock 分支）
 - 合同测试：reader_dispatch_contract.rs::unknown_dispatch_is_a_typed_reader_error、::bare_hash_with_whitespace_or_eof_is_rejected、::unknown_dispatch_surfaces_through_eval_as_parse_error、::string_dispatch_keeps_its_typed_rejection、::meta_reader_refuses_unknown_dispatch_like_the_native_reader、::meta_reader_keeps_the_string_dispatch_rejection
 - 相关决定：[[../adrs.org][ADR-034]]
 
@@ -215,24 +225,98 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   self_hosting.rs::compiled_and_interpreted_agree_on_behavior
 - 相关决定：来源映射合同见 [[../eval-pipeline.org]]（来源映射贯穿所有阶段）
 
-*** R-NOTA-14 固定词法外语／DSL 原始块（已裁决·待落地）
+*** R-NOTA-14 固定词法外语／DSL 原始块
 
-- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-090][ADR-090]]）
-- 正文：扩展 R-NOTA-11 的 =#= dispatch 白名单，支持
-  =#<tag>(params?)<delim>...<close-delim>#= 固定词法原始块（如
-  =#js<...>#=、=#js(a b)<...>#=、=#py<...>#=、=#c<...>#=）；默认定界符为
-  =<= 与 =>#=，块内正文恰好含 =>#= 时对称升级为等长尖括号 =<<...>>#=、
-  =<<<...>>>#=。不引入 =@py{...}= 形态。Reader 层**必须不**执行任何用户
-  代码或外部编译器，也不内置外语词法分析器；Rust 原生 reader 与自举
-  =reader.zio= 统一产出携带原始 =Span= 与 =body-span= 的标准语法节点
-  =(%raw-block <tag> <params-or-nil> <raw-text> <span-meta>)=，由后续展开
-  阶段按当前词法作用域绑定的 Tag Handler（可经 ADR-089 =with-syntax= /
-  =with-assembly= 局部装配）处理；未闭合原始块是类型化 reader 错误。
+- 级别：必须（[[../adrs.org::#adr-090][ADR-090]]）
+- 正文：扩展 R-NOTA-11 的 =#= dispatch 白名单：=#<tag>(params?)<delim>…<close-delim>#=
+  读作固定词法原始块（如 =#js<…>#、=#js(a b)<…>#、=#py<…>#、=#c<…>#）。
+  细则：
+  1. 标签 =tag= 是紧跟 =#= 的 =[A-Za-z][A-Za-z0-9_-]*=；可选参数头
+     =(params)= 只允许普通原子（参数头里出现结构或引界字符使其不成为
+     原始块，回落到既有 dispatch 规则）。
+  2. 开放定界符是*紧跟*标签或参数头的 =<= 连写（中间有空白即不是原始块），
+     其个数 k 固定闭合重数：第一个「不少于 k 个 =>= 连写且后随 =#=」的
+     串闭合正文，正文在该 run 的最后 k 个 =>= 之前结束——首个匹配结束符
+     生效；升级为更长定界由作者显式书写，reader 从不自动升级。
+  3. 正文是原样字节：不做任何外语词法分析、转义或求值；reader 层
+     *零执行、零绑定*，也不内置外语工具。
+  4. 未闭合原始块是类型化 reader 错误（=unterminated raw foreign
+     block=），span 自 =#= 至 EOF；自举 meta reader 同样拒绝且 span 一致。
+  5. 双 reader 统一产出标准语法节点 =(%raw-block <tag> <params-or-nil>
+     <raw-text>)=：tag 为 keyword，无参数头时为 nil，参数头是按绝对
+     span 重读的普通原子列表；列表节点携带整个词素的 span，raw-text
+     字符串节点携带 body span（UTF-8 字节区间 + 正文首字节行列）。
+  6. 与 =#js"pkg"=（ADR-087 外语模块说明符，R-NOTA-15）和
+     =#js/name=（包引用，R-NOTA-12）以紧随字符区分：仅 =tag= 或
+     =(params)= 之后紧跟 =<= 才是原始块；白名单之外的 =#tag"…"=
+     等形态维持既有的整 token dispatch 拒绝。
 - 适用：core（ADR-090 目标合同）
-- 实现锚点：待落地（langs/core/src/reader/lexer.rs、reader.rs、langs/core/assets/interpreter/reader.zio）
-- 合同测试：待补合同（foreign_block_reader_contract.rs）
-- 验证用例：待补用例
+- 实现锚点：langs/core/src/reader/lexer.rs（RawBlock 探测 scan_raw_block、
+  词素坐标 RawBlockParts、对外扫描 raw_lexeme）、
+  langs/core/src/reader/reader.rs（build_raw_block、UnterminatedRawBlock 分支）、
+  langs/core/assets/interpreter/reader.zio（zi-r-raw-scan／zi-r-raw-node）、
+  langs/core/src/error.rs（UnterminatedRawBlock）、
+  langs/core/src/interpreter.rs（reader-error 映射 unterminated-raw-block）、
+  langs/core/src/fmt.rs（格式化器复用同一扫描，原样保留词素）
+- 合同测试：reader_dispatch_contract.rs::foreign_blocks_read_as_raw_block_nodes、
+  ::foreign_block_spans_are_utf8_byte_accurate、::foreign_block_rejections_are_typed、
+  ::meta_reader_agrees_with_native_reader_on_foreign_blocks、
+  ::meta_reader_agrees_with_native_reader_on_foreign_block_spans、
+  ::meta_reader_refuses_unterminated_foreign_blocks_like_the_native_reader、
+  ::raw_blocks_evaluate_to_a_plain_unbound_call_not_an_execution；
+  fmt.rs::tests::raw_blocks_are_reproduced_verbatim、
+  ::adjacent_raw_blocks_keep_their_own_bytes、
+  ::a_multiline_raw_block_keeps_its_line_breaks、
+  ::formatting_a_raw_block_keeps_what_it_reads；
+  langs/cli/tests/fmt_contract.rs::fmt_keeps_a_raw_foreign_block_verbatim
+- 验证用例：tests/conformance/01-notation/006-raw-foreign-block.zio、
+  007-raw-foreign-block-params.zio、008-unterminated-raw-block.zio、
+  009-raw-foreign-block-body-is-opaque.zio
 - 相关决定：[[../adrs.org::#adr-090][ADR-090]]；[[../adrs.org::#adr-089][ADR-089]]
+
+*** R-NOTA-15 外语模块说明符（引号形态）
+
+- 级别：必须（[[../adrs.org::#adr-087][ADR-087]] 决定 6 的 reader 切片）
+- 正文：=#js"lodash-es"=、=#js"@scope/pkg/sub"=、=#py"numpy"=、
+  =#c"sqlite3"= 形态的引号外语模块说明符是固定词法数据，读作标准
+  语法节点 =(%foreign-module <tag> <name>)=：tag 为 keyword
+  （=:js=／=:py=／=:c=），name 为普通字符串字面量（转义集合与
+  R-NOTA-08 相同），=@scope/pkg/sub= 原样留在字符串内。细则：
+  1. 标签白名单仅 =js=／=py=／=c= 三个生态；其他 =#tag"…"=（如
+     =#sql"x"=、=#rust"x"=、=#JS"x"=）维持整 token unknown-dispatch
+     类型化拒绝，两 reader 一致。
+  2. 词素是整个 =#tag"…"=：标签与引号之间不得有空白（有空白则
+     =#tag= 与字符串是两个 token，=#tag= 自身按 unknown dispatch
+     拒绝）；无标签的 =#"…"=（字符串 dispatch）维持类型化拒绝。
+  3. 名字未闭合或转义畸形是普通字符串类型化错误（=Malformed
+     string=），span 覆盖整个词素；自举 meta reader 同样拒绝且
+     span 一致。
+  4. span 约定与 R-NOTA-14 相同：列表节点携带整个词素的 span，tag
+     keyword 携带标签 span，name 字符串节点携带整个 ="…"= 字面量的
+     span（UTF-8 字节区间 + 首字节行列）。
+  5. 与 =#js<…>#=（原始块，R-NOTA-14）和 =#js/name=（包引用，
+     R-NOTA-12，仅 package_refs 入口）以紧随字符区分。说明符在
+     全部读入入口可用（供 =(require …)= 一等消费），但 reader 层
+     零执行、零装载：节点按普通调用求值（未绑定 =%foreign-module=
+     头），require／模块消费属独立切片。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/lexer.rs（scan_foreign_module）、
+  langs/core/src/reader/reader.rs（foreign_module_tag、
+  build_foreign_module、unescape_string_literal）、
+  langs/core/assets/interpreter/reader.zio（zi-r-foreign-tag、
+  zi-r-foreign-node）、langs/core/src/fmt.rs（复用同一扫描，词素
+  原样保留）
+- 合同测试：reader_dispatch_contract.rs::foreign_module_specifiers_read_as_nodes、
+  ::foreign_module_spans_are_utf8_byte_accurate、
+  ::foreign_module_rejections_are_typed、
+  ::meta_reader_agrees_with_native_reader_on_foreign_modules、
+  ::meta_reader_agrees_with_native_reader_on_foreign_module_spans、
+  ::meta_reader_refuses_foreign_module_failures_like_the_native_reader、
+  ::foreign_modules_evaluate_to_a_plain_unbound_call_not_a_load；
+  fmt.rs::tests::foreign_module_specifiers_are_reproduced_verbatim、
+  ::formatting_a_foreign_module_keeps_what_it_reads、
+  ::an_unterminated_foreign_module_name_is_reported_with_its_line
+- 相关决定：[[../adrs.org::#adr-087][ADR-087]]；[[../adrs.org::#adr-090][ADR-090]]
 
 * 待裁决与待核实
 

@@ -21,8 +21,9 @@ impl zio_core::observer::Observer for NoInterpretedFrontend {
                         | "compiler.zio"
                         | "reader.zio"
                         | "expand.zio"
-                        | "evaluator.zio"
-                        | "analyze.zio"
+                    | "evaluator.zio"
+                    | "analyze.zio"
+                    | "declare.zio"
                 ) && !name.starts_with("<zio-interpreter/")
                     && name != "trivial.zio",
                 "compiled frontend reentered Stage 0 AST: {event:?} in {name}"
@@ -60,6 +61,25 @@ fn the_compiler_compiles_itself_to_a_fixed_point() {
     assert!(build.equal, "self-build reported unequal stages");
 }
 
+/// S6b drift guard (ADR-087 §2.3 补丁 6): the embedded `hof.wire.json`
+/// must be the byte-exact canonical compile of the embedded `hof.zio`
+/// source. A compiler, wire-format or traversal-source change that
+/// moves the artifact without regenerating it fails HERE, not at
+/// runtime bootstrap.
+#[test]
+fn the_embedded_hof_artifact_is_the_canonical_compile_of_the_embedded_source() {
+    let ctx = context();
+    let module = bytecode::compile_source(&ctx, "hof.zio", zio_core::hof_source())
+        .expect("hof.zio must compile through the stage-0 frontend");
+    let canonical = bytecode::serialize_module(&module).expect("canonical wire");
+    assert_eq!(
+        canonical,
+        zio_core::hof_artifact_wire(),
+        "embedded hof artifact drifted from its source; regenerate with \
+         `cd langs/core/assets/std && cargo run -p zio-cli -- compile hof.zio -o hof.wire.json`"
+    );
+}
+
 #[test]
 #[ignore = "slow stage-1 self-hosting compile gate; run explicitly via `cargo test --release -p zio-core --test self_hosting -- --include-ignored`"]
 fn the_compiled_compiler_compiles_programs() {
@@ -91,7 +111,7 @@ fn the_compiled_compiler_compiles_programs() {
         ),
         (
             "closure",
-            "(defn mk [k] (fn [x] (+ x k))) ((mk 10) 5)",
+            "(defn mk [k] (fn [x] (+ x k))) (funcall (mk 10) 5)",
             Value::Integer(15),
         ),
         (
@@ -220,7 +240,7 @@ fn compiled_and_interpreted_agree_on_behavior() {
         (defn make-adder [k] (fn [x] (+ x k)))
         {:labels (map #'classify [-1 0 1])
          :sum (total [1 2 3 4])
-         :closure ((make-adder 10) 5)
+         :closure (funcall (make-adder 10) 5)
          :nested {:a [1 #(2 3)]}}
     "#;
     let expected = bytecode::execute_module(

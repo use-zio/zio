@@ -139,7 +139,10 @@ fn a_suspended_fiber_harvested_mid_computation_never_resumes() {
     // The victim yields after chunk 1 (it is QUEUED, not parked, when
     // the cancel lands): the yield re-queues it BEHIND the canceler, so
     // the canceler's first activation harvests it out of the ready
-    // queue. Chunk 2 never runs, the extent's after never runs.
+    // queue. Chunk 2 never runs — but the harvest is a termination, not
+    // an abandonment (ADR-088 §5.1): the extent's after runs exactly
+    // once on the cancellation unwind. (This shape once skipped the
+    // cleanup entirely.)
     let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
@@ -164,9 +167,9 @@ fn a_suspended_fiber_harvested_mid_computation_never_resumes() {
 (cell-get log)"#);
     assert_eq!(
         log_of(&value),
-        [":enter", ":chunk1", ":canceler-ran"],
-        "the queued fiber is harvested at the cancel: chunk 2 and the extent \
-         cleanup never run"
+        [":enter", ":chunk1", ":canceler-ran", ":exit"],
+        "the queued fiber is harvested at the cancel: chunk 2 never runs, \
+         and the extent cleanup runs exactly once"
     );
 }
 

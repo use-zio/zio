@@ -157,7 +157,7 @@ Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-040]]
 
-*** R-VAL-11 v1.0 相等谓词收敛、对象身份与 Shape 兼容层（已裁决·落地中）
+*** R-VAL-11 v1.0 相等谓词收敛、对象身份与 Shape 兼容层（已裁决·部分落地）
 
 - 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 3）
 - 正文：v1.0 核心相等谓词收敛为 3 个正交原语：①=eq?=（身份相等，补齐
@@ -171,9 +171,15 @@ Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
   以别名再导出。*对象身份修复*：=Value::Object= 克隆改为 O(1) =Gc= 句柄
   共享（不再深拷贝实例），每个实例分配单调唯一 ID（修复同类实例 =Hash=/
   === 碰撞）。
+- 落地状态（2026-12-05）：三个原语已在 core 落地——=eq?= 补齐 Object/
+  Continuation/Vector/Set 分支；=== 直接复用值层 =PartialEq=（唯一实现，
+  与 Map/Set Hash 同源），浮点按值相等（有符号零同值、NaN 自等自散列）；
+  ==== 新增为原生。旧拼写（=eqv?=/=eql=/=equal?=/=equal=/=equalp=）仍在
+  core 注册，待声明式 Shape 模块切片移除。
 - 适用：core 1.0（判词；0.7.x 现状见 R-VAL-07..10）
-- 实现锚点：待落地（langs/core/src/value.rs、zos/object.rs、builtins/predicates.rs、builtins/numeric.rs）
-- 合同测试：待补合同（equality_v1_contract.rs + object_identity_contract.rs）
+- 实现锚点：langs/core/src/builtins/predicates.rs（is_eq）、langs/core/src/builtins/numeric.rs（numeric_eq、cross_type_eq）、langs/core/src/value.rs（PartialEq/Hash、float_value_eq）
+- 合同测试：equality_v1_contract.rs
+- 验证用例：tests/conformance/03-numbers/006-signed-zero-equal.zio、011-cross-type-equal.zio
 - 相关决定：[[../adrs.org][ADR-087]]（决定 3）
 
 * 待裁决与待核实

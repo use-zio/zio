@@ -156,10 +156,16 @@ pub struct Macro {
 
 /// A ZOS instance — the most common heap object.
 /// Stores slot values keyed by slot name.
-#[derive(Debug, Clone)]
+///
+/// The slot map is interior-mutable (ADR-087 决定 3: the object cell IS
+/// the instance's identity and every alias shares it, so a write lands
+/// in the one live instance). That is what lets an instance close a
+/// cycle through its own slots — `(set-slot! b :next b)` — and it is
+/// what the image restore fills after publishing the node.
+#[derive(Debug)]
 pub struct ZosInstance {
     pub header: crate::zos::object::ObjectHeader,
-    pub slots: std::collections::HashMap<String, Value>,
+    pub slots: std::cell::RefCell<std::collections::HashMap<String, Value>>,
     /// ADR-068: the upgraded view of this instance. `None` until the
     /// first touch after its class was committed to a new revision; the
     /// upgrade is computed once and cached here.
@@ -171,14 +177,28 @@ impl ZosInstance {
         let header = crate::zos::object::ObjectHeader {
             class,
             flags: crate::zos::object::ObjectFlags::NONE,
-            identity: None,
+            // ADR-087 决定 3: every instance carries a unique identity —
+            // `eq?` never confuses two instances, and the image graph
+            // interns one node per live instance.
+            identity: Some(next_object_identity()),
+            persistent_id: None,
         };
         ZosInstance {
             header,
-            slots: std::collections::HashMap::new(),
+            slots: std::cell::RefCell::new(std::collections::HashMap::new()),
             migrated: std::cell::RefCell::new(None),
         }
     }
+}
+
+/// The process-wide object identity counter (ADR-087 决定 3: every heap
+/// object carries a unique identity, so `eq?` never confuses two of
+/// them).
+static NEXT_OBJECT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Mint the next unique object identity.
+pub fn next_object_identity() -> u64 {
+    NEXT_OBJECT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl crate::zos::object::ZosObject for ZosInstance {
@@ -189,10 +209,18 @@ impl crate::zos::object::ZosObject for ZosInstance {
         self
     }
     fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
-        Box::new(self.clone())
+        // The box clone is the LAST-RESORT deep copy of an object; the
+        // ordinary `Value::Object` clone shares the cell (ADR-087
+        // 决定 3), so this path exists only for the `Box<dyn
+        // ZosObject>` clone impl.
+        Box::new(ZosInstance {
+            header: self.header.clone(),
+            slots: std::cell::RefCell::new(self.slots.borrow().clone()),
+            migrated: std::cell::RefCell::new(self.migrated.borrow().clone()),
+        })
     }
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        self.slots.trace(visit);
+        self.slots.borrow().trace(visit);
         if let Some(view) = &*self.migrated.borrow() {
             view.trace(visit);
         }
@@ -677,6 +705,14 @@ pub enum Value {
     /// is a typed rejection and the value is refused by the image
     /// encoder (ADR-032: active external resources do not enter images).
     OpaqueHandle(Arc<crate::cffi::OpaqueHandle>),
+    /// A definition-site binding reference (ADR-087 定义处卫生 scoped
+    /// route): the compiler-internal name of a private binding owned by a
+    /// macro's definition env. Never produced by the reader, never
+    /// constructible from user data — only the hygiene expander's
+    /// lowering mints one — so an extracted expansion cannot re-enter it
+    /// through `eval`. The payload is the opaque lane key (the same
+    /// string the `[:ds …]` instruction and the env lane table key on).
+    DsRef(String),
 }
 
 /// ADR-040 hard gate: the value stays pointer-handle sized. Operand stack
@@ -688,11 +724,12 @@ const _: () = assert!(
     "ADR-040: size_of::<Value>() must stay <= 32 bytes"
 );
 
-// `Value::Object` must deep-copy on clone (anonymous instances clone,
-// named/registered identity shares — pinned by `image_contract`
-// `zos_identity_shares_but_anonymous_instances_clone`), while every heap
-// handle clone shares. The derived `Clone` would share the object cell like
-// any other variant, so the clone is manual: one fresh cell per copy.
+// ADR-087 决定 3: a `Value::Object` clone is an O(1) shared handle —
+// the object cell IS the instance's identity, so a clone aliases the
+// same live object and slot writes are observable through every alias,
+// binding and closure capture (the ADR-031 deep-copy rule is retired;
+// unique per-instance identity makes sharing safe). The other heap
+// handles share the same way.
 //
 // List/Vector/NativeFunction clones are `Arc` clones (ADR-040): O(1)
 // shared handles, the same observable sharing semantics the persistent
@@ -700,9 +737,7 @@ const _: () = assert!(
 impl Clone for Value {
     fn clone(&self) -> Self {
         match self {
-            Value::Object(o) => Value::Object(Gc::new(ObjectCell {
-                inner: o.inner.clone_box(),
-            })),
+            Value::Object(o) => Value::Object(o.clone()),
             other => match other {
                 Value::Nil => Value::Nil,
                 Value::Boolean(b) => Value::Boolean(*b),
@@ -729,6 +764,7 @@ impl Clone for Value {
                 Value::Complex(c) => Value::Complex(c.clone()),
                 Value::Continuation(c) => Value::Continuation(c.clone()),
                 Value::OpaqueHandle(h) => Value::OpaqueHandle(h.clone()),
+                Value::DsRef(s) => Value::DsRef(s.clone()),
                 Value::Object(_) => unreachable!("handled above"),
             },
         }
@@ -932,6 +968,19 @@ impl ChannelPair {
         self.queue.lock().pop_front().unwrap_or(Value::Nil)
     }
 }
+
+/// Float value equality under `=` / map keys (ADR-087 决定 3, R-VAL-11):
+/// the two signed zeros are one value, and a NaN is its own equivalence
+/// class — equal only to a NaN carrying the same bits, which is also
+/// what the bit-pattern hash of R-VAL-10 hashes by.
+pub(crate) fn float_value_eq(a: f64, b: f64) -> bool {
+    if a.is_nan() {
+        b.is_nan() && a.to_bits() == b.to_bits()
+    } else {
+        a == b
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -945,7 +994,7 @@ impl PartialEq for Value {
             // lookup and `equal?` compare numerically across variants.
             (Value::Integer(a), Value::BigInt(b)) => b.to_i64() == Some(*a),
             (Value::BigInt(a), Value::Integer(b)) => a.to_i64() == Some(*b),
-            (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+            (Value::Float(a), Value::Float(b)) => float_value_eq(*a, *b),
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
             (Value::Keyword(a), Value::Keyword(b)) => a == b,
@@ -982,6 +1031,7 @@ impl PartialEq for Value {
             (Value::Channel(a), Value::Channel(b)) => crate::gc::ptr_eq(a, b),
             (Value::Continuation(a), Value::Continuation(b)) => crate::gc::ptr_eq(a, b),
             (Value::OpaqueHandle(a), Value::OpaqueHandle(b)) => Arc::ptr_eq(a, b),
+            (Value::DsRef(a), Value::DsRef(b)) => a == b,
             _ => false,
         }
     }
@@ -1019,7 +1069,14 @@ impl Hash for Value {
             },
             Value::Float(f) => {
                 std::mem::discriminant(self).hash(state);
-                f.to_bits().hash(state);
+                // The signed zeros are one value under `=` (R-VAL-11),
+                // bits (R-VAL-10: NaN 自等自散列).
+                let bits = if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() };
+                bits.hash(state);
+            }
+            Value::DsRef(s) => {
+                std::mem::discriminant(self).hash(state);
+                s.hash(state);
             }
             Value::String(s) => {
                 std::mem::discriminant(self).hash(state);
@@ -1088,6 +1145,7 @@ unsafe impl Trace for Value {
             | Value::Float(_)
             | Value::String(_)
             | Value::Symbol(_)
+            | Value::DsRef(_)
             | Value::Keyword(_)
             | Value::Char(_)
             | Value::NativeFunction(_)
@@ -1154,6 +1212,14 @@ unsafe impl Trace for Condition {
 
 unsafe impl Trace for ObjectCell {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        // The header's class edge is traced HERE, once, for every heap
+        // object: an instance's `header.class` is a real heap edge (a
+        // class-shared slot may hold an instance of that very class —
+        // Class → Instance → Class), and leaving it out of the
+        // accounting made the class look outside-rooted and kept the
+        // whole cycle alive. The per-type `trace` impls list only
+        // their own contents and must NOT repeat this edge.
+        self.inner.header().class.trace(visit);
         self.inner.trace(visit);
     }
 }
@@ -1211,10 +1277,12 @@ impl Value {
             Value::Future(_) => "future",
             Value::Channel(_) => "channel",
             Value::Continuation(_) => "continuation",
+            Value::DsRef(_) => "dsref",
             Value::OpaqueHandle(_) => "cffi-handle",
         }
     }
 }
+
 impl From<Sexp> for Value {
     fn from(s: Sexp) -> Self {
         match s {
@@ -1255,6 +1323,7 @@ impl From<Sexp> for Value {
                     .map(|(k, v)| (Value::from(k), Value::from(v)))
                     .collect(),
             ),
+            Sexp::DsRef(key, _) => Value::DsRef(key),
             Sexp::Char(c, _) => Value::Char(c),
         }
     }
@@ -1345,6 +1414,7 @@ impl std::fmt::Display for Value {
                 }
                 write!(f, "#<function ({})>", parts.join(" "))
             }
+            Value::DsRef(key) => write!(f, "{key}"),
             Value::NativeFunction(nf) => write!(f, "#<native {}>", nf.name()),
             Value::Macro(m) => {
                 let mut parts: Vec<&str> = m.params.iter().map(|p| p.as_str()).collect();
@@ -1636,27 +1706,38 @@ mod tests {
     }
 
     #[test]
-    fn test_object_clone_deep_copies_anonymous_instances() {
+    fn test_object_clone_shares_the_cell_and_distinct_instances_differ() {
         let class = Gc::new(crate::zos::object::Class {
             version: None,
             name: "point".into(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec!["point".into()],
+            shared: Default::default(),
             doc: Default::default(),
+            metaclass: Default::default(),
         });
-        let mut instance = ZosInstance::new(class);
-        instance.slots.insert("x".into(), Value::Integer(1));
-        let a = Value::Object(Gc::new(ObjectCell::new(Box::new(instance))));
+        let a = Value::Object(Gc::new(ObjectCell::new(Box::new(ZosInstance::new(
+            class.clone(),
+        )))));
         let b = a.clone();
-        // Independent copies: distinct heap cells, structurally equal
-        // (anonymous instances carry no registered identity), mutating
-        // one's slots is observable only through its own cell.
-        assert_eq!(a, b, "anonymous instances are structurally equal");
-        if let (Value::Object(x), Value::Object(y)) = (&a, &b) {
-            assert!(!crate::gc::ptr_eq(x, y), "clone allocates a fresh cell");
-            assert_ne!(x.cell_id(), y.cell_id());
-            assert_eq!(x.strong_count(), 1, "each cell held by one value");
-        }
+        let c = Value::Object(Gc::new(ObjectCell::new(Box::new(ZosInstance::new(class)))));
+        // ADR-087 决定 3 (retires the ADR-031 anonymous deep copy): the
+        // object cell IS the instance's identity, so a clone is an alias
+        // of the same live object — one Gc cell, one identity.
+        assert_eq!(a, b, "a clone is the same instance");
+        let (Value::Object(x), Value::Object(y)) = (&a, &b) else {
+            panic!("object values expected");
+        };
+        assert!(crate::gc::ptr_eq(x, y), "clone shares the cell");
+        assert_eq!(x.cell_id(), y.cell_id());
+        // Two independently constructed instances never share an
+        // identity, even under the same class with the same slot state.
+        assert_ne!(a, c, "distinct instances are distinct identities");
+        let (Value::Object(x), Value::Object(z)) = (&a, &c) else {
+            panic!("object values expected");
+        };
+        assert!(!crate::gc::ptr_eq(x, z));
+        assert_ne!(x.cell_id(), z.cell_id());
     }
 }

@@ -35,8 +35,8 @@ v2.0    完全自举：纯 Zio 原生/WASM 后端与 GC，构建机零 Rust 依�
 | ② 统一控制流与代数效应 | 3 动态帧（=EffectHandler=/=Extent=/=Fluid=）、ADR-088 的一等处理器、=perform=/=resume=/=discard=、结构化错误与控制流全宏化 | *S1/S2 已合入*；S3–S7 归 M1 |
 | ③ 全 =/= 路径模块与包锁定 | 零映射 =/= 路径、纯字面量声明式模块头、双槽导入导出、传递依赖与 =zio.lock= schema 2 | *M1 待收口*（Phase 3–4） |
 | ④ 宏与定义处卫生 | =defsyntax= 定义处卫生模式宏 + =defmacro= 显式不卫生出口 | 语法对象已落地；定义处解析归 M1 |
-| ⑤ ZOS 对象、协议与三谓词 | =eq?=/===/==== 三谓词、=Value::Object= 共享身份 + 单调 ID、多参数分派与事务式类更新 | ZOS 主体已落地；三谓词/身份修复归 M1 |
-| ⑥ FFI 外语模块与 =.= 互操作 | =#js"..."=/=#py"..."=/=#c"..."=、=.=/=.!= 机制宏、能力位 fail-closed、Continuation Barrier | 屏障/基础 FFI 已落地；模块/=.= 归 M1；WASM 回调桥归 v1.0 |
+| ⑤ ZOS 对象、协议与三谓词 | =eq?=/===/==== 三谓词、=Value::Object= 共享身份 + 单调 ID、多参数分派与事务式类更新 | ZOS 主体已落地；三谓词（=eq?=／~=~／~==~）已落地（旧拼写待 shape cl 移出）；身份修复归 M1 |
+| ⑥ FFI 外语模块与 =.= 互操作 | =#js"..."=/=#py"..."=/=#c"..."=、=.=/=.!= 机制宏、能力位 fail-closed、Continuation Barrier | 屏障/基础 FFI 已落地；说明符 Reader 读法已实现（=%foreign-module=，三面一致）；消费（=require=/:as）、模块锁与执行及 =.= 归 M1；WASM 回调桥归 v1.0 |
 | ⑦ Shape 兼容层隔离 | 模块头 =(shape cl)= 仅限别名/方言宏/遮蔽，绝不改动核心语义 | *M1 待收口*（Phase 5） |
 | ⑧ VM 单执行面与 18 特殊形式 | 核心特殊形式 59 → 18、退役 =interpreter.rs=、收缩 =eval.rs=、面向自举冻结语义边界 | *贯穿 M1*（Phase 2–5） |
 
@@ -86,8 +86,8 @@ Zio =v0.1.0= 彻底告别探索期的“半吊子 Lisp-2（值槽回退）”，
 1. 若 =head= 是特殊形式名（18 项之一），进入特殊形式；
 2. 若 =head= 是符号，严格按 *「词法函数绑定（=flet=/=labels=/=letfn=）→ 当前模块函数槽 → 显式导入函数槽 → prelude 函数槽」* 顺序查找（若是宏则展开；若是函数则调用）；全线未命中即抛出类型化错误并提示使用 =funcall=，*永不回退读取值槽*；
 3. 若 =head= 是 =(fn ...)= 或 =(lambda ...)=，直接调用匿名函数；
-4. 若 =head= 是关键字 =:k=，等价 =(get m :k)=（含三参默认值 =(:k m default)=）；
-5. 头位其他表达式（例如返回函数值的调用 =((make-adder 1) 2)=）类型化拒绝，须写作 =(funcall (make-adder 1) 2)=。
+4. 若 =head= 是关键字 =:k=，等价 =(get m :k)=（单实参；实参个数不是 1 时在求值前类型化拒绝）。
+5. 头位其他表达式（例如返回函数值的调用 =((make-adder 1) 2)=）：按 ADR-087 D1 *运行期类型化拒绝*（诊断 =compound call head: a call head must be a symbol, (fn …), (lambda …) or a keyword — call function values with (funcall f ...)=），拒绝在头位表达式与任何实参求值之前发生；该规则已在当前工作树实现，*待验*。为保证迁移后零改动，建议现在就一律写 =funcall=——两种形态下语义一致。
 
 ** 1.3 =#'=、=funcall=/=apply= 与线程宏
 
@@ -95,6 +95,7 @@ Zio =v0.1.0= 彻底告别探索期的“半吊子 Lisp-2（值槽回退）”，
 - 局部变量名（如 =list=、=count=、=map=）不会遮蔽同名函数调用；同时，把命名函数传给高阶函数必须显式写 =#'=。
 - 线程宏 =->= / =->>= 中，裸符号步骤走头位函数槽，调用值槽中的函数对象使用新增的 =(call f ...)= 步骤：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 1. 局部变量 list 不遮蔽全局函数 (list ...)
 (let [list 42]
@@ -115,6 +116,25 @@ Zio =v0.1.0= 彻底告别探索期的“半吊子 Lisp-2（值槽回退）”，
        (call scale 3))])              ;; 展开为 (funcall scale 8 3) => 24
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[21 21 24]
+#+END_EXAMPLE
+
+稳定负例（头位解析铁律的可执行面，退出码 1）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】头位永不回退值槽：值槽中的函数对象必须经 funcall 调用
+(let [f (fn [] 1)]
+  (f))
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: head 'f' names no function: a value binding of 'f' exists — call it explicitly with (funcall f ...)
+#+END_EXAMPLE
+
 ** 1.4 双形态参数表与惰性 =initform=
 
 =defun= / =defn= / =fn= / =flet= / =labels= 统一支持两类参数表：
@@ -125,7 +145,7 @@ Zio =v0.1.0= 彻底告别探索期的“半吊子 Lisp-2（值槽回退）”，
 * 支柱二：统一控制流与代数效应
 
 #+BEGIN_QUOTE
-*状态*：*v0.1 目标*。S1/S2 标签化语法是当前可运行基线；以下 ADR-088 效应语法与执行模型已采纳，待实现。
+*状态*：*v0.1 目标*。S1/S2 标签化语法与 ADR-088 的一等 =handler=／=with-handler=／=handle=、子句局部 =resume=、纯 =&result=／=&else=／=&shallow=／=&once= 单步子句、=make-effect= 标签子句分派与 ZOS 条件类（=DivisionByZero=）实例分派已在当前 CLI 落地实测（可执行例见 [[file:03-control-effects-errors.org][第 3 章]] §3.2.4／§3.4.2）；=&state= 状态槽基本面（每次安装从零、子句内 =set!= 更新、每次恢复从激活槽分叉独立分支槽）已同批落地实测（例见本节 §2.2 与第 3 章 §3.2.4）。
 #+END_QUOTE
 
 Zio =v0.1.0= 将探索期并存的四套控制流（=try/catch=、=with-handlers=/=restart-case=、=perform=/=handle=、=call-cc=/=dynamic-wind=/=unwind-protect=）统一收敛到*一套最小、正交的代数效应内核*之上。
@@ -144,7 +164,8 @@ VM 底层动态栈 =DynFrame= 从 5 变体精简为 3 种正交原语（彻底�
 
 ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler h thunk)= 安装它，=(handle body clause...)= 为主体首位的内联语法。子句写作 =(op-expr params form...)=（可选前缀 =(&once op-expr params form...)= 声明线性单次），参数表保持纯正 CL 括号与向量解构形态（空 =()= 与 =nil= 在语法对象层区分，不混入续体修饰标记）。每个操作子句与 =&else= 的局部函数槽自动绑定 =resume=（类似 ZOS =call-next-method=），取一等续体句柄用 =#'resume=（逃逸后经 =funcall=/=apply= 调用）；编译器依是否使用及尾位置静态自动分级（未用 =resume= 自动中止、仅尾位单次且未逃逸自动 Tier 0 尾恢复）。=&result= 变换主体正常完成的值，=&else= 处理本层未匹配操作，=&shallow= 命中效应后连同 =&result= 一并卸载，=&state= 在每次安装时建立独立状态。
 
-#+BEGIN_SRC zio :eval never
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
 ;; 【ADR-088 已采纳终版示例】一等 handler + 纯 CL 参数表 + 局部 resume / &result / &state / ZOS 类中止
 (let ((h (handler
            (&state         ((acc 0)))
@@ -163,6 +184,11 @@ ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler 
 ;; ((:ok 43) (:ok 44))
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+((:ok 43) (:ok 44))
+#+END_EXAMPLE
+
 操作选择器正常求值，符号字面量须引用，=(make-effect)= 可分配词法标签。ZOS 实例作首参时须单参且继承 =Effect=；类子句按 C3 CPL 判定可匹配，命中多个按书写顺序选择。=&state= 用普通 =set!= 更新词法状态槽，每次恢复从当前激活槽分叉独立快照；普通可变词法槽仍共享。局部 =resume= 与逃逸后的 =funcall= 均支持多值，=resume-with= 在挂起点动态域求值，=throw-to= 快捷注入异常，=discard= 关闭续体。完整语义见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]]。
 
 ** 2.3 局部切片、回调穿透与屏障边界
@@ -170,25 +196,40 @@ ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler 
 - *ADR-088 目标*：证据表与相对 Prompt 将效应恢复限制在局部区段。尾恢复和中止零捕获，独占切片可移动，真 multi-shot 使用局部连续值段和帧级 CoW。尾恢复复用须保留完成适配器和清理义务。
 - *回调与调度边界*：=funcall=、=apply=、=#'perform= 已走 VM 分派。=map= / =reduce= 的回调随字节码迁移打通。外语与宿主回调继续受屏障约束。ADR-088 的纯切片仅在同会话、同堆、同线程内经资格检查后可跨轮次或 Fiber。
 
-** 2.4 可配置 =Extent= 与资源宏正交词表（M1 S3 / S6c）
+** 2.4 可配置 =Extent= 与资源宏正交词表（当前已实测可用）
 
-底层原语 =%with-extent= 与全部资源宏共用一套正交短词表：=:cleanup=（=:each-exit= | =:once=）、=:reentry=（=:allow= | =:deny=）、=:on-enter=、=:on-exit=。
+底层原语 =%with-extent= 与全部资源宏共用一套正交短词表：=:cleanup=（=:each-exit= | =:once=）、=:reentry=（=:allow= | =:deny=）、进入/退出钩子函数 =:before= / =:after=（ADR-088 §5.1、ADR-091 §2.3 拼写）。当前基线 VM 原语已实测三合法格与一拒绝格；上层资源宏 =with-open= / =with-file= 的配置槽与默认策略亦已落地：
 
 | =:cleanup= | =:reentry= | 合法性 | 语义与典型用途 |
 |---|---|---|---|
-| =:each-exit= | =:allow= | 合法 | 每次离开执行 =:on-exit=，续体重入时重放 =:on-enter=（=dynamic-wind=） |
-| =:once= | =:allow= | 合法 | =:on-exit= 至多执行一次（放电），允许后续重入且不再重放（=unwind-protect= / =finally=） |
-| =:once= | =:deny= | 合法 | =:on-exit= 至多执行一次，释放后若续体试图重入立即报 =continuation-reentered-released-resource=（=with-open= / =with-lock= / =with-transaction= 默认） |
+| =:each-exit= | =:allow= | 合法 | 每次离开执行 =:after=，续体重入时重放 =:before=（=dynamic-wind=） |
+| =:once= | =:allow= | 合法 | =:after= 至多执行一次（放电），允许后续重入且不再重放（=unwind-protect= / =finally=） |
+| =:once= | =:deny= | 合法 | =:after= 至多执行一次，释放后若续体试图重入立即报 =continuation-reentered-released-resource=（=with-open= / =with-lock= / =with-transaction= 默认） |
 | =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
 
 - *ADR-088 清理合同*：可恢复操作先暂挂，中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌随逻辑 Extent 共享，错误优先级沿用 G1/G2。
 - *资源宏配置槽*：位于绑定向量内第 3 项标签子句，与首条 body 零歧义；固定资源宏只接受 =:once=（传入 =:each-exit= 报 =invalid-resource-option=）：
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-;; 默认 :cleanup :once、:reentry :deny；可显式覆盖 :reentry :allow
-(with-open [s (open-stream path) (:options :reentry :deny)]
-  (read-all s))
+;; 【当前已实测可用】资源宏配置槽（第 3 项 (:options ...)）：默认 :cleanup :once、:reentry :deny，可显式覆盖
+(require [zio/io :refer [MemoryStream with-open read-chunk write-all]])
+(def s (make-instance MemoryStream))
+(println
+  (with-open [stream s (:options :cleanup :once :reentry :deny)]
+    (write-all stream (bytes [1 2 3]))
+    (buffer-length (read-chunk stream 2))))
+(println (slot-value s :closed))
+;; 预期 stdout:
+;; 2
+;; true
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+2
+true
+#+END_EXAMPLE
 
 ** 2.5 =Fluid= 动态变量（M1 S4）
 
@@ -198,27 +239,17 @@ ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler 
 ** 2.6 结构化错误与上层控制流全宏化（M1 S5 / S6a / S6c）
 
 - *结构化条件对象*：VM 非致命运行时错误统一构造为 ZOS 条件类实例（=Condition= → =Error= → =ArithmeticError= → =DivisionByZero= 等），按 ADR-088，经 =Effect= 根下的 =Condition= 实例分发。
-  - 条件实例的 =:message= 为*纯文本*（不含调试引号与行号尾缀），位置归 =:span=，载荷归 =:data=；
+  - 条件实例的 =:message= 为*纯文本*（不含调试引号与行号尾缀）；现行实测面：原生除零等内核投影已为纯文本，字符串报错的投影仍带调试引号（另案修复，见第 3 章 §3.4.2 分界说明）。位置归 =:span=，载荷归 =:data=；
   - =error= 所发事件不可恢复（可恢复场景使用 restart 或自定义效应）；
-  - 统一报错入口为 =error=（退役旧 =error!=），移除魔术变量 =*error*=。
+  - 统一报错入口为 =error=（退役旧 =error!=），移除魔术变量 =*error*=（*采纳目标*；现行基线两者仍可用，见下）。
 - *普通 =signal= 语义*：可继续条件经 =(signal cond)= 发出，若沿动态链一路未被处理，原地返回 =nil= 且不触发清理；=(error cond)= 未被处理则以原条件逃逸并触发 =Extent= 清理。
 - *上层控制流全部宏化（=dynamic-wind= 保留薄普通函数）*：
-  - =try= / =catch= / =finally=：按*书写正序*与 ZOS 类层级匹配，显式绑定条件变量（彻底去除 =*error*=）；
+  - =try= / =catch= / =finally=：按*书写正序*与 ZOS 类层级匹配，显式绑定条件变量（*类层级分派已落地*，见下；彻底去除 =*error*= 仍待）；
   - =with-handlers=、=restart-case= / =find-restart= / =invoke-restart=；
   - =unwind-protect=、=with-open= / =with-lock= / =with-transaction=；
   - =block= / =return-from=、=generator= / =yield=、=await=（=(perform 'zio/await p)=）。
 
-#+BEGIN_SRC zio
-;; v0.1 结构化 try/catch/finally（正序匹配、ZOS 类层级、无 *error* 魔术变量）
-(try
-  (risky-compute x)
-  (catch DivisionByZero e
-    [:zero-div (slot-value e :message)])
-  (catch Error e
-    [:other-error (slot-value e :message) (slot-value e :data)])
-  (finally
-    (release-temp!)))
-#+END_SRC
+*边界说明（=try=/=catch=/=finally= 的现行面与采纳目标）*：现行基线的 =catch= 选择器有两种——*具名错误类别*（=any= / =type-error= / =division-by-zero= 等，绑定旧错误映射与旧魔术变量 =*error*=）与*类选择器*（kernel =Error= 根下的类，如 =DivisionByZero= / =Error=，按书写正序取首个命中，绑定条件实例本身）；尾随 =finally= 已是现行语法：恰好执行一次、命中 =catch= 之后才跑，其值不替换被保护体的返回值。类层级 catch 的实跑例（原生除零 + 显式实例）见 [[file:03-control-effects-errors.org][第 3 章 §3.4.2 末]] 的两个独立 stdout 块，此处不重复同一用例；通盘退役 =error!= 与 =*error*= 仍是采纳目标（见第 3 章 §3.4.2 的分界说明）。
 
 * 支柱三：全 =/= 路径声明式模块与包锁定
 
@@ -242,31 +273,43 @@ ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler 
 - *封装铁律*：表达式中的单段前缀先查本文件 =require= 别名再查已引入单段根；多段前缀须匹配本文件已 =require= 的完整模块路径，*禁止绕过 =require= 直读全局模块表*。
 - *限定名遵守 Lisp-2*：头位 =(cli/run args)= 读模块导出函数槽；值位 =cli/*mode*= 读值槽；=#'cli/run= 取模块导出函数对象。
 
-** 3.2 纯字面量无冒号声明式模块头
+** 3.2 纯字面量无冒号声明式模块头（当前已实测可用；完整示例需工程夹具）
 
 模块头与 =package.zio= 统一风格，仅接受静态字面量、不做运行期求值，便于包解析器、LSP、树摇与构建器离线分析。文件模块与内联 =(module ...)= 在 VM 上语义完全等价：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+;; 【当前已实测可用】声明式头：向量 require 的 :as/:refer/:rename、(prelude :exclude)、(shadow)、(reexport)、(export) 与头位限定调用
+(module app/util
+  (edition 1)
+  (export [double label])
+  (def label "util-1")
+  (defn double [x] (* x 2)))
+
 (module app/http/server
   (edition 1)
-  (shape cl)
   (prelude :exclude [count])
-  (require [zio/json :as json]
-           [./util :as u]
-           [self/config :as cfg]
-           [vendor/http/client@2 :as http2]
-           [app/http/middleware :refer [with-auth] :rename {with-auth auth-wrap}]
-           [#js"lodash-es" :as _])
   (shadow [filter])
-  (export [start! stop! *config*])
-  (reexport [app/http/routes [route defroute]]))
+  (require [app/util :as u]
+           [app/util :refer [double] :rename {double dbl}])
+  (reexport [app/util [double label]])
+  (export [start])
+  (defn start [p] (+ (u/double p) (dbl p))))
 
-(defvar *config* (cfg/load-defaults))
-
-(defun start! [port]
-  (let [payload (json/encode {:port port :status ::ready})]
-    (u/log-info payload)))
+(println (app/http/server/start 21))
+(println (app/http/server/double 5))
+;; 预期 stdout:
+;; 84
+;; 10
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+84
+10
+#+END_EXAMPLE
+
+声明式头的其余切片（=(shape cl)= 注入面、=vendor/http/client@2= 的 =@major= 多主版本锁图、=#js"..."= 外语说明符）需要工程夹具、锁图与 =--grant js= 授权，doc runner 空目录零授权故不装配——逐例对照见第 4 章 §4.1.2 与第 6 章 §6.1.1。
 
 核心导入导出与遮蔽规则：
 - *=:as= 零污染*：=[zio/json :as json]= 绝不向当前作用域倾倒任何裸名；裸名导入必须显式写 =:refer [x y]= 或 =:refer :all=（支持 =:exclude= 与 =:rename=）。
@@ -282,6 +325,7 @@ ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler 
 - *模块唯一身份*：=(包名, 主版本, sha256, 模块路径)=，模块缓存与类型身份均绑定于此。
 - *=zio.lock= schema 2*：=:packs= 新增 =:edition= 与 =:deps= 依赖边，并新增 =:foreign= 节锁定构建期 vendor 的外语依赖：
 
+#+ZIO_TEST: skip fragment zio.lock 为 CLI 生成的文件格式示意，保留数据形状：其行为依赖工程锁图/夹具（真实 zio.pkg 解析与 zio pkg 写回的锁文件），doc runner 空目录里只会读回这份手写 map，验证不了真实包锁，且 <hex64>/sha512 占位非真实完整性值；schema 2 的写入与校验行为由既有包合同覆盖（实跑面见第 4 章 §4.2）
 #+BEGIN_SRC zio
 ;; Generated by zio pkg — resolve deps in zio.pkg, not here.
 {:schema 2
@@ -319,6 +363,7 @@ Zio 采用“*模式宏默认卫生 + 过程宏显式不卫生出口*”的双�
 - *定义处卫生（M1 Phase 3 闭合）*：在模块 =m= 中用 =defsyntax= 编写的宏，模板内引用的模块私有辅助函数（即使未导出）也能在调用方模块中安全解析到 =m= 的绑定，无需再把 =core--*= 污染到全局命名空间。
 - 局部词法宏 =macrolet= 不进 =v0.1.0= 核心，留作后续扩展点。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; defsyntax：模板绑定 tmp 自动卫生重命名，不捕获调用方同名变量
 (defsyntax swap-or-default (else)
@@ -333,12 +378,21 @@ Zio 采用“*模式宏默认卫生 + 过程宏显式不卫生出口*”的双�
        (let [res (do ,@body)]
          (println ,label (- (monotonic-ms) ,t0))
          res))))
+(println [(swap-or-default nil else :fallback)
+          (swap-or-default 7 else :fallback)])
+;; 预期 stdout:
+;; [:fallback 7]
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:fallback 7]
+#+END_EXAMPLE
 
 * 支柱五：ZOS 对象、协议与谓词收敛
 
 #+BEGIN_QUOTE
-*状态*：*v0.1 冻结目标态（ZOS 类/泛型/事务式 =update-class= 已落地；三谓词收敛、=Value::Object= 共享身份修复与集合保型归 M1 Phase 5）*。
+*状态*：*v0.1 冻结目标态（ZOS 类/泛型/事务式 =update-class= 与 ADR-093 L1 一等类型代数已落地；三谓词收敛、=Value::Object= 共享身份修复与集合保型归 M1 Phase 5）*。
 #+END_QUOTE
 
 ** 5.1 核心三相等谓词（彻底消除 8 谓词冗余）
@@ -360,6 +414,7 @@ Zio 采用“*模式宏默认卫生 + 过程宏显式不卫生出口*”的双�
 - *泛型函数与多参数分派*：=defgeneric= / =defmethod= 归入*函数槽*；支持按多个位置参数特化、=:before= / =:after= / =:around= 方法组合与 =(call-next-method)=；跨模块遵循“可见即可扩展”且方法集全局共享，在途调用按进入时方法表快照固定（ADR-081）。
 - *事务式类演进（ADR-068）*：=(update-class Name supers slots migrations)= 原子提交新版本指针，不兼容变更缺迁移函数则事务回滚；旧实例采用首次触达惰性迁移，在途方法调用保持原有类版本视图。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defclass Point () ((x) (y)))
 (defgeneric distance (a b))
@@ -371,12 +426,55 @@ Zio 采用“*模式宏默认卫生 + 过程宏显式不卫生出口*”的双�
 
 (let [p1 (make-instance Point :x 0 :y 0)
       p2 (make-instance Point :x 3 :y 4)]
-  [(eq? p1 p1)                        ;; => true（Phase 5 共享句柄与唯一 ID 落地后为 true；当前基线实跑为 false）
+  [(eq? p1 p1)                        ;; => true（共享句柄与唯一运行 ID 已落地）
    (eq? p1 p2)                        ;; => false
    (distance p1 p2)])                 ;; => 5（头位走函数槽；完全平方根保持精确整数）
 #+END_SRC
 
-** 5.3 集合保型与标准库补齐（M1 Phase 5）
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true false 5]
+#+END_EXAMPLE
+
+** 5.3 一等类型代数（ADR-093 L1，当前已实测可用）
+
+ADR-093 的 L1 面以零新特殊形式落地：全部类型形式是 =core.zio= 里的普通宏（展开到 =types-make= / =types-named= / =check-type= 判定原语），类型描述符是一等 =Type= 对象。叶子名在判定时经环境解析；=(Where 基类型 谓词形式)= 的谓词位与 =(MapShape {…})= 的形状映射是*字面位置*——谓词形式在书写处求值为可调用值（可写 =fn= 或 =#'名=），形状映射按数据判定（允许额外键；仅声明为 =(? T)= 的键可缺席）。=(Fn (参数类型…) 返回类型)= 描述符 Stage 1 验证可调用性与可证元数下界，签名深检归 L2 检查器：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】ADR-093 L1：MapShape / Fn / Where 与 the 断言
+(println
+  [(type? {:host "h" :port 80 :tls true} (MapShape {:host String :port Integer :tls (? Boolean)}))
+   (type? {:host "h"}                   (MapShape {:host String :port Integer :tls (? Boolean)}))
+   (type? {:host "h" :port 80 :extra 1} (MapShape {:host String :port Integer :tls (? Boolean)}))
+   (type? (fn (x) x) (Fn (Integer) Boolean))
+   (type? 5          (Fn (Integer) Boolean))
+   (type? 5  (And Integer (Where Integer (fn [n] (> n 0)))))
+   (type? -1 (And Integer (Where Integer (fn [n] (> n 0)))))
+   (the Integer 7)])
+;; 预期 stdout:
+;; [true false true true false true false 7]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true false true true false true false 7]
+#+END_EXAMPLE
+
+判定失败抛出可捕获的 =type-error=，诊断具名期望类型与实际值（退出码 1）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】(the T expr) 断言失败：类型化 type-error
+(the Integer "x")
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: type error: expected Integer, got String at line 2, col 1
+#+END_EXAMPLE
+
+** 5.4 集合保型与标准库补齐（M1 Phase 5）
 
 - 清理 =libs/std/= 中与内核冲突的旧覆盖文件（=persistent.zio=、=protocol.zio=、=entity.zio=）；
 - 补齐 Vector =assoc=、集合变换保型返回、=quot= 整数商、=json-stringify= 有理数序列化与 =json-parse :key-fn=。
@@ -384,20 +482,36 @@ Zio 采用“*模式宏默认卫生 + 过程宏显式不卫生出口*”的双�
 * 支柱六：FFI 外语模块（=#js= / =#py= / =#c=）与 =.= 互操作
 
 #+BEGIN_QUOTE
-*状态*：*外语模块说明符与 =.= 机制宏归 M1 Phase 4；宿主屏障四关卡、QuickJS/Py/WASM 基础桥与能力门控已落地；面向 Notez 的 WASM 双向回调注册表与 Promise/微任务桥归 v1.0（M2）*。
+*状态*：*外语模块说明符的 Reader 读法已实现*（读作 =(%foreign-module <tag> <name>)=，ADR-087 D6 reader 切片；实跑例见 §6.1）；声明式消费（=require=/:as）、模块锁与外语模块执行及 =.= 机制宏归 M1 Phase 4；宿主屏障四关卡、QuickJS/Py/WASM 基础桥与能力门控已落地；面向 Notez 的 WASM 双向回调注册表与 Promise/微任务桥归 v1.0（M2）*。
 #+END_QUOTE
 
 ** 6.1 一等外语模块说明符
 
-在声明式 =(require ...)= 中直接以带标签的外语说明符引入外部语言包（同时兼容 =#js/name= 简写）：
+在声明式 =(require ...)= 中直接以带标签的外语说明符引入外部语言包（同时兼容 =#js/name= 简写）。当前基线已实装的是 *Reader 读法*：外语说明符零执行地读成 =(%foreign-module <tag> <name>)= 语法节点：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(module app/analytics
-  (require [#js"lodash-es" :as _]
-           [#js"@sigma/core" :as sigma]
-           [#py"numpy" :as np]
-           [#c"sqlite3" :as sql]))
+;; 【当前已实测可用】#js"/#py"/#c" 说明符 Reader：零执行读为 %foreign-module 节点
+(println (syntax->data
+  (first (read-syntax "#js\"lodash-es\"" "foreign.zio"))))
+(println (syntax->data
+  (first (read-syntax "#py\"numpy\"" "foreign.zio"))))
+(println (syntax->data
+  (first (read-syntax "#c\"sqlite3\"" "foreign.zio"))))
+;; 预期 stdout:
+;; (%foreign-module :js "lodash-es")
+;; (%foreign-module :py "numpy")
+;; (%foreign-module :c "sqlite3")
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(%foreign-module :js "lodash-es")
+(%foreign-module :py "numpy")
+(%foreign-module :c "sqlite3")
+#+END_EXAMPLE
+
+声明式 =(require [...])= 的外语消费、模块锁与外语模块执行仍需工程夹具与授权（=#js= 需 vendored 制品、锁 =:foreign= 身份与 =--grant js=；=#py=／=#c= 尚无原生运行时 require 路径），doc runner 空目录零授权故不装配——逐例对照见第 6 章 §6.1.1。
 
 冻结边界：
 - 外语模块是*单槽模块*，强制使用 =:as= 别名，禁止 =:refer :all=（仅在构建期可静态获知导出清单时允许显式 =:refer=）。
@@ -512,7 +626,7 @@ Zio 将核心特殊形式收敛为 18 个，把日常高频写法全部以可审
 
 | 类别 | 语法糖写法 | 等价展开 / 核心语义 | 来源 |
 |---|---|---|---|
-| *关键字取值* | =(:host cfg)= ／ =(:host cfg "127.0.0.1")= | =(get cfg :host)= ／ =(get cfg :host "127.0.0.1")= | ADR-087 |
+| *关键字取值* | =(:host cfg)= | =(get cfg :host)=（单实参；带默认值写 =(get cfg :host "127.0.0.1")=） | ADR-087 |
 | *线程管道* | =(-> x (inc) (call f 2))= ／ =(->> xs (map #'inc))= | 首位/末位穿线；值槽函数显式用 =(call f ...)= 调用 | ADR-087 |
 | *点链互操作* | =a.b.c= ／ =(a.b.c x)= ／ =(.! a b 1)= ／ =(.trim s)= | =(. a b c)= ／ =(. a b (c x))=（保 =this=）／ =ffi/set!= ／ =(. s (trim))= | ADR-087 |
 | *方法绑定引用* | =#'obj.fn= ／ =#'.trim= | 绑定 =this = obj= 的闭包 ／ 未绑定方法选择器 =(fn [t & args] ...)= | ADR-087 |
@@ -522,10 +636,11 @@ Zio 将核心特殊形式收敛为 18 个，把日常高频写法全部以可审
 | *局部装配* | =(with-layers [L] ...)= ／ =(with-syntax [S] ...)= ／ =(with-assembly [A] ...)= | 词法零开销语法切换 + 动态 =Layer= / =handler=，离块自动还原 | ADR-089 |
 | *内联效应处理* | =(handle body (Op (x) (resume v)) (&once IO (e) ...) (&result (r) r))= | 等价 =(with-handler (handler ...) (fn () body))= | ADR-088 |
 | *资源作用域宏* | =(with-file [f p :read] ...)= ／ =(with-tcp-connect [s h p] ...)= | 展开为 =FSOpen=/=TCPConnect= + =Extent(:cleanup :once :reentry :deny)= | ADR-091 |
-| *固定词法外语块* | =#js(a b)< return a + b; >#= ／ =#js<< ... >>#= ／ =#py(x)< ... >#= | Reader 产出 =(%raw-block ...)=，编译期封装参数化外部函数，禁字符串拼 =eval= | ADR-090 |
+| *固定词法外语块* | =#js(a b)< return a + b; >#= ／ =#js<< ... >>#= ／ =#py(x)< ... >#= | Reader 产出 =(%raw-block ...)=（block-span 与 body-span 由节点携带），首个匹配结束符生效、升级由作者显式；编译期封装参数化外部函数，禁字符串拼 =eval= | ADR-090 |
 | *命名空间关键字* | =::ready= ／ =::json/ok= | =:当前模块/ready= ／ =:zio/json/ok= | ADR-087 |
 
-#+BEGIN_SRC zio
+#+ZIO_TEST: skip host 语法糖综合示例：其中精简槽全谱、=&state= 基本面（每次安装从零、子句内 =set!= 更新、=resume= 分支隔离，实跑例见第 3 章 §3.2.4）、=->=/=->>= 管道内的值槽 =(call f ...)= 步与 =defassembly= 三轨组合（=:syntax= 命名 tag 适配器 + =:layers= + =:handlers=，装配内生效、离开还原，实跑例见 [[file:05-zos-objects-protocols.org][第 5 章 §5.5]]）均已实装；=./=.!= 机制宏与 =#'=／点链各展开面已实装，但读写运行面委托宿主桥薄原语 =ffi/get=／=ffi/set!=／=ffi/invoke=（当前唯一注册方是 JS 原生桥，需 =--grant js= 且目标为 JS 句柄，Zio 原生值类型化拒绝）；本例整跑仅余宿主装载前提：=#js(...)= 外语块与 =#js"dayjs"= 需 =--grant js= 及 vendored 制品／锁 =:foreign= 身份、=zio/io= 需 =--lib-dir libs=——doc runner 空目录零授权，故不装配
+#+BEGIN_SRC zio :eval never
 ;; 【ADR-087 ~ ADR-091 目标设计，待全部落地】语法糖综合示例
 (module app/sugar-tour
   (require [zio/io :as io]
@@ -553,8 +668,8 @@ Zio 将核心特殊形式收敛为 18 个，把日常高频写法全部以可审
 (def quote-js  #js(s)<< return `raw>#${s}`; >>#)
 
 (defun log-request [req cfg]
-  (let [{:keys [log-path]} cfg
-        env (:env cfg "prod")                       ;; 关键字头位取值糖（带默认值）
+  (let* [{:keys [log-path]} cfg
+        env (get cfg :env "prod")                   ;; 关键字取值带默认值走 get（头位糖单实参，见上表）
         now (dayjs.utc)                             ;; 头位点链调用
         ts  (funcall format-ts (now.toISOString))]  ;; 保留 this 的点链调用
     (io/with-file [out log-path :append]
@@ -562,6 +677,7 @@ Zio 将核心特殊形式收敛为 18 个，把日常高频写法全部以可审
         (str "[" env "] " ts " " (slot-value req :method) " " (slot-value req :url))))))
 
 ;; 4. 内联 handle + &state + &result + 局部 Assembly 装配
+;; MockNetAssembly 的三轨声明形（:syntax/:layers/:handlers）实跑例见 [[file:05-zos-objects-protocols.org][第 5 章 §5.5]]，本片段不再重复声明
 (with-assembly [MockNetAssembly]
   (handle
     (let [req (make-instance HTTPRequest :method "GET" :url "https://example.com")]
@@ -574,17 +690,17 @@ Zio 将核心特殊形式收敛为 18 个，把日常高频写法全部以可审
       {:response resp :attempts count})))
 #+END_SRC
 
-* 附录：M1 待收口与裁剪总清单（v0.1.0 唯一验收基准）
+* 附录：八大支柱语法与目标特性速查（执行清单与门禁见 =docs/plan/=）
 
-下表将八大支柱精确映射为 M1 的收口与裁剪验收项，作为 =v0.1.0= 干净首发前的总检清单：
+下表汇总 ADR-087 八大支柱的语法与特性对照（含协同演进的 ADR-088–093 入口）。本表仅作语言特性导航，*不作为项目验收清单*；M1–M4 实时进度、前置依赖、退出门禁与全量验收合同统一以 [[file:../plan/roadmap.md][docs/plan/roadmap.md]] 与 [[file:../plan/current.md][docs/plan/current.md]] 为唯一权威。
 
-| 支柱 | v0.1 冻结目标态 | 基线实况（=zio@5f84d33=） | M1 待收口 / 裁剪动作 | 必过核心验收合同 |
-|---|---|---|---|---|
-| ① 彻底 Lisp-2 | 双槽零回退、惰性 =initform=、=#'= 与 =funcall= | *已达标*（Phase 1） | 保持零回退；随 Phase 5 统一特殊形式表 | 既有 Lisp-2 与参数表合同 |
-| ② 统一控制流与效应 | 效应 Prompt 与一等处理器（ADR-088）、=Extent= 4 格、=Fluid=、结构化错误、控制流全宏化、=.zioc v2= | S1/S2 已合入主干并验收通过（实证见 =docs/plan/=） | 完成 S3（=Extent=/=discard=/G1/G2）、S4（=Fluid=）、S5（结构化条件 + =try= 宏化）、S6a（条件/restart 宏化）、S6b（=map=/=reduce= 字节码化）、S6c（资源宏与派生控制流）、S7（退役旧帧/旧指令 + =.zioc v2=） | =effect_contract= + =extent_policy_contract= + =control_macros_contract= + M1 自举固定点 + M2 内存门 + M3 写站点/GC 门 |
-| ③ 全 =/= 模块与包锁 | 零映射 =/=、声明式头、=:as= 零污染、双槽导入、=zio.lock= schema 2 | 仍为旧 =:a.b=、无传递锁与 =:foreign=、VM 缺内联 =[:module]= | Phase 3 落地全 =/= 路径、声明式模块头、VM 内联模块、双槽导入、=::kw=、退役 =defpackage=/=package-*=；Phase 4 落地传递依赖、多主版本共存、=edition=、=zio.lock= schema 2 | =module_v1_contract= + =package_v2_lock_contract= + 全仓 =libs/= 自举迁移 |
-| ④ 宏与定义处卫生 | =defsyntax= 定义处解析 + =defmacro= L0 | L0 与基础 =defsyntax= 已在，自由引用仍按调用点 | Phase 3 补齐 =defsyntax= 定义模块卫生解析，收口 =core--*= 私有泄漏 | =hygiene_defsite_contract= + =syntax_object_hygiene_contract= |
-| ⑤ ZOS 与三谓词 | =eq?=/===/====、=Value::Object= 共享句柄 + 单调 ID、集合保型 | 现存 8 谓词、Object 克隆深拷贝且 identity 碰撞 | Phase 5 收敛三谓词、重构 =Value::Object= 共享身份、补齐 =quot=/JSON/Vector =assoc=、清理 =libs/std/= 冲突覆盖 | =equality_v1_contract= + =object_identity_contract= + =amop_contract= |
-| ⑥ FFI 与 =.= 宏 | =#js/#py/#c= 单槽模块、=.=/=.!= 宏、点链与 =#'=、能力门控、屏障四关卡 | 屏障四关卡与基础 =js/=/=py/=/=host/= 已在，缺模块说明符与 =.= 宏 | Phase 4 落地外语模块说明符、=ffi/{get,set!,invoke,new}=、=.=/=.!= 机制宏与 =#'obj.fn=/=#'.trim=；解耦 =zio-core= 重依赖 features（WASM 回调注册表/Promise 桥归 M2/=v1.0=） | =ffi_module_v1_contract= + =dot_interop_macro_contract= + =wasm_barrier_contract= + =cffi_contract= |
-| ⑦ Shape 隔离层 | =(shape cl)= 仅限别名/方言宏/遮蔽 | 现为 =libs/std/cl.zio=，未接入模块头隔离 | Phase 5 交付 =zio/shape/cl= 并钉死四条隔离红线 | =shape_isolation_contract= |
-| ⑧ 单 VM 与 18 特殊形式 | 18 核心特殊形式、单一 VM、退役 =interpreter.rs=、目录规范化、历史净化 | 现存 59 特殊形式、三执行面并存 | Phase 5 压至 18 特殊形式、退役 =interpreter.rs=/=evaluator.zio=、收缩 =eval.rs=；M1 末落地 =crates/std/packages= 布局、冷备 bundle、二次确认后压缩历史与清理旧发布、同步 =0.1.0= | =core_special_forms_contract= + =just report release= 全绿 + Stage 1/2/3 自举固定点 |
+| 支柱 | v0.1 目标语法与特性面 | 协同 ADR 入口 | 计划与验收权威 |
+|---|---|---|---|
+| ① 彻底 Lisp-2 | 双槽零回退、惰性 =initform=、=#'= 与 =funcall=、=(call f ...)= | ADR-087 | [[file:../plan/roadmap.md][roadmap.md]] |
+| ② 统一控制流与效应 | =(handler ...)= / =(handle ...)=、局部 =resume=、=&result=/=&else=/=&shallow=/=&state=、=Extent= 四格、=Fluid=、Effect-First IO、结构化错误与全宏化 | ADR-087 / ADR-088 / ADR-091 | [[file:../plan/current.md][current.md]] |
+| ③ 全 =/= 模块与包锁 | 零映射 =/=、声明式模块头（含 =typecheck=/=safety=）、=:as= 零污染、双槽导入、=::kw=、=zio.lock= schema 2 | ADR-087 / ADR-093 | [[file:../plan/roadmap.md][roadmap.md]] |
+| ④ 宏与定义处卫生 | =defsyntax= 定义处卫生解析 + =defmacro= L0 | ADR-087 | [[file:../plan/roadmap.md][roadmap.md]] |
+| ⑤ ZOS、协议与类型 | 三相等谓词、共享对象身份、精简槽与完整 AMOP、双轨 =Assembly=、一等类型与 =defprotocol=/=declare=/=the= | ADR-087 / ADR-089 / ADR-093 | [[file:../plan/roadmap.md][roadmap.md]] |
+| ⑥ FFI、外语块与 =.= 宏 | =#js/#py/#c= 外语模块、=#tag<...>#= 固定词法块、=.=/=.!= 机制宏、能力门控、R-FFI-07 五入口屏障与工具链收敛 | ADR-087 / ADR-090 | [[file:../plan/roadmap.md][roadmap.md]] |
+| ⑦ Shape 隔离层 | =(shape cl)= 仅限别名/方言宏/遮蔽，守四条红线 | ADR-087 | [[file:../plan/roadmap.md][roadmap.md]] |
+| ⑧ 单 VM 与分层调度 | 18 核心特殊形式、单一 VM 权威面、L0–L3 四级分层调度方向与自举演进边界 | ADR-087 / ADR-092 | [[file:../plan/roadmap.md][roadmap.md]] |

@@ -48,7 +48,12 @@ fn apply_generic_function(
         .collect();
     let dispatch = {
         let gf = &*gf_obj.gf;
-        gf.dispatch(&arg_classes)?
+        // ADR-089 决定 2: the active layer snapshot is read once at
+        // dispatch entry and pinned by the plan; a layer activation or
+        // a registration inside the call cannot retarget an in-flight
+        // dispatch (在途调用钉快照).
+        let layers = engine.active_layers();
+        gf.dispatch(&arg_classes, layers.as_deref())?
     };
     let gf_name = gf_obj.gf.name.clone();
 

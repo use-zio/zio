@@ -10,11 +10,55 @@ use std::sync::Arc;
 
 // ── quote ──────────────────────────────────────────────────────────
 
-pub fn do_quote(args: &[Sexp]) -> Result<TailResult, EvalError> {
+pub fn do_quote(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    Ok(TailResult::Value(Value::from(args[0].clone())))
+    Ok(TailResult::Value(quoted_value(&args[0], env)?))
+}
+
+/// ADR-087 §4.3 (R-MOD-13): quoting is a syntax→datum seam, so a
+/// namespace keyword (`::foo` / `::alias/foo`, whose stored text keeps
+/// the leading colon) reads as the module-qualified keyword here too —
+/// compositionally through quoted lists, vectors, maps and dotted
+/// pairs. Resolution runs under the quoting environment's nearest
+/// module lexical scope (the defining scope), so a quoted literal never
+/// follows a dynamic caller. Plain `:foo` passes through untouched.
+fn quoted_value(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
+    Ok(match expr {
+        Sexp::Keyword(k, span) if k.starts_with(':') => Value::Keyword(
+            crate::special::module_forms::expand_ns_keyword_in_env(k, env)
+                .map_err(|error| error.with_opt_span(*span))?,
+        ),
+        Sexp::List(items, _) => {
+            let mut out = im::Vector::new();
+            for item in items.iter() {
+                out.push_back(quoted_value(item, env)?);
+            }
+            Value::from_spine(Arc::new(out))
+        }
+        Sexp::Dotted(items, tail, _) => {
+            let mut out = im::Vector::new();
+            for item in items.iter() {
+                out.push_back(quoted_value(item, env)?);
+            }
+            Value::dotted(out, quoted_value(tail, env)?)
+        }
+        Sexp::Vector(items, _) => Value::Vector(Arc::new(
+            items
+                .iter()
+                .map(|item| quoted_value(item, env))
+                .collect::<Result<_, _>>()?,
+        )),
+        Sexp::Map(entries, _) => {
+            let mut out = im::HashMap::new();
+            for (key, value) in entries.iter() {
+                out.insert(quoted_value(key, env)?, quoted_value(value, env)?);
+            }
+            Value::Map(out)
+        }
+        other => Value::from(other.clone()),
+    })
 }
 
 // ── quasiquote ─────────────────────────────────────────────────────
@@ -145,7 +189,18 @@ fn quasi(
             }
             Ok(Value::Map(out))
         }
-        other => Ok(Value::from(other.clone())),
+        // ADR-087 §4.3 (R-MOD-13): a template's literal keyword datum is
+        // still a keyword datum — a namespace keyword reads as the
+        // module-qualified keyword here too, under the template's own
+        // (defining) scope. Unquoted parts evaluate normally and expand
+        // at their own eval seam.
+        other => Ok(match other {
+            Sexp::Keyword(k, span) if k.starts_with(':') => Value::Keyword(
+                crate::special::module_forms::expand_ns_keyword_in_env(k, env)
+                    .map_err(|error| error.with_opt_span(*span))?,
+            ),
+            _ => Value::from(other.clone()),
+        }),
     }
 }
 
@@ -193,16 +248,20 @@ pub fn do_set(
 mod tests {
     use super::*;
 
+    fn root_env() -> Gc<Env> {
+        Gc::new(Env::new(None))
+    }
+
     #[test]
     fn test_quote() {
         let args = [Sexp::Integer(42, None)];
-        let result = do_quote(&args).unwrap().into_value();
+        let result = do_quote(&args, &root_env()).unwrap().into_value();
         assert_eq!(result, Value::Integer(42));
     }
 
     #[test]
     fn test_quote_wrong_arg_count() {
-        let result = do_quote(&[]);
+        let result = do_quote(&[], &root_env());
         assert!(result.is_err());
     }
 }

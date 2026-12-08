@@ -8,9 +8,11 @@
 
 运行时拥有堆（runtime-owned heap）：对象的分配、追踪、回收都归 VM 实例管理；collector 是可替换组件，在实例创建时选定。
 
+#+ZIO_TEST: skip planned 弱引用 API（make-weak-ref / weak-ref-get）为设计示意，语言尚未提供该原语
 #+BEGIN_SRC zio
 ;; 语言层不暴露 GC 控制——回收是运行时职责
 ;; 弱引用是唯一显式手段：不阻止回收
+;; ——以下为设计示意：弱引用 API 在当前实现中尚未提供（演进方向，非现状）
 (def w (make-weak-ref obj))
 (weak-ref-get w)  ;; 回收后 => nil
 #+END_SRC

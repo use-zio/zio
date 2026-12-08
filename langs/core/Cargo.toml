@@ -87,8 +87,57 @@ path = "tests/self_hosting.rs"
 # inclusion cannot carry it (the attribute is only legal in a crate
 # root), so this file stays a crate root of its own.
 [[test]]
+name = "module_v1_contract"
+path = "tests/module_v1_contract.rs"
+
+[[test]]
 name = "wasm_barrier_contract"
 path = "tests/wasm_barrier_contract.rs"
+
+# ADR-092 L0: the soft reduction slice runs its own target — its
+# preemption timings are only meaningful without the rest of the
+# suite's fibers competing for the same slices.
+[[test]]
+name = "reduction_preempt_contract"
+path = "tests/reduction_preempt_contract.rs"
+
+[[test]]
+name = "macro_defsite_contract"
+path = "tests/macro_defsite_contract.rs"
+
+[[test]]
+name = "module_identity_graph"
+path = "tests/module_identity_graph.rs"
+
+[[test]]
+name = "declare_contract"
+path = "tests/declare_contract.rs"
+
+[[test]]
+name = "class_catch_contract"
+path = "tests/class_catch_contract.rs"
+
+
+[[test]]
+name = "namespace_keyword_contract"
+path = "tests/namespace_keyword_contract.rs"
+
+[[test]]
+name = "module_reregister_contract"
+path = "tests/module_reregister_contract.rs"
+
+[[test]]
+name = "host_io_contract"
+path = "tests/host_io_contract.rs"
+
+ # ADR-087 prelude 定制: the prelude mask contract (both faces + image
+ # roundtrip) is its own target so the masked-module semantics can run
+ # alone, exactly like the other module contracts.
+ [[test]]
+ name = "prelude_scope_contract"
+path = "tests/prelude_scope_contract.rs"
+
+
 
 [[bench]]
 name = "zio_bench"

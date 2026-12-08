@@ -1,0 +1,6 @@
+;; ADR-087 prelude 定制：`(prelude :none)` 不得破坏核心语法与机制。
+;; 特殊形式（if/quote）由表驱动、不经 env；`run` 是模块自有槽定义。
+;; 输出 yes——机制与特殊形式幸存，其余 prelude 不可见。
+(module m/t (prelude :none) (export [run])
+  (defn run [x] (if x 'yes 'no)))
+(m/t/run true)

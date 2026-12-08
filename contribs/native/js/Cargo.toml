@@ -17,4 +17,4 @@ path = "src/lib.rs"
 # The language bindings live here so the CLI can install them with the
 # rest of the host surface; the engine itself does not need zio-core.
 zio-core = { workspace = true }
-rquickjs = { version = "0.11", default-features = false, features = ["bindgen", "macro"] }
+rquickjs = { version = "0.11", default-features = false, features = ["bindgen", "macro", "loader"] }

@@ -4,7 +4,7 @@
 
 本章解释怎样写 Zio 表达式，以及这些形式怎样求值。语言由值、词法作用域、控制流和可观察行为定义，不由实现语言、源码目录或某次测试结果定义。
 
-第一次阅读可先用[[syntax-reference.org][语法速查]]中的八个独立程序建立直觉，再按主题查阅本章。这里的示例不引入规划中的新语法：目标语言、架构与决策见[[../design/index.org][设计文档]]；宿主可用性、实现限制和验收历史见[[../plan/README.md][计划]]；参考迁移记录（原 docs/plan/history/reference-notes.md）见 git 历史（=git show 5f84d33=）。
+第一次阅读可先用[[syntax-reference.org][语法速查]]中的独立示例程序建立直觉，再按主题查阅本章。这里的示例不引入规划中的新语法：目标语言、架构与决策见[[../design/index.org][设计文档]]；宿主可用性、实现限制和验收历史见[[../plan/README.md][计划]]；参考迁移记录（原 docs/plan/history/reference-notes.md）见 git 历史（=git show 5f84d33=）。
 
 * 表达式与值
 
@@ -23,9 +23,9 @@
 | 集合 | =#{1 2 2}= | reader 展开为 =(set 1 2 2)=​；标准库用成员到 =true=​ 的映射表示，重复项合并 |
 | 函数、宿主函数、宏 | =fn=​、预装原语、​=defmacro= | 可传递的值；宏接收未求值的形式 |
 | 对象、可变字节缓冲 | ZOS 构造、​=bytes=​ 等原语 | 对象／缓冲操作由对应接口提供，不是源码字面量 |
-| future／promise、channel | =future-call=​、​=promise=​、​=chan= | 同步求值、结果交付与消息传递，见 I/O 章节 |
+| future／promise、channel | =future-call=​、​=promise=​、​=chan= | future 在调度器宿主内派生纤程、deref 未交付时 park，无调度器宿主降级为急切同步求值（ADR-067）；promise 交付与 channel 消息传递见 I/O 章节 |
 
-*只有 =nil=​ 与 =false=​ 为假。* =0=​、​=""=​、空向量、空映射都为真；空列表（=nil=​）为假——它就是 nil，不是另一个值。集合不是另一个独立运行时值类别；​=(get #{:a :b} :a)=​ 返回 =true=​，缺项可用 =(get s item nil)=​。​=get=​ 的两参形式缺键是类型化错误（不是 =nil=​）；三参形式 =(get m k default)=​ 才提供默认值。
+*只有 =nil=​ 与 =false=​ 为假。* =0=​、​=""=​、空向量、空映射都为真；空列表（=nil=​）为假——它就是 nil，不是另一个值。集合成员用 =contains?= 判定（=(contains? #{:a :b} :a)= 为 =true=，缺项 =false=）；=get= 对集合类型化拒绝（set 无关联值，错误提示改用 contains?）。​=get=​ 的两参形式缺键是类型化错误（不是 =nil=​）；三参形式 =(get m k default)=​ 才提供默认值。
 
 字符串支持 =\n=​、​=\r=​、​=\t=​、​=\\=​、​=\"=​；未知转义保留反斜线与后续字符，不宣称 JSON 的全部转义语法。未闭合字符串、缺失括号、奇数映射项及 quote 后缺少表达式是 reader 错误。映射迭代／打印的键顺序不属于语义合同，不要依赖它组织副作用。
 
@@ -35,15 +35,16 @@
 
 ** 数值合同
 
-全整数的 =+=​、​=-=​、​=*=​ 保持整数；二元／多元整数 =/=​ 是精确除法（ADR-053，破坏性翻转）：除尽回落整数（=(/ 6 2)=​ 是 =3=​），否则精确有理数（=(/ 7 2)=​ 是 =7/2=​，替代旧截断 =3=​）。混入浮点时算术转为浮点；单参数 =/=​ 是浮点倒数，而单参数 =-=​ 是取负。​=+=​、​=*=​ 要求至少一个参数。除零报错。​=mod=​ 是 floor 语义——结果符号随除数，​=(mod -7 3)=​ 是 =2=​（**破坏性翻转**，旧实现是截断 =-1=​）；​=rem=​ 是截断余数——符号随被除数，​=(rem -7 3)=​ 是 =-1=​（旧 =mod=​ 行为的名下延续）。二者扩展到全 real（整数／任意精度／有理数／浮点）。配套单值舍入原生：​=floor=​／​=ceiling=​／​=truncate=​／​=round=​（半到偶；保型返回）。
+全整数的 =+=​、​=-=​、​=*=​ 保持整数；二元／多元整数 =/=​ 是精确除法（ADR-053，破坏性翻转）：除尽回落整数（=(/ 6 2)=​ 是 =3=​），否则精确有理数（=(/ 7 2)=​ 是 =7/2=​，替代旧截断 =3=​）。混入浮点时算术转为浮点；单参数 =/=​ 是乘法逆——精确数保持精确（=(/ 2)=​ 是 =1/2=），浮点得浮点（=(/ 2.0)=​ 是 =0.5=）——而单参数 =-=​ 是取负。​=+=​、​=*=​ 要求至少一个参数。除零报错。​=mod=​ 是 floor 语义——结果符号随除数，​=(mod -7 3)=​ 是 =2=​（**破坏性翻转**，旧实现是截断 =-1=​）；​=rem=​ 是截断余数——符号随被除数，​=(rem -7 3)=​ 是 =-1=​（旧 =mod=​ 行为的名下延续）。二者扩展到全 real（整数／任意精度／有理数／浮点）。配套单值舍入原生：​=floor=​／​=ceiling=​／​=truncate=​／​=round=​（半到偶；保型返回）。
 
-整数与任意精度整数（ADR-028 细则，2026-11-07）都是精确整数类别：​=integer?=​ 对两者为真，​=bigint?=​ 只识别超出机器 64 位范围的表示。整数语法超出 64 位的字面量保持写入的每一位数字（精确值，不近似为浮点）；范围内字面量仍是机器整数。任意两个精确整数之间的算术、比较与 ~=~​ 按数值精确计算（跨宽度：​~(= 5 some-bigint)~​ 可为真）；任一操作数为任意精度整数时结果仍是任意精度整数，两个机器整数之间的溢出保持既有的类型化错误，不静默加宽。任意精度整数与浮点不混合：算术与排序都是类型错误，精确与近似的边界不静默穿越。除法是精确除法（ADR-053）：除尽回落整数，否则精确有理数；取余的 =mod= 是 floor 语义、=rem= 是截断。​~=~​ 跨型数值相等（ADR-053，CL 语义）：整数与浮点是不同类别但**数值相等**——​~(= 1 1.0)~​ 与 ~(= 1.0 1)~​ 都是 =true=（类别之别交给 =eqv?=／=eql=）。​=sqrt=​ 接受一个非负有限标量数值并返回浮点，不是张量操作。数值库入口沿用 checked／类型化纪律：​=abs=​ 取最小 i64 的绝对值溢出报错；​=bit-shift-left=​／​=bit-shift-right=​ 的移位量限 ~0..=63~​，越界类型化拒绝；​=string->number=​ 解析失败是类型化拒绝，不返回 =nil=​；​=rand=​ 无参得 =[0,1)=​ 浮点、一参得 =[0,bound)=​ 浮点，​=rand-int=​ 得 =[0,bound)=​ 整数，​=bound ≤ 0=​ 类型化拒绝。有理数与复数已进塔（ADR-053）：精确层 =整数/任意精度/有理数=​ 之间运算保持精确并规范化（有理数永不为整——整数值吸收回整数层）；混入浮点转浮点（​=Rat×Float→Float=​ 与 =Int×Float=​ 同列；​=Big×Float=​ 仍是类型化拒绝，见上）。复数的 real／imag 同类（全精确或全浮点），​=abs=​ 的精确平方和恰为完全平方时给精确结果（​=(abs #c(3 4))=​ 是 =5=​），​=sqrt=​ 对负实数给出复数（​=(sqrt -1)=​ 是 =​#​c(0 1)=​，旧非负拒绝退役）。​~=~​ 跨型数值相等：​~(= 1/2 0.5)=​ 是 =true=​（浮点按精确二进制展开比较），​~(= 1 1.0)=​ 也是 =true=（数值相等，类别之别由 =eqv?=／=eql= 承担）。塔层谓词：​=rational?=​（含精确整数，CL rationalp）、​=complex?=​。
+
+整数与任意精度整数（ADR-028 细则，2026-11-07）都是精确整数类别：​=integer?=​ 对两者为真，​=bigint?=​ 只识别超出机器 64 位范围的表示。整数语法超出 64 位的字面量保持写入的每一位数字（精确值，不近似为浮点）；范围内字面量仍是机器整数。任意两个精确整数之间的算术、比较与 ~=~​ 按数值精确计算（跨宽度：​~(= 5 some-bigint)~​ 可为真）；任一操作数为任意精度整数时结果仍是任意精度整数，两个机器整数之间的溢出保持既有的类型化错误，不静默加宽。任意精度整数与浮点不混合：算术与排序都是类型错误，精确与近似的边界不静默穿越。除法是精确除法（ADR-053）：除尽回落整数，否则精确有理数；取余的 =mod= 是 floor 语义、=rem= 是截断。​~=~ 结构值相等（ADR-087 决定 3）：与 Map/Set 的 =Hash= 100% 绑定，精确整数跨位宽相等，精确数与浮点分侧——~(= 1 1.0)~ 是 =false=；跨型数值相等是 =(== a b …)= 的问题：~(== 1 1.0)~ 与 ~(== 1/2 0.5)~ 都是 =true=（跨精确/浮点按真实数值比较），=NaN= 不等于任何数，非数值是类型化拒绝（旧基线 0.7.x 中 ~=~ 曾按 ADR-053 的 CL 语义跨型翻转，历史记录保留）。
 
 显示相同不等于类别相同：浮点 =1.0=​ 的打印可以是 =1=​。理解数值时要同时区分值与类别，不能只看打印文本。
 
 ** 相等与身份
 
-四个谓词各管一层（本节示例均经 CLI 实跑核对，2026-11-10）：
+核心三原语 =eq?=／~=~／~==~（ADR-087 决定 3，已落地）各管一层；旧拼写 =eqv?=／=eql=／=equal?=／=equal=／=equalp= 仍注册在核心、待经 =(shape cl)= 移出（下表旧拼写行为为 0.7.x 基线的历史实跑记录，2026-11-10 核对）：
 
 | 谓词 | 语义 | 实跑示例 |
 |---+---+---|
@@ -52,19 +53,48 @@
 | =eql= | CL 拼写（ADR-053 别名层）：数值**同型**相等（(eql 1 1.0)→false）；字符串按内容（zio 无暴露身份，偏离 CL 记录在案） | =(eql 1/2 1/2)=​ → =true=​；​=(eql 1/2 0.5)=​ → =false=​ |
 | =equalp= | 深结构 + 数值跨型 =​=​= 语义 + 字符串大小写不敏感 | =(equalp 1 1.0)=​ → =true=​；​=(equalp "ABC" "abc")=​ → =true= |
 | =equal?= | 深结构递归相等，容器逐元素、字符串逐字符 | =(equal? [1 2] [1 2])=​ → =true=​；​=(equal? '(1 (2)) '(1 (2)))=​ → =true=​；​=(equal? "x" "x")=​ → =true= |
-| ~=~ | 数值对：跨型数值相等（ADR-053）——精确层互相比较、有理数对浮点按精确二进制展开、复数逐部分；非数值对：结构比较 | ~(= 1 1.0)~​ → =false=​；​~(= 1/2 0.5)~​ → =true=​；​~(= [1 2] [1 2])~​ → =true=​；​~(= :a :a)~​ → =true=​；​~(= "x" "x")~​ → =true= |
+| ~=~ | *结构值相等*（ADR-087 决定 3）——与 Map/Set 的 =Hash= 100% 绑定：精确整数跨位宽相等，精确数与浮点分侧，浮点按值相等（有符号零同值），复数逐部分 | ~(= 1 1.0)~ → =false=；~(= 1/2 0.5)~ → =false=；~(= 0.0 -0.0)~ → =true=；~(= [1 2] [1 2])~ → =true=；~(= :a :a)~ → =true=；~(= "x" "x")~ → =true= |
+| ===~ | *跨类型数值相等*（ADR-087 决定 3）——仅接受数值（非数值报 =type-error=）：精确层互相比较、有理数对浮点按精确二进制展开；浮点对浮点按数值；=NaN= 不等任何数 | =(== 1 1.0)= → =true=；=(== 1/2 0.5)= → =true=；=(== #f(nan) #f(nan))= → =false= |
 
-cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?=​/​=eqv?=​；Map 的键按"相等与 hash 一致"取 ~=~​ 的语义（见 docs/language-map.md 的合同行）。
+cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?=​/​=eqv?=​；Map 的键按"相等与 hash 一致"取 ~=~​ 的语义——= 与键哈希同源，(= a b) ⇔ 同一键/成员。目标正负例（实跑期望，统一实跑前先钉契约）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+[(eq? 'a 'a) (= 1 1) (= 1 1.0) (= 0.0 -0.0) (== 1 1.0) (== 1/2 0.5)]
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true true false true true true]
+#+END_EXAMPLE
+
+负例：~==~ 只接受数值，非数值类型化拒绝——
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(== 1 "x")
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: type error: expected number, got string at line 1, col 1
+#+END_EXAMPLE
 
 * 引用与模板
 
 ='form=​ 是 =(quote form)=​ 的简写，返回形式对应的数据，不求值其中的符号或列表：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
-'(+ 1 2)                    ;; 预期列表 (+ 1 2)，不是 3
-(quote [x :ready])           ;; 向量内的 x 是符号数据
-(let [x 3] `(+ ,x 1))        ;; 预期列表 (+ 3 1)
-`[0 ,@(list 1 2)]            ;; 预期向量 [0 1 2]
+(println '(+ 1 2))                ;; 预期列表 (+ 1 2)，不是 3
+(println (quote [x :ready]))      ;; 向量内的 x 是符号数据
+(println (let [x 3] `(+ ,x 1)))   ;; 预期列表 (+ 3 1)
+(println `[0 ,@(list 1 2)])       ;; 预期向量 [0 1 2]
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+(+ 1 2)
+[x :ready]
+(+ 3 1)
+[0 1 2]
 #+END_SRC
 
 反引号是 =quasiquote=​，逗号 =,​ 是 =unquote=​，​=,@=​ 是 =unquote-splicing=​——Common Lisp 正字（ADR-052；=~​/=​~@=​ 拼写已退役，且逗号不是空白、不是符号字符）。在匹配的模板深度，=,​ 求值；=,@=​ 将列表或向量的元素插入外围列表／向量。嵌套反引号增加深度，内层 unquote 保留为数据，直到对应深度被处理。映射模板可对键和值作 unquote，但不支持将 =,@=​ 当作映射键值拼接。模板外 unquote、模板根处拼接或拼接非序列值均拒绝。
@@ -81,15 +111,36 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?
 - =case=​（​=(case e v1 body1 ... (else body...))=​）展开为把 e 与各测试值逐个用 ~=~​ 比较：测试值是数据、不求值，无匹配且无默认子句得 =nil=​。它是宏展开语义，不是编译期跳转表；默认子句 =(else ...)=​ 写最后，与 =cond=​ 的默认标记一致。
 - =cond->=​／​=cond->>=​（​=(cond-> e t1 f1 ...)=​）把 e 依次穿入每个测试为真的 form：测试为假只跳过自己的 form，后续步骤照常执行。​=cond->=​ 把 e 插入 form 首位，​=cond->>=​ 附加末位。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
-(cond ((< n 0) :negative)
-      ((= n 0) :zero)
-      (else :positive))
-(and false (error "不执行"))
-(or :ready (error "不执行"))
+(let [n -5]
+  (println (cond ((< n 0) :negative)
+                 ((= n 0) :zero)
+                 (else :positive))))
+(println (and false (error "不执行")))
+(println (or :ready (error "不执行")))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+:negative
+false
+:ready
+#+END_SRC
+=cond->=​／=cond->>=​ 的跳过按步独立：测试为假只跳过自己的 form，后续步骤照常：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC lisp
+(println (cond-> 5 false inc true (- 1)))    ;; 预期 4：false 跳过 inc，true 穿入首位得 (- 5 1)
+(println (cond->> 5 false inc true (- 1)))   ;; 预期 -4：false 跳过，true 附加末位得 (- 1 5)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+4
+-4
 #+END_SRC
 
-标准库同时定义名为 =and=​／​=or=​ 的​*函数值*​。直接 head 为 =and=​／​=or=​ 的语法走特殊形式；传给 =apply=​ 或赋给其他函数名时走普通函数，所有实参已经求值，不能短路。标准库 =and=​ 函数将假分支归一成 =false=​，不同于特殊形式保留原假值 =nil=​。
+
+标准库同时定义名为 =and=​／​=or=​ 的​*函数值*​。直接 head 为 =and=​／​=or=​ 的语法走特殊形式；传给 =apply=​ 或赋给其他函数名时写 =#'and=／=#'or=（裸符号在值位不绑定），所有实参已经求值，不能短路。标准库 =and=​ 函数将假分支归一成 =false=​，不同于特殊形式保留原假值 =nil=​。
 
 * 绑定、作用域与变异
 
@@ -97,30 +148,102 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?
 
 =(let ((name init) …) body…)=​ 按​*并行*​绑定（ADR-051，CL／Scheme／Clojure 一致的语义）：所有 initializer 在外层环境求值，随后绑定一起生效——init 引用的名字读外层绑定，没有外层绑定则类型化报未绑定。顺序依赖是 =(let* ((name init) …) body…)=​ 的合同：每个 initializer 能引用此前绑定。绑定节主形状是括号对 =((x 1) (y 2))=​；扁平形状 =[x 1 y 2]=​ 与 =(x 1 y 2)=​ 是永久别名。body 在新局部作用域内顺序执行（隐式 progn）。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (def x 10)
-(let ((x 1) (y x)) y)           ;; 预期 10：y 的 init 看外层 x
-(let* ((x 1) (y x)) y)          ;; 预期 1：let* 顺序，y 看前序 x
-(let ((x 20)) x)                ;; 局部遮蔽，不改外层 x
+(println (let ((x 1) (y x)) y))   ;; 预期 10：并行，y 的 init 看外层 x
+(println (let* ((x 1) (y x)) y))  ;; 预期 1：let* 顺序，y 看前序 x
+(println (let ((x 20)) x))        ;; 预期 20：局部遮蔽，不改外层 x
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+10
+1
+20
 #+END_SRC
 
 initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同样未绑定，该写法属于 =let*=​；同一 let 的 body 里创建的闭包共享并变异 let 绑定。解构 pattern 在两种形状下都可用（=([a b] v)=​ 与 =[[a b] v]=​），各 pattern 组相互独立，组内提取链顺序求值；=loop=​ 入口绑定同为并行（分组形状同样接受），recur 仍按位置重绑。
 
 =(def name expr)=​ 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。​=(set! name expr)=​ 更新最近的已有绑定；若整条环境链没有该名称，则类型化报错 `cannot set! undefined variable`，不创建新绑定（与 Scheme／CL 一致）。闭包读取和更新的是所捕获的绑定。
 
-*双命名空间（Lisp-2，ADR-087）*：每个环境分值槽与函数槽。=defun= 与 =defn= 都写函数槽；=defn= 是 =defun= 的永久拼写别名。符号调用头只解析词法函数绑定、全局函数槽及显式导出的限定函数，不从值槽回退；同名值绑定不会遮蔽函数调用。若没有函数绑定，调用以可捕获的类型化错误拒绝，并提示通过 =funcall= 显式调用值。裸值引用只查值槽；引用命名函数必须写 =#'name= 或 =(function name)=，再用 =(funcall f …)= 调用。函数值可传给 HOF，例如 =(map #'inc [1 2])=；裸的 =inc= 不会自动转成函数值。​=#'(fn ...)= 是匿名函数值，​=function?=​ 判别函数值。
+*双命名空间（Lisp-2，ADR-087）*：每个环境分值槽与函数槽。=defun= 与 =defn= 都写函数槽；=defn= 是 =defun= 的永久拼写别名。符号调用头只解析词法函数绑定、全局函数槽及显式导出的限定函数，不从值槽回退；同名值绑定不会遮蔽函数调用。若没有函数绑定，调用以可捕获的类型化错误拒绝，并提示通过 =funcall= 显式调用值。裸值引用只查值槽；引用命名函数必须写 =#'name= 或 =(function name)=，再用 =(funcall f …)= 调用。函数值可传给 HOF，例如 =(map #'inc [1 2])=；裸的 =inc= 不会自动转成函数值。=#'(fn ...)= 是匿名函数值，=function?= 判别函数值。*调用头的四种合法形态*（ADR-087 D1）：符号（只查函数槽）；=(fn ...)=／=(lambda ...)= 匿名函数本身；关键字 =:k=（等价 =(get m :k)=，单实参，实参个数不是 1 时在求值前类型化拒绝）；其余复合头（如 =((make-adder 1) 2)=）按 D1 *运行期类型化拒绝*，诊断 =compound call head: a call head must be a symbol, (fn …), (lambda …) or a keyword — call function values with (funcall f ...)=，拒绝发生在头位表达式与任何实参求值之前（已实现并实测）；可移植写法是 =(funcall (make-adder 1) 2)=。
+调用头不回退值槽——值槽名字按头位调用是类型化拒绝（stderr 合同）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC lisp
+(def x :value-slot)
+(x)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: head 'x' names no function: a value binding of 'x' exists — call it explicitly with (funcall x ...) at line 2, col 1
+#+END_EXAMPLE
+直接 lambda 头、=function= 引用与关键字头是合法头位（stdout 合同）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC lisp
+(println ((lambda (x) (* x x)) 5))                      ;; 预期 25：(lambda ...) 本身作调用头
+(println (funcall (function (lambda [x] (+ x 1))) 41))  ;; 预期 42：function 读匿名函数值
+(println (:b {:a 1 :b 2}))                              ;; 预期 2：关键字头等价 (get {:a 1 :b 2} :b)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+25
+42
+2
+#+END_SRC
+
+独立负例——复合头在头位表达式与任何实参求值之前类型化拒绝（stderr 合同；=error= 实参未求值）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC lisp
+(defun make-adder [k] (fn [x] (+ x k)))
+((make-adder 1) (error "not evaluated"))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: invalid form: compound call head: a call head must be a symbol, (fn …), (lambda …) or a keyword — call function values with (funcall f ...) at line 2, col 1
+#+END_EXAMPLE
+
+关键字头实参个数不是 1 时同样在求值前类型化拒绝（stderr 合同）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC lisp
+(:b {:a 1} (error "not evaluated"))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: invalid form: keyword call head requires exactly one argument at line 1, col 1
+#+END_EXAMPLE
+
+未绑定名的 =set!=​ 不创建绑定：整条环境链都没有该名称时类型化拒绝（stderr 合同）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC lisp
+(set! nope 1)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: cannot set! undefined variable: nope at line 1, col 12
+#+END_EXAMPLE
+
 
 同一词法作用域中的局部 =def= 与 =defn= 在各自命名空间预留名称。初始化前读取该名称会报告未初始化；不回退到外层同名绑定。顶层定义仍按执行顺序逐步建立；quasiquote 中匹配深度的 unquote／splicing 会执行，未激活的模板数据不会建立绑定。
 
-*CL 极性三式*​：​=(defvar name expr)=​ 已绑定时不重置（已绑定则 initform 仍被求值但结果弃用——编译面的文档化分歧）；​=(defparameter name expr)=​ 每次求值并重置；​=(defconstant name expr)=​ 名须为符号。三者均写值槽，顶层语义与 def 的会话保留规则一致。
+*CL 极性三式*：=(defvar name expr)= 已绑定时不重置（且*不求值* initform——已绑定名保持原值）；=(defparameter name expr)= 每次求值并重置；=(defconstant name expr)= 名须为符号，同值重定义幂等（既有绑定与文档都不覆盖），异值重定义类型化拒绝且既有绑定原样保留。三者均写值槽，顶层语义与 def 的会话保留规则一致。
 
 * 函数、rest 与尾位置
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (fn [x] (+ x 1))
 (defun make-adder [k] (fn [x] (+ x k)))
 (defun collect [first & remaining] [first remaining])
-(collect 1 2 3)                ;; 预期 [1 (2 3)]
+(println (collect 1 2 3))         ;; 预期 [1 (2 3)]
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[1 (2 3)]
 #+END_SRC
 
 参数为符号列表／向量；​=& rest-name=​ 收集多余参数为​*列表*​，包括空列表。固定参数要求精确个数；rest 函数至少需要固定参数个数。括号 lambda-list 支持 =&optional= 与 =&key= 的惰性 initform：实参已提供时不求值；缺省时按参数顺序求值，后续 initform 可读取先前绑定的参数。函数体多个表达式按 =do=​ 顺序执行；函数是一等值，可通过 =#'name=​ 显式传给 =map=、​=reduce=​、​=apply=​ 等库函数。
@@ -129,15 +252,37 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 
 *局部函数绑定*​：​=(flet ((name params body...) ...) body...)=​ 中的闭包捕获外层作用域，因此函数体内看不到同组绑定。​=(labels ((name params body...) ...) body...)=​ 中的闭包捕获组内绑定，可以自递归或互递归。两者均只写函数槽。对应的函数值可用 =#'name=​ 读取，并交给 =funcall=​ 调用。
 
+#+ZIO_TEST: stdout
+#+BEGIN_SRC lisp
+(defn add (a &optional (b 100) &key (k 1000)) (+ a b k))
+(println (add 1))              ; 预期 1101：缺省 initform 按序求值
+(println (add 1 2 :k 3))       ; 预期 6
+(println (funcall #'add 1 2))  ; 预期 1003：#' 只读函数槽；:k 走缺省 1000
+(flet ((ten (x) (* x 10)))
+  (println (ten 4)))           ; 预期 40：flet 闭包捕获外层作用域
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+1101
+6
+1003
+40
+#+END_SRC
+
 函数 body 的最后表达式、​=do=​／​=let=​ 最后表达式、所选 =if=​／​=cond=​ 分支最后表达式以及 =and=​／​=or=​ 最后操作数可承接调用者尾位置。普通实参、测试条件和 initializer 不是尾位置。尾调用及其结果必须按语言控制流处理，而不是暴露内部控制标记。
 
 =loop=​／​=recur=​ 提供显式重复：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
-(loop [n 0 acc 0]
+(println (loop [n 0 acc 0]
   (if (< n 5)
     (recur (+ n 1) (+ acc n))
-    acc))                     ;; 预期 10
+    acc)))                        ;; 预期 10
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+10
 #+END_SRC
 
 =loop=​ initializer 在外层环境求值，不能将 let 的顺序绑定规则直接套给它；body 要求单个表达式，多表达式使用 =do=​。​=recur=​ 必须位于 loop 的尾位置，参数个数等于 loop 绑定数；参数按旧一轮绑定从左到右求值，再一起替换下一轮值。这里的 recur 不表示函数级 recur。
@@ -146,10 +291,16 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 
 过程宏 =(defmacro name [params...] body...)=​ 接收代码数据，在定义环境执行宏 body，返回可转回表达式的数据；展开结果在调用处求值。quasiquote 可构造展开结果。函数、对象、缓冲、future、channel 等值不能冒充源码形式。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (defmacro twice [e] `(+ ,e ,e))
-(macroexpand-1 '(twice 3))     ;; 预期 (+ 3 3)
-(eval '(+ 1 2))               ;; 预期 3
+(println (macroexpand-1 '(twice 3)))  ;; 预期 (+ 3 3)
+(println (eval '(+ 1 2)))             ;; 预期 3
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+(+ 3 3)
+3
 #+END_SRC
 
 =macroexpand-1=​ 只展开最外层宏调用一次；​=macroexpand=​ 重复展开最外层直到不再是宏调用，​*不递归遍历全部子表达式*​。这两个函数与 =eval=​ 在语言会话的全局环境查找，不捕获调用点的词法局部绑定；需要的局部值应构造进数据或在被求值形式中显式绑定。
@@ -162,10 +313,16 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 
 =syntax-rules=​ 的写法：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (defmacro choose-first
   (syntax-rules ()
     ((_ x y) x)))
+(println (choose-first 7 (/ 1 0)))    ;; 预期 7：被弃分支不求值
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+7
 #+END_SRC
 
 此处讲解的 =syntax-rules=​ 包含有序 pattern／template 子句、​=_=​ 通配、符号／字面值、列表及定长向量模式、列表尾部 =...=​ 重复和对应模板替换。模板引入的 let／let*／loop 绑定、fn 参数及定义名称会与其引用一起改名。自由引用保持名称，在调用者环境解析；literal 匹配也不具有完整的作用域感知标识符等价。不要套用任意嵌套 ellipsis、向量重复或完整 Scheme 卫生性。
@@ -174,49 +331,158 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 
 * 模块、命名空间与授权
 
+v1 的模块面是*声明式 =/= 路径模块*（ADR-087 决定 4、R-MOD-13）：模块头无冒号，导出表写作 =(export [...])=​，依赖写作向量形 =(require [app/util :as u :refer [...]])=​；同一份 spec 写在模块头或脚本里走同一条解析与安装路径。module body 在新词法作用域执行；=(export [names...])=​ 及 body 内 =(export name...)=​ 声明公开的​*模块自身绑定*​：不存在的名称、仅继承自父环境的名称不能合法导出；空导出列表公开零个名称；​=export=​ 不是隐式导出所有定义。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(module app/util
+  (export [double label])
+  (def label "util-1")
+  (defn double [x] (* x 2)))
+
+(module app/main
+  (require [app/util :as u :refer [double] :rename {double dbl}])
+  (export [run])
+  (defn run [] [(u/double 3) (dbl 4) app/util/label]))
+
+(println (app/main/run))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[6 8 "util-1"]
+#+END_SRC
+
+双槽正例与两个门负例（​:as 零裸名、限定门拒私有）见[[file:syntax-reference.org#7-module、require-与命名空间][语法速查第 7 节]]示例 5／5b／5c，这里不重复；三条导入通道各管一段、互不代偿：
+
+- *别名前缀（=:as u=​）*：=u/member=​ 限定名遵守 Lisp-2——头位读导出函数槽，值位读导出值槽（双槽保真）。​*=:as= 绝不导入裸名*​；别名属装定它的作用域，跨作用域引用他处模块的 =:as=​ 别名类型化拒绝。
+- *裸名（=:refer [t]=​）*：只有显式点名的导出落裸名；​=:refer :all=​ 显式导入全部（可配 =:exclude=​／​=:rename=​），不写 =:refer=​ 就一个裸名都不落，​=:refer []=​ 显式导入零个名称。
+- *完整路径（=app/util/t=​）*：限定访问只解析本文件已 =require=​ 的模块；模块体内未经 =require=​ 的已加载模块不可见（禁止绕过 =require=​ 查全局模块表）；未导出的名字对三条通道都不可见。
+
+独立负例——​显式点名私有绑定被拒（​=:refer= 只读导出面）：
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(module app/util
+  (export [double])
+  (defn double [x] (* x 2))
+  (defn hidden [] :secret))
+
+(require [app/util :refer [hidden]])
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+Error: module app.util does not export owned binding hidden
+#+END_SRC
+
+独立负例——​导入冲突是类型化错误，require 不静默改写既有可见的名字（换名用 =:as=​ 或收窄 =:refer=​）：
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(module app/a
+  (export [x])
+  (def x 1))
+
+(module app/b
+  (export [x])
+  (def x 2))
+
+(require [app/a :refer [x]])
+(require [app/b :refer [x]])
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+Error: import conflict: requiring app.b would install x, but x is already imported from app.a; use :as or a narrower :refer
+#+END_SRC
+
+一个 =require=​ 携带一个规格；引号包裹或不包裹的列表／向量规格与平铺写法等价，引号包裹的裸符号不是规格。​已加载模块复用注册／缓存，未加载时通过宿主注册的 loader 读取。
+
+*导入冲突是类型化错误*​（ADR-024 细则，v1 声明式 spec 同一合同）：导入的名字命中本作用域已有 owned 绑定时报 =import conflict=​——来源是其他模块的导入或本地定义都算冲突，require 不静默改写既有代码可见的名字；需要换名用 =:as=​ 或收窄 =:refer=​。两个例外：重新 require 同一模块是幂等刷新；本作用域的 =def=​／​=defn=​／​=defun=​／​=defmacro=​ 在导入之后建立的定义​*取代*​该导入，且此后的 re-require 跳过它（不覆盖本地定义）。导入显式遮蔽继承名（如内建）是正常词法遮蔽，不算冲突；模块顶层的定义遮蔽显式导入按 R-MOD-13 的 =(shadow [...])=​ 登记合同处理（见[[file:04-modules-packages-macros.org][第 4 章]]）。冲突判定按每个环境的导入台账，随镜像编码与恢复保留。
+
+=:refer=​ 导入的是​*导入时的值快照*​——模块重新注册后已导入的名字不变，需要新值用限定访问或重新 require。限定名（=app/util/t=​，legacy 点分拼写下是 =demo.math/double=​）在普通环境查找失败后从已加载模块的公开绑定解析，是​*活的*​（每次求值重新解析，重注册立即可见），不负责隐式加载文件。模块 body 求值期间（注册完成之前）require 该模块——包括自引用——是类型化的循环错误；文件模块的循环加载按宿主 root 的路径栈拒绝。
+
+文件模块只在宿主授予的 roots 下解析；标准共享装配拒绝未授权文件模块、越界路径及循环加载，失败不能污染成功缓存。同包相对路径（=./util=​、​=../common=​、包根锚定 =self/config=​）、包锁图（=zio.lock=​ schema 2）与热重载边界（同名模块重注册仅开发模式允许，正式运行类型化拒绝，ADR-087 D4.5）需工程夹具与授权，逐例见[[file:04-modules-packages-macros.org][第 4 章]]；本页可执行块只用内存内联模块。require 规格的模块名是字面量、不做运行期求值——动态拼接出来的名字不会被解析成模块路径。导入 Zio 库不会授予任意文件、原生引擎或浏览器能力。文件 I/O 与模块 roots 是分别由宿主配置的边界，不能把模块授权等同于所有 I/O 沙箱。
+
+*legacy 兼容入口（点分／关键字头，非 v1 首选）*：模块名写作冒号点分 =:demo.math=​（或 =(module :demo.math :export [...])=​ 头）时保留 ADR-024 细则旧语义——​=:as alias=​ 额外建立关键字到导出值的映射（=(get math :double)=​），不要把 alias 当作 =math/double=​ 命名空间（限定名与别名是两条独立通道），且​*不写 :refer 时默认导入全部 exports，即使写了 :as*​；冒号头与点分头的向量 spec 糖衣同样走这条 legacy 通道。
+
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (module :demo.math :export [double]
   (defun double [x] (* 2 x)))
 (require :demo.math :as math :refer [double])
-(double 3)
-((get math :double) 3)
-(demo.math/double 3)
+(println (double 3))                  ;; 预期 6：:refer 导入
+(println (funcall (get math :double) 3))  ;; 预期 6：alias 映射（经 funcall）
+(println (demo.math/double 3))        ;; 预期 6：限定名（活解析）
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+6
+6
+6
 #+END_SRC
 
-module body 在新词法作用域执行；​=:export [names...]=​ 及 body 内 =(export name...)=​ 声明公开的​*模块自身绑定*​。不存在的名称、仅继承自父环境的名称不能合法导出；空导出列表公开零个名称。​=export=​ 不是隐式导出所有定义。
-
-require 接受点分隔模块名（符号或关键字），已加载模块复用注册／缓存；未加载时通过宿主注册的 loader 读取。前三个写法等价（ADR-024 细则规格糖衣）：
-
+前三个写法等价（ADR-024 细则规格糖衣；重 require 幂等）：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
+(module :demo.math :export [double]
+  (defun double [x] (* 2 x)))
+;; 三种规格糖衣等价（ADR-024）：平铺、引号列表、向量；重 require 幂等
 (require :demo.math :as math :refer [double])
 (require '[:demo.math :as math :refer [double]])
 (require [:demo.math :as math :refer [double]])
+(println (double 3))                  ;; 预期 6
 #+END_SRC
-
-一个 =require=​ 携带一个规格；引号包裹或不包裹的列表／向量规格与平铺写法等价，引号包裹的裸符号不是规格。​=:refer [names...]=​ 只导入声明导出的指定绑定；​*不写 :refer 时默认导入全部 exports，即使写了 :as*​；​=:refer []=​ 显式导入零个名称。​=:as alias=​ 额外建立关键字到导出值的映射，使用 =(get alias :name)=​；不要把 alias 当作 =alias/name=​ 命名空间——限定名与别名是两条独立通道。
-
-*导入冲突是类型化错误*​（ADR-024 细则）：导入的名字命中本作用域已有 owned 绑定时报 =import conflict=——来源是其他模块的导入或本地定义都算冲突，require 不静默改写既有代码可见的名字；需要换名用 =:as=​ 或收窄 =:refer=​。两个例外：重新 require 同一模块是幂等刷新；本作用域的 =def=​／​=defn=​／​=defun=​／​=defmacro=​ 在导入之后建立的定义​*取代*​该导入，且此后的 re-require 跳过它（不覆盖本地定义）。导入显式遮蔽继承名（如内建）是正常词法遮蔽，不算冲突。冲突判定按每个环境的导入台账，随镜像编码与恢复保留。
-
-=:refer=​ 导入的是​*导入时的值快照*——模块重新注册后已导入的名字不变，需要新值用限定访问或重新 require。限定名 =module.name/name=​ 在普通环境查找失败后从已加载模块的公开绑定解析，是​*活的*​（每次求值重新解析，重注册立即可见），不负责隐式加载文件；未导出名对两种通道都不可见。模块 body 求值期间（注册完成之前）require 该模块——包括自引用——是类型化的循环错误；文件模块的循环加载按宿主 root 的路径栈拒绝。
-
-文件模块只在宿主授予的 roots 下解析；标准共享装配拒绝未授权文件模块、越界路径及循环加载，失败不能污染成功缓存。导入 Zio 库不会授予任意文件、原生引擎或浏览器能力。文件 I/O 与模块 roots 是分别由宿主配置的边界，不能把模块授权等同于所有 I/O 沙箱。
+#+RESULTS:
+#+BEGIN_SRC text
+6
+#+END_SRC
 
 ** 符号 Package
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defpackage :geo :export [point line])
 (def pkg (find-package :geo))
 (intern pkg 'origin)
-(package-lookup pkg 'point)   ; :external
-(package-lookup pkg 'origin)  ; :internal
-(package-lookup pkg 'absent)  ; nil
+(println (package-lookup pkg 'point))   ;; :external
+(println (package-lookup pkg 'origin))  ;; :internal
+(println (package-lookup pkg 'absent))  ;; nil
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+:external
+:internal
+nil
 #+END_SRC
 
 Package 是一等身份值（WP-07 切片 2，ADR-024 细则 2）：内容 = 名字 + intern（owned）符号集 + export 集 + use 列表（引用其他包对象）。​*包不持有绑定值*——值属于环境；包管理的是符号可见性身份，与 module 的代码单元公开名职责不同，不互替。
 
 =defpackage=​ 按名创建或重声明：​=:use=​ 的每个目标必须已注册（类型化错误），​=:export=​ 名自动 intern；重声明铸出​*新的*​包身份——旧对象作为值存活但不再是注册名，intern 集携行，use/export 集替换。​=find-package=​ 查询注册名，未命中 nil。操作面：​=intern=​（幂等加 owned）、​=package-export=​（要求已 own，否则类型化错误）、​=package-use=​（幂等，自 use 类型化错误）、​=package-name=​／​=package-exports=​／​=package-uses=​／​=package-lookup=​／​=package?=​。
+六个现行原语的访问与变更面（stdout 合同；=package-exports=​ 按符号名升序稳定排序）：
 
-可见性规则：own 且导出 = =:external=​，own 未导出 = =:internal=​，use 的包导出 = =:inherited=​，未命中 = nil；own 遮蔽继承；多个 use 包导出同名且未被遮蔽 → 类型化歧义错误（报出全部来源）。包是身份值——相等按同一堆单元（​=eqv?=​），不结构比较；use 列表可成环（包对象在 Gc 堆上），镜像往返保身份（同包单节点、use 环闭合）并按名注册入目标上下文。
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defpackage :prims :export [zeta alpha])
+(def p (find-package :prims))
+(intern p 'mu)                                            ;; 变更：幂等 intern owned 符号
+(println (package-export p 'mu))                          ;; 变更：导出 owned 符号，成功返回 nil
+(println (package-exports p))                             ;; 访问：稳定升序 [alpha mu zeta]
+(defpackage :client)
+(package-use (find-package :client) p)                    ;; 变更：use 列表引用其他包对象
+(println (package-lookup (find-package :client) 'alpha))  ;; 访问：use 包导出 :inherited
+(println (package-name p))                                ;; 访问
+(println (package-lookup p 'mu))                          ;; 访问：own 且导出 :external
+(println (package-lookup p 'absent))                      ;; 访问：未命中 nil
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+nil
+[alpha mu zeta]
+:inherited
+:prims
+:external
+nil
+#+END_SRC
+
+
+可见性规则：own 且导出 = =:external=​，own 未导出 = =:internal=​，use 的包导出 = =:inherited=​，未命中 = nil；own 遮蔽继承；多个 use 包导出同名且未被遮蔽 → 类型化歧义错误（报出全部来源）。包是身份值——相等按同一堆单元（​=eq?=​；旧拼写 =eqv?= 仍注册、经 shape cl 移出后以 =eq?= 为准），不结构比较；use 列表可成环（包对象在 Gc 堆上），镜像往返保身份（同包单节点、use 环闭合）并按名注册入目标上下文。
 
 =(in-package :name)=​ 切换​*当前包*​动态上下文（未注册类型化错误），返回该包值；​=(current-package)=​ 查询（无则 nil）。当前包是每上下文状态：单参 =(intern 'sym)=​ intern 入当前包（无当前包类型化错误）；显式包参数（​=(intern pkg 'sym)=​）优先于动态上下文。当前包​*不参与读取与值解析*——未限定符号不因当前包改写，解析次序不变（细则 1 的拼写身份边界；读取期符号携带包身份是需新细则的全链变更）。包不下载依赖、不替代模块加载。
 
@@ -226,31 +492,60 @@ Package 是一等身份值（WP-07 切片 2，ADR-024 细则 2）：内容 = 名
 
 这一节讲类、实例、槽、通用函数与多参数分派的写法；更完整的对象与元对象语义见 [[../design/zos-spec.org][ZOS 设计]]，不能把设计目标当作这里的可执行 API。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (defclass Counter nil ((value :initarg :value :accessor counter-value)))
 (defgeneric describe [x])
 (defmethod describe ((x Counter)) (slot-value x :value))
-(describe (make-instance Counter :value 7))
+(println (describe (make-instance Counter :value 7)))   ;; 预期 7
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+7
 #+END_SRC
 
-父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表，​=:initarg=​／​=:accessor=​ 是元数据，不自动安装 accessor 函数；实例构造按传入关键字存槽，示例使用同名 =:value=​，不能据此推断任意 initarg 映射。用 =slot-value=​ 读槽。方法参数可为无约束符号或 =(name ClassName)=​，支持 primary、​=:before=​、​=:after=​、​=:around=​ 方法及方法中的 =call-next-method=​。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 =do=​，不要套用 fn 的多 body 形式。​=defpackage=​ 声明一等符号 Package（见[[#符号-package][符号 Package]]），不替代 module 的加载与授权，也不管理依赖版本。
+父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表；实例构造按传入关键字存槽，示例使用同名 =:value=​，=slot-value=​ 读槽、=set-slot!=​ 写槽并返回实例。槽选项 =:reader=​／=:writer=​／=:accessor=​ 带程序写下的名字时安装同名可调用绑定（读、写、读写；ADR-089 不按槽名自动生成访问函数，默认读写面仍是 =slot-value=​／=set-slot!=​）。=:initarg=​ 是构造关键字的元数据，不能据此推断任意 initarg 映射。方法参数可为无约束符号或 =(name ClassName)=​，支持 primary、​=:before=​、​=:after=​、​=:around=​ 方法及方法中的 =call-next-method=​。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 =do=​，不要套用 fn 的多 body 形式。​=defpackage=​ 声明一等符号 Package（见[[#符号-package][符号 Package]]），不替代 module 的加载与授权，也不管理依赖版本。
+具名 =:reader=​／=:writer=​／=:accessor=​ 与 =set-slot!=​ 的现行面（stdout 合同）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC lisp
+(defclass S ()
+  ((fd :init 3 :reader sock-fd :writer set-sock-fd!)
+   (h :init "x" :accessor sock-h)))
+(def s (make-instance 'S))
+(def w (set-sock-fd! s 7))
+(println [(sock-fd s) (sock-fd w) (sock-h s)])   ;; 预期 [7 7 "x"]
+(println (slot-value (set-slot! s :h "y") :h))   ;; 预期 y：set-slot! 写槽并返回实例
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[7 7 "x"]
+y
+#+END_SRC
+
 
 类重定义是**显式事务**。=(update-class= name supers slots migrations)= 比较当前版本与新定义，算出槽的增、删与类型变更；每个不兼容变更都要配一个迁移函数（形如 =(fn (old) new-value)=，old 是旧槽映射），缺迁移函数则事务被拒绝、旧版本原样生效。提交是原子的：类的当前版本指针一次切换；在途的方法调用按它解析时的版本钉帧，不受提交影响；既有实例在首次被观察（读槽、分派、读元数据）时按迁移函数惰性升级，迁移失败则实例留在旧版本并报错。=(defclass=) 对已存在的类名是*无迁移*的重定义：兼容的变更直接提交，不兼容的变更报错并指向 =update-class=。
 
 * 错误、try／catch 与 finally 边界
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
-(try (/ 1 0)
-  (catch division-by-zero :caught))
-(try missing
-  (catch any *error*))
+(println (try (/ 1 0)
+  (catch division-by-zero :caught)))
+(println (try missing
+  (catch any *error*)))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+:caught
+symbol not found: missing at line 3, col 15
 #+END_SRC
 
-try 顺序执行 body，成功时返回最后结果。发生错误时，按书写顺序查找尾部的 catch，执行首个匹配的子句。catch type 可为符号或关键字，类别包括 =symbol-not-found=​、=type-error=​、=wrong-arg-count=​、=division-by-zero=​ 和通用 =error=​。=any=​ 匹配全部。匹配子句可通过局部 =*error*=​ 读取消息字符串。无匹配时传播原错误。try body 不承接外层尾位置，匹配子句的最后表达式可承接。
+try 顺序执行 body，成功时返回最后结果。发生错误时，按书写顺序查找尾部的 catch，执行首个匹配的子句。catch 选择器有两种：*具名错误类别*为固定词表（当前为 =any=、=error=、=symbol-not-found=、=type-error=、=wrong-arg-count=、=division-by-zero=、=uninitialized-binding=、=cleanup-suspension-refused=——取消展开中清理试图挂起时的类型化拒绝——及 extent 相关类型 =continuation-reentered-released-resource=/=invalid-extent-option-combination=），其子句绑定错误映射 ={:type ... :message ...}=，并可通过局部旧魔术变量 =*error*= 读取消息字符串；=any= 匹配全部，=error= 匹配 =error!= 发出的具名条件，但不匹配 =division-by-zero= 这类独立内建类型。*类选择器*是 kernel =Error= 根下的类对象（如 =DivisionByZero= / =Error=，或用户 =(defclass Boom (Error) ...)= 定义的类），与具名类别子句一起按书写顺序取首个命中；类子句绑定条件实例本身，结构化字段读 =:message= / =:span= / =:data= 槽。词表之外、又不是 Error 族类对象的名字在安装期即被拒绝：未绑定名报 =symbol-not-found=，绑定到非类对象或不在 =Error= 根下的类（如 =Condition=）报类型化 =invalid form=。无匹配时传播原错误。try body 不承接外层尾位置，匹配子句的最后表达式可承接。
 
 =invoke-restart=​ 产生控制转移，不是 legacy catch 的错误；即使 =catch any=​ 也不能截获它。所选 restart 子句自身报出的普通错误仍可被外层 catch 捕获。
 
-*不要使用 finally 子句保障清理。* =(finally ...)=​ 是普通表达式，不是 try 的特殊子句。需要正常返回、错误和控制转移时都执行的清理，使用下节的 =unwind-protect=​。
+=try= 还接受至多一个*尾随* =finally= 清理子句：它在任何退出路径上恰好执行一次——命中 =catch= 之后执行，未命中而原错误继续外逃时也执行——其求值出的值*不替换*被保护体的返回值，只做清理、不做值传递；可执行块见[[file:03-control-effects-errors.org][第 3 章 §3.4.2 末]]。需要跨正常返回、错误和控制转移都执行的通用清理，使用下节的 =unwind-protect=​。
 
 错误类别包括未绑定符号、不可调用值、参数个数（精确／至少／范围）、越界、类型错误、除零、非法形式、宏错误、非尾位置 recur、无 loop 的 recur，以及宿主／自定义错误。reader 错误包括 EOF、意外 token、奇数映射项、quote 缺失表达式和畸形字符串。理解错误时应区分类别、载荷与来源，不依赖错误文本中的偶然措辞。
 
@@ -266,14 +561,21 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
 - 续体只能由指令 VM 捕获与恢复（ADR-021）；元循环／AST 机制面显式拒绝该形式，不提供第二套语义。
 - 在 =unwind-protect=​ 范围内逃逸会先运行被放弃范围的 cleanup（由内向外），再从捕获点继续。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let [saved nil]
-  (let [r (call-cc (fn [k] (set! saved k) 1))]
-    (if (= r 1) (funcall saved 41) r)))  ; 41
+(println
+  (let [saved nil]
+    (let [r (call-cc (fn [k] (set! saved k) 1))]
+      (if (= r 1) (funcall saved 41) r))))  ; 预期 41
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+41
 #+END_SRC
 
 =(dynamic-wind before thunk after)=​ 建立带进入／退出钩子的动态范围（WP-06 切片 2，ADR-023）：​=before=​ 求值后运行，随后执行 =thunk=​，其返回值即该形式的值；​=after=​ 在范围退出时运行。任何逃逸——错误、restart 转移、续体调用——对被放弃的范围先运行 =after=​（由内向外）；经续体从范围之外重入时，对重新建立的范围运行 =before=​（由外向内）。范围按激活识别：同一形式的两次激活是不同范围；在范围仍然活跃的调用点上调用续体（公共前缀）既不重跑 =before=​ 也不重跑 =after=​。钩子是普通的一等函数值，被捕获的续体连同钩子一起在堆上存活；​=before=​ 钩子的错误属于外围范围（此时范围尚未建立），​=after=​ 钩子的错误同样按普通错误传播。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def trace [])
 (defn note [x] (set! trace (conj trace x)) nil)
@@ -281,7 +583,11 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
          (fn [] (note :before))
          (fn [] (call-cc (fn [c] (funcall c :delivered))))
          (fn [] (note :after))))
-trace   ; [:before :after] —— 同范围调用点不重跑钩子
+(println trace)   ; 预期 [:before :after] —— 同范围调用点不重跑钩子
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[:before :after]
 #+END_SRC
 
 ** 同步 condition、handler、restart 与 cleanup
@@ -295,14 +601,21 @@ trace   ; [:before :after] —— 同范围调用点不重跑钩子
 - =(find-restart 'name)=​：返回当前动态范围内可调用的恢复入口，找不到为 =nil=​；退出后不能恢复已结束的计算。
 - =(unwind-protect body cleanup...)=​：保留 body 的结果，正常返回、错误、restart 转移和受保护的 loop =recur=​ 均执行 cleanup。顺序由内向外；某个 cleanup 失败仍继续其余 cleanup，原错误在前、首个 cleanup 错误附后。cleanup 使用原词法绑定与定义范围。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(restart-case
-  (with-handlers ((read-failure (fn [c] (invoke-restart 'use-value 42))))
-    (unwind-protect
-      (error! 'read-failure "unavailable")
-      (println "cleanup")))
-  (use-value [value] value))
+(println
+  (restart-case
+    (with-handlers ((read-failure (fn [c] (invoke-restart 'use-value 42))))
+      (unwind-protect
+        (error! 'read-failure "unavailable")
+        (println "cleanup")))
+    (use-value [value] value)))
 ;; 输出 cleanup，结果 42
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+cleanup
+42
 #+END_SRC
 
 这里的 restart 只在其动态范围有效；它不是远程调用、进程崩溃恢复或活动栈快照。预算／取消的恢复政策由执行环境另行定义，不能仅凭存在 restart 就推断取消后可继续运行。
@@ -311,23 +624,57 @@ trace   ; [:before :after] —— 同范围调用点不重跑钩子
 
 =print=​／​=println=​ 对字符串输出原内容，参数间空格，println 加换行；​=prn=​ 输出可读表示（字符串含引号／转义）。这些调用返回 =nil=​。​=read-line=​ 去掉行尾 CR／LF，读取失败当前返回 =nil=​。​=slurp=​、​=spit=​、​=load=​ 通过宿主 I/O；​=load=​ 顺序求值全部形式并返回最后值。宿主能力的拒绝是错误，不是静默读取宿主任意路径。
 
-=future-call=​ 立即同步执行零参数函数并包装结果，错误在调用点传播；它不启动后台线程。promise 经 deliver 后可 deref，未交付时快速报错而不是等待。channel 提供同步消息队列，空队列 recv 与满的有界队列 send 可能阻塞。不能从这些名称推断并发调度、取消或不会阻塞。
+=future-call=​ 按 ADR-067 双面同一合同：在 ADR-032 调度器宿主内，thunk 交给调度器纤程执行，=deref= 未交付时 park 当前纤程（自 deref 报死锁）；在无调度器的宿主（如 CLI 脚本运行面）降级为当场急切求值，thunk 错误在调用点浮现。promise 经 deliver 后可 deref，未交付时快速报错而不是等待。channel 提供同步消息队列，空队列 recv 与满的有界队列 send 可能阻塞。不能从这些名称推断并发调度、取消或不会阻塞。
 
 浏览器会话保留自己的语言环境，输出进入浏览器 console，不是原生 stdout。浏览器没有原生 stdin、工作目录或文件写入；文件读取限已注册虚拟源码。无 stdin 时 =read-line=​ 返回 nil。DOM、fetch、计时器与 JS 句柄桥属于浏览器宿主能力，不属于所有 Zio 程序的隐含环境。
 
 * 查询与帮助
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
-(help 'identity)                   ; 经当前 IoHost 输出帮助，返回 nil
-(describe-symbol 'identity)        ; 结构化描述，不执行 identity
-(apropos "unchanged" 0 20)          ; 名字或已有文档搜索，结果按名字排序
-(module-exports :demo.math)         ; 只查已加载模块的 owned exports
-(language-capabilities)            ; 当前 runtime/目标；remote-restart 为 false
+(defn find-pair [xs] (first xs))
+(println (get (describe-symbol 'identity) :status nil))            ; :found
+(println (get (describe-symbol 'identity) :kind nil))              ; :function
+(println (get (describe-symbol 'no-such-binding-here) :status nil)) ; :not-found
+(println (get (describe-symbol :no-such-module) :status nil))      ; :not-loaded
+(println (count (get (apropos "find-pair" 0 20) :items)))          ; 1：名字搜索
+(println (get (first (get (apropos "find-pair" 0 20) :items)) :name nil)) ; find-pair
+(module :demo.exports :export [alpha]
+  (def alpha 1))
+(println (count (get (module-exports :demo.exports) :exports)))    ; 1
+(println (get (language-capabilities) :remote-restart nil))        ; false
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+:found
+:function
+:not-found
+:not-loaded
+1
+find-pair
+1
+false
 #+END_SRC
 
 =describe-symbol=​ 接收符号/字符串；keyword 明确查询模块命名空间。 描述包含 schema/runtime 版本、状态、种类、参数/rest、文档状态、源码修订/UTF-8 字节范围和已有示例；查无符号返回 =:status :not-found=​，未加载模块返回 =:status :not-loaded=​，不会隐式 =require=​。函数、宏、native、特殊形式与模块共用结构。 =apropos=​ 返回 ={:items [...] :offset ... :next-offset ...}=​；offset 非负， limit 为 1..100，默认0/20。环境发生变化后从 offset=0 重新查询。
 
 未知签名为 nil，不是零参数 =[]=​；未标注 native 的 =:documentation=​ 为 =:unknown=​， 可靠来源没有注释时为 =:missing=​。没有模块版本/效果/授权声明时相应字段是 nil， *不表示无需权限或无副作用*​。native 的可选参数约束保留在其文档中； =:params=​ 列固定必需参数，​=:rest=​ 不是对未声明可选参数的猜测。 源码注释沿用[[../design/libdoc-convention.org][文档约定]]，alias 保留原 callable 的源码修订； 缺少 span 的生成代码、布尔/nil body 或旧制品不按同名文件猜文档。 查询只查根环境；不执行目标、getter/printer、宏或示例，不加载模块。
+=documentation=​ 读一个绑定的文档字符串，=set-documentation=​ 写入／重设它；文档属于值，重设后由 =documentation=​ 读回（stdout 合同）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC lisp
+(defn documented [x] x)
+(set-documentation #'documented "first text")
+(println (documentation 'documented))
+(set-documentation 'documented "rewritten")
+(println (documentation 'documented))            ;; 预期 rewritten：重设覆盖原文
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+first text
+rewritten
+#+END_SRC
+
 
 * JavaScript 库互操作
 

@@ -1220,6 +1220,50 @@ pub fn rem_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     remainder(args, false, "rem")
 }
 
+/// (quot a b) — the truncated quotient (CL truncate quotient; ADR-087
+/// 决定 3): q = trunc(a/b) with the sign toward zero, the companion of
+/// `rem` (a − b·quot = the remainder). Exact halves stay exact through
+/// the ratio form; a float pair floats the quotient; the bigint×float
+/// mix keeps the ADR-028 refusal; zero divisors are the typed
+/// division_by_zero and non-finite floats are refused outright.
+pub fn quot(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let a = Num::of(&args[0])?;
+    let b = Num::of(&args[1])?;
+    for (n, arg) in [(&a, &args[0]), (&b, &args[1])] {
+        if let (Num::Float(f), Value::Float(_)) = (n, arg) {
+            if !f.is_finite() {
+                return Err(EvalError::custom(format!(
+                    "quot requires finite numbers, got {f}"
+                )));
+            }
+        }
+    }
+    match (&a, &b) {
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => Err(mix_refusal()),
+        (Num::Float(_), _) | (_, Num::Float(_)) => {
+            let x = a.as_f64();
+            let y = b.as_f64();
+            if y == 0.0 {
+                return Err(EvalError::division_by_zero());
+            }
+            Ok(Value::Float((x / y).trunc()))
+        }
+        _ => {
+            let ar = to_ratio(&a);
+            let br = to_ratio(&b);
+            if br.is_zero() {
+                return Err(EvalError::division_by_zero());
+            }
+            // The ratio form has no machine edge: i64::MIN quot -1
+            // reduces to 0 through the bigint instead of panicking.
+            Ok(big_value(ratio_trunc(&(ar / br))))
+        }
+    }
+}
+
 // ── floor / ceiling / truncate / round (ADR-053 决定 3) ────────────
 
 #[derive(Clone, Copy)]
@@ -1472,8 +1516,8 @@ pub(crate) fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
             Ok(order_of(Ratio::from((**x).clone()).cmp(&**y)))
         }
         // Exact vs float through the float's exact binary expansion —
-        // the same rule `=` uses; non-finite floats still refuse to
-        // order (they are not values on a line).
+        // the same rule `==` uses (R-NUM-08); non-finite floats still
+        // refuse to order (they are not values on a line).
         (Value::Rational(x), Value::Float(y)) => {
             if !y.is_finite() {
                 return Err(EvalError::custom(
@@ -1505,26 +1549,56 @@ pub(crate) fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
     }
 }
 
-/// Numeric equality across the tower (ADR-053 决定 2). Exact reals
-/// compare through one normalized ratio; a float against an exact value
-/// compares through the float's exact binary expansion ±m×2^e (m ≤ 53
-/// bits) — nothing is rounded, so `(= 1/2 0.5)` is true and
-/// `(= 1/3 0.3333333333333333)` is false. A non-finite float equals
-/// nothing exact (NaN equals nothing at all cross-type). Float = float
-/// keeps the bits contract unchanged, including NaN self-equality and
-/// ±0.0 distinction. Complexes participate partwise: a real number is a
-/// complex with an exact-zero imaginary half.
+/// Structural value equality (`=`, ADR-087 决定 3, R-VAL-11): the
+/// value layer's `Eq` IS the language's `=` — one rule, one
+/// implementation, so `=` ⇔ Map/Set key equality holds by
+/// construction instead of by two parallel codes that must agree.
+///
+/// What that means concretely: exact integers compare across widths
+/// (`Integer` 1 = `BigInt` 1), exact numbers and floats sit on
+/// DIFFERENT sides of the exact/inexact boundary (`(= 1 1.0)` and
+/// `(= 1/2 0.5)` are false — the cross-type question is `==`'s),
+/// float = float is value equality (the two signed zeros are one
+/// value, a NaN is its own equivalence class), and a complex compares
+/// partwise — a complex never equals a real, because the value layer
+/// keeps the two apart (and the map key hash agrees: a complex key
+/// and a real key live in different buckets).
 fn numeric_eq(a: &Value, b: &Value) -> Result<bool, EvalError> {
+    Ok(a == b)
+}
+
+/// The exact-zero imaginary half that makes a complex a real: the
+/// construction points absorb `#c(x 0)`, so this only judges the zeros
+/// a partwise comparison can meet — an exact zero or a float ±0.0.
+fn imag_is_exact_zero(v: &Value) -> bool {
+    match v {
+        Value::Integer(0) => true,
+        Value::BigInt(b) => b.is_zero(),
+        Value::Rational(r) => r.is_zero(),
+        Value::Float(f) => *f == 0.0,
+        _ => false,
+    }
+}
+
+/// Cross-type numeric equality (`==`, ADR-087 决定 3): the question `=`
+/// no longer answers. Comparison is by true mathematical value — exact
+/// values through one ratio form, a float through its exact binary
+/// expansion (`(== 1 1.0)` and `(== 1/2 0.5)` are true,
+/// `(== 1/3 0.3333333333333333)` is false) — and float = float compares
+/// numerically, so the signed zeros tie. NaN equals NO number, not even
+/// itself. Complexes participate partwise. Callers pre-check that both
+/// sides are numbers.
+fn cross_numeric_eq(a: &Value, b: &Value) -> Result<bool, EvalError> {
     match (a, b) {
-        (Value::Float(x), Value::Float(y)) => Ok(x.to_bits() == y.to_bits()),
+        (Value::Float(x), Value::Float(y)) => Ok(x == y),
         (Value::Complex(x), Value::Complex(y)) => {
-            Ok(numeric_eq(&x.0, &y.0)? && numeric_eq(&x.1, &y.1)?)
+            Ok(cross_numeric_eq(&x.0, &y.0)? && cross_numeric_eq(&x.1, &y.1)?)
         }
         (Value::Complex(x), other) => {
-            Ok(numeric_eq(&x.0, other)? && numeric_eq(&x.1, &Value::Integer(0))?)
+            Ok(cross_numeric_eq(&x.0, other)? && imag_is_exact_zero(&x.1))
         }
         (other, Value::Complex(y)) => {
-            Ok(numeric_eq(other, &y.0)? && numeric_eq(&Value::Integer(0), &y.1)?)
+            Ok(cross_numeric_eq(other, &y.0)? && imag_is_exact_zero(&y.1))
         }
         (Value::Float(x), other) | (other, Value::Float(x))
             if matches!(
@@ -1532,6 +1606,9 @@ fn numeric_eq(a: &Value, b: &Value) -> Result<bool, EvalError> {
                 Value::Integer(_) | Value::BigInt(_) | Value::Rational(_)
             ) =>
         {
+            // A non-finite float equals nothing exact — and NaN equals
+            // nothing at all (the Float×Float arm above already said
+            // so through plain f64 equality).
             if !x.is_finite() {
                 return Ok(false);
             }
@@ -1541,14 +1618,46 @@ fn numeric_eq(a: &Value, b: &Value) -> Result<bool, EvalError> {
             Value::Integer(_) | Value::BigInt(_) | Value::Rational(_),
             Value::Integer(_) | Value::BigInt(_) | Value::Rational(_),
         ) => Ok(exact_ratio(a) == exact_ratio(b)),
-        // Everything else keeps the structural equality the contract
-        // pins (= is not a universal coalescing operator).
+        // Unreachable through the guarded callers (both sides were
+        // checked to be numbers); a slipped-through pair decides on the
+        // structural equality rather than panicking.
         _ => Ok(a == b),
     }
 }
 
-/// N-ary numeric equality: `(= a b c)` asserts every value numerically
-/// equal to the first, across tower levels.
+/// N-ary cross-type numeric equality: `(== a b c)` asserts every value
+/// numerically equal to the first across tower levels. The tower
+/// question admits numbers only, at every arity — a lone non-number
+/// argument refuses too, and the up-front scan means a short-circuit
+/// can never hide a trailing non-number. Fewer than two numeric
+/// arguments mirrors `=`'s true.
+pub fn cross_type_eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    for v in args {
+        if !matches!(
+            v,
+            Value::Integer(_)
+                | Value::BigInt(_)
+                | Value::Float(_)
+                | Value::Rational(_)
+                | Value::Complex(_)
+        ) {
+            return Err(EvalError::type_error("number", v.value_type()));
+        }
+    }
+    if args.len() < 2 {
+        return Ok(Value::Boolean(true));
+    }
+    let first = &args[0];
+    for other in args.iter().skip(1) {
+        if !cross_numeric_eq(first, other)? {
+            return Ok(Value::Boolean(false));
+        }
+    }
+    Ok(Value::Boolean(true))
+}
+
+/// N-ary structural value equality: `(= a b c)` asserts every value
+/// equal to the first under the ADR-087 决定 3 rules above.
 pub fn eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() < 2 {
         return Ok(Value::Boolean(true));
@@ -1667,8 +1776,9 @@ pub fn abs(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
     }
 }
 
-/// (not= x y ...) — the negation of `=` under the same rules: numeric
-/// across tower levels for numbers, structural for everything else.
+/// (not= x y ...) — the negation of `=` under the same rules: the
+/// structural value equality (ADR-087 决定 3) — exact integers across
+/// widths, exact vs float distinct, the signed zeros one value.
 /// Fewer than two arguments mirrors `=`'s true as false.
 pub fn neq(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let Value::Boolean(equal) = eq(args, engine)? else {
@@ -2022,6 +2132,19 @@ const REM_META: NativeMetadata = NativeMetadata {
 
   (rem -7 3)
   ;; => -1",
+};
+
+const QUOT_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "numeric",
+    doc: "(quot a b) — 截断商：q = trunc(a/b)，向零取整，与 rem 的余数配套（a − b·quot）。
+扩展到全 REAL：精确半经比值保持精确（机器范围内 Integer，超出 bigint）；浮点对返回浮点商；bigint×浮点混合与 ADR-028 一致拒绝；零除数是除零错误。
+  (quot 7 2)
+  ;; => 3
+
+  (quot -7 2)
+  ;; => -3",
 };
 
 const FLOOR_META: NativeMetadata = NativeMetadata {
@@ -2381,16 +2504,16 @@ const NUM_EQ_META: NativeMetadata = NativeMetadata {
     params: &[],
     rest: Some("items"),
     category: "numeric",
-    doc: "(= items...) — 全部参数数值相等时为 true，否则 false。
-跨塔级数值比较：精确整数跨宽度、有理数经比值；浮点对精确数用浮点精确二进制展开比较（(= 1/2 0.5) → true），浮点对浮点维持按位比较；NaN 不等于任何精确值；复数逐部分参与（实数视作虚部为 0 的复数）；非数字按结构相等；少于两个参数返回 true。
-  (= 2 2.0)
+    doc: "(= items...) — 结构值相等（ADR-087 决定 3）：与 Map/Set 的 Hash 100% 绑定，同一键/成员判定。
+精确整数跨宽度相等；精确数与浮点分属精确/非精确两侧，(= 1 1.0) 与 (= 1/2 0.5) 为 false（跨型数值问题交给 ==）；浮点按值相等——两个有符号零是同一个值（(= 0.0 -0.0) → true），NaN 只与同位型的 NaN 相等；复数逐部分参与（复数与其实数不相等——虚部为精确零的复数在构造期就退化为实数，浮点 0.0 虚部保留）；非数字按结构相等；少于两个参数返回 true。
+  (= 2 2)
   ;; => true
 
-  (= 1/2 0.5)
-  ;; => true
+  (= 1 1.0)
+  ;; => false
 
-  (= 1/3 0.3333333333333333)
-  ;; => false",
+  (= 0.0 -0.0)
+  ;; => true",
 };
 
 const NEQ_META: NativeMetadata = NativeMetadata {
@@ -2401,6 +2524,18 @@ const NEQ_META: NativeMetadata = NativeMetadata {
 与 = 同一套比较规则；少于两个参数时返回 false（= 的 true 镜像）。
   (not= 1 2)
   ;; => true",
+};
+
+const NUM_CROSS_EQ_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("items"),
+    category: "numeric",
+    doc: "(== items...) — 跨型数值相等（ADR-087 决定 3）：仅接受数字，非数字是类型化拒绝；按真实数值比较——精确数经比值，浮点经其精确二进制展开（(== 1 1.0) 与 (== 1/2 0.5) 为 true，(== 1/3 0.3333333333333333) 为 false）；浮点对浮点按数值（两个有符号零相等）；NaN 不等于任何数（包括自身）；复数逐部分参与；少于两个参数返回 true。
+  (== 1 1.0)
+  ;; => true
+
+  (== #f(nan) #f(nan))
+  ;; => false",
 };
 
 const LT_META: NativeMetadata = NativeMetadata {
@@ -2580,6 +2715,10 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
     env.set_fn(
+        "quot".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("quot", quot).with_metadata(&QUOT_META))),
+    );
+    env.set_fn(
         "floor".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("floor", floor).with_metadata(&FLOOR_META),
@@ -2722,6 +2861,12 @@ pub fn register(env: &Gc<Env>) {
     env.set_fn(
         "=".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("=", eq).with_metadata(&NUM_EQ_META))),
+    );
+    env.set_fn(
+        "==".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("==", cross_type_eq).with_metadata(&NUM_CROSS_EQ_META),
+        )),
     );
     env.set_fn(
         "not=".into(),

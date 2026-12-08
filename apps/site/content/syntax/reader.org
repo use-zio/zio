@@ -7,47 +7,83 @@
 
 * 数字
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [42 -7 3.14 1.5e2]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[42 -7 3.14 150]
+#+END_EXAMPLE
 
 进制与分隔符。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [0xff 0b101 1_000]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[255 5 1000]
+#+END_EXAMPLE
 
 注意形状决策：=017= 读作*十进制 17*（没有八进制）；=1/2= 是精确有理数字面量（ADR-053；=a/b= 在符号上下文仍是包限定名语法）；超 i64 的整数是精确 bigint。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [017 99999999999999999999999]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[17 99999999999999999999999]
+#+END_EXAMPLE
 
 * 字符串与字符
 
 字符串转义当前支持 5 种：=\n \t \r \\ \"=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 "a\nb\tc\\d\"e"
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+"a\nb\tc\\d\"e"
+#+END_EXAMPLE
 
 字符字面量： =#\a=, =#\newline=, =#\space= 等。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [#\a #\newline (char->integer #\a)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[#\a #\
+ 97]
+#+END_EXAMPLE
 
 * 关键字与符号
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [:foo :a/b (keyword "k")]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:foo :a/b :k]
+#+END_EXAMPLE
 
 * 集合字面量
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ['(1 2 3) [4 5] {:a 1} #{6 7}]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[(1 2 3) [4 5] {:a 1} #{6 7}]
+#+END_EXAMPLE
 
 形状决策：set 读入 =#{...}=，打印为 map 形状（set 即值为 true 的 map）。
 
@@ -55,29 +91,46 @@
 
 行注释 =；= 之后；块注释 =#| ... |#=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 #| 块注释
    可跨行 |#
 (+ 1 2) ; 行注释
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+3
+#+END_EXAMPLE
 
 * 引用与准引用
 
-='x= 读作 =(quote x)=；=#'= 是函数引用糖；反引号 + =,= + =,@= 是准引用三件套（ADR-052：逗号是 unquote 记号，~ 退役为普通符号字符）。
+='x= 读作 =(quote x)=；=#'= 是函数引用糖——得到可调用的函数值，下面用 =funcall= 观察它的行为；反引号 + =,= + =,@= 是准引用三件套（ADR-052：逗号是 unquote 记号，~ 退役为普通符号字符）。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-['x #'map `(a ,(+ 1 2))]
+['x (funcall #'map #'inc [1 2 3]) `(a ,(+ 1 2))]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[x (2 3 4) (a 3)]
+#+END_EXAMPLE
 
 * 结构化注释即文档（ADR-025）
 
 紧邻定义的连续普通 =;;= 行成为符号文档；缩进 ≥2 空格的行成为示例块，help/describe-symbol/函数地图全部从它读取。文件头可用 =#+DOC_FORMAT:= 声明文档正文格式（默认 Org）；历史上的 =doc:= 前缀已退役，与普通注释没有语义差别。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; (double x) — 返回 x 的两倍。
 ;;
 ;;   (double 21)
 ;;   ; 预期 42
 (defun double [x] (* x 2))
-(describe-symbol (quote double))
+(println (get (describe-symbol (quote double)) :name))
+(println (get (describe-symbol (quote double)) :params))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+double
+["x"]
+#+END_EXAMPLE

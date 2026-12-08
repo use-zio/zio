@@ -104,13 +104,21 @@ fn exact_arithmetic_stays_exact() {
 // ── equality across the tower ────────────────────────────────────
 
 #[test]
-fn equality_is_numeric_across_levels() {
-    faces_display("(= 1/2 0.5)", "true");
-    faces_display("(= 1/3 0.3333333333333333)", "false");
+fn equality_is_structural_within_a_tower_level() {
+    // ADR-087 决定 3: `=` is the structural equivalence 100% bound to
+    // the Map/Set Hash — exact numbers compare among themselves, and
+    // exact vs float sits on the exact/inexact boundary, so the old
+    // cross-type trues are now false (the cross-type question is
+    // `==`'s). The signed zeros are one float value.
     faces_display("(= 1/2 1/2)", "true");
-    faces_display("(= 2 2.0)", "true");
+    faces_display("(= 1/2 0.5)", "false");
+    faces_display("(= 2 2.0)", "false");
+    faces_display("(= 0.0 -0.0)", "true");
     faces_display("(= #c(1 2) #c(1 2))", "true");
     faces_display("(= #c(1 2) #c(1 3))", "false");
+    // A complex never equals a real — the value layer keeps them
+    // apart, and the map key hash agrees.
+    faces_display("(= #c(3.0 0.0) 3.0)", "false");
 }
 
 #[test]

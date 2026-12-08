@@ -11,6 +11,8 @@
 
 共享状态 = 多个闭包持有同一格绑定。状态不依附对象或全局变量，而依附*绑定*：谁在定义处捕获了它，谁就能读写它。同一工厂调用产出的闭包共享；不同调用产出的闭包隔离——隔离与共享是同一条捕获规则的两个结果，不是两种机制。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-pair []
   (let [n 0]
@@ -19,17 +21,15 @@
 (def pair (make-pair))
 (def tick (get pair 0))
 (def peek (get pair 1))
-(println (tick))
-(println (tick))
-(println (peek))
+(println (funcall tick))
+(println (funcall tick))
+(println (funcall peek))
 (def other (make-pair))
 (def opeek (get other 1))
-(println (opeek))
-(println (peek))
+(println (funcall opeek))
+(println (funcall peek))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 1
 2

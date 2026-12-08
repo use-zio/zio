@@ -7,23 +7,38 @@
 
 Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 42
 3.14
 "你好, zio"
 :key
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+:key
+#+END_EXAMPLE
 
 算术是前缀记法；括号里第一个位置是操作符。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (+ 1 2 3)
 (* (+ 2 3) 4)
 (sqrt 144)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+12
+#+END_EXAMPLE
 
 整数超宽不静默降级——精确值一直保持。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (* 99999999999999999999 2)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+199999999999999999998
+#+END_EXAMPLE

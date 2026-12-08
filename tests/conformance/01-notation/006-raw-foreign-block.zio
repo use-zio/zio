@@ -1,0 +1,5 @@
+;; ADR-090 / R-NOTA-14: a raw foreign/DSL block reads as one opaque
+;; node. The reader performs zero execution: the block reaches
+;; evaluation as a plain call to the unbound `%raw-block` head, so the
+;; program cannot run it. This case pins the refusal, not a backend.
+(println (read-string "#js< return x; >#"))

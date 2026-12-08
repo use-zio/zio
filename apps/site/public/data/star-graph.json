@@ -52,7 +52,8 @@
     "intro/capabilities",
     "intro/ecosystem",
     "welcome",
-    "roadmap-page"
+    "roadmap-page",
+    "benchmark-page"
    ],
    "prereq": [],
    "related": [],
@@ -101,9 +102,11 @@
     "module/std-core",
     "module/std-datalog",
     "module/std-entity",
+    "module/std-hof",
     "module/std-persistent",
     "module/std-pipeline",
-    "module/std-protocol",
+    "module/zio-io",
+    "module/zio-shape-cl",
     "tools-index",
     "tool/export-symbol-map",
     "tool/pkg-registry",
@@ -800,7 +803,7 @@
    "kind": "page",
    "module": "manual",
    "parent": "syntax",
-   "summary": "eq? / eqv? / equal? 三档相等，以及类型谓词族。",
+   "summary": "eq? / = / == 三原语相等，以及类型谓词族。",
    "children": [],
    "prereq": [],
    "related": [
@@ -809,8 +812,8 @@
    "contrast": [],
    "functions": [
     "eq?",
-    "eqv?",
-    "equal?",
+    "=",
+    "==",
     "nil?",
     "integer?",
     "keyword?",
@@ -1012,7 +1015,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。 (defun make-counter [] (let [n (box 0)] (fn …",
+   "summary": "词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。 (defun make-counter [] (let [n 0] (fn [] (se…",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1112,7 +1115,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​ =​：数学上相等吗）、*结构相等*（=equal? ​：内容一样吗）。 (def a [1 2 3]) (d…",
+   "summary": "三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​====：数学上相等吗，仅数值）、*结构相等*（​~=~：内容与类别都一样吗，Map/Set 键判定用这层）。…",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1126,7 +1129,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "数值类型按精度分层：机器整数（快、精确、溢出是硬错误）、任意精度 bigint（无限精度）、浮点（近似、显式）。混合运算的规则显式定义，精确值不会静默变成近似值： (* 2 3 4) ;; =…",
+   "summary": "数值类型按精度分层：机器整数（快、精确、溢出是硬错误）、任意精度 bigint（无限精度）、浮点（近似、显式）。混合运算的规则显式定义，精确值不会静默变成近似值： (println (* 2 …",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1196,7 +1199,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "效应（effect）把\"程序要什么\"与\"怎么给\"分离： perform 请求效应， handle 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。 (handle…",
+   "summary": "效应（effect）把\"程序要什么\"与\"怎么给\"分离： perform 请求效应， handle 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。 (printl…",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1397,7 +1400,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。 (apropos \"map\" 0 20) ;; 分页列出匹配符号 (describe-symbol 'map) …",
+   "summary": "语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。 (println (get (describe-symbol 'map) :params)) ;; 完整元数据的…",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1509,7 +1512,7 @@
    "kind": "concept",
    "module": "concepts",
    "parent": "concepts",
-   "summary": "绑定给值命名。 def 在当前作用域定义名字， let 建立有边界的局部绑定——离开 let 的身体，名字与它携带的值一起消失。 set! 更新最近已有的绑定，不越过作用域边界。 (def g…",
+   "summary": "绑定给值命名。 def 在当前作用域定义名字， let 建立有边界的局部绑定——离开 let 的身体，名字与它携带的值一起消失。 set! 更新最近已有的绑定，不越过作用域边界。 预期 std…",
    "children": [],
    "prereq": [
     "concept/values-and-expressions"
@@ -1547,7 +1550,7 @@
    "kind": "concept",
    "module": "concepts",
    "parent": "concepts",
-   "summary": "函数把表达式参数化。 fn 造匿名函数值； defun 定义全局函数槽；固定参数精确匹配， & rest 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。 (defun squar…",
+   "summary": "函数把表达式参数化。 fn 造匿名函数值； defun 定义全局函数槽；固定参数精确匹配， & rest 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。 预期 stdout： (…",
    "children": [],
    "prereq": [
     "concept/bindings-and-scope"
@@ -1614,7 +1617,7 @@
    "kind": "page",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "16 个模块的参考，由源码注释在构建期提取。",
+   "summary": "18 个模块的参考，由源码注释在构建期提取。",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1778,7 +1781,7 @@
    "kind": "function",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "83 个定义 · Zio Core Standard Library",
+   "summary": "91 个定义 · Zio Core Standard Library",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1819,6 +1822,21 @@
    "label": "std/entity",
    "route": "/reference/std-entity/"
   },
+  "module/std-hof": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "9 个定义 · ADR-087 §2.3 补丁 6 (S6b): the production higher-order traversals as",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-hof",
+   "title": "ADR-087 §2.3 补丁 6 (S6b): the production higher-order traversals as",
+   "label": "std/hof",
+   "route": "/reference/std-hof/"
+  },
   "module/std-persistent": {
    "kind": "function",
    "module": "function-map",
@@ -1849,20 +1867,35 @@
    "label": "std/pipeline",
    "route": "/reference/std-pipeline/"
   },
-  "module/std-protocol": {
+  "module/zio-io": {
    "kind": "function",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "2 个定义 · zio.protocol — Protocol system (on ZOS generic functions)",
+   "summary": "95 个定义 · zio.io — ADR-091 IOStream 泛型表与纯 Zio 流组合",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
    "functions": [],
-   "id": "module/std-protocol",
-   "title": "zio.protocol — Protocol system (on ZOS generic functions)",
-   "label": "std/protocol",
-   "route": "/reference/std-protocol/"
+   "id": "module/zio-io",
+   "title": "zio.io — ADR-091 IOStream 泛型表与纯 Zio 流组合",
+   "label": "zio/io",
+   "route": "/reference/zio-io/"
+  },
+  "module/zio-shape-cl": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "4 个定义 · zio/shape/cl — ADR-087 §3 Shape 兼容层（Common Lisp 形状）",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/zio-shape-cl",
+   "title": "zio/shape/cl — ADR-087 §3 Shape 兼容层（Common Lisp 形状）",
+   "label": "zio/shape/cl",
+   "route": "/reference/zio-shape-cl/"
   },
   "tools-index": {
    "kind": "page",
@@ -1980,15 +2013,29 @@
    "kind": "page",
    "module": "lang-intro",
    "parent": "lang-intro",
-   "summary": "语言与环境的阶段规划与特性状态。",
+   "summary": "按落地页结构精简的核心特性地图、ADR 定案与真实实现进度。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
    "functions": [],
    "id": "roadmap-page",
-   "title": "能力路线",
+   "title": "特性地图与进度",
    "route": "/roadmap/"
+  },
+  "benchmark-page": {
+   "kind": "page",
+   "module": "lang-intro",
+   "parent": "lang-intro",
+   "summary": "Release 实测执行性能：跨语言冷进程对照、热 VM 分项与续体捕获成本。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "benchmark-page",
+   "title": "性能基准",
+   "route": "/benchmarks/"
   },
   "agent-page": {
    "kind": "page",
@@ -2492,6 +2539,11 @@
   },
   {
    "from": "function-map",
+   "to": "module/std-hof",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
    "to": "module/std-persistent",
    "kind": "contains"
   },
@@ -2502,7 +2554,12 @@
   },
   {
    "from": "function-map",
-   "to": "module/std-protocol",
+   "to": "module/zio-io",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/zio-shape-cl",
    "kind": "contains"
   },
   {
@@ -2548,6 +2605,11 @@
   {
    "from": "lang-intro",
    "to": "roadmap-page",
+   "kind": "contains"
+  },
+  {
+   "from": "lang-intro",
+   "to": "benchmark-page",
    "kind": "contains"
   },
   {
@@ -3156,10 +3218,10 @@
   "eq?": [
    "syntax/equality"
   ],
-  "eqv?": [
+  "=": [
    "syntax/equality"
   ],
-  "equal?": [
+  "==": [
    "syntax/equality"
   ],
   "nil?": [

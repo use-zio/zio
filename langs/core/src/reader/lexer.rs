@@ -1,20 +1,65 @@
 use crate::span::BytePos;
 
+/// ADR-090: what the raw foreign/DSL block probe decided about a `#` —
+/// `No` is every token the probe did not claim.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RawBlock {
+    #[default]
+    No,
+    /// A complete raw block: the lexeme `#tag…>#` is consumed without
+    /// tokenizing its body, and the probe's one scan already located
+    /// every part (see [`RawBlockParts`]).
+    Body(Box<RawBlockParts>),
+    /// The block opener reached EOF without its symmetric closer; the
+    /// reader refuses with a typed error spanning to EOF.
+    Unterminated,
+}
+
+/// Byte offsets of a complete raw block's parts, relative to the
+/// token's start (the `#`). Recorded by the lexer's single body scan
+/// so the reader decodes the node without re-deriving any boundary
+/// and without materializing the lexeme's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawBlockParts {
+    /// The lexeme's byte length, from the `#` to the closing `#`.
+    pub len: u32,
+    /// Offset just past the tag.
+    pub tag_end: u32,
+    /// Inner span of the parameter header `( … )` — the offsets of the
+    /// first byte after `(` and of `)` itself; `None` without a header.
+    pub params: Option<(u32, u32)>,
+    /// Body byte range: after the opening `<` run, before the closer's
+    /// last k carets.
+    pub body: (u32, u32),
+}
+
 /// A token produced by the tokenizer, carrying its byte offset in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
+    /// The token's text. A raw foreign/DSL block carries none: its
+    /// parts are located by [`RawBlockParts`] and read from the source
+    /// directly, so a large body is never copied twice.
     pub text: String,
     pub start: BytePos,
+    pub raw_block: RawBlock,
 }
 
 impl Token {
     pub fn new(text: String, start: BytePos) -> Self {
-        Token { text, start }
+        Token {
+            text,
+            start,
+            raw_block: RawBlock::No,
+        }
     }
 
     /// Byte offset of the first byte after this token.
     pub fn end(&self) -> BytePos {
-        BytePos(self.start.0 + self.text.len())
+        let raw_len = match &self.raw_block {
+            RawBlock::Body(parts) => parts.len as usize,
+            _ => 0,
+        };
+        BytePos(self.start.0 + self.text.len() + raw_len)
     }
 }
 
@@ -55,69 +100,122 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             // consumed with whitespace status.
             '#' => {
                 chars.next(); // consume the '#'
-                match chars.peek().map(|&(_, c)| c) {
-                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"') => {
-                        // Emit '#' as a separate token, the reader handles the dispatch
-                        tokens.push(Token::new("#".to_string(), start));
+                // ADR-090: a raw foreign/DSL block claims the `#`
+                // first; when the probe declines, the ordinary
+                // dispatch rules below stay in charge unchanged.
+                match scan_raw_block(input, pos) {
+                    Some(RawScan::Block { end, parts }) => {
+                        while chars.peek().is_some_and(|&(p, _)| p < end) {
+                            chars.next();
+                        }
+                        tokens.push(Token {
+                            // The raw lexeme's text is never built: the
+                            // scan located every part, and the reader
+                            // reads them straight from the source.
+                            text: String::new(),
+                            start,
+                            raw_block: RawBlock::Body(Box::new(parts)),
+                        });
                     }
-                    // ADR-053: the complex dispatch `#C(` joins the known
-                    // set — but only when a paren follows. An unknown
-                    // dispatch like `#car` stays ONE token, so its error
-                    // names the whole thing (ADR-034).
-                    Some('C') | Some('c') | Some('F') | Some('f') => {
-                        // ADR-070: `#f(inf)` joins the known set the same
-                        // way `#C(` does — the letter splits only when a
-                        // paren follows; `#foo` still atomizes whole.
-                        let mut lookahead = chars.clone();
-                        lookahead.next(); // the C/c or F/f
-                        let followed_by_paren = lookahead.peek().map(|&(_, c)| c) == Some('(');
-                        if followed_by_paren {
-                            tokens.push(Token::new("#".to_string(), start));
+                    Some(RawScan::Unterminated) => {
+                        while chars.next().is_some() {}
+                        tokens.push(Token {
+                            text: "#<".to_string(),
+                            start,
+                            raw_block: RawBlock::Unterminated,
+                        });
+                    }
+                    None => {
+                        // ADR-087 D6: a quoted foreign module
+                        // specifier (`#js"…"`, `#py"…"`, `#c"…"`) is
+                        // one opaque lexeme claimed before the
+                        // ordinary dispatch split; an unterminated
+                        // name still claims the rest so the reader
+                        // refuses with the typed string error.
+                        if let Some(end) = match scan_foreign_module(input, pos) {
+                            Some(ForeignModuleScan::Complete { end }) => Some(end),
+                            Some(ForeignModuleScan::Unterminated { end }) => Some(end),
+                            None => None,
+                        } {
+                            while chars.peek().is_some_and(|&(p, _)| p < end) {
+                                chars.next();
+                            }
+                            tokens.push(Token::new(input[start.0..end].to_string(), start));
                         } else {
-                            let mut atom = "#".to_string();
-                            while let Some(&(_, c)) = chars.peek() {
-                                if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';' {
-                                    break;
+                            match chars.peek().map(|&(_, c)| c) {
+                                Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"') => {
+                                    // Emit '#' as a separate token, the reader handles the dispatch
+                                    tokens.push(Token::new("#".to_string(), start));
                                 }
-                                atom.push(chars.next().unwrap().1);
-                            }
-                            tokens.push(Token::new(atom, start));
-                        }
-                    }
-                    Some('|') => {
-                        // ADR-037 block comment `#| … |#`, nestable. A
-                        // comment that terminates emits nothing (whitespace
-                        // status); one that runs to EOF surfaces as a `#|`
-                        // marker token the reader refuses as unterminated.
-                        chars.next(); // consume the '|'
-                        let mut depth = 1usize;
-                        let mut terminated = false;
-                        while let Some((_, c)) = chars.next() {
-                            if c == '|' && chars.peek().map(|&(_, n)| n) == Some('#') {
-                                chars.next();
-                                depth -= 1;
-                                if depth == 0 {
-                                    terminated = true;
-                                    break;
+                                // ADR-053: the complex dispatch `#C(` joins the known
+                                // set — but only when a paren follows. An unknown
+                                // dispatch like `#car` stays ONE token, so its error
+                                // names the whole thing (ADR-034).
+                                Some('C') | Some('c') | Some('F') | Some('f') => {
+                                    // ADR-070: `#f(inf)` joins the known set the same
+                                    // way `#C(` does — the letter splits only when a
+                                    // paren follows; `#foo` still atomizes whole.
+                                    let mut lookahead = chars.clone();
+                                    lookahead.next(); // the C/c or F/f
+                                    let followed_by_paren =
+                                        lookahead.peek().map(|&(_, c)| c) == Some('(');
+                                    if followed_by_paren {
+                                        tokens.push(Token::new("#".to_string(), start));
+                                    } else {
+                                        let mut atom = "#".to_string();
+                                        while let Some(&(_, c)) = chars.peek() {
+                                            if c.is_whitespace()
+                                                || "()[]{}'\",".contains(c)
+                                                || c == ';'
+                                            {
+                                                break;
+                                            }
+                                            atom.push(chars.next().unwrap().1);
+                                        }
+                                        tokens.push(Token::new(atom, start));
+                                    }
                                 }
-                            } else if c == '#' && chars.peek().map(|&(_, n)| n) == Some('|') {
-                                chars.next();
-                                depth += 1;
+                                Some('|') => {
+                                    // ADR-037 block comment `#| … |#`, nestable. A
+                                    // comment that terminates emits nothing (whitespace
+                                    // status); one that runs to EOF surfaces as a `#|`
+                                    // marker token the reader refuses as unterminated.
+                                    chars.next(); // consume the '|'
+                                    let mut depth = 1usize;
+                                    let mut terminated = false;
+                                    while let Some((_, c)) = chars.next() {
+                                        if c == '|' && chars.peek().map(|&(_, n)| n) == Some('#')
+                                        {
+                                            chars.next();
+                                            depth -= 1;
+                                            if depth == 0 {
+                                                terminated = true;
+                                                break;
+                                            }
+                                        } else if c == '#'
+                                            && chars.peek().map(|&(_, n)| n) == Some('|')
+                                        {
+                                            chars.next();
+                                            depth += 1;
+                                        }
+                                    }
+                                    if !terminated {
+                                        tokens.push(Token::new("#|".to_string(), start));
+                                    }
+                                }
+                                _ => {
+                                    let mut atom = "#".to_string();
+                                    while let Some(&(_, c)) = chars.peek() {
+                                        if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';'
+                                        {
+                                            break;
+                                        }
+                                        atom.push(chars.next().unwrap().1);
+                                    }
+                                    tokens.push(Token::new(atom, start));
+                                }
                             }
                         }
-                        if !terminated {
-                            tokens.push(Token::new("#|".to_string(), start));
-                        }
-                    }
-                    _ => {
-                        let mut atom = "#".to_string();
-                        while let Some(&(_, c)) = chars.peek() {
-                            if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';' {
-                                break;
-                            }
-                            atom.push(chars.next().unwrap().1);
-                        }
-                        tokens.push(Token::new(atom, start));
                     }
                 }
             }
@@ -191,6 +289,170 @@ pub fn tokenize(input: &str) -> Vec<Token> {
         }
     }
     tokens
+}
+/// What [`scan_raw_block`] decided at a `#`.
+pub(crate) enum RawScan {
+    /// A complete block: the byte offset just past its closing `#`,
+    /// plus the part offsets located during the same scan.
+    Block { end: usize, parts: RawBlockParts },
+    /// The opener ran to EOF without its closer; the lexer consumes
+    /// the rest and the reader refuses with a typed error.
+    Unterminated,
+}
+
+/// The raw foreign/DSL block lexeme that starts at the `#` at byte
+/// `hash`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawLexeme {
+    /// A complete block: the byte length of the whole lexeme, from the
+    /// `#` to the closing `#`.
+    Complete(usize),
+    /// The opener ran to EOF without its closer.
+    Unterminated,
+}
+
+/// ADR-090: the raw foreign/DSL block lexeme at the `#` at byte
+/// `hash`, or `None` when that `#` does not start a block. The scan is
+/// the reader's own probe, so every consumer of the raw syntax — the
+/// reader, the formatter — agrees on where a block ends.
+pub fn raw_lexeme(input: &str, hash: usize) -> Option<RawLexeme> {
+    match scan_raw_block(input, hash)? {
+        RawScan::Block { end, .. } => Some(RawLexeme::Complete(end - hash)),
+        RawScan::Unterminated => Some(RawLexeme::Unterminated),
+    }
+}
+
+/// ADR-087 D6: what [`scan_foreign_module`] decided at a `#`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeignModuleScan {
+    /// A complete specifier: the byte offset just past the closing
+    /// quote of the name.
+    Complete { end: usize },
+    /// The name's opening quote never closed; the lexer consumes the
+    /// rest and the reader refuses with the ordinary string error.
+    Unterminated { end: usize },
+}
+
+/// ADR-087 D6: probe a quoted foreign module specifier at the `#` at
+/// byte `hash`, or `None` when that `#` does not start one. Shape:
+/// `#<tag>"<name>"` with the tag exactly one of the ADR-087 ecosystems
+/// (`js`, `py`, `c`) and the name an ordinary escape-aware string
+/// literal — `#js/name` (package reference) and `#js<…>#` (raw block)
+/// are distinguished by the character right after the tag. Like the
+/// raw-block probe, the scan is one shared pass: the reader and the
+/// formatter agree on where the lexeme ends.
+pub fn scan_foreign_module(input: &str, hash: usize) -> Option<ForeignModuleScan> {
+    let bytes = input.as_bytes();
+    let mut i = hash + 1;
+    if !bytes.get(i).is_some_and(|b: &u8| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    i += 1;
+    while matches!(
+        bytes.get(i),
+        Some(b) if b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'
+    ) {
+        i += 1;
+    }
+    if !matches!(&input[hash + 1..i], "js" | "py" | "c") {
+        return None;
+    }
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => j += 2,
+            b'"' => return Some(ForeignModuleScan::Complete { end: j + 1 }),
+            _ => j += 1,
+        }
+    }
+    Some(ForeignModuleScan::Unterminated {
+        end: bytes.len(),
+    })
+}
+/// ADR-090: probe a raw foreign/DSL block at the `#` at byte `hash`.
+/// Shape: `#tag(params?)<k … >k#`. The `<` run must IMMEDIATELY follow
+/// the tag or the parameter header — whitespace in between leaves the
+/// ordinary dispatch rules in charge — and its length `k` fixes the
+/// closer arity: the FIRST `>` run of at least `k` carets followed by
+/// `#` closes, with the body ending before the last `k` carets of that
+/// run. Upgrading to a longer run is the author's explicit choice; the
+/// reader never upgrades on its own. The parameter header is scanned
+/// raw: any structural or quoting character other than its closing
+/// paren aborts the probe. `None` means this is not a raw block.
+fn scan_raw_block(input: &str, hash: usize) -> Option<RawScan> {
+    let bytes = input.as_bytes();
+    let mut i = hash + 1;
+    // tag: `[A-Za-z][A-Za-z0-9_-]*`
+    if !bytes.get(i).is_some_and(|b: &u8| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    i += 1;
+    while matches!(
+        bytes.get(i),
+        Some(b) if b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'
+    ) {
+        i += 1;
+    }
+    let tag_end = i;
+    // Optional raw parameter header: plain atoms, no nesting.
+    let mut params_inner: Option<(usize, usize)> = None;
+    if bytes.get(i) == Some(&b'(') {
+        let open = i;
+        i += 1;
+        loop {
+            match bytes.get(i)? {
+                b')' => {
+                    params_inner = Some((open + 1, i));
+                    i += 1;
+                    break;
+                }
+                b'(' | b'[' | b']' | b'{' | b'}' | b'\'' | b'`' | b'"' | b'<' | b'>' | b','
+                | b';' | b'#' => return None,
+                _ => i += 1,
+            }
+        }
+    }
+    // Opening `<` run: its length fixes the closer's arity.
+    let open_start = i;
+    while bytes.get(i) == Some(&b'<') {
+        i += 1;
+    }
+    let k = i - open_start;
+    if k == 0 {
+        return None;
+    }
+    // Body scan: the first `>` run of at least `k` carets followed by
+    // `#` closes; the body ends before the run's last `k` carets. The
+    // bytes of a multi-byte scalar are never `<`/`>`/`#`, so raw
+    // relative to the block's `#` so the reader never rescans.
+    let body_start = i;
+    let mut j = i;
+    while j < bytes.len() {
+        if bytes[j] == b'>' {
+            let run_start = j;
+            while j < bytes.len() && bytes[j] == b'>' {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'#') && j - run_start >= k {
+                let rel = |n: usize| (n - hash) as u32;
+                return Some(RawScan::Block {
+                    end: j + 1,
+                    parts: RawBlockParts {
+                        tag_end: rel(tag_end),
+                        len: rel(j + 1),
+                        params: params_inner.map(|(s, e)| (rel(s), rel(e))),
+                        body: (rel(body_start), rel(j - k)),
+                    },
+                });
+            }
+        } else {
+            j += 1;
+        }
+    }
+    Some(RawScan::Unterminated)
 }
 
 #[cfg(test)]

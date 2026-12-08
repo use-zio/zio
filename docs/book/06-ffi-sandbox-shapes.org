@@ -13,21 +13,23 @@
 | 现行宿主与外语前缀（=host/=、=rs/=、=py/=、QuickJS/WASM =js/=）与 CFFI Tier1 | *当前已实测可用* | 按 target 与启动器授权装配；CFFI 支持构建期显式 C 桥 |
 | 默认零权限 =CapabilitySet=（8 权限位）、fail-closed 与四类执行预算 | *当前已实测可用* | 绑定始终在场，未授权调用报 =capability-denied=，绝不伪装 =symbol-not-found= |
 | Continuation Barrier 四关卡与 5 入口标签 | *当前已实测可用* | =:host-callback= / =:js-callback= / =:py-sidecar= / =:wasm-export= / =:c-callback= |
-| 协作式调度器、=promise=/=deliver=/=deref=/=future-call= 与同步 =chan= | *当前已实测可用* | 单线程堆（=Value= 恒 =!Send=）；支持作用域取消与自 =deref= 死锁检测 |
+| 协作式调度器、=promise=/=deliver=/=deref=/=future-call= 与同步 =chan= | *当前已实测可用* | 单线程堆（=Value= 恒 =!Send=）；支持作用域取消；计算型 future 在其所属纤程内自 =deref= 报类型化 =:deadlock=（ADR-067 §2） |
 | =libs/std/cl.zio= 基础 CL 宏（=dolist= / =prog1= / =prog2= / =ignore-errors=） | *当前已实测可用* | 当前经 =(require :std.cl)= 引入 |
-| 外语模块说明符 =#js"..."=/=#py"..."=/=#c"..."= 与 =.= / =.!= 链式机制宏（10 种展开形） | *v0.1 目标预期设计* | M1 Phase 4 收口；底层委托 =ffi/{get,set!,invoke,new}= |
+| 外语模块说明符 =#js"..."=/=#py"..."=/=#c"..."=（Reader 读法） | *当前已实测可用* | 读作 =(%foreign-module <tag> <name>)=（ADR-087 D6 reader 切片）；=#js= 声明式消费与执行已实装：vendored ESM 制品经锁 =:foreign= 摘要校验后在 QuickJS realm 运行（单槽 + 强制 =:as=，需工程夹具与 =--grant js=）；=#py=/=#c= 无原生运行时 require 路径，类型化拒绝（不承诺对等特性） |
+| =.= / =.!= 链式机制宏（10 种展开形） | *v0.1 目标预期设计* | M1 Phase 4 收口；底层委托 =ffi/{get,set!,invoke,new}= |
 | 固定词法外语／DSL 块 =#tag<...>#= 与编译期工具链收敛 | *已采纳目标设计（ADR-090）* | 显式参数头 =#js(a b)<...>#=、对称升级 =<<...>>#=、编译器收敛至构建 Profile 与锁文件 |
-| 模块头 =(shape cl)=（=zio/shape/cl=）隔离层与四条红线 | *v0.1 目标预期设计* | M1 Phase 5 收口 |
+| 模块头 =(shape cl)=（=zio/shape/cl=）隔离层与四条红线 | *当前已实测可用* | 启用头 =(edition 1)= + =(shape cl)= 注入、方言宏执行面（=dolist=／=prog1=／=prog2=／=ignore-errors=，定义处卫生）与 =(export)= 限定调用面已实测；别名再导出与谓词收口归 M1 Phase 5 |
 | 浏览器 WASM Callback Registry 与 JS Promise/微任务调度桥 | *v1.0（M2）生态延伸* | 复用 v0.1 冻结的 =(await p) ≡ (perform 'zio/await p)= 与屏障契约 |
 
 * 6.1 跨语言 FFI：外语模块说明符与 =.= 链式互操作
 
-** 6.1.1 一等外语模块说明符（v0.1 目标预期设计，M1 Phase 4）
+** 6.1.1 一等外语模块说明符（Reader 读法与 #js vendored 消费已实装；#py/#c 运行时路径未接入）
 
 在声明式 =(require ...)= 中直接引入 JS、Python、C 外部包（保留 =#js/name= 简写）：
 
+#+ZIO_TEST: skip host Reader 读法与 #js vendored-ESM 声明式消费/执行已实装（模块头与体走同一 spec 路径、锁 :foreign 摘要校验、单槽 + 强制 :as；Reader 读法的实跑例见 v01 §6.1）；本例整跑仅余宿主前提：#js 两项需 vendored 制品、锁 :foreign 身份与 --grant js 的工程夹具（doc runner 空目录零授权，不装配），#py/#c 尚无原生运行时 require 路径（类型化拒绝，不承诺对等特性）
 #+BEGIN_SRC zio
-;; 【v0.1 目标预期设计 — M1 Phase 4 收口】一等外语模块引入
+;; 【#js 已实装（需 vendored 工程夹具与授权）；#py/#c 无运行时路径】一等外语模块引入
 (module app/analytics
   (require [#js"lodash-es" :as _]
            [#js"@sigma/core" :as sigma]
@@ -73,18 +75,96 @@
 
 在模块级外语引入之外，[[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-090]] 规定了内联外语与领域 DSL 代码块的统一形态：
 
-- *固定词法外壳*：=#<tag>(params?)<delim>...<close-delim>#=（如 =#js(a b)< return a + b; >#=、=#py(x)< return x * 2 >#=、=#c(n)< ... >#=）；正文恰含 =>#= 时对称升级为 =<<...>>#=。Reader 零执行、零外语词法依赖，统一产出携带精确 =body-span= 的 =(%raw-block ...)=。
+- *固定词法外壳*：=#<tag>(params?)<delim>...<close-delim>#=（如 =#js(a b)< return a + b; >#=、=#py(x)< return x * 2 >#=、=#c(n)< ... >#=）；正文含 =>#= 时由作者显式升级为 =<<...>>#=，首个匹配结束符生效。仅 =tag= 或 =(params)= 之后*紧跟* =<= 才是原始块，与 =#js"pkg"= 模块说明符（独立阶段）和 =#js/name= 包引用以紧随字符区分。Reader 零执行、零外语词法依赖，统一产出 =(%raw-block <tag> <params-or-nil> <raw-text>)=（block-span 与 =body-span= 由节点携带，UTF-8 字节区间）。
 - *显式参数与局部装配*：编译期封装为参数化外部函数、运行期经 FFI 值/句柄协议传参，严禁字符串拼接 =eval=；块展开器绑定于当前词法作用域，可经 ADR-089 的 =with-syntax= / =with-assembly= 局部切换（例如单测 Mock 或目标切换）。
 - *工具链收敛*：托管脚本（JS/Python）预编译并受能力位 fail-closed 门控；AOT 外部编译器（TS/C/Rust/Zig 等）统一收敛于项目清单 =package.zio= 与启动器授权 Toolchain Profile，构建期按内容哈希缓存并锁定进 =zio.lock=，制品离线运行。跨界回调一律进 R-FFI-07 Continuation Barrier。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【ADR-090 目标设计，待实现】显式参数头外语块与对称升级定界
-(def add-len #js(s n)< return s.length + n; >#)
-(def wrap    #js(a b)<< return `${a}>#${b}`; >>#)
+;; 【当前已实测可用】with-assembly 装配单元：词法 tag 展开器在装配作用域内装配外语块，离开即还原
+(defun js-handler [tag params body spans]
+  (list 'fn params (list 'quote (list :assembled tag body))))
 
+(defassembly MockJSAssembly
+  (:syntax [(js js-handler)]))
+
+;; 词法 tag 展开器在编译期按当前作用域解析：将外语块写在 with-assembly 内，才由 MockJSAssembly 展开
 (with-assembly [MockJSAssembly]
-  (funcall add-len "zio" 4))
+  (def add-len #js(s n)< return s.length + n; >#))
+
+(println (funcall add-len "zio" 4))
+;; 预期 stdout:
+;; (:assembled :js " return s.length + n; ")
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(:assembled :js " return s.length + n; ")
+#+END_EXAMPLE
+
+当前基线已落地的是 *Reader 面*：外语块被零执行地读成 =(%raw-block <tag> <params-or-nil> <raw-text>)= 语法节点（编译期封装与展开器归 M1 Phase 4）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】外语块 Reader：#tag(params)<...># 零执行读为 %raw-block 节点
+(println (syntax->data
+  (first (read-syntax "#js(s n)< return s.length + n; >#" "foreign.zio"))))
+;; 预期 stdout:
+;; (%raw-block :js (s n) " return s.length + n; ")
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(%raw-block :js (s n) " return s.length + n; ")
+#+END_EXAMPLE
+
+其中*词法装配半边* =with-syntax= 已实装：=(with-syntax [(tag handler) ...] body...)= 在编译期把命名 handler 函数装配为该 body 专属的 tag 展开器（帧只存在于被装配 body 的编译期，出块即拆，嵌套时内层遮蔽外层），块在装配点零执行地交给 handler，handler 返回的展开式才是编译产物。最短可执行例（handler 返回一个引用展开式）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】with-syntax 编译期装配 #js 块展开器
+(defun echo-js [tag params body spans]
+  (list 'quote (list :assembled tag body)))
+
+(println
+  (with-syntax [(js echo-js)]
+    #js(s n)< raw text >#))
+;; 预期 stdout:
+;; (:assembled :js " raw text ")
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(:assembled :js " raw text ")
+#+END_EXAMPLE
+
+装配面之外的裸外语块按 tag 是否有注册后端分层拒绝（均为稳定类型化诊断、指向块位置、退出码 1）：宿主默认注册的 =js= tag 使裸 =#js= 块直达能力层，未授 =JsEngine= 时 fail-closed 报 =capability-denied=；无注册后端的 tag（如 =py= ／ =c=）才在装配层报 =tag-not-assembled=：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】无 with-syntax 装配的裸 #js 块：宿主默认 js tag 已注册，无授权时能力层 fail-closed 拒绝，绝不静默或退化执行
+#js< return x; >#
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: capability-denied: JsEngine
+#+END_EXAMPLE
+
+独立对照——裸 =#py= 块无注册后端，装配层拒绝（=tag-not-assembled= 仅属无后端 tag）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】无注册后端的裸 #py 块：编译期 tag-not-assembled 拒绝
+#py< return x >#
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: tag-not-assembled: no tag handler assembled for :py
+#+END_EXAMPLE
+
+尚未实装的是*运行半边*：handler 返回的编译期封装如何落成真实外语调用（ADR-090 工具链收敛）；=with-assembly= 装配单元的 *tag 通道* 已实装（见上方实跑例），动态 Layer 与 handler 通道的组合语义仍归 ADR-088/089 目标态。
 
 * 6.2 Capability 沙箱与四类执行预算（当前已实测可用）
 
@@ -107,6 +187,7 @@ Zio 沙箱采用 *不可变最小授权（Capability-based Security）*：会话
 - 能力门控的符号（例如 =host/argv=、=host/exit=）始终保持绑定；未授予对应能力时调用会抛出类型化错误 =capability-denied=，*绝不伪装成 =symbol-not-found=*。
 - =require= 模块永远不会隐式携带或提升能力；程序内可通过 =(language-capabilities)= 内省当前环境可见能力。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】默认零权限下调用未授权能力报 capability-denied，可结构化捕获
 (println
@@ -117,6 +198,24 @@ Zio 沙箱采用 *不可变最小授权（Capability-based Security）*：会话
 ;; 预期 stdout:
 ;; ["error" true]
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["error" true]
+#+END_EXAMPLE
+
+稳定负例（fail-closed 拒绝面，退出码 1）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】默认零权限：未授予 Argv 能力位时调用报 capability-denied（符号保持绑定，绝不伪装 symbol-not-found）
+(host/argv)
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: capability-denied: Argv
+#+END_EXAMPLE
 
 ** 6.2.2 四类独立执行预算（绝不相互替代）
 
@@ -131,10 +230,11 @@ Zio 沙箱采用 *不可变最小授权（Capability-based Security）*：会话
 * 6.3 协作式并发：Promise、Future、Channel 与 Scheduler（当前已实测可用）
 
 Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅通过消息或镜像/wire 序列化转移）。当前基线提供三组并发原语：
-- *=promise= / =deliver= / =deref= / =future-call=*：在协作调度器纤程内，=(future-call thunk)= 派生独立纤程，=(deref f)= 未就绪时主动 park（不忙等），自 =deref= 报死锁 ={:type :deadlock}=；在无调度器的同步宿主下则急切求值。
+- *=promise= / =deliver= / =deref= / =future-call=*：两类句柄的 =deref= 行为不同。*计算型 future*（=(future-call thunk)= 派生独立纤程计算）未就绪时，他纤程 =(deref f)= 在调度器内主动 park（不忙等）直到交付；若*计算该 future 的纤程自己* =deref= 它，交付永不可能，立即报类型化死锁 ={:type "deadlock" :future <id>}=（ADR-067 §2）。*手工 =(promise)=* 句柄未交付时 =(deref p)= 直接报错 =promise not delivered=——身处调度纤程也不会等待（无调度器的同步宿主下两类均急切求值/报错，不阻塞）。
 - *=chan= / =send!= / =recv!=*：当前为同步占位通道（有界满写报错、空读返 =nil=，完整背压阻塞通道随并发正式化演进）。
 - *=scheduler-new= / =scheduler-spawn!= / =scheduler-run!= / =scope-new= / =scope-cancel!=*：提供协作式 FIFO 纤程调度与结构化作用域取消。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】Promise 交付、同步通道与协作式调度器
 (let [p (promise)
@@ -152,13 +252,87 @@ Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅
 ;; [:ready 10 20 nil 2 [:task-1 :task-2]]
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:ready 10 20 nil 2 [:task-1 :task-2]]
+#+END_EXAMPLE
+
+Park 侧的实测行为：无调度器时 =deref= 急切取回 =future-call= 的计算值；调度纤程内 =(perform 'park label)= 把激活挂到调度器等待表、不计入本轮完成数（ADR-091 §3.3 泛型挂起原语）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】deref 取 future 值；纤程 park 挂起等待表、不计入本轮完成数
+(println (deref (future-call (fn [] (+ 20 22)))))
+(println
+  (let [sched (scheduler-new)]
+    (scheduler-spawn! sched (fn [] (perform (quote park) :idle)))
+    (scheduler-run! sched)))
+;; 预期 stdout:
+;; 42
+;; 0
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+0
+#+END_EXAMPLE
+
+计算型 future 的两种 =deref= 结局（他纤程 park 后唤醒 vs 所属纤程自 deref 类型化死锁，均不挂起）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】计算型 future：他纤程 deref 挂起等待交付；所属纤程自 deref 报类型化 :deadlock（ADR-067 §2）
+(def sched (scheduler-new))
+(def box (make-cell nil))
+(def out (make-cell :none))
+;; 1) 另一纤程等待计算型 future：park 直到交付，再唤醒
+(scheduler-spawn! sched (fn [] (cell-set! box (future-call (fn [] (+ 20 22))))))
+(scheduler-spawn! sched (fn [] (cell-set! out (deref (cell-get box)))))
+(scheduler-run! sched)
+(println (cell-get out))
+;; 2) 计算该 future 的纤程自己 deref 它：交付永不可能，立即类型化死锁而非挂起
+(def sched2 (scheduler-new))
+(def box2 (make-cell nil))
+(def out2 (make-cell :none))
+(scheduler-spawn! sched2 (fn []
+  (let [f (future-call (fn [] (deref (cell-get box2))))]
+    (cell-set! box2 f)
+    (cell-set! out2 (try (deref f) (catch error e e))))))
+(scheduler-run! sched2)
+(println (get (cell-get out2) :type))
+;; 预期 stdout:
+;; 42
+;; deadlock
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+deadlock
+#+END_EXAMPLE
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】手工 (promise) 未交付：即使身处调度纤程也不会等待，deref 直接报错
+(def sched (scheduler-new))
+(def p (promise))
+(scheduler-spawn! sched (fn [] (deref p)))
+(scheduler-run! sched)
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: deref: promise not delivered (no scheduler fiber can wait for it)
+#+END_EXAMPLE
+
 * 6.4 Shape 兼容层与 =zio/shape/cl=
 
-** 6.4.1 Shape 隔离契约（v0.1 目标预期设计，M1 Phase 5）
+** 6.4.1 Shape 隔离契约（v0.1 目标预期设计，M1 Phase 5；启用头与注入路径已实装）
 
 为让熟悉 Common Lisp（以及未来 Clojure / Scheme）的开发者快速上手，同时守住 Zio 核心语义的纯粹性，=v0.1.0= 引入受控的 *Shape 兼容层*：
 
-- *启用方式*：在声明式模块头写 =(shape cl)=（每模块至多一个 Shape）；底层即导入标准模块 =zio/shape/cl=，插入 prelude 与模块自身定义之间。
+- *启用方式*：在声明式模块头写 =(shape cl)=（每模块至多一个 Shape）；底层即导入标准模块 =zio/shape/cl=，插入 prelude 与模块自身定义之间。模块头、注入路径与方言宏执行面均已实测（见 6.4.2 实跑例）。
 - *仅允许的三类操作*：
   1. *别名再导出*：如 =eql= → ===、=identical?= → =eq?=、=lambda= → =fn=；
   2. *方言宏*：如 =dolist=、=prog1=、=prog2=、=ignore-errors=、=handler-case=、=destructuring-bind=；
@@ -173,6 +347,7 @@ Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅
 
 当前基线中，=libs/std/cl.zio=（以及核心暂留的 CL 别名如 =mapcar=、=1+=、=length=、=member=）已可直接使用；下例演示当前基线无需额外路径配置即可运行的 CL 风格原生函数（=libs/std/cl.zio= 的 =dolist=/=prog1=/=prog2=/=ignore-errors= 可在传入 =--lib-dir libs= 后经 =(require :std.cl)= 引入）：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】当前基线内建 CL 风格常用函数（M1 Phase 5 起归拢至 zio/shape/cl）
 (println
@@ -183,6 +358,53 @@ Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅
 ;; 预期 stdout:
 ;; [(11 21 31) 3 (b c d) "ZIO"]
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[(11 21 31) 3 (b c d) "ZIO"]
+#+END_EXAMPLE
+
+传入 =--lib-dir libs= 后，=libs/std/cl.zio= 的方言宏即可引入（=require :std.cl=）：
+
+#+ZIO_TEST: stdout libs
+#+BEGIN_SRC zio
+;; 【当前已实测可用】(require :std.cl)：prog1 / prog2 / ignore-errors / dolist
+(require :std.cl)
+(println [(prog1 :first :second)
+          (prog2 :first :second)
+          (ignore-errors (/ 1 0))
+          (do (dolist [x (list 1 2 3)] x) :done)])
+;; 预期 stdout:
+;; [:first :second nil :done]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:first :second nil :done]
+#+END_EXAMPLE
+
+声明式模块头 =(shape cl)= 把同一组方言宏经 Shape 面注入模块自身（需 =--lib-dir libs=；Shape 绑定是模块自己的导入，不写全局 env，两个 =shape cl= 模块同进程互不可见）。启用头、注入、方言宏执行面与 =(export)= 限定调用面均已实测：
+
+#+ZIO_TEST: stdout libs
+#+BEGIN_SRC zio
+;; 【当前已实测可用】(shape cl) 声明式头：Shape 面方言宏注入
+(module demo/cl
+  (edition 1)
+  (shape cl)
+  (export [walk])
+  (defn walk []
+    (dolist [x [1 2 3]] (println x))
+    (prog1 :done :ignored)))
+(println (demo/cl/walk))
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1
+2
+3
+:done
+#+END_EXAMPLE
 
 * 导航与权威参考
 

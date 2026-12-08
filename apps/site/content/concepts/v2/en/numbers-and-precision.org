@@ -8,46 +8,45 @@
 
 * Concept
 
-Numeric literals carry a precise contract: hexadecimal / binary forms and =_= digit grouping are writing sugar equal to their decimal counterparts; integer arithmetic inside i64 range raises a typed error on overflow instead of silently wrapping; integer literals beyond i64 are exact arbitrary-precision integers. Floats and integers are never equal, and only mixed arithmetic converts to float.
+Numeric literals carry a precise contract: hexadecimal / binary forms and =_= digit grouping are writing sugar equal to their decimal counterparts; integer arithmetic inside i64 range raises a typed error on overflow instead of silently wrapping; integer literals beyond i64 are exact arbitrary-precision integers. Numeric equality comes in two flavors (ADR-087 决定 3): ==(== 1 1.0)= is =false= (the structural = keeps exact and inexact apart) and =(== 1 1.0)= is =true= (the cross-type == compares true values); only mixed arithmetic converts to float.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println 0xff_ff)
 (println 1_000_000)
 (println 18446744073709551616)
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 65535
 1000000
 18446744073709551616
 #+END_SRC
 
-Division and modulo truncate toward zero: =(mod -7 2)= is =-1= (C / Common Lisp =rem= semantics; a floor-semantics mod borrowed by name would give 1). Mixing in a float converts to float, and =(= 1 1.0)= is always =false= — integers and floats are two value domains.
-
-#+BEGIN_SRC zio
-(println (/ 7 2) (mod -7 2))
-(println (/ 7 2.0))
-(println (= 1 1.0))
-#+END_SRC
+Division is exact (ADR-053): =(/ 7 2)= is the rational =7/2=, falling back to integer when it divides evenly; =mod= is floor semantics (=(mod -7 3)= is =2=) and =rem= is the truncated remainder (=(rem -7 3)= is =-1=). Mixing in a float converts to float. Numeric equality has two questions: =(= 1 1.0)= is =false= and =(= 1/2 0.5)= is =false= — the structural = keeps exact and inexact apart (and is 100% bound to the Map/Set Hash), while the cross-type =(== 1 1.0)= and =(== 1/2 0.5)= are =true= (0.5's exact binary expansion); =NaN= equals no number, not even itself.
 
 Expected stdout:
-
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(println (/ 7 2) (mod -7 3) (rem -7 3))
+(println (/ 7 2.0))
+(println (= 1 1.0) (= 1/2 0.5) (== 1 1.0) (== 1/2 0.5))
+#+END_SRC
+#+RESULTS:
 #+BEGIN_SRC text
-3 -1
+7/2 2 -1
 3.5
-false
+false false true true
 #+END_SRC
 
-The overflow boundary, run for real: adding one to the i64 upper bound produces a typed error and a non-zero exit; the program produces no value.
+The overflow boundary, run for real: adding one to the i64 upper bound produces a typed error and a non-zero exit; the program produces no value. Expected result (non-zero exit, stderr):
 
+#+ZIO_TEST: stderr
 #+BEGIN_SRC zio
 (println (+ 9223372036854775807 1))
 #+END_SRC
-
-Expected result (non-zero exit, stderr):
-
+#+RESULTS:
 #+BEGIN_SRC text
 Error: integer overflow: (+ 9223372036854775807 1) is outside the 64-bit integer range at line 1, col 10
 #+END_SRC
@@ -58,4 +57,4 @@ Both numeric contracts are chosen to avoid pretending to know better. First, i64
 
 * Going further
 
-Numeric representation is a classic "convenience vs correctness" battleground in language design: JavaScript's Number turns everything into a double (the famous =0.1+0.2≠0.3= accident), Python 3 eliminated a whole class of overflow bugs with arbitrary-precision integers, and Common Lisp defaults to bignums as well. Zio's position sits in the middle: small integers run at machine speed (i64), out-of-range stays exact (bigint), mixing is explicit (int ≠ float), truncation is stated (toward zero). This concept was split out of [[values-and-expressions.org][Values and Expressions]] at v2 — see [[../../version-maps.org][version maps]].
+Numeric representation is a classic "convenience vs correctness" battleground in language design: JavaScript's Number turns everything into a double (the famous =0.1+0.2≠0.3= accident), Python 3 eliminated a whole class of overflow bugs with arbitrary-precision integers, and Common Lisp defaults to bignums as well. Zio's position sits in the middle: small integers run at machine speed (i64), out-of-range stays exact (bigint), mixing is explicit, division is exact (rational; =mod= floors, =rem= truncates). This concept was split out of [[values-and-expressions.org][Values and Expressions]] at v2 — see [[../../version-maps.org][version maps]].

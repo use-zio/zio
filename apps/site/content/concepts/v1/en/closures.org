@@ -11,33 +11,33 @@
 
 A closure = a function value + a captured lexical environment. An =fn= remembers, at its definition site, the bindings it can see; wherever the function value travels afterwards, it still reads those same binding cells — not same-named ones at the call site. What is captured is the *binding*, not a copy of the value. That is precisely the contrast with an ordinary function: an ordinary function's output is determined by its input alone, while a closure's behavior also depends on the captured environment.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-adder [k] (fn [x] (+ x k)))
-(println ((make-adder 4) 3))
+(println (funcall (make-adder 4) 3))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 7
 #+END_SRC
 
 When =(make-adder 4)= returns, the parameter binding =k= should be gone; the closure keeps it alive. Captured bindings are mutable: =set!= updates the captured cell, and the closure thereby gains memory.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-counter []
   (let [n 0]
     (fn [] (set! n (+ n 1)) n)))
 (def c (make-counter))
-(println (c))
-(println (c))
+(println (funcall c))
+(println (funcall c))
 (def d (make-counter))
-(println (d))
-(println (c))
+(println (funcall d))
+(println (funcall c))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 1
 2

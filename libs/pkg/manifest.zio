@@ -1,21 +1,22 @@
 ;; Reader-only validation for package.zio. Each rule specifies its fixed
 ;; arguments, optional repeated arguments, and permitted child declarations.
 (def package-manifest-rules
-  {"package"    [[:package] nil ["version" "runtime" "module" "dependency" "script" "target" "asset"]]
-   "version"    [[:string] nil []]
-   "runtime"    [[:runtime] nil []]
-   "module"     [[:symbol] nil ["source" "export" "capability"]]
-   "source"     [[:string] nil []]
-   "export"     [[:symbol] :symbol []]
-   "dependency" [[:reference :string] nil []]
-   "script"     [[:symbol :string] nil []]
-   "target"     [[:symbol] nil ["entry" "runtime" "io" "capability" "feature" "asset" "limit"]]
-   "entry"      [[:qualified] nil []]
-   "io"         [[:symbol] nil []]
-   "capability" [[:symbol] nil []]
-   "feature"    [[:symbol] nil []]
-   "asset"      [[:string] nil []]
-   "limit"      [[:symbol :amount] nil []]})
+ {"package"    [[:package] nil ["version" "runtime" "module" "dependency" "script" "target" "asset" "edition"]]
+  "version"    [[:string] nil []]
+  "runtime"    [[:runtime] nil []]
+  "module"     [[:symbol] nil ["source" "export" "capability"]]
+  "source"     [[:string] nil []]
+  "export"     [[:symbol] :symbol []]
+  "dependency" [[:reference :string] nil []]
+  "script"     [[:symbol :string] nil []]
+  "target"     [[:symbol] nil ["entry" "runtime" "io" "capability" "feature" "asset" "limit"]]
+  "entry"      [[:qualified] nil []]
+  "io"         [[:symbol] nil []]
+  "capability" [[:symbol] nil []]
+  "feature"    [[:symbol] nil []]
+  "asset"      [[:string] nil []]
+  "limit"      [[:symbol :amount] nil []]
+  "edition"    [[:integer] nil []]})
 
 (defn package-manifest-error [name node message]
   (let [span (get node :span nil)]

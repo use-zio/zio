@@ -211,6 +211,91 @@ pub fn extract_tar_gz(
     Ok(extracted)
 }
 
+/// Read a gzip-compressed tar stream into an in-memory map of entry
+/// path → bytes, under the SAME path validation and limits as
+/// [`extract_tar_gz`] (regular files only; links and exotic types are
+/// rejected by name). For callers that execute archive bytes: one
+/// verified immutable snapshot goes in, and nothing re-reads the disk
+/// afterward — the map is the whole package surface.
+pub fn read_tar_gz_map(
+    reader: impl Read,
+    limits: &TarLimits,
+    what: &str,
+) -> Result<std::collections::BTreeMap<PathBuf, Vec<u8>>, EvalError> {
+    let gz = flate2::read::GzDecoder::new(reader);
+    let mut archive = tar::Archive::new(gz);
+    let mut files: std::collections::BTreeMap<PathBuf, Vec<u8>> = std::collections::BTreeMap::new();
+    let mut total: u64 = 0;
+    let mut entries: usize = 0;
+    let iterator = archive
+        .entries()
+        .map_err(|error| EvalError::invalid_form(format!("{what}: archive unreadable: {error}")))?;
+    for entry in iterator {
+        let mut entry = entry.map_err(|error| {
+            EvalError::invalid_form(format!("{what}: archive entry unreadable: {error}"))
+        })?;
+        entries += 1;
+        if entries > limits.max_entries {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: archive exceeds entry limit {}",
+                limits.max_entries
+            )));
+        }
+        let path = entry
+            .path()
+            .map_err(|error| {
+                EvalError::invalid_form(format!("{what}: archive entry path: {error}"))
+            })?
+            .to_path_buf();
+        validate_tar_path(&path, what)?;
+        match entry.header().entry_type() {
+            tar::EntryType::Regular => {}
+            tar::EntryType::Directory => continue,
+            tar::EntryType::Symlink | tar::EntryType::Link => {
+                return Err(EvalError::invalid_form(format!(
+                    "{what}: archive entry {} is a link; archives contain plain files only",
+                    path.display()
+                )));
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "{what}: archive entry {} has unsupported type {other:?}",
+                    path.display()
+                )));
+            }
+        }
+        let size = entry.header().size().unwrap_or(0);
+        if size > limits.max_entry_bytes {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: archive entry {} inflated size {size} exceeds limit {}",
+                path.display(),
+                limits.max_entry_bytes
+            )));
+        }
+        total += size;
+        if total > limits.max_total_bytes {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: archive total inflated size {total} exceeds limit {}",
+                limits.max_total_bytes
+            )));
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(|error| {
+            EvalError::invalid_form(format!("{what}: archive entry {}: {error}", path.display()))
+        })?;
+        if bytes.len() as u64 > limits.max_entry_bytes {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: archive entry {} inflated size {} exceeds limit {}",
+                path.display(),
+                bytes.len(),
+                limits.max_entry_bytes
+            )));
+        }
+        files.insert(path, bytes);
+    }
+    Ok(files)
+}
+
 /// The gzip magic bytes, for callers that name the expected format in
 /// their rejection before handing the stream to [`extract_tar_gz`].
 pub const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];

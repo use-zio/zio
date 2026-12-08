@@ -90,8 +90,9 @@
   *两类越界拒绝的分工*（已落地，2026-11-29 随 ADR-065 屏障合同）：
   ①**越界重入拒绝** ={:type :continuation-barrier :boundary <入口>}=
   ——用 barrier 域内捕获的续体在该域退出后被调用，span 落**捕获
-  点**，入口词表固定四词（=:host-callback=/=:js-callback=/=:py-sidecar=
-  ／=:wasm-export=）；本拒绝**受会话例外位 =ContinuationEscape= 解除**
+  点**，入口词表固定五词（=:host-callback=/=:js-callback=/=:py-sidecar=
+  ／=:wasm-export=／=:c-callback=，C 回调边界同受 barrier）；本拒绝
+  **受会话例外位 =ContinuationEscape= 解除**
   （[[14-profiles.org][R-PROF-01]]，位 5）。②**跨 run 归属拒绝**（既有
   run_token 合同，「continuation escaped its run」）——**不受**该例外位
   影响：唯一合法的跨激活续行 = 例外位 + [[../adrs.org][ADR-032]] resume
@@ -145,18 +146,10 @@
 
 *** R-CTRL-08 v1.0 统一控制流内核与可配置 Extent 帧（ADR-087 合同及其修订）
 
-- 级别：必须。[[../adrs.org][ADR-087]] 决定 2 中的 Extent、Fluid 和宏化方向继续适用，效应文法、恢复与清理以 R-CTRL-09 为准。
+- 级别：必须。[[../adrs.org][ADR-087]] 决定 2 中的 Extent、Fluid 和宏化方向继续适用；效应文法、恢复、清理及 Extent 双轴表面以 R-CTRL-09 与 [[../adrs.org::#adr-088][ADR-088]] 为准。
 - 正文：VM 动态帧（=DynFrame=）收敛为 3 种正交原语：①*=EffectHandler=*
-  （深处理器；以手册第 3 章现行标签化形式为语法入口，
-  调用子句前将动态栈切至当前 handler 外侧，使子句内 re-perform 交给
-  外层）；②*=Extent=*（=(%with-extent {:policy P :before f :after g} thunk)=，
-  以底层 =:policy= 统一全部动态作用域重入语义：=:replay= 进出配对重放，
-  对应 =dynamic-wind=；=:once-allow= 最多执行一次 =after= 且允许重入，
-  对应 =unwind-protect=；=:once-forbid= 最多执行一次 =after= 且清理后
-  被续体重入时在入口报 =continuation-reentered-released-resource=，
-  对应 =with-open=/=with-lock=/=with-transaction= 等独占资源宏，上层宏
-  可透传覆盖策略）；③*=Fluid=*（=defvar=/=defparameter= + =binding=
-  动态变量帧，随续体捕获恢复，Fiber 继承创建时快照）。
+  （深处理器；现行 S1/S2 标签化形式为过渡基线，目标文法与四级引擎已由 R-CTRL-09 取代）；②*=Extent=*（原 ADR-087 单轴 =:policy= 已由 ADR-088 双轴 =:cleanup= × =:reentry= 表面取代，一一对应关系为：原 =:replay= → =(:cleanup :each-exit :reentry :allow)= 对应 =dynamic-wind=；原 =:once-allow= → =(:cleanup :once :reentry :allow)= 对应 =unwind-protect=；原 =:once-forbid= → =(:cleanup :once :reentry :deny)= 对应 =with-open=/=with-file=/=with-lock=/=with-transaction=，释放后重入在入口报 =continuation-reentered-released-resource=；非法组合 =(:cleanup :each-exit :reentry :deny)= 在安装前报 =invalid-extent-option-combination=，见 [[../drafts/adr-088-effect-kernel-v2.org][ADR-088 §5.1]]）；③*=Fluid=*（=defvar=/=defparameter= + =binding=
+  动态变量帧，Fiber 继承创建时快照，定界切片按 R-CTRL-09 仅携带 Prompt 内绑定并叠放于目标外链）。
   *ADR-087 原效应接口（已由 R-CTRL-09 修订）*：=perform= 降为普通函数（支持
   运行时动态 op），新增 =resume=、=discard=（显式放弃续体并立即执行
   退出清理）与 =%handler-for=（反射动态处理器）。清理按控制越过

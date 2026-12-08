@@ -1,0 +1,4 @@
+;; ADR-087 D6 / R-NOTA-15: a foreign module specifier whose name never
+;; closes is the ordinary typed string error, not a silently eaten
+;; source.
+(println (read-string "#js\"lodash-es"))

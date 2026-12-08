@@ -1,10 +1,12 @@
-//! Contract: `catch` category names must be validated by the bytecode
-//! compiler exactly like the AST/interpreter face does
-//! (special/zos_forms.rs `parse_catch_clause`). An unknown category is
-//! a typed `invalid form` error at compile time — never a silently dead
-//! handler clause (the pre-fix bytecode face installed the clause under
-//! a type name `extract_error_type` could never produce, so it never
-//! matched and errors propagated uncaught).
+//! Contract: `catch` selector validation is identical on every face.
+//! ADR-087 决定 2: the frozen R-ERR-05 names (plus the ADR-088/091 extent
+//! categories) stay category clauses; any OTHER symbol or keyword in the
+//! type position is a CLASS selector that resolves as an ordinary value
+//! ONCE per try, BEFORE the protected body — an unbound name fails with
+//! its own resolution error, a value that is not a class under the
+//! kernel Error root gets the typed selector rejection. A non-symbol
+//! selector is a typed parse error. An unknown name is never a silently
+//! dead handler clause.
 
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode;
@@ -27,25 +29,42 @@ const UNKNOWN_IN_DEAD_BODY: &str = "(try 1 (catch nope 2 3))";
 const UNKNOWN_CATCHING_REAL_ERROR: &str = "(try (/ 1 0) (catch nope 2))";
 
 #[test]
-fn unknown_catch_category_is_an_error_on_every_face() {
+fn unknown_selector_name_resolves_as_a_class_value_on_every_face() {
+    // `(catch nope ...)` is a CLASS selector: `nope` resolves as an
+    // ordinary value BEFORE the protected body, so the unbound name
+    // fails with its own resolution error — before the body runs (the
+    // second case's division never executes) and with the same
+    // diagnostic family on both faces.
     for source in [UNKNOWN_IN_DEAD_BODY, UNKNOWN_CATCHING_REAL_ERROR] {
-        // AST/interpreter face is the semantic baseline.
-        let ast = ast_face(source).expect_err("AST face must reject unknown category");
-        // Bytecode face must reject the same shape, same way.
-        let vm = vm_face(source).expect_err("bytecode face must reject unknown category");
+        let ast = ast_face(source).expect_err("AST face must reject an unbound selector");
+        let vm = vm_face(source).expect_err("bytecode face must reject an unbound selector");
         assert!(
-            ast.contains("unknown condition type"),
-            "AST face diagnostic names the problem; got: {ast}"
+            ast.contains("symbol not found") && ast.contains("nope"),
+            "AST face resolution error names the selector; got: {ast}"
         );
         assert!(
-            vm.contains("unknown condition type"),
-            "bytecode face diagnostic names the problem; got: {vm}"
-        );
-        assert!(
-            vm.contains("nope"),
-            "bytecode diagnostic quotes the offending category; got: {vm}"
+            vm.contains("symbol not found") && vm.contains("nope"),
+            "bytecode face resolution error names the selector; got: {vm}"
         );
     }
+}
+
+#[test]
+fn bound_non_class_selector_keeps_the_typed_rejection_on_every_face() {
+    // A name that RESOLVES but is not a class under the kernel Error
+    // root keeps the typed selector rejection, before the protected
+    // body — on both faces.
+    let source = "(do (def not-a-class 7) (try 1 (catch not-a-class 2)))";
+    let ast = ast_face(source).expect_err("AST face typed selector rejection");
+    assert!(
+        ast.contains("catch class selector must be a class under the kernel Error root"),
+        "got: {ast}"
+    );
+    let vm = vm_face(source).expect_err("bytecode face typed selector rejection");
+    assert!(
+        vm.contains("catch class selector must be a class under the kernel Error root"),
+        "got: {vm}"
+    );
 }
 
 #[test]
@@ -97,23 +116,33 @@ fn every_known_category_behaves_alike_on_every_face() {
 }
 
 #[test]
-fn known_category_with_error_binding_still_works_on_bytecode_face() {
-    // NOTE: the three-element shape (catch type e body) binds a DIFFERENT
-    // `e` per face on the pre-FIX-CATCH-BIND compiler: the AST face binds
-    // an error-object map (zos_forms.rs error_object), the bytecode face
-    // never binds `e` at all (engine.rs:2992-2995 only sets *error*), so
-    // `e` resolves to the global Euler constant (builtins/numeric.rs:2683,
-    // prints `#<native e>`). That divergence is FIX-CATCH-BIND — out of
-    // scope here. This contract pins what all faces already agree on:
-    // *error* carries the rendered message string.
-    let source = "(try (/ 1 0) (catch division-by-zero e *error*))";
+fn known_category_with_error_binding_binds_the_error_object_on_every_face() {
+    // FIX-CATCH-BIND landed on both faces: a CATEGORY clause binds the
+    // error-object map ({:type <category> :message <rendered>}, the
+    // object zos_forms.rs error_object builds) — only a CLASS clause
+    // binds the projected condition instance (class_catch_contract.rs).
+    // `*error*` keeps carrying the rendered message string on every face.
+    let source = "(try (/ 1 0) (catch division-by-zero e (get e :type)))";
     let vm = vm_face(source).expect("three-element catch with binding");
+    assert_eq!(
+        vm,
+        Value::String("division-by-zero".into()),
+        "VM category clause binds the error-object map"
+    );
+    let ast = ast_face(source).expect("AST face same shape");
+    assert_eq!(
+        ast,
+        Value::String("division-by-zero".into()),
+        "AST category clause binds the error-object map"
+    );
+    let starred = "(try (/ 1 0) (catch division-by-zero e *error*))";
+    let vm = vm_face(starred).expect("*error* binding");
     assert_eq!(
         vm,
         Value::String("division by zero at line 1, col 6".into()),
         "VM *error* is the message"
     );
-    let ast = ast_face(source).expect("AST face same shape");
+    let ast = ast_face(starred).expect("AST face same shape");
     assert!(
         matches!(ast, Value::String(_)),
         "AST *error* is the message: {ast:?}"

@@ -10,12 +10,13 @@
 
 | 主题 | 状态 | 要点说明 |
 |---|---|---|
-| =defclass=（=:initarg=/=:initform=/=:accessor=/=:type=）与 C3 线性化 | *当前已实测可用* | 多继承冲突在定义期拒绝；=:initform= 在实例化时惰性求值 |
+| =defclass=（=:initarg=/=:initform=/=:accessor=/=:type=，及 ADR-089 精简槽选项 =:init=/=:arg=/=:scope=/=:required=/=:readonly=/=:reader=/=:writer=）与 C3 线性化 | *当前已实测可用* | 多继承冲突在定义期拒绝；=:initform=/=:init= 在实例化时惰性求值，显式 =:arg= 时完全跳过 |
 | =make-instance=、=slot-value=、=is-a= 与 11 个反射原语 | *当前已实测可用* | 槽未绑定报 =UninitializedBinding=，绝不静默返回 =nil= |
 | =defgeneric= / =defmethod= 多参数分派、=:before=/=:after=/=:around=、=call-next-method= | *当前已实测可用* | 可见即可扩展；在途调用固定方法表快照；歧义类型化拒绝 |
 | 事务式类演进 =(update-class ...)= 与旧实例首次触达惰性迁移 | *当前已实测可用* | 缺迁移函数的不兼容变更自动事务回滚 |
-| 三相等谓词收敛（=eq?= / === / ====）与 =Value::Object= O(1) 共享句柄 + 单调 ID | *v0.1 目标预期设计* | M1 Phase 5 收口；当前基线 =(eq? p1 p1)= 实跑为 =false= |
-| 槽写入原语 =set-slot!=、=:reader=/=:writer= 与 =libs/std/protocol.zio= 收口 | *v0.1 目标预期设计* | M1 Phase 5 收口（=setf= 泛化位置留作后续扩展点） |
+| =Value::Object= O(1) 共享句柄 + 单调 ID 与 =eq?= 身份相等 | *当前已实测可用* | ADR-087 决定 3 已落地：克隆是 O(1) 共享句柄，实例带唯一运行 ID，=(eq? p1 p1)= 实跑为 =true= |
+| =eq?= === ==== 三谓词收敛（== 结构值相等 / == 跨类型数值相等） | *v0.1 目标预期设计* | 已落地：三原语均在 core（=(= 1 1.0)= 为 =false=，=(== 1 1.0)= 为 =true=）；旧拼写待 Shape 模块切片移出 |
+| 槽写入原语 =set-slot!=（返回被写入的实例）与 =:reader=/=:writer= 保留面 | *基线已落地（ADR-089）* | 实例槽写本实例，=:scope :class= 共享槽写类版本共享存储；共享句柄下写入对所有别名立即可见，无需重新绑定；显式 =:reader=/=:writer=/=:accessor= 名可调用（函数槽绑定）；=setf= 泛化位置留作后续扩展点 |
 | 完整 AMOP 五大协议族、双轨局部装配（=Layer= / =Assembly=）、精简槽语法与缩写全大写命名 | *已采纳目标设计（ADR-089）* | 裸槽默认 =:arg=、=:init=、=:scope :class=、保留 =:reader=/=:writer=/=:accessor=；词法 =with-syntax= + 动态 =with-layers= |
 
 * 5.1 类定义、C3 线性化与槽协议
@@ -29,16 +30,20 @@
 
 关键规则：
 - *C3 线性化*：多重继承的类优先级列表（CPL）由 C3 算法计算；若继承图存在循环或排序冲突，在类定义期立即拒绝。
-- *槽选项*：当前基线支持四个槽选项：=:initarg=（构造关键字参数）、=:initform=（实例化时才求值的默认值表达式）、=:accessor=（生成读槽函数）、=:type=（声明式类型标注，参与 =update-class= 变更比对）。
-- *=make-instance= 初始化优先级*：显式 =:initarg= 优先于 =:initform=；重复传入同一 =:initarg= 后者覆盖前者；传入未声明关键字报类型化错误。=:initform= 求值失败则整个构造失败，不留下半初始化实例。
+- *槽选项*：基线支持 =:initarg=（构造关键字参数，兼容别名）、=:initform=（实例化时才求值的默认值表达式）与 =:accessor=；ADR-089 精简面新增 =:init=（= :initform=）、=:arg=（默认自动推断 =:<槽名>=；=:arg [:k1 :k2]= 多别名；=:arg nil= 禁止传参）、=:scope :instance|:class=（类共享槽跨实例共享同一类版本存储，=:init= 在类完成时仅求值一次且失败原子回滚）、=:readonly true=、=:required true=，并保留 =:reader=／=:writer=／=:accessor= 命名（*默认不生成额外具名函数*，统一用 =slot-value=／=set-slot!=；但*显式写出的名字是可调用的*——=:reader f= 绑定读函数、=:writer f= 绑定写函数、=:accessor f= 同时绑定两者）；=:type=（声明式类型标注，参与 =update-class= 变更比对）。
+- *槽存储作用域不可翻转*（**实施保守边界，非永久裁决**）：当前 =:scope :instance= ↔ =:class= 的重定义一律被事务拒绝（迁移函数也不能放行）——实例存储进类共享存储需要凭空发明聚合，类共享存储进实例存储需要凭空发明扇出，两者都会静默丢值或造值。拒绝后旧版次原样生效，既有值全部保留；程序需另起槽名重建。将来若裁决出显式的聚合／扇出接口，本条将改为「默认拒绝 + 显式声明转换方式时允许」。
+- *构造面由最具体定义决定*：槽的构造参数别名以最具体的槽定义为准——父类的别名只在子类对该构造面未置一词时继承；子类显式 =:arg nil= 则封禁该构造参数（父类别名不得穿禁令而入），子类显式 =:arg :k= 则以该别名为准。
+- *对象循环与共享进入镜像*：实例可在自身槽上闭环（=(set-slot! b :next b)=），类共享槽可持有该类实例。镜像按「先发布节点、填值后再连边」的预留式纪律编码与还原，这两类边在镜像边界保持。
+- *=make-instance= 初始化优先级*：显式 initarg 优先于 =:init=，且*该槽 =:init= 完全不求值*；重复传入同一 initarg 后者覆盖前者；传入未声明 initarg 报类型化错误；=:required true= 的槽必须显式传参（=:init= 默认值不满足 =:required=）。=:init= 求值失败则整个构造失败，不留下半初始化实例，也不向类共享槽提交部分写入。
 - *槽协议五态（ADR-085）*：
   1. 槽不存在 → 读槽报 =slot not found=；
   2. 槽存在但未初始化 → 读槽报 =UninitializedBinding=（*绝不静默返回 =nil=*）；
   3. 槽显式绑定为 =nil= → 正常返回 =nil=；
-  4. 只读槽写入 → 报类型化错误（当前基线实例创建后默认只读，待 =set-slot!= 落地兑现）；
+  4. 只读槽写入 → 报类型化错误（=set-slot!= 已落地：初始绑定后 =set-slot!= 与已绑定只读共享槽的构造覆写均拒绝）；
   5. 被拒访问 → 报类型化错误（保留给后续槽级权限扩展）。
 - *单一类型判定与反射*：=(is-a obj Class)= 按「类身份 + C3 CPL + 已提交类版本」判定。全部 11 个反射原语（可直接传入类对象，无需 =find-class=）：=slot-value=、=make-instance=、=is-a=、=class-of=、=class-name=、=class-direct-superclasses=、=class-precedence-list=、=class-slots=、=slot-definitions=、=generic-function-name=、=generic-function-methods=。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】defclass 多重继承 C3 线性化、:initform 惰性求值与反射
 (defclass Named ()
@@ -64,6 +69,67 @@
 ;; ["anonymous" 3 "origin" 0 true true Point Point 2]
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["anonymous" 3 "origin" 0 true true Point Point 2]
+#+END_EXAMPLE
+
+** 5.1.2 ADR-089 精简槽基线（当前已实测可用）
+
+ADR-089 精简槽选项与槽写入原语 =set-slot!= 已在基线落地：裸槽自动推断构造参数、=:init= 惰性默认值、=:scope :class= 类共享存储、=:required= / =:readonly= 约束与显式 =:reader= / =:writer= 命名函数（函数槽绑定）：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】精简槽：裸槽自动 :arg、:scope :class 共享、:required/:readonly、显式 :reader/:writer 与 set-slot!
+(defclass Counter ()
+  ((count   :init 0 :scope :class)      ;; 类共享槽：所有实例写同一类版本存储
+   (ro      :init 1 :readonly true)
+   (level   :required true :reader get-level :writer set-level!)
+   (touched)))                           ;; 裸槽自动推断构造参数 :touched
+
+(def a (make-instance Counter :level 5 :touched true))
+(def b (make-instance Counter :level 6))
+(set-slot! a :count 99)                 ;; 返回被写入的实例；b 立即可见共享值
+(println [(slot-value a :count) (slot-value b :count) (get-level a) (slot-value a :touched)])
+(set-level! a 42)
+(println [(get-level a) (slot-value a :ro)])
+;; 预期 stdout:
+;; [99 99 5 true]
+;; [42 1]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[99 99 5 true]
+[42 1]
+#+END_EXAMPLE
+
+稳定负例（槽协议拒绝面）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】只读槽写入被拒绝
+(defclass Frozen () ((x :init 1 :readonly true)))
+(set-slot! (make-instance Frozen) :x 2)
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: type error: expected writable slot, got read-only slot 'x' of class Frozen
+#+END_EXAMPLE
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】:required 槽缺构造参数即整个构造失败
+(defclass Job () ((id :required true)))
+(make-instance Job)
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: type error: expected required constructor argument, got missing required slot 'id' for class Job
+#+END_EXAMPLE
+
 * 5.2 多参数泛型函数与方法组合
 
 ** 5.2.1 =defgeneric=、=defmethod= 与四段组合（当前已实测可用）
@@ -87,6 +153,7 @@
 - *在途调用快照固定*：某次泛型调用一旦开始，其方法表快照即固定，执行中途动态追加的方法不会干扰本次调用。
 - *歧义严格拒绝*：若两个适用方法在多参数特化上无法按 CPL 排定先后，报类型化歧义错误（绝不按注册先后蒙混）。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】多参数分派 + :before/:after/:around 组合与 call-next-method
 (defclass Shape () ())
@@ -123,6 +190,11 @@
 ;; [[:circle-rect 5 12] [:generic-shapes] [:base 5] [:around-in :before-circle :primary-circle :primary-shape :after-circle :around-out]]
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[[:circle-rect 5 12] [:generic-shapes] [:base 5] [:around-in :before-circle :primary-circle :primary-shape :after-circle :around-out]]
+#+END_EXAMPLE
+
 * 5.3 事务式类演进（=update-class=）
 
 ** 5.3.1 原子重定义与惰性实例迁移（当前已实测可用）
@@ -133,6 +205,7 @@
 - *事务原子性*：系统自动比对新旧类定义的槽差异（新增、删除、=:type= 改变）。若存在不兼容变更且未提供对应迁移函数，整个更新*事务回滚*，旧类定义丝毫不受影响。
 - *惰性迁移*：提交成功后，新创建的实例直接使用新版本；既有旧实例在*首次被触达*（读槽、泛型分派或反射读取）时自动运行迁移函数升级。在途方法调用保持进入时的旧类版本视图。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 【当前已实测可用】update-class 原子升级类结构并惰性迁移旧实例
 (defclass User ()
@@ -150,6 +223,11 @@
 ;; Ada Lovelace
 #+END_SRC
 
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Ada Lovelace
+#+END_EXAMPLE
+
 * 5.4 协议与三相等谓词收敛
 
 ** 5.4.1 协议模式（当前实验库 vs v0.1 边界）
@@ -158,13 +236,14 @@
 - 当前 =libs/std/protocol.zio= 提供实验性宏 =(defprotocol Name (method [args]) ...)=（展开为一组 =defgeneric=）与 =(extend-type Type Protocol (method [this & args] ...))=（展开为首参特化 =defmethod=）。
 - 在 M1 Phase 5 中，将清理 =libs/std/= 与内核冲突的旧覆盖文件，保留纯正的 ZOS 泛型/协议分层；结构类型鸭子判别不进 =v0.1.0= 核心。
 
-** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份（v0.1 目标预期设计，M1 Phase 5）
+** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份（ADR-087 决定 3 已落地）
 
 =v0.1.0= 将彻底消除探索期的 8 个重叠相等谓词，并修复 =Value::Object= 身份语义：
 
-1. *=Value::Object= 共享句柄 + 单调唯一 ID*：
-   - 当前基线中，克隆 =Value::Object= 会深拷贝堆实例且缺少唯一 ID，导致 =(eq? p1 p1)= 实跑为 =false=、同类不同实例在 Map 中哈希碰撞。
-   - M1 Phase 5 将 =Value::Object= 改为 O(1) 共享 =Gc= 句柄并赋予每个实例单调唯一 ID，补齐槽写入原语 =set-slot!=。
+1. *=Value::Object= 共享句柄 + 单调唯一 ID*（已落地）：
+   - =Value::Object= 的克隆是 O(1) 共享 =Gc= 句柄（ADR-087 决定 3，ADR-031 决定 5 的「匿名深拷贝」克隆规则退役），每个实例在构造时铸一个唯一运行 ID。
+   - 因此 =(eq? p1 p1)= 实跑为 =true=、=(eq? p1 p2)= 为 =false=，槽写入对同一活对象的每一个别名、绑定与闭包捕获都立即可见。
+   - 镜像按运行身份 intern（一活实例一节点，图内别名共用一节点）；镜像记录的身份号是该对象的*持久标签*（跨运行的名称），还原时运行身份总是新铸——同一镜像还原两次是两个不同的活对象。
 2. *三个正交核心相等谓词*（旧 =eqv?=/=eql=/=equal?=/=equal=/=equalp=/=identical?= 移出核心，按需经 =(shape cl)= 引入）：
 
 | 谓词 | 语义 | 冻结契约 | 示例（v0.1 目标） |
@@ -173,35 +252,72 @@
 | =(= a b ...)= | *结构值相等* | 与 Map/Set =Hash= 100% 绑定；精确整数跨位宽相等；精确数与浮点不等；=0.0= 与 =-0.0= 相等 | =(= 1 1.0) => false=；=(= 0.0 -0.0) => true=；=(= [1 2] [1 2]) => true= |
 | =(== a b ...)= | *跨类型数值相等* | 仅接受数值（非数值报 =type-error=）；跨精确/浮点按精确数学值比较；=NaN= 不等任何数 | =(== 1 1.0) => true=；=(== 1/2 0.5) => true=；=(== #f(nan) #f(nan)) => false= |
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【v0.1 目标预期设计 — M1 Phase 5 收口】三相等谓词与共享身份
+;; 共享身份与三相等谓词（ADR-087 决定 3 已落地）
 (defclass Point () ((x :initarg :x) (y :initarg :y)))
 (let [p1 (make-instance Point :x 0 :y 0)
       p2 (make-instance Point :x 0 :y 0)]
-  [(eq? p1 p1)      ;; => true（Phase 5 共享句柄与唯一 ID 落地后为 true；当前基线实跑为 false）
+  [(eq? p1 p1)      ;; => true（共享句柄与唯一运行 ID）
    (eq? p1 p2)      ;; => false
-   (= 1 1.0)        ;; => false（结构值相等，精确与浮点不等）
+   (= 1 1.0)        ;; => false（结构值相等：精确与非精确分侧）
    (== 1 1.0)       ;; => true（跨类型数值相等）
    (== 1/2 0.5)])   ;; => true
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true false false true true]
+#+END_EXAMPLE
 
-* 5.5 完整 AMOP、双轨局部装配与精简槽语法（ADR-089 目标设计）
+* 5.5 完整 AMOP、双轨局部装配与精简槽语法（ADR-089 目标设计；精简槽与动态 Layer 已实装）
 
 在现行 ZOS 基线之上，[[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-089]] 确立了 ZOS 的完整形态，使对象系统同时具备完整 AMOP 可编程性、不污染外部的局部装配能力与更精简的日常语法：
 
 1. *精简槽语法与命名规范*：
-   - 裸符号槽 =x= 自动推断构造参数 =:x=；惰性默认值写作 =:init=，自定义或禁用构造参数写作 =:arg :k= / =:arg nil=，类级共享槽写作 =:scope :class=，约束写作 =:readonly true= / =:required true=，保留 =:reader= / =:writer= / =:accessor= 经典命名（旧 =:initarg=/=:initform=/=:allocation= 收口至 =zio/shape/cl=）。
+   - 裸符号槽 =x= 自动推断构造参数 =:x=；惰性默认值写作 =:init=，自定义或禁用构造参数写作 =:arg :k= / =:arg nil= / =:arg [:k1 :k2]=，类级共享槽写作 =:scope :class=，约束写作 =:readonly true= / =:required true=，保留 =:reader= / =:writer= / =:accessor= 经典命名（旧 =:initarg=/=:initform=/=:allocation= 收口至 =zio/shape/cl=）。*本轨已实装*（实跑例见本节末）。
    - 类、协议、效应、错误与层命名采用*缩写全大写 PascalCase*（=IOStream=、=TCPSocket=、=HTTPRequest=、=JSONCodec=），完整词与词干截断仅首字母大写（=NetEffect=、=SockRead=）。
 2. *完整 AMOP 与快路径守门*：
    - 补齐自举元对象闭环与五大标准泛型元协议族（类构造/继承、实例与槽、泛型分派、=define-method-combination= 自定义方法组合、衔接 ADR-068 的重定义迁移）及槽写入原语 =set-slot!=。
    - 内置基础类锁定物理布局；类与 =Layer= 维护快路径位图，未覆写自定义元方法时直走槽偏移直读与 PIC。
 3. *双轨局部装配（=Assembly=）*：
-   - *词法静态装配* =(with-syntax ...)=：局部 =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器，编译期消解零运行开销。
-   - *动态 =Layer= 装配* =(deflayer ...)= / =(defmethod ... :in L)= / =(with-layers ...)= / =(without-layers ...)=：挂接在 ADR-088 =Fluid= 动态链上，活跃层集合 intern 为 =u32= ID（空层 =0= 走原快路径，非零按 =(layer_id, class_versions...)= 命中 O(1) 缓存）；只覆写行为、不篡改实例物理布局，并内置 =(active-layers)= 与 =(explain-dispatch gf args...)=。
-   - =(defassembly ...)= / =(with-assembly ...)= 将词法语法、动态 =Layer=、ADR-088 一等 =handler= 与外语 tag 展开器打包为单一作用域装配单元，离开自动恢复原生。
+   - *词法静态装配* =(with-syntax ...)=：局部 =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器，编译期消解零运行开销（tag 展开器装配已实装，对照例见第 6 章 6.1.4；局部 Shape 宏面待其执行面收口）。
+   - *动态 =Layer= 装配* =(deflayer ...)= / =(defmethod ... :in L)= / =(with-layers ...)= / =(without-layers ...)=：以增量帧挂接在 ADR-088 =Fluid= 动态链上（定界切片仅携带 Prompt 内层增量并叠放于目标外链，=without-layers :all= 屏蔽继承外层；活跃层集合 intern 为 =u32= ID，空层 =0= 走原快路径，非零按 =(active_layer_id, gf_dispatch_epoch, arg_class_versions...)= 命中 O(1) 缓存）；只覆写行为、不篡改实例物理布局，并内置 =(active-layers)= 与 =(explain-dispatch gf args...)=。
+   - =(defassembly ...)= / =(with-assembly ...)= 将词法语法、动态 =Layer=、ADR-088 一等 =handler= 与外语 tag 展开器打包为单一作用域装配单元，离开自动恢复原生。三轨组合已实装并可实跑：=:syntax= 接受既定的 =(tag 命名函数)= spec 面，适配器*值*在 =defassembly= 时于定义单元捕获、调用方重绑定同名不换道（局部宏别名／Shape 别名 spec 面仍无编译面表示，在收口变动中）；=:layers=／=:handlers= 捕获定义时值，装配体内生效并随体卸载（三轨实跑例见本节末）。
 
+动态 =Layer= 轨道（ADR-089 决定 2）当前基线已可执行：=deflayer= 声明一等层，=defmethod ... :in L= 把特化方法挂进层自己的方法表（基础泛型的方法表不受影响），=with-layers= 在动态范围内激活层集合（后列优先），=active-layers= 与 =explain-dispatch= 提供只读观测：
+
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【ADR-089 目标设计，待实现】精简槽语法、动态 Layer 与 Assembly 局部装配
+;; 【当前已实测可用】deflayer + defmethod :in + with-layers 动态激活与观测
+(defclass Counter () (value))
+(defgeneric describe (x))
+(defmethod describe ((x Counter)) (list :base (slot-value x :value)))
+
+(deflayer Audit ())
+(defmethod describe :around ((x Counter)) :in Audit
+  (list :audited (call-next-method)))
+
+(println (describe (make-instance Counter :value 7)))
+(println (with-layers [Audit] (describe (make-instance Counter :value 7))))
+(println [(active-layers) (with-layers [Audit] (active-layers))])
+;; without-layers 局部遮蔽：内层去掉 Audit（或 :all 屏蔽全部继承层）走基础方法，离开该形式即在 with-layers 内还原 Audit
+(println (with-layers [Audit] (without-layers [Audit] (describe (make-instance Counter :value 7)))))
+(println (with-layers [Audit] (without-layers :all (describe (make-instance Counter :value 7)))))
+(println (with-layers [Audit] [(without-layers [Audit] (active-layers)) (active-layers)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(:base 7)
+(:audited (:base 7))
+[[] ["Audit"]]
+(:base 7)
+(:base 7)
+[[] ["Audit"]]
+#+END_EXAMPLE
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】精简槽语法：:type / :init / :arg nil / :arg [:k1 :k2] / :required / :readonly / :reader
 (defclass IOStream ()
   ((closed :type Boolean :init false :arg nil)))
 
@@ -210,17 +326,96 @@
    (host :type String  :init "127.0.0.1" :arg [:host :addr])
    (port :type Integer :required true :readonly true)))
 
-(deflayer AuditLayer)
-
-(defmethod read-chunk :around ((s IOStream) n) :in AuditLayer
-  (let [buf (call-next-method)]
-    (perform :audit/io :bytes (byte-len buf))
-    buf))
-
-;; 仅在 with-layers 作用域内激活审计，外部与并发 Fiber 零污染
-(with-layers [AuditLayer]
-  (read-chunk sock 4096))
+(def s (make-instance TCPSocket :fd 7 :host "example.com" :port 443))
+(println [(slot-value s :fd) (slot-value s :host) (slot-value s :port) (slot-value s :closed)])
+;; 预期 stdout:
+;; [7 "example.com" 443 false]
 #+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[7 "example.com" 443 false]
+#+END_EXAMPLE
+
+=:arg= 的多参形态（=[:host :addr]=）同时接受两个构造参数名；=:arg nil= 禁传构造参数；=:scope :class= 写类级共享槽。精简槽语法与 =:scope :class= 轨道的实跑例：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】精简槽语法：:scope :class 类级共享槽与裸槽 :arg 自动推断
+(defclass HTTPRequest ()
+  (method
+   (url     :type String  :required true :readonly true)
+   (headers :type Map     :init {})
+   (sent?   :type Boolean :init false :arg nil)
+   (retries :type Integer :init 3 :scope :class)))
+
+(def r (make-instance HTTPRequest :method "GET" :url "https://example.com"))
+(println [(slot-value r :url) (slot-value r :headers) (slot-value r :sent?) (slot-value r :retries)])
+;; 预期 stdout:
+;; ["https://example.com" {} false 3]
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["https://example.com" {} false 3]
+#+END_EXAMPLE
+
+=with-assembly= 装配单元的三轨组合亦已实装并可实跑（=defassembly= 声明、=with-assembly= 装入、离开即还原）：=:syntax= 的 tag 适配器在编译期装配 =#tag<...>#= 块，=:layers= 在装配体内激活层集合（=(active-layers)= 可见），=:handlers= 安装定义处捕获的一等 =handler=；离开装配体三层各自还原——基础方法回来、层卸载、同一效应变为类型化 =unhandled-effect=：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+;; 【当前已实测可用】defassembly 三轨组合：:syntax 命名 tag 适配器 + :layers 动态层 + :handlers 一等 handler
+(defun mock-adapter [tag params body spans]
+  (list 'fn params (list 'quote (list :assembled tag body))))
+
+(defgeneric describe (x))
+(defmethod describe (x) "base")
+(deflayer Audit ())
+(defmethod describe (x) :in Audit "audit")
+
+(def pong-handler (handler (:ping (n) (resume (list :pong n)))))
+
+(defassembly MockNet
+  (:syntax [(mock mock-adapter)])
+  (:layers [Audit])
+  (:handlers [pong-handler]))
+
+;; 装配内：层方法覆盖基础方法、tag 适配器在编译期装配块、handler 捕获效应
+(println (with-assembly [MockNet]
+           [(describe 1)
+            (funcall #mock(s n)< hello ># 1 2)
+            (perform :ping 7)]))
+(println (with-assembly [MockNet] (active-layers)))
+
+;; 离开装配：三层各自还原——基础方法回来、Audit 卸载、handler 卸载
+(println [(describe 1) (active-layers)])
+(println (try (perform :ping 7) (catch any e (get e :type))))
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["audit" (:assembled :mock " hello ") (:pong 7)]
+["Audit"]
+["base" []]
+unhandled-effect
+#+END_EXAMPLE
+
+=:syntax= 通道同样随体还原：装配外的裸 =#mock= 块不再有装配适配器，回到编译期类型化拒绝（宿主默认注册过同名后端的 tag——如 =js=——则改达能力层，见第 6 章 §6.1.4）：
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+;; 【稳定负例】with-assembly 离开后 tag 通道还原：装配外的裸 #mock 块报 tag-not-assembled
+(defun mock-adapter [tag params body spans]
+  (list 'fn params (list 'quote (list :assembled tag body))))
+(defassembly MockNet (:syntax [(mock mock-adapter)]))
+(with-assembly [MockNet] (println (funcall #mock(s n)< inside ># 1 2)))
+#mock< outside >#
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: tag-not-assembled: no tag handler assembled for :mock
+#+END_EXAMPLE
 
 * 导航与权威参考
 

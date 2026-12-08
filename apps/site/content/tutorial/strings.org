@@ -8,22 +8,37 @@
 
 字符串工具按字符（而非字节）处理 unicode。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 [(str-upper "zio lisp") (str-replace "a-b-c" "-" "+") (subs "zio-lisp" 4)]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["ZIO LISP" "a+b+c" "lisp"]
+#+END_EXAMPLE
 
 序列函数对 nil 安全（对齐 Clojure），向量进向量出：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-[(first nil) (count nil) (map + [1 2] [3 4]) (take 2 [1 2 3])]
+[(first nil) (count nil) (map #'+ [1 2] [3 4]) (take 2 [1 2 3])]
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[nil 0 (4 6) [1 2]]
+#+END_EXAMPLE
 
 =when-let= / =if-let= 把"求值一次并判空"变成绑定：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (if-let [user (get {:name "Ada"} :name)]
   (str "hello " user)
   :anonymous)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+"hello Ada"
+#+END_EXAMPLE
 
 写过 Common Lisp？=defun= / =defvar= / =labels= / =lambda= / =&optional= / =&key= 这些形状在核心直接可用；=dolist= / =prog1= / =ignore-errors= 等经 =std.cl= 兼容层——见[[/cl-compat/][CL 兼容层]]。

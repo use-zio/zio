@@ -22,7 +22,8 @@
 
 ;; 顶栏之外固定保留的页脚入口（星球链接由 star 参数接在前面）。
 (def html--footer-links
-  [["/roadmap/" "能力路线"]
+  [["/roadmap/" "特性地图"]
+   ["/benchmarks/" "性能基准"]
    ["/contribute/" "如何贡献"]
    ["https://github.com/use-zio/zio" "源码"]])
 

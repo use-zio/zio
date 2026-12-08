@@ -254,9 +254,9 @@
 ;; one vector first — a plain list wrap here would hand f the vector
 ;; itself as a positional argument.
 ;;
-;;   ((partial #'+ 1) 2)
+;;   (funcall (partial #'+ 1) 2)
 ;;   ; 预期 3
-;;   ((partial #'list 1) 2 3)
+;;   (funcall (partial #'list 1) 2 3)
 ;;   ; 预期 (1 2 3)
 (defun partial [f & args]
   (fn [& more-args]
@@ -932,5 +932,351 @@
 ;; (stream-cdr s) → the forced tail of s, the next stream cell.
 (defun stream-cdr [s] (funcall (car (cdr s))))
 
+;; ── Lexical syntax assembly (ADR-089 轨道A / ADR-090 §2.1) ────
+
+;; (with-syntax [(tag handler) ...] body...) — lexically assemble tag
+;; expanders for the compiled body only. Each spec names a handler
+;; function (an ordinary defun'd fn of [tag params body spans]) for a
+;; foreign or DSL block tag; while the body compiles, every #tag<...>#
+;; block in it expands by calling that handler at compile time with the
+;; block's own (tag params body) data and a transferable provenance map
+;; {:block … :body …} — the block's and the body's own spans in the
+;; syntax layer's wire shape (:source :start :end :line :col), so a
+;; backend maps a foreign-body offset back onto the Zio source through
+;; :body. The expansion — never the raw text — is what the compiler
+;; sees. The generated runtime body is assembled at that point and
+;; executed only when the compiled program runs it.
+;;
+;; The expansion is the compiler's internal zio--syntax-frame form: the
+;; frame exists only while the body compiles, so a handler is visible
+;; exactly to the code written inside the with-syntax, nesting shadows
+;; outward-in, and nothing outside the form — no global table, no other
+;; module, no later form — can observe or keep it. A block whose tag has
+;; no assembled handler is a compile-time tag-not-assembled error
+;; pointing at the block's own span (ADR-090 §2.1).
+;;
+;; Handlers must be defined before the with-syntax form compiles (the
+;; usual compile-file rule). This slice binds named handlers; inline
+;; handler forms and the rest of the ADR-089 syntax segment (local
+;; macros, Shape aliases) land with the full compile-face slice.
+;;
+;; The with-syntax head itself is NOT a core special form: it is this
+;; stdlib macro, and only the internal zio--syntax-frame expansion is
+;; reserved on the compile face.
+(defmacro with-syntax [specs & body]
+  (cons 'zio--syntax-frame (cons specs body)))
+;; (with-assembly [A1 A2 ...] body...) — ADR-089 §2.3: assemble whole
+;; named assemblies (defassembly units) for exactly this body, in
+;; order: the compile-time tag lane re-assembles through the same
+;; syntax-frame seam with-syntax uses, the layer identities and the
+;; first-class handler closures the assemblies captured at definition
+;; time activate for the body's dynamic extent, and leaving the form
+;; restores every lane. The head itself is NOT a core special form: it
+;; is this stdlib macro, and only the internal zio--assembly-frame
+;; expansion is reserved on the compile face.
+(defmacro with-assembly [assemblies & body]
+  (cons 'zio--assembly-frame (cons assemblies body)))
+
+
+
+
+;; ── ADR-093 L1: first-class type algebra surface ─────────────
+;;
+;; Every type form here is an ordinary macro over the types-make /
+;; types-named / check-type natives — zero new core special forms
+;; (ADR-093 铁律 1): delete these definitions and every program using
+;; them still reads as plain dynamic Zio against the natives.
+;;
+;; Leaf positions are QUOTED: judgment resolves a leaf name through
+;; the environment at check time, so a deftype'd name or a user class
+;; redefined after this form still judges correctly. The Where
+;; predicate position and the MapShape shape map are the LITERAL
+;; positions: the predicate form evaluates to a callable where the
+;; Where form is written; the shape map is already data.
+
+;; (core--type-args parts) — each combinator part as a quoted form,
+;; for the parts vector of a types-make expansion.
+(defun core--type-args [parts]
+  (map (fn [p] (list 'quote p)) parts))
+
+;; (deftype Name TypeExpr) → defines Name in the value slot as a
+;; first-class Type descriptor object. TypeExpr is stored as data and
+;; judged structurally; Where predicate forms inside it are evaluated
+;; once, here, by types-named — the definition-site capture ADR-093
+;; §2 requires.
+;;
+;;   (deftype Port (Where Integer (fn [n] (and (>= n 1) (<= n 65535)))))
+(defmacro deftype [name expr]
+  (list 'def name
+        (list 'types-named (list 'quote name) (list 'quote expr))))
+
+;; (the T expr) → the value of expr, asserted to belong to T.
+;; A mismatch raises type-error — the defclass :type error family
+;; (ADR-093 决定 7).
+;;
+;;   (the Port 80)
+;;   (the (Or Integer String) "ok")
+(defmacro the [t expr]
+  (list 'check-type expr (list 'quote t)))
+
+;; Union, intersection, negation, nullability:
+(defmacro Or [& parts]
+  (list 'types-make :or (cons 'vector (core--type-args parts))))
+(defmacro And [& parts]
+  (list 'types-make :and (cons 'vector (core--type-args parts))))
+(defmacro Not [part]
+  (list 'types-make :not (vector (list 'quote part))))
+(defmacro ? [part]
+  (list 'types-make :optional (vector (list 'quote part))))
+
+;; (OneOf :read :write) — literal enumeration: parts are literal
+;; positions compared by equality at judgment time.
+(defmacro OneOf [& literals]
+  (list 'types-make :one-of (cons 'vector (core--type-args literals))))
+
+;; Parameterized containers and records:
+(defmacro Vector [part]
+  (list 'types-make :vector (vector (list 'quote part))))
+(defmacro List [part]
+  (list 'types-make :list (vector (list 'quote part))))
+(defmacro Set [part]
+  (list 'types-make :set (vector (list 'quote part))))
+(defmacro Map [k v]
+  (list 'types-make :map (vector (list 'quote k) (list 'quote v))))
+(defmacro Tuple [& parts]
+  (list 'types-make :tuple (cons 'vector (core--type-args parts))))
+
+;; (MapShape {:host String :port Port :tls (? Boolean)}) — the shape map
+;; is a LITERAL position: it is quoted as a whole, so its value positions
+;; are type forms judged structurally (leaf names resolve through the
+;; environment at judgment time) and are never evaluated as code. A key
+;; may be absent only when its declared type accepts nil.
+(defmacro MapShape [shape]
+  (list 'types-make :map-shape (vector (list 'quote shape))))
+
+;; (Fn (ArgTypes… &key (name Type)…) RetType :effects (E…)) — pure-Lisp
+;; prefix function signature (it never occupies ->). The argument-type
+;; list and return type are quoted; `&key` lives INSIDE the argument
+;; list (each entry declares a key name and its type, never counted as a
+;; positional argument), and the effects clause follows the return type
+;; as :effects (E…) — a CLOSED effect set; no clause leaves it open
+;; (ADR-093 §4.3). Stage 1 judgment checks callable-ness and the
+;; provable arity lower bound; signature deep-checking waits for the L2
+;; checker (ADR-093 §4). (fn-signature T) reflects the canonical shape.
+(defmacro Fn [arg-types ret & more]
+  (list 'types-make :fn
+        (cons 'vector
+          (cons (list 'quote arg-types)
+            (cons (list 'quote ret) (core--type-args more))))))
+
+;; (Where BaseType PredFn) — refinement predicate. The base type is
+;; quoted; the predicate is a literal position: the predicate form
+;; evaluates to a callable where the Where form is written, and only
+;; a nil/false RESULT is a mismatch (a raising predicate propagates
+;; its own error family).
+(defmacro Where [base pred]
+  (list 'types-make :where (vector (list 'quote base) pred)))
+
+;; ── ADR-088 §3: the resume-delivery shortcuts ────────────────────────
+;;
+;; Both `resume-with` and `throw-to` are registered effect natives
+;; (builtins, category "effects"). `throw-to` carries the thrown value
+;; UNCONVERTED on the request channel; the resume point's dispatch
+;; applies the `error` entry's contract (a kernel Error-root instance
+;; dispatches abortively through the restored chain; a message string
+;; keeps the legacy face). The former stdlib `(defun throw-to …)` AST
+;; closure is gone — the AST-face thunk path could not reach a handle
+;; exit (the S1 boundary) and a defun here would shadow the native.
+
+;; ── ADR-093 L1: behavior protocols (defprotocol / extend-protocol) ──
+;;
+;; A protocol is a first-class object of the kernel Protocol class —
+;; NOT a set of ZOS generic functions (ADR-093 §2.2: orthogonal to
+;; multi-parameter generic functions; satisfies? and is-a stay
+;; separate judgments). The declared method set is the capability
+;; contract: extend-protocol refuses undeclared methods, dispatch
+;; without an applicable implementation is a typed type-error, never
+;; a silent fallback.
+
+;; (defprotocol Name (method [sig…])…) → value-slot binding of Name
+;; to the protocol object. Each spec is passed AS WRITTEN; protocol-make
+;; normalizes it (a bare symbol or a (name …) form) and refuses an
+;; illegal or duplicate method declaration — the declared method set is
+;; the capability contract.
+;;
+;;   (defprotocol Serializable (to-bytes (self)))
+(defmacro defprotocol [name & method-specs]
+  (list 'def name
+        (list 'protocol-make (list 'quote name)
+              (cons 'vector (map (fn [spec] (list 'quote spec)) method-specs)))))
+
+;; (extend-protocol Proto Class (method [args] body…)…) → installs
+;; one implementation per method for ONE class. The class target
+;; resolves at extension time and its identity is pinned: revisions
+;; of the same class (ADR-068) keep the implementation, an unrelated
+;; same-name class does not inherit it. Each impl closes over the
+;; extension site. Extend another class with another form.
+;;
+;;   (extend-protocol Serializable Port
+;;     (to-bytes [self] …))
+;;
+;; Method invocation is explicit dispatch:
+;;   (protocol-dispatch Serializable 'to-bytes port)
+(defmacro extend-protocol [protocol class & impls]
+  (cons 'do
+    (map (fn [impl]
+           (list 'protocol-extend! protocol
+                 (list 'quote class)
+                 (list 'quote (car impl))
+                 (cons 'fn (cons (car (cdr impl)) (cdr (cdr impl))))))
+      impls)))
+
+;; ── ADR-087 D6 / R-FFI-11: the `.` chain mechanism macros ─────
+;;
+;; (. obj member…) and (.! obj member… value) are ordinary procedural
+;; defmacros over the thin host primitives ffi/get, ffi/set! and
+;; ffi/invoke — no new core special form. Every host bridge registers
+;; the same three-name protocol over its own handles; these macros only
+;; shape the expansion, so this file stays bridge-free, and the
+;; notation is defined entirely by the expansion below plus each
+;; bridge's primitive contract.
+;;
+;; A member is a property NAME — a symbol, a keyword (its name without
+;; the colon), or a string, never evaluated — or a method call form
+;; (name arg…), whose arguments are spliced verbatim and therefore
+;; evaluate at run time, left to right. The expansion threads one
+;; gensym'd temp through nested lets, so the receiver expression is
+;; evaluated exactly once and the chain runs left to right:
+;;
+;;   (. obj a b (c 1) d)
+;;   ; => (let [g obj]
+;;   ;      (let [g (ffi/get g "a")]
+;;   ;        (let [g (ffi/get g "b")]
+;;   ;          (let [g (ffi/invoke g "c" 1)]
+;;   ;            (ffi/get g "d")))))
+;;
+;; (.! obj a b val) is the write face: (. obj a) is computed once, then
+;; (ffi/set! … "b" val) — the last member names the written property
+;; and the value is the last argument, evaluated after the read chain.
+;; The implicit shorthands (.method obj …) and the dotted symbols a.b.c
+;; are reader-level expansions that land separately; the explicit forms
+;; here are the contract they will expand into.
+
+;; (core--dot-name member) → string — the property or method name of
+;; one member: a symbol or keyword by its name, a string verbatim.
+;; Anything else is an expansion-time typed refusal, not a runtime
+;; surprise in generated code.
+(defun core--dot-name [member]
+  (cond
+    ((string? member) member)
+    ((symbol? member) (str member))
+    ((keyword? member) (str (symbol member)))
+    (else (error "interop member must be a name or a (method args...) form"))))
+
+;; (core--dot-step target member) → form — one chain step against the
+;; already-evaluated target: a name member reads through ffi/get, a
+;; (name arg…) member calls through ffi/invoke with the target as the
+;; method's receiver.
+(defun core--dot-step [target member]
+  (if (and (list? member) (not (nil? member)))
+    (cons 'ffi/invoke
+          (cons target (cons (core--dot-name (first member)) (rest member))))
+    (list 'ffi/get target (core--dot-name member))))
+
+;; (core--dot-chain target members) → form — the nested-let thread. An
+;; empty member list is just the target: the shape a single-member
+;; (.! …) needs.
+(defun core--dot-chain [target members]
+  (if (nil? members)
+    target
+    (let [g (gensym)]
+      (list 'let (vector g (core--dot-step target (first members)))
+            (core--dot-chain g (rest members))))))
+
+;; (. obj member…) — the head-dot spelling is bound by the bootstrap to
+;; this macro's literal `.` name (the bare dot cannot name a defmacro:
+;; the same token is the dotted-pair marker). The reader keeps the head
+;; dot literal, so quote, quasiquote and fmt all observe `.`. At least
+;; one member is required.
+(defmacro core--dot [obj & members]
+  (if (nil? members)
+    (error "(. needs at least one member: (. obj prop) or (. obj (method args...)))")
+    (core--dot-chain obj members)))
+
+;; (.! obj member… value) — the last member names the written property,
+;; value is evaluated last; the members before it are read (or called)
+;; once, left to right, exactly like (. …).
+(defmacro .! [obj & members-and-value]
+  (if (< (count members-and-value) 2)
+    (error "(.! needs a path and a value: (.! obj prop value))")
+    (let [g (gensym)
+          members (take (dec (count members-and-value)) members-and-value)]
+      (list 'let
+            (vector g (core--dot-chain obj (take (dec (count members)) members)))
+            (list 'ffi/set! g
+                  (core--dot-name (last members))
+                  (last members-and-value))))))
+
+;; (core--dot-tail s) → string — s without its first character: the
+;; head sugar's member extraction (.trim → "trim"). The expansion
+;; faces share it so a member name is computed one way everywhere.
+(defun core--dot-tail [s]
+  (let [chars (core--string-chars s)]
+    (apply #'str (slice chars 1 (count chars)))))
+
+;; ADR-087 D6: the function-reference face of the dot mechanism.
+;; `#'.member` / (function .member) — a dot-initial symbol that names
+;; no function binding — is the UNBOUND method selector: calling it
+;; reads the member on whatever target it is given, at call time,
+;; through the thin invoke primitive. `#'(. obj … member)` and the
+;; dotted-symbol spelling `#'obj.fn` are the BOUND face: the receiver
+;; chain evaluates once and the method VALUE is read once, both at
+;; reference time and in order, so a later property write never
+;; rebinds; each call re-checks the host grant inside ffi/bind. A
+;; slashed name (demo.math/run, #'_/debounce) is a module-qualified
+;; function reference, never a chain. Everything else keeps the
+;; ordinary function-form refusal, so all faces reject alike. The
+;; head sugar (.method obj args…) rewrites to (. obj (method args…))
+;; at its call sites and never reaches here.
+(defun core--dot-fnref-bound [x]
+  ;; x is the (. receiver… method) chain form. The bindings depend on
+  ;; one another, so they thread sequentially (ADR-051 let*).
+  (if (< (count x) 3)
+    (error "function reference needs a receiver and a method member: #'(. obj method)")
+    (let* [members (rest x)
+           n (count members)
+           method (last members)]
+      (if (list? method)
+        (error "function reference needs a method name member, not a method call: #'(. obj method)")
+        (let [receiver (if (= n 2)
+                         (get members 0)
+                         (cons (symbol ".") (take (dec n) members)))]
+          (list 'let
+                (vector 'core--dot-recv receiver)
+                (list 'ffi/bind 'core--dot-recv (core--dot-name method))))))))
+
+(defmacro core--dot-fnref [x]
+  (cond
+    ((and (symbol? x)
+          (str-starts-with? (str x) ".")
+          (> (count (str x)) 1)
+          (not (str-starts-with? (core--dot-tail (str x)) ".")))
+     (list 'fn '[target & args]
+           (list 'apply '#'ffi/invoke 'target (core--dot-tail (str x)) 'args)))
+    ((and (list? x) (> (count x) 1) (= (str (get x 0 nil)) "."))
+     (core--dot-fnref-bound x))
+    ((and (symbol? x)
+          (str-contains? (str x) ".")
+          (not (str-contains? (str x) "/"))
+          (not (str-starts-with? (str x) "."))
+          (not (str-ends-with? (str x) "."))
+          (not (str-contains? (str x) "..")))
+     ;; #'obj.fn — the bound face on a dotted symbol: read as
+     ;; #'(. obj fn) through the same expansion.
+     (core--dot-fnref-bound
+      (apply #'list (symbol ".") (map #'symbol (str-split "." (str x))))))
+    (else (error "function requires a symbol or a (fn …) expression"))))
+
 ;; ── Module export marker ─────────────────────────────────────
+
 ;; All defs above are implicitly exported.

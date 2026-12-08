@@ -1,0 +1,5 @@
+;; ADR-087 D6 / R-NOTA-15: a quoted foreign module specifier reads as
+;; the standard node `(%foreign-module <tag> <name>)`. The reader
+;; performs zero loading: the specifier is data, awaiting the module
+;; consumption slice.
+(println (read-string "#js\"lodash-es\""))

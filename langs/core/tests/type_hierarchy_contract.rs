@@ -11,6 +11,9 @@ use zio_core::interpreter;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
 
+#[path = "face_support.rs"]
+mod face_support;
+
 #[derive(Debug, Clone, Copy)]
 enum Face {
     Ast,
@@ -40,7 +43,9 @@ fn value(source: &str) -> Value {
             .unwrap_or_else(|error| panic!("{face:?}: {source} failed: {error}"));
         match &result {
             None => result = Some(val),
-            Some(first) => assert_eq!(first, &val, "{face:?}: {source}"),
+            Some(first) => {
+                face_support::assert_same_observation(first, &val, &format!("{face:?}: {source}"))
+            }
         }
     }
     result.expect("at least one face")

@@ -8,6 +8,7 @@
 
 =py/*= 面通过 sidecar 进程调用 Python：启动真实解释器（=python -I -u=​），经 stdin/stdout 的 NDJSON 帧协议通信。
 
+#+ZIO_TEST: skip host py/start 需 Python sidecar 宿主与双授权（--app-py-python / --app-py-bridge）
 #+BEGIN_SRC zio
 (py/start)
 (py/eval "1 + 1")                  ;; => 2

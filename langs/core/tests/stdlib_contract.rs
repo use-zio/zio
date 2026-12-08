@@ -98,17 +98,17 @@ fn run_faces(src: &str) -> Vec<Result<Value, EvalError>> {
 
 #[test]
 fn partial_prepends_one_arg() {
-    assert_faces_value("((partial #'+ 1) 2)", "3");
+    assert_faces_value("(funcall (partial #'+ 1) 2)", "3");
 }
 
 #[test]
 fn partial_prepends_two_args() {
-    assert_faces_value("((partial #'+ 1 2) 3)", "6");
+    assert_faces_value("(funcall (partial #'+ 1 2) 3)", "6");
 }
 
 #[test]
 fn partial_preserves_argument_order() {
-    assert_faces_value("((partial #'list 1) 2 3)", "(1 2 3)");
+    assert_faces_value("(funcall (partial #'list 1) 2 3)", "(1 2 3)");
 }
 
 // ── nil as the empty sequence ────────────────────────────────────────

@@ -502,6 +502,429 @@ fn class_metadata_reflects_the_committed_revision() {
     );
 }
 
+// ── ADR-089：精简槽语法、槽五态写入与类共享槽 ─────────────────────
+
+#[test]
+fn bare_symbol_slots_infer_their_constructor_argument() {
+    let v = run("(defclass Point () (x y))\n\
+         (def p (make-instance 'Point :x 1 :y 2))\n\
+         [(slot-value p :x) (slot-value p :y)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(1)));
+    assert_eq!(items.iter().nth(1), Some(&Value::Integer(2)));
+}
+
+#[test]
+fn an_explicit_constructor_argument_skips_init_entirely() {
+    // ADR-089 决定 3.1: the side-effecting `:init` of a slot that
+    // received an explicit `:arg` runs ZERO times; the `:init` of a slot
+    // without an argument runs exactly once per construction.
+    let v = run("(def log (make-cell 0))\n\
+         (defclass P ()\n\
+           ((a :init (do (cell-set! log (+ (cell-get log) 1)) :ran) :arg [:a :aa])\n\
+            (b :init (do (cell-set! log (+ (cell-get log) 1)) :ran))))\n\
+         (def p1 (make-instance 'P :aa 5))\n\
+         (def after-p1 (cell-get log))\n\
+         (def p2 (make-instance 'P))\n\
+         [(slot-value p1 :a) after-p1 (slot-value p2 :a) (slot-value p2 :b) (cell-get log)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(5)));
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(1)),
+        "the explicit :aa argument skipped :a's :init (0 runs), :b's ran once"
+    );
+    assert_eq!(items.iter().nth(2), Some(&kw("ran")));
+    assert_eq!(items.iter().nth(3), Some(&kw("ran")));
+    assert_eq!(
+        items.iter().nth(4),
+        Some(&Value::Integer(3)),
+        "the second construction evaluated both :init forms once each"
+    );
+}
+
+#[test]
+fn arg_nil_rejects_external_construction_arguments() {
+    let err = run_err(
+        "(defclass P () ((h :init \"x\" :arg nil)))\n\
+         (make-instance 'P :h 1)",
+    );
+    assert!(
+        err.contains("unknown initarg"),
+        ":arg nil must bar the constructor argument: {err}"
+    );
+    let v = run("(defclass P () ((h :init \"x\" :arg nil)))\n\
+         (slot-value (make-instance 'P) :h)");
+    assert_eq!(v, Value::String("x".into()));
+}
+
+#[test]
+fn an_explicit_arg_ban_survives_inheritance() {
+    // ADR-089: the constructor surface is decided by the MOST SPECIFIC
+    // definition. A parent that declares `:arg :x` must not re-introduce
+    // that alias under a child's explicit `:arg nil`.
+    let err = run_err(
+        "(defclass Parent () ((x :arg :x)))\n\
+         (defclass Child (Parent) ((x :arg nil)))\n\
+         (make-instance 'Child :x 1)",
+    );
+    assert!(
+        err.contains("unknown initarg"),
+        "the inherited alias must not slip past the child's ban: {err}"
+    );
+}
+
+#[test]
+fn an_inherited_alias_is_still_accepted_without_a_ban() {
+    // The counterpart: a child that says nothing about the constructor
+    // surface keeps the parent's alias — the ban is the only thing that
+    // removes it.
+    let v = run("(defclass Parent () ((x :arg :x)))\n\
+         (defclass Child (Parent) ((y :init 2)))\n\
+         [(slot-value (make-instance 'Child :x 1) :x)\n\
+          (slot-value (make-instance 'Child :x 1) :y)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(1)));
+    assert_eq!(items.iter().nth(1), Some(&Value::Integer(2)));
+}
+
+#[test]
+fn an_explicit_alias_in_the_child_is_accepted() {
+    // A child that names its own alias keeps that alias — the ban is
+    // per definition, not per slot name.
+    let v = run("(defclass Parent () ((x :arg :x)))\n\
+         (defclass Child (Parent) ((x :arg :child-x)))\n\
+         (slot-value (make-instance 'Child :child-x 3) :x)");
+    assert_eq!(v, Value::Integer(3));
+}
+
+#[test]
+fn a_required_slot_without_its_argument_rejects_construction() {
+    let err = run_err(
+        "(defclass Sock () ((fd :required true :readonly true)))\n\
+         (make-instance 'Sock)",
+    );
+    assert!(
+        err.contains("required") && err.contains("fd"),
+        "the rejection names the missing required slot: {err}"
+    );
+    let v = run("(defclass Sock () ((fd :required true :readonly true)))\n\
+         (slot-value (make-instance 'Sock :fd 3) :fd)");
+    assert_eq!(v, Value::Integer(3));
+}
+
+#[test]
+fn set_slot_writes_mutable_slots_and_binds_unbound_ones() {
+    let v = run("(defclass C () ((x :init 1) (y)))\n\
+         (def c (make-instance 'C))\n\
+         (def err (try (slot-value c :y) (catch uninitialized-binding e :unbound)))\n\
+         (def c2 (set-slot! c :x 42))\n\
+         (def c3 (set-slot! c2 :y 7))\n\
+         [(slot-value c3 :x) err (slot-value c3 :y)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(42)));
+    assert_eq!(items.iter().nth(1), Some(&kw("unbound")));
+    assert_eq!(items.iter().nth(2), Some(&Value::Integer(7)));
+}
+
+#[test]
+fn set_slot_reports_missing_slots_and_non_instances() {
+    let err = run_err(
+        "(defclass C () ((x)))\n\
+         (def c (make-instance 'C))\n\
+         (set-slot! c :nope 1)",
+    );
+    assert!(
+        err.contains("slot not found"),
+        "writing a missing slot reports the five-state missing error: {err}"
+    );
+    let err = run_err("(set-slot! 42 :x 1)");
+    assert!(
+        err.contains("type error"),
+        "set-slot! on a non-object is a typed error: {err}"
+    );
+}
+
+#[test]
+fn readonly_slots_allow_the_initial_binding_only() {
+    let err = run_err(
+        "(defclass Sock () ((fd :required true :readonly true)))\n\
+         (def s (make-instance 'Sock :fd 3))\n\
+         (set-slot! s :fd 4)",
+    );
+    assert!(
+        err.contains("read-only"),
+        "set-slot! on a readonly slot is a typed read-only error: {err}"
+    );
+}
+
+#[test]
+fn class_scope_slots_share_one_value_across_instances() {
+    // The shared `:init` is evaluated exactly ONCE, at class completion —
+    // never per make-instance.
+    let v = run("(def log (make-cell 0))\n\
+         (defclass Counter ()\n\
+           ((n :init (do (cell-set! log (+ 1 (cell-get log))) 0) :scope :class :arg nil)))\n\
+         (def inits (cell-get log))\n\
+         (def a (make-instance 'Counter))\n\
+         (def b (make-instance 'Counter))\n\
+         (set-slot! a :n 5)\n\
+         [(slot-value b :n) (slot-value a :n) inits (cell-get log)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(5)),
+        "the write through a is visible through b"
+    );
+    assert_eq!(items.iter().nth(1), Some(&Value::Integer(5)));
+    assert_eq!(
+        items.iter().nth(2),
+        Some(&Value::Integer(1)),
+        "the shared :init ran once at class completion"
+    );
+    assert_eq!(
+        items.iter().nth(3),
+        Some(&Value::Integer(1)),
+        "make-instance never re-runs a shared :init"
+    );
+}
+
+#[test]
+fn a_constructor_argument_to_a_shared_slot_writes_the_shared_storage() {
+    let v = run("(defclass G () ((s :scope :class)))\n\
+         (def g1 (make-instance 'G :s 1))\n\
+         (def g2 (make-instance 'G))\n\
+         (slot-value g2 :s)");
+    assert_eq!(
+        v,
+        Value::Integer(1),
+        "the shared storage received the argument"
+    );
+}
+
+#[test]
+fn readonly_shared_slots_lock_after_the_first_binding() {
+    // Bound at class completion by `:init` → both the constructor
+    // argument and set-slot! are read-only violations.
+    let err = run_err(
+        "(defclass R () ((s :init 1 :scope :class :readonly true :arg :s)))\n\
+         (make-instance 'R :s 9)",
+    );
+    assert!(
+        err.contains("read-only"),
+        "a bound readonly shared slot rejects the constructor argument: {err}"
+    );
+    let err = run_err(
+        "(defclass R () ((s :init 1 :scope :class :readonly true :arg :s)))\n\
+         (set-slot! (make-instance 'R) :s 2)",
+    );
+    assert!(err.contains("read-only"));
+
+    // Never written (no `:init`) → the FIRST legal binding is allowed
+    // once, after which the slot is locked.
+    let v = run(
+        "(defclass R2 () ((s :scope :class :readonly true :arg :s)))\n\
+         (def r2 (make-instance 'R2))\n\
+         (set-slot! r2 :s 1)\n\
+         (def first-read (slot-value r2 :s))\n\
+         (def err (try (set-slot! r2 :s 2) (catch type-error e :locked)))\n\
+         [first-read (slot-value r2 :s) err]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(1)));
+    assert_eq!(items.iter().nth(1), Some(&Value::Integer(1)));
+    assert_eq!(items.iter().nth(2), Some(&kw("locked")));
+}
+
+#[test]
+fn instance_initialization_failure_leaves_shared_storage_clean() {
+    // ADR-089 决定 3.1: construction is atomic — a failing instance
+    // `:init` must not commit any class-shared write of the same call.
+    let v = run("(def armed (make-cell true))\n\
+         (defclass M ()\n\
+           ((v :init (if (cell-get armed) (error! 'boom) 0))\n\
+            (s :scope :class :arg :s)))\n\
+         (def err (try (make-instance 'M :s 7) (catch any e :aborted)))\n\
+         (cell-set! armed false)\n\
+         (def ok (make-instance 'M))\n\
+         [err (try (slot-value ok :s) (catch uninitialized-binding e :still-unbound))]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&kw("aborted")));
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&kw("still-unbound")),
+        "the aborted construction did not write 7 into the shared slot"
+    );
+}
+
+#[test]
+fn a_failing_shared_init_rolls_the_class_definition_back() {
+    // The class completion fails → the definition is rejected atomically,
+    // so the class name is left unbound (no half-initialized class).
+    let v = run(
+        "(def err (try (defclass Bad () ((s :init (error! 'badinit) :scope :class)))\n\
+                      (catch any e :rejected)))\n\
+         [err (try (make-instance 'Bad) (catch any e :class-not-found))]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&kw("rejected")),
+        "the class completion failure is reported to the program"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&kw("class-not-found")),
+        "the failed definition leaves no class behind"
+    );
+}
+
+#[test]
+fn reader_writer_and_accessor_options_are_accepted_surface() {
+    // ADR-089 keeps the classic names in the slot syntax; the default
+    // surface stays slot-value / set-slot! (no extra named functions).
+    let v = run("(defclass S ()\n\
+           ((fd :init 3 :reader sock-fd :writer set-sock-fd!)\n\
+            (h :init \"x\" :accessor sock-h)))\n\
+         (def s (make-instance 'S))\n\
+         [(slot-value s :fd) (slot-value s :h)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(3)));
+    assert_eq!(items.iter().nth(1), Some(&Value::String("x".into())));
+}
+
+#[test]
+fn a_named_reader_writer_and_accessor_are_callable() {
+    // ADR-089 forbids GENERATING accessor names by default — but a name
+    // the program wrote is a binding request, and it must work.
+    let v = run("(defclass S ()\n\
+           ((fd :init 3 :reader sock-fd :writer set-sock-fd!)\n\
+            (h :init \"x\" :accessor sock-h)))\n\
+         (def s (make-instance 'S))\n\
+         (def w (set-sock-fd! s 7))\n\
+         [(sock-fd s) (sock-fd w) (sock-h s)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(7)),
+        "the named reader reads the written value"
+    );
+    assert_eq!(items.iter().nth(1), Some(&Value::Integer(7)));
+    assert_eq!(items.iter().nth(2), Some(&Value::String("x".into())));
+}
+
+#[test]
+fn a_slot_write_is_visible_through_every_alias() {
+    // ADR-087 决定 3: `Value::Object` clones are O(1) shared handles, so
+    // the write lands in the one live instance every alias names.
+    let v = run("(defclass C () ((x :init 1)))\n\
+         (def c (make-instance 'C))\n\
+         (def alias c)\n\
+         (def via-closure (fn () (slot-value c :x)))\n\
+         (set-slot! c :x 42)\n\
+         [(slot-value c :x) (slot-value alias :x) (funcall via-closure)\n\
+          (eq? c alias) (eq? c (make-instance 'C))]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(42)));
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(42)),
+        "the alias sees the write"
+    );
+    assert_eq!(
+        items.iter().nth(2),
+        Some(&Value::Integer(42)),
+        "the closure capture sees the write"
+    );
+    assert_eq!(
+        items.iter().nth(3),
+        Some(&Value::Boolean(true)),
+        "an alias IS the same object"
+    );
+    assert_eq!(
+        items.iter().nth(4),
+        Some(&Value::Boolean(false)),
+        "a second instance is a different object"
+    );
+}
+
+#[test]
+fn committing_two_shared_slots_is_atomic() {
+    // ADR-089 决定 3.1: one transaction commits every shared slot or
+    // none. A second shared slot that fails its read-only gate leaves
+    // the first one untouched.
+    let v = run("(defclass G ()\n\
+           ((a :scope :class :arg :a)\n\
+            (b :init 1 :scope :class :readonly true :arg :b)))\n\
+         (def err (try (make-instance 'G :a 7 :b 9) (catch type-error e :rejected)))\n\
+         (def g (make-instance 'G))\n\
+         [(try (slot-value g :a) (catch uninitialized-binding e :still-unbound)) err]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&kw("still-unbound")),
+        "the aborted construction did not commit the first shared slot"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&kw("rejected")),
+        "the read-only shared slot refused the write"
+    );
+}
+
+#[test]
+fn a_required_instance_slot_demands_its_argument() {
+    // ADR-089: `:required true` means an explicit constructor argument
+    // — the `:init` default does not satisfy it.
+    let err = run_err(
+        "(defclass Sock () ((fd :init 0 :required true)))\n\
+         (make-instance 'Sock)",
+    );
+    assert!(
+        err.contains("required") && err.contains("fd"),
+        "the rejection names the missing required slot: {err}"
+    );
+    let v = run("(defclass Sock () ((fd :init 0 :required true)))\n\
+         (slot-value (make-instance 'Sock :fd 3) :fd)");
+    assert_eq!(v, Value::Integer(3));
+}
+
+#[test]
+fn a_required_shared_slot_is_satisfied_by_its_bound_value() {
+    // A class-shared slot that already carries a value (bound at class
+    // completion) satisfies `:required` — the requirement is that the
+    // slot has a value, not that THIS call supplies one.
+    let v = run(
+        "(defclass G () ((s :init 1 :scope :class :required true)))\n\
+         (slot-value (make-instance 'G) :s)",
+    );
+    assert_eq!(v, Value::Integer(1));
+}
+
 // ── helpers ──────────────────────────────────────────────────────
 
 fn kw(name: &str) -> Value {

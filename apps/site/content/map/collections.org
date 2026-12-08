@@ -8,15 +8,24 @@
 
 持久数据结构：每次"修改"返回新集合，与旧集合共享未变化的内部节点。向量追加、映射 assoc 都是 O(log n) 路径复制：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def v [1 2 3])
 (def v2 (conj v 4))
-v  ;; => [1 2 3] —— 旧值完好
-v2 ;; => [1 2 3 4]
+(println v)   ;; => [1 2 3] —— 旧值完好
+(println v2)  ;; => [1 2 3 4]
 (def m {:a 1})
-(assoc m :b 2)
-;; => {:a 1 :b 2}；m 不变
+(def m2 (assoc m :b 2))
+(println (get m2 :b))    ;; => 2
+(println (get m :b nil)) ;; => nil；m 不变
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[1 2 3]
+[1 2 3 4]
+2
+nil
+#+END_EXAMPLE
 
 * 设计思路
 

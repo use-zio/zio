@@ -833,7 +833,7 @@ fn letfn_binds_functions_in_the_function_namespace() {
         // body runs, so a spec body may call a sibling (CL letfn).
         ("(letfn [(f [x] (* x 3)) (g [y] (f y))] (g 2))", "6"),
         // The binding is a function: reading it needs #' (ADR-044).
-        ("(letfn [(f [x] (* x 2))] ((function f) 21))", "42"),
+        ("(letfn [(f [x] (* x 2))] (funcall (function f) 21))", "42"),
     ]);
     // A letfn name is not a value — the value read points at #'f.
     expect_rejection("(letfn [(f [x] x)] f)", "use #'f");
@@ -1001,7 +1001,7 @@ fn cells_read_write_and_isolate_a_private_slot() {
         // The cell survives the scope that made it.
         ("(cell-get ((fn [] (make-cell 7))))", "7"),
         // Any value fits the box, functions included.
-        ("(let [c (make-cell #'inc)] ((cell-get c) 41))", "42"),
+        ("(let [c (make-cell #'inc)] (funcall (cell-get c) 41))", "42"),
     ]);
 }
 

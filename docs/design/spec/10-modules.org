@@ -21,11 +21,16 @@
 - 正文：=(module :a.b clause … body …)= 定义名为 =a.b= 的模块。名字是
   keyword 或 symbol、按 =.= 分段；=:export= 子句只能紧跟名字之后；
   body 在*新的子环境*求值。模块定义完成即注册进模块表；同名重注册
-  替换旧模块且即刻可见（旧引用别名不自动跟随）。body 内自引用
+  替换旧模块且即刻可见（旧引用别名不自动跟随）。*重注册边界*
+  （ADR-087 D4.5 修订，v1 起）：替换语义仅开发运行（REPL、
+  =--watch=）保留；正式运行在运行新 body 前类型化拒绝（文案
+  =module-redefine: module {name} is already registered; …=），嵌套
+  重定义同样拒绝；装载器装载的模块文件豁免——身份去重归装载器，
+  不同锁定身份（包主版本）合法重入其书写名。body 内自引用
   =require= 同名模块是类型化错误（文案 =circular require: module {name}
   is still being defined=）。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/module_forms.rs:14-108（do_module）、:99-108（构造+validate+register）、:227-232（自引用检测）；langs/core/src/module.rs:122-125（register=remove+push）
+- 实现锚点：langs/core/src/special/module_forms.rs:14-108（do_module）、:99-108（构造+validate+register）、:227-232（自引用检测）；langs/core/src/module.rs（register=remove+push）；langs/core/src/eval.rs（ModuleRegistry::begin_module_definition 的 D4.5 重注册门）；langs/core/tests/module_reregister_contract.rs（合同）
 - 合同测试：待补用例（推荐 tests/conformance/10-modules/）
 - 验证用例：待补用例（重注册后 require 得新值）
 - 相关决定：[[../adrs.org][ADR-055]]（包/模块关系）
@@ -214,7 +219,8 @@
   =(export name …)= 调用；导出名必须自有绑定，继承名不可导出；未导出
   名从模块外不可见（含 =:refer= 显式点名）。*注册语义*（R-MOD-01
   现状即合同）：定义完成即注册，同名重注册替换旧模块且即刻可见，旧
-  引用别名不自动跟随。*包与模块边界*（R-MOD-10）：包管符号身份
+  引用别名不自动跟随（v1 起按 R-MOD-13 / ADR-087 D4.5 收窄：重注册
+  仅开发模式允许，正式运行拒绝）。*包与模块边界*（R-MOD-10）：包管符号身份
   （intern），模块管代码装载，两者不合并、不互相代理。
 - 适用：core 0.8.x
 - 实现锚点：langs/core/src/special/module_forms.rs（do_module、do_export）；langs/core/src/module.rs（ModuleTable、validate_exports、exported）；langs/core/assets/compiler/compiler.zio（zc-module 发射 [:module]）；langs/core/src/vm/engine.rs（待补 [:module] 指令处理）
@@ -233,8 +239,9 @@
   （禁止绕过 =require= 查全局 =ModuleTable=）。同包自引用同时支持
   相对路径（=./util=、=../common=，禁止越过当前包根，内联模块拒绝）
   与包根锚定（=self/config=）。*声明式无冒号模块头*：=(module M (edition 1)
-  (shape cl) (require …) (shadow […]) (export […]) (reexport …))= 仅接受
-  字面量、不求值。*导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式
+  (shape cl) (typecheck :off|:warn|:strict) (safety :strict|:boundary|:trust)
+  (require …) (shadow […]) (export […]) (reexport …))= 仅接受
+  字面量、不求值（其中 =typecheck= 默认 =:off=、=safety= 默认 =:boundary=，由 [[../adrs.org::#adr-093][ADR-093]] 登记）。*导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式
   声明，支持 =:exclude=/=:rename=；导出名连同函数槽/值槽/宏一并导出，
   导入各自落回对应槽；=defsyntax= 自由标识符按定义模块卫生解析；新增
   =::kw= / =::alias/kw= 命名空间关键字。*遮蔽优先级*：词法绑定 > 模块

@@ -8,6 +8,7 @@
 
 能力包是普通的可 require 模块加上一份 manifest 约定：导出 =(plugin-manifest)= 返回声明表。
 
+#+ZIO_TEST: skip host require :libs.plugins.* 需以仓库根为授权根（默认根=cwd）；doc runner 仅授 --lib-dir libs 根
 #+BEGIN_SRC zio
 (require :libs.plugins.gh-issues :refer [plugin-manifest])
 (plugin-manifest)

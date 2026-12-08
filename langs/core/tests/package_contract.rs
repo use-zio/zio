@@ -38,6 +38,23 @@ fn items(out: &Value) -> im::Vector<Value> {
     }
 }
 
+/// ADR-087 D4.5 热重载边界: the replace-on-redefine semantics this
+/// contract observes are a DEVELOPMENT-run capability (the REPL's
+/// context). A production run refuses the same-name re-registration,
+/// so the live/snapshot observation runs over a context that opts into
+/// hot reload — exactly what the CLI's REPL assembles.
+fn dev_context() -> zio_core::context::EvalContext {
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    ctx.set_dev_module_reload(true);
+    ctx
+}
+
+/// Run one program on the VM face (the production script path).
+fn eval_dev(ctx: &zio_core::context::EvalContext, name: &str, src: &str) -> Value {
+    zio_core::bytecode::run_source(ctx, name, src)
+        .unwrap_or_else(|e| panic!("{name} failed: {e:?}"))
+}
+
 /// Same spelling, different modules: `a/x` and `b/x` are different names
 /// and resolve to each module's own export.
 #[test]
@@ -144,7 +161,7 @@ fn defun_export_resolves_through_both_channels() {
              (defun double [x] (* 2 x)))
            (require :demo.syntax :as math)
            [(demo.syntax/double 5)
-            ((get math :double) 4)]"#,
+            (funcall (get math :double) 4)]"#,
     );
     let text = format!("{value:?}");
     assert!(text.contains("10"), "qualified head call: {text}");
@@ -253,19 +270,32 @@ fn alias_maps_work_and_conflict_is_typed() {
 }
 
 /// The spec sugar: quoted and bare list/vector specs are equivalent to
-/// the flat form; a quoted bare symbol is a typed spec error.
+/// each other; a quoted bare symbol is a typed spec error.
+///
+/// ADR-087 D4 splits the two `:as` channels by the spec HEAD, and the
+/// sugar never changes which channel a spec rides:
+///
+/// * a colon-free single-segment head (`p`) selects the v1 declarative
+///   channel — `:as` is a scope PREFIX (`m1/v`), never a keyword map;
+/// * a legacy keyword or dotted head (`:p`, `demo.math`) keeps the
+///   ADR-024 keyword-map channel (`(get alias :v)`).
+///
+/// Both channels are pinned here, so the sugar cannot silently drift
+/// onto the wrong one.
 #[test]
 fn spec_sugar_quoted_and_bare() {
     let s = session();
+    // Quoted sugar on the v1 channel: the alias is a prefix.
     let out = eval(
         &s,
         "sugar",
         r#"(module :p :export [v] (def v 5))
            (require '[p :as m1])
-           (get m1 :v)"#,
+           m1/v"#,
     );
     assert_eq!(out, Value::Integer(5));
 
+    // The bare spelling of the same spec is equivalent.
     let out = eval(
         &s,
         "sugar-bare",
@@ -274,6 +304,30 @@ fn spec_sugar_quoted_and_bare() {
            w"#,
     );
     assert_eq!(out, Value::Integer(6));
+
+    // The quoted sugar on the LEGACY channel keeps the keyword-map alias.
+    let out = eval(
+        &s,
+        "sugar-legacy",
+        r#"(module :p3 :export [v] (def v 7))
+           (require '[:p3 :as mp3])
+           (get mp3 :v)"#,
+    );
+    assert_eq!(out, Value::Integer(7));
+
+    // The v1 channel never installs the alias as a keyword map: the
+    // alias name stays unbound as a value.
+    let err = eval_err(
+        &s,
+        "sugar-v1-no-map",
+        r#"(module :p4 :export [v] (def v 8))
+           (require '[p4 :as m4])
+           (get m4 :v)"#,
+    );
+    assert!(
+        err.contains("symbol not found"),
+        "a v1 alias is a scope prefix, not a keyword map: {err}"
+    );
 
     let err = eval_err(&s, "quoted-symbol", "(require 'p2)");
     assert!(
@@ -285,11 +339,15 @@ fn spec_sugar_quoted_and_bare() {
 /// Qualified access is live: re-registering the module is visible to
 /// `mod/name` immediately, while referred names keep their imported
 /// snapshot.
+///
+/// ADR-087 D4.5: the re-registration this observes is a development-run
+/// capability, so the program runs over a dev context (hot reload
+/// allowed) — the production refusal has its own case below.
 #[test]
 fn qualified_access_is_live_referred_names_are_snapshots() {
-    let s = session();
-    let out = eval(
-        &s,
+    let ctx = dev_context();
+    let out = eval_dev(
+        &ctx,
         "live",
         r#"(module :p :export [v] (def v 1))
            (require :p :refer [v])
@@ -306,6 +364,86 @@ fn qualified_access_is_live_referred_names_are_snapshots() {
         ])),
         "qualified is live, refer is a snapshot: {out}"
     );
+}
+
+/// The v1 channel's alias PREFIX is live, exactly like the module's own
+/// path: a re-registration is visible through `m1/v` immediately, while
+/// a value captured before the replacement keeps the old value.
+///
+/// The legacy keyword-map alias is the other channel and stays a
+/// snapshot (ADR-024 R-MOD-04) — pinned by
+/// `legacy_alias_map_is_a_snapshot_not_a_live_route`.
+#[test]
+fn v1_alias_prefix_is_live() {
+    let ctx = dev_context();
+    let out = eval_dev(
+        &ctx,
+        "live-prefix",
+        r#"(module :pv :export [v] (def v 1))
+           (require '[pv :as m1])
+           (def snapshot m1/v)
+           (module :pv :export [v] (def v 2))
+           [snapshot m1/v pv/v]"#,
+    );
+    assert_eq!(
+        out,
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Integer(1),
+            Value::Integer(2),
+            Value::Integer(2)
+        ])),
+        "the v1 alias prefix is live: {out}"
+    );
+}
+
+/// The legacy keyword-map alias is a snapshot: the map installed at
+/// require time keeps the values it captured, so a re-registration is
+/// NOT visible through `(get alias :v)` — only through the module's own
+/// qualified path. This is the ADR-024 R-MOD-04 channel and it is not
+/// the v1 prefix channel.
+#[test]
+fn legacy_alias_map_is_a_snapshot_not_a_live_route() {
+    let ctx = dev_context();
+    let out = eval_dev(
+        &ctx,
+        "snapshot-map",
+        r#"(module :pl :export [v] (def v 1))
+           (require :pl :as ml)
+           (module :pl :export [v] (def v 2))
+           [(get ml :v) pl/v]"#,
+    );
+    assert_eq!(
+        out,
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Integer(1),
+            Value::Integer(2)
+        ])),
+        "the legacy alias map is a snapshot, the module path is live: {out}"
+    );
+}
+
+/// ADR-087 D4.5 negative case: a production run refuses the same-name
+/// re-registration, so the qualified access never goes live there — the
+/// first registration keeps serving its original value.
+#[test]
+fn production_run_refuses_same_name_re_registration() {
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    let err = zio_core::bytecode::run_source(
+        &ctx,
+        "prod",
+        r#"(module :pp :export [v] (def v 1))
+           (require :pp :refer [v])
+           (module :pp :export [v] (def v 2))"#,
+    )
+    .expect_err("a production run must refuse a same-name re-registration");
+    let text = err.to_string();
+    assert!(
+        text.contains("module-redefine") && text.contains("already registered"),
+        "typed refusal, got: {text}"
+    );
+    // The first registration still serves its original value.
+    let value = zio_core::bytecode::run_source(&ctx, "prod-value", "pp/v").expect("qualified read");
+    assert_eq!(value, Value::Integer(1), "first registration still serves");
 }
 
 /// A require of a module still being defined — self-reference here — is
@@ -765,7 +903,7 @@ fn module_defined_macros_expand_for_consumers() {
              (defn greet-twice [n] (twice-m (helper n)))
              (defn make-greeter [] (fn [name] (twice-m (helper name)))))
            (require :mm :refer [greet-twice make-greeter])
-           [(greet-twice "hi") ((make-greeter) "yo")]"#,
+           [(greet-twice "hi") (funcall (make-greeter) "yo")]"#,
     );
     let v = items(&out);
     assert_eq!(v[0], Value::String("<hi><hi>".into()));

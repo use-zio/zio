@@ -72,11 +72,13 @@ impl SecretHandle {
     pub fn new(id: &str, origin: &str, plaintext: String) -> Self {
         let class_name = format!("secret {id}");
         let class = Gc::new(Class {
+            shared: Default::default(),
             version: None,
             name: class_name.clone(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
+            metaclass: Default::default(),
 
             doc: Default::default(),
         });
@@ -85,6 +87,7 @@ impl SecretHandle {
                 class,
                 flags: ObjectFlags::NONE,
                 identity: Some(NEXT_SECRET_IDENTITY.fetch_add(1, Ordering::Relaxed)),
+                persistent_id: None,
             },
             id: id.to_string(),
             origin: origin.to_string(),
@@ -144,6 +147,7 @@ impl ZosObject for SecretHandle {
                 class: self.header.class.clone(),
                 flags: self.header.flags,
                 identity: self.header.identity,
+                persistent_id: self.header.persistent_id,
             },
             id: self.id.clone(),
             origin: self.origin.clone(),
@@ -151,9 +155,10 @@ impl ZosObject for SecretHandle {
         })
     }
 
-    fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        // 句柄内唯一的 Gc 边是类；明文是普通 String，不入堆。
-        self.header.class.trace(visit);
+    fn trace(&self, _visit: &mut dyn FnMut(usize)) {
+        // The class edge is traced by `ObjectCell` once for every heap
+        // object; the plaintext is a plain String and never enters the
+        // heap. Nothing of this handle is traced here.
     }
 }
 
@@ -182,11 +187,13 @@ impl PublicKeyHandle {
     pub fn new(id: &str, algorithm: &str, fingerprint: &str, material: Vec<u8>) -> Self {
         let class_name = format!("public-key {id}");
         let class = Gc::new(Class {
+            shared: Default::default(),
             version: None,
             name: class_name.clone(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
+            metaclass: Default::default(),
 
             doc: Default::default(),
         });
@@ -195,6 +202,7 @@ impl PublicKeyHandle {
                 class,
                 flags: ObjectFlags::NONE,
                 identity: Some(NEXT_SECRET_IDENTITY.fetch_add(1, Ordering::Relaxed)),
+                persistent_id: None,
             },
             id: id.to_string(),
             algorithm: algorithm.to_string(),
@@ -262,8 +270,9 @@ impl ZosObject for PublicKeyHandle {
         ))
     }
 
-    fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        self.header.class.trace(visit);
+    fn trace(&self, _visit: &mut dyn FnMut(usize)) {
+        // The class edge is traced by `ObjectCell`; the material is an
+        // opaque host value outside the heap.
     }
 }
 

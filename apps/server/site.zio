@@ -376,7 +376,7 @@
                "</div>\n</section>\n"
                "<section class=\"section section-tight\">\n"
                "<div class=\"container\">\n"
-               "<p class=\"section-link\">程序写法见<a href=\"/manual/\">手册</a>，函数细节见<a href=\"/reference/functions/\">函数地图</a>，能力与支持范围见<a href=\"/roadmap/\">能力路线</a>。设计目标与实现进度分开阅读。</p>\n"
+               "<p class=\"section-link\">程序写法见<a href=\"/manual/\">手册</a>，函数细节见<a href=\"/reference/functions/\">函数地图</a>，特性全景与实现进度见<a href=\"/roadmap/\">特性地图</a>，执行性能实测见<a href=\"/benchmarks/\">性能基准</a>。</p>\n"
                "</div>\n</section>\n")]
     ;; 旧首页的星图等价去向（/welcome/）：hero + REPL + 快速开始原样保留。
     (html--site-page "/welcome/" (get ctx :build-info {}) "zh"
@@ -1035,140 +1035,315 @@
    "<pre id=\"doc-execution-output\" aria-label=\"执行输出与返回值\" tabindex=\"0\">结果将显示在这里。</pre>\n"
    "<noscript><p>需要启用 JavaScript 才能运行示例；文档和路线图仍可直接阅读。</p></noscript>"))
 
-;; 能力路线页（roadmap/index.astro 同形：阶段清单 + 能力探索器 + 执行面板）。
+;; 特性地图与实现进度页（参考落地页精简结构：顶部统计 + 4 阶段里程碑条 + 3 组精简特性行 + 在线试跑）。
 (defn site--roadmap-page [ctx site]
   (let* [rd (get site "roadmap" nil)
          statuses (get rd "statuses" {})
          environments (get rd "environments" {})
+         groups (get rd "groups" [])
          features (get rd "features" [])
          stages (get rd "stages" [])
          status-label (fn [k] (get statuses k k))
          env-label (fn [k] (get environments k k))
-         stage-row (fn [st idx]
-                     (let [n (if (< idx 9) (str "0" (+ idx 1)) (str (+ idx 1)))]
-                       (str "<li id=\"stage-" (html--escape (get st "id" "")) "\" class=\"stage-item\">"
-                            "<div class=\"stage-marker\">" n "</div>"
-                            "<div class=\"stage-card\">"
-                            "<h3>" (html--escape (get st "title" "")) "</h3>"
-                            "<span class=\"stage-status\" data-state=\"" (html--escape (get st "status" "")) "\">"
-                            (html--escape (get st "state" (funcall status-label (get st "status" "")))) "</span>"
-                            "<p class=\"stage-description\">" (html--escape (get st "description" "")) "</p>"
-                            "<p class=\"stage-dependency\">" (html--escape (get st "dependency" "")) "</p>"
-                            "<p class=\"stage-outcome\">" (html--escape (get st "outcome" "")) "</p>"
-                            "<ul class=\"stage-features\">"
-                            (str-join ""
-                              (map (fn [fid]
-                                     (str "<li><a href=\"#feature-" (html--escape fid) "\" data-feature-link>"
-                                          (html--escape fid) "</a></li>"))
-                                   (get st "features" [])))
-                            "</ul>"
-                            "</div></li>")))
-         card (fn [f idx]
-                (let* [envs (get f "environments" [])
-                       search (str (get f "id" "") " " (get f "title" "") " " (get f "description" "") " "
-                                   (get f "limitation" "") " " (funcall status-label (get f "status" ""))
-                                   (str-join " " (map (fn [e] (funcall env-label e)) envs)))
-                       example (get f "example" nil)]
-                  (str "<details id=\"feature-" (html--escape (get f "id" "")) "\" class=\"feature-card\""
-                       " data-feature data-status=\"" (html--escape (get f "status" "")) "\""
-                       " data-environments=\"" (html--escape (str-join " " (map (fn [e] e) envs))) "\""
-                       " data-search=\"" (html--escape (str-lower search)) "\""
-                       (if (= idx 0) " open" "") ">"
-                       "<summary>"
-                       "<span class=\"feature-status\" data-state=\"" (html--escape (get f "status" "")) "\">"
-                       (html--escape (funcall status-label (get f "status" ""))) "</span>"
-                       "<span class=\"feature-title\">" (html--escape (get f "title" "")) "</span>"
-                       "<span class=\"feature-teaser\">" (html--escape (get f "description" "")) "</span>"
-                       "<span class=\"expand-hint\" aria-hidden=\"true\">查看能力边界 <span>＋</span></span>"
-                       "</summary>"
-                       "<div class=\"feature-body\">"
-                       "<ul class=\"environment-tags\" aria-label=\"相关环境或目标\">"
-                       (str-join ""
-                         (map (fn [e] (str "<li>" (html--escape (funcall env-label e)) "</li>")) envs))
-                       "</ul>"
-                       "<div class=\"feature-limit\"><strong>当前边界</strong><p>"
-                       (html--escape (get f "limitation" "")) "</p></div>"
-                       (if (nil? example)
-                         ""
-                         (str "<div class=\"feature-example\">"
-                              "<p class=\"example-label\">"
-                              (if (= (get example "online" false) true)
-                                "浏览器可运行 · Lisp"
-                                "仅原生宿主 · 不能在线运行")
-                              "</p>"
-                              (if (= (get example "online" false) true)
-                                (str "<pre data-zio-example><code>" (html--escape (get example "code" "")) "</code></pre>")
-                                (str "<pre class=\"host-example\"><code>" (html--escape (get example "code" "")) "</code></pre>"))
-                              "<p class=\"example-note\">" (html--escape (get example "note" "")) "</p>"
-                              "</div>"))
-                       "<div class=\"feature-links\">"
-                       (str-join ""
-                         (map (fn [l]
-                                (let [path (get l "path" "")]
-                                  (str "<a href=\"" (html--escape path) "\">" (html--escape (get l "label" "")) " →</a>")))
-                              (get f "links" [])))
-                       "<a href=\"#feature-" (html--escape (get f "id" "")) "\" data-feature-link class=\"permalink\" aria-label=\"链接到"
-                       (html--escape (get f "title" "")) "\"># 固定链接</a>"
-                       "</div>"
-                       "</div></details>")))
+         count-by (fn [st] (count (filter (fn [f] (= (get f "status" "") st)) features)))
+         stage-card (fn [st]
+                      (str "<div id=\"stage-" (html--escape (get st "id" "")) "\" class=\"fmap-stage-card\">"
+                           "<div class=\"fmap-stage-top\">"
+                           "<span class=\"fmap-stage-code\">" (html--escape (get st "code" "")) "</span>"
+                           "<span class=\"feature-status\" data-state=\"" (html--escape (get st "status" "")) "\">"
+                           (html--escape (get st "state" (funcall status-label (get st "status" "")))) "</span>"
+                           "</div>"
+                           "<h3>" (html--escape (get st "title" "")) "</h3>"
+                           "<p>" (html--escape (get st "description" "")) "</p>"
+                           "<p class=\"fmap-stage-meta\">" (html--escape (get st "dependency" "")) "</p>"
+                           "</div>"))
+         feature-row (fn [f]
+                       (let* [envs (get f "environments" [])
+                              example (get f "example" nil)
+                              st (get f "status" "planned")
+                              adrs (get f "adrs" "")
+                              milestone (get f "milestone" "")]
+                         (str "<details id=\"feature-" (html--escape (get f "id" "")) "\" class=\"fmap-row\""
+                              " data-feature data-status=\"" (html--escape st) "\">"
+                              "<summary class=\"fmap-row-summary\">"
+                              "<div class=\"fmap-row-head\">"
+                              "<span class=\"feature-status\" data-state=\"" (html--escape st) "\">"
+                              (html--escape (funcall status-label st)) "</span>"
+                              "<span class=\"fmap-row-title\">" (html--escape (get f "title" "")) "</span>"
+                              (if (= milestone "") "" (str "<span class=\"fmap-chip\">" (html--escape milestone) "</span>"))
+                              (if (= adrs "") "" (str "<span class=\"fmap-chip fmap-chip-adr\">" (html--escape adrs) "</span>"))
+                              "</div>"
+                              "<div class=\"fmap-row-sub\">"
+                              "<span class=\"fmap-row-desc\">" (html--escape (get f "description" "")) "</span>"
+                              "<span class=\"fmap-row-toggle\" aria-hidden=\"true\">详情 ＋</span>"
+                              "</div>"
+                              "</summary>"
+                              "<div class=\"fmap-row-body\">"
+                              "<div class=\"feature-limit\"><strong>当前实现与边界</strong><p>"
+                              (html--escape (get f "limitation" "")) "</p></div>"
+                              (if (> (count envs) 0)
+                                (str "<ul class=\"environment-tags\" aria-label=\"适用或目标环境\">"
+                                     (str-join "" (map (fn [e] (str "<li>" (html--escape (funcall env-label e)) "</li>")) envs))
+                                     "</ul>")
+                                "")
+                              (if (nil? example)
+                                ""
+                                (str "<div class=\"feature-example\">"
+                                     "<p class=\"example-label\">"
+                                     (if (= (get example "online" false) true)
+                                       "浏览器可运行 · Zio"
+                                       "原生宿主命令 · 仅本地运行")
+                                     "</p>"
+                                     (if (= (get example "online" false) true)
+                                       (str "<pre data-zio-example><code>" (html--escape (get example "code" "")) "</code></pre>")
+                                       (str "<pre class=\"host-example\"><code>" (html--escape (get example "code" "")) "</code></pre>"))
+                                     "<p class=\"example-note\">" (html--escape (get example "note" "")) "</p>"
+                                     "</div>"))
+                              "<div class=\"feature-links\">"
+                              (str-join ""
+                                (map (fn [l]
+                                       (str "<a href=\"" (html--escape (get l "path" "")) "\">" (html--escape (get l "label" "")) " →</a>"))
+                                     (get f "links" [])))
+                              "<a href=\"#feature-" (html--escape (get f "id" "")) "\" class=\"permalink\"># 固定链接</a>"
+                              "</div>"
+                              "</div></details>")))
+         group-section (fn [g]
+                         (let* [gid (get g "id" "")
+                                items (filter (fn [f] (= (get f "group" "") gid)) features)]
+                           (str "<section class=\"section fmap-group\" id=\"group-" (html--escape gid) "\">\n"
+                                "<div class=\"section-header\"><h2>" (html--escape (get g "title" "")) "</h2>"
+                                "<p>" (html--escape (get g "summary" "")) "</p></div>\n"
+                                "<div class=\"fmap-list\">"
+                                (str-join "\n" (map (fn [f] (funcall feature-row f)) items))
+                                "</div>\n</section>\n")))
          body (str
-               "<div class=\"container\">\n"
-               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>能力路线</b></nav>\n"
-               "<header class=\"roadmap-head\">\n"
-               "<h1>能力路线</h1>\n"
-               "<p>公开的是能力摘要，不是第二份任务台账；实现证据见 docs/plan/feature-matrix.md（仓库内部）。环境标签包含目标环境，不代表全部已支持。</p>\n"
+               "<div class=\"container fmap-page\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>特性地图与进度</b></nav>\n"
+               "<header class=\"fmap-head\">\n"
+               "<p class=\"section-kicker\">FEATURE MAP &amp; PROGRESS</p>\n"
+               "<h1>Zio 特性地图与实现进度</h1>\n"
+               "<p class=\"fmap-lead\">参考落地页精简呈现核心语言与运行时支柱。每项严格区分<strong>已实测</strong>、<strong>实验基线</strong>与<strong>已定案待实现</strong>，绝不将设计目标冒充为当前已实现能力。</p>\n"
+               "<div class=\"fmap-summary-bar\" aria-label=\"实现进度统计\">\n"
+               "<span class=\"fmap-stat\"><i class=\"feature-status\" data-state=\"done\">已实测</i> <b class=\"zt-num\">" (funcall count-by "done") "</b></span>\n"
+               "<span class=\"fmap-stat\"><i class=\"feature-status\" data-state=\"baseline\">实验基线</i> <b class=\"zt-num\">" (funcall count-by "baseline") "</b></span>\n"
+               "<span class=\"fmap-stat\"><i class=\"feature-status\" data-state=\"adopted\">已定案 · 待实现</i> <b class=\"zt-num\">" (funcall count-by "adopted") "</b></span>\n"
+               "<span class=\"fmap-stat-links\">"
+               "<a href=\"/benchmarks/\">查看执行性能基准 →</a>"
+               "<a href=\"/map/\">知识图谱视图 →</a>"
+               "<a href=\"https://github.com/use-zio/zio/blob/main/docs/plan/roadmap.md\">完整路线图 →</a>"
+               "</span>\n"
+               "</div>\n"
                "</header>\n"
-               "<ol class=\"stage-list\">"
-               (str-join "" (map (fn [st i] (funcall stage-row st i)) stages (range (count stages))))
-               "</ol>\n"
-               "<section class=\"feature-explorer\" data-feature-explorer aria-labelledby=\"feature-explorer-title\">\n"
-               "<div class=\"explorer-heading\">"
-               "<div><p class=\"section-kicker\">EXPLORE THE LANGUAGE</p>"
-               "<h2 id=\"feature-explorer-title\">按能力探索，而不是猜版本</h2>"
-               "<p>展开卡片查看当前边界、文档与示例。环境标签也包含目标环境，不代表全部已支持。</p></div>"
-               "<a class=\"matrix-link\" href=\"https://github.com/use-zio/zio/blob/main/docs/plan/feature-matrix.md\">查阅完整能力证据 →</a>"
-               "</div>\n"
-               "<form class=\"explorer-filters\" data-feature-filters hidden role=\"search\" aria-label=\"筛选 Zio 能力\">"
-               "<label class=\"search-label\" for=\"feature-search\">搜索能力"
-               "<input id=\"feature-search\" name=\"search\" type=\"search\" placeholder=\"宏、Rust、镜像、ESP32…\" autocomplete=\"off\" aria-controls=\"feature-results\" />"
-               "</label>"
-               "<label for=\"feature-status\">交付状态"
-               "<select id=\"feature-status\" name=\"status\" aria-controls=\"feature-results\">"
-               "<option value=\"\">所有状态</option>"
-               (str-join ""
-                 (map (fn [k] (str "<option value=\"" (html--escape k) "\">" (html--escape (get statuses k k)) "</option>"))
-                      (keys statuses)))
-               "</select></label>"
-               "<label for=\"feature-environment\">环境 / 目标"
-               "<select id=\"feature-environment\" name=\"environment\" aria-controls=\"feature-results\">"
-               "<option value=\"\">所有环境与目标</option>"
-               (str-join ""
-                 (map (fn [k] (str "<option value=\"" (html--escape k) "\">" (html--escape (get environments k k)) "</option>"))
-                      (keys environments)))
-               "</select></label>"
-               "<button type=\"reset\" class=\"filter-reset\">重置筛选</button>"
-               "</form>\n"
-               "<p class=\"result-count\" data-feature-count role=\"status\" aria-live=\"polite\" aria-atomic=\"true\">显示全部 "
-               (count features) " 项能力</p>\n"
-               "<div id=\"feature-results\" class=\"feature-results\">"
-               (str-join "" (map (fn [f i] (funcall card f i)) features (range (count features))))
-               "</div>\n"
-               "<div class=\"feature-empty\" data-feature-empty hidden>"
-               "<h3>没有匹配的能力</h3>"
-               "<p>试试更短的关键词，或重置状态与环境筛选。</p>"
-               "<button type=\"button\" data-feature-reset class=\"filter-reset\">显示全部能力</button>"
-               "</div>\n"
-               "<noscript><p class=\"result-count\">筛选需要 JavaScript；所有能力卡片和文档链接仍可直接展开阅读。</p></noscript>\n"
-               "</section>\n"
-               "<section class=\"section doc-execution container\" id=\"doc-execution\" aria-labelledby=\"doc-execution-title\">\n"
+               "<section class=\"section section-tight\" id=\"milestones\">\n"
+               "<div class=\"section-header\"><h2>阶段里程碑（M0 → M4）</h2><p>按核心依赖顺序推进：先固化语义与门禁，再补齐并发、类型与原生执行性能。</p></div>\n"
+               "<div class=\"fmap-stages\">"
+               (str-join "\n" (map (fn [st] (funcall stage-card st)) stages))
+               "</div>\n</section>\n"
+               (str-join "\n" (map (fn [g] (funcall group-section g)) groups))
+               "<section class=\"section doc-execution\" id=\"doc-execution\" aria-labelledby=\"doc-execution-title\">\n"
                (site--doc-execution-panel)
                "</section>\n"
                "</div>\n")]
     (html--site-page "/roadmap" (get ctx :build-info {}) "zh"
-                     "能力路线 — Zio"
-                     "Zio 能力路线：交付状态、环境边界与可运行示例。"
+                     "特性地图与进度 — Zio"
+                     "Zio 核心特性地图、ADR 架构定案（ADR-087~093）与当前真实实现进度。"
                      body site--base-scripts []
                      (site--star-ctx ctx "/roadmap/"))))
+
+;; 性能基准辅助：在数值向量里找最大值（跳过 nil），供纯 CSS 相对条形图缩放。
+(defn site--bench-max [rows key]
+  (loop [i 0 best 0]
+    (if (= i (count rows))
+      best
+      (let [v (get (get rows i {}) key nil)]
+        (recur (+ i 1) (if (and (not (nil? v)) (> v best)) v best))))))
+
+(defn site--bench-pct [val max-val]
+  (if (or (nil? val) (<= max-val 0))
+    0
+    (max 2 (min 100 (truncate (/ (* 100 val) max-val))))))
+
+;; 独立性能基准页（/benchmarks/：冷启动、跨语言冷进程对照、热 VM Criterion 分项、续体捕获锚与优化路线）。
+(defn site--benchmarks-page [ctx site]
+  (let* [bm (get site "benchmarks" {})
+         meta (get bm "meta" {})
+         kpis (get bm "kpis" [])
+         cold (get bm "coldStart" {})
+         cross (get bm "crossLang" {})
+         hot (get bm "hotVm" {})
+         cap (get bm "captureAnchors" {})
+         perf-rd (get bm "perfRoadmap" [])
+         kpi-card (fn [k]
+                    (str "<div class=\"bench-kpi\" data-tone=\"" (html--escape (get k "tone" "cyan")) "\">"
+                         "<span class=\"bench-kpi-label\">" (html--escape (get k "label" "")) "</span>"
+                         "<strong class=\"bench-kpi-val zt-num\">" (html--escape (get k "value" "")) "</strong>"
+                         "<p class=\"bench-kpi-detail\">" (html--escape (get k "detail" "")) "</p>"
+                         "</div>"))
+         cold-rows (get cold "rows" [])
+         cold-max (site--bench-max cold-rows "medianMs")
+         cold-row (fn [r]
+                    (let* [ms (get r "medianMs" 0)
+                           pct (site--bench-pct ms cold-max)
+                           hl (= (get r "highlight" false) true)]
+                      (str "<div class=\"bench-bar-row" (if hl " is-zio" "") "\">"
+                           "<div class=\"bench-bar-meta\">"
+                           "<span class=\"bench-bar-name\">" (html--escape (get r "lang" "")) "</span>"
+                           "<span class=\"bench-bar-val zt-num\">" (html--escape (str ms " ms")) "</span>"
+                           "</div>"
+                           "<div class=\"bench-bar-track\"><div class=\"bench-bar-fill\" style=\"width:" pct "%\"></div></div>"
+                           "<p class=\"bench-bar-note\">" (html--escape (get r "note" "")) " · 样本：" (html--escape (get r "samples" "")) "</p>"
+                           "</div>")))
+         workload-card (fn [w]
+                         (let* [rows (get w "rows" [])
+                                max-self (site--bench-max rows "selfMs")]
+                           (str "<article class=\"bench-card\" id=\"wl-" (html--escape (get w "id" "")) "\">"
+                                "<div class=\"bench-card-head\">"
+                                "<h3>" (html--escape (get w "title" "")) "</h3>"
+                                "<span class=\"fmap-chip\">校验结果：" (html--escape (get w "expected" "")) "</span>"
+                                "</div>"
+                                "<p class=\"bench-card-desc\">" (html--escape (get w "summary" "")) "</p>"
+                                "<div class=\"bench-bars\">"
+                                (str-join "\n"
+                                  (map (fn [r]
+                                         (let* [st (get r "status" "completed")
+                                                hl (= (get r "highlight" false) true)
+                                                self-ms (get r "selfMs" nil)
+                                                ext-ms (get r "externalMs" nil)
+                                                pct (site--bench-pct self-ms max-self)]
+                                           (if (= st "skipped")
+                                             (str "<div class=\"bench-bar-row is-skipped\">"
+                                                  "<div class=\"bench-bar-meta\">"
+                                                  "<span class=\"bench-bar-name\">" (html--escape (get r "lang" "")) "</span>"
+                                                  "<span class=\"bench-bar-val\">skipped · " (html--escape (get r "note" "未安装")) "</span>"
+                                                  "</div></div>")
+                                             (str "<div class=\"bench-bar-row" (if hl " is-zio" "") "\">"
+                                                  "<div class=\"bench-bar-meta\">"
+                                                  "<span class=\"bench-bar-name\">" (html--escape (get r "lang" ""))
+                                                  " <small>(" (html--escape (get r "engine" "")) ")</small></span>"
+                                                  "<span class=\"bench-bar-val zt-num\"><strong>" (html--escape (str self-ms " ms")) "</strong>"
+                                                  " <small>全进程 " (html--escape (str ext-ms " ms")) "</small></span>"
+                                                  "</div>"
+                                                  "<div class=\"bench-bar-track\"><div class=\"bench-bar-fill\" style=\"width:" pct "%\"></div></div>"
+                                                  "</div>"))))
+                                       rows))
+                                "</div></article>")))
+         cap-rows (get cap "rows" [])
+         cap-max (site--bench-max cap-rows "callccUs")
+         cap-tr (fn [r]
+                  (let* [b (get r "baselineUs" 0)
+                         p (get r "pauseUs" 0)
+                         c (get r "callccUs" 0)
+                         pct-c (site--bench-pct c cap-max)]
+                    (str "<tr>"
+                         "<td class=\"zt-num\">" (html--escape (str (get r "depth" 0))) "</td>"
+                         "<td class=\"zt-num\">" (html--escape (str b " µs")) "</td>"
+                         "<td class=\"zt-num\">" (html--escape (str p " µs")) "</td>"
+                         "<td class=\"zt-num\"><strong>" (html--escape (str c " µs")) "</strong></td>"
+                         "<td><div class=\"bench-bar-track bench-bar-inline\"><div class=\"bench-bar-fill\" style=\"width:" pct-c "%\"></div></div></td>"
+                         "</tr>")))
+         body (str
+               "<div class=\"container bench-page\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>性能基准</b></nav>\n"
+               "<header class=\"fmap-head\">\n"
+               "<p class=\"section-kicker\">EXECUTION PERFORMANCE BENCHMARKS</p>\n"
+               "<h1>Zio 执行性能基准</h1>\n"
+               "<p class=\"fmap-lead\">本页展示 <strong>Release 构建</strong>下的真实实测数据，严格区分<strong>跨语言冷进程窗口</strong>与<strong>进程内热 VM（Criterion）窗口</strong>；每项样本先校验输出正确性再计入，不隐藏差距，也不用设计目标冒充实测。</p>\n"
+               "<div class=\"bench-env-strip\">\n"
+               "<span><b>采样日期</b> " (html--escape (get meta "date" "")) "</span>"
+               "<span><b>修订</b> <code>" (html--escape (get meta "revision" "")) "</code></span>"
+               "<span><b>处理器</b> " (html--escape (get meta "cpu" "")) "</span>"
+               "<span><b>系统</b> " (html--escape (get meta "os" "")) "</span>"
+               "<span><b>构建</b> <code>" (html--escape (get meta "profile" "")) "</code></span>"
+               "</div>\n"
+               "</header>\n"
+               "<section class=\"bench-kpis\" aria-label=\"关键执行指标\">\n"
+               (str-join "\n" (map (fn [k] (funcall kpi-card k)) kpis))
+               "\n</section>\n"
+               "<section class=\"section\" id=\"cross-lang\">\n"
+               "<div class=\"section-header\"><h2>1. 跨语言执行对照（Release · 独立冷进程）</h2>"
+               "<p>条形图按进程内纯计算耗时（<code>self_ms</code>，不含进程启动）缩放，同时列明外部全进程耗时（<code>external_ms</code>，含启动与编译）。越短越快。</p></div>\n"
+               "<div class=\"bench-grid\">\n"
+               (str-join "\n" (map (fn [w] (funcall workload-card w)) (get cross "workloads" [])))
+               "\n</div>\n"
+               "<div class=\"bench-callout\"><strong>现状诊断（诚实基线）</strong><p>"
+               (html--escape (get cross "diagnosis" "")) "</p></div>\n"
+               "</section>\n"
+               "<section class=\"section\" id=\"cold-start\">\n"
+               "<div class=\"section-header\"><h2>2. 空载冷启动开销</h2>"
+               "<p>" (html--escape (get cold "workload" "")) "。用于把脚本启动/前端装载耗时与纯执行耗时分开观察。</p></div>\n"
+               "<div class=\"bench-card\">\n"
+               (str-join "\n" (map (fn [r] (funcall cold-row r)) cold-rows))
+               "\n</div>\n</section>\n"
+               "<section class=\"section\" id=\"hot-vm\">\n"
+               "<div class=\"section-header\"><h2>3. 热 VM 执行与编译分项（Criterion Release）</h2>"
+               "<p>" (html--escape (get hot "note" "")) "</p></div>\n"
+               "<div class=\"table-wrap\"><table class=\"dl-table bench-table\">"
+               "<thead><tr><th>工作负载</th><th>纯编译 (vm_compile)</th><th>热 VM 预编译执行 (vm_execute)</th><th>源码端到端 (run_source)</th><th>Stage-0 AST 参照</th><th>观察结论</th></tr></thead>"
+               "<tbody>"
+               (str-join "\n"
+                 (map (fn [p]
+                        (str "<tr><td><strong>" (html--escape (get p "unit" "")) "</strong></td>"
+                             "<td class=\"zt-num\">" (html--escape (get p "compile" "")) "<br/><small>" (html--escape (get p "compileInterval" "")) "</small></td>"
+                             "<td class=\"zt-num bench-hl-cell\"><strong>" (html--escape (get p "hotVm" "")) "</strong><br/><small>" (html--escape (get p "hotVmInterval" "")) "</small></td>"
+                             "<td class=\"zt-num\">" (html--escape (get p "prodRun" "")) "<br/><small>" (html--escape (get p "prodRunInterval" "")) "</small></td>"
+                             "<td class=\"zt-num\">" (html--escape (get p "stage0Ast" "")) "</td>"
+                             "<td>" (html--escape (get p "takeaway" "")) "</td></tr>"))
+                      (get hot "pipelines" [])))
+               "</tbody></table></div>\n"
+               "<h3 class=\"bench-subhead\">Stage-0 AST 微基准参考（含 Reader，非生产 VM 路径）</h3>\n"
+               "<div class=\"table-wrap\"><table class=\"dl-table bench-table\">"
+               "<thead><tr><th>Criterion 项</th><th>中位耗时</th><th>置信区间</th><th>说明</th></tr></thead>"
+               "<tbody>"
+               (str-join "\n"
+                 (map (fn [m]
+                        (str "<tr><td><code>" (html--escape (get m "name" "")) "</code></td>"
+                             "<td class=\"zt-num\"><strong>" (html--escape (get m "median" "")) "</strong></td>"
+                             "<td class=\"zt-num\">" (html--escape (get m "interval" "")) "</td>"
+                             "<td>" (html--escape (get m "what" "")) "</td></tr>"))
+                      (get hot "microAst" [])))
+               "</tbody></table></div>\n"
+               "</section>\n"
+               "<section class=\"section\" id=\"capture-anchors\">\n"
+               "<div class=\"section-header\"><h2>4. 续体捕获成本锚（Criterion Release · capture_bench）</h2>"
+               "<p>" (html--escape (get cap "note" "")) "</p></div>\n"
+               "<div class=\"table-wrap\"><table class=\"dl-table bench-table\">"
+               "<thead><tr><th>调用栈深度</th><th>无捕获基线</th><th>宿主 pause 捕获</th><th>完整 call-cc 捕获</th><th>相对深度曲线（call-cc）</th></tr></thead>"
+               "<tbody>"
+               (str-join "\n" (map (fn [r] (funcall cap-tr r)) cap-rows))
+               "</tbody></table></div>\n"
+               "</section>\n"
+               "<section class=\"section\" id=\"perf-roadmap\">\n"
+               "<div class=\"section-header\"><h2>5. 瓶颈归因与性能优化路线（设计目标，待实测）</h2>"
+               "<p>以下为已定案架构针对上述实测瓶颈的优化方向，不属于当前已交付性能；每项落地后将同机复测更新。</p></div>\n"
+               "<div class=\"bench-roadmap-grid\">"
+               (str-join "\n"
+                 (map (fn [item]
+                        (str "<div class=\"bench-card\">"
+                             "<span class=\"fmap-chip fmap-chip-adr\">" (html--escape (get item "stage" "")) "</span>"
+                             "<h3>" (html--escape (get item "target" "")) "</h3>"
+                             "<p class=\"bench-card-desc\"><b>实测瓶颈：</b>" (html--escape (get item "bottleneck" "")) "</p>"
+                             "<p class=\"bench-card-desc\"><b>优化方案：</b>" (html--escape (get item "plan" "")) "</p>"
+                             "</div>"))
+                      perf-rd))
+               "</div>\n</section>\n"
+               "<section class=\"section section-tight\" id=\"reproduce\">\n"
+               "<div class=\"section-header\"><h2>复现命令与工具链版本</h2>"
+               "<p>测量合同与历史快照见仓库 <a href=\"https://github.com/use-zio/zio/blob/main/docs/plan/benchmarks.md\">docs/plan/benchmarks.md</a> 与 <a href=\"https://github.com/use-zio/zio/blob/main/benchmarks/README.md\">benchmarks/README.md</a>。</p></div>\n"
+               "<div class=\"bench-repro-grid\">\n"
+               "<div class=\"bench-card\"><h3>本机工具链</h3><ul class=\"bench-tc-list\">"
+               (str-join "" (map (fn [t] (str "<li><b>" (html--escape (get t "name" "")) "</b><span>" (html--escape (get t "version" "")) "</span></li>"))
+                                 (get meta "toolchains" [])))
+               "</ul></div>\n"
+               "<div class=\"bench-card\"><h3>复现命令</h3><pre class=\"bench-cmd\"><code>"
+               (html--escape (str-join "\n" (get meta "commands" [])))
+               "</code></pre><p class=\"section-link\" style=\"margin-top:12px\">查看特性实现进度 → <a href=\"/roadmap/\">特性地图与进度</a></p></div>\n"
+               "</div>\n</section>\n"
+               "</div>\n")]
+    (html--site-page "/benchmarks" (get ctx :build-info {}) "zh"
+                     "性能基准 — Zio"
+                     "Zio 执行性能 Release 实测基准：跨语言冷进程对照、热 VM 与编译分项、续体捕获锚与优化路线。"
+                     body site--base-scripts []
+                     (site--star-ctx ctx "/benchmarks/"))))
 
 ;; Agent 场景页（agent/index.astro 同形：三场景卡 + 训练区；scripts-agent 驱动）。
 (defn site--agent-page [ctx site]
@@ -1583,6 +1758,7 @@
                       (funcall cached "tool" tool-id (fn [] (site--tool-page ctx site tool-id))))))
                 (else nil)))
             ((and (= head "roadmap") (= n 1)) (funcall cached "page" "roadmap" (fn [] (site--roadmap-page ctx site))))
+            ((and (= head "benchmarks") (= n 1)) (funcall cached "page" "benchmarks" (fn [] (site--benchmarks-page ctx site))))
             ((and (= head "agent") (= n 1)) (funcall cached "page" "agent" (fn [] (site--agent-page ctx site))))
             ((and (= head "download") (= n 1)) (funcall cached "page" "download" (fn [] (site--download-page ctx site))))
             ((and (= head "playground") (= n 1)) (funcall cached "page" "playground" (fn [] (site--playground-page ctx))))

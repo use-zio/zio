@@ -26,13 +26,19 @@
 //!   named, and the context stays usable afterwards.
 
 pub mod interop;
+pub mod block;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rquickjs::{Context, Persistent, Runtime, Value as JsValue};
+use rquickjs::{
+    loader::{Loader, Resolver},
+    module::Declared,
+    Ctx, Context, Module, Object, Persistent, Runtime, Value as JsValue,
+};
 
 static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
 
@@ -118,6 +124,10 @@ pub struct Engine {
     runtime: Runtime,
     context_lock: Mutex<()>,
     slots: Mutex<HashMap<u64, Persistent<JsValue<'static>>>>,
+    /// Content-addressed block cache: the same validated parameter
+    /// signature and body compile exactly once per engine, and a
+    /// loaded artifact joins the same cache.
+    blocks: Mutex<HashMap<(Vec<String>, String), block::CompiledBlock>>,
     live: AtomicU64,
     deadline: Arc<Mutex<Option<Instant>>>,
     /// A host callback that failed since the last boundary crossing.
@@ -148,6 +158,7 @@ impl Engine {
             context,
             context_lock: Mutex::new(()),
             slots: Mutex::new(HashMap::new()),
+            blocks: Mutex::new(HashMap::new()),
             live: AtomicU64::new(0),
             deadline: Arc::new(Mutex::new(None)),
             callback_error: Arc::new(Mutex::new(None)),
@@ -250,10 +261,25 @@ impl Engine {
     pub fn is_live(&self, handle: Handle) -> bool {
         handle.engine == self.id
             && self
+
                 .slots
                 .lock()
                 .expect("slot map")
                 .contains_key(&handle.slot)
+    }
+
+    /// Whether a handle refers to a JS function — a callable slot —
+    /// rather than a plain object. A vendor export that RETURNS a
+    /// function crosses as a callable too, so a Zio caller can hold it
+    /// and call it, instead of receiving an opaque handle.
+    pub fn handle_is_function(&self, handle: Handle) -> Result<bool> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        context.with(|ctx| {
+            let ctx = &ctx;
+            let value = self.resolve(ctx, handle)?;
+            Ok(value.as_function().is_some())
+        })
     }
 
     /// Evaluate `source` and translate the result at the boundary.
@@ -387,6 +413,42 @@ impl Engine {
                     rquickjs::function::Rest(values),
                 ))
                 .map_err(|error| BoundaryError::new(format!("js call failed: {error}")))?;
+            self.take_callback_error()?;
+            self.outcome(ctx, returned)
+        })
+    }
+
+    /// Instantiate a constructor handle with `new` — the real QuickJS
+    /// construction path (prototype, `new.target`, the works), not a
+    /// plain call. A non-constructor handle is refused by name.
+    pub fn construct(&self, handle: Handle, args: &[JsArg]) -> Result<JsOutcome> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        context.with(|ctx| {
+            let ctx = &ctx;
+            let target = self.resolve(ctx, handle)?;
+            let function = target
+                .as_function()
+                .ok_or_else(|| BoundaryError::new("handle is not a JS constructor"))?
+                .clone();
+            if !function.is_constructor() {
+                return Err(BoundaryError::new("handle is not a JS constructor"));
+            }
+            // rquickjs 0.11 publishes no Value → Constructor conversion;
+            // the wrapper is `#[repr(transparent)]` over `Function`, so
+            // the conversion is sound by the documented repr guarantee.
+            let constructor: rquickjs::function::Constructor =
+                unsafe { std::mem::transmute(function) };
+            let mut call_args = rquickjs::function::Args::new(ctx.clone(), args.len());
+            for arg in args {
+                let value = arg.to_js(ctx)?;
+                call_args
+                    .push_arg(value)
+                    .map_err(|error| BoundaryError::new(format!("js argument refused: {error}")))?;
+            }
+            let returned: JsValue = constructor
+                .construct_args(call_args)
+                .map_err(|error| BoundaryError::new(format!("js construction failed: {error}")))?;
             self.take_callback_error()?;
             self.outcome(ctx, returned)
         })
@@ -533,6 +595,208 @@ impl Engine {
                 .set(name, callable)
                 .map_err(|error| BoundaryError::new(format!("cannot install {name}: {error}")))?;
             Ok(handle)
+        })
+    }
+}
+
+/// One export of a vendored ESM module, classified at load (ADR-087
+/// D4.3/D6): a function becomes a Zio callable, everything else crosses
+/// as a plain value exactly like any boundary outcome.
+pub enum VendorExport {
+    Function(Handle),
+    Value(JsOutcome),
+}
+
+/// The vendor realm's resolver: module names are package-root-relative
+/// keys of one verified snapshot, and import specifiers resolve only
+/// against that snapshot — never the filesystem. A bare specifier names
+/// an external dependency — refused by name, because a vendor closure
+/// is self-contained by contract; a `..` that climbs past the root is
+/// a containment refusal, not a pop off an empty path.
+struct VendorResolver {
+    files: Arc<BTreeMap<String, String>>,
+}
+
+impl Resolver for VendorResolver {
+    fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str) -> rquickjs::Result<String> {
+        if !name.starts_with('.') {
+            return Err(rquickjs::Error::new_resolving_message(
+                base,
+                name,
+                format!(
+                    "vendored bundle imports external dependency \"{name}\"; a vendor \
+                     closure is self-contained by contract"
+                ),
+            ));
+        }
+        let mut segments: Vec<&str> = base.split('/').collect();
+        segments.pop(); // the importing module's own file name
+        let mut outside = false;
+        for part in name.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if segments.pop().is_none() {
+                        outside = true;
+                    }
+                }
+                other => segments.push(other),
+            }
+        }
+        if outside {
+            return Err(rquickjs::Error::new_resolving_message(
+                base,
+                name,
+                format!("vendored import \"{name}\" resolves outside the package root"),
+            ));
+        }
+        let candidate = segments.join("/");
+        let candidates: Vec<String> =
+            if !candidate.is_empty() && Path::new(&candidate).extension().is_some() {
+                vec![candidate.clone()]
+            } else {
+                vec![
+                    format!("{candidate}.js"),
+                    format!("{candidate}.mjs"),
+                    format!("{candidate}/index.js"),
+                    format!("{candidate}/index.mjs"),
+                ]
+            };
+        for found in candidates {
+            if self.files.contains_key(&found) {
+                return Ok(found);
+            }
+        }
+        Err(rquickjs::Error::new_resolving_message(
+            base,
+            name,
+            format!("vendored module \"{name}\" not found inside the package root"),
+        ))
+    }
+}
+
+/// The vendor realm's loader: a resolved module name is a key of the
+/// verified snapshot; its source is served from the snapshot, never
+/// from the disk.
+struct VendorLoader {
+    files: Arc<BTreeMap<String, String>>,
+}
+
+impl Loader for VendorLoader {
+    fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Module<'js, Declared>> {
+        let source = self.files.get(name).ok_or_else(|| {
+            rquickjs::Error::new_loading_message(
+                name,
+                format!("vendored module {name} is not in the verified package snapshot"),
+            )
+        })?;
+        Module::declare(ctx.clone(), name, source.as_bytes())
+    }
+}
+
+
+impl Engine {
+    /// A vendor realm: a QuickJS realm whose module loader resolves
+    /// imports only inside the one materialized vendor package root —
+    /// the engine-compatible execution shape for a locked vendored ESM
+    /// artifact (ADR-087 D4.3/D6). One package, one realm: packages
+    /// cannot reach each other and the loader cannot be widened later.
+    pub fn with_vendor_snapshot(files: BTreeMap<String, String>) -> Result<Self> {
+        let engine = Engine::new()?;
+        let files = Arc::new(files);
+        engine
+            .runtime
+            .set_loader(VendorResolver { files: files.clone() }, VendorLoader { files });
+        Ok(engine)
+    }
+
+    /// Evaluate one vendored ESM entry and return its module namespace
+    /// as a handle. Pending jobs are pumped so the module body settles;
+    /// a module that never settles (top-level await over a pending
+    /// promise) is refused by name rather than half-loaded.
+    pub fn load_vendor_entry(&self, entry: &str, source: &str) -> Result<Handle> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        let name = entry.to_string();
+        let source = source.as_bytes().to_vec();
+        let (handle, promise_slot) = context.with(|ctx| {
+            let ctx = &ctx;
+            let module = Module::declare(ctx.clone(), name, source)
+                .map_err(|error| {
+                    BoundaryError::new(format!("vendored entry failed to declare: {error}"))
+                })?;
+            let (module, promise) = module.eval().map_err(|error| {
+                BoundaryError::new(format!("vendored module failed: {error}"))
+            })?;
+            let namespace: Object = module.namespace().map_err(|error| {
+                BoundaryError::new(format!("vendored module namespace: {error}"))
+            })?;
+            let handle = self.intern(ctx, JsValue::from_object(namespace));
+            // The promise is interned only to observe settledness; its
+            // slot is dropped once the state has been read.
+            let promise_handle = self.intern(ctx, JsValue::from_promise(promise));
+            Ok((handle, promise_handle.slot))
+        })?;
+        // Pending jobs are pumped outside the context borrow: the job
+        // executor takes the runtime wrapper lock that `context.with`
+        // is already holding, so pumping inside would self-deadlock.
+        while self
+            .runtime
+            .execute_pending_job()
+            .map_err(|error| BoundaryError::new(format!("vendored module job: {error}")))?
+        {}
+        let settled = context.with(|ctx| {
+            let ctx = &ctx;
+            let value = self.resolve(ctx, Handle {
+                engine: self.id,
+                slot: promise_slot,
+            })?;
+            let settled = matches!(
+                value.as_promise().map(|promise| promise.state()),
+                Some(rquickjs::promise::PromiseState::Resolved)
+            );
+            self.slots.lock().expect("slot map").remove(&promise_slot);
+            Ok(settled)
+        })?;
+        if !settled {
+            return Err(BoundaryError::new(
+                "vendored module entry did not finish evaluating; \
+                 a vendor entry must settle synchronously",
+            ));
+        }
+        Ok(handle)
+    }
+
+    /// Enumerate a vendored module namespace: every export name, its
+    /// value classified as a function handle or a boundary outcome.
+    pub fn vendor_exports(&self, namespace: Handle) -> Result<Vec<(String, VendorExport)>> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        context.with(|ctx| {
+            let ctx = &ctx;
+            let ns_value = self.resolve(ctx, namespace)?;
+            let object = ns_value
+                .as_object()
+                .ok_or_else(|| BoundaryError::new("vendored module namespace is not an object"))?
+                .clone();
+            let names: Vec<String> = object
+                .keys::<String>()
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|error| {
+                    BoundaryError::new(format!("cannot read vendor export names: {error}"))
+                })?;
+            let mut exports = Vec::with_capacity(names.len());
+            for name in names {
+                let value: JsValue = object.get(&name).map_err(|error| {
+                    BoundaryError::new(format!("cannot read vendor export {name}: {error}"))
+                })?;
+                if value.as_function().is_some() {
+                    exports.push((name, VendorExport::Function(self.intern(ctx, value))));
+                } else {
+                    exports.push((name, VendorExport::Value(self.outcome(ctx, value)?)));
+                }
+            }
+            Ok(exports)
         })
     }
 }

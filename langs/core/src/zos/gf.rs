@@ -2,7 +2,11 @@ use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
 use crate::value::Value;
 use crate::zos::class::is_subclass_of_name;
+use crate::zos::layer::ActiveLayers;
 use crate::zos::object::ClassRef;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The qualifier of a method in a generic function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +54,21 @@ pub enum Specializer {
 pub struct GenericFunction {
     pub name: String,
     methods: std::cell::RefCell<Vec<Gc<Method>>>,
+    /// ADR-089 决定 2: layer-scoped methods, keyed by the layer's
+    /// interned id. A layer registration never touches the base table
+    /// above (基础 GF 隔离) — it adds one source ahead of it.
+    layer_methods: std::cell::RefCell<HashMap<u32, Vec<Gc<Method>>>>,
     pub lambda_list: Vec<String>,
-    // Dispatch cache: sequence of hashed argument class names → methods list
-    dispatch_cache: std::cell::RefCell<std::collections::HashMap<Vec<u64>, Vec<Gc<Method>>>>,
+    /// Dispatch plans keyed by a content hash of the argument classes.
+    /// Collisions are resolved by exact snapshot comparison, so the
+    /// cache can never decide a result (zos-spec: 缓存命中与否不得
+    /// 决定结果).
+    dispatch_cache: std::cell::RefCell<HashMap<u64, Vec<CacheEntry>>>,
+    /// ADR-089: the monotonic dispatch invalidation epoch
+    /// (`gf_dispatch_epoch`). Every base or layer method registration
+    /// bumps it and the fast-path key consumes it, so a stale plan can
+    /// never be served after a method set change.
+    epoch: Cell<u64>,
     /// The documentation attached to this definition (ADR-080). A generic
     /// function's doc is the *general contract*: the convention that
     /// holds for all of its methods. Method docs stay with their
@@ -60,10 +76,91 @@ pub struct GenericFunction {
     pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
 }
 
+/// One cached dispatch plan. The validity check is EXACT and by value:
+/// layer-set id, epoch, and the per-argument (class name, CPL contents)
+/// snapshot. Never by object identity — builtin classes are minted per
+/// lookup, so a pointer comparison would never hit.
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    layer_set: u32,
+    epoch: u64,
+    snapshot: Vec<(String, Vec<String>)>,
+    plan: Rc<DispatchResult>,
+}
+
+/// Trace the plan's method handles. The plan is an `Rc` (a plain
+/// reference-counted cache value), so it carries no `Trace` impl of its
+/// own — the collector must still see through it to the method bodies.
+fn trace_plan(plan: &DispatchResult, visit: &mut dyn FnMut(usize)) {
+    for method in plan
+        .around
+        .iter()
+        .chain(plan.before.iter())
+        .chain(plan.primary.iter())
+        .chain(plan.after.iter())
+    {
+        method.trace(visit);
+    }
+}
+
+unsafe impl Trace for CacheEntry {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.snapshot.trace(visit);
+        trace_plan(&self.plan, visit);
+    }
+}
+
+impl CacheEntry {
+    fn snapshot(arg_classes: &[ClassRef]) -> Vec<(String, Vec<String>)> {
+        arg_classes
+            .iter()
+            .map(|class| (class.name.clone(), class.cpl.clone()))
+            .collect()
+    }
+
+    /// The validity comparison — the hot path. Allocates nothing.
+    fn matches(&self, layer_set: u32, epoch: u64, arg_classes: &[ClassRef]) -> bool {
+        self.layer_set == layer_set
+            && self.epoch == epoch
+            && self.snapshot.len() == arg_classes.len()
+            && self
+                .snapshot
+                .iter()
+                .zip(arg_classes)
+                .all(|((name, cpl), class)| *name == class.name && *cpl == class.cpl)
+    }
+}
+
 unsafe impl Trace for GenericFunction {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.methods.trace(visit);
-        self.dispatch_cache.trace(visit);
+        for methods in self.layer_methods.borrow().values() {
+            methods.trace(visit);
+        }
+        for entries in self.dispatch_cache.borrow().values() {
+            for entry in entries {
+                entry.trace(visit);
+            }
+        }
+    }
+}
+
+/// One dispatch source: the base method table or one layer's table.
+#[derive(Debug)]
+enum Source {
+    Base,
+    Layer(u32),
+}
+
+impl Source {
+    fn display(&self) -> String {
+        match self {
+            Source::Base => String::from("the base method table"),
+            Source::Layer(id) => match crate::zos::layer::layer_name(*id) {
+                Some(name) => format!("layer {name}"),
+                None => format!("layer #{id}"),
+            },
+        }
     }
 }
 
@@ -72,15 +169,50 @@ impl GenericFunction {
         GenericFunction {
             name,
             methods: std::cell::RefCell::new(Vec::new()),
+            layer_methods: std::cell::RefCell::new(HashMap::new()),
             lambda_list,
-            dispatch_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            dispatch_cache: std::cell::RefCell::new(HashMap::new()),
+            epoch: Cell::new(0),
             doc: std::cell::RefCell::new(None),
         }
     }
 
-    /// Add a method to this GF and invalidate the cache.
+    /// Add a base method and invalidate every cached plan.
     pub fn add_method(&self, method: Gc<Method>) {
         self.methods.borrow_mut().push(method);
+        self.invalidate();
+    }
+
+    /// ADR-089 决定 2: hang a specialized method into a layer's own
+    /// table for this generic function. The base method table is not
+    /// modified; the dispatch epoch still advances because the *effective*
+    /// method set of every call under that layer changes.
+    pub fn add_layer_method(&self, layer_id: u32, method: Gc<Method>) {
+        self.layer_methods
+            .borrow_mut()
+            .entry(layer_id)
+            .or_default()
+            .push(method);
+        self.invalidate();
+    }
+
+    /// The layer methods registered for one layer, definition order.
+    pub fn layer_methods(&self, layer_id: u32) -> Vec<Gc<Method>> {
+        self.layer_methods
+            .borrow()
+            .get(&layer_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The current dispatch epoch — the fast-path key's invalidation
+    /// half (ADR-089: `(active_layer_id, gf_dispatch_epoch, class …)`).
+    pub fn dispatch_epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    fn invalidate(&self) {
+        self.epoch.set(self.epoch.get() + 1);
         self.dispatch_cache.borrow_mut().clear();
     }
 
@@ -167,89 +299,249 @@ impl GenericFunction {
         methods.sort_by(|a, b| self.cpl_compare(a, b, arg_classes));
     }
 
-    /// Build a cache key from argument class precedence lists.
-    ///
-    /// Dispatch semantics are a pure function of each argument's CPL:
-    /// applicability (`is_subclass_of_name`) and specificity ordering
-    /// (`spec_pos_in_cpl`) both read only the precedence list. Deriving the
-    /// key from CPL CONTENTS (not just the name) is what keeps a redefined
-    /// class from being served another revision's cached methods — old
-    /// instances hold the old class object (old CPL), new instances the
-    /// new one, and ADR-013 requires every class change that affects
-    /// applicable methods to enter cache validity (zos-spec 泛型函数: 缓存
-    /// 命中与否不得决定结果).
-    fn cache_key(&self, arg_classes: &[ClassRef]) -> Vec<u64> {
-        arg_classes
-            .iter()
-            .map(|c| {
-                // cpl[0] is the class itself; the fold mixes in every
-                // ancestor name plus the list length (separates [A] from
-                // [A, A'] prefixes).
-                let mut h = c.cpl.len() as u64;
-                for name in &c.cpl {
-                    h = h.wrapping_mul(33).wrapping_add(simple_hash(name));
-                }
-                h
-            })
-            .collect()
-    }
-    /// Dispatch: find and sort applicable methods, return by qualifier.
-    /// Two applicable methods with identical specializers can only be
-    /// ordered by registration sequence — that is an ambiguity (zos-spec:
-    /// 不能让方法注册顺序决定结果), reported as an error per qualifier
-    /// group where methods actually compete for selection.
-    pub fn dispatch(&self, arg_classes: &[ClassRef]) -> Result<DispatchResult, EvalError> {
-        let key = self.cache_key(arg_classes);
-
-        // Check cache first (separate lookup from insert to avoid borrow conflict)
-        if !self.dispatch_cache.borrow().contains_key(&key) {
-            let methods = self.find_applicable_methods(arg_classes);
-            self.dispatch_cache
-                .borrow_mut()
-                .insert(key.clone(), methods);
+    /// Per-argument content hash: class name plus the full CPL contents —
+    /// the same inputs the former key vector hashed, folded into one
+    /// `u64` so the hot path never allocates a key. Dispatch semantics
+    /// are a pure function of each argument's CPL: applicability
+    /// (`is_subclass_of_name`) and specificity ordering
+    /// (`spec_pos_in_cpl`) both read only the precedence list. Deriving
+    /// validity from CPL CONTENTS (not just the name) is what keeps a
+    /// redefined class from being served another revision's cached
+    /// methods (zos-spec 泛型函数: 缓存命中与否不得决定结果); the
+    /// exact comparison is the entry snapshot, so the hash only narrows
+    /// the bucket and can never decide a result.
+    fn class_cpl_hash(class: &ClassRef) -> u64 {
+        // cpl[0] is the class itself; the fold mixes in every ancestor
+        // name plus the list length (separates [A] from [A, A'] prefixes).
+        let mut h = class.cpl.len() as u64;
+        for name in &class.cpl {
+            h = h.wrapping_mul(33).wrapping_add(simple_hash(name));
         }
+        h
+    }
 
-        let methods = self.dispatch_cache.borrow().get(&key).unwrap().clone();
+    fn dispatch_hash(arg_classes: &[ClassRef], layer_set: u32, epoch: u64) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for word in [layer_set as u64, epoch, arg_classes.len() as u64] {
+            h = h.wrapping_mul(0x100_0000_01b3).wrapping_add(word);
+        }
+        for class in arg_classes {
+            h = h
+                .wrapping_mul(0x100_0000_01b3)
+                .wrapping_add(Self::class_cpl_hash(class));
+        }
+        h
+    }
 
-        let mut around = Vec::new();
-        let mut before = Vec::new();
-        let mut primary = Vec::new();
-        let mut after = Vec::new();
 
-        for m in methods.iter() {
-            match m.qualifier {
-                MethodQualifier::Around => around.push(m.clone()),
-                MethodQualifier::Before => before.push(m.clone()),
-                MethodQualifier::Primary => primary.push(m.clone()),
-                MethodQualifier::After => after.push(m.clone()),
+    /// The dispatch sources in priority order: every active layer that
+    /// has methods for this GF (its inherited supers already expanded
+    /// into the order), then the base method table. A layer registration
+    /// never merges into the base table — the base is the LAST source,
+    /// reachable behind the layer through `call-next-method` (基础 GF
+    /// 隔离).
+    fn dispatch_sources(
+        &self,
+        layers: Option<&ActiveLayers>,
+    ) -> Vec<(Source, Vec<Gc<Method>>)> {
+        let mut sources = Vec::new();
+        if let Some(layers) = layers {
+            let table = self.layer_methods.borrow();
+            for id in &layers.order {
+                if let Some(methods) = table.get(id) {
+                    sources.push((Source::Layer(*id), methods.clone()));
+                }
             }
         }
+        sources.push((Source::Base, self.methods.borrow().clone()));
+        sources
+    }
 
-        // Within a qualifier group every method is selected together, so
-        // equal-specificity members have no ordering authority but the
-        // registration sequence — reject instead of silently picking.
-        for (label, group) in [
-            ("around", &around),
-            ("before", &before),
-            ("primary", &primary),
-            ("after", &after),
-        ] {
-            for pair in group.windows(2) {
-                if self.cpl_compare(&pair[0], &pair[1], arg_classes) == std::cmp::Ordering::Equal {
+    /// One qualifier group of the effective method set: for every source
+    /// in priority order, take its applicable methods CPL-ordered within
+    /// that source. Two equally specific methods INSIDE one source have
+    /// no ordering authority but the registration sequence — rejected
+    /// (zos-spec: 不能让方法注册顺序决定结果). Across sources the
+    /// earlier (higher-priority) source wins outright: that is the layer
+    /// override, and the overridden source stays reachable behind it
+    /// through `call-next-method` (向后优先).
+    ///
+    /// Returns the selected methods plus the read-only explanation trail
+    /// `(source display, specializer names)` per selected method.
+    fn plan_group(
+        &self,
+        sources: &[(Source, Vec<Gc<Method>>)],
+        arg_classes: &[ClassRef],
+        qualifier: MethodQualifier,
+        label: &str,
+    ) -> Result<(Vec<Gc<Method>>, Vec<(String, Vec<String>)>), EvalError> {
+        let mut group = Vec::new();
+        let mut trail = Vec::new();
+        for (source, methods) in sources {
+            let mut applicable: Vec<Gc<Method>> = methods
+                .iter()
+                .filter(|m| m.qualifier == qualifier && self.method_applies(m, arg_classes))
+                .cloned()
+                .collect();
+            self.sort_by_cpl(&mut applicable, arg_classes);
+            for pair in applicable.windows(2) {
+                if self.cpl_compare(&pair[0], &pair[1], arg_classes)
+                    == std::cmp::Ordering::Equal
+                {
                     return Err(EvalError::custom(format!(
-                        "ambiguous applicable methods for {}: two {} methods have identical specializers and cannot be ordered without registration sequence",
-                        self.name, label
+                        "ambiguous applicable methods for {}: two {} methods have identical specializers and cannot be ordered without registration sequence (in {})",
+                        self.name,
+                        label,
+                        source.display()
                     )));
                 }
             }
+            for method in applicable {
+                trail.push((
+                    source.display(),
+                    method
+                        .specializers
+                        .iter()
+                        .map(|s| match s {
+                            Specializer::T => String::from("t"),
+                            Specializer::Exact(name) => name.clone(),
+                        })
+                        .collect(),
+                ));
+                group.push(method);
+            }
         }
+        Ok((group, trail))
+    }
 
+    fn plan_groups(
+        &self,
+        sources: &[(Source, Vec<Gc<Method>>)],
+        arg_classes: &[ClassRef],
+    ) -> Result<DispatchResult, EvalError> {
+        let (around, _) =
+            self.plan_group(sources, arg_classes, MethodQualifier::Around, "around")?;
+        let (before, _) =
+            self.plan_group(sources, arg_classes, MethodQualifier::Before, "before")?;
+        let (primary, _) =
+            self.plan_group(sources, arg_classes, MethodQualifier::Primary, "primary")?;
+        let (after, _) =
+            self.plan_group(sources, arg_classes, MethodQualifier::After, "after")?;
         Ok(DispatchResult {
             around,
             before,
             primary,
             after,
         })
+    }
+
+    /// Dispatch: compute the effective method set under the active
+    /// layer snapshot and return the plan by qualifier.
+    ///
+    /// The layer-free path (`layers` empty) costs one zero comparison
+    /// upstream and, on a warm cache, one content-hash computation plus
+    /// one exact snapshot comparison — no allocation, no layer frames,
+    /// no interning: the plan returns as an `Rc` (a reference-count
+    /// clone, not a method-list copy).
+    pub fn dispatch(
+        &self,
+        arg_classes: &[ClassRef],
+        layers: Option<&ActiveLayers>,
+    ) -> Result<Rc<DispatchResult>, EvalError> {
+        let layer_set = layers.map_or(0, |layers| layers.id);
+        let epoch = self.epoch.get();
+        let hash = Self::dispatch_hash(arg_classes, layer_set, epoch);
+
+        // Separate lookup from insert to avoid a borrow conflict. A
+        // hash collision falls through to a re-plan, and the exact
+        // `matches` comparison decides validity — the hash can never
+        // decide a result.
+        {
+            let cache = self.dispatch_cache.borrow();
+            if let Some(entries) = cache.get(&hash) {
+                for entry in entries {
+                    if entry.matches(layer_set, epoch, arg_classes) {
+                        return Ok(Rc::clone(&entry.plan));
+                    }
+                }
+            }
+        }
+
+        let sources = self.dispatch_sources(layers);
+        let result = Rc::new(self.plan_groups(&sources, arg_classes)?);
+        self.dispatch_cache
+            .borrow_mut()
+            .entry(hash)
+            .or_default()
+            .push(CacheEntry {
+                layer_set,
+                epoch,
+                snapshot: CacheEntry::snapshot(arg_classes),
+                plan: Rc::clone(&result),
+            });
+        Ok(result)
+    }
+
+    /// ADR-089 决定 2 可观测性: the read-only dispatch explanation.
+    /// Runs the same source/applicability/ordering computation as
+    /// `dispatch` but executes no method body.
+    pub fn explain(
+        &self,
+        arg_classes: &[ClassRef],
+        layers: Option<&ActiveLayers>,
+    ) -> Result<Value, EvalError> {
+        let sources = self.dispatch_sources(layers);
+        let mut map = im::HashMap::new();
+        map.insert(
+            Value::Keyword("gf".into()),
+            Value::String(self.name.clone()),
+        );
+        let layer_names: Vec<Value> = sources
+            .iter()
+            .filter_map(|(source, _)| match source {
+                Source::Layer(id) => Some(Value::String(
+                    crate::zos::layer::layer_name(*id)
+                        .unwrap_or_else(|| format!("layer#{id}")),
+                )),
+                Source::Base => None,
+            })
+            .collect();
+        map.insert(
+            Value::Keyword("layers".into()),
+            Value::Vector(std::sync::Arc::new(layer_names.into())),
+        );
+        for (keyword, qualifier, label) in [
+            ("around", MethodQualifier::Around, "around"),
+            ("before", MethodQualifier::Before, "before"),
+            ("primary", MethodQualifier::Primary, "primary"),
+            ("after", MethodQualifier::After, "after"),
+        ] {
+            let (_, trail) =
+                self.plan_group(&sources, arg_classes, qualifier, label)?;
+            let entries: Vec<Value> = trail
+                .into_iter()
+                .map(|(source, specializers)| {
+                    let mut entry = im::HashMap::new();
+                    entry.insert(Value::Keyword("source".into()), Value::String(source));
+                    entry.insert(
+                        Value::Keyword("specializers".into()),
+                        Value::Vector(std::sync::Arc::new(
+                            specializers
+                                .into_iter()
+                                .map(Value::String)
+                                .collect::<Vec<_>>()
+                                .into(),
+                        )),
+                    );
+                    Value::Map(entry)
+                })
+                .collect();
+            map.insert(
+                Value::Keyword(keyword.into()),
+                Value::Vector(std::sync::Arc::new(entries.into())),
+            );
+        }
+        Ok(Value::Map(map))
     }
 }
 
@@ -284,6 +576,8 @@ mod tests {
             slots: vec![],
             cpl: vec!["TObject".into()],
             doc: Default::default(),
+            shared: Default::default(),
+            metaclass: Default::default(),
         });
         let int_cls = Gc::new(Class {
             version: None,
@@ -292,6 +586,8 @@ mod tests {
             slots: vec![],
             cpl: vec!["Integer".into(), "TObject".into()],
             doc: Default::default(),
+            shared: Default::default(),
+            metaclass: Default::default(),
         });
         let str_cls = Gc::new(Class {
             version: None,
@@ -300,6 +596,8 @@ mod tests {
             slots: vec![],
             cpl: vec!["String".into(), "TObject".into()],
             doc: Default::default(),
+            shared: Default::default(),
+            metaclass: Default::default(),
         });
 
         let gf = GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
@@ -325,13 +623,16 @@ mod tests {
         gf.add_method(m1.clone());
 
         let res = gf
-            .dispatch(&[int_cls.clone(), int_cls.clone(), int_cls.clone()])
+            .dispatch(
+                &[int_cls.clone(), int_cls.clone(), int_cls.clone()],
+                None,
+            )
             .expect("single applicable method");
         assert_eq!(res.primary.len(), 1);
 
         // Differs at 3rd arg: String instead of Integer -> no match
         let res2 = gf
-            .dispatch(&[int_cls.clone(), int_cls.clone(), str_cls.clone()])
+            .dispatch(&[int_cls.clone(), int_cls.clone(), str_cls.clone()], None)
             .expect("empty dispatch is not an error");
         assert_eq!(res2.primary.len(), 0);
     }
@@ -354,6 +655,8 @@ impl GFObject {
             header: crate::zos::object::ObjectHeader {
                 class: Gc::new(crate::zos::object::Class {
                     version: None,
+                    shared: Default::default(),
+                    metaclass: Default::default(),
                     doc: Default::default(),
                     name: "GenericFunction".into(),
                     superclasses: Vec::new(),
@@ -361,7 +664,11 @@ impl GFObject {
                     cpl: vec!["GenericFunction".into()],
                 }),
                 flags: crate::zos::object::ObjectFlags::MUTABLE,
-                identity: None,
+                // ADR-087 决定 3: a generic function is an object with
+                // its own identity — `identity: None` made every
+                // generic function collide with every other one.
+                identity: Some(crate::value::next_object_identity()),
+                persistent_id: None,
             },
             gf: Gc::new(gf),
         }

@@ -127,17 +127,20 @@ fn three_element_catch_matches_typed_conditions() {
 fn catch_with_a_binding_name_in_the_type_position_is_rejected() {
     // The audit's trap: `(catch e body...)` put the binding name in the
     // type position, where it could never match — the handler was dead
-    // code and the error propagated uncaught. Now a typed error at parse
-    // time, naming the known condition types and the three-element shape.
+    // code and the error propagated uncaught. ADR-087 决定 2: the name is
+    // now a CLASS selector resolved as an ordinary value BEFORE the
+    // protected body. `e` exists only in the function slot (the Euler
+    // constant), so its value resolution fails with the ADR-044 function
+    // hint — before the body runs, on both faces.
     let error =
         bootstrap_eval("catch-trap", r#"(try (error "boom") (catch e :never))"#).unwrap_err();
     assert!(
-        error.contains("unknown condition type `e` in catch"),
+        error.contains("unbound variable: e"),
         "{error}"
     );
     assert!(
-        error.contains("(catch <type> <binding> body...)"),
-        "the rejection must hint at the binding shape: {error}"
+        error.contains("names a function"),
+        "the value read of a function-slot name keeps the #'e hint: {error}"
     );
 }
 

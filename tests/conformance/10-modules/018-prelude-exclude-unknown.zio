@@ -1,0 +1,3 @@
+;; ADR-087 prelude 定制：排除表对已发布的 prelude 导出面校验——
+;; 面上不存在的名字是类型化错误，不是静默空操作。
+(module m/t (prelude :exclude [no-such-prelude-binding]) (export [f]) (defn f [] 1))

@@ -15,6 +15,9 @@ use zio_core::error::EvalError;
 use zio_core::interpreter;
 use zio_core::value::Value;
 
+#[path = "face_support.rs"]
+mod face_support;
+
 #[derive(Debug, Clone, Copy)]
 enum Face {
     Ast,
@@ -44,7 +47,9 @@ fn value(source: &str) -> Value {
             .unwrap_or_else(|error| panic!("{face:?}: {source} failed: {error}"));
         match &result {
             None => result = Some(value),
-            Some(first) => assert_eq!(first, &value, "{face:?}: {source}"),
+            Some(first) => {
+                face_support::assert_same_observation(first, &value, &format!("{face:?}: {source}"))
+            }
         }
     }
     result.expect("at least one face")
@@ -228,4 +233,194 @@ fn the_builtin_surface_has_no_open_extension_point() {
         "a built-in native is not an open extension point: {message}"
     );
     assert_eq!(category("(defmethod map ((x Integer)) :x)"), "type-error");
+}
+// ── ADR-089: the metaclass closure ─────────────────────────────────
+
+#[test]
+fn standard_class_is_its_own_class() {
+    // 元对象闭环的底：StandardClass 自身为自身的类。
+    let v = value("(eq? (class-of StandardClass) StandardClass)");
+    assert_eq!(
+        v,
+        Value::Boolean(true),
+        "the meta bottom closes on itself"
+    );
+}
+
+#[test]
+fn an_ordinary_class_is_an_instance_of_the_standard_metaclass() {
+    // 普通类的元类是 canonical StandardClass，且 (class-of …) 返回的
+    // 就是程序里 StandardClass 名字绑定的那个对象（真实、稳定）。
+    let v = value("(defclass Point () ()) (eq? (class-of Point) StandardClass)");
+    assert_eq!(v, Value::Boolean(true));
+}
+
+#[test]
+fn the_legacy_class_surface_is_unchanged_for_instances() {
+    // 实例路径保持 legacy：(class-of instance) 仍是类名 symbol，
+    // 构造/槽读取不受元对象层影响。
+    let v = value(
+        "(defclass Point () ((x :initarg :x)))\n\
+         [(class-of (make-instance Point :x 5)) (class-of \"hi\")]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Symbol("Point".into())),
+        "an instance still reports its class NAME"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Symbol("String".into())),
+        "built-in values keep the legacy reflection"
+    );
+}
+
+#[test]
+fn generic_dispatch_on_a_class_object_goes_through_its_metaclass() {
+    // 类对象作为泛型参数时分派到它的元类：用户元类方法比标准方法更特
+    // 殊（CPL 序），这正是元类定制的真实类协议用途。
+    let v = value(
+        "(defclass MC (StandardClass) ())\n\
+         (defclass Foo () () (:metaclass MC))\n\
+         (defclass Plain () ())\n\
+         (defgeneric meta-of (c))\n\
+         (defmethod meta-of ((c StandardClass)) :standard)\n\
+         (defmethod meta-of ((c MC)) :custom)\n\
+         [(meta-of Foo) (meta-of Plain)]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&kw("custom")),
+        "the class defined with (:metaclass MC) dispatches to the MC method"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&kw("standard")),
+        "a plain class still dispatches to the standard method"
+    );
+}
+
+#[test]
+fn a_metaclass_can_reject_a_superclass_at_definition_time() {
+    // validate-superclass 拒绝：定义期 typed error，类从未存在。
+    // AMOP 语义：两个参数都是类对象，分派走各自的元类——所以对普通
+    // 超类的元类（StandardClass）特化，在体内按类名裁决。
+    let message = error(
+        "(defclass Primitive () ())\n\
+         (defclass Guarded (StandardClass) ())\n\
+         (defmethod validate-superclass ((c Guarded) (s StandardClass))\n\
+           (not (eq? (class-name s) 'Primitive)))\n\
+         (defclass Bad (Primitive) () (:metaclass Guarded))",
+    );
+    assert!(
+        message.contains("validate-superclass rejected"),
+        "the rejection names the hook, not a generic failure: {message}"
+    );
+}
+
+#[test]
+fn a_rejected_transaction_keeps_the_old_revision_in_effect() {
+    // AMOP 分派：超类参数按其元类（StandardClass）特化，体内按类名拒绝。
+    // 失效/回滚：update-class 被元类拒绝后旧 revision 原样生效，
+    // 实例不受影响；随后一次被接受的 update 正常提交。
+    let v = value(
+        "(defclass Shape () ())\n\
+         (defclass Primitive () ())\n\
+         (defclass Guarded (StandardClass) ())\n\
+         (defclass Widget (Shape) () (:metaclass Guarded))\n\
+         (defmethod validate-superclass ((c Guarded) (s StandardClass))
+           (not (eq? (class-name s) 'Primitive)))
+         (def instance (make-instance Widget))\n\
+         (def rejected\n           (try (update-class Widget (Shape Primitive) () {})\n\
+             (catch any e :rejected)))\n\
+         [(is-a instance Shape) rejected]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Boolean(true)),
+        "the old revision still governs existing instances"
+    );
+    assert_eq!(items.iter().nth(1), Some(&kw("rejected")));
+}
+
+#[test]
+fn a_rejected_transaction_does_not_consume_a_revision_number() {
+    // AMOP 分派：超类参数按其元类特化，体内按类名拒绝。
+    // ADR-068 决定 1 事务性：被拒事务不耗版本号——旧实例保持旧值，
+    // 之后被接受的 update 提交为紧接着的下一个 revision。
+    let v = value(
+        "(defclass Forbidden () ())\n\
+         (defclass Guarded (StandardClass) ())\n\
+         (defmethod validate-superclass ((c Guarded) (s StandardClass))
+           (not (eq? (class-name s) 'Forbidden)))
+         (defclass C () ((x :init 1)) (:metaclass Guarded))\n\
+         (def old (make-instance C))
+         (def rejected\n           (try (update-class C (Forbidden) ((x :init 2)) {})\n\
+             (catch any e :rejected)))\n\
+         (update-class C () ((x :init 2)) {})\n\
+         [(slot-value old :x) (slot-value (make-instance C) :x) rejected]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(1)),
+        "the rejected transaction changed nothing for existing instances"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(2)),
+        "the next accepted transaction commits normally"
+    );
+    assert_eq!(items.iter().nth(2), Some(&kw("rejected")));
+}
+
+#[test]
+fn a_redefinition_cannot_swap_the_metaclass() {
+    // 元类是类身份的一部分：重定义不能换元类，旧 revision 原样生效。
+    let message = error(
+        "(defclass MC (StandardClass) ())\n\
+         (defclass Other (StandardClass) ())\n\
+         (defclass W () () (:metaclass MC))\n\
+         (defclass W () () (:metaclass Other))",
+    );
+    assert!(
+        message.contains("cannot change the metaclass"),
+        "the swap is named as such: {message}"
+    );
+}
+
+#[test]
+fn an_explicit_standard_metaclass_is_accepted() {
+    // 显式 (:metaclass StandardClass) 与默认等价——首次定义与重定义都接受。
+    let v = value(
+        "(defclass P () ())\n\
+         (defclass P () () (:metaclass StandardClass))\n\
+         (eq? (class-of P) StandardClass)",
+    );
+    assert_eq!(v, Value::Boolean(true));
+}
+
+#[test]
+fn a_metaclass_option_must_name_a_class_object() {
+    let message = error("(defclass X () () (:metaclass not-a-class))");
+    assert!(
+        message.contains("metaclass not found"),
+        "an unbound metaclass name is named: {message}"
+    );
+    let message = error("(defclass X () () (:metaclass 42))");
+    assert!(
+        message.contains("names a class"),
+        "a non-symbol metaclass is rejected at parse: {message}"
+    );
 }

@@ -137,6 +137,9 @@ function rehypeZioDoc({ headings }) {
       if (tag !== 'pre') return;
       const code = node.children?.find((c) => c.type === 'element' && c.tagName === 'code');
       if (!code) return;
+      // uniorg-rehype 把 src-block 的 hProperties 同时透给 pre 与内层 code；
+      // 标记只留在 pre 上（运行器按 pre.closest 查询，code 上是冗余噪声）。
+      delete code.properties?.['data-zio-no-exec'];
       const classes = code.properties?.className ?? [];
       const lang = classes.map((c) => String(c).replace(/^language-/, '')).find(Boolean);
       if (!lang) return;
@@ -145,6 +148,40 @@ function rehypeZioDoc({ headings }) {
       if (['zio', 'lisp', 'clojure'].includes(lang)) {
         node.properties['data-zio-block'] = '';
       }
+    });
+  };
+}
+
+// Org babel 头部参数（uniorg 把 src-block 的参数串原样放在 `parameters`）里
+// 只挑出 `:eval`：`:eval no` / `:eval never` 是作者标记「此块不求值」，转成
+// `data-zio-no-exec` 交站点运行器跳过（doc-execution.ts 与 zio-blocks.ts 均
+// 遵守该属性，此前一直没有生产者）；`:eval never-export`（Org 语义：求值但不
+// 导出结果）在这里约定为「已发布站点中的静态代码块」——浏览器会话跑不了该块
+// （如文件模块需要文件宿主），但 CLI 契约 runner（org_syntax_contract.rs 的
+// header_eval_disabled 只认 never/no）仍实跑它；其余参数（:results/:session/…）
+// 不进页面。
+function paramValue(parameters, name) {
+  const tokens = String(parameters ?? '').split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] !== `:${name}`) continue;
+    const next = tokens[i + 1];
+    return next && !next.startsWith(':') ? next : '';
+  }
+  return null;
+}
+
+function markEvalNoBlocks() {
+  return (tree) => {
+    visit(tree, 'src-block', (node) => {
+      const value = paramValue(node.parameters, 'eval');
+      if (value !== 'no' && value !== 'never' && value !== 'never-export') return;
+      node.data = {
+        ...(node.data ?? {}),
+        hProperties: {
+          ...(node.data?.hProperties ?? {}),
+          'data-zio-no-exec': '',
+        },
+      };
     });
   };
 }
@@ -277,6 +314,7 @@ export function renderOrg(source, { filePath } = {}) {
   const headings = [];
   const file = unified()
     .use(uniorgParse)
+    .use(markEvalNoBlocks)
     .use(uniorg2hast)
     .use(rehypeCJKVerbatim)
     .use(rehypeRepositoryLinks, { fileDir })

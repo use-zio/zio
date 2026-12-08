@@ -30,6 +30,42 @@ fn compiling_a_macro_releases_its_environment_handles() {
     assert_eq!(gc::thread_heap_stats().live_cells, before);
 }
 
+/// Two live contexts on one thread each classify their OWN kernel
+/// roots: booting the second context must not clobber the first one's
+/// registry (the thread-last table the bootstrap replaced was both a
+/// WP-05 residual — 7 cells — and a cross-context misclassification), a
+/// same-name revision-less canonical entry never passes for a root,
+/// and the env-owned roots leave no residual once both contexts drop.
+#[test]
+fn two_live_contexts_classify_their_own_roots_and_leave_no_residual() {
+    let before = gc::thread_heap_stats().live_cells;
+    let a = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
+        .expect("context a");
+    let label = zio_core::bytecode::run_source(&a, "ctx-a", "(make-effect 'ping)").unwrap();
+    let b = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
+        .expect("context b");
+    // A's own Effect still classifies after B bootstrapped...
+    assert!(
+        zio_core::zos::class::effect_instance_class(&label).is_some(),
+        "context A's Effect must classify after context B bootstrapped"
+    );
+    // ...B's roots classify too...
+    let b_label = zio_core::bytecode::run_source(&b, "ctx-b", "(make-effect 'pong)").unwrap();
+    assert!(zio_core::zos::class::effect_instance_class(&b_label).is_some());
+    // ...and a same-name revision-less canonical entry never does.
+    assert!(!zio_core::zos::class::is_effect_class(
+        &zio_core::zos::class::builtin_class_ref("Effect")
+    ));
+    // Let go of the labels before collecting: each held label would
+    // legitimately root its own instance/class graph.
+    drop(label);
+    drop(b_label);
+    drop(b);
+    drop(a);
+    gc::force_collect();
+    assert_eq!(gc::thread_heap_stats().live_cells, before);
+}
+
 #[test]
 fn thread_exit_reclaims_cycles_unrooted_during_sweep() {
     use std::sync::Arc;
@@ -116,6 +152,100 @@ fn rooted_cycles_survive_collection_until_the_root_goes() {
     assert!(
         final_stats.total_collected > steady.total_collected,
         "cycle goes once its root goes: {steady:?} → {final_stats:?}"
+    );
+}
+
+/// A class-shared slot may hold an instance of that very class
+/// (Class → Instance → `header.class`). The instance's class edge must
+/// be traced exactly once — from `ObjectCell`, not from each
+/// `ZosObject::trace` — or the collector miscounts the class's incoming
+/// edges and never reclaims the cycle.
+#[test]
+fn class_shared_instance_cycle_is_collected_when_unrooted() {
+    use zio_core::gc::Gc;
+    use zio_core::zos::object::Class;
+
+    gc::force_collect();
+    let before = gc::thread_heap_stats();
+    {
+        let class = Gc::new(Class {
+            name: "Holder".into(),
+            superclasses: Vec::new(),
+            slots: Vec::new(),
+            cpl: vec!["Holder".into()],
+            doc: std::cell::RefCell::new(None),
+            shared: std::cell::RefCell::new(std::collections::HashMap::new()),
+            version: None,
+            metaclass: Default::default(),
+        });
+        let instance = zio_core::value::ZosInstance::new(class.clone());
+        // Class → Instance → Class, with the return edge ONLY in the
+        // instance's header (no slot value repeats it).
+        class
+            .shared
+            .borrow_mut()
+            .insert("self".into(), Value::object(Box::new(instance)));
+        let created = gc::thread_heap_stats();
+        gc::force_collect();
+        let rooted = gc::thread_heap_stats();
+        assert_eq!(
+            rooted.live_cells, created.live_cells,
+            "the cycle is rooted by Rust locals, so collection must keep it"
+        );
+    }
+    gc::force_collect();
+    let after = gc::thread_heap_stats();
+    assert!(
+        after.total_collected >= before.total_collected + 2,
+        "the class and its instance must be swept together: {before:?} → {after:?}"
+    );
+}
+
+/// An instance that points at itself through a slot is an ordinary
+/// heap cycle; it must be reclaimed, not kept alive by a miscounted
+/// class edge.
+#[test]
+fn an_instance_self_cycle_is_collected_when_unrooted() {
+    use zio_core::gc::Gc;
+    use zio_core::zos::object::Class;
+
+    gc::force_collect();
+    let before = gc::thread_heap_stats();
+    {
+        let class = Gc::new(Class {
+            name: "Node".into(),
+            superclasses: Vec::new(),
+            slots: Vec::new(),
+            cpl: vec!["Node".into()],
+            doc: std::cell::RefCell::new(None),
+            shared: std::cell::RefCell::new(std::collections::HashMap::new()),
+            version: None,
+            metaclass: Default::default(),
+        });
+        let instance = Value::object(Box::new(zio_core::value::ZosInstance::new(class)));
+        let Value::Object(cell) = &instance else {
+            unreachable!()
+        };
+        cell.inner()
+            .as_any()
+            .downcast_ref::<zio_core::value::ZosInstance>()
+            .expect("instance")
+            .slots
+            .borrow_mut()
+            .insert("next".into(), instance.clone());
+        let created = gc::thread_heap_stats().live_cells;
+        gc::force_collect();
+        assert_eq!(
+            gc::thread_heap_stats().live_cells,
+            created,
+            "a rooted self-cycle must survive collection"
+        );
+    }
+    gc::force_collect();
+    let after = gc::thread_heap_stats();
+    assert!(
+        after.total_collected >= before.total_collected + 2,
+        "the self-cycle must be swept: {before:?} → {after:?}"
     );
 }
 

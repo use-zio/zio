@@ -10,6 +10,9 @@ use zio_core::error::EvalError;
 use zio_core::interpreter;
 use zio_core::value::Value;
 
+#[path = "face_support.rs"]
+mod face_support;
+
 #[derive(Debug, Clone, Copy)]
 enum Face {
     Ast,
@@ -39,7 +42,9 @@ fn value(source: &str) -> Value {
             .unwrap_or_else(|error| panic!("{face:?}: {source} failed: {error}"));
         match &result {
             None => result = Some(value),
-            Some(first) => assert_eq!(first, &value, "{face:?}: {source}"),
+            Some(first) => {
+                face_support::assert_same_observation(first, &value, &format!("{face:?}: {source}"))
+            }
         }
     }
     result.expect("at least one face")
@@ -57,6 +62,10 @@ fn error(source: &str) -> String {
         }
     }
     message
+}
+
+fn kw(name: &str) -> Value {
+    Value::Keyword(name.to_string())
 }
 
 /// The slot names a class metadata call reports (a list of symbols).
@@ -252,4 +261,240 @@ fn a_class_name_denotes_one_logical_class_in_every_scope() {
         vec!["x".to_string(), "y".to_string()],
         "the name denotes the committed revision everywhere"
     );
+}
+
+// ── ADR-089：类共享槽（:scope :class）的事务迁移与版本可见性 ──────
+
+#[test]
+fn shared_slot_values_carry_over_a_compatible_redefinition() {
+    // 旧值保留: the committed revision's bound shared value migrates into
+    // the new revision's storage — the new `:init` does NOT re-run.
+    let v = value(
+        "(defclass C () ((s :init 1 :scope :class :arg nil)))\n\
+         (def a (make-instance 'C))\n\
+         (update-class C () ((s :init 2 :scope :class :arg nil)) nil)\n\
+         [(slot-value a :s) (slot-value (make-instance 'C) :s)]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(1)),
+        "the old shared value survives the commit"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(1)),
+        "new instances read the new revision's carried value, not a fresh :init"
+    );
+}
+
+#[test]
+fn a_shared_slot_migration_function_runs_once_at_commit() {
+    let v = value(
+        "(defclass C () ((s :init 1 :scope :class :arg nil)))\n\
+         (def a (make-instance 'C))\n\
+         (def runs (make-cell 0))\n\
+         (update-class C () ((s :init 0 :scope :class :arg nil))\n\
+           {:s (fn (old) (cell-set! runs (+ 1 (cell-get runs))) (+ (get old :s) 10))})\n\
+         (def after-commit (cell-get runs))\n\
+         [(slot-value a :s) after-commit (slot-value (make-instance 'C) :s)]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(11)),
+        "the migration function received the old shared map"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(1)),
+        "the shared-slot migration ran exactly once, at commit time"
+    );
+    assert_eq!(items.iter().nth(2), Some(&Value::Integer(11)));
+}
+
+#[test]
+fn a_failing_shared_slot_migration_rolls_the_transaction_back() {
+    let message = error(
+        "(defclass C () ((s :init 1 :scope :class :arg nil)))\n\
+         (def a (make-instance 'C))\n\
+         (update-class C () ((s :init 0 :scope :class :arg nil))\n\
+          {:s (fn (old) (error! 'boom))})
+         (slot-value a :s)",
+    );
+    assert!(
+        message.contains("boom"),
+        "the commit-time failure surfaces to the transaction: {message}"
+    );
+    // The rejected transaction leaves the old revision (and its shared
+    // storage) exactly as it was.
+    let v = value(
+        "(defclass C () ((s :init 1 :scope :class :arg nil)))\n\
+         (def a (make-instance 'C))\n\
+         (def rejected\n\
+           (try (update-class C () ((s :init 0 :scope :class :arg nil))\n\
+                  {:s (fn (old) (error! 'boom))})
+               (catch any e :rejected)))
+         [(slot-value a :s) (class-slots a) rejected]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(1)));
+    assert_eq!(slot_names(items.iter().nth(1).expect("slots")), vec!["s"]);
+    assert_eq!(items.iter().nth(2), Some(&kw("rejected")));
+}
+
+#[test]
+fn a_committed_shared_revision_is_visible_to_new_calls_only_after_the_pin() {
+    let v = value(
+        "(defclass C () ((s :init 0 :scope :class :arg nil)))\n\
+         (def a (make-instance 'C))\n\
+         (defgeneric look (o))\n\
+         (defmethod look ((o C))\n\
+           (update-class C () ((s :init 99 :scope :class :arg nil))\n\
+             {:s (fn (old) :migrated)})\n\
+           (slot-value o :s))\n\
+         (def in-flight (look a))\n\
+         (def after (slot-value a :s))\n\
+         (def fresh (slot-value (make-instance 'C) :s))\n\
+         [in-flight after fresh]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(0)),
+        "the in-flight call reads the pinned revision's shared storage"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&kw("migrated")),
+        "after the call the migrated shared value is visible"
+    );
+    assert_eq!(
+        items.iter().nth(2),
+        Some(&kw("migrated")),
+        "new calls read the committed revision's shared storage"
+    );
+}
+
+#[test]
+fn set_slot_writes_agree_across_faces() {
+    let v = value(
+        "(defclass C () ((x :init 1) (s :scope :class)))\n\
+         (def c (make-instance 'C))\n\
+         (def c2 (set-slot! c :x 5))\n\
+         (set-slot! c :s 6)\n\
+         (def other (make-instance 'C))\n\
+         [(slot-value c2 :x) (slot-value other :s)]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(5)));
+    assert_eq!(items.iter().nth(1), Some(&Value::Integer(6)));
+}
+
+#[test]
+fn a_readonly_shared_slot_surfaces_a_typed_error_on_every_face() {
+    let message = error(
+        "(defclass R () ((s :init 1 :scope :class :readonly true :arg :s)))\n\
+         (set-slot! (make-instance 'R) :s 2)",
+    );
+    assert!(
+        message.contains("read-only"),
+        "the readonly gate is a typed error: {message}"
+    );
+}
+
+#[test]
+fn a_scope_flip_is_rejected_and_the_old_values_stay() {
+    // ADR-089 决定 3 × ADR-068: instance storage and class-shared
+    // storage are not convertible — flipping the scope would have to
+    // invent an aggregation (instance → class) or a fan-out (class →
+    // instance). The transaction is rejected, so every existing value
+    // survives.
+    let message = error(
+        "(defclass C () ((x :init 1)))\n\
+         (update-class C () ((x :init 1 :scope :class)) {})",
+    );
+    assert!(
+        message.contains("storage scope"),
+        "the rejection names the scope flip: {message}"
+    );
+
+    let v = value(
+        "(defclass C () ((x :init 1)))\n\
+         (def c (make-instance 'C))\n\
+         (def err (try (update-class C () ((x :init 1 :scope :class)) {}) (catch any e :rejected)))\n\
+         (set-slot! c :x 5)\n\
+         [(slot-value c :x) err]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&Value::Integer(5)),
+        "the old revision keeps its instance storage"
+    );
+    assert_eq!(items.iter().nth(1), Some(&kw("rejected")));
+}
+
+#[test]
+fn a_scope_flip_is_rejected_even_with_a_migration_function() {
+    // A migration function cannot carry instance storage into a class
+    // revision's shared map (or back) without inventing data, so the
+    // guard is unconditional.
+    let message = error(
+        "(defclass C () ((x :init 1)))\n\
+         (update-class C () ((x :init 1 :scope :class)) {:x (fn (old) 7)})",
+    );
+    assert!(
+        message.contains("storage scope"),
+        "the rejection names the scope flip: {message}"
+    );
+}
+
+#[test]
+fn a_shared_scope_flip_is_rejected_too() {
+    let message = error(
+        "(defclass C () ((x :init 1 :scope :class)))\n\
+         (update-class C () ((x :init 1)) {})",
+    );
+    assert!(
+        message.contains("storage scope"),
+        "the rejection names the scope flip: {message}"
+    );
+}
+
+#[test]
+fn a_failed_transaction_does_not_consume_a_revision_number() {
+    // ADR-068 决定 1: a rejected transaction never existed. The next
+    // successful commit takes the next number — the version chain
+    // stays gapless.
+    let v = value(
+        "(defclass C () ((x :init 1)))\n\
+         (def err (try (update-class C () ((x :init 1 :scope :class)) {}) (catch any e :rejected)))\n\
+         (def c (make-instance 'C))\n\
+         (update-class C () ((x :init 1) (y :init 2)) {:y (fn (old) 9)})\n\
+         (set-slot! c :x 5)\n\
+         [(slot-value c :x) (slot-value c :y) err]",
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(items.iter().next(), Some(&Value::Integer(5)));
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(9)),
+        "the successful commit after the rejected one took effect"
+    );
+    assert_eq!(items.iter().nth(2), Some(&kw("rejected")));
 }

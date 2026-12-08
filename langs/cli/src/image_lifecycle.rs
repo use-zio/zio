@@ -2045,12 +2045,23 @@ pub fn run_command(argv: &[String]) -> Result<(), EvalError> {
             })
             .collect();
         for (name, value) in names.iter().zip(roots.iter()) {
-            if ctx.env.get(name).is_some() {
+            if ctx.env.get(name).is_some() || ctx.env.get_fn_owned(name).is_some() {
                 return Err(EvalError::custom(format!(
                     "image run: root name {name:?} collides with an existing binding"
                 )));
             }
-            ctx.env.set(name.clone(), value.clone());
+            // ADR-087 D1: a callable root binds in the function namespace
+            // so the app entry call `(entry)` resolves it there; value
+            // roots keep the value slot the image stored them in. One
+            // root, one slot.
+            if matches!(
+                value,
+                Value::Function(_) | Value::NativeFunction(_) | Value::Macro(_)
+            ) {
+                ctx.env.set_fn(name.clone(), value.clone());
+            } else {
+                ctx.env.set(name.clone(), value.clone());
+            }
         }
         // Env bindings inject under the contract's declared variable
         // name (ADR-046 决定 5 白名单注入): the whitelist is what the

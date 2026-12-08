@@ -24,18 +24,23 @@ Zio 既需要调用外部包（=ADR-087= 决定 6 的外语模块），也常常
 2. *词法结构*：
    - 标签 =<tag>=：紧跟 =#= 的标识符（如 =js=、=py=、=c=、=sql=、=re=），与既有 =#js"pkg"=（双引号模块说明符）和 =#js/name=（包引用）以紧随字符区分，零歧义。
    - 可选显式参数头 =(<param>...)=：紧跟 =<tag>=、位于开放定界符之前，如 =#js(a b)< ... >#=。
-   - 可升级对称定界符：默认定界符为 =<= 与 =>#=；当块内源码恰好包含 =>#= 时，升级为等长尖括号 =<< ... >>#=、=<<< ... >>>#=（任意正整数 =k= 个 =<= 配对 =k= 个 =>= 加 =#=）。
-   - Reader 层**只做无副作用词法切分，永不执行用户代码或外部编译器**，也不内置任何外语词法分析器；Rust reader 与自举 =reader.zio= 遵循完全一致的扫描规则。
+   - 可升级对称定界符：默认定界符为 =<= 与 =>#=；开放端 =<= 连写的个数
+     k 固定闭合重数——首个「不少于 k 个 =>= 连写且后随 =#=」的串即闭合
+     （首个匹配结束符生效）；正文恰含 =>#= 时由作者*显式*升级为等长
+     尖括号 =<< ... >>#=、=<<< ... >>>#=（任意正整数 =k= 个 =<= 配对
+     =k= 个 =>= 加 =#=），reader 从不自动升级。
+   - Reader 层*只做无副作用词法切分，永不执行用户代码或外部编译器*，也不内置任何外语词法分析器；Rust reader 与自举 =reader.zio= 遵循完全一致的扫描规则。
 3. *标准语法节点*：Reader 统一将原始块读为携带精确原始字节 =Span=（含正文起始行列偏移）的标准语法形：
    #+BEGIN_SRC text
    #js(x y)< return x.length + y; >#
-   ;; Reader 产出（语义等价表示）：
-   (%raw-block :js (x y) " return x.length + y; " {:span <block-span> :body-span <body-span>})
+   ;; Reader 产出（语义等价表示；block-span 由列表节点携带，
+   ;; body-span 由 raw-text 字符串节点携带，均为 UTF-8 字节区间）：
+   (%raw-block :js (x y) " return x.length + y; ")
    #+END_SRC
 
 *** 2. 语义装配与参数传递（禁止字符串拼接 =eval=）
 
-1. *词法装配展开器*：=%raw-block= 在宏展开与编译阶段按**当前词法作用域绑定的 Tag Handler**（可由模块默认装配或 =ADR-089= 的 =with-syntax= / =with-assembly= 局部覆写）展开，离开作用域立即恢复默认语义，不影响外部模块。未装配对应 tag 的块在编译期立即报类型化错误并指向原始 =Span=。
+1. *词法装配展开器*：=%raw-block= 在宏展开与编译阶段按*当前词法作用域绑定的 Tag Handler*（可由模块默认装配或 =ADR-089= 的 =with-syntax= / =with-assembly= 局部覆写）展开，离开作用域立即恢复默认语义，不影响外部模块。未装配对应 tag 的块在编译期立即报类型化错误并指向原始 =Span=。
 2. *显式参数头与词法捕获提升*：
    - 核心通用形态推荐 *显式参数头*（=#js(x y)< ... >#=）：编译期将该块编译/封装为一个 *接收形参 =(x y)= 的静态外部函数对象*（可直接作为函数值调用，或在头位传入实参），运行期通过标准 FFI 值/句柄契约（[[../spec/13-ffi-embed.org][R-FFI-06]] / [[file:adr-082-cffi-tier1.org][ADR-082]] / [[file:adr-087-v1-core-freeze.org][ADR-087]]）传参，*严禁字符串拼接插值*。
    - 特定领域 DSL tag（如 =#sql< SELECT * FROM t WHERE id = :id >#=）可在其独立展开器内按自身安全协议解析参数化占位符并生成绑定调用，同样禁止文本拼接。
@@ -43,12 +48,13 @@ Zio 既需要调用外部包（=ADR-087= 决定 6 的外语模块），也常常
    - *托管脚本模式*（如 =:js= 走浏览器 ESM / Native QuickJS，=:py= 走授权 =zio-py= sidecar）：编译期把块预编译为模块片段或脚本单元，运行期受 =:ffi-js= / =:ffi-py= 能力位（[[../spec/13-ffi-embed.org][R-FFI-09]]）fail-closed 门控，复用预编译单元而不逐次重新解析。
    - *AOT 编译模式*（如 TypeScript/JSX、C/Rust/Zig、Shader 等需要外部编译器的块）：由构建期工具链编译为目标产物（JS chunk / WASM 模块 / 静态或受控原生桥），并链接进编译制品。
 
-#+BEGIN_SRC zio
+#+BEGIN_SRC zio :eval never
 ;; 1. 显式参数头：编译期静态封装为外部函数，运行期经 FFI 值/句柄桥传参
 (def add-len #js(s n)< return s.length + n; >#)
 (funcall add-len "zio" 4) ;; => 7
 
-;; 2. 内部含 ">#" 时自动升级定界符，Reader 零外语词法依赖
+;; 2. 正文恰含 ">#" 时由作者显式升级定界符（开放端 k 个 "<" 配 k 个 ">" 加 "#"，
+;;    首个匹配结束符生效；Reader 从不自动升级，零外语词法依赖）
 (def cmp-tag #js(a b)<< return `${a}>#${b}`; >>#)
 
 ;; 3. 结合局部 Assembly：测试作用域内替换为 Mock 展开器，外部保持真实后端
@@ -59,13 +65,13 @@ Zio 既需要调用外部包（=ADR-087= 决定 6 的外语模块），也常常
 *** 3. 外部编译器收敛至项目配置与启动器授权 Toolchain Profile
 
 1. *收敛边界（唯一合法入口）*：所有外部编译器配置 *统一收敛在项目清单（=package.zio=）与启动器/构建宿主授予的 Toolchain Profile* 中（声明工具标识、版本约束、可执行白名单与确定性编译标志）。
-2. *严禁越权调用*：候选代码、第三方库、宏、MOP 与默认运行期/REPL 沙箱**一律无权自行启动外部编译器进程**；未配置或未授权对应 toolchain 时，构建期即 fail-closed 报类型化错误（区分「目标不支持」与「工具链未授权」）。
-3. *内容寻址缓存与锁文件*：编译期对 =(tag, toolchain_id, toolchain_version, flags, target, raw_source_sha256)= 计算内容哈希进行缓存，并将外部工具链指纹与产物哈希记入 =zio.lock=（扩展 =:foreign= 节），保证构建可复现。
-4. *离线运行与目标预检*：打包后的制品（=.zioge= / WASI / browser bundle）携带已编译好的外语产物，运行期**不依赖宿主机编译器**；面向不兼容目标（如 WASI 中出现 browser-only =#js= 或未装配 =#py=）在构建期按原始 =Span= 拒绝。
+2. *严禁越权调用*：候选代码、第三方库、宏、MOP 与默认运行期/REPL 沙箱*一律无权自行启动外部编译器进程*；未配置或未授权对应 toolchain 时，构建期即 fail-closed 报类型化错误（区分「目标不支持」与「工具链未授权」）。
+3. *完整编译输入内容寻址缓存与授权复核*：编译期对完整编译输入元组 =(tag, params_signature, expander_id_and_version, bridge_abi_version, toolchain_id, toolchain_version, flags, target_triple_and_profile, locked_transitive_inputs_sha256, raw_source_sha256)= 计算内容哈希进行缓存，并将外部工具链指纹、传递输入摘要与产物哈希记入 =zio.lock=（扩展 =:foreign= 节），避免相同正文因参数头、展开器或装配不同而误命中。*缓存命中绝不绕过安全校验*：无论是否命中缓存，构建期与运行期都必须复核当前会话/项目的授权（Toolchain Profile 与 =CapabilitySet=）并校验缓存产物摘要；一旦撤销授权，缓存命中仍须 fail-closed 拒绝。
+4. *离线运行与目标预检*：打包后的制品（=.zioge= / WASI / browser bundle）携带已编译好的外语产物，运行期*不依赖宿主机编译器*；面向不兼容目标（如 WASI 中出现 browser-only =#js= 或未装配 =#py=）在构建期按原始 =Span= 拒绝。
 
 *** 4. 跨界续体屏障与诊断回映
 
-1. *续体屏障完备性*：凡外语块回调进入 Zio 函数，必须无例外纳入 [[../spec/13-ffi-embed.org][R-FFI-07]]（=ADR-065= / =ADR-079= 条文 9）的 Continuation Barrier 覆盖清单；异步挂起统一经 Zio 侧 =(perform 'zio/await ...)= 与 =ADR-088= 调度器协作，不得在外部原生栈帧中恢复 Zio multi-shot 续体。
+1. *续体屏障完备性与跨界回调线程规则*：凡外语块回调进入 Zio 函数，必须无例外纳入 [[../spec/13-ffi-embed.org][R-FFI-07]]（=ADR-065= / =ADR-079= 条文 9 / =ADR-088= Gate 1–2）的五入口 Continuation Barrier 覆盖清单（=:host-callback= / =:js-callback= / =:py-sidecar= / =:wasm-export= / =:c-callback=）与全量 invoke 通道清单（=exec_call= / =call_value= / =funcall= / =apply= / =resume= / =resume-with= / =throw-to= / =discard=）。C 回调必须在原 VM 线程同步执行（Tier 1 严禁跨线程 C 回调）；外部异步事件重入 Zio 时，严禁在外部线程直接调用 GC 句柄或 Zio 续体，必须仅投递纯宿主载荷与请求标识回原 VM 线程的调度器／事件队列，由原 VM 线程按正常回调或 =ParkEffect= 恢复协议裁决（同步异步挂起统一经 Zio 侧 =(perform 'zio/await ...)= 与 =ADR-088= 调度器协作）。
 2. *Span 回映*：外语编译期诊断与运行期异常均携带 =body-span= 偏移，把错误行列回映到原始 Zio 源文件位置。
 
 ** 取代与影响关系
@@ -78,7 +84,7 @@ Zio 既需要调用外部包（=ADR-087= 决定 6 的外语模块），也常常
 
 1. *双面词法一致*：Rust reader 与自举 =reader.zio= 对 =#js<...>#=、=#js(a b)<...>#=、升级定界 =#js<<...>>#=、未闭合块与精确 =body-span= 产出完全一致的语法节点。
 2. *局部作用域隔离*：在 =with-syntax= / =with-assembly= 内重绑 tag 展开器只影响该词法块，块外自动还原；未装配 tag 在编译期报类型化错误并指向源 =Span=。
-3. *安全与收敛*：缺能力位（如 =:ffi-js= / =:ffi-py=）运行期报 =capability-denied=；缺授权 Toolchain Profile 构建期 fail-closed 拒绝；确认无任何字符串拼接求值路径，且外语回调触发续体越界时按 =R-FFI-07= 拒绝。
+3. *安全、缓存隔离与收敛*：缺能力位（如 =:ffi-js= / =:ffi-py=）运行期报 =capability-denied=；缺授权 Toolchain Profile 构建期 fail-closed 拒绝；同一正文更换参数头 =(params)= 或更换展开器必须产出不同缓存键（零误复用）；缓存热身后撤销授权仍须在命中路径拒绝；确认无任何字符串拼接求值路径，且五类回调入口在域内正常执行、域外续体恢复按 =R-FFI-07= 报类型化 ={:type :continuation-barrier :boundary <tag>}= 拒绝。
 4. *跨目标与离线产物*：WASI 构建期拒绝不支持的外语块；AOT 编译产物打入制品后在无编译器环境下可离线执行。
 
 ** 风险与开放问题

@@ -83,6 +83,25 @@ state-bindings := ((name init) ...) | [name init ...]
 ;; 预期：(:inner 42)
 #+END_SRC
 
+#+BEGIN_SRC zio :eval never
+;; 同一形态经一等处理器面（(handler …) 值 + with-handler）必须逐值等同：
+;; 浅命中卸载本层分派与 &result，由恢复调用点新装的处理器收尾。
+(let* [h (handler (&shallow)
+           (:step ()
+             (handle (resume nil)
+               (:step () (resume 42))
+               (&result (v) (list :inner v))))
+           (&result (v) (list :outer v)))]
+  (with-handler h (fn [] (do (perform :step) (perform :step)))))
+;; 预期：(:inner 42)
+#+END_SRC
+
+实现证据与定向合同记录在实现账目，不在本设计文档：
+语法面与一等面定向合同（=shallow_resume_grafts_the_resume_call_point_evidence_root=、
+=shallow_resume_graft_survives_the_first_class_face=）及开帧配对细节的当前口径，
+见 [[file:../../plan/current.md][current.md]] 效应条目与 [[file:../../plan/feature-matrix.md][feature-matrix]] 的
+ADR-088 行。本节保留一等面示例与语言级等价要求，随实现演化的细节不在此钉死。
+
 * 4. VM 表示、分派及成本
 
 证据传递与原地尾恢复参考 [[https://doi.org/10.1145/3473576][Generalized Evidence Passing]]，唯一所有权复用参考 [[https://doi.org/10.1145/3453483.3454032][Perceus]]。下述量级是本 VM 的验收目标。性能比较以 [[file:../../plan/benchmarks.md][基准口径]] 的数据为准。
@@ -130,8 +149,8 @@ state-bindings := ((name init) ...) | [name init ...]
 ** 5.2 与完整续体和宿主冻结互锁
 
 - =call-cc= 捕获整个活 VM，包括 Prompt、活证据、完成适配器、被暂挂的段、动态范围及多值。重入恢复同一次运行的完整控制关系，按公共前缀处理 hooks；若完整续体快照中引用 =k=，其关闭/单次消费状态与放电令牌都保持共享。切片不得因嵌套的完整续体或目标特有控制对象而把旧整栈偷偷带到新归属。
-- =ParkEffect= 与 ADR-032 =PausedRunState= 冻结整个 Fiber 或宿主运行，包含正在运行的子句、半途的 =resume-with=、完成适配器和上述根。唤醒/解冻继续原运行，不触发钩子或调用用户续体，不重新派发操作。用户暂停只在原会话外层检查点触发，沿用令牌单次性、版本/有效期、线程归属及 fuel；显式取消/终止沿其既有清理与失效协议。Fiber 等待记录、调度器后备与 Scope 取消归属随原 Fiber。
-- Gate 1/2 的捕获标签与调用检查覆盖局部 =resume=、=#'resume= 经 =funcall=/=apply= 调用、=resume-with=、=throw-to= 及所有宿主/FFI invoke 点。=discard= 若会执行挂起清理，须在仍有权处分该激活的运行内操作，且在钩子前完成归属与宿主标记检查。=:host-callback=、=:js-callback=、=:py-sidecar=、=:wasm-export=、=:c-callback= 域内捕获合法，越界按 ADR-065/079 检查，只有会话能力 =ContinuationEscape= 可解除 Gate 2。Gate 4 仍拒绝活动续体序列化和跨 FFI 值传递；带活动环境的处理器按既有镜像图合同检查。
+- =ParkEffect= 与 ADR-032 =PausedRunState= 冻结整个 Fiber 或宿主运行，包含正在运行的子句、半途的 =resume-with=、完成适配器和上述根。唤醒/解冻继续原运行，不触发钩子或调用用户续体，不重新派发操作。用户暂停只在原会话外层检查点触发，沿用令牌单次性、版本/有效期、线程归属及 fuel；显式取消/终止沿其既有清理与失效协议。Fiber 等待记录、调度器后备与 Scope 取消归属随原 Fiber。对于异步非阻塞 IO（见 [[file:adr-091-effect-first-io.org][ADR-091]]），原 VM 线程必须经 =ParkEffect= 或同等的 VM 侧等待表接管挂起激活与 =Extent= 退出义务，严禁让效应子句在移交前提前返回结清清理，亦严禁把 =#'resume=、=Rc= 或 GC 句柄交给后台 IO 线程调用；后台线程仅收发纯宿主数据与请求标识，由原 VM 线程独占裁决完成与取消。
+- Gate 1/2 的捕获标签与调用检查覆盖局部 =resume=、=#'resume= 经 =funcall=/=apply= 调用、=resume-with=、=throw-to= 及所有宿主/FFI invoke 点（与 [[file:../spec/13-ffi-embed.org][R-FFI-07]] 保持完整同步）。=discard= 若会执行挂起清理，须在仍有权处分该激活的运行内操作，且在钩子前完成归属与宿主标记检查。=:host-callback=、=:js-callback=、=:py-sidecar=、=:wasm-export=、=:c-callback= 域内捕获合法，越界按 ADR-065/079 检查，只有会话能力 =ContinuationEscape= 可解除 Gate 2。Gate 4 仍拒绝活动续体序列化和跨 FFI 值传递；带活动环境的处理器按既有镜像图合同检查。
 - Gate 3 放行经验证的纯定界切片在*同一会话、同一 VM 堆与执行线程*的 REPL 后续轮次与 Fiber 恢复。必须无任一宿主标记、外部不可搬迁资源、未放电独占范围、运行/Fiber 限定的控制目标或不可移植的可达值。验证仅遍历切片自身及其可达依赖，能缓存保守资格，无法证明即依既有归属规则拒绝。语言级 Fiber 即使共享线程也必须过此检查。目标运行使用自己的燃料、期限、深度、取消与 grants，恢复不得携来源运行授权。完整续体、park、暂停及带屏障标记切片继续原归属限制。任何失败在钩子、消费、投递前完成。
 - 跨归属恢复使用上节 Extent 放电令牌和 =Fluid= 叠放规则。可携带的钩子也必须满足可达依赖检查，目标取消仅清理目标已接管的激活。共享逻辑放电状态防止重复 cleanup，禁止跨线程调用 =Rc= / GC 句柄。可移动性以同一 VM 为边界。
 

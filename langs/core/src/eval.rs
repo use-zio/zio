@@ -90,6 +90,26 @@ impl ModuleRegistry for EvalContext {
             .map(|loader| loader(name, source, parent_env))
     }
 
+    fn call_path_loader(
+        &self,
+        query: &crate::context::PathRequireQuery,
+    ) -> Option<Result<crate::module::Module, EvalError>> {
+        let guard = self.path_loader.borrow();
+        guard.as_ref().map(|loader| loader(query))
+    }
+
+    fn call_foreign_loader(
+        &self,
+        query: &crate::context::ForeignRequireQuery,
+    ) -> Option<Result<crate::module::Module, EvalError>> {
+        let guard = self.foreign_loader.borrow();
+        guard.as_ref().map(|loader| loader(query))
+    }
+
+    fn is_module_file(&self) -> bool {
+        self.module_file.get()
+    }
+
     fn begin_loading(&self, path: &std::path::Path) -> Result<(), EvalError> {
         self.modules.borrow_mut().begin_loading(path)
     }
@@ -112,8 +132,34 @@ impl ModuleRegistry for EvalContext {
         self.module_exports.borrow_mut().pop().unwrap_or_default()
     }
 
-    fn begin_module_definition(&self, name: &[String]) {
+    fn begin_module_definition(&self, name: &[String]) -> Result<(), EvalError> {
+        // ADR-087 D4.5 热重载边界: same-name re-registration is a
+        // development-run capability. A production run refuses BEFORE the
+        // new body (and its header requires) evaluate, so a refused
+        // re-definition leaves no side effects. Loader-loaded module files
+        // stay exempt — the loader, not this gate, owns identity dedup,
+        // and distinct locked identities (pack majors) legitimately
+        // re-enter their written module name.
+        if !self.dev_module_reload.get() && !self.module_file.get() {
+            let table = self.modules.borrow();
+            if table.is_defining(name) {
+                return Err(EvalError::custom(format!(
+                    "module-redefine: module {} is still being defined; \
+                     a production run refuses a nested re-definition (ADR-087 D4.5)",
+                    name.join(".")
+                )));
+            }
+            if table.is_loaded(name) {
+                return Err(EvalError::custom(format!(
+                    "module-redefine: module {} is already registered; \
+                     re-registering a same-name module is only allowed in a \
+                     development run (REPL, --watch) (ADR-087 D4.5)",
+                    name.join(".")
+                )));
+            }
+        }
         self.modules.borrow_mut().begin_defining(name);
+        Ok(())
     }
 
     fn end_module_definition(&self, name: &[String]) {
@@ -144,6 +190,28 @@ impl ModuleRegistry for EvalContext {
 // ── EvalEngine marker supertrait for backward compat ──────────────
 
 impl EvalEngine for EvalContext {
+    fn root_io_handler(&self) -> Option<Value> {
+        // The inherent slot accessor (ADR-091 §3.1) — the qualified path
+        // names the inherent method, never this trait method.
+        EvalContext::root_io_handler(self)
+    }
+
+    fn assemble_root_io_handler(&self, op: &Value) -> Result<Option<Value>, EvalError> {
+        crate::hostio::ensure_root_io_handler(self, op)
+    }
+
+    fn host_stream(&self, identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
+        EvalContext::host_stream(self, identity)
+    }
+
+    fn host_stream_put(&self, identity: u64, stream: Arc<dyn crate::io::HostStream>) {
+        EvalContext::host_stream_put(self, identity, stream)
+    }
+
+    fn host_stream_take(&self, identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
+        EvalContext::host_stream_take(self, identity)
+    }
+
     fn pause_due(&self) -> bool {
         // The clone-free pause poll (AR-09): reads the same two flags the
         // default's `pause_request().capture_ready()` sequence reads, in
@@ -184,6 +252,34 @@ impl EvalEngine for EvalContext {
 
     fn pop_restart_frame(&self) {
         self.restart_frames.borrow_mut().pop();
+    }
+
+    // ── dynamic Layer activation chain (ADR-089 决定 2) ──
+
+    fn active_layers(&self) -> Option<std::rc::Rc<crate::zos::layer::ActiveLayers>> {
+        // ADR-089 决定 2: the VM dynamic-frame chain is the ONE storage —
+        // its `DynFrame::Layer` payloads are the increments, so restore,
+        // pause, cancel and unwind all move them through the existing
+        // machinery. The context chain below is only the fallback for
+        // chain-less AST evaluation (no run loop on this thread).
+        if let Some(frames) = crate::vm::engine::current_layer_frames() {
+            return crate::zos::layer::snapshot(&frames);
+        }
+        self.active_layers.borrow().clone()
+    }
+
+    fn push_layer_frame(&self, frame: crate::zos::layer::LayerFrame) {
+        self.layer_frames.borrow_mut().push(frame);
+        self.refresh_active_layers();
+    }
+
+    fn pop_layer_frame(&self) {
+        self.layer_frames.borrow_mut().pop();
+        self.refresh_active_layers();
+    }
+
+    fn tag_default(&self, tag: &str) -> Option<Value> {
+        self.tag_defaults.borrow().get(tag).cloned()
     }
 
     fn signal_condition(&self, condition: crate::value::Condition) -> Result<(), EvalError> {
@@ -358,29 +454,88 @@ fn eval_inner_observed(
             Value::from((**b).clone()),
         ))),
         Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
+        // ADR-087 §4.3 (R-MOD-13): `::foo` / `::alias/foo` arrive with
+        // their leading colon preserved in the keyword text. Resolve at
+        // this value-production seam under the defining module's lexical
+        // scope — spans intact — so evaluation positions, map keys,
+        // vector elements and the keyword call head (which re-enters
+        // here as `get`'s key argument) share one normalization. Plain
+        // `:foo` never enters this branch.
+        Sexp::Keyword(k, span) if k.starts_with(':') => {
+            let expanded = crate::special::module_forms::expand_ns_keyword_in_env(k, env)
+                .map_err(|error| error.with_opt_span(*span))?;
+            Ok(TailResult::Value(Value::Keyword(expanded)))
+        }
         Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),
         Sexp::Char(c, _) => Ok(TailResult::Value(Value::Char(*c))),
 
-        // Symbol lookup — with module-qualified fallback for `ns/name`
-        // symbols that are not plain bindings.
+        // ADR-087 定义处卫生 scoped route: a hygiene-lowered defsite
+        // reference resolves ONLY through the env lane — the one path to
+        // a private binding. Value namespace first; a fn-slot-only
+        // binding reports the Lisp-2 hint like any symbol read.
+        Sexp::DsRef(key, span) => {
+            let slots = env
+                .get_defsite(key)
+                .or_else(|| crate::special::module_forms::defsite_relocate(engine, key));
+            let (_, value) = slots
+                .as_ref()
+                .ok_or_else(|| defsite_lane_miss(key).with_opt_span(*span))?;
+            match value {
+                Some(value) => Ok(TailResult::Value(value.clone())),
+                None => {
+                    let fn_only = slots.as_ref().and_then(|(f, _)| f.as_ref()).is_some();
+                    Err(if fn_only {
+                        EvalError::function_hint(key.clone()).with_opt_span(*span)
+                    } else {
+                        defsite_lane_miss(key).with_opt_span(*span)
+                    })
+                }
+            }
+        }
         Sexp::Symbol(s, span) => {
             if let Some(v) = env.get_checked(s)? {
                 return Ok(TailResult::Value(v));
             }
-            if let Some(v) = crate::special::module_forms::resolve_qualified(engine, s) {
+            if let Some(v) = crate::special::module_forms::resolve_qualified_in(engine, env, s) {
                 return Ok(TailResult::Value(v));
             }
             #[cfg(feature = "wasm")]
             if let Some(v) = crate::wasm::resolve_js_symbol(s) {
                 return Ok(TailResult::Value(v));
             }
+            // The defsite lane seam sits between the binding routes and
+            // the sugar: a REAL minted key resolves as data through the
+            // env walk above (the lane table answers get_checked), so it
+            // stays honest display/route data; a fabricated marker —
+            // the `,` mark no source atom can carry — misses every
+            // binding route and takes the shared typed refusal here,
+            // before the chain rewrite can split it into a receiver.
+            if crate::hygiene::is_defsite_spelling(s) {
+                return Err(
+                    crate::hygiene::defsite_capture_conflict(s).with_opt_span(*span),
+                );
+            }
+            // ADR-087 D6: the a.b.c value chain — a dotted symbol that
+            // names no value binding (and no module export) reads as the
+            // property chain (. a b c), through the same mechanism macro
+            // the explicit spelling uses. Slashed names keep the
+            // module-qualified face above; an explicit value binding of
+            // the full name shadows the chain (checked above); numbers
+            // never reach here and quoted data keeps the symbol.
+            if let Some(rewritten) = crate::macros::dot_chain_value_rewrite(s, *span) {
+                return eval_inner(&rewritten, env, tail, engine);
+            }
             // ADR-044: a value read of a name that only exists in the
             // function slot keeps the `symbol-not-found` catch category but
             // says what Lisp-2 knows — use #'name. A special-form name is
             // not a value at all: the message teaches the introspection
             // path instead.
-            let hinted =
-                !s.contains('/') && (env.get_fn(s).is_some() || engine.env().get_fn(s).is_some());
+            let hinted = !s.contains('/')
+                && (env.get_fn(s).is_some()
+                    || engine
+                        .env()
+                        .get_fn_gated(s, env.prelude_hides_from(s))
+                        .is_some());
             Err(if hinted {
                 EvalError::function_hint(s.clone()).with_opt_span(*span)
             } else if crate::special::is_special_form_name(s) {
@@ -405,18 +560,41 @@ fn eval_inner_observed(
 }
 
 // Scalar evaluation must not reserve the larger call branch's stack frame.
+/// ADR-087 D1: the shared compound-head refusal, raised at RUNTIME at the
+/// head position on every face — the compiled face emits
+/// `[:head-not-callable]` and the meta face fails with the same text, so
+/// unreachable branches and try bodies behave identically.
+pub(crate) const COMPOUND_HEAD_MSG: &str = "compound call head: a call head must be a symbol, (fn …), (lambda …) or a keyword — call function values with (funcall f ...)";
 /// ADR-087 strict Lisp-2 head resolution: function slots across the entire
 /// lexical chain, followed by qualified module functions. Value slots never
 /// supply a call head; function-valued variables must use `funcall`.
 fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    // ADR-087 定义处卫生 scoped route: the head position reads the lane's
+    // FUNCTION slot only — strict Lisp-2, like a symbol head.
+    if let Sexp::DsRef(key, span) = first {
+        let (fn_value, _) = env
+            .get_defsite(key)
+            .or_else(|| crate::special::module_forms::defsite_relocate(engine, key))
+            .ok_or_else(|| defsite_lane_miss(key).with_opt_span(*span))?;
+        return fn_value
+            .ok_or_else(|| EvalError::function_hint(key.clone()).with_opt_span(*span));
+    }
     if let Sexp::Symbol(name, span) = first {
+        if crate::hygiene::is_defsite_spelling(name) {
+            return Err(
+                crate::hygiene::defsite_capture_conflict(name).with_opt_span(*span),
+            );
+        }
         if let Some(value) = env.get_fn_checked(name)? {
             return Ok(value);
         }
-        if let Some(value) = engine.env().get_fn(name) {
+        if let Some(value) =
+            engine.env().get_fn_gated(name, env.prelude_hides_from(name))
+        {
             return Ok(value);
         }
-        if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, name) {
+        if let Some(value) = crate::special::module_forms::resolve_qualified_fn_in(engine, env, name)
+        {
             return Ok(value);
         }
         #[cfg(feature = "wasm")]
@@ -424,8 +602,11 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
             return Ok(value);
         }
         if env.get_checked(name)?.is_some()
-            || engine.env().get_checked(name)?.is_some()
-            || crate::special::module_forms::resolve_qualified(engine, name).is_some()
+            || engine
+                .env()
+                .get_checked_gated(name, env.prelude_hides_from(name))?
+                .is_some()
+            || crate::special::module_forms::resolve_qualified_in(engine, env, name).is_some()
         {
             Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span))
         } else if crate::special::is_special_form_name(name) {
@@ -433,9 +614,25 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
         } else {
             Err(EvalError::symbol_not_found(name.clone()).with_opt_span(*span))
         }
+    } else if let Sexp::List(items, span) = first {
+        if let Some(Sexp::Symbol(name, _)) = items.front() {
+            if name == "fn" || name == "lambda" {
+                // The one syntactic non-symbol head: the lambda itself
+                // evaluates, the call applies its value.
+                return eval_inner(first, env, false, engine).map(|r| r.into_value());
+            }
+        }
+        Err(EvalError::invalid_form(COMPOUND_HEAD_MSG).with_opt_span(*span))
     } else {
-        eval_inner(first, env, false, engine).map(|result| result.into_value())
+        Err(EvalError::invalid_form(COMPOUND_HEAD_MSG))
     }
+}
+
+/// The typed miss for a lane key with no lane entry: the private
+/// binding was never installed in this process (the def module moved on
+/// without re-running the require install).
+fn defsite_lane_miss(key: &str) -> EvalError {
+    EvalError::symbol_not_found(key.clone())
 }
 
 fn eval_list(
@@ -446,10 +643,98 @@ fn eval_list(
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let first = &list[0];
+    // ADR-087 D1: a keyword call head is exactly (:k m) — the whole form
+    // reads as (get m :k): `get` resolves through the strict head
+    // namespace, the map form evaluates exactly once, a missing key is
+    // get's own typed refusal, and a wrong arity is refused here before
+    // anything evaluates.
+    if let Sexp::Keyword(_, _) = first {
+        if list.len() != 2 {
+            return Err(EvalError::invalid_form(
+                "keyword call head requires exactly one argument",
+            )
+            .with_opt_span(span));
+        }
+        let mut get_call: Vector<Sexp> = Vector::new();
+        get_call.push_back(Sexp::Symbol("get".to_string(), span));
+        get_call.push_back(list[1].clone());
+        get_call.push_back(list[0].clone());
+        return eval_inner(&Sexp::List(get_call, span), env, false, engine);
+    }
     // Materialized argument forms are needed only by special forms and
     // macros (`&[Sexp]` contracts). A plain call — the common case —
     // evaluates the operator and arguments straight off the list, with
     // no Vec of cloned forms per call.
+    // ADR-087 D6: the (.method obj args…) head sugar. A dot-initial head
+    // symbol that names no function binding rewrites — at node level,
+    // spans riding the original forms — to (. obj (method args…)).
+    // Quote and the formatter keep the source spelling: this runs only
+    // where a call head executes, and an explicit function binding of
+    // the same name shadows the sugar.
+    if let Sexp::Symbol(name, _) = first {
+        // The defsite lane seam runs before every sugar: a marker
+        // spelling embeds the `,` mark no source atom can carry, so a
+        // marker head is fabricated display data from a published
+        // expansion — it takes the shared typed refusal, never the dot
+        // faces and never a trusted-binding lookup.
+        if crate::hygiene::is_defsite_spelling(name) {
+            return Err(
+                crate::hygiene::defsite_capture_conflict(name).with_opt_span(span),
+            );
+        }
+        if crate::macros::dot_head_member(name).is_some() {
+            let bound = env
+                .get_fn_checked(name)?
+                .or_else(|| {
+                    engine
+                        .env()
+                        .get_fn_checked_gated(name, env.prelude_hides_from(name))
+                        .ok()
+                        .flatten()
+                })
+                .is_some();
+            if !bound {
+                let Some(rewritten) = crate::macros::dot_head_rewrite(name, list, span) else {
+                    return Err(EvalError::invalid_form(format!(
+                        "({name} …) needs a target: ({name} obj args…)"
+                    ))
+                    .with_opt_span(span));
+                };
+                return eval_inner(&rewritten, env, tail, engine);
+            }
+        } else if crate::macros::dot_chain_segments(name).is_some() {
+            // ADR-087 D6: the a.b.c head chain — (a.b.c x y) reads as
+            // (. a b (c x y)): the receiver chain evaluates once and the
+            // last member stays a method call with its this binding. An
+            // explicit function binding of the full name shadows the
+            // chain; a slashed name keeps the module-qualified face; a
+            // VALUE binding of the full name keeps the D1 typed head
+            // refusal (the chain never supplies a callee).
+            let bound = env
+                .get_fn_checked(name)?
+                .or_else(|| {
+                    engine
+                        .env()
+                        .get_fn_checked_gated(name, env.prelude_hides_from(name))
+                        .ok()
+                        .flatten()
+                })
+                .is_some();
+            if !bound {
+                let valued = env.get_checked(name)?.is_some()
+                    || engine.env().get_checked(name)?.is_some()
+                    || crate::special::module_forms::resolve_qualified_in(engine, env, name)
+                        .is_some();
+                if !valued {
+                    if let Some(rewritten) =
+                        crate::macros::dot_chain_head_rewrite(name, list, span)
+                    {
+                        return eval_inner(&rewritten, env, tail, engine);
+                    }
+                }
+            }
+        }
+    }
     let needs_forms = match first {
         Sexp::Symbol(name, _) => crate::special::is_special_form_name(name),
         _ => false,
@@ -629,7 +914,7 @@ fn eval_macro(
     eval_inner(&expanded, env, tail, engine)
 }
 
-fn finish_call(
+pub(crate) fn finish_call(
     function: Value,
     args: Vec<Value>,
     tail: bool,
@@ -731,7 +1016,33 @@ pub fn apply(
             let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
             let result = match nf.call(&args, engine) {
                 Ok(result) => result,
-                Err(EvalError::PerformRequest(_)) => {
+                Err(EvalError::PerformRequest(request)) if request.root_consult => {
+                    // ADR-091 §3.1: this request is the root IO consult's
+                    // OWN synthetic thunk, not a host callback. Its
+                    // `root_consult` bit is set only by the VM dispatch's
+                    // consult fallback; no user or host value can mint it.
+                    // Propagate the request unchanged so the nearest VM
+                    // call site routes it through `dispatch_perform` — the
+                    // ONE place that consumes the trusted bit and marks
+                    // the freshly installed consult prompt. Refusing here
+                    // with the S1 boundary loses that mark on the
+                    // `(funcall thunk)` route and the real bridge fails.
+                    return Err(EvalError::PerformRequest(request));
+                }
+                Err(EvalError::PerformRequest(request)) => {
+                    // ADR-088 §2: an abortive `error` delivery (an
+                    // instance of the kernel Error root through `error`)
+                    // has NO handle exit to reach — its unmatched outcome
+                    // IS the typed propagation. Mirror the VM dispatch's
+                    // no-selection branch exactly: the ORIGINAL instance
+                    // propagates outward as the typed error, so a class
+                    // catch binds it eq?-identical on every face.
+                    if matches!(request.mode, crate::error::DeliveryMode::Error) {
+                        return Err(EvalError::Condition {
+                            condition: Box::new(request.op),
+                            span: request.span,
+                        });
+                    }
                     // S2 普通函数化 (方案 A #622): a perform through the
                     // function slot reached a native HOF callback face
                     // (map/reduce/sort, a wind thunk) — that callback

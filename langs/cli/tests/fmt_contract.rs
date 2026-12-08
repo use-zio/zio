@@ -114,3 +114,54 @@ fn fmt_rejects_write_and_check_together() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--write"), "{stderr}");
 }
+
+#[test]
+fn fmt_keeps_a_raw_foreign_block_verbatim() {
+    // ADR-090: the block body is opaque bytes — the formatter must not
+    // split it, re-indent it or drop its quotes and semicolons.
+    let source = "#js(s n)< return s.length + n; >#\n";
+    let output = run(&["fmt"], Some(source));
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(stdout(&output), source);
+
+    // A multi-line body keeps its line breaks.
+    let source = "#js<\n  let x = 1;\n  return x;\n>#\n";
+    let output = run(&["fmt"], Some(source));
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(stdout(&output), source);
+
+    // And a block inside a form keeps its bytes too.
+    let source = "(def add #js(s n)< return s.length + n; >#)\n";
+    let output = run(&["fmt"], Some(source));
+    assert!(output.status.success(), "{:?}", output.status);
+    assert!(
+        stdout(&output).contains("#js(s n)< return s.length + n; >#"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn fmt_keeps_a_foreign_module_specifier_verbatim() {
+    // ADR-087 D6: the specifier is one opaque lexeme — the formatter
+    // must not split it or re-lay-out its name.
+    let source = "#js\"lodash-es\"\n";
+    let output = run(&["fmt"], Some(source));
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(stdout(&output), source);
+
+    let source = "#js\"@scope/pkg/sub\"\n";
+    let output = run(&["fmt"], Some(source));
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(stdout(&output), source);
+
+    // A specifier inside a form keeps its bytes too.
+    let source = "(require [#js\"lodash-es\" :as _])\n";
+    let output = run(&["fmt"], Some(source));
+    assert!(output.status.success(), "{:?}", output.status);
+    assert!(
+        stdout(&output).contains("#js\"lodash-es\""),
+        "{}",
+        stdout(&output)
+    );
+}

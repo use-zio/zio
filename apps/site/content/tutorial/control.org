@@ -8,6 +8,7 @@
 
 =if= 永远三段或两段；=cond= 按条件从上到下；=case= 的测试值不求值。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun classify [n]
   (cond
@@ -20,18 +21,28 @@
   (case n 1 :small 2 :medium (else :large)))
 (size-name 2)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+:medium
+#+END_EXAMPLE
 
 =loop/recur= 是循环与递归的统一形态：=recur= 跳回绑定起点且不消耗栈。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (loop [i 0 acc 1]
   (if (= i 5)
     acc
     (recur (+ i 1) (* acc 2))))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+32
+#+END_EXAMPLE
 
 函数级尾调用同样不消耗栈——一百万层递归也没问题。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun count-down [n]
   (if (= n 0)
@@ -39,3 +50,7 @@
     (count-down (- n 1))))
 (count-down 2000000)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+:done
+#+END_EXAMPLE

@@ -8,25 +8,48 @@
 
 =error!= 发出条件信号（条件以符号命名）；=with-handlers= 按条件名分派 handler。这里的语义是严格的 CL 风格：handler 的返回值只是 decline，条件继续外传；真正的恢复由 restart 承担——handler 里调用 =invoke-restart=，外层 =restart-case= 提供恢复策略。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun validate [n]
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))
-(validate 42)
+(println (validate 42))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+42
+#+END_EXAMPLE
 
-只 decline 不恢复：条件继续外传，最终 uncaught。下面的块运行会以错误收场——这正是要演示的语义，页面上点运行可以直接观察。
+只 decline 不恢复：条件继续外传，最终 uncaught。下面的块自带 =validate= 定义，任何新会话都能直接运行；它以错误收场——这正是要演示的语义，页面上点运行可以直接观察。
 
-#+BEGIN_SRC zio :eval no
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
 (with-handlers ((bad-age (fn [c] :just-declining)))
   (validate -5))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+uncaught-condition: bad-age
+#+END_EXAMPLE
 
-完整恢复：handler 捕获条件并选择一个 restart，restart-case 声明它怎么做。
+完整恢复：handler 捕获条件并选择一个 restart，restart-case 声明它怎么做。块内同样自带 =validate= 定义，可独立运行。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
 (with-handlers ((bad-age (fn [c] (invoke-restart 'use-value 0))))
   (restart-case (validate -5)
     (use-value (fallback) fallback)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+0
+#+END_EXAMPLE

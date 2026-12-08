@@ -1,0 +1,340 @@
+//! R-EVAL-16 (ADR-087 D7 × ADR-088) core special-form surface contract.
+//!
+//! Three narrow, behavior-derived guarantees — no self-asserted 18-name
+//! checkout table, no duplicated retirement policy:
+//!
+//! 1. The public help table (`SPECIAL_FORMS`) and the AST dispatch
+//!    (`special_form_handler`) share one name set: every help entry
+//!    dispatches, and every dispatch arm is either in the help table or
+//!    on an explicit, reason-carrying whitelist. A new dispatch arm
+//!    without a help entry (or a rename on either side) fails here —
+//!    the hand-maintained double column cannot drift silently again.
+//! 2. The adopted v1 core names (R-EVAL-16; `handle` swapped for
+//!    `handler` by ADR-088 D1 with `handle` kept as the inline
+//!    equivalent) are all reserved heads TODAY. `is_special_form_name`
+//!    is the reservation the macro layer and the module import gate
+//!    rely on; convergence to exactly 18 is Phase 5 and is NOT pinned
+//!    here — this contract pins the reservation, not the count.
+//! 3. `with-handler` is an ordinary function (ADR-088 §1): not a
+//!    reserved head, resolvable through the function namespace
+//!    (`#'with-handler`, `funcall`), working under module imports on
+//!    both the AST and VM faces. The VM-only mechanism heads
+//!    (`handler`, `call-cc`, `dynamic-wind`, `%with-extent`) reject on
+//!    the AST face with typed refusals naming their ADR (the ADR-021
+//!    stage-0 rule; `handle`/`perform` refusals pin in
+//!    effect_contract.rs and are not duplicated here).
+
+use zio_core::bootstrap::{self, ModuleRoots};
+use zio_core::builtins::query::SPECIAL_FORMS;
+use zio_core::special::is_special_form_name;
+use zio_core::value::Value;
+use zio_core::{CapabilitySet, Session, SessionDefaults};
+
+fn bootstrap_eval(name: &str, src: &str) -> Result<Value, String> {
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    match bootstrap::eval_source(&ctx, name, src) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(format!("{e}")),
+    }
+}
+
+fn session() -> Session {
+    Session::new(CapabilitySet::empty(), SessionDefaults::default())
+}
+
+fn vm_eval(name: &str, src: &str) -> Result<Value, String> {
+    let r = session().eval(name, src);
+    match r.error {
+        Some(error) => Err(format!("{error}")),
+        None => Ok(r.value.expect("vm eval must produce a value")),
+    }
+}
+
+// ── 1. one name set between the help table and the dispatch ─────────
+
+/// Every dispatch arm of `special_form_handler`, extracted from
+/// special/mod.rs. Reverse enumeration is necessarily a literal list:
+/// its job is to FAIL the build when an arm is added without a public
+/// help entry (or dropped without removing its help row).
+const DISPATCH_ARMS: &[&str] = &[
+    "quote",
+    "quasiquote",
+    "unquote",
+    "unquote-splicing",
+    "set!",
+    "def",
+    "defn",
+    "defun",
+    "flet",
+    "labels",
+    "defvar",
+    "defparameter",
+    "defconstant",
+    "function",
+    "documentation",
+    "set-documentation",
+    "if",
+    "do",
+    "fn",
+    "values",
+    "multiple-value-bind",
+    "multiple-value-list",
+    "nth-value",
+    "multiple-value-call",
+    "lambda",
+    "let",
+    "let*",
+    "loop",
+    "recur",
+    "defmacro",
+    "defsyntax",
+    "and",
+    "or",
+    "cond",
+    "module",
+    "require",
+    "export",
+    "defclass",
+    "update-class",
+    "defgeneric",
+    "defmethod",
+    "deflayer",
+    "with-layers",
+    "without-layers",
+    "call-next-method",
+    "defpackage",
+    "try",
+    "with-handlers",
+    "restart-case",
+    "invoke-restart",
+    "find-restart",
+    "unwind-protect",
+    "condition?",
+    "signal-condition!",
+    "error!",
+    "call-cc",
+    "dynamic-wind",
+    "%with-extent",
+    "perform",
+    "handle",
+    "handler",
+    "defassembly",
+    "zio--assembly-frame",
+];
+
+/// Dispatch arms deliberately absent from the public help table, each
+/// with the surface that owes the entry. Every entry here is a tracked
+/// help-table gap, not a hidden form: removing the gap means adding the
+/// row to SPECIAL_FORMS and deleting the entry from this list.
+const HELP_TABLE_WHITELIST: &[(&str, &str)] = &[
+    (
+        "documentation",
+        "ADR-080 documentation accessors — mechanism surface, no help row yet",
+    ),
+    (
+        "set-documentation",
+        "ADR-080 documentation accessors — mechanism surface, no help row yet",
+    ),
+    (
+        "update-class",
+        "ADR-068 transactional redefinition — AMOP surface, no help row yet",
+    ),
+    (
+        "deflayer",
+        "ADR-089 Layer track — dynamic Layer surface, no help row yet",
+    ),
+    (
+        "with-layers",
+        "ADR-089 Layer track — dynamic Layer surface, no help row yet",
+    ),
+    (
+        "without-layers",
+        "ADR-089 Layer track — dynamic Layer surface, no help row yet",
+    ),
+    (
+        "defassembly",
+        "ADR-089 §2.3 Assembly track — compile-face assembly unit, no help row yet",
+    ),
+    (
+        "zio--assembly-frame",
+        "ADR-089 §2.3 Assembly track — compile-face assembly unit, no help row yet",
+    ),
+];
+
+#[test]
+fn help_table_and_dispatch_share_one_name_set() {
+    // Forward: a help row that does not dispatch would be a dead entry
+    // users can query but never use.
+    for info in SPECIAL_FORMS {
+        assert!(
+            is_special_form_name(info.name),
+            "help table row {:?} does not dispatch as a special form",
+            info.name
+        );
+    }
+    // Reverse: a dispatch arm without a help row is user-observable
+    // only through the whitelist's named gap.
+    for name in DISPATCH_ARMS {
+        let on_whitelist = HELP_TABLE_WHITELIST.iter().any(|(n, _)| *n == *name);
+        assert!(
+            SPECIAL_FORMS.iter().any(|info| info.name == *name) || on_whitelist,
+            "dispatch arm {name:?} is in neither the help table nor the whitelist"
+        );
+    }
+    // The whitelist itself must name real dispatch arms — a stale
+    // whitelist entry is drift in the other direction.
+    for (name, _) in HELP_TABLE_WHITELIST {
+        assert!(
+            DISPATCH_ARMS.contains(name),
+            "whitelist entry {name:?} is not a dispatch arm"
+        );
+    }
+}
+
+// ── 2. the adopted core names are reserved heads ────────────────────
+
+/// The adopted R-EVAL-16 core list, with `handle` in its ADR-088 D1
+/// role (inline-equivalent syntax, still reserved). `handler` replaced
+/// it in the adopted 18; both stay reserved heads.
+const ADOPTED_RESERVED: &[&str] = &[
+    "quote",
+    "if",
+    "do",
+    "let",
+    "fn",
+    "def",
+    "set!",
+    "function",
+    "flet",
+    "labels",
+    "loop",
+    "recur",
+    "defmacro",
+    "defsyntax",
+    "module",
+    "require",
+    "export",
+    "handler",
+    "handle",
+];
+
+#[test]
+fn adopted_core_names_are_reserved_heads() {
+    for name in ADOPTED_RESERVED {
+        assert!(
+            is_special_form_name(name),
+            "adopted core head {name:?} is not reserved"
+        );
+    }
+}
+
+// ── 3. with-handler is an ordinary function ─────────────────────────
+
+#[test]
+fn with_handler_is_not_a_reserved_head() {
+    assert!(
+        !is_special_form_name("with-handler"),
+        "with-handler must stay an ordinary function (ADR-088 D1); \
+         reserving it would create a second install surface"
+    );
+}
+
+type EvalFn = fn(&str, &str) -> Result<Value, String>;
+
+#[test]
+fn with_handler_resolves_through_the_function_namespace_on_both_faces() {
+    for (face, eval) in [
+        ("ast", bootstrap_eval as EvalFn),
+        ("vm", vm_eval as EvalFn),
+    ] {
+        // The plain head-position call IS the ordinary call path.
+        let value = eval("wh", "(with-handler (fn [t] :declined) (fn [] :body))")
+            .unwrap_or_else(|e| panic!("{face}: {e}"));
+        assert!(
+            matches!(&value, Value::Keyword(k) if k == "declined"),
+            "{face}: with-handler plain call must decline like the installer it delegates to"
+        );
+        // #' read and funcall route — the first-class function face.
+        let value = eval(
+            "wh-ref",
+            "(funcall #'with-handler (fn [t] :declined) (fn [] :body))",
+        )
+        .unwrap_or_else(|e| panic!("{face}: {e}"));
+        assert!(
+            matches!(&value, Value::Keyword(k) if k == "declined"),
+            "{face}: #'with-handler must be the same ordinary function value"
+        );
+        // The installer's typed contracts are user-visible behavior.
+        let error = eval("wh-type", "(with-handler 1 (fn [] :body))").unwrap_err();
+        assert!(
+            error.contains("handler value built by the handler form"),
+            "{face}: wrong handler type must be a typed refusal, got: {error}"
+        );
+        let error = eval("wh-thunk", "(with-handler (fn [t] t) 2)").unwrap_err();
+        assert!(
+            error.contains("zero-arg thunk"),
+            "{face}: non-function thunk must be a typed refusal, got: {error}"
+        );
+    }
+}
+
+#[test]
+fn with_handler_agrees_under_module_imports_on_both_faces() {
+    // The installer is used INSIDE an imported module (its function slot
+    // must resolve the core native through the import boundary), and an
+    // imported module function is called from the consumer top level.
+    let consumer = "(module :mods.fx :export [install] \
+                    (defn install [thunk] \
+                      (with-handler (fn [t] (funcall t)) thunk)))\n\
+                    (require :mods.fx)\n\
+                    (mods.fx/install (fn [] :ok))";
+    for (face, eval) in [
+        ("ast", bootstrap_eval as EvalFn),
+        ("vm", vm_eval as EvalFn),
+    ] {
+        let value = eval("mods-fx", consumer).unwrap_or_else(|e| panic!("{face}: {e}"));
+        assert!(
+            matches!(&value, Value::Keyword(k) if k == "ok"),
+            "{face}: with-handler inside an imported module must behave like the top-level face"
+        );
+    }
+    // VM face, real handler value: the first-class value crosses the
+    // module boundary and installs through the imported function slot.
+    let value = vm_eval(
+        "mods-hx",
+        "(module :mods.hx :export [run] \
+         (defn run [h] (with-handler h (fn [] (perform :ping)))))\n\
+         (require :mods.hx)\n\
+         (mods.hx/run (handler (:ping () :pong)))",
+    )
+    .unwrap_or_else(|e| panic!("vm: {e}"));
+    assert!(
+        matches!(&value, Value::Keyword(k) if k == "pong"),
+        "a first-class handler value must install through an imported module function"
+    );
+}
+
+// ── 4. VM-only mechanism heads refuse on the AST face ───────────────
+
+#[test]
+fn ast_face_rejects_vm_only_mechanism_heads_by_adr() {
+    for (src, adr) in [
+        // handler/perform/handle are ADR-088/ADR-043 mechanism; the
+        // handle/perform pair pins in effect_contract.rs §13.
+        ("(handler (:ping () :pong))", "(ADR-088"),
+        ("(call-cc (fn [k] k))", "(ADR-021"),
+        (
+            "(dynamic-wind (fn [] nil) (fn [] 1) (fn [] nil))",
+            "(ADR-021",
+        ),
+        // %with-extent is the VM extent primitive (ADR-088 §5.1).
+        ("(%with-extent {} 1)", "(ADR-088"),
+    ] {
+        let error = bootstrap_eval("vm-only", src).unwrap_err();
+        assert!(
+            error.contains("requires the instruction VM") && error.contains(adr),
+            "{src}: expected a typed stage-0 refusal naming {adr}, got: {error}"
+        );
+    }
+}
+

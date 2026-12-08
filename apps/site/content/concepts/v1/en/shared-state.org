@@ -11,6 +11,8 @@
 
 Shared state = several closures holding the same binding cell. State attaches not to objects or global variables but to *bindings*: whoever captured it at definition time can read and write it. Closures from one factory call share; closures from different calls are isolated. Isolation and sharing are two outcomes of the same capture rule, not two mechanisms.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-pair []
   (let [n 0]
@@ -19,17 +21,15 @@ Shared state = several closures holding the same binding cell. State attaches no
 (def pair (make-pair))
 (def tick (get pair 0))
 (def peek (get pair 1))
-(println (tick))
-(println (tick))
-(println (peek))
+(println (funcall tick))
+(println (funcall tick))
+(println (funcall peek))
 (def other (make-pair))
 (def opeek (get other 1))
-(println (opeek))
-(println (peek))
+(println (funcall opeek))
+(println (funcall peek))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 1
 2

@@ -8,12 +8,17 @@
 
 符号（symbol）不是字符串：它是*身份对象*——同样的拼写 intern 到同一个符号对象，比较是身份比较而非内容比较。Package 管理符号的归属与可见性：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (eq? 'abc 'abc)
 ;; => true —— 同一 intern 身份
 (keyword? :abc)
 ;; => true —— 关键字是自求值的符号近亲
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+true
+#+END_EXAMPLE
 
 * 设计思路
 

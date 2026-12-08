@@ -1,5 +1,5 @@
 use crate::error::EvalError;
-use crate::gc::Gc;
+use crate::gc::{Gc, Trace};
 use crate::value::Value;
 use crate::zos::object::{Class, ClassRef};
 
@@ -46,7 +46,9 @@ impl ClassRegistry {
             Value::Rational(_) => self.find_by_name("Rational").unwrap_or_else(|| top.clone()),
             Value::Complex(_) => self.find_by_name("Complex").unwrap_or_else(|| top.clone()),
             Value::String(_) => self.find_by_name("String").unwrap_or_else(|| top.clone()),
-            Value::Symbol(_) => self.find_by_name("Symbol").unwrap_or_else(|| top.clone()),
+            Value::Symbol(_) | Value::DsRef(_) => {
+                self.find_by_name("Symbol").unwrap_or_else(|| top.clone())
+            }
             Value::Keyword(_) => self.find_by_name("Keyword").unwrap_or_else(|| top.clone()),
             Value::List(_, _) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
@@ -82,6 +84,8 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
 
     // Top class (TObject)
     let top = Gc::new(Class {
+        shared: Default::default(),
+        metaclass: Default::default(),
         version: None,
         doc: Default::default(),
         name: "TObject".into(),
@@ -113,6 +117,8 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
     ] {
         let cpl = vec![name.to_string(), "TObject".into()];
         let c = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
             version: None,
             doc: Default::default(),
             name: name.to_string(),
@@ -129,28 +135,38 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
 /// Resolve a class reference to its active revision: the revision pinned by
 /// an in-flight generic call if one is active for this identity, otherwise the
 /// identity's committed revision (ADR-068 / ADR-085).
+///
+/// A PENDING candidate — a revision built but not yet committed, the one a
+/// `validate-superclass` hook observes — resolves to itself: the identity
+/// has either no committed revision at all (a first definition) or one
+/// older than the candidate, and in both cases the candidate is the only
+/// revision that should be visible through it.
 pub fn committed_class(class: &ClassRef) -> ClassRef {
-    match class.version.as_ref() {
-        Some(version) => {
-            let current = version.identity.current();
-            match pinned_version(&version.identity) {
-                Some(pinned) => {
-                    let mut cursor = Some(current.clone());
-                    while let Some(rev) = cursor {
-                        let Some(v) = rev.version.as_ref() else {
-                            break;
-                        };
-                        if v.number == pinned {
-                            return rev;
-                        }
-                        cursor = v.previous.clone();
-                    }
-                    current
+    let Some(version) = class.version.as_ref() else {
+        return class.clone();
+    };
+    let Some(current) = version.identity.current_opt() else {
+        return class.clone();
+    };
+    let current_number = current.version.as_ref().map(|v| v.number).unwrap_or(0);
+    if current_number <= version.number {
+        return class.clone();
+    }
+    match pinned_version(&version.identity) {
+        Some(pinned) => {
+            let mut cursor = Some(current);
+            while let Some(rev) = cursor {
+                let Some(v) = rev.version.as_ref() else {
+                    break;
+                };
+                if v.number == pinned {
+                    return rev;
                 }
-                None => current,
+                cursor = v.previous.clone();
             }
+            version.identity.current()
         }
-        None => class.clone(),
+        None => version.identity.current(),
     }
 }
 
@@ -158,6 +174,8 @@ pub fn committed_class(class: &ClassRef) -> ClassRef {
 /// (with `TObject` as root, matching `make_builtin_classes`).
 pub fn builtin_class_ref(name: &str) -> ClassRef {
     let tobject = Gc::new(Class {
+        shared: Default::default(),
+        metaclass: Default::default(),
         version: None,
         doc: Default::default(),
         name: "TObject".into(),
@@ -169,6 +187,8 @@ pub fn builtin_class_ref(name: &str) -> ClassRef {
         return tobject;
     }
     Gc::new(Class {
+        shared: Default::default(),
+        metaclass: Default::default(),
         version: None,
         doc: Default::default(),
         name: name.to_string(),
@@ -176,6 +196,717 @@ pub fn builtin_class_ref(name: &str) -> ClassRef {
         slots: Vec::new(),
         cpl: vec![name.to_string(), "TObject".into()],
     })
+}
+
+/// The canonical `StandardClass` entry for a context with no bound
+/// `StandardClass` (a bare evaluation host): synthesized on the fly and
+/// revision-less, so two lookups compare equal by NAME
+/// (`class_identity_matches` treats revision-less classes that way). A
+/// bootstrapped session binds a real `StandardClass` object instead —
+/// see `install_meta_protocol` — and every identity-bearing resolution
+/// prefers it.
+pub fn standard_class_ref() -> ClassRef {
+    builtin_class_ref("StandardClass")
+}
+
+/// The session's canonical `StandardClass`: the class object the name is
+/// bound to in the environment chain (ADR-089 元对象闭环). This is what
+/// makes `(eq? (class-of C) StandardClass)` hold — the reflection
+/// returns exactly the object the program's name denotes. `None` when no
+/// environment carries the binding; the synthesized revision-less entry
+/// keeps the protocol total there.
+pub fn canonical_standard_class(env: &Gc<crate::env::Env>) -> Option<ClassRef> {
+    let value = env.get("StandardClass")?;
+    class_object_ref(&value)
+}
+
+/// The `ClassRef` a class OBJECT value denotes, if the value is one.
+pub fn class_object_ref(value: &Value) -> Option<ClassRef> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let instance = object
+        .inner()
+        .as_any()
+        .downcast_ref::<crate::value::ZosInstance>()?;
+    if !instance
+        .header
+        .flags
+        .contains(crate::zos::object::ObjectFlags::CLASS_OBJECT)
+    {
+        return None;
+    }
+    Some(instance.header.class.clone())
+}
+
+/// The metaclass `class` is an instance of (ADR-089): the explicitly
+/// recorded `(:metaclass MC)` resolved to its committed revision, or the
+/// session's canonical `StandardClass` for every class that did not
+/// name one.
+pub fn effective_metaclass(class: &ClassRef, env: &Gc<crate::env::Env>) -> ClassRef {
+    match class.metaclass.borrow().clone() {
+        Some(metaclass) => committed_class(&metaclass),
+        None => canonical_standard_class(env).unwrap_or_else(standard_class_ref),
+    }
+}
+
+/// The metaclass name `class` presents to reflection (`class-of` on a
+/// class object).
+pub fn metaclass_name(class: &ClassRef, env: &Gc<crate::env::Env>) -> String {
+    effective_metaclass(class, env).name.clone()
+}
+
+/// The class OBJECT the metaclass of `class` presents to reflection
+/// (ADR-089): the object its name is bound to, so
+/// `(eq? (class-of C) MC)` holds in every face. A metaclass that is not
+/// bound in the environment (a synthetic canonical) presents a fresh
+/// class object.
+pub fn metaclass_object(
+    class: &ClassRef,
+    env: &Gc<crate::env::Env>,
+) -> Result<Value, EvalError> {
+    let metaclass = effective_metaclass(class, env);
+    if let Some(value) = env.get(&metaclass.name) {
+        if let Some(denoted) = class_object_ref(&value) {
+            if class_identity_matches(&denoted, &metaclass) {
+                return Ok(value);
+            }
+        }
+    }
+    Ok(new_class_object(&metaclass))
+}
+
+/// A fresh class OBJECT for a class (the `CLASS_OBJECT`-flagged instance
+/// whose header denotes it) — the shape `bind_class` publishes.
+pub fn new_class_object(class: &ClassRef) -> Value {
+    let mut instance = crate::value::ZosInstance::new(class.clone());
+    instance.header.flags = crate::zos::object::ObjectFlags::MUTABLE
+        .with(crate::zos::object::ObjectFlags::CLASS_OBJECT);
+    Value::object(Box::new(instance))
+}
+
+/// Resolve a `(:metaclass MC)` option name to the metaclass the class
+/// will be an instance of. The name must denote a class object — a
+/// wrong binding rejects the definition before any transaction starts.
+pub fn resolve_metaclass(env: &Gc<crate::env::Env>, name: &str) -> Result<ClassRef, EvalError> {
+    let value = env.get(name).ok_or_else(|| {
+        EvalError::custom(format!("metaclass not found: {name}"))
+    })?;
+    class_object_ref(&value).ok_or_else(|| {
+        EvalError::custom(format!("metaclass must be a class object: {name}"))
+    })
+}
+
+/// Class-identity equality for metaclass options: the same revision of
+/// one identity, or the same revision-less canonical entry by name.
+pub fn same_class(a: &ClassRef, b: &Option<ClassRef>) -> bool {
+    let Some(b) = b else {
+        return false;
+    };
+    if ptr_eq(a, b) {
+        return true;
+    }
+    match (&a.version, &b.version) {
+        (Some(va), Some(vb)) => ptr_eq(&va.identity, &vb.identity),
+        (None, None) => a.name == b.name,
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// Re-entrancy guard for the `validate-superclass` hook: a method
+    /// body that defines a class skips the hook instead of recursing
+    /// without a base case (ADR-089 元循环安全).
+    static VALIDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run the `validate-superclass` meta-protocol hook (ADR-089) for a
+/// candidate class: for every direct superclass, the generic function
+/// `validate-superclass` is called with the candidate class object and
+/// the superclass object; any non-`true` result rejects the definition.
+///
+/// The rejection happens BEFORE anything is committed: the candidate's
+/// revision number is not consumed (see `commit`), no binding changes,
+/// and the old revision stays in effect (ADR-068 决定 1). With no
+/// `validate-superclass` binding (or no methods on it) the hook is a
+/// no-op — the protocol is opt-in through its methods.
+pub fn validate_superclasses(class: &ClassRef, engine: &dyn EvalEngine) -> Result<(), EvalError> {
+    if VALIDATING.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    let Some(generic_value) = engine.env().get_fn("validate-superclass") else {
+        return Ok(());
+    };
+    let Value::Object(cell) = &generic_value else {
+        return Ok(());
+    };
+    let Some(generic) = crate::zos::gf::gf_shared(cell.inner()) else {
+        return Ok(());
+    };
+    if generic.methods().is_empty() {
+        return Ok(());
+    }
+    let candidate = new_class_object(class);
+    VALIDATING.with(|guard| guard.set(true));
+    let result = (|| -> Result<(), EvalError> {
+        for superclass in &class.superclasses {
+            let verdict = crate::bytecode::call_value(
+                generic_value.clone(),
+                vec![candidate.clone(), new_class_object(superclass)],
+                engine,
+            )?;
+            if !matches!(verdict, Value::Boolean(true)) {
+                return Err(EvalError::custom(format!(
+                    "validate-superclass rejected class {} inheriting {}",
+                    class.name, superclass.name
+                )));
+            }
+        }
+        Ok(())
+    })();
+    VALIDATING.with(|guard| guard.set(false));
+    result
+}
+
+/// Bind the metaclass protocol into a base environment (ADR-089): the
+/// canonical `StandardClass` — its own metaclass, so the meta-closure
+/// bottom is `(class-of StandardClass)` is `StandardClass` — and the
+/// `validate-superclass` generic function with its permissive default
+/// method.
+pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
+    let standard = Gc::new(Class {
+        shared: Default::default(),
+        metaclass: Default::default(),
+        version: None,
+        doc: Default::default(),
+        name: "StandardClass".into(),
+        superclasses: vec![builtin_class_ref("TObject")],
+        slots: Vec::new(),
+        cpl: vec!["StandardClass".into(), "TObject".into()],
+    });
+    *standard.metaclass.borrow_mut() = Some(standard.clone());
+    bind_class(env, "StandardClass", &standard);
+
+    use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
+    let body = Gc::new(crate::value::Function {
+        params: im::Vector::from_iter(["class".to_string(), "superclass".to_string()]),
+        rest_param: None,
+        body: crate::sexp::Sexp::Boolean(true),
+        env: env.clone(),
+        compiled: None,
+        doc: Default::default(),
+    });
+    let method = Gc::new(Method {
+        specializers: vec![Specializer::T, Specializer::T],
+        qualifier: MethodQualifier::Primary,
+        body,
+        doc: Default::default(),
+    });
+    let generic = GenericFunction::new(
+        "validate-superclass".into(),
+        vec!["class".into(), "superclass".into()],
+    );
+    generic.add_method(method);
+    env.set_fn(
+        "validate-superclass".to_string(),
+        Value::object(Box::new(GFObject::new(generic))),
+    );
+}
+
+// ── ADR-088 §2: the kernel Effect / Condition / Error roots ─────────
+//
+// The roots' identity and inheritance promises are maintained by the
+// kernel: `Effect` is the root every performable instance belongs to,
+// `Condition` inherits `Effect`, `Error` inherits `Condition`. Ordinary
+// business classes join through explicit inheritance (effective C3
+// multiple inheritance included); a definition transaction that would
+// redefine a root is refused — the root relations are readonly.
+//
+// Identity, not names: the roots are marked on their `ClassIdentity` at
+// bootstrap (`ClassIdentity::kernel`), and every membership check below
+// compares that mark. No code path may substitute a same-name class for
+// a root (a user can shadow the base-env binding, but the mark — and
+// therefore dispatch — is unaffected), and no thread-local table stands
+// between contexts: each session's root handles live on its own base
+// environment.
+
+/// The kernel roots, in inheritance order (`Effect` → `Condition` →
+/// `Error`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelRoot {
+    Effect,
+    Condition,
+    Error,
+}
+
+/// The per-session kernel root handles (ADR-088 §2), owned by the base
+/// environment the bootstrap installed them into. Never a thread-local
+/// table: two live contexts on one thread each keep their own roots, a
+/// boot cannot mutate another context's registry, and the handles die
+/// with the environment (WP-05). Membership itself is the
+/// `ClassIdentity::kernel` mark set at the identity's creation, so no
+/// lookup ever depends on which session booted last.
+#[derive(Debug, Clone)]
+pub(crate) struct KernelRoots {
+    effect: ClassRef,
+    condition: ClassRef,
+    error: ClassRef,
+    /// The standard arithmetic chain's stable `DivisionByZero` identity
+    /// (R-ERR-08/09). NOT a kernel mark — an ordinary redefinable class —
+    /// but this is the handle the error projection reads, so `/`'s
+    /// condition never depends on the writable name binding (a user
+    /// shadowing `DivisionByZero` cannot substitute a same-name class).
+    division_by_zero: ClassRef,
+}
+
+unsafe impl Trace for KernelRoots {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.effect.trace(visit);
+        self.condition.trace(visit);
+        self.error.trace(visit);
+        // The `DivisionByZero` handle is a REAL heap edge like the three
+        // roots: it is one of this registry's four owned class handles.
+        // Omitting it under-counts that class's incoming references, so
+        // the collector reads it as outside-rooted and keeps it — with
+        // its whole identity/superclass subgraph — alive for the life of
+        // the process (WP-05 residual: 11 cells per dropped context).
+        // A missed child is a conservative leak by the collector's own
+        // contract; here it is neither missed nor conservative but exact:
+        // the registry owns this handle, so it is always a child.
+        self.division_by_zero.trace(visit);
+    }
+}
+
+/// The committed `DivisionByZero` standard condition class (R-ERR-08/09),
+/// resolved from the environment-owned handle to the identity's current
+/// committed revision — NEVER by looking the writable name binding up at
+/// a call site. `None` on a bare host with no bootstrapped roots.
+pub fn division_by_zero_root(env: &Gc<crate::env::Env>) -> Option<ClassRef> {
+    base_kernel_roots(env).map(|roots| committed_class(&roots.division_by_zero))
+}
+
+/// The kernel-root registry of the bootstrapped session `env` evaluates
+/// in, found by walking the environment chain to the env that owns it.
+fn base_kernel_roots(env: &Gc<crate::env::Env>) -> Option<KernelRoots> {
+    let mut current = env.clone();
+    loop {
+        if let Some(roots) = current.kernel_roots() {
+            return Some(roots);
+        }
+        current = current.parent()?;
+    }
+}
+
+/// Whether `class`'s identity is a kernel root (the kernel mark on the
+/// identity — never a name match).
+pub fn is_kernel_root(class: &ClassRef) -> bool {
+    class
+        .version
+        .as_ref()
+        .is_some_and(|version| version.identity.kernel_root().is_some())
+}
+
+/// The committed kernel `Effect` root: every performable instance's
+/// class must be this root or inherit from it (ADR-088 §2). Resolved
+/// from the environment's own registry, so a user shadowing the
+/// `Effect` binding cannot substitute a same-name class.
+pub fn effect_root(env: &Gc<crate::env::Env>) -> Option<ClassRef> {
+    base_kernel_roots(env).map(|roots| committed_class(&roots.effect))
+}
+
+/// Whether `class` is the kernel `Effect` root or inherits from it,
+/// resolved through committed revisions along the superclass chain:
+/// some class on the walk carries the kernel `Effect` identity mark.
+/// Cycle-guarded pointer set only — no CPL vector, no clones; this is
+/// the hot `perform`/class-clause dispatch probe.
+pub fn is_effect_class(class: &ClassRef) -> bool {
+    fn marked_effect(c: &ClassRef, visited: &mut std::collections::HashSet<usize>) -> bool {
+        let resolved = committed_class(c);
+        if !visited.insert(resolved.cell_id()) {
+            return false;
+        }
+        resolved.version.as_ref().is_some_and(|version| {
+            version.identity.kernel_root() == Some(KernelRoot::Effect)
+        }) || resolved
+            .superclasses
+            .iter()
+            .any(|sc| marked_effect(sc, visited))
+    }
+    marked_effect(class, &mut std::collections::HashSet::new())
+}
+
+/// Whether `value` is a `make-effect` lexical label: the kernel-minted
+/// header mark (`ObjectFlags::EFFECT_TAG`), set only by `make-effect`
+/// at minting time — never derivable from the class identity (a real
+/// `(make-instance Effect)` is a REAL instance that delivers itself
+/// and refuses extra arguments), never from a readable name or user
+/// payload. The bit rides the portable image's flag word, so a
+/// restored label stays a label and a restored real instance stays
+/// real (ADR-088 §2).
+pub fn is_lexical_effect_tag(value: &Value) -> bool {
+    matches!(value, Value::Object(object)
+        if object.header().flags.contains(crate::zos::object::ObjectFlags::EFFECT_TAG))
+}
+
+/// The committed kernel `Error` root (ADR-088 §2: `Error` inherits
+/// `Condition` inherits `Effect`). Resolved from the environment's own
+/// registry, so a user shadowing the `Error` binding cannot substitute a
+/// same-name class.
+pub fn error_root(env: &Gc<crate::env::Env>) -> Option<ClassRef> {
+    base_kernel_roots(env).map(|roots| committed_class(&roots.error))
+}
+
+/// Whether `class` is the kernel `Error` root or inherits from it,
+/// resolved through committed revisions along the superclass chain: some
+/// class on the walk carries the kernel `Error` identity mark. Same
+/// shape and cost discipline as [`is_effect_class`]. This is the `error`
+/// face's admission test — a lexical user class that merely spells
+/// `Error` never carries the mark (identity, never names).
+pub fn is_error_class(class: &ClassRef) -> bool {
+    fn marked_error(c: &ClassRef, visited: &mut std::collections::HashSet<usize>) -> bool {
+        let resolved = committed_class(c);
+        if !visited.insert(resolved.cell_id()) {
+            return false;
+        }
+        resolved.version.as_ref().is_some_and(|version| {
+            version.identity.kernel_root() == Some(KernelRoot::Error)
+        }) || resolved
+            .superclasses
+            .iter()
+            .any(|sc| marked_error(sc, visited))
+    }
+    marked_error(class, &mut std::collections::HashSet::new())
+}
+
+/// The committed class of `value` when the value is a performable
+/// effect instance (ADR-088 §2): a ZOS instance — never a class object —
+/// whose class is the kernel `Effect` root or inherits from it.
+///
+/// The read is migration-aware without touching migration
+/// (`instance_view_class` presents the cached upgraded view when one
+/// exists), so a probe does not mutate the instance.
+pub fn effect_instance_class(value: &Value) -> Option<ClassRef> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    if object
+        .header()
+        .flags
+        .contains(crate::zos::object::ObjectFlags::CLASS_OBJECT)
+    {
+        // A class object may be a clause SELECTOR but is never a
+        // performable op (ADR-088 §2: 类对象可作子句选择器，作为 perform
+        // 首参则拒绝).
+        return None;
+    }
+    let Some(instance) = object.inner().as_any().downcast_ref::<crate::value::ZosInstance>()
+    else {
+        return None;
+    };
+    let class = instance_view_class(instance);
+    is_effect_class(&class).then_some(class)
+}
+
+/// Whether `identity` is a kernel root identity.
+fn is_kernel_root_identity(identity: &ClassIdentityRef) -> bool {
+    identity.kernel_root().is_some()
+}
+
+/// The typed refusal for any transaction that would redefine a kernel
+/// root (ADR-088 §2: readonly root relations — the old revision stays
+/// in effect, nothing is committed).
+fn kernel_root_refusal(name: &str) -> EvalError {
+    EvalError::custom(format!(
+        "readonly kernel root: {name} is maintained by the kernel (ADR-088 §2) — its identity and inheritance relations cannot be redefined"
+    ))
+}
+
+/// Bind the kernel effect roots into a base environment (ADR-088 §2).
+///
+/// Each root is a real versioned identity at revision 1 — so a
+/// `defclass`/`update-class` transaction on the name resolves the
+/// redefinition path and is refused by the kernel-root guard, instead
+/// of silently minting a shadow identity. The `Effect` root carries one
+/// readonly `name` slot: `make-effect` fills it at construction purely
+/// for diagnostics (matching is identity; the name is never read by
+/// dispatch), and `set-slot!` refuses to overwrite it.
+///
+/// The `Condition` root carries the structured fields every condition
+/// instance presents (R-ERR-08/09): `message` (plain text), `span`
+/// (position), `data` (payload), each through its own initarg; `Error`
+/// and the standard arithmetic chain installed here (`ArithmeticError`
+/// → `DivisionByZero`, plain versioned identities — the kernel marks
+/// stay the three roots) inherit them.
+///
+/// The handles live on the environment itself (the env-owned
+/// `KernelRoots` registry, installed only here) — no thread-local table:
+/// two live contexts keep independent roots, and the roots are
+/// collected with the env (WP-05).
+///
+/// The metaclass is left unrecorded — the canonical `StandardClass`
+/// (bound by `install_meta_protocol`, which must run first) presents
+/// through reflection, same as every class that did not name one.
+pub fn install_effect_roots(env: &Gc<crate::env::Env>) {
+    let tobject = builtin_class_ref("TObject");
+    let make_root = |kind: Option<KernelRoot>,
+                     name: &str,
+                     supers: Vec<ClassRef>,
+                     cpl: Vec<String>,
+                     slots: Vec<SlotDefinition>| {
+        let identity = Gc::new(ClassIdentity {
+            name: name.to_string(),
+            current: std::cell::RefCell::new(None),
+            next_number: std::cell::Cell::new(1),
+            kernel: std::cell::Cell::new(kind),
+        });
+        let class = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
+            version: Some(ClassVersion {
+                identity: identity.clone(),
+                number: 1,
+                previous: None,
+                migration: None,
+            }),
+            doc: Default::default(),
+            name: name.to_string(),
+            superclasses: supers,
+            slots,
+            cpl,
+        });
+        *identity.current.borrow_mut() = Some(class.clone());
+        class
+    };
+    let plain_slot = |name: &str, initarg: Option<&str>, readonly: bool| SlotDefinition {
+        name: name.into(),
+        initargs: initarg.map(|arg| vec![arg.to_string()]).unwrap_or_default(),
+        initform: None,
+        initform_sexp: None,
+        initform_env: None,
+        definition_site: None,
+        accessor: None,
+        reader: None,
+        writer: None,
+        arg_banned: false,
+        scope: SlotScope::Instance,
+        required: false,
+        readonly,
+        type_name: None,
+        type_spec: None,
+        type_env: None,
+        doc: Default::default(),
+    };
+    let diagnostic_name = plain_slot("name", None, true);
+    let effect = make_root(
+        Some(KernelRoot::Effect),
+        "Effect",
+        vec![tobject.clone()],
+        vec!["Effect".into(), "TObject".into()],
+        vec![diagnostic_name],
+    );
+    // R-ERR-08/09: condition instances carry their fields as ordinary
+    // slots — `message` (plain text), `span` (position), `data`
+    // (payload) — each constructible through its initarg. `Error`
+    // inherits them; a no-arg construction stays valid (the fields are
+    // neither required nor defaulted: unbound is unbound, ADR-085).
+    let condition_fields = vec![
+        plain_slot("message", Some("message"), false),
+        plain_slot("span", Some("span"), false),
+        plain_slot("data", Some("data"), false),
+    ];
+    let condition = make_root(
+        Some(KernelRoot::Condition),
+        "Condition",
+        vec![effect.clone()],
+        vec!["Condition".into(), "Effect".into(), "TObject".into()],
+        condition_fields,
+    );
+    let error = make_root(
+        Some(KernelRoot::Error),
+        "Error",
+        vec![condition.clone()],
+        vec![
+            "Error".into(),
+            "Condition".into(),
+            "Effect".into(),
+            "TObject".into(),
+        ],
+        Vec::new(),
+    );
+    // The standard arithmetic chain (R-ERR-08 的结构化条件层级):
+    // ordinary versioned classes under the `Error` root — no kernel
+    // mark of their own (the identity marks stay the three roots), so
+    // they follow the normal redefinition contract while the message /
+    // span / data fields arrive by inheritance through `Error`.
+    let arithmetic = make_root(
+        None,
+        "ArithmeticError",
+        vec![error.clone()],
+        vec![
+            "ArithmeticError".into(),
+            "Error".into(),
+            "Condition".into(),
+            "Effect".into(),
+            "TObject".into(),
+        ],
+        Vec::new(),
+    );
+    let division = make_root(
+        None,
+        "DivisionByZero",
+        vec![arithmetic.clone()],
+        vec![
+            "DivisionByZero".into(),
+            "ArithmeticError".into(),
+            "Error".into(),
+            "Condition".into(),
+            "Effect".into(),
+            "TObject".into(),
+        ],
+        Vec::new(),
+    );
+    env.install_kernel_roots(KernelRoots {
+        effect: effect.clone(),
+        condition: condition.clone(),
+        error: error.clone(),
+        division_by_zero: division.clone(),
+    });
+    bind_class(env, "Effect", &effect);
+    bind_class(env, "Condition", &condition);
+    bind_class(env, "Error", &error);
+    bind_class(env, "ArithmeticError", &arithmetic);
+    bind_class(env, "DivisionByZero", &division);
+
+}
+
+// ── ADR-087 决定 2 / R-ERR-09: the ONE shared condition projection ──
+//
+// 原生非致命 EvalError 与显式 `error` 在语言捕获面上统一为条件实例。
+// 本节是唯一的 crate 内部构造入口：调用方（catch 分派、try lowering
+// 等）拿 `Option<Value>` —— `None` 表示该错误不属于语言捕获（控制转移、
+// 终止信封、暂停、预算），原始 `EvalError` 原样保留给旧节点与未命中
+// 显示。已投影片面一律走已提交类版次的稳定身份，从不按名查找。
+
+/// Project a native non-fatal `EvalError` into the language's condition
+/// instance (ADR-087 决定 2 / R-ERR-09): the ONE crate-internal
+/// projection every catch face shares.
+///
+/// The returned instance is an ordinary ZOS instance of the stable class
+/// identity — the installed `DivisionByZero` for standard division by
+/// zero, the kernel `Error` root for everything else catchable — with
+/// the R-ERR-09 fields as ordinary slots: `:message` (plain text, NO
+/// line/column suffix, no debug quotes on a message string), `:span`
+/// (the position map), `:data` (the already-observable payload, when the
+/// variant carries one). A slot with no observed value stays UNBOUND
+/// (ADR-085) — nothing is minted that no observer needs.
+///
+/// `None` means "not a language capture": internal control transfers,
+/// termination envelopes, pauses and budgets (see
+/// `EvalError::is_language_catchable`), or a bare host with no
+/// bootstrapped roots. The caller keeps the original `EvalError` in
+/// every `None` case.
+pub(crate) fn project_error_condition(
+    e: &EvalError,
+    env: &Gc<crate::env::Env>,
+) -> Option<Value> {
+    if !e.is_language_catchable() {
+        return None;
+    }
+    match e {
+        // An uncaught-condition error carries the condition value
+        // itself. A real kernel `Error` instance IS the condition —
+        // the same object, aliases share the one cell (ADR-087 决定 3);
+        // nothing is cloned or re-minted. The legacy `Value::Condition`
+        // face folds into the stable representation in
+        // `special/condition.rs`, keeping name/payload as readable data.
+        EvalError::Condition { condition, span } => match &**condition {
+            Value::Condition(legacy) => {
+                crate::special::condition::project_legacy_condition(legacy, span, env)
+            }
+            instance => Some(instance.clone()),
+        },
+        // A folded cleanup failure reports the ORIGINAL cause first
+        // (R-ERR-07 / `run_cleanup_forms`): the projection is the
+        // cause's, per the existing folding rule — the cleanup's own
+        // failure is the secondary report, not the primary condition.
+        EvalError::WithCleanupError { cause, .. } => project_error_condition(cause, env),
+        // 标准除零：已安装的 `DivisionByZero` 稳定类身份（KernelRoots
+        // 句柄 → 已提交版次），绝不按普通可写绑定按名查找。
+        EvalError::DivisionByZero { span } => {
+            let class = division_by_zero_root(env).or_else(|| error_root(env))?;
+            Some(error_condition_instance(
+                class,
+                "division by zero",
+                crate::error::condition_span_value(span.span),
+                None,
+            ))
+        }
+        // Every other catchable error is the stable `Error` root with
+        // the message text and the error's own span.
+        other => {
+            let class = error_root(env)?;
+            Some(error_condition_instance(
+                class,
+                &other.condition_message(),
+                crate::error::condition_span_value(other.span_context().span),
+                error_condition_data(other),
+            ))
+        }
+    }
+}
+
+/// The already-observable structured payload an error carries into the
+/// projected instance's `:data` slot — the same fields the current
+/// error-object map exposes (`error_object` in special/zos_forms.rs:
+/// a type error's declared/actual description, ADR-093 决定 7; the
+/// deadlock's future id, ADR-067). Every other variant has no payload
+/// beyond its message and leaves the slot UNBOUND.
+fn error_condition_data(e: &EvalError) -> Option<Value> {
+    let fields: Vec<(&str, Value)> = match e {
+        EvalError::TypeError { expected, got, .. } => vec![
+            ("expected", Value::String(expected.to_string())),
+            ("got", Value::String(got.clone())),
+        ],
+        EvalError::TypeCheck { expected, got, .. } => vec![
+            ("expected", Value::String(expected.clone())),
+            ("got", Value::String(got.clone())),
+        ],
+        EvalError::FutureDeadlock { future, .. } => {
+            vec![("future", Value::Integer(*future as i64))]
+        }
+        _ => return None,
+    };
+    let mut map = im::HashMap::new();
+    for (key, value) in fields {
+        map.insert(Value::Keyword(key.into()), value);
+    }
+    Some(Value::Map(map))
+}
+
+/// Mint the condition instance a projected error presents: an ordinary
+/// `ZosInstance` of `class` carrying the kernel condition fields
+/// (`message` / `span` / `data`) as instance slots, exactly the shape
+/// `make-instance` and `slot-value` already serve — no special read
+/// path, and the instance participates in GC through the ordinary
+/// `ZosInstance::trace`. Only observed fields are written.
+pub(crate) fn error_condition_instance(
+    class: ClassRef,
+    message: &str,
+    span: Value,
+    data: Option<Value>,
+) -> Value {
+    let mut instance = crate::value::ZosInstance::new(class);
+    {
+        let mut slots = instance.slots.borrow_mut();
+        slots.insert("message".to_string(), Value::String(message.to_string()));
+        if !matches!(span, Value::Nil) {
+            slots.insert("span".to_string(), span);
+        }
+        if let Some(data) = data {
+            slots.insert("data".to_string(), data);
+        }
+    }
+    Value::object(Box::new(instance))
 }
 
 /// Canonical class name for any `Value`.
@@ -189,6 +920,7 @@ pub fn value_class_name(v: &Value) -> String {
         Value::Complex(_) => "Complex".into(),
         Value::String(_) => "String".into(),
         Value::Symbol(_) => "Symbol".into(),
+        Value::DsRef(_) => "Symbol".into(),
         Value::Keyword(_) => "Keyword".into(),
         Value::List(_, _) => "List".into(),
         Value::Vector(_) => "Vector".into(),
@@ -211,6 +943,13 @@ pub fn value_class_name(v: &Value) -> String {
 
 /// Resolve the effective `ClassRef` of any `Value`, lazily migrating ZOS
 /// instances to their class's committed revision (respecting ADR-068 pins).
+///
+/// A class object resolves to the metaclass it is an instance of
+/// (ADR-089 元对象闭环): that is what lets a `defmethod` specialize on
+/// the metaclass — `(defmethod validate-superclass ((c MC) ...))` — and
+/// what the `class-of` reflection reports. The class a class object
+/// DENOTES stays on its header and is read by the reflection entries
+/// (`class-name`, `class-slots`, ...), never by this dispatch path.
 pub fn value_class_ref(v: &Value, engine: &dyn EvalEngine) -> Result<ClassRef, EvalError> {
     if let Value::Object(o) = v {
         if let Some(instance) = o
@@ -219,7 +958,7 @@ pub fn value_class_ref(v: &Value, engine: &dyn EvalEngine) -> Result<ClassRef, E
             .downcast_ref::<crate::value::ZosInstance>()
         {
             if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
-                return Ok(committed_class(&instance.header.class));
+                return Ok(effective_metaclass(&instance.header.class, engine.env()));
             }
             ensure_migrated(instance, engine)?;
             return Ok(instance_view_class(instance));
@@ -235,6 +974,14 @@ fn class_identity_matches(candidate: &ClassRef, target: &ClassRef) -> bool {
         (None, None) => candidate.name == target.name,
         _ => false,
     }
+}
+
+/// Public face of [`class_identity_matches`] for callers outside this
+/// module that compare two class OBJECTS' identities (e.g. the effect
+/// clause-key duplicate check): the same revision of one identity, or
+/// the same revision-less synthetic entry by name.
+pub fn same_class_identity(a: &ClassRef, b: &ClassRef) -> bool {
+    class_identity_matches(a, b)
 }
 
 fn is_class_or_subclass_inner(
@@ -300,8 +1047,26 @@ pub fn is_subclass_of_name(c: &ClassRef, name: &str) -> bool {
 /// Single canonical type-check entry point (ADR-085 决定 2):
 /// checks class identity + C3 inheritance chain (CPL) against the committed
 /// class revision (ADR-068). Works for both ZOS instances and built-in types.
+///
+/// `(is-a Class Parent)` keeps subclass semantics on the class the class
+/// object DENOTES — the metaclass redirect lives only in the dispatch
+/// path (`value_class_ref`), not in the type predicate.
 pub fn is_a(value: &Value, target: &Value, engine: &dyn EvalEngine) -> Result<bool, EvalError> {
-    let value_class = value_class_ref(value, engine)?;
+    let value_class = if let Value::Object(o) = value {
+        let is_class_object = o
+            .inner()
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+            .map(|instance| instance.header.flags.contains(ObjectFlags::CLASS_OBJECT))
+            .unwrap_or(false);
+        if is_class_object {
+            committed_class(&o.header().class)
+        } else {
+            value_class_ref(value, engine)?
+        }
+    } else {
+        value_class_ref(value, engine)?
+    };
     match target {
         Value::Object(o) => {
             let target_class = committed_class(&o.header().class);
@@ -325,10 +1090,10 @@ pub fn is_a(value: &Value, target: &Value, engine: &dyn EvalEngine) -> Result<bo
     }
 }
 
-/// Collect all effective slot definitions for `class`, walking the C3
-/// precedence chain (most specific first) and resolving each ancestor to
-/// its committed revision.
-pub fn effective_slots(class: &ClassRef) -> Vec<SlotDefinition> {
+/// The classes of `class`'s precedence walk, most specific first, each
+/// resolved to its committed revision (or the revision pinned by an
+/// in-flight call — ADR-068 决定 2).
+fn precedence_revisions(class: &ClassRef) -> Vec<ClassRef> {
     fn collect_reachable(
         cls: &ClassRef,
         by_name: &mut HashMap<String, ClassRef>,
@@ -380,14 +1145,29 @@ pub fn effective_slots(class: &ClassRef) -> Vec<SlotDefinition> {
     }
     let mut rem_ptrs = std::collections::HashSet::new();
     append_remaining(&root, &mut seen_names, &mut visited, &mut rem_ptrs);
+    visited
+}
 
+/// Collect all effective slot definitions for `class`, walking the C3
+/// precedence chain (most specific first) and resolving each ancestor to
+/// its committed revision.
+pub fn effective_slots(class: &ClassRef) -> Vec<SlotDefinition> {
     let mut effective: Vec<SlotDefinition> = Vec::new();
-    for cls in &visited {
+    for cls in precedence_revisions(class) {
         for slot in &cls.slots {
             if let Some(existing) = effective.iter_mut().find(|s| s.name == slot.name) {
-                for initarg in &slot.initargs {
-                    if !existing.initargs.contains(initarg) {
-                        existing.initargs.push(initarg.clone());
+                // A slot's constructor surface is decided by its MOST
+                // SPECIFIC definition. An inherited definition may add
+                // an alias only while the specific definition has not
+                // spoken about the constructor surface at all. A
+                // specific definition that says `:arg nil` BARS the
+                // constructor argument — an inherited alias must not
+                // slip past that ban (ADR-089 决定 3).
+                if !existing.arg_banned {
+                    for initarg in &slot.initargs {
+                        if !existing.initargs.contains(initarg) {
+                            existing.initargs.push(initarg.clone());
+                        }
                     }
                 }
                 if existing.initform.is_none() && slot.initform.is_some() {
@@ -403,21 +1183,51 @@ pub fn effective_slots(class: &ClassRef) -> Vec<SlotDefinition> {
     effective
 }
 
+/// The most specific effective definition of `name` and the committed
+/// revision that declares it. A `:scope :class` slot's shared storage
+/// lives on the returned revision (ADR-089 决定 3).
+pub fn find_effective_slot(class: &ClassRef, name: &str) -> Option<(SlotDefinition, ClassRef)> {
+    precedence_revisions(class).into_iter().find_map(|cls| {
+        cls.slots
+            .iter()
+            .find(|slot| slot.name == name)
+            .map(|slot| (slot.clone(), cls.clone()))
+    })
+}
+
+/// The typed read-only violation (ADR-089 决定 3: 只读槽的违约写报类型化
+/// 错误 — catchable as `type-error`).
+pub fn readonly_slot_error(slot: &str, class: &str) -> EvalError {
+    EvalError::type_error(
+        "writable slot",
+        format!("read-only slot '{slot}' of class {class}"),
+    )
+}
+
 /// ADR-085 槽协议五态读取入口:
 /// 1. 不存在（不在类的有效槽表中）→ `slot not found: <name>`
 /// 2. 存在未绑定（在类的有效槽表中，但实例无值）→ `UninitializedBinding`（同族 ADR-062）
 /// 3. nil（绑定值为 `Value::Nil`）→ 返回 `Ok(Value::Nil)`
-/// 4. 只读 / 5. 被拒 → Tier1 载体未达（无槽写入口 / 无槽级授权策略）
+/// 4. 只读 → 读正常（违约写由 `set-slot!` 报类型化错误，ADR-089）
+/// 5. 被拒 → Tier1 载体未达（无槽级授权策略）
 pub fn read_instance_slot(
     instance: &crate::value::ZosInstance,
     slot_name: &str,
 ) -> Result<Value, EvalError> {
     let class = instance_view_class(instance);
-    let effective = effective_slots(&class);
-    let Some(slot_def) = effective.iter().find(|s| s.name == slot_name) else {
+    let Some((slot_def, owner)) = find_effective_slot(&class, slot_name) else {
         return Err(EvalError::custom(format!("slot not found: {slot_name}")));
     };
-    match instance_view_slot(instance, slot_name) {
+    let value = match slot_def.scope {
+        // 类共享槽的存储归属声明它的已提交 ClassVersion；读取按当前
+        // （或在途钉住的）版次解析（ADR-089 决定 3）。
+        SlotScope::Class => {
+            let storage = committed_class(&owner);
+            storage.shared.borrow().get(slot_name).cloned()
+        }
+        SlotScope::Instance => instance_view_slot(instance, slot_name),
+    };
+    match value {
         Some(val) => Ok(val),
         None => Err(EvalError::uninitialized_binding(
             slot_name,
@@ -426,6 +1236,67 @@ pub fn read_instance_slot(
     }
 }
 
+/// ADR-089 R-ZOS-05: the engine of the public `(set-slot! obj slot val)`
+/// primitive. Reading a slot is a migration touch (ADR-068 决定 3); the
+/// write respects the slot's scope and read-only gate.
+pub fn write_instance_slot(
+    instance: &crate::value::ZosInstance,
+    slot_name: &str,
+    value: Value,
+    engine: &dyn EvalEngine,
+) -> Result<(), EvalError> {
+    ensure_migrated(instance, engine)?;
+    let class = instance_view_class(instance);
+    let Some((slot_def, owner)) = find_effective_slot(&class, slot_name) else {
+        return Err(EvalError::custom(format!("slot not found: {slot_name}")));
+    };
+    // ADR-093 L1: judge the declared slot type BEFORE the write lands —
+    // for both storage scopes, so a named `:writer`/`:accessor` and the
+    // public `set-slot!` share one gate. The `Where` predicate runs Zio,
+    // so this runs while no storage borrow is held; a refusal leaves the
+    // slot's previous value and all shared storage untouched.
+    crate::zos::slot_type::check_slot(&slot_def, &class.name, &value, engine)?;
+    match slot_def.scope {
+        SlotScope::Class => {
+            let storage = committed_class(&owner);
+            // 只读守门：已绑定（含类完成时的 :init）→ 二次覆写拒绝；
+            // 未写 :init 而初始未绑定时，允许首次合法绑定一次。
+            if slot_def.readonly && storage.shared.borrow().contains_key(slot_name) {
+                return Err(readonly_slot_error(slot_name, &storage.name));
+            }
+            storage
+                .shared
+                .borrow_mut()
+                .insert(slot_name.to_string(), value);
+        }
+        SlotScope::Instance => {
+            if slot_def.readonly {
+                return Err(readonly_slot_error(slot_name, &class.name));
+            }
+            // Writes go through the presented view — materialize it for
+            // an untouched instance so the view stays the single write
+            // surface (the read path prefers the view too).
+            if instance.migrated.borrow().is_none() {
+                let number = instance
+                    .header
+                    .class
+                    .version
+                    .as_ref()
+                    .map(|version| version.number)
+                    .unwrap_or(0);
+                *instance.migrated.borrow_mut() = Some(InstanceView {
+                    class: instance.header.class.clone(),
+                    number,
+                    slots: instance.slots.borrow().clone(),
+                });
+            }
+            if let Some(view) = &mut *instance.migrated.borrow_mut() {
+                view.slots.insert(slot_name.to_string(), value);
+            }
+        }
+    }
+    Ok(())
+}
 /// Compute C3 linearization for a class given its superclasses.
 /// An inconsistent hierarchy is REJECTED, never silently linearized
 /// (zos-spec「类、继承与槽」: C3 要求单调性，不一致继承图必须拒绝，
@@ -541,12 +1412,14 @@ fn c3_merge(
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::gc::ptr_eq;
+use crate::value::NativeFn;
 use crate::zos::object::{
     ClassIdentity, ClassIdentityRef, ClassVersion, InstanceView, MigrationPlan, ObjectFlags,
-    SlotDefinition,
+    SlotDefinition, SlotScope,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// What changed about a slot between two revisions (ADR-068 决定 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,6 +1432,12 @@ pub enum SlotChange {
     Removed,
     /// The slot exists in both, but its declared type changed.
     Retyped,
+    /// The slot exists in both, but its storage scope flipped between
+    /// `:instance` and `:class` (ADR-089 决定 3). Storage conversion is
+    /// never attempted: instance→class would have to invent an
+    /// aggregation over per-instance values, class→instance would have
+    /// to guess a fan-out — both silently drop or invent data.
+    Rescoped,
 }
 
 impl SlotChange {
@@ -568,6 +1447,7 @@ impl SlotChange {
             SlotChange::Added => "was added",
             SlotChange::Removed => "was removed",
             SlotChange::Retyped => "changed its declared type",
+            SlotChange::Rescoped => "changed its storage scope",
         }
     }
 }
@@ -579,7 +1459,9 @@ pub fn diff_slots(old: &[SlotDefinition], new: &[SlotDefinition]) -> Vec<(String
         match new.iter().find(|candidate| candidate.name == slot.name) {
             None => changes.push((slot.name.clone(), SlotChange::Removed)),
             Some(candidate) => {
-                if slot.type_name != candidate.type_name {
+                if slot.scope != candidate.scope {
+                    changes.push((slot.name.clone(), SlotChange::Rescoped));
+                } else if slot.type_name != candidate.type_name {
                     changes.push((slot.name.clone(), SlotChange::Retyped));
                 }
             }
@@ -611,6 +1493,17 @@ fn check_compatible(
     form: &str,
 ) -> Result<(), EvalError> {
     for (slot, change) in diff {
+        // A scope flip is guarded unconditionally (ADR-089 决定 3): even
+        // a migration function cannot carry instance storage into a
+        // class revision's shared map (or back) without inventing an
+        // aggregation or a fan-out. The program re-scopes under a new
+        // slot name instead; until then the old revision stays in
+        // effect, so every existing value is preserved.
+        if matches!(change, SlotChange::Rescoped) {
+            return Err(EvalError::custom(format!(
+                "class {class_name} redefinition is incompatible: slot '{slot}' changed its storage scope (:instance ↔ :class) — instance and class-shared storage are not convertible; define the other scope under a new slot name"
+            )));
+        }
         if !is_incompatible(*change) {
             continue;
         }
@@ -641,6 +1534,8 @@ where
         match existing {
             Some(class) if class.name == *name => resolved.push(class),
             _ => resolved.push(Gc::new(Class {
+                shared: Default::default(),
+                metaclass: Default::default(),
                 version: None,
                 doc: Default::default(),
                 name: name.clone(),
@@ -661,8 +1556,213 @@ fn bind_class(env: &Gc<Env>, name: &str, class: &ClassRef) {
     instance.header.flags = ObjectFlags::MUTABLE.with(ObjectFlags::CLASS_OBJECT);
     instance
         .slots
+        .borrow_mut()
         .insert("__class_name__".into(), Value::Symbol(name.to_string()));
     env.set(name.to_string(), Value::object(Box::new(instance)));
+}
+
+/// Bind the explicitly named slot accessors of a class (ADR-089).
+///
+/// ADR-089 forbids *generating* accessor names by default — the
+/// default surface stays `slot-value` / `set-slot!` — but a name the
+/// program wrote (`:reader f` / `:writer f` / `:accessor f`) is a
+/// binding request, and it must be callable. The reader reads the
+/// slot; the writer writes it and returns the written instance; an
+/// accessor provides both under the same name.
+///
+/// The binding is a function-slot binding (ADR-087 决定 1): an
+/// accessor is a named function, never a value slot.
+pub fn bind_slot_accessors(env: &Gc<Env>, slots: &[SlotDefinition]) {
+    for slot in slots {
+        // `:accessor f` is ONE name serving both directions: it reads
+        // with one argument and writes with two. `:reader f` / `:writer
+        // f` name the two directions separately.
+        if let Some(name) = slot.accessor.clone() {
+            env.set_fn(
+                name.clone(),
+                accessor_reader_writer(slot.name.clone(), name),
+            );
+            continue;
+        }
+        if let Some(name) = slot.reader.clone() {
+            env.set_fn(name.clone(), accessor_reader(slot.name.clone(), name));
+        }
+        if let Some(name) = slot.writer.clone() {
+            env.set_fn(name.clone(), accessor_writer(slot.name.clone(), name));
+        }
+    }
+}
+
+/// The reader half of a named accessor: `(f instance)` → the slot value.
+fn accessor_reader(slot_name: String, name: String) -> Value {
+    let label = name.clone();
+    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+        if args.len() != 1 {
+            return Err(EvalError::wrong_arg_count(1, args.len()));
+        }
+        let read = [args[0].clone(), Value::Keyword(slot_name.clone())];
+        crate::builtins::zos_access::slot_value_fn(&read, engine).map_err(|error| {
+            EvalError::custom(format!(
+                "accessor '{label}' for slot '{slot_name}': {error}"
+            ))
+        })
+    })))
+}
+
+/// The writer half of a named accessor: `(f instance value)` → the
+/// written instance.
+fn accessor_writer(slot_name: String, name: String) -> Value {
+    let label = name.clone();
+    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+        if args.len() != 2 {
+            return Err(EvalError::wrong_arg_count(2, args.len()));
+        }
+        let write = [
+            args[0].clone(),
+            Value::Keyword(slot_name.clone()),
+            args[1].clone(),
+        ];
+        crate::builtins::zos_access::set_slot_fn(&write, engine).map_err(|error| {
+            EvalError::custom(format!("writer '{label}' for slot '{slot_name}': {error}"))
+        })
+    })))
+}
+
+/// A named `:accessor` serves both directions under one name: called
+/// with the instance it READS the slot; called with the instance and a
+/// value it WRITES the slot and returns the written instance.
+fn accessor_reader_writer(slot_name: String, name: String) -> Value {
+    let label = name.clone();
+    Value::NativeFunction(Arc::new(NativeFn::new(
+        name,
+        move |args, engine| match args.len() {
+            1 => {
+                let read = [args[0].clone(), Value::Keyword(slot_name.clone())];
+                crate::builtins::zos_access::slot_value_fn(&read, engine).map_err(|error| {
+                    EvalError::custom(format!(
+                        "accessor '{label}' for slot '{slot_name}': {error}"
+                    ))
+                })
+            }
+            2 => {
+                let write = [
+                    args[0].clone(),
+                    Value::Keyword(slot_name.clone()),
+                    args[1].clone(),
+                ];
+                crate::builtins::zos_access::set_slot_fn(&write, engine).map_err(|error| {
+                    EvalError::custom(format!(
+                        "accessor '{label}' for slot '{slot_name}': {error}"
+                    ))
+                })
+            }
+            other => Err(EvalError::wrong_arg_count_range(1, 2, other)),
+        },
+    )))
+}
+
+/// Evaluate a slot's unevaluated `:initform` (ADR-085/ADR-089): at
+/// `make-instance` time for instance slots, once at class completion for
+/// class-shared slots.
+pub fn evaluate_initform(
+    slot: &SlotDefinition,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    let Some(sexp) = slot.initform_as_sexp()? else {
+        return Ok(Value::Nil);
+    };
+    let eval_env = slot.initform_env.as_ref().unwrap_or_else(|| engine.env());
+    let mut result = engine.eval_expr(&sexp, eval_env, false)?;
+    crate::mvalues::clear();
+    loop {
+        match result {
+            crate::special::TailResult::Value(value) => return Ok(value),
+            crate::special::TailResult::TailCall(function, args) => {
+                result = crate::eval::apply(function, args, engine)?;
+                crate::mvalues::clear();
+            }
+            crate::special::TailResult::Recur(_) => {
+                return Err(EvalError::recur_without_loop());
+            }
+        }
+    }
+}
+
+/// The keyword-keyed map of a revision's bound shared-slot values — the
+/// input a shared-slot migration function receives (ADR-089 决定 3).
+fn shared_slot_map(class: &ClassRef) -> Value {
+    let mut map = im::HashMap::new();
+    for (name, value) in class.shared.borrow().iter() {
+        map.insert(Value::Keyword(name.clone()), value.clone());
+    }
+    Value::Map(map)
+}
+
+/// Seed a revision's class-shared slot storage (ADR-089 决定 3): a
+/// migration function for the slot runs ONCE at commit time over the old
+/// revision's shared map; otherwise a bound old shared value is carried
+/// over (旧值保留); otherwise the new `:init` is evaluated exactly once.
+/// Any failure aborts the class transaction — nothing has been committed
+/// yet, so the old revision stays in effect (回滚).
+fn seed_shared_slots(
+    class_name: &str,
+    old: Option<&ClassRef>,
+    new_slots: &[SlotDefinition],
+    migrations: &[(String, Value)],
+    engine: &dyn EvalEngine,
+) -> Result<HashMap<String, Value>, EvalError> {
+    let mut shared = HashMap::new();
+    for slot in new_slots
+        .iter()
+        .filter(|slot| slot.scope == SlotScope::Class)
+    {
+        if let Some((_, function)) = migrations.iter().find(|(name, _)| name == &slot.name) {
+            let old_map = old
+                .map(shared_slot_map)
+                .unwrap_or_else(|| Value::Map(im::HashMap::new()));
+            let value = crate::bytecode::call_value(function.clone(), vec![old_map], engine)
+                .map_err(|error| {
+                    EvalError::custom(format!(
+                        "class {class_name} shared slot '{}' migration failed: {error}",
+                        slot.name
+                    ))
+                })?;
+            // ADR-093 L1: the migration result must satisfy the NEW
+            // revision's declared type; a refusal aborts the transaction
+            // before commit, so the old revision (and its shared
+            // storage) stays in effect.
+            crate::zos::slot_type::check_slot(slot, class_name, &value, engine)?;
+            shared.insert(slot.name.clone(), value);
+            continue;
+        }
+        if let Some(old_class) = old
+            && let Some(old_slot) = old_class.slots.iter().find(|s| s.name == slot.name)
+            && old_slot.scope == SlotScope::Class
+            && let Some(value) = old_class.shared.borrow().get(&slot.name).cloned()
+        {
+            // ADR-093 L1: a carried-over shared value is judged by the
+            // new revision's declared type inside the transaction — a
+            // refusal rolls back to the old revision before anything
+            // commits.
+            crate::zos::slot_type::check_slot(slot, class_name, &value, engine)?;
+            shared.insert(slot.name.clone(), value);
+            continue;
+        }
+        if slot.initform.is_some() {
+            let value = evaluate_initform(slot, engine).map_err(|error| {
+                EvalError::custom(format!(
+                    "class {class_name} shared slot '{}' initialization failed: {error}",
+                    slot.name
+                ))
+            })?;
+            // ADR-093 L1: the class-shared seed is judged inside the
+            // transaction; a refusal aborts before commit (旧共享版本
+            // 原样生效).
+            crate::zos::slot_type::check_slot(slot, class_name, &value, engine)?;
+            shared.insert(slot.name.clone(), value);
+        }
+    }
+    Ok(shared)
 }
 
 /// Build the next revision of a class identity.
@@ -672,7 +1772,9 @@ fn build_revision(
     supers: Vec<ClassRef>,
     slots: Vec<SlotDefinition>,
     doc: Option<crate::doc::Doc>,
+    metaclass: Option<ClassRef>,
     migrations: Vec<(String, Value)>,
+    engine: &dyn EvalEngine,
 ) -> Result<ClassRef, EvalError> {
     let name = identity.name.clone();
     let cpl = if supers.is_empty() {
@@ -680,16 +1782,27 @@ fn build_revision(
     } else {
         c3_linearize(&name, &supers).map_err(EvalError::custom)?
     };
-    let number = identity.next_number.get();
-    identity.next_number.set(number + 1);
     let mut functions = migrations;
     functions.sort_by(|left, right| left.0.cmp(&right.0));
+    // The seeding below can fail (a migration function or a shared
+    // `:init` that errors) — and a failed transaction never existed, so
+    // it must not consume a revision number: the next successful commit
+    // takes the next number and the version chain stays gapless
+    // (ADR-068 决定 1 事务性).
+    let shared = seed_shared_slots(&name, previous.as_ref(), &slots, &functions, engine)?;
+    // The number is only RESERVED here: a rejection after the build —
+    // `validate-superclass`, or any later step before `commit` — must
+    // not consume it, so `commit` advances the counter, and a failed
+    // transaction leaves the chain gapless (ADR-068 决定 1 事务性).
+    let number = identity.next_number.get();
     Ok(Gc::new(Class {
+        shared: RefCell::new(shared),
         name,
         superclasses: supers,
         slots,
         cpl,
         doc: RefCell::new(doc),
+        metaclass: RefCell::new(metaclass),
         version: Some(ClassVersion {
             identity: identity.clone(),
             number,
@@ -716,7 +1829,7 @@ pub fn instance_view_class(instance: &crate::value::ZosInstance) -> ClassRef {
 pub fn instance_view_slots(instance: &crate::value::ZosInstance) -> HashMap<String, Value> {
     match &*instance.migrated.borrow() {
         Some(view) => view.slots.clone(),
-        None => instance.slots.clone(),
+        None => instance.slots.borrow().clone(),
     }
 }
 
@@ -725,7 +1838,7 @@ pub fn instance_view_slots(instance: &crate::value::ZosInstance) -> HashMap<Stri
 pub fn instance_view_slot(instance: &crate::value::ZosInstance, name: &str) -> Option<Value> {
     match &*instance.migrated.borrow() {
         Some(view) => view.slots.get(name).cloned(),
-        None => instance.slots.get(name).cloned(),
+        None => instance.slots.borrow().get(name).cloned(),
     }
 }
 
@@ -755,6 +1868,8 @@ pub fn define_class(
     supers: Vec<ClassRef>,
     slots: Vec<SlotDefinition>,
     doc: Option<crate::doc::Doc>,
+    metaclass: Option<ClassRef>,
+    engine: &dyn EvalEngine,
 ) -> Result<ClassRef, EvalError> {
     // A class NAME denotes one logical class: a definition for a name
     // that is already bound is a REDEFINITION of that class — the new
@@ -777,12 +1892,52 @@ pub fn define_class(
                 .expect("checked above")
                 .identity
                 .clone();
+            // ADR-088 §2: a kernel root's identity and inheritance are
+            // kernel-maintained and readonly — the transaction is
+            // refused before anything is built or committed.
+            if is_kernel_root_identity(&identity) {
+                return Err(kernel_root_refusal(name));
+            }
             let current = identity.current();
+            // ADR-089: a redefinition keeps the metaclass it committed
+            // with — swapping a class's metaclass is not a slot change
+            // and has no migration story, so it is refused (the old
+            // revision stays in effect).
+            let committed_metaclass =
+                current.metaclass.borrow().clone().or_else(|| canonical_standard_class(env));
+            // ADR-089: a redefinition keeps the metaclass it committed
+            // with — swapping a class's metaclass is not a slot change
+            // and has no migration story, so it is refused (the old
+            // revision stays in effect). An unrecorded metaclass IS the
+            // standard one, so an explicit `(:metaclass StandardClass)`
+            // on such a class is accepted.
+            if let Some(requested) = metaclass.as_ref() {
+                if !same_class(requested, &committed_metaclass) {
+                    return Err(EvalError::custom(format!(
+                        "class {name} is already defined with metaclass {} — a redefinition cannot change the metaclass",
+                        committed_metaclass
+                            .as_ref()
+                            .map(|meta| meta.name.clone())
+                            .unwrap_or_else(|| "StandardClass".into())
+                    )));
+                }
+            }
             let diff = diff_slots(&current.slots, &slots);
             check_compatible(&diff, &[], name, "update-class")?;
-            let next = build_revision(&identity, Some(current), supers, slots, doc, Vec::new())?;
+            let next = build_revision(
+                &identity,
+                Some(current.clone()),
+                supers,
+                slots,
+                doc,
+                committed_metaclass,
+                Vec::new(),
+                engine,
+            )?;
+            validate_superclasses(&next, engine)?;
             commit(&identity, &next);
             bind_class(&owner, name, &next);
+            bind_slot_accessors(&owner, &next.slots);
             Ok(next)
         }
         _ => {
@@ -790,10 +1945,22 @@ pub fn define_class(
                 name: name.to_string(),
                 current: RefCell::new(None),
                 next_number: Cell::new(1),
+                kernel: Cell::new(None),
             });
-            let first = build_revision(&identity, None, supers, slots, doc, Vec::new())?;
+            let first = build_revision(
+                &identity,
+                None,
+                supers,
+                slots,
+                doc,
+                metaclass.or_else(|| canonical_standard_class(env)),
+                Vec::new(),
+                engine,
+            )?;
+            validate_superclasses(&first, engine)?;
             commit(&identity, &first);
             bind_class(env, name, &first);
+            bind_slot_accessors(env, &first.slots);
             Ok(first)
         }
     }
@@ -813,6 +1980,8 @@ pub fn update_class(
     slots: Vec<SlotDefinition>,
     migrations: Vec<(String, Value)>,
     doc: Option<crate::doc::Doc>,
+    metaclass: Option<ClassRef>,
+    engine: &dyn EvalEngine,
 ) -> Result<ClassRef, EvalError> {
     // The transaction targets the class the name is bound to, wherever
     // that binding lives — and the new revision is published in the
@@ -838,18 +2007,57 @@ pub fn update_class(
         })?
         .identity
         .clone();
+    // ADR-088 §2: readonly kernel roots — no transaction may publish a
+    // revision that changes the root relations.
+    if is_kernel_root_identity(&identity) {
+        return Err(kernel_root_refusal(name));
+    }
     let current = identity.current();
+            // ADR-089: the metaclass a class committed with is part of that
+            // class's identity — a transaction cannot swap it (the old
+            // revision stays in effect). An unrecorded metaclass IS the
+            // standard one.
+            let committed_metaclass =
+                current.metaclass.borrow().clone().or_else(|| canonical_standard_class(env));
+            if let Some(requested) = metaclass.as_ref() {
+                if !same_class(requested, &committed_metaclass) {
+                    return Err(EvalError::custom(format!(
+                        "class {name} is already defined with metaclass {} — a redefinition cannot change the metaclass",
+                        committed_metaclass
+                            .as_ref()
+                            .map(|meta| meta.name.clone())
+                            .unwrap_or_else(|| "StandardClass".into())
+                    )));
+                }
+            }
     let diff = diff_slots(&current.slots, &slots);
     check_compatible(&diff, &migrations, name, "update-class")?;
-    let next = build_revision(&identity, Some(current), supers, slots, doc, migrations)?;
+    let next = build_revision(
+        &identity,
+        Some(current.clone()),
+        supers,
+        slots,
+        doc,
+                committed_metaclass,
+        migrations,
+        engine,
+    )?;
+    validate_superclasses(&next, engine)?;
     commit(&identity, &next);
     bind_class(&owner, name, &next);
+    bind_slot_accessors(&owner, &next.slots);
     Ok(next)
 }
 
-/// The atomic switch: one pointer swap publishes the new revision.
+/// The atomic switch: one pointer swap publishes the new revision — and
+/// only a commit consumes its revision number, so a rejected transaction
+/// (a `validate-superclass` rejection included) leaves the version
+/// chain gapless and the old revision in effect (ADR-068 决定 1).
 fn commit(identity: &ClassIdentityRef, class: &ClassRef) {
     *identity.current.borrow_mut() = Some(class.clone());
+    if let Some(number) = class.version.as_ref().map(|version| version.number) {
+        identity.next_number.set(number + 1);
+    }
 }
 
 // ── 惰性实例迁移 ──────────────────────────────────────────────────
@@ -950,6 +2158,10 @@ fn revision_chain(current: &ClassRef, start: u64, target: u64) -> Vec<ClassRef> 
 }
 
 /// Apply one revision's migration plan to a slot map.
+///
+/// Class-shared slots never appear in an instance's slot map: their
+/// migration runs ONCE at commit time (`seed_shared_slots`), so the
+/// per-instance pass skips them entirely (ADR-089 决定 3).
 fn apply_plan(
     revision: &ClassRef,
     slots: &HashMap<String, Value>,
@@ -962,8 +2174,20 @@ fn apply_plan(
     let old = slot_map(slots);
     let mut next: HashMap<String, Value> = HashMap::new();
     let active_slots = effective_slots(revision);
+    let instance_slot = |name: &str| {
+        !active_slots
+            .iter()
+            .any(|slot| slot.name == name && slot.scope == SlotScope::Class)
+    };
     if let Some(plan) = plan {
         for (name, function) in &plan.functions {
+            // A class-shared slot's migration ran ONCE at commit time
+            // (`seed_shared_slots`); the per-instance pass must not run
+            // it again — the instance's slot map never carries the shared
+            // value (ADR-089 决定 3).
+            if !instance_slot(name) {
+                continue;
+            }
             let value = crate::bytecode::call_value(function.clone(), vec![old.clone()], engine)
                 .map_err(|error| {
                     EvalError::custom(format!("class migration failed for slot '{name}': {error}"))
@@ -978,11 +2202,24 @@ fn apply_plan(
         }
     }
     for slot in &active_slots {
-        if next.contains_key(&slot.name) {
+        if slot.scope == SlotScope::Class || next.contains_key(&slot.name) {
             continue;
         }
         if let Some(value) = slots.get(&slot.name) {
             next.insert(slot.name.clone(), value.clone());
+        }
+    }
+    // ADR-093 L1: every value the revision presents — a migration
+    // function's result or a carried-over value — must satisfy the
+    // revision's declared slot type. The predicate runs Zio while no
+    // borrow is held; a refusal leaves the instance on its old revision
+    // (no half-migrated instance).
+    for slot in &active_slots {
+        if slot.scope == SlotScope::Class {
+            continue;
+        }
+        if let Some(value) = next.get(&slot.name) {
+            crate::zos::slot_type::check_slot(slot, &revision.name, value, engine)?;
         }
     }
     Ok(next)
@@ -1017,7 +2254,7 @@ pub fn ensure_migrated(
     };
     let (start, mut slots) = match &*instance.migrated.borrow() {
         Some(view) => (view.number, view.slots.clone()),
-        None => (version.number, instance.slots.clone()),
+        None => (version.number, instance.slots.borrow().clone()),
     };
     if target <= start {
         return Ok(());
@@ -1041,6 +2278,8 @@ mod tests {
     fn test_c3_linearization_diamond() {
         // Class O (TObject)
         let o = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
             version: None,
             name: "O".into(),
             superclasses: vec![],
@@ -1050,6 +2289,8 @@ mod tests {
         });
         // Class A extends O
         let a = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
             version: None,
             name: "A".into(),
             superclasses: vec![o.clone()],
@@ -1059,6 +2300,8 @@ mod tests {
         });
         // Class B extends O
         let b = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
             version: None,
             name: "B".into(),
             superclasses: vec![o.clone()],
@@ -1079,6 +2322,8 @@ mod tests {
             let supers: Vec<ClassRef> = supers.into_iter().cloned().collect();
             let cpl = c3_linearize(name, &supers).expect("base class linearizes");
             Gc::new(Class {
+                shared: Default::default(),
+                metaclass: Default::default(),
                 version: None,
                 name: name.into(),
                 superclasses: supers,
@@ -1089,6 +2334,8 @@ mod tests {
         };
         let mk_root = |name: &str| {
             Gc::new(Class {
+                shared: Default::default(),
+                metaclass: Default::default(),
                 version: None,
                 name: name.into(),
                 superclasses: vec![],
@@ -1111,6 +2358,8 @@ mod tests {
         // P extends Q (placeholder at definition time); Q extends P — the
         // merge "succeeds" but repeats Q, which the duplicate check refuses.
         let q_placeholder = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
             version: None,
             name: "Q".into(),
             superclasses: vec![],
@@ -1119,6 +2368,8 @@ mod tests {
             doc: Default::default(),
         });
         let p = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: Default::default(),
             version: None,
             name: "P".into(),
             superclasses: vec![q_placeholder],

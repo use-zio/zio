@@ -1,0 +1,3 @@
+;; ADR-087 D6 / R-NOTA-15: a scoped package name stays verbatim inside
+;; the specifier's name string.
+(println (read-string "#js\"@scope/pkg/sub\""))

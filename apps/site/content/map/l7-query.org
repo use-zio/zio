@@ -8,13 +8,18 @@
 
 语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(apropos "map" 0 20)            ;; 分页列出匹配符号
-(describe-symbol 'map)          ;; 完整元数据
+(println (get (describe-symbol 'map) :params))  ;; 完整元数据的稳定切片
+(println (get (language-capabilities) :schema-version))
 (doc 'call-cc)                  ;; 打印文档
-(language-capabilities)         ;; 运行时版本 + 引擎注册真值
-(module-exports :std.cl)        ;; 模块导出集合
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+["f" "coll"]
+2
+(call-cc f) — 捕获当前续延并调用 f（WP-06，ADR-021）；仅指令 VM 支持，AST 求值器是 stage-0 机制，遇到它给出类型化错误。
+#+END_EXAMPLE
 
 * 设计思路
 

@@ -21,7 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::archive::ArchiveReader;
 use crate::error::EvalError;
-use crate::io::{BufferIoHost, IoHost};
+use crate::io::{BufferIoHost, EntryMeta, HostStream, IoHost, OpenMode, fs_invalid};
 use std::sync::Arc;
 
 /// Validate the shared path shape both VFS paths and archive entry names
@@ -476,6 +476,89 @@ impl IoHost for VfsHost {
             return Err(EvalError::custom("host does not mount a resource mirror"));
         };
         Ok(mirror.names())
+    }
+
+    // ── ADR-091 FS face routing ──────────────────────────────────────
+    //
+    // Same most-specific-by-mount routing as the file face. The mirror
+    // is a read-only data view, not a filesystem: writes are typed
+    // read-only refusals, and what a mirror does not serve (seekable
+    // streams, metadata, listing) is a named refusal — never a faked
+    // success. A rename is one substrate operation, so it must start
+    // and end on the same layer; crossing mounts is refused.
+
+    fn open_file(&self, path: &str, mode: OpenMode) -> Result<Arc<dyn HostStream>, EvalError> {
+        match self.route(path)? {
+            Route::Workspace(key) => self.workspace.open_file(&key, mode),
+            Route::Mirror { path, .. } => match mode {
+                OpenMode::Read => Err(EvalError::custom(format!(
+                    "backend-failed: mirror mount {path} does not provide file streams"
+                ))),
+                _ => Err(EvalError::read_only_path(path)),
+            },
+            Route::External { host, rest } => host.open_file(&rest, mode),
+        }
+    }
+
+    fn stat_path(&self, path: &str) -> Result<EntryMeta, EvalError> {
+        match self.route(path)? {
+            Route::Workspace(key) => self.workspace.stat_path(&key),
+            Route::Mirror { path, .. } => Err(EvalError::custom(format!(
+                "backend-failed: mirror mount {path} does not provide filesystem metadata"
+            ))),
+            Route::External { host, rest } => host.stat_path(&rest),
+        }
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<String>, EvalError> {
+        match self.route(path)? {
+            Route::Workspace(key) => self.workspace.list_dir(&key),
+            Route::Mirror { path, .. } => Err(EvalError::custom(format!(
+                "backend-failed: mirror mount {path} does not provide directory listing"
+            ))),
+            Route::External { host, rest } => host.list_dir(&rest),
+        }
+    }
+
+    fn make_dir(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        match self.route(path)? {
+            Route::Workspace(key) => self.workspace.make_dir(&key, recursive),
+            Route::Mirror { path, .. } => Err(EvalError::read_only_path(path)),
+            Route::External { host, rest } => host.make_dir(&rest, recursive),
+        }
+    }
+
+    fn remove_path(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        match self.route(path)? {
+            Route::Workspace(key) => self.workspace.remove_path(&key, recursive),
+            Route::Mirror { path, .. } => Err(EvalError::read_only_path(path)),
+            Route::External { host, rest } => host.remove_path(&rest, recursive),
+        }
+    }
+
+    fn rename_path(&self, from: &str, to: &str) -> Result<(), EvalError> {
+        // Both ends are routed first: a rename is one substrate
+        // operation, so crossing layers (or touching a read-only
+        // mirror) is a typed refusal before anything moves.
+        match (self.route(from)?, self.route(to)?) {
+            (Route::Workspace(a), Route::Workspace(b)) => self.workspace.rename_path(&a, &b),
+            (
+                Route::External { host: a, rest: ra },
+                Route::External { host: b, rest: rb },
+            ) if Arc::ptr_eq(a, b) => a.rename_path(&ra, &rb),
+            (Route::Mirror { path, .. }, _) | (_, Route::Mirror { path, .. }) => {
+                Err(EvalError::read_only_path(path))
+            }
+            _ => Err(fs_invalid("rename crosses two different mounts")),
+        }
+    }
+
+    fn write_file_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        match self.route(path)? {
+            Route::Workspace(key) => self.workspace.write_file_bytes_atomic(&key, data),
+            Route::Mirror { path, .. } => Err(EvalError::read_only_path(path)),
+            Route::External { host, rest } => host.write_file_bytes_atomic(&rest, data),
+        }
     }
 }
 

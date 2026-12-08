@@ -8,14 +8,26 @@
 
 ZOS：类描述对象，泛型函数按参数类型选择方法。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defclass point () ((x :initarg :x) (y :initarg :y)))
 (def p (make-instance point :x 3 :y 4))
 (slot-value p :x)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+3
+#+END_EXAMPLE
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 3 :y 4))
 (defgeneric area (shape))
 (defmethod area ((s point)) 0)
-(area p)
+(println (area p))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+0
+#+END_EXAMPLE

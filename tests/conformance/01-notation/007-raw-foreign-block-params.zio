@@ -1,0 +1,3 @@
+;; ADR-090 / R-NOTA-14: the parameter header of a raw foreign/DSL block
+;; is a list of ordinary atoms.
+(println (read-string "#js(x y)< return x.length + y; >#"))

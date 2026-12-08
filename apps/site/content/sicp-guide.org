@@ -11,6 +11,7 @@ SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手�
 
 =sum= 把"对区间求和"抽象成接收 =term= 与 =next= 的函数；=compose= / =repeated= 返回"过程的过程"——SICP 1.3 的核心动作在 zio 里逐字成立。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; zio 的 cons:第二参任意对象(CL 点对,ADR-053)
 (println (cons 1 (list 2 3)))
@@ -31,6 +32,16 @@ SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手�
 ;; 陷阱二(已翻案):'() 与 nil 是同一个值——判空就是 nil?
 (println (nil? '()) (eq? '() nil) (list? nil))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(1 2 3)
+1
+(2 3)
+:n 42
+(1 . 2)
+1 2
+true true true
+#+END_EXAMPLE
 
 * S2 数据抽象与数据导向
 
@@ -40,43 +51,53 @@ SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手�
 
 =quote= 让"表达式"成为可操作的数据。=deriv= 对引用的表达式递归求导，构造函数顺便化简——第三行与教材 d/dx(x·y·(x+3)) 的化简结果逐字符一致。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 1.3 —— 高阶过程:sum 抽象、一等过程、不动点
 (defun sum [term a next b]
-  (if (> a b) 0 (+ (term a) (sum term (next a) next b))))
+  (if (> a b) 0 (+ (funcall term a) (sum term (funcall next a) next b))))
 (defun inc [n] (+ n 1))
-(println (sum (fn [x] x) 1 inc 10))
+(println (sum (fn [x] x) 1 #'inc 10))
 
 (defun pi-term [x] (/ 1.0 (* x (+ x 2))))
-(println (* 8.0 (sum pi-term 1 (fn [x] (+ x 4)) 10000)))
+(println (* 8.0 (sum #'pi-term 1 (fn [x] (+ x 4)) 10000)))
 
 ;; 一等过程:compose 与 repeated 返回"过程的过程"
-(defun compose [f g] (fn [x] (f (g x))))
-(println ((compose inc (fn [x] (* x x))) 6))
+(defun compose [f g] (fn [x] (funcall f (funcall g x))))
+(println (funcall (compose #'inc (fn [x] (* x x))) 6))
 (defun repeated [f n]
   (fn [x]
     (loop [i 0 acc x]
-      (if (= i n) acc (recur (+ i 1) (f acc))))))
-(println ((repeated inc 3) 5))
+      (if (= i n) acc (recur (+ i 1) (funcall f acc))))))
+(println (funcall (repeated #'inc 3) 5))
 
 ;; 1.3.3 不动点:求 x ↦ 1 + 1/x 的不动点(黄金比)
 (def tolerance 0.00001)
 (defun fixed-point [f guess]
-  (let [next (f guess)]
+  (let [next (funcall f guess)]
     (if (< (abs (- guess next)) tolerance) next
         (fixed-point f next))))
 (println (fixed-point (fn [x] (+ 1.0 (/ 1.0 x))) 1.0))
 
 ;; x ↦ 1000/x 直接迭代会震荡,用平均阻尼抑制(1.3.4 的技巧)
-(defun average-damp [f] (fn [x] (/ (+ x (f x)) 2.0)))
+(defun average-damp [f] (fn [x] (/ (+ x (funcall f x)) 2.0)))
 (println (fixed-point (average-damp (fn [x] (/ 1000.0 x))) 10.0))
-
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+55
+3.141392653591793
+37
+8
+1.6180327868852458
+31.622776601683793
+#+END_EXAMPLE
 
 * S4 状态与环境模型
 
 =make-withdraw= 的两次调用产生*独立*的 =balance=——每次调用新 frame，闭包捕获各自的绑定；消息传递版 =make-account= 再加一层。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 2.1/2.4 —— 有理数数据抽象 + 数据导向操作表
 (defun cadr2 [x] (car (cdr x)))
@@ -126,11 +147,21 @@ SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手�
 (println (apply-generic 'imag-part (make-from-mag-ang 5.0 0.0)))
 
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+5 / 6
+-1 / 2
+0 / 1
+3
+5
+no method for this type
+#+END_EXAMPLE
 
 * S5 流与素数筛
 
 zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= 让 cdr 位置变承诺——SICP 3.5 的全部流装备可用。0.3 也提供 ADR-041 原语（=cons-stream= / =stream-car= / =stream-cdr= 直接可用），教学版用于展示机制本身。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 2.3.2 —— 符号数据:对"引用的表达式"求导
 (defun pair? [x] (and (list? x) (not (nil? x)) (not= 0 (count x))))
@@ -173,14 +204,14 @@ zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= �
       (do (set! balance (- balance amount)) balance)
       "Insufficient funds")))
 (def w1 (make-withdraw 100))
-(println (w1 30))
-(println (w1 80))
+(println (funcall w1 30))
+(println (funcall w1 80))
 (def w2 (make-withdraw 100))
-(println (w2 50))
+(println (funcall w2 50))
 
 ;; 消息传递:dispatch 按 m 选出内部过程,内部过程共享 balance
 (defun make-account [balance]
-  (let [withdraw (fn [amount]
+  (let* [withdraw (fn [amount]
                    (if (>= balance amount)
                      (do (set! balance (- balance amount)) balance)
                      "Insufficient funds"))
@@ -193,15 +224,15 @@ zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= �
                          (else "unknown request")))]
     dispatch))
 (def acc (make-account 100))
-(println ((acc 'withdraw) 40))
-(println ((acc 'deposit) 25))
-(println ((acc 'withdraw) 100))
+(println (funcall (funcall acc 'withdraw) 40))
+(println (funcall (funcall acc 'deposit) 25))
+(println (funcall (funcall acc 'withdraw) 100))
 
 ;; 3.1.3 闭包共享内部状态:累加器
 (defun make-accumulator [total]
   (fn [n] (set! total (+ total n)) total))
 (def a1 (make-accumulator 10))
-(println (a1 5) (a1 10))
+(println (funcall a1 5) (funcall a1 10))
 
 ;; 3.3.3 局部表:闭包捕获可变映射 = 对象的内部状态
 (defun make-table []
@@ -211,11 +242,25 @@ zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= �
             ((eq? m 'insert!) (fn [k v] (set! local-table (assoc local-table k v)) 'ok))
             (else "unknown")))))
 (def tbl (make-table))
-((tbl 'insert!) :key1 42)
-(println ((tbl 'lookup) :key1))
-(println ((tbl 'lookup) :missing))
-
+(funcall (funcall tbl 'insert!) :key1 42)
+(println (funcall (funcall tbl 'lookup) :key1))
+(println (funcall (funcall tbl 'lookup) :missing))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1
+y
+(+ (* y (+ x 3)) (* x y))
+70
+Insufficient funds
+50
+60
+85
+Insufficient funds
+15 25
+42
+nil
+#+END_EXAMPLE
 
 =stream-ref primes 99= 的 541 是第 100 个素数，与教材一致。
 
@@ -223,17 +268,18 @@ zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= �
 
 SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语义核心。环境模型——frame 是闭包捕获的可变映射，沿 parent 链查找与赋值：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 3.5 —— 在急切求值的 zio 上手写惰性流
 (defun memo-proc [p]
   (let [ran? false result nil]
     (fn []
       (if ran? result
-        (do (set! result (p)) (set! ran? true) result)))))
+        (do (set! result (funcall p)) (set! ran? true) result)))))
 (defmacro delay [expr] (list 'memo-proc (list 'fn '[] expr)))
 (defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '[] b))))
 (defun stream-car [s] (car s))
-(defun stream-cdr [s] ((car (cdr s))))
+(defun stream-cdr [s] (funcall (car (cdr s))))
 
 (defun stream-ref [s n]
   (if (= n 0) (stream-car s) (stream-ref (stream-cdr s) (- n 1))))
@@ -242,7 +288,7 @@ SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语�
       (cons-stream (f (stream-car s)) (stream-map f (stream-cdr s)))))
 (defun stream-filter [p s]
   (cond ((nil? s) nil)
-        ((p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
+        ((funcall p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
         (else (stream-filter p (stream-cdr s)))))
 
 ;; 3.5.1 正整数流与素数筛(3.5.2)
@@ -265,8 +311,14 @@ SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语�
   (cons-stream (+ (stream-car s1) (stream-car s2))
                (add-streams (stream-cdr s1) (stream-cdr s2))))
 (println (stream-ref (add-streams integers (stream-cdr integers)) 5))
-
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+1 1000
+2 29 541
+55
+13
+#+END_EXAMPLE
 
 完整版（eval/apply 闭环：quote/if/fn/def/set!/do/cond + 调用，fact 10 = 3628800 在被解释语言里闭环）120 行，见[[https://github.com/use-zio/zio/blob/main/docs/book/sicp-guide.org][书稿 S6 节]]。
 
@@ -274,6 +326,7 @@ SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语�
 
 call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，见语言参考），正式路径是显式 CPS：每个选择点把"成功续体"与"失败续体"作为普通函数参数传递——这正是 SICP 4.3.3 分析式求值器的思想，不需要底层跳转。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 4.3 —— 非确定性求值:显式 CPS 续体传递(不经 call-cc)
 (defun range-l [a b] (if (> a b) nil (cons a (range-l (+ a 1) b))))
@@ -281,9 +334,9 @@ call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，
 ;; amb:给 succeed 当前候选;若被拒绝,沿 fail 续体回溯到其余候选
 (defun amb-cps [choices succeed fail]
   (if (nil? choices)
-    (fail)
-    ((succeed (car choices)) (fn [] (amb-cps (cdr choices) succeed fail)))))
-(defun require-cps [p succ fail] (if p (succ) (fail)))
+    (funcall fail)
+    (funcall (funcall succeed (car choices)) (fn [] (amb-cps (cdr choices) succeed fail)))))
+(defun require-cps [p succ fail] (if p (funcall succ) (funcall fail)))
 
 ;; 第一解:1..20 内的勾股三元组 a² + b² = c²
 (defun solve-c [a b fail-b]
@@ -309,7 +362,7 @@ call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，
            (fn [c]
              (fn [fail-c]
                (require-cps (= (+ (* a a) (* b b)) (* c c))
-                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (fail-c)))
+                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (funcall fail-c)))
                             fail-c)))
            fail-b))
 (defun all-b [a fail-a]
@@ -321,8 +374,12 @@ call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，
            (fn [a] (fn [fail-a] (all-b a fail-a)))
            (fn [] "counting done")))
 (println (solve-all) "solutions=" *solutions*)
-
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[3 4 5]
+counting done solutions= 12
+#+END_EXAMPLE
 
 * 学习路径
 

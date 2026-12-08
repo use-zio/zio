@@ -121,6 +121,19 @@ rectangle 的实例不拥有 draw 方法。
 (serialize [1 2 3])   ;; → "[123]"
 #+END_SRC
 
+#+BEGIN_QUOTE
+2026-12-05 现状核对（上文教学写法保留历史语境）：现行语言里特化符写类名 =Integer=、​=String=、​=Vector=（小写 =number= 不匹配，调用时报 no applicable method）；格式化内建是 =str=（=number-to-string= 未绑定）；严格 Lisp-2（ADR-087 Phase 1）要求参数/值位的函数引用带 =#'=，如 =(map #'serialize v)=。以下等价写法已用 CLI 逐行实证：
+
+#+BEGIN_SRC lisp
+(defgeneric serialize (obj))
+(defmethod serialize ((n Integer)) (str n))
+(eval '(defmethod serialize ((v Vector))
+         (str "[" (apply #'str (map #'serialize v)) "]")))
+(serialize 5)        ;; → "5"
+(serialize [1 2 3])  ;; → "[123]"
+#+END_SRC
+#+END_QUOTE
+
 * Value::Object 的实现
 
 ZOS 通过 =Value::Object(Box<dyn ZosObject>)=​ 接入现有 Value 系统：
@@ -209,6 +222,24 @@ pub enum TailResult {
   (catch "file not found"
     (invoke-restart 'use-default "using default")))
 #+END_SRC
+
+#+BEGIN_QUOTE
+2026-12-05 现状核对（上文教学写法保留历史语境）：=with-restart= 未绑定，现行具名重启用 =restart-case= 建立；=catch= 只接受已知条件类型（字符串字面量会被拒绝），且调用 =invoke-restart= 的处理子句须位于 =restart-case= 动态范围内。以下等价写法已用 CLI 实证：
+
+#+BEGIN_SRC lisp
+(defun risky-file-read [path]
+  (if (file-exists? path)
+    (slurp path)
+    (error "file not found")))
+
+(restart-case
+  (try (risky-file-read "/nonexistent")
+    (catch error
+      (invoke-restart 'use-default "using default")))
+  (use-default [msg] "default content"))
+;; → "default content"
+#+END_SRC
+#+END_QUOTE
 
 这个设计满足 80% 的实用需求。完整的跨栈 Condition System 在 Phase 3 以后——如果用户社区证明需要的话。
 

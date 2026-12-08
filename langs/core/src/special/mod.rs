@@ -8,10 +8,11 @@ use crate::sexp::Sexp;
 use crate::value::Value;
 
 mod bindings;
-mod condition;
+pub(crate) mod condition;
 mod control;
 mod data;
 pub(crate) mod doc_forms;
+pub(crate) mod layer_forms;
 mod letloop;
 pub(crate) mod module_forms;
 mod mvalues;
@@ -75,7 +76,7 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // Select before calling: one return slot, not one per handler in debug
     // builds. This dispatcher sits on every recursive AST evaluation path.
     Some(match name {
-        "quote" => |args, _doc, _, _, _| data::do_quote(args),
+        "quote" => |args, _doc, env, _, _| data::do_quote(args, env),
         "quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
         "unquote" => {
             |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
@@ -127,7 +128,7 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "lambda" => |args, _doc, env, _, _| bindings::do_fn(args, env),
         "let" => |args, _doc, env, tail, engine| letloop::do_let(args, env, tail, engine),
         "let*" => |args, _doc, env, tail, engine| letloop::do_let_star(args, env, tail, engine),
-        "loop" => |args, _doc, env, _, engine| letloop::do_loop(args, env, engine),
+        "loop" => |args, _doc, env, tail, engine| letloop::do_loop(args, env, tail, engine),
         "recur" => |args, _doc, env, tail, engine| letloop::do_recur(args, env, tail, engine),
         "defmacro" => |args, doc, env, _, engine| bindings::do_defmacro(args, doc, env, engine),
         // ADR-061: the hygienic pattern-macro form. A special form like
@@ -150,6 +151,14 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
             |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
         }
         "defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
+        // ADR-089 决定 2（轨道 B）：the dynamic Layer surface.
+        "deflayer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
+        "with-layers" => {
+            |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
+        }
+        "without-layers" => {
+            |args, doc, env, tail, engine| layer_forms::do_without_layers(args, doc, env, tail, engine)
+        }
         "call-next-method" => {
             |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
         }
@@ -192,6 +201,15 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
                 "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
             ))
         },
+        // ADR-088 §5.1: `%with-extent` is the VM's extent primitive (the
+        // compiler lowers it to [:with-extent …] + [:end-dynamic-wind]);
+        // the AST evaluator rejects it under the same rule as
+        // call-cc/dynamic-wind instead of faking a second surface.
+        "%with-extent" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "%with-extent requires the instruction VM (ADR-088 §5.1); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
         // perform / handle are VM-only control forms (ADR-043 S1, same
         // rule as call-cc/dynamic-wind): delimited continuations are
         // frame-machine mechanism, not a second AST semantic surface.
@@ -203,6 +221,24 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "handle" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "handler" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "handler requires the instruction VM (ADR-088); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        // ADR-089 §2.3: the Assembly surface is a compile-face unit —
+        // the syntax lane only exists while the body compiles, so the
+        // AST evaluator refuses both heads under the stage-0 rule.
+        "defassembly" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "defassembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "zio--assembly-frame" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
             ))
         },
         _ => return None,
@@ -415,7 +451,9 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                     }
                     "defn" | "defun" => {
                         if let Some(Sexp::Symbol(name, span)) = items.get(1) {
-                            env.reserve_fn_definition(name.clone(), *span);
+                            // Frame envs only (see above) — no module
+                            // scope, so the R-MOD-13 gate cannot fire.
+                            let _ = env.reserve_fn_definition(name.clone(), *span);
                         }
                     }
                     "quasiquote" => {

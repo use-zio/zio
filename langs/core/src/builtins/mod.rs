@@ -13,12 +13,15 @@ pub mod macroexpand;
 pub mod numeric;
 pub mod package;
 pub mod predicates;
+pub mod layer;
 pub mod query;
 mod query_metadata;
 pub(crate) mod scheduler;
 pub mod strings;
 pub mod symbols;
 pub mod time;
+pub mod protocols;
+pub mod types;
 pub mod zos_access;
 
 use crate::env::Env;
@@ -84,21 +87,25 @@ pub fn setup_env(env: &Gc<Env>) {
     numeric::register(env);
     predicates::register(env);
     collections::register(env);
+    layer::register(env);
     strings::register(env);
     symbols::register(env);
     time::register(env);
     package::register(env);
     zos_access::register(env);
     macroexpand::register(env);
+    types::register(env);
+    protocols::register(env);
     io::register(env);
     buffer::register(env);
     concurrency::register(env);
     json::register(env);
 
+    scheduler::register(env);
+
     // Structured query service (ZIO-004): read-only bindings that describe
     // root-visible names, special forms, loaded modules, and capabilities.
     query::register(env);
-    scheduler::register(env);
 
     // Error signaling (implemented with the condition-system form handler)
     static ERROR_META: NativeMetadata = NativeMetadata {

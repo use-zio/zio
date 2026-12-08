@@ -13,9 +13,11 @@
 //! Pinned semantics (each doc'd in libs/std/cl.zio):
 //! - defun is defn under a CL name; the parameter shape is zio's VECTOR
 //!   and a CL paren list is refused with a message that says so;
-//! - defvar keeps an existing binding (value not even evaluated),
-//!   defparameter/defconstant always rebind, and defconstant enforces
-//!   no immutability (declared difference);
+//! - defvar keeps an existing binding (the init is not even evaluated),
+//!   defparameter always rebinds, and defconstant is same-value
+//!   idempotent on the COMPUTED initializer value (the initializer runs
+//!   even when already bound) with a typed rejection for a different
+//!   value — R-EVAL-10 on all three faces;
 //! - labels/flet are letfn: sequential binding, no mutual-reference
 //!   promise, non-list specs refused;
 //! - dolist walks [x coll] once per element (nil elements included),
@@ -150,8 +152,8 @@ fn defvar_binds_when_unbound() {
 }
 
 #[test]
-fn defvar_keeps_an_existing_binding() {
-    assert_faces_value("(def tuned 99) (defvar tuned 10) tuned", "99");
+fn defvar_keeps_an_existing_binding_without_evaluating_the_init() {
+    assert_faces_value("(def tuned 99) (defvar tuned (error! 'should-not-run)) tuned", "99");
 }
 
 #[test]
@@ -160,18 +162,17 @@ fn defparameter_always_rebinds() {
 }
 
 #[test]
-fn defconstant_rejects_a_different_redefinition() {
-    // 0.4 core defconstant (B4): same-value redefinition is fine, a
-    // different value is the CL typed rejection — pinned on the AST and
-    // meta faces. The compiled face installs without the check (B4.1
-    // ledger item: the stack-order rework for the runtime compare).
+fn defconstant_same_value_is_idempotent_and_different_value_is_rejected() {
+    // 0.4 core defconstant (B4), R-EVAL-10: same-value redefinition is
+    // idempotent, a different value is the CL typed rejection — pinned on
+    // all three faces (the compiled face compares at runtime through
+    // [:define-constant], no face filter).
     let ctx_cl = |probe: &str| format!("(require :std.cl)\n{probe}");
     for (face, result) in eval_cl_faces(&ctx_cl(
         "(defconstant limit 100) (defconstant limit 100) limit",
     ))
     .into_iter()
     .enumerate()
-    .filter(|(face, _)| *face != 2)
     {
         let value = result.unwrap_or_else(|e| panic!("face {face}: {e}"));
         assert_eq!(value.to_string(), "100", "face {face}");
@@ -179,7 +180,6 @@ fn defconstant_rejects_a_different_redefinition() {
     for (face, result) in eval_cl_faces(&ctx_cl("(defconstant limit 100) (defconstant limit 200)"))
         .into_iter()
         .enumerate()
-        .filter(|(face, _)| *face != 2)
     {
         let error = format!(
             "{}",
@@ -190,6 +190,86 @@ fn defconstant_rejects_a_different_redefinition() {
             "face {face}: {error}"
         );
     }
+}
+
+#[test]
+fn defconstant_in_a_lexical_scope_is_idempotent_and_rejected() {
+    // R-EVAL-10 in a lexical scope: the definition lands in the reserved
+    // local slot ([:define-constant-local] on the compiled face) — a
+    // same-value redefinition is idempotent, a different value is the
+    // same typed rejection, all three faces.
+    assert_faces_value("(defn f [] (defconstant k 5) (defconstant k 5) k) (f)", "5");
+    assert_faces_error(
+        "(defn f [] (defconstant k 5) (defconstant k 6) k) (f)",
+        "already bound to a different value",
+    );
+}
+
+#[test]
+fn defconstant_under_an_outer_same_name_keeps_the_outer_binding() {
+    // 先外层同名: an outer binding seen first makes a same-value lexical
+    // defconstant a NO-OP — the slot must keep aliasing the outer cell
+    // (no fresh local binding), so a later set! through it is visible
+    // outside the function on both reads.
+    assert_faces_value(
+        "(def x 1) (defn f [] (defconstant x 1) (set! x 42) x) (list (f) x)",
+        "(42 42)",
+    );
+}
+
+#[test]
+fn a_rejected_defconstant_leaves_the_original_binding_untouched() {
+    // 拒绝时不改原状态: the typed refusal installs nothing and rebinds
+    // nothing — the original value survives on the global and in the
+    // lexical shadow alike.
+    assert_faces_value(
+        "(defconstant limit 100) (ignore-errors (defconstant limit 200)) limit",
+        "100",
+    );
+    assert_faces_value(
+        "(def x 1) (defn f [] (defconstant x 2)) (ignore-errors (f)) x",
+        "1",
+    );
+}
+
+#[test]
+fn a_same_value_defconstant_never_overwrites_the_doc() {
+    // doc 不覆盖: the documentation attaches only on the fresh-bind
+    // path; a same-value redefinition with a different comment above it
+    // keeps the original documentation.
+    assert_faces_value(
+        ";; Original constant doc.\n(defconstant limit 100)\n;; A later comment that must not stick.\n(defconstant limit 100)\n(if (= (documentation 'limit) \"Original constant doc.\") 1 (error! 'doc-overwritten))",
+        "1",
+    );
+}
+
+#[test]
+fn defconstant_compares_the_computed_value_not_the_source_form() {
+    // 计算同值: the same-value check compares the initializer's COMPUTED
+    // value — a redefinition whose source form differs but evaluates to
+    // the bound value is idempotent on all three faces, global and
+    // lexical alike.
+    assert_faces_value(
+        "(defconstant limit 100) (defconstant limit (+ 50 50)) limit",
+        "100",
+    );
+    assert_faces_value(
+        "(defn f [] (defconstant k (* 2 3)) (defconstant k (+ 4 2)) k) (f)",
+        "6",
+    );
+}
+
+#[test]
+fn defconstant_initializer_runs_on_a_computed_same_value_redefinition() {
+    // 检测表达式确实执行并返回实际绑定: the detection initializer really
+    // evaluates on every face (the side effect lands), the comparison
+    // sees its computed value, and the form returns the actual binding.
+    assert_faces_value(
+        "(def hits (make-cell 0)) (defconstant c 5) \
+         (defconstant c (do (cell-set! hits (+ 1 (cell-get hits))) (+ 2 3))) \
+         (list c (cell-get hits))",
+        "(5 1)",
+    );
 }
 
 // ── labels / flet ────────────────────────────────────────────────────

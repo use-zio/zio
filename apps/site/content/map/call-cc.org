@@ -9,15 +9,20 @@
 
 续体（continuation）是"从当前点到程序结束的剩余计算"。=call-cc= 把它捕获为普通函数值：调用它，程序跳回捕获点，剩余计算以你提供的值继续。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 用续体做非局部退出（generator 风格）
-(define result nil)
-(call-cc (fn [k]
+(println (call-cc (fn [k]
   (println "before")
-  (k 42)          ; 跳回 call-cc 捕获点，返回 42
-  (println "never")))
+  (funcall k 42)  ; 跳回 call-cc 捕获点，返回 42
+  (println "never"))))
 ;; => 打印 before，随后 call-cc 返回 42；"never" 永不执行
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+before
+42
+#+END_EXAMPLE
 
 * 设计思路
 

@@ -10,6 +10,8 @@
 
 函数把表达式参数化。=fn= 造匿名函数值；=defun= 定义全局函数槽；固定参数精确匹配，=& rest= 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun square [x] (* x x))
 (println (square 6))
@@ -18,9 +20,7 @@
 (defun collect [head & remaining] [head remaining])
 (println (collect 1 2 3))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 36
 49
@@ -32,7 +32,7 @@ Zio 采用 Lisp-2：名字分函数槽与值槽两个命名空间。=#'square=�
 
 * 设计思路
 
-「函数是一等值」与「函数槽／值槽分离」是一对有意并存的取舍：一等性让高阶函数、回调与组合成为日常；Lisp-2 让 =defun= 的名字永远可调用，不必担心同名变量遮蔽掉一个全局函数。Common Lisp 选了 Lisp-2，Scheme 与 Clojure 选了 Lisp-1——后者更 uniform，代价是 =(f x)= 的 =f= 必须先在环境里查到函数值。Zio 两条都给：=defun=（槽）与 =defn=（值语义别名）分开承诺，见[[../../../../../docs/book/syntax-reference.org][语法速查]]第 5 节。
+「函数是一等值」与「函数槽／值槽分离」是一对有意并存的取舍：一等性让高阶函数、回调与组合成为日常；Lisp-2 让 =defun= 的名字永远可调用，不必担心同名变量遮蔽掉一个全局函数。Common Lisp 选了 Lisp-2，Scheme 与 Clojure 选了 Lisp-1——后者更 uniform，代价是 =(f x)= 的 =f= 必须先在环境里查到函数值。Zio 把 Lisp-2 合同写明确：=defun= 与 =defn= 同义——都把定义放进函数槽——存于值槽的函数值用 =funcall= 调用，见[[../../../../../docs/book/syntax-reference.org][语法速查]]第 5 节。
 
 * 延伸知识
 

@@ -628,9 +628,9 @@ fn a_non_def_form_keeps_its_doc_in_the_syntax_layer_and_never_lifts_it() {
 fn a_native_carries_its_registration_doc() {
     for face in FACES {
         let ctx = context();
-        let doc = doc_of(face, &ctx, "map");
+        let doc = doc_of(face, &ctx, "list");
         assert!(
-            doc.is_some_and(|text| text.contains("map")),
+            doc.is_some_and(|text| text.contains("list")),
             "{face:?}: a native's registration doc is readable through the same accessor"
         );
         // The native's body format stays explicitly unknown.
@@ -638,7 +638,7 @@ fn a_native_carries_its_registration_doc() {
             face,
             &ctx,
             "doc-native-describe.zio",
-            "(describe-symbol 'map)",
+            "(describe-symbol 'list)",
         );
         assert_eq!(field(&description, "doc-format"), &Value::Nil, "{face:?}");
     }
@@ -791,11 +791,17 @@ fn the_image_carries_the_doc_and_a_stripped_image_reports_missing() {
     let image =
         image::save::save_image(&ctx, std::slice::from_ref(&value), &ImageLimits::default())
             .expect("save image");
+    // The image walks the whole loaded module table, so the `zio/core`
+    // prelude module rides along and its stdlib functions become
+    // function nodes too. The tested definition is addressed by its
+    // OWN root id — the node the saved root points at — never by
+    // "the first function node", which is a stdlib function.
     let node = image
         .nodes
         .iter()
-        .find(|node| node.kind == "function")
-        .expect("function node");
+        .find(|node| node.id == image.roots[0])
+        .expect("root function node");
+    assert_eq!(node.kind, "function");
     assert_eq!(
         node.payload["doc"].as_str(),
         Some("The documented function.")
@@ -828,8 +834,9 @@ fn the_image_carries_the_doc_and_a_stripped_image_reports_missing() {
     let node = stripped
         .nodes
         .iter()
-        .find(|node| node.kind == "function")
-        .expect("function node");
+        .find(|node| node.id == stripped.roots[0])
+        .expect("root function node");
+    assert_eq!(node.kind, "function");
     assert_eq!(node.payload["doc"].as_str(), Some(""));
     let stripped_ctx = context();
     let restored = image::restore::restore_image(&stripped_ctx, &stripped, &ImageLimits::default())

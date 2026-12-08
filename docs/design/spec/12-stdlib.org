@@ -191,19 +191,23 @@
   =ConsoleEffect= 与 =NetEffect= 走 ADR-088 实例分派；结构化错误归
   =IOError= 族，宿主能力拒绝保持独立 =CapabilityDenied= 不被吞并。
   *库面 =zio/io=*：整文件读写以 =read-text=、=read-bytes=、=write-text=、
-  =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=）为
-  主名，保留 =slurp= / =slurp-bytes= / =spit= / =spit-bytes= 为永久兼容
-  别名；提供 =(with-file [f path mode-or-opts] body...)= 及目录/元数据操作
-  （=file-exists?= / =stat= / =list-dir= / =mkdir= / =remove= / =rename=），
-  底层一律经 =perform= 表达。
-  *资源保护与双速执行*：=with-file= 默认套用 ADR-088
+  =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=；=:atomic=
+  写同目录临时文件落盘后原子 =rename= 为唯一提交点，提交前失败/取消清理临时
+  文件并保旧文件完整）为主名，保留 =slurp= / =slurp-bytes= / =spit= /
+  =spit-bytes= 为永久兼容别名；提供 =(with-file [f path mode-or-opts] body...)=
+  及目录/元数据操作（=file-exists?= / =stat= / =list-dir= / =mkdir= / =remove= /
+  =rename=），底层一律经 =perform= 表达。
+  *资源保护、授权覆盖与双速执行*：=with-file= 默认套用 ADR-088
   =Extent(:cleanup :once :reentry :deny)=，防止独占 OS 句柄重复关闭或释放
   后被续体重入（报 =continuation-reentered-released-resource=）。VM 启动
-  时自动安装根级 =HostIOHandler=（衔接宿主 =IoHost=、授权根与
-  =CapabilitySet=），自定义 Handler 不得绕过宿主授权。同步根级 Handler 走
-  ADR-088 Tier 0 尾恢复零捕获快路径；异步调度器走 =(&once ...)= Tier 2
-  零拷贝移交与 =throw-to= 异常注入。镜像只读资源（=resource-slurp= /
-  =resource-list=）维持镜像数据面不变。
+  时自动安装根级 =HostIOHandler=（衔接宿主 =IoHost=、最终打开对象防 symlink/TOCTOU
+  与 =FSRename= 源/目标两端授权根校验及 =CapabilitySet=），自定义 Handler 不得绕过
+  宿主授权；=FSNotFound= 等 =IOError= 由 =error= 抛出不可恢复（缺文件回退走中止子句）。
+  同步根级 Handler 走 ADR-088 Tier 0 尾恢复零捕获快路径；异步调度器由原 VM 线程经
+  =ParkEffect= / 等待表独占保有挂起激活与 =Extent= 义务（严禁跨线程传递 =#'resume=
+  或提前退出子句），后台线程仅收发纯宿主数据与 =request_id=，由原 VM 线程独占裁决
+  完成与取消（含迟到 =FSOpen= 立即关闭原生 =fd=），正常恢复走 Tier 2 与 =throw-to=。
+  镜像只读资源（=resource-slurp= / =resource-list=）维持镜像数据面不变。
 - 适用：core（ADR-091 目标合同）
 - 实现锚点：待落地（langs/core/src/builtins/io.rs、langs/core/assets/std/io.zio、langs/core/src/vm/）
 - 合同测试：待补合同（effect_io_contract.rs）
@@ -233,16 +237,22 @@
 - 正文：=(json-stringify v)=／=(json-parse s)=。对象键只接受 string 与
   keyword；=$= 前缀键与规范化后冲突的键是序列化错误（保留前缀 namespace）；
   keyword/symbol 出现在*值*位时带 =$keyword=/$symbol= 标签序列化、
-  出现在数组位时降为纯字符串；对象键输出按排序。解析：null→nil、
-  数组→vector、对象→map（键为 string）、整数在 i64 内精确、超出
-  i64 报错（=JSON integer exceeds signed 64-bit range=，不静默转
-  float）；非有限 float 拒绝序列化（=json-serialize: …=）。往返实测
-  =(json-parse (json-stringify {:a [1 2] :b "x"}))= 恢复等值结构。
+  出现在数组位时降为纯字符串；有理数没有保真的 JSON 数字形态，值位
+  编码为 ={\"$rational\": "n/d"}= 标签（文本是既约、非整数的精确规范形，
+  如 =-3/4=）；对象键输出按排序。解析：null→nil、数组→vector、
+  对象→map（键为 string）；单个 =$rational= 键且文本是合法规范形时
+  还原为精确有理数，文本不合规范形、非字符串或对象带多余键时按普通
+  map 解析（与 keyword/symbol 标签同一兼容纪律，不设严格模式）；
+  整数在 i64 内精确、超出 i64 报错（=JSON integer exceeds signed
+  64-bit range=，不静默转 float）；非有限 float 拒绝序列化
+  (=json-serialize: …=)。往返实测 =(json-parse (json-stringify
+  {:a [1 2] :b "x"}))= 恢复等值结构，=(json-parse (json-stringify
+  1/2))= 精确恢复 =1/2=。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/builtins/json.rs:41-122（to_json）、:131-181（from_json）、:204-217（注册）
-- 合同测试：待补合同
+- 实现锚点：langs/core/src/builtins/json.rs:43-130（to_json）、:161-216（from_json）、:241-251（注册）
+- 合同测试：equality_v1_contract.rs（json_stringify_encodes_rationals_as_tagged_values、json_rational_tag_is_strict_canonical_and_lossless）
 - 验证用例：待补用例
-- 相关决定：无（现行合同）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 3：json-stringify 对 Rational 的处理）
 
 * 时间与随机
 

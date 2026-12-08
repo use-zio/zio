@@ -52,10 +52,10 @@ flowchart TD
 2. *L1（Share-Nothing 多核线程池）*：
    - *三类固定池*：①*VM Worker Pool*（每核 1 线程 1 VM，共享只读 =Arc<CompiledModule>=）；②*IO Reactor*（非阻塞网络与定时）；③*Blocking / FFI Pool*（卸载同步磁盘 IO 与不可抢占外部调用，完成后唤醒原 VM 线程）。
    - *两级队列与未启动任务窃取*：每个 Worker 持有仅本线程消费的 =local_fibers=（保持 GC 线程局部性）与支持工作窃取的 =spawn_deque=（仅存未启动 =TaskSpec=）。空闲 Worker 优先跑本地就绪纤程，其次消费本地未启动任务，最后窃取其他繁忙 Worker 的未启动任务。
-   - *跨线程三级 =Transferable= 协议*：
-     - *Tier A（O(1) 零拷贝只读共享）*：标量、不可变字符串/冻结字节块（=freeze=）、只读持久数据与编译模块引用；
-     - *Tier B（O(1) 显式所有权转移 =transfer!=）*：大型可变 =Buffer= 与 =numa= 数值张量，移交后发送方句柄立即标记为 =:detached=（后续访问报类型化错误），接收方无锁接管；
-     - *Tier C（结构深拷贝 / 拒绝）*：纯数据 ZOS 值对象按版本校验深拷贝；含可变捕获的闭包、续体、独占 =IOStream=/=FFIHandle= 默认报类型化错误 =NotTransferable=。
+   - *跨线程三级 =Transferable= 有效性协议*：
+     - *Tier A（O(1) 零拷贝只读共享）*：仅限*经传递验证且与源 VM 堆完全无关（=Arc=/脱堆存储）的不可变载荷*——标量、不可变字符串、冻结字节块（=freeze=）、只读编译模块引用，以及经递归验证不含任何源线程 =Gc= 指针、可变 ZOS 实例、闭包、续体或宿主句柄的不可变持久化容器（容器可携带传递验证位并在构造/冻结时维护）。仅顶层不可变但内部嵌套可变 ZOS 实例或源堆引用的容器*严禁*进入 Tier A；
+     - *Tier B（O(1) 显式所有权转移 =transfer!=）*：大型可变 =Buffer= 与 =numa= 数值张量，仅在具备*唯一所有权*时合法（发送端无其他活别名、无共享底层缓冲的活动子切片/视图、无在途原生/FFI 借用）。提交成功时发送方句柄原子置为 =:detached=（后续访问报类型化错误），接收方无锁接管；任何前置检查或投递失败均原子中止，*所有权完整保留在发送方*（无半迁移或双重释放）；
+     - *Tier C（结构深拷贝 / 拒绝）*：所有可达槽递归满足 =Transferable= 的纯数据 ZOS 值对象按类身份与版本校验深拷贝；含可变捕获的闭包、续体、独占 =IOStream=/=FFIHandle= 或嵌套不可传元素的容器一律报类型化错误 =NotTransferable=。
 3. *L2（多进程硬隔离池）*：
    - *按能力 Profile 分组预热*：=ProcessPoolSupervisor= 维护按授权模板（如纯计算沙箱、Python/C FFI Sidecar）分组的预热子进程池，预载基础 =.zioge= 降低冷启动开销。
    - *控制面/数据面分离*：UDS/Named Pipe 承载轻量级任务、取消与心跳帧；大载荷经共享内存环形缓冲（Shm RingBuffer）零拷贝传递描述符。
@@ -81,7 +81,7 @@ flowchart TD
 ** 验收合同要点（随各阶段落地分批钉板）
 
 1. *L0 阶段*：纯计算死循环纤程在 Reduction 时间片耗尽后自动让出、不饿死同线程 IO 与其他纤程；=TaskScope= 取消通过 =discard= 触发子纤程 =Extent= 清理；子纤程异常按监督策略隔离不炸毁宿主。
-2. *L1 阶段*：多核并行计算吞吐随核数扩展；未启动 =TaskSpec= 发生工作窃取且已启动 Fiber 始终保持原线程亲和；=transfer!= 后发送方访问立即报 detached 类型化错误；不可传递闭包/流句柄报 =NotTransferable=。
+2. *L1 阶段*：多核并行计算吞吐随核数扩展；未启动 =TaskSpec= 发生工作窃取且已启动 Fiber 始终保持原线程亲和；不可变向量内嵌套可变 ZOS 实例或不可传值被拒绝进入 Tier A 并报 =NotTransferable=；=transfer!= 在发送端存在活别名、活动切片或原生借用时拒绝且保留原所有权，迁移失败不置 =:detached=，迁移成功后原句柄访问报 detached 错误且发送端 GC 回收不影响接收端。
 3. *L2 阶段*：子进程内不可抢占原生死循环/崩溃在宽限期后被 =SIGKILL= 回收，主控进程保持健康；Shm 数据面往返校验无拷贝损坏；子进程越权访问被独立能力集与 OS 边界拒绝。
 4. *L3 阶段*：基于 =.zioge= 摘要的跨节点任务分发与哈希校验；确定性仿真器（=SimClusterAssembly=）在固定种子下 100% 复现丢包、乱序与租约重试场景；权限衰减与相对 TTL 传播验证通过。
 

@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use im::vector;
 
-use crate::context::{EvalContext, EvalRuntime};
+use crate::context::{EvalContext, EvalEngine, EvalRuntime};
 use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::value::{NativeFn, NativeMetadata, Value};
@@ -43,13 +43,17 @@ const COMPILER_ORDER_KEYS_META: NativeMetadata = cmeta(
     &["m"],
     "compiler/order-keys (m) — map 键按规范化稳定序排序返回向量（含类型标签）；编译期代码生成的确定性依赖它。",
 );
+const COMPILER_SLOT_TYPE_PREDICATES_META: NativeMetadata = cmeta(
+    &["slots"],
+    "compiler/slot-type-predicates (slots) — ADR-093 L1 编译期接缝：沿 slot_type 的位置感知遍历从槽定义 datum 中按遍历序抽取每个 :type 的 Where 谓词形式（仅谓词位置：Where 第 2 位、MapShape 值、Fn &key 二元组第二项；OneOf 字面量与 effects 子句永不进入），返回谓词形式向量。编译器把它们各编译为定义作用域下的零参工厂，类指令在捕获点逐个调用以物化谓词——谓词本身从不在定义期执行。",
+);
 const COMPILER_FLOAT_BITS_META: NativeMetadata = cmeta(
     &["number"],
     "compiler/float-bits (number) — 返回 IEEE-754 位型（整数先转 f64）。跨端浮点一致性用。",
 );
 const COMPILER_FAIL_META: NativeMetadata = cmeta(
     &["name", "position", "kind", "message"],
-    "compiler/fail (name position kind message) — 抛编译期错误：kind ∈ recur-not-tail/recur-without-loop/invalid-form；position [line col] 回查源码 span。",
+    "compiler/fail (name position kind message) — 抛编译期错误：kind ∈ recur-not-tail/recur-without-loop/invalid-form/invalid-handle-clause/duplicate-effect-clause/invalid-handle-option/unsupported-handle-option/invalid-effect-parameters/invalid-declare-clause/declare-conflict/open-effect-call/undeclared-export；position [line col] 回查源码 span。",
 );
 const COMPILER_INSTALL_RULES_META: NativeMetadata = cmeta(
     &["name", "body"],
@@ -63,7 +67,46 @@ const COMPILER_ATTACHED_DOC_META: NativeMetadata = cmeta(
     &["node", "module?"],
     "compiler/attached-doc (node module?) — 按 ADR-080 注释归附合同读取语法节点附带的文档载荷（{:text :format} 或 nil）。",
 );
-
+const COMPILER_SYNTAX_FRAME_BEGIN_META: NativeMetadata = cmeta(
+    &[],
+    "compiler/syntax-frame-begin () — 打开一个词法语法帧（ADR-089 轨道A / ADR-090 §2.1）：with-syntax 编译期装配的内部钩子，帧只存在于被装配 body 的编译期。",
+);
+const COMPILER_SYNTAX_FRAME_END_META: NativeMetadata = cmeta(
+    &[],
+    "compiler/syntax-frame-end () — 关闭最内层语法帧；离块即还原，无全局写入。",
+);
+const COMPILER_INSTALL_TAG_HANDLER_META: NativeMetadata = cmeta(
+    &["tag", "artifact"],
+    "compiler/install-tag-handler (tag artifact) — 把编译好的 tag handler 函数装入当前语法帧；handler 不进任何 env 槽，仅帧内可达。",
+);
+const COMPILER_EXPAND_TAG_META: NativeMetadata = cmeta(
+    &["parts", "call-node"],
+    "compiler/expand-tag (parts call-node) — 原始外语块的编译期接缝：沿语法帧解析 tag handler，以块自身 (tag params body) 数据在编译期调用，返回展开式；未装配即 tag-not-assembled 类型化错误并指向块 span。",
+);
+const COMPILER_ASSEMBLY_LANE_META: NativeMetadata = cmeta(
+    &["declaration", "key", "index"],
+    "compiler/assembly-lane (declaration key index) — ADR-089 §2.3 装配通道读取接缝：with-assembly 展开的受信 lane 调用本体。declaration 是预检返回的已验证声明对象（绝不按名重读，避免帧内混代）；key ∈ :layers/:handlers；index 为 nil 返回整个通道向量、为整数返回该下标元素。调用头经 base env 私有 defsite lane 的固定 marker 槽路由，用户拼写不可达。机制初始化时注册一次（见 register）。",
+);
+const COMPILER_ASSEMBLY_VIEW_META: NativeMetadata = cmeta(
+    &["value", "name"],
+    "compiler/assembly-view (value name) — ADR-089 §2.3 编译面声明读取接缝：把 defassembly 声明对象解成编译面数据视图（:syntax/:tags/:layers/:handlers 四通道与 :decl/:source 版本对）；非声明对象按装配名类型化拒绝。仅编译面可达。",
+);
+const COMPILER_SHAPE_MACROS_META: NativeMetadata = cmeta(
+    &["shape"],
+    "compiler/shape-macros (shape) — ADR-087 §3 Shape 编译期接缝：经模块装载器装载 zio/shape/<shape>（共享 ModuleTable 缓存），只读其导出表里的宏值，返回 [name macro-value] 对的向量；不写任何 env、不进全局。v1 仅 :cl。",
+);
+const COMPILER_MACRO_VALUE_META: NativeMetadata = cmeta(
+    &["name", "artifact"],
+    "compiler/macro-value (name artifact) — 把编译好的宏模块 artifact 构建成 Macro 值但不安装（ADR-087 §3 编译期接缝）：模块体编译把它放进编译态宏表，运行期 [:macro] 指令负责模块 env 安装。",
+);
+const COMPILER_RULES_VALUE_META: NativeMetadata = cmeta(
+    &["name", "rules"],
+    "compiler/rules-value (name rules) — 把 defsyntax 规则构建成 Macro 值但不安装（ADR-087 §3 编译期接缝）：模块体编译态专用，运行期 [:macro-rules] 指令负责模块 env 安装。",
+);
+const COMPILER_IMPORT_MACROS_META: NativeMetadata = cmeta(
+    &["clause"],
+    "compiler/import-macros (clause) — ADR-087 D4.3 编译期导入接缝：一条头 require/reexport 子句 datum 进，其 spec 实际落地的 [落地名 宏值] 对向量出。选择与运行期 install_require_spec 同一条 loader/select 接缝（parse_require_spec + ensure_module_loaded，共享 ModuleTable 缓存；:refer/:refer :all 扣 :exclude、:rename 应用到落地名）。只读：不写任何 env 或 scope，运行期 require 仍是冲突与非宏导出的权威。",
+);
 use super::*;
 use crate::gc::Gc;
 
@@ -129,6 +172,22 @@ pub fn register(ctx: &EvalContext) {
         )),
     );
     register_into.set_fn(
+        "compiler/slot-type-predicates".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/slot-type-predicates", move |args, _| {
+                let one = args
+                    .first()
+                    .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
+                Ok(Value::Vector(Arc::new(
+                    crate::zos::slot_type::extract_predicates(one)
+                        .into_iter()
+                        .collect(),
+                )))
+            })
+            .with_metadata(&COMPILER_SLOT_TYPE_PREDICATES_META),
+        )),
+    );
+    register_into.set_fn(
         "compiler/float-bits".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/float-bits", move |args, _| {
@@ -137,6 +196,10 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_FLOAT_BITS_META),
         )),
     );
+    // The compile-time diagnostic channel. Every compiler-side typed
+    // diagnostic (the fine categories plus the legacy invalid-form
+    // shape) leaves the compiler through this one native — without it
+    // the compiler's failures degrade into a symbol lookup error.
     register_into.set_fn(
         "compiler/fail".into(),
         Value::NativeFunction(Arc::new(
@@ -181,6 +244,145 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_ATTACHED_DOC_META),
         )),
     );
+    // ADR-089 轨道A / ADR-090 §2.1: the compile-time lexical syntax
+    // frame. The frame stack is the with-syntax seam's only authority:
+    // handlers are bound here, never into an env slot, so a raw block's
+    // expansion is resolvable exactly while its with-syntax body
+    // compiles.
+    register_into.set_fn(
+        "compiler/syntax-frame-begin".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/syntax-frame-begin", |args, _| {
+                super::syntax_frame::frame_begin(args)
+            })
+            .with_metadata(&COMPILER_SYNTAX_FRAME_BEGIN_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/syntax-frame-end".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/syntax-frame-end", |args, _| {
+                super::syntax_frame::frame_end(args)
+            })
+            .with_metadata(&COMPILER_SYNTAX_FRAME_END_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/install-tag-handler".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/install-tag-handler", |args, engine| {
+                super::syntax_frame::install_tag_handler(args, engine)
+            })
+            .with_metadata(&COMPILER_INSTALL_TAG_HANDLER_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/expand-tag".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/expand-tag", |args, engine| {
+                super::syntax_frame::expand_tag(args, engine)
+            })
+            .with_metadata(&COMPILER_EXPAND_TAG_META),
+        )),
+    );
+    // ADR-089 §2.3: the Assembly lane reader — the trusted route every
+    // with-assembly lane read calls through. It registers ONCE, here,
+    // at mechanism initialization, into the shared base env's private
+    // defsite lane under ONE fixed key no source spelling can carry
+    // (the `,` mark): the compiler's emitted call head is that marker
+    // spelling, the VM's defsite slot route resolves it from every
+    // runtime frame's chain, and a fresh process re-registers the same
+    // entry at boot — so a serialized artifact's marker call resolves
+    // after a wire reload exactly as it did at compile time, never a
+    // silent symbol-not-found. The native is only the ROUTE: the lane
+    // read takes the VERIFIED declaration the pre-check returned (no
+    // name is re-resolved mid-frame), so one verified declaration serves
+    // every dynamic lane and no later side effect can mix generations.
+    register_into.set_defsite(
+        "compiler/assembly-lane,ds-lane",
+        Some(Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/assembly-lane", |args, engine| {
+                super::assembly::assembly_lane(args, engine)
+            })
+            .with_metadata(&COMPILER_ASSEMBLY_LANE_META),
+        ))),
+        None,
+    );
+    // ADR-089 §2.3: the declaration seal (defassembly's ONE minting
+    // step — an opaque declaration object carrying its lanes and its
+    // explicit local/locked version source) and the version check
+    // (with-assembly's single pre-lane verification, which returns the
+    // verified declaration every dynamic lane then reads) — the same
+    // trusted defsite-lane route as the lane reader: registered once at
+    // boot, marker-keyed, never a shadowable name.
+    register_into.set_defsite(
+        "compiler/assembly-seal,ds-lane",
+        Some(Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/assembly-seal", |args, engine| {
+                super::assembly::assembly_seal(args, engine)
+            }),
+        ))),
+        None,
+    );
+    register_into.set_defsite(
+        "compiler/assembly-check,ds-lane",
+        Some(Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/assembly-check", |args, engine| {
+                super::assembly::assembly_check(args, engine)
+            }),
+        ))),
+        None,
+    );
+    // The compile face's declaration data reader: the view the
+    // `with-assembly` expansion resolves lanes and the version pin
+    // through. A plain compiler-env function (the compiler's own
+    // surface, not a runtime frame route), but still only accepts a
+    // declaration object — user data cannot impersonate one.
+    register_into.set_fn(
+        "compiler/assembly-view".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/assembly-view", |args, engine| {
+                super::assembly::assembly_view(args, engine)
+            })
+            .with_metadata(&COMPILER_ASSEMBLY_VIEW_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/shape-macros".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/shape-macros", |args, engine| {
+                compiler_shape_macros(args, engine)
+            })
+            .with_metadata(&COMPILER_SHAPE_MACROS_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/macro-value".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/macro-value", |args, engine| {
+                super::frontend::macro_from_artifact(args, engine)
+            })
+            .with_metadata(&COMPILER_MACRO_VALUE_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/rules-value".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/rules-value", |args, engine| {
+                super::frontend::rules_value(args, engine)
+            })
+            .with_metadata(&COMPILER_RULES_VALUE_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/import-macros".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/import-macros", |args, engine| {
+                compiler_import_macros(args, engine)
+            })
+            .with_metadata(&COMPILER_IMPORT_MACROS_META),
+        )),
+    );
 }
 
 /// Install the interpreted frontend bundle into `ctx`: every part is
@@ -189,6 +391,186 @@ pub fn register(ctx: &EvalContext) {
 /// exist as ordinary globals. Each part's registration is recorded as a
 /// trusted implementation source — exact ids, never filename guesses —
 /// so diagnostics re-frontend span errors to the target form.
+/// ADR-087 §3 Shape 编译期接缝：`(compiler/shape-macros shape)` 装载
+/// `zio/shape/<shape>`（v1 仅 `cl`）并返回其导出表里的宏值对
+/// `[name macro-value ...]`，供 `zc-module` 在编译模块体之前把 Shape
+/// 宏放进编译态——VM 面的宏只能在编译期展开（`call_value` 对宏值只
+/// 返回展开式不求值），而编译期宏查找只走根 env，Shape 的运行期绑定
+/// 又必须留在模块 env（不进全局），所以宏值经此原语进入编译态表。
+///
+/// 装载走 `ensure_module_loaded`：与运行期 require 同一条路径、同一
+/// ModuleTable 缓存——编译期装载先到，运行期 require 命中缓存拿到同
+/// 一模块实例；绝不另写任何 env 槽，导出表只读（`get_fn_owned`）。
+fn compiler_shape_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let shape = match args.first() {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Symbol(s)) => s.clone(),
+        Some(Value::Keyword(k)) => k.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "compiler/shape-macros needs a shape name, got {other:?}"
+            )));
+        }
+        None => {
+            return Err(EvalError::invalid_form(
+                "compiler/shape-macros needs a shape name".to_string(),
+            ));
+        }
+    };
+    // Only :cl ships in v1 — the runtime header parser rejects every
+    // other shape by name, so the compiler must never try to load one.
+    if shape != "cl" {
+        return Ok(Value::Nil);
+    }
+    let segments = crate::module::module_path_segments("zio/shape/cl");
+    let module =
+        crate::special::module_forms::ensure_module_loaded(engine, Some("zio/shape/cl"), &segments)?;
+    let mut pairs = Vec::with_capacity(module.exports.len() * 2);
+    for name in &module.exports {
+        // A Shape export lands in the consumer's FUNCTION slot only when
+        // it is a macro or function the shape module OWNS in its fn slot
+        // (双槽保真). Value-slot-only exports are runtime data — the
+        // compiler has nothing to expand with, so they are skipped here;
+        // the runtime require still imports them.
+        if let Some(Value::Macro(m)) = module.env.get_fn_owned(name) {
+            pairs.push(Value::String(name.clone()));
+            pairs.push(Value::Macro(m));
+        }
+    }
+    Ok(Value::Vector(Arc::new(im::Vector::from(pairs))))
+}
+/// ADR-087 §3 / ADR-087 D4.3 编译期导入接缝: ONE header `require` or
+/// `reexport` clause datum goes in, the vector of
+/// `[landing-name fn-slot-value]` pairs its specs actually land comes
+/// out — the fn-slot value is nil when the landing occupies the value
+/// slot only. The selection rides the SAME loader/select seam the
+/// runtime require uses (`parse_require_spec` + `ensure_module_loaded`,
+/// shared ModuleTable cache; `:refer`/`:refer :all` minus `:exclude`,
+/// `:rename` applied to the landing name), and the claim is by LANDING
+/// NAME regardless of slot — the same rule the runtime shape fallback
+/// skip applies — so a non-macro import claims its name against the
+/// Shape supply exactly like a macro does. Read-only: nothing is
+/// installed into any env or scope; the runtime require stays the
+/// authority for conflicts and non-exported names.
+fn compiler_import_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let clause = match args.first() {
+        Some(value) => crate::macros::value_to_sexp(value)?,
+        None => return Err(EvalError::wrong_arg_count_min(1, args.len())),
+    };
+    let items = match &clause {
+        Sexp::List(items, _) | Sexp::Vector(items, _) => items,
+        _ => return Ok(Value::Vector(Arc::new(im::Vector::new()))),
+    };
+    let Some(Sexp::Symbol(head, _)) = items.front() else {
+        return Ok(Value::Vector(Arc::new(im::Vector::new())));
+    };
+    let mut pairs: Vec<Value> = Vec::new();
+    match head.as_str() {
+        "require" => {
+            for spec in items.iter().skip(1) {
+                // The runtime header parser stays the authority for
+                // malformed payloads; the compile face skips them.
+                let Ok(spec) = crate::module::parse_require_spec(spec) else {
+                    continue;
+                };
+                collect_spec_claims(&spec, engine, &mut pairs);
+            }
+        }
+        "reexport" => {
+            for entry in items.iter().skip(1) {
+                let inner = match entry {
+                    Sexp::List(inner, _) | Sexp::Vector(inner, _) if !inner.is_empty() => inner,
+                    _ => continue,
+                };
+                let Some(path) = inner.front().and_then(|p| match p {
+                    Sexp::Symbol(s, _) | Sexp::Keyword(s, _) => Some(s.clone()),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let names = match inner.get(1) {
+                    None => None,
+                    Some(list) => match symbol_datum_names(list) {
+                        Some(names) => Some(names),
+                        None => continue,
+                    },
+                };
+                let segments = crate::module::module_path_segments(&path);
+                let Ok(module) = crate::special::module_forms::ensure_module_loaded(
+                    engine, Some(&path), &segments,
+                ) else {
+                    continue;
+                };
+                let selected = names.unwrap_or_else(|| module.exports.clone());
+                for name in selected {
+                    push_landed_claim(&module, &name, &mut pairs);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(Value::Vector(Arc::new(im::Vector::from(pairs))))
+}
+
+/// Push one landing name's claim: the fn-slot value the source module
+/// owns (macro or function), or nil when the landing occupies the value
+/// slot only — the NAME claims either way, matching the runtime
+/// fallback skip. An earlier spec wins the name, matching the runtime
+/// import-conflict order.
+fn push_landed_claim(module: &crate::module::Module, name: &str, pairs: &mut Vec<Value>) {
+    if pairs
+        .iter()
+        .any(|v| matches!(v, Value::String(s) if s == name))
+    {
+        return;
+    }
+    pairs.push(Value::String(name.to_string()));
+    pairs.push(module.env.get_fn_owned(name).unwrap_or(Value::Nil));
+}
+
+/// Push the claims one require spec lands into the compile-time pair
+/// list. The module load is best-effort: a module the runtime require
+/// will refuse (missing file, unknown name) is skipped here so the
+/// runtime require stays the authority for the typed error.
+fn collect_spec_claims(
+    spec: &crate::module::RequireSpec,
+    engine: &dyn EvalEngine,
+    pairs: &mut Vec<Value>,
+) {
+    // ADR-087 D4.3: a foreign spec never claims compile-time macros —
+    // probing a vendored bundle would run JS at compile time, and a
+    // foreign require is `:as`-only anyway (no bare names land). The
+    // runtime require stays the authority for what the alias installs.
+    if spec.foreign.is_some() || spec.refer.is_none() {
+        return;
+    }
+    let segments = crate::module::module_path_segments(&spec.path);
+    let Ok(module) =
+        crate::special::module_forms::ensure_module_loaded(engine, Some(&spec.path), &segments)
+    else {
+        return;
+    };
+    for name in spec.landing_names(&module.exports) {
+        push_landed_claim(&module, &name, pairs);
+    }
+}
+
+/// The symbol/keyword names of a datum list (a reexport `[names]`
+/// payload). `None` when the datum is not a sequential list of symbols.
+fn symbol_datum_names(list: &Sexp) -> Option<Vec<String>> {
+    let items = match list {
+        Sexp::List(items, _) | Sexp::Vector(items, _) => items,
+        _ => return None,
+    };
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Sexp::Symbol(s, _) | Sexp::Keyword(s, _) => names.push(s.clone()),
+            _ => return None,
+        }
+    }
+    Some(names)
+}
 pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     let mut names = Vec::new();
     for (name, part) in COMPILER_PARTS {
@@ -216,6 +598,11 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
 
 fn call_frontend(function: Value, args: Vec<Value>, ctx: &EvalContext) -> Result<Value, EvalError> {
     let _handles = crate::interpreter::HandleScope::enter();
+    // ADR-089/090: each independent frontend call bounds its own tag
+    // resolution — a with-syntax frame opened by this unit is invisible
+    // to a nested compile (a handler requiring another module), and an
+    // outer unit's assembly never leaks into this one.
+    let _frontend_base = super::syntax_frame::FrontendBase::enter();
     call_value(function, args, ctx)
 }
 
@@ -309,6 +696,35 @@ fn run_forms(
         .ok_or_else(|| {
             EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
         })?;
+    // ADR-093 §3: a source unit's top-level declares are legal in ANY
+    // position and lift onto the declaration state before the remaining
+    // forms compile — but this loop compiles one form at a time, so the
+    // state would die with the form that carried it. The same declare
+    // prepass the compiler applies (zd-strip-top, exposed as
+    // zio--top-declares) collects the unit's declares once; they prepend
+    // every per-form compile call below. Execution stays strictly
+    // form-by-form: macro/require turn order and pause/resume are
+    // untouched, only the compile INPUT gains the lifted declares.
+    let top_declares = ctx
+        .compiler_env
+        .get_fn("zio--top-declares")
+        .or_else(|| ctx.compiler_env.get("zio--top-declares"))
+        .ok_or_else(|| {
+            EvalError::custom("zio--top-declares is not bound; bootstrap_compiler was not called")
+        })?;
+    let unit_declares = match call_frontend(
+        top_declares,
+        vec![Value::Vector(Arc::new(forms.clone()))],
+        ctx,
+    ) {
+        Ok(Value::Vector(declares)) => (*declares).clone(),
+        Ok(_) => {
+            return Err(EvalError::custom(
+                "zio--top-declares did not return a vector of forms",
+            ))
+        }
+        Err(e) => return Err(e),
+    };
     let pause_request = ctx.observation().pause_request();
     let mut last = Value::Nil;
     if let Some(continuation) = resume {
@@ -338,11 +754,18 @@ fn run_forms(
         if let Some(request) = &pause_request {
             request.exec_gate.store(false, Ordering::Relaxed);
         }
+        // ADR-089/090: the lexical syntax frame stack is scoped to one
+        // top-level form's compilation — an error escaping between frame
+        // open and close truncates back to the entry depth on drop, so a
+        // context that survives (a REPL) never sees a dead frame.
+        let _syntax_frames = super::syntax_frame::FormGuard::enter();
+        let mut unit = unit_declares.clone();
+        unit.push_back(form.clone());
         let compiled = call_frontend(
             zio_compile.clone(),
             vec![
                 Value::String(name.into()),
-                Value::Vector(Arc::new(vector![form.clone()])),
+                Value::Vector(Arc::new(unit)),
             ],
             ctx,
         )
@@ -487,6 +910,9 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
         .ok_or_else(|| {
             EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
         })?;
+    // Same frame scoping as run_forms: whole-file AOT compilation is
+    // its own unit, and an aborting compile drops any half-built frame.
+    let _syntax_frames = super::syntax_frame::FormGuard::enter();
     let compiled = call_frontend(zio_compile, vec![Value::String(name.into()), forms], ctx)?;
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
@@ -502,6 +928,20 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
 pub fn execute_module(ctx: &EvalContext, module: &Value) -> Result<Value, EvalError> {
     let artifact = value_to_artifact(module)?;
     run_artifact(ctx, &artifact)
+}
+
+/// [`execute_module`] against an explicit environment — the private-env
+/// face of the VM run boundary (WP-02: the compiler bundle installs
+/// through the same seam). The ADR-091 root-handler assembly runs its
+/// VM-only `(handler …)` unit where the bridge natives live, without
+/// exposing them to the ambient env.
+pub(crate) fn execute_module_in(
+    ctx: &EvalContext,
+    module: &Value,
+    env: &Gc<crate::env::Env>,
+) -> Result<Value, EvalError> {
+    let artifact = value_to_artifact(module)?;
+    run_artifact_in(ctx, &artifact, env)
 }
 
 /// Serialize a module value to its canonical JSON wire form.

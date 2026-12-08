@@ -11,29 +11,29 @@
 
 闭包 = 函数值 + 捕获的词法环境。=fn= 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——这正是它与普通函数的 contrast：普通函数的输出只由输入决定，闭包的行为还取决于捕获的环境。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-adder [k] (fn [x] (+ x k)))
-(println ((make-adder 4) 3))
+(println (funcall (make-adder 4) 3))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 7
 #+END_SRC
 
 捕获的绑定可变：=set!= 更新的是被捕获的那一格，闭包因此有了记忆。每个工厂调用产生*独立*的参数绑定——两个加法器互不共享 =k=，调用多少次也不累积：
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun make-adder [k] (fn [x] (+ x k)))
 (def add4 (make-adder 4))
 (def add10 (make-adder 10))
-(println (add4 1) (add10 1))
-(println (add4 1) (add10 1))
+(println (funcall add4 1) (funcall add10 1))
+(println (funcall add4 1) (funcall add10 1))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 5 11
 5 11

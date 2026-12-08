@@ -207,10 +207,11 @@ pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Rational(_) => "rational",
         Value::Float(_) => "float",
         Value::Complex(_) => "complex",
-        Value::Continuation(_) => "continuation",
         Value::String(_) => "string",
-        Value::Symbol(_) => "symbol",
+        Value::Continuation(_) => "continuation",
         Value::Keyword(_) => "keyword",
+        Value::Symbol(_) => "symbol",
+        Value::DsRef(_) => "dsref",
         Value::List(_, _) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
@@ -304,17 +305,21 @@ pub fn name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
 
 // ── Equivalence: eq? / eqv? / equal? ──────────────────────────────
 
-/// Identity-or-immediate equality (`eq?`).
+/// Identity-or-immediate equality (`eq?`, ADR-087 决定 3).
 ///
 /// Symbols and keywords compare by name — the reader interns them
 /// conceptually, and two occurrences of the same symbol are the same
 /// symbol. nil/boolean/char/integer/float are immediates and compare by
 /// value (every integer is fixnum-range today; the numeric-tower work
 /// revisits `eq?` when bignums land). Functions, macros, native
-/// functions, conditions, objects, buffers, futures and channels compare
-/// by identity. Strings and collections have no exposed identity in this
-/// representation, so they are never `eq?` to anything but themselves —
-/// use `eqv?`/`equal?` for those.
+/// functions, conditions, objects, continuations, buffers, futures and
+/// channels compare by identity — `eq?` is reflexive on every
+/// identity-bearing value, distinct cells are never `eq?`.
+/// Strings and plain maps have no exposed identity (the reader does not
+/// intern strings), so distinct copies are never `eq?` — use
+/// `eqv?`/`equal?` for those. Lists, vectors and sets are `Arc`
+/// handles: a clone shares the handle and is `eq?` to its origin,
+/// independently built collections are not.
 fn is_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Nil, Value::Nil) => true,
@@ -334,6 +339,11 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         // with the same elements are still two objects (CL's `eq` on
         // cons cells has the same shape).
         (Value::List(x, _), Value::List(y, _)) => Arc::ptr_eq(x, y),
+        // ADR-087 决定 3: vectors and sets are Arc handles, so the
+        // same handle (a clone's origin) is `eq?` to itself while
+        // independently built collections stay distinct.
+        (Value::Vector(x), Value::Vector(y)) => Arc::ptr_eq(x, y),
+        (Value::Set(x), Value::Set(y)) => Arc::ptr_eq(x, y),
         (Value::Char(x), Value::Char(y)) => x == y,
         (Value::Symbol(x), Value::Symbol(y)) => x == y,
         (Value::Keyword(x), Value::Keyword(y)) => x == y,
@@ -344,6 +354,10 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         // Packages are identities: the heap cell, never structure
         // (WP-07 slice 2, ADR-024 细则 2).
         (Value::Package(x), Value::Package(y)) => crate::gc::ptr_eq(x, y),
+        // ADR-087 决定 3: objects and continuations are identities —
+        // `eq?` is reflexive on them and false across distinct cells.
+        (Value::Object(x), Value::Object(y)) => crate::gc::ptr_eq(x, y),
+        (Value::Continuation(x), Value::Continuation(y)) => crate::gc::ptr_eq(x, y),
         (Value::Buffer(x), Value::Buffer(y)) => Arc::ptr_eq(x, y),
         (Value::Future(x), Value::Future(y)) => crate::gc::ptr_eq(x, y),
         (Value::Channel(x), Value::Channel(y)) => crate::gc::ptr_eq(x, y),

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::error::EvalError;
-use crate::io::{BufferIoHost, IoHost};
+use crate::io::{BufferIoHost, EntryMeta, HostStream, IoHost, OpenMode};
 use crate::span::Span;
 use crate::value::Value;
 use crate::vfs::{ExternalMount, MirrorMount, VfsHost};
@@ -141,10 +141,15 @@ impl Capability {
     /// is the only grant vocabulary the script launcher knows: an
     /// unknown name returns `None`, and the launcher refuses the run
     /// before the script executes (decision 4).
+    ///
+    /// `js` is the script face of the `JsEngine` bit: it arms the
+    /// vendored foreign require runtime (ADR-087 D4.3/D6) on the same
+    /// one-capability-set discipline every other grant follows.
     pub fn from_script_grant(name: &str) -> Option<Self> {
         match name {
             "argv" => Some(Capability::Argv),
             "exit" => Some(Capability::Exit),
+            "js" => Some(Capability::JsEngine),
             _ => None,
         }
     }
@@ -1234,6 +1239,65 @@ impl IoHost for CapabilityEnforcingIoHost {
 
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         self.inner.is_directory(path)
+    }
+
+    // ── ADR-091 FS face gating ───────────────────────────────────────
+    //
+    // Same two bits, no new capabilities: reads (open-for-read, stat,
+    // listing) take FileRead; anything that creates, replaces, removes
+    // or moves takes FileWrite; a read-write open needs both.
+
+    fn open_file(&self, path: &str, mode: OpenMode) -> Result<Arc<dyn HostStream>, EvalError> {
+        let (reads, writes) = mode.reads_writes();
+        if reads && !self.capabilities.contains(Capability::FileRead) {
+            return Err(EvalError::capability_denied("FileRead"));
+        }
+        if writes && !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.inner.open_file(path, mode)
+    }
+
+    fn stat_path(&self, path: &str) -> Result<EntryMeta, EvalError> {
+        if !self.capabilities.contains(Capability::FileRead) {
+            return Err(EvalError::capability_denied("FileRead"));
+        }
+        self.inner.stat_path(path)
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<String>, EvalError> {
+        if !self.capabilities.contains(Capability::FileRead) {
+            return Err(EvalError::capability_denied("FileRead"));
+        }
+        self.inner.list_dir(path)
+    }
+
+    fn make_dir(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        if !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.inner.make_dir(path, recursive)
+    }
+
+    fn remove_path(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        if !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.inner.remove_path(path, recursive)
+    }
+
+    fn rename_path(&self, from: &str, to: &str) -> Result<(), EvalError> {
+        if !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.inner.rename_path(from, to)
+    }
+
+    fn write_file_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        if !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.inner.write_file_bytes_atomic(path, data)
     }
 }
 

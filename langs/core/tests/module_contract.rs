@@ -42,17 +42,49 @@ impl Face {
     }
 }
 
-fn run(face: Face, name: &str, src: &str) -> Result<Value, EvalError> {
+/// ADR-087 D4.5 热重载边界: a production run refuses a same-name
+/// module re-registration; a development run (the REPL's context)
+/// allows it and keeps the replace-on-redefine semantics. The mode is
+/// a property of the CONTEXT, never of the face — every face reads the
+/// same gate.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Production,
+    Development,
+}
+
+/// A context the way the CLI builds it: the production script
+/// context, or the development REPL context (hot reload allowed).
+fn context(mode: Mode) -> zio_core::context::EvalContext {
     let io = Arc::new(CapturingIoHost::new());
-    // Inline-module contracts need no file roots; `load` cases live in the
-    // conformance fixtures, not here.
+    // Inline-module contracts need no file roots; `load` cases live in
+    // the conformance fixtures, not here.
     let ctx =
         bootstrap::language_context_with_io(ModuleRoots::empty(), io).expect("language context");
-    match face {
-        Face::Ast => bootstrap::eval_source(&ctx, name, src),
-        Face::Meta => interpreter::eval_source(&ctx, name, src),
-        Face::Vm => bytecode::run_source(&ctx, name, src),
+    if mode == Mode::Development {
+        ctx.set_dev_module_reload(true);
     }
+    ctx
+}
+
+/// Run one program on one face over one context.
+fn run_on(
+    ctx: &zio_core::context::EvalContext,
+    face: Face,
+    name: &str,
+    src: &str,
+) -> Result<Value, EvalError> {
+    match face {
+        Face::Ast => bootstrap::eval_source(ctx, name, src),
+        Face::Meta => interpreter::eval_source(ctx, name, src),
+        Face::Vm => bytecode::run_source(ctx, name, src),
+    }
+}
+
+/// Run one program on one face over a fresh production context.
+fn run(face: Face, name: &str, src: &str) -> Result<Value, EvalError> {
+    let ctx = context(Mode::Production);
+    run_on(&ctx, face, name, src)
 }
 
 /// Run one program on all three faces: every face must succeed and every
@@ -187,16 +219,37 @@ c5.m/hidden"#,
 
 /// 合同 6：同名重注册替换旧模块且即刻可见（限定名读新值）；已装进
 /// 环境的旧引用别名（:as map）不自动跟随，仍是注册时快照。
+///
+/// ADR-087 D4.5 把重注册收窄为开发期能力：正式运行拒绝同名重注册
+/// （负例在本文件另立），替换语义只在开发运行（REPL 的上下文）里
+/// 成立。所以这条正例跑在真正的开发上下文里——上下文开启热重载，
+/// 三面各自在自己的开发上下文上读同一份结果。
 #[test]
 fn re_registration_replaces_immediately_and_aliases_do_not_follow() {
-    let value = same_value_on_all_faces(
-        "c6",
-        r#"(module :c6.m :export [v] (def v 1))
+    let src = r#"(module :c6.m :export [v] (def v 1))
 (require :c6.m :as al)
 (def stale (get al :v))
 (module :c6.m :export [v] (def v 2))
-[stale (get al :v) c6.m/v]"#,
-    );
+[stale (get al :v) c6.m/v]"#;
+    let mut observed: Option<(Face, Value)> = None;
+    for face in Face::ALL {
+        let ctx = context(Mode::Development);
+        let value = run_on(&ctx, face, "c6", src)
+            .unwrap_or_else(|e| panic!("c6 failed on {}: {e}", face.name()));
+        match &observed {
+            None => observed = Some((face, value)),
+            Some((first_face, first)) => {
+                assert_eq!(
+                    first,
+                    &value,
+                    "c6: face {} and {} disagree (ADR-083 裁决 1)",
+                    first_face.name(),
+                    face.name()
+                );
+            }
+        }
+    }
+    let value = observed.expect("three faces were run").1;
     match &value {
         Value::Vector(items) => {
             assert_eq!(items[0], Value::Integer(1), "alias was a snapshot");
@@ -212,6 +265,47 @@ fn re_registration_replaces_immediately_and_aliases_do_not_follow() {
             );
         }
         other => panic!("expected a vector of observables, got {other}"),
+    }
+}
+
+/// 合同 6 的负例（ADR-087 D4.5）：正式运行拒绝同名重注册，且拒绝
+/// 落在新体求值之前——被拒的定义从未存在，第一个注册仍供旧值。
+#[test]
+fn production_run_refuses_same_name_re_registration() {
+    for face in Face::ALL {
+        let ctx = context(Mode::Production);
+        run_on(
+            &ctx,
+            face,
+            "c6-prod-first",
+            "(module :c6p.m :export [v] (def v 1))",
+        )
+        .unwrap_or_else(|e| panic!("first definition failed on {}: {e}", face.name()));
+        let err = run_on(
+            &ctx,
+            face,
+            "c6-prod-second",
+            "(module :c6p.m :export [v] (def v 2) (def leaked 9))",
+        )
+        .expect_err("a production run must refuse a same-name re-registration");
+        let text = err.to_string();
+        assert!(
+            text.contains("module-redefine") && text.contains("already registered"),
+            "{}: typed refusal, got: {text}",
+            face.name()
+        );
+        // The refused body never ran: its definition does not exist, and
+        // the first registration still serves its original value.
+        let err = run_on(&ctx, face, "c6-prod-leak", "c6p.m/leaked")
+            .expect_err("the refused body must leave no definition behind");
+        assert!(
+            err.to_string().contains("not found"),
+            "{}: no leaked definition, got: {err}",
+            face.name()
+        );
+        let value = run_on(&ctx, face, "c6-prod-value", "c6p.m/v")
+            .unwrap_or_else(|e| panic!("first registration must still serve: {e}"));
+        assert_eq!(value, Value::Integer(1), "{}: first value", face.name());
     }
 }
 

@@ -5,27 +5,53 @@
 #+FUNCTIONS: module require export module-exports
 
 
-inline 模块：出口 + 顶层定义；限定名访问。
+inline 模块：出口 + 顶层定义；限定名访问；=(module-exports (quote arith))= 列出出口名。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (module arith (export double inc)
   (defun double [x] (* 2 x))
   (defun inc [x] (+ x 1)))
-[(arith/double 21) (arith/inc 20)]
+(println [(arith/double 21) (arith/inc 20)])
+(println (map (fn [entry] (get entry :name)) (get (module-exports (quote arith)) :exports)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[42 21]
+("arith/double" "arith/inc")
+#+END_EXAMPLE
 
-未出口的名字不可限定访问；=(module-exports (quote arith))= 查出口。
+未出口的名字不可限定访问——独立负例：=sealed/secret= 不在出口面上，限定访问即报类型化的 not-found。
 
+#+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-(module hidden (export ok)
+(module sealed (export ok)
   (defun ok [] :yes)
   (defun secret [] :no))
-(hidden/ok)
+(sealed/secret)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+symbol not found: sealed/secret
+#+END_EXAMPLE
 
-文件模块（需文件宿主）：文件名 = 模块名，顶层 =def=，=(export ...)= 声明出口。
+文件模块：文件名即模块名（​=libs/rill/cli.zio= 的模块名是 =rill/cli=​），顶层 =def=，=(export ...)= 声明出口。装载需要文件宿主授权根（CLI 侧 =--lib-dir libs=​）；浏览器会话没有文件系统，所以这块在站点上只作静态展示（​=:eval never-export=​），契约 runner 仍按 =stdout libs= 实跑。
 
-#+BEGIN_SRC zio :eval no
-(require :std.pipeline)
-(pipeline/map inc [1 2 3])
+声明式 =(require [路径 :as 别名 :refer [名字…]])=​：​=:as= 建限定前缀（​=rill/rill-parse=​），​=:refer= 落裸名（​=rill-parse=​）——两条独立通道，同一模块重复 require 幂等。
+
+#+ZIO_TEST: stdout libs
+#+BEGIN_SRC zio :eval never-export
+(require [rill/cli :as rill :refer [rill-parse]])
+(def spec {:name "demo"
+           :options [{:name "quota" :key :quota :type :integer :default 100}]
+           :commands {}})
+(println (get (get (rill/rill-parse spec ["--quota" "7"]) :options) :quota))
+(println (get (get (rill-parse spec ["--quota" "9"]) :options) :quota))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+7
+9
+#+END_EXAMPLE
+
+包与符号身份（​=defpackage= / =in-package= / =intern=​）见[[/tutorial/modules/][教程·模块与包]]。

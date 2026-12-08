@@ -12,6 +12,7 @@
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 
+use std::sync::Arc;
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::builtins;
 use zio_core::bytecode;
@@ -22,10 +23,58 @@ use zio_core::gc::Gc;
 use zio_core::reader;
 use zio_core::value::Value;
 
+use zio_core::io::{CapturingIoHost, IoHost};
+
 fn make_ctx() -> EvalContext {
     let env = Gc::new(Env::new(None));
     builtins::setup_env(&env);
     EvalContext::new(env)
+}
+
+/// A language context whose stdout is CAPTURED instead of written to
+/// the terminal.
+///
+/// The VM programs below PRINT their result (`sum_loop_unit` prints
+/// `total`), so the correctness check must read what the program
+/// printed — not only its return value, which is `println`'s nil.
+fn make_capturing_ctx() -> (EvalContext, Arc<CapturingIoHost>) {
+    let io = CapturingIoHost::new();
+    let ctx = bootstrap::language_context_with_io(
+        ModuleRoots::empty(),
+        Arc::new(io.clone()) as Arc<dyn IoHost>,
+    )
+    .expect("language context");
+    (ctx, Arc::new(io))
+}
+
+/// Execute a VM program ONCE and ASSERT its shape, before its timing
+/// is believed. Fail-fast: a skipped case would still exit 0 and the
+/// missing case would be invisible.
+fn verify_vm(ctx: &EvalContext, module: &Value, expected: &str, label: &str) {
+    let value = bytecode::execute_module(ctx, module)
+        .unwrap_or_else(|e| panic!("{label}: measured program failed: {e}"));
+    assert!(
+        matches!(value, Value::Integer(_) | Value::Nil),
+        "{label}: measured program returned {value:?}"
+    );
+    if expected == "printed" {
+        // The caller checks the captured stdout separately.
+        return;
+    }
+    assert_eq!(
+        format!("{value:?}"),
+        format!("Integer({expected})"),
+        "{label}: measured program returned {value:?}, expected Integer({expected})"
+    );
+}
+
+/// The timed body: the VM program must SUCCEED on every iteration. A
+/// state that drifts across iterations would silently become a cheap
+/// error path, so the shape is asserted every time.
+fn timed_vm(ctx: &EvalContext, module: &Value, label: &str) -> Value {
+    let value = bytecode::execute_module(ctx, module)
+        .unwrap_or_else(|e| panic!("{label}: measured run failed: {e}"));
+    value
 }
 
 /// A full language context with the stdlib and the compiled frontend
@@ -44,6 +93,29 @@ fn load_stdlib(ctx: &EvalContext) {
     let wrapped = format!("(do\n{source}\n)");
     let sexp = reader::read(&wrapped).unwrap();
     eval::eval_in_context(&sexp, ctx).unwrap();
+}
+
+/// An AST-level context that carries the HOF traversal as SOURCE.
+///
+/// `map`/`reduce`/`mapcar` are the ADR-087 §2.3 COMPILED artifact: the
+/// bootstrap installs them as VM-backed closures, so calling `map` from
+/// the AST face dispatches INTO the VM (`eval.rs` routes a compiled
+/// callee through `bytecode::invoke_function`). A `stage0_ast/*`
+/// measurement must not mix VM execution into an AST timing.
+///
+/// Loading `hof.zio` through the ordinary source entry installs the
+/// SAME traversal as plain Zio source, so its body runs on the AST
+/// evaluator (`compiled = false`) — the AST-level face this group
+/// measures. `core.zio` comes along because `hof.zio` uses its
+/// helpers.
+fn make_ast_hof_ctx() -> EvalContext {
+    let ctx = make_ctx();
+    load_stdlib(&ctx);
+    let source = zio_core::hof_source();
+    let wrapped = format!("(do\n{source}\n)");
+    let sexp = reader::read(&wrapped).unwrap();
+    eval::eval_in_context(&sexp, &ctx).unwrap();
+    ctx
 }
 
 fn define_helpers(ctx: &EvalContext) {
@@ -109,27 +181,38 @@ fn bench_function_call(c: &mut Criterion) {
     });
 
     eval_str(&ctx, "(defn make-add [x] (fn [y] (+ x y)))");
+    // `def` binds the VALUE slot, and ADR-087 made a head-position call
+    // resolve the FUNCTION slot: `(add5 3)` is refused with "names no
+    // function". The value is called explicitly with `funcall`, which
+    // is the in-frame Lisp-2 call primitive.
     eval_str(&ctx, "(def add5 (make-add 5))");
 
     c.bench_function("stage0_ast/closure_call", |b| {
-        b.iter(|| black_box(eval_str(&ctx, "(add5 3)")))
+        b.iter(|| black_box(eval_str(&ctx, "(funcall add5 3)")))
     });
 }
 
 // ── List operations ─────────────────────────────────────────────────
 
 fn bench_list_ops(c: &mut Criterion) {
-    let ctx = make_ctx();
+    // The AST-level context carries the HOF traversal as SOURCE, so
+    // `map`/`filter` run on the AST evaluator and the timing stays
+    // pure-AST (no VM compile/execute in the measured window).
+    let ctx = make_ast_hof_ctx();
     eval_str(&ctx, "(def lst (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))");
+    // `double` is a `defn` — a FUNCTION-slot binding. ADR-087 makes a
+    // function-slot name in VALUE position a reference error ("use
+    // #'double to reference it"), so the callback is passed as the
+    // function reference `#'double`.
     eval_str(&ctx, "(defn double [x] (* x 2))");
 
     c.bench_function("stage0_ast/map_over_15", |b| {
-        b.iter(|| black_box(eval_str(&ctx, "(map double lst)")))
+        b.iter(|| black_box(eval_str(&ctx, "(map #'double lst)")))
     });
 
     c.bench_function("stage0_ast/filter_over_15", |b| {
         eval_str(&ctx, "(defn even-check [x] (= (mod x 2) 0))");
-        b.iter(|| black_box(eval_str(&ctx, "(filter even-check lst)")))
+        b.iter(|| black_box(eval_str(&ctx, "(filter #'even-check lst)")))
     });
 
     c.bench_function("stage0_ast/cons_chain_5", |b| {
@@ -202,8 +285,10 @@ fn bench_gf_dispatch(c: &mut Criterion) {
 // ── defstruct ───────────────────────────────────────────────────────
 
 fn bench_defstruct(c: &mut Criterion) {
-    let ctx = make_ctx();
-    load_stdlib(&ctx);
+    // `defstruct` EXPANDS to a form that calls `map` (one accessor per
+    // field), so the context must carry the traversal. The AST-level
+    // context supplies it as source, keeping this an AST measurement.
+    let ctx = make_ast_hof_ctx();
     eval_str(&ctx, "(defstruct point [x y])");
     eval_str(&ctx, "(def p (point 10 20))");
 
@@ -253,33 +338,73 @@ fn bench_vm_compile(c: &mut Criterion) {
 }
 
 fn bench_vm_execute_precompiled(c: &mut Criterion) {
-    let ctx = make_language_ctx();
     let mut group = c.benchmark_group("vm_execute_precompiled");
-    for (name, source) in [
-        ("sum_loop_unit", VM_SOURCE_SUM),
-        ("recursion_unit", VM_SOURCE_CALLS),
-        ("macro_unit", VM_SOURCE_MACRO),
+    for (name, source, expected) in [
+        // `sum_loop_unit` PRINTS its total (49995000); the correctness
+        // check reads the captured stdout, because the module's own
+        // value is `println`'s nil.
+        ("sum_loop_unit", VM_SOURCE_SUM, "printed"),
+        ("recursion_unit", VM_SOURCE_CALLS, "500"),
+        ("macro_unit", VM_SOURCE_MACRO, "42"),
     ] {
+        let (ctx, io) = make_capturing_ctx();
         // Compile once outside the timed loop: the hot-VM window must not
         // include reading, macro expansion or compilation.
         let module = bytecode::compile_source(&ctx, "bench.zio", source).unwrap();
+        let label = format!("vm_execute_precompiled/{name}");
+        verify_vm(&ctx, &module, expected, &label);
+        if expected == "printed" {
+            let printed = io.text().trim().to_string();
+            assert_eq!(
+                printed, "49995000",
+                "{label}: the program must print 49995000, printed {printed:?}"
+            );
+        }
         group.bench_function(name, |b| {
-            b.iter(|| black_box(bytecode::execute_module(&ctx, &module).unwrap()))
+            b.iter(|| black_box(timed_vm(&ctx, &module, &label)))
         });
     }
     group.finish();
 }
 
 fn bench_production_run_source(c: &mut Criterion) {
-    let ctx = make_language_ctx();
     let mut group = c.benchmark_group("production_run_source");
-    for (name, source) in [
-        ("sum_loop_unit", VM_SOURCE_SUM),
-        ("recursion_unit", VM_SOURCE_CALLS),
-        ("macro_unit", VM_SOURCE_MACRO),
+    for (name, source, expected) in [
+        ("sum_loop_unit", VM_SOURCE_SUM, "printed"),
+        ("recursion_unit", VM_SOURCE_CALLS, "500"),
+        ("macro_unit", VM_SOURCE_MACRO, "42"),
     ] {
+        let (ctx, io) = make_capturing_ctx();
+        let label = format!("production_run_source/{name}");
+        // The production entry is read + per-form compile + execute, so
+        // the correctness check runs the SAME entry once, before the
+        // timing is believed.
+        let value = bytecode::run_source(&ctx, "bench.zio", source)
+            .unwrap_or_else(|e| panic!("{label}: measured program failed: {e}"));
+        assert!(
+            matches!(value, Value::Integer(_) | Value::Nil),
+            "{label}: measured program returned {value:?}"
+        );
+        if expected == "printed" {
+            let printed = io.text().trim().to_string();
+            assert_eq!(
+                printed, "49995000",
+                "{label}: the program must print 49995000, printed {printed:?}"
+            );
+        } else {
+            assert_eq!(
+                format!("{value:?}"),
+                format!("Integer({expected})"),
+                "{label}: measured program returned {value:?}, expected Integer({expected})"
+            );
+        }
         group.bench_function(name, |b| {
-            b.iter(|| black_box(bytecode::run_source(&ctx, "bench.zio", source).unwrap()))
+            b.iter(|| {
+                black_box(
+                    bytecode::run_source(&ctx, "bench.zio", source)
+                        .unwrap_or_else(|e| panic!("{label}: measured run failed: {e}")),
+                )
+            })
         });
     }
     group.finish();

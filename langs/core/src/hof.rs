@@ -1,0 +1,42 @@
+//! ADR-087 §2.3 补丁 6 (S6b): the compiled higher-order traversal install.
+//!
+//! `assets/std/hof.zio` is the single readable authority for
+//! `map`/`reduce`/`mapcar`; `assets/std/hof.wire.json` is its canonical
+//! compiled artifact. The install deserializes and binds — no compiler
+//! runs at bootstrap — so the Rust natives never exist on the runtime
+//! path and a user callback is dispatched in the caller's VM frame
+//! chain (`dispatch_call_primitive`), letting perform/resume traverse
+//! an outer handle (the ADR-043 S1 native-callback boundary is gone).
+
+use crate::error::EvalError;
+use crate::value::Value;
+
+use crate::context::EvalContext;
+
+/// Install the compiled `map`/`reduce`/`mapcar` into the context's base
+/// env function slots, replacing nothing (the Rust natives are deleted)
+/// and shadowing no user binding (the base env sits below the user
+/// root, WP-02). Fail-closed: all three must land as compiled closures,
+/// or the bootstrap fails — a half-installed traversal would make every
+/// later higher-order call a guess.
+pub fn install(ctx: &EvalContext) -> Result<(), EvalError> {
+    let base = crate::bootstrap::base_env(ctx);
+    let module = crate::vm::loader::deserialize_module(crate::hof_artifact_wire())?;
+    let mut artifact = crate::vm::value_to_artifact(&module)?;
+    // The execution clone strips `source`: the VM binds provenance
+    // eagerly on every entry of a module that carries one (engine.rs),
+    // which would pay a per-call bind and need an installed reader
+    // before `bootstrap_compiler`. Stripped, the traversal frames
+    // re-attribute errors to the caller like the rest of the base env
+    // (FIX-LIB-2).
+    artifact.source = None;
+    crate::vm::frontend::run_artifact_in(ctx, &artifact, &base)?;
+    for name in ["map", "reduce", "mapcar"] {
+        if !matches!(base.get_fn(name), Some(Value::Function(f)) if f.compiled.is_some()) {
+            return Err(EvalError::custom(format!(
+                "hof artifact did not install a compiled {name}"
+            )));
+        }
+    }
+    Ok(())
+}

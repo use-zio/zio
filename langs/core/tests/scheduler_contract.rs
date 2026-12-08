@@ -124,7 +124,7 @@ fn handle_still_wins_when_a_scheduler_is_present() {
         "(let [sched (scheduler-new)
                out (make-cell nil)]
            (scheduler-spawn! sched (fn []
-             (cell-set! out (handle (perform 'sleep 5) ((sleep ms r) (funcall r [:inline ms]))))))
+             (cell-set! out (handle (perform 'sleep 5) ('sleep (ms) (resume [:inline ms]))))))
            (scheduler-run! sched)
            [(cell-get out)])",
     );
@@ -320,7 +320,7 @@ fn handle_does_not_grant_uninjected_capabilities() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
         "cap-regression",
-        "(handle (perform 'tick 1) ((tick x r) (funcall r (slurp \"/etc/hostname\"))))",
+        "(handle (perform 'tick 1) ('tick (x) (resume (slurp \"/etc/hostname\"))))",
     );
     match (r.error, r.value) {
         (Some(error), _) => {
@@ -337,4 +337,661 @@ fn handle_does_not_grant_uninjected_capabilities() {
         }
         (None, None) => panic!("no value and no error"),
     }
+}
+
+// ── 11. ADR-088 §5.1 / ADR-091 §3.3: park → wake/cancel → exactly-once cleanup ──
+//
+// The generic suspension entry rides the existing scheduler park channel:
+// `(perform 'park label)` freezes the fiber on the scheduler's wait
+// table under a VM-allocated request id, the VM thread alone completes
+// that request with a pure result or cancels it, and a cancellation
+// unwinds the suspended activation's extents exactly once. The label is
+// a pure descriptor for hosts and pending lists — NEVER the request
+// identity: two live requests may share a label, and a late completion
+// can never be satisfied by the wrong request. The host side only ever
+// passes request ids, pure labels and pure values; the parked activation
+// and its resource obligations stay on the VM thread.
+
+#[test]
+fn park_wake_delivers_the_resolution_value_into_the_perform_point() {
+    let value = vm_value(
+        "(let [sched (scheduler-new)
+               out (make-cell nil)]
+           (scheduler-spawn! sched (fn []
+             (cell-set! out (perform 'park \"req-1\"))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-resolve! sched req 42))
+           (scheduler-run! sched)
+           (cell-get out))",
+    );
+    assert_eq!(
+        value,
+        Value::Integer(42),
+        "the resolved value is the perform's value"
+    );
+}
+
+#[test]
+fn cancel_before_complete_closes_the_extent_exactly_once_and_refuses_the_late_resume() {
+    // Cancel first: the parked fiber's wind after runs exactly once on
+    // the cancellation unwind; the late resolve is refused (the released
+    // activation cannot be resumed); a duplicate cancel is idempotent.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn [] (perform 'park \"w1\"))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             [(scheduler-wait-cancel! sched req)
+              (do (scheduler-run! sched) (cell-get trace))
+              (try (do (scheduler-wait-resolve! sched req :late) :resolved)
+                   (catch any :refused))
+              (scheduler-wait-cancel! sched req)]))",
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("true"), "the first cancel harvested: {text}");
+    assert!(
+        text.contains("enter") && text.contains("exit"),
+        "the cancellation unwind ran the extent: {text}"
+    );
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the extent closed exactly once: {text}"
+    );
+    assert!(
+        text.contains("refused"),
+        "resolving a released activation is refused: {text}"
+    );
+    assert!(
+        text.contains("false"),
+        "the duplicate cancel is a no-op: {text}"
+    );
+}
+
+#[test]
+fn complete_before_cancel_leaves_the_finished_fiber_alone() {
+    // Complete first: the fiber wakes with the resolved value, leaves its
+    // extent normally (one exit), and the later cancel finds nothing to
+    // harvest — no second cleanup, no resume of a dead fiber.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace)
+                                     (perform 'park \"w2\"))))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             [(scheduler-wait-resolve! sched req :value)
+              (scheduler-run! sched)
+              (cell-get trace)
+              (scheduler-wait-cancel! sched req)]))",
+    );
+    let text = format!("{value:?}");
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the woke fiber left its extent exactly once: {text}"
+    );
+    assert!(
+        text.contains("value"),
+        "the resolution value reached the perform point: {text}"
+    );
+}
+
+#[test]
+fn resolve_after_resolve_is_refused_and_cancel_after_resolve_is_a_no_op() {
+    let value = vm_value(
+        "(let [sched (scheduler-new)]
+           (scheduler-spawn! sched (fn [] (perform 'park \"w3\")))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             [(do (scheduler-wait-resolve! sched req 1) :first-ok)
+              (try (do (scheduler-wait-resolve! sched req 2) :second-ok)
+                   (catch any :refused))
+              (scheduler-wait-cancel! sched req)]))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("first-ok"),
+        "the first resolve consumed the request: {text}"
+    );
+    assert!(
+        text.contains("refused"),
+        "the second resolve is refused: {text}"
+    );
+    assert!(
+        text.contains("false"),
+        "cancelling a resolved request is a no-op: {text}"
+    );
+}
+
+#[test]
+fn late_completion_after_a_scope_cancellation_is_dropped_and_cleanup_ran_once() {
+    // The waiter deref-parks inside a wind on a computed future; its
+    // scope is cancelled before the future's thunk completes. The unwind
+    // closes the extent exactly once; the late delivery finds no live
+    // fiber — the waiter never resumes and nothing runs a second cleanup.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               scope (scope-new sched 0)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (scope-enter! sched scope)
+             (dynamic-wind
+               (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+               (fn [] (cell-set! trace (vector-conj (cell-get trace)
+                        (deref (future-call (fn []
+                          (perform 'sleep 20) :late))))))
+               (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+           (scheduler-spawn! sched (fn []
+             (perform 'sleep 5)
+             (scope-cancel! sched scope)))
+           (scheduler-run! sched)
+           (cell-get trace))",
+    );
+    let text = format!("{value:?}");
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the cancelled waiter's extent closed exactly once: {text}"
+    );
+    assert!(
+        !text.contains("late"),
+        "the late completion never resumed the cancelled waiter: {text}"
+    );
+}
+
+// ── 12. the request identity: distinct, process-wide, live-table only ──
+
+#[test]
+fn two_parks_with_the_same_label_get_distinct_request_ids() {
+    // The label is a pure descriptor, NEVER the request identity: two
+    // live requests may carry the same label, and they must stay
+    // separable — the first resolve wakes exactly one fiber, and the
+    // second request is still live afterwards.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               out (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (cell-set! out (vector-conj (cell-get out) (perform 'park \"same\")))))
+           (scheduler-spawn! sched (fn []
+             (cell-set! out (vector-conj (cell-get out) (perform 'park \"same\")))))
+           (scheduler-run! sched)
+           (let [reqs (scheduler-wait-requests sched)]
+             [(count reqs)
+              (if (= (count reqs) 2) (not= (first reqs) (second reqs)) :same-id)
+              (scheduler-wait-resolve! sched (first reqs) :first)
+              (scheduler-run! sched)
+              (cell-get out)
+              (count (scheduler-wait-requests sched))]))",
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("2"), "both same-label parks are live: {text}");
+    assert!(
+        !text.contains("same-id"),
+        "the two requests have distinct identities: {text}"
+    );
+    assert!(
+        text.contains("first"),
+        "the resolve reached exactly the fiber it named: {text}"
+    );
+    assert!(
+        text.contains("1"),
+        "the other request is still live: {text}"
+    );
+}
+
+#[test]
+fn a_request_id_from_another_scheduler_is_refused() {
+    // The request id is PROCESS-wide: handing it to the wrong scheduler
+    // is a plain "not live" refusal — it never satisfies another
+    // scheduler's request (the old per-scheduler counter made the same
+    // number mean different requests on different schedulers).
+    let value = vm_value(
+        "(let* [a (scheduler-new)
+               b (scheduler-new)]
+           (scheduler-spawn! a (fn [] (perform 'park \"x\")))
+           (scheduler-run! a)
+           (let [req (first (scheduler-wait-requests a))]
+             [(try (do (scheduler-wait-resolve! b req 1) :resolved)
+                   (catch any :refused))
+              (count (scheduler-wait-requests a))]))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("refused"),
+        "a foreign scheduler refuses the request id: {text}"
+    );
+    assert!(
+        text.contains("1"),
+        "the request stays live on its own scheduler: {text}"
+    );
+}
+
+#[test]
+fn a_consumed_request_leaves_the_live_table() {
+    // The live table is bounded by the live parked fibers: a resolved
+    // request is REMOVED (no tombstone), so the table never grows
+    // without bound and a late completion is refused by the same
+    // lookup.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)]
+           (scheduler-spawn! sched (fn [] (perform 'park \"r\")))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             [(scheduler-wait-resolve! sched req 1)
+              (scheduler-run! sched)
+              (count (scheduler-wait-requests sched))
+              (try (do (scheduler-wait-resolve! sched req 2) :late-resolved)
+                   (catch any :refused))]))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("0"),
+        "the resolved request left the live table: {text}"
+    );
+    assert!(
+        text.contains("refused"),
+        "the late completion is refused: {text}"
+    );
+}
+
+#[test]
+fn an_unknown_request_id_is_refused_without_touching_the_table() {
+    let value = vm_value(
+        "(let [sched (scheduler-new)]
+           [(try (do (scheduler-wait-resolve! sched 999999 1) :resolved)
+                 (catch any :refused))
+            (try (do (scheduler-wait-cancel! sched 999999) :cancelled)
+                 (catch any :refused))])",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("refused"),
+        "an unknown request id is refused: {text}"
+    );
+}
+
+// ── 13. the cancellation unwind: no suspension, exactly-once closing ──
+
+#[test]
+fn a_cleanup_that_tries_to_suspend_during_the_cancellation_is_refused() {
+    // A cleanup may not suspend during a cancellation unwind: the
+    // freeze would carry the half-unwound state (the remaining extents
+    // included) out of the machinery and drop it. The refusal is
+    // typed, the outer extent still closes exactly once, and the
+    // cancelled program does not continue.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn [] (perform 'park \"p\"))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+                                 (try (perform 'park \"in-cleanup\")
+                                      (catch any (cell-set! trace
+                                                   (vector-conj (cell-get trace) :refused))))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-cancel! sched req))
+           (scheduler-run! sched)
+           (cell-get trace))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("refused"),
+        "the cleanup's suspension was refused: {text}"
+    );
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the extent closed exactly once: {text}"
+    );
+}
+
+#[test]
+fn a_cancelled_fiber_cannot_catch_its_own_cancellation() {
+    // A cancellation is a TERMINATION, not a program signal: a
+    // `(catch any ...)` inside the cancelled body must not swallow it
+    // and let the program continue.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (try (perform 'park \"c\")
+                  (catch any (cell-set! trace (vector-conj (cell-get trace) :caught))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-cancel! sched req))
+           (scheduler-run! sched)
+           (cell-get trace))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        !text.contains("caught"),
+        "the cancelled program did not continue: {text}"
+    );
+}
+
+#[test]
+fn a_scope_cancel_after_the_resolve_but_before_the_fiber_runs_still_wins() {
+    // The window between the resolve and the fiber's next activation is
+    // real: the resolve consumed the request and queued the fiber, but
+    // the fiber has NOT run yet. A scope cancellation in that window
+    // must still win: the fiber is harvested before its activation, its
+    // extents close exactly once, and the delivered value never reaches
+    // the program (the wake raced the cancellation and lost).
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               scope (scope-new sched 0)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (scope-enter! sched scope)
+             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace)
+                                     (perform 'park \"q\"))))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             [(scheduler-wait-resolve! sched req :delivered)
+              (scope-cancel! sched scope)
+              (scheduler-run! sched)
+              (cell-get trace)]))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        !text.contains("delivered"),
+        "the cancelled fiber never resumed: {text}"
+    );
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the extent closed exactly once: {text}"
+    );
+}
+
+#[test]
+fn a_cleanup_failure_during_the_cancellation_keeps_the_double_report() {
+    // ADR-064: a cleanup that FAILS during the cancellation folds ONE
+    // layer into the double report — the cancellation stays the cause,
+    // the cleanup failure rides along. The folded report reaches the
+    // HOST (the run boundary), not a program handler: the cancelled
+    // program must not continue.
+    let error = vm_eval(
+        "sc",
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn [] (perform 'park \"f\"))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+                                 (error! 'boom \"cleanup-failed\")))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-cancel! sched req))
+           (scheduler-run! sched)
+           (cell-get trace))",
+    )
+    .expect_err("the double report must reach the host");
+    assert!(
+        error.contains("cleanup-failed"),
+        "the cleanup failure is reported: {error}"
+    );
+    assert!(
+        error.contains("fiber cancelled"),
+        "the cancellation stays the cause: {error}"
+    );
+    assert!(
+        error.contains("during cleanup"),
+        "the fold is one layer: {error}"
+    );
+}
+
+#[test]
+fn a_sleep_with_a_bad_argument_is_refused_at_the_perform_point() {
+    // The argv contract: a sleep parks on a non-negative integer
+    // millisecond count. A bad shape is refused at the perform point —
+    // the perform point's own unwind runs, so the body's extents still
+    // close; it never parks with no deadline and no wait request (the
+    // driver would re-queue such a fiber forever).
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn [] (perform 'sleep \"soon\"))
+                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+           (try (scheduler-run! sched)
+                (catch any (cell-set! trace (vector-conj (cell-get trace) :caught))))
+           (cell-get trace))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("caught"),
+        "the bad sleep argument is a typed refusal: {text}"
+    );
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the extent closed exactly once: {text}"
+    );
+}
+// ── 14. the cancellation unwind: every suspension, every sibling ───────
+
+#[test]
+fn a_cleanup_that_tries_to_sleep_during_the_cancellation_is_refused() {
+    // The same pre-freeze gate as a park: a cleanup's `sleep` is
+    // refused at the perform point, so the cleanup's own catch runs,
+    // the extent closes once and no wait is registered. A post-take-down
+    // refusal would freeze the half-unwound fiber and lose both.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind
+               (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+               (fn [] (perform 'park \"sleep-cleanup\"))
+               (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+                     (try (perform 'sleep 10)
+                          (catch any (cell-set! trace
+                                       (vector-conj (cell-get trace) :sleep-refused))))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-cancel! sched req))
+           (scheduler-run! sched)
+           [(cell-get trace) (count (scheduler-wait-requests sched))])",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("sleep-refused"),
+        "the cleanup's sleep was refused before the freeze: {text}"
+    );
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the extent closed exactly once: {text}"
+    );
+    assert!(
+        text.contains("0"),
+        "the refused sleep registered no wait: {text}"
+    );
+}
+
+#[test]
+fn a_cleanup_that_derefs_an_undelivered_future_during_the_cancellation_is_refused() {
+    // A deref park takes the other suspension path (`capture_future_park`):
+    // during the unwind it must be refused before any slice is captured,
+    // so the cleanup's catch still runs and the extent closes once.
+    let value = vm_value(
+        "(let* [sched (scheduler-new)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (dynamic-wind
+               (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
+               (fn [] (perform 'park \"deref-cleanup\"))
+               (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+                     (let [pending (future-call (fn [] (perform 'park \"never\")))]
+                       (try (deref pending)
+                            (catch any (cell-set! trace
+                                         (vector-conj (cell-get trace) :deref-refused)))))))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-cancel! sched req))
+           (scheduler-run! sched)
+           (cell-get trace))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("deref-refused"),
+        "the cleanup's deref was refused before the freeze: {text}"
+    );
+    assert_eq!(
+        text.matches("exit").count(),
+        1,
+        "the extent closed exactly once: {text}"
+    );
+}
+
+#[test]
+fn a_fibers_own_catch_cannot_swallow_the_folded_cancellation() {
+    // ADR-064: when a cleanup FAILS during the unwind the cancellation
+    // is folded into a double report. The fiber's own `(catch any ...)`
+    // wraps that entire extent, but a cancellation is a termination:
+    // the wrapper pops past every catch table and reaches the host.
+    let error = vm_eval(
+        "sc",
+        "(let [sched (scheduler-new)]
+           (scheduler-spawn! sched (fn []
+             (try
+               (dynamic-wind
+                 (fn [] nil)
+                 (fn [] (perform 'park \"folded\"))
+                 (fn [] (error! 'boom \"cleanup-failed\")))
+               (catch any (error! 'boom \"swallowed-the-cancellation\")))))
+           (scheduler-run! sched)
+           (let [req (first (scheduler-wait-requests sched))]
+             (scheduler-wait-cancel! sched req))
+           (scheduler-run! sched))",
+    )
+    .expect_err("the folded cancellation must reach the host");
+    assert!(
+        error.contains("fiber cancelled") && error.contains("during cleanup"),
+        "the report folds the cleanup failure into the cancellation: {error}"
+    );
+    assert!(
+        error.contains("cleanup-failed") && !error.contains("swallowed-the-cancellation"),
+        "the fiber's own catch did not run: {error}"
+    );
+}
+
+#[test]
+fn a_sibling_cancellation_unwind_still_runs_after_a_broken_cleanup() {
+    // One cleanup fails, another tries to suspend (and is refused) and a
+    // third closes normally: every harvested fiber owes its own
+    // exactly-once unwind. Each cleanup reports its own marker, so the
+    // host sees all three regardless of the cancellation queue order. A
+    // failure or a refused suspension in one fiber must not abandon the
+    // siblings still queued for cancellation.
+    let error = vm_eval(
+        "sc",
+        "(let* [sched (scheduler-new)
+              scope (scope-new sched 0)]
+           (scheduler-spawn! sched (fn []
+             (scope-enter! sched scope)
+             (dynamic-wind
+               (fn [] nil)
+               (fn [] (perform 'park \"broken\"))
+               (fn [] (error! 'boom \"cleanup-a-ran\")))))
+           (scheduler-spawn! sched (fn []
+             (scope-enter! sched scope)
+             (dynamic-wind
+               (fn [] nil)
+               (fn [] (perform 'park \"suspending\"))
+               (fn [] (try (perform 'park \"in-cleanup\")
+                           (catch any (error! 'boom \"cleanup-b-refused\")))))))
+           (scheduler-spawn! sched (fn []
+             (scope-enter! sched scope)
+             (dynamic-wind
+               (fn [] nil)
+               (fn [] (perform 'park \"quiet\"))
+               (fn [] (error! 'boom \"cleanup-c-ran\")))))
+           (scheduler-run! sched)
+           (scope-cancel! sched scope)
+           (scheduler-run! sched))",
+    )
+    .expect_err("the broken cleanup's double report must reach the host");
+    for marker in ["cleanup-a-ran", "cleanup-b-refused", "cleanup-c-ran"] {
+        assert!(error.contains(marker), "missing {marker}: {error}");
+    }
+}
+
+#[test]
+fn a_failed_cleanup_does_not_linger_into_a_later_run() {
+    // A harvested fiber's cleanup FAILS while another fiber fails with an
+    // ordinary error. The driver surfaces the ordinary error early; the
+    // cleanup failure was recorded on the way out and must ride along with
+    // THAT error — and the scheduler's state must be CLEARED there, so a
+    // later `run!` of the SAME scheduler never reports the stale cleanup
+    // failure again.
+    let value = vm_value(
+        "(do (def sched (scheduler-new)) (def trace (make-cell [])) (scheduler-spawn! sched (fn [] (dynamic-wind (fn [] nil) (fn [] (perform 'park \"boom\")) (fn [] (error! 'boom \"cleanup-failed\"))))) (scheduler-run! sched) (def req (first (scheduler-wait-requests sched))) (scheduler-wait-cancel! sched req) (scheduler-spawn! sched (fn [] (error! 'boom \"plain-failure\"))) (try (scheduler-run! sched) (catch any err (cell-set! trace (vector-conj (cell-get trace) (get err :message))))) (try (scheduler-run! sched) (catch any (cell-set! trace (vector-conj (cell-get trace) :second-failure)))) (cell-get trace))",
+    );
+    let text = format!("{value:?}");
+    assert!(
+        text.contains("plain-failure"),
+        "the run that observed the failure reported it: {text}"
+    );
+    assert!(
+        text.contains("cleanup-failed"),
+        "the recorded cleanup failure rode along with that error: {text}"
+    );
+    assert!(
+        !text.contains("second-failure"),
+        "the later run had nothing left to report: {text}"
+    );
+}
+
+#[test]
+fn a_cancellation_unwind_runs_its_cleanup_under_the_harvested_fibers_scope() {
+    // The unwind runs under the harvested fiber's OWN scope (the same
+    // activation guard `run_fiber` uses). A cleanup that spawns a
+    // computed future must stamp the new fiber with THAT scope — the
+    // previous activation's publication is a stale thread-local here,
+    // and inheriting it would attach the spawned fiber to a sibling's
+    // scope: the sibling's cancellation would then harvest it, and the
+    // sibling's scope exit would detach it from the tree.
+    let value = vm_value(
+        "(do\
+        (def sched (scheduler-new))\
+        (def scope-a (scope-new sched 0))\
+        (scheduler-spawn! sched (fn []\
+        (scope-enter! sched scope-a)\
+        (dynamic-wind\
+        (fn [] nil)\
+        (fn [] (perform 'park \"a\"))\
+        (fn [] (future-call (fn [] (perform 'park \"spawned\")))))))\
+        (scheduler-run! sched)\
+        (scope-cancel! sched scope-a)\
+        (scheduler-run! sched)\
+        (def before (count (scheduler-wait-requests sched)))\
+        (scope-cancel! sched scope-a)\
+        (scheduler-run! sched)\
+        [(count (scheduler-wait-requests sched)) before])",
+    );
+    let text = format!("{value:?}");
+    // The cleanup's spawned fiber joined the harvested fiber's scope:
+    // a second cancellation of that scope harvests it too, so its live
+    // wait request is gone. A fiber that inherited a FOREIGN scope
+    // would keep its request alive.
+    assert!(
+        text.contains("0"),
+        "the spawned fiber's wait request was harvested with the scope: {text}"
+    );
 }

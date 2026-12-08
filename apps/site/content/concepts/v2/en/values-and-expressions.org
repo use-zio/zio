@@ -10,13 +10,13 @@
 
 A Zio program is a sequence of expressions; every expression evaluates to a value. Values have kinds but no implicit coercions — scalars (integers, floats, strings, characters, keywords, booleans, nil) and composites (vectors, maps, sets). A call form =(head argument...)= evaluates the head first, then the arguments left to right.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println (let [x 2] (+ x 40)))
 (println (if nil "yes" "no") (if 0 "yes" "no"))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 42
 no yes
@@ -30,14 +30,14 @@ The shapes of numeric literals, precision and overflow rules are split into the 
 
 Code itself is data: quote suspends evaluation, quasiquote assembles structure from a template, and =eval= hands the data back to the evaluator. That round trip — code ↔ data — is the ground macros stand on.
 
+Expected stdout:
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println '(+ 1 2))
 (println (let [x 3] `(+ ,x 1)))
 (println (eval '(+ 1 2)))
 #+END_SRC
-
-Expected stdout:
-
+#+RESULTS:
 #+BEGIN_SRC text
 (+ 1 2)
 (+ 3 1)

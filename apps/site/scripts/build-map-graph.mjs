@@ -30,6 +30,7 @@ for (const name of readdirSync(mapDir).filter((f) => f.endsWith('.org')).sort())
     title: rendered.title,
     parent: keyword('PARENT'),
     category: keyword('CATEGORY') ?? 'root',
+    status: keyword('STATUS'),
     summary: keyword('SUMMARY') ?? rendered.description,
     order: rendered.order,
     html: rendered.html,

@@ -74,6 +74,7 @@ pub fn savability(value: &Value) -> Savability {
         | Value::Float(_)
         | Value::String(_)
         | Value::Symbol(_)
+        | Value::DsRef(_)
         | Value::Keyword(_)
         | Value::Char(_)
         | Value::List(_, _)
@@ -286,6 +287,12 @@ impl Encoder {
                 "value": inner,
                 "kind": "symbol",
             }))),
+            // ADR-087 定义处卫生: a lane key rides as pure data under its
+            // own kind, restoring to the same opaque ref value.
+            Value::DsRef(inner) => Ok(Encoded::Inline(serde_json::json!({
+                "value": inner,
+                "kind": "dsref",
+            }))),
             Value::Keyword(inner) => Ok(Encoded::Inline(serde_json::json!({
                 "value": inner,
                 "kind": "keyword",
@@ -482,6 +489,15 @@ impl Encoder {
         if env.is_frame() {
             payload["frame"] = serde_json::Value::Bool(true);
         }
+        // R-MOD-13 + ADR-087 prelude 定制: the module scope rides the
+        // env node — prefix table, required set, shadow list and the
+        // prelude mask — so a restored module keeps its scope and a
+        // masked module keeps its prelude filter through the image
+        // lifecycle. Absent when the env carries no scope (the
+        // byte-stable default).
+        if let Some(scope) = env.owned_scope() {
+            payload["scope"] = scope_payload(&scope);
+        }
         if self.encode_parents {
             if let Some(parent) = env.parent() {
                 let parent_id = self.env(&parent, &format!("{path}.parent"))?;
@@ -637,6 +653,14 @@ impl Encoder {
                     "unbound reserved binding {name:?} cannot be encoded at {path}"
                 )));
             }
+            // ADR-088 §1.1: a state descriptor is run-frame private
+            // metadata, never an encodable value — the capture is refused
+            // typed, matching the unbound-binding rule.
+            BindingCell::State { .. } => {
+                return Err(EvalError::invalid_form(format!(
+                    "a state-slot descriptor cannot be encoded at {path}"
+                )));
+            }
         };
         self.nodes[reserved].payload = payload;
         Ok(reserved)
@@ -730,19 +754,72 @@ impl Encoder {
                 "initargs": slot.initargs,
                 "initform": initform,
                 "accessor": slot.accessor,
+                "reader": slot.reader,
+                "writer": slot.writer,
+                "arg_banned": slot.arg_banned,
+                "scope": match slot.scope {
+                    crate::zos::object::SlotScope::Class => "class",
+                    crate::zos::object::SlotScope::Instance => "instance",
+                },
+                "required": slot.required,
+                "readonly": slot.readonly,
                 "type": slot.type_name,
+                "type-spec": match &slot.type_spec {
+                    Some(spec) => {
+                        self.entry_side(spec, &format!("{path}.slots.type-spec"))?
+                    }
+                    None => serde_json::Value::Null,
+                },
+                // ADR-093 L1: the definition environment the declared
+                // type was resolved in travels as an env-graph
+                // reference — the same reservation discipline env
+                // nodes already use closes any env ↔ class cycle, so a
+                // restored slot still resolves its module-private leaf
+                // types at their definition site.
+                "type-env": match &slot.type_env {
+                    Some(env) => serde_json::json!({
+                        "$ref": self.env(env, &format!("{path}.slots.type-env"))?
+                    }),
+                    None => serde_json::Value::Null,
+                },
             });
             if let Some(text) = self.doc_payload(slot.doc.borrow().as_ref()) {
                 entry["doc"] = serde_json::Value::String(text);
             }
             slots.push(entry);
         }
+        // Same node-numbering discipline as env bindings and instance
+        // slots: the iteration order must not depend on the hash seed
+        // (name order), because a referenced node's number follows the
+        // order it was first encoded in.
+        let mut shared_payload = serde_json::Map::new();
+        {
+            let borrowed = class.shared.borrow();
+            let mut shared: Vec<(&String, &Value)> = borrowed.iter().collect();
+            shared.sort_by(|a, b| a.0.cmp(b.0));
+            for (name, value) in shared {
+                let encoded = self.entry_side(value, &format!("{path}.shared.{name}"))?;
+                shared_payload.insert(name.clone(), encoded);
+            }
+        }
         let mut payload = serde_json::json!({
             "name": class.name,
             "superclasses": superclasses,
             "slots": slots,
+            "shared": shared_payload,
             "cpl": class.cpl,
         });
+        // ADR-089 元对象闭环: the metaclass is part of the class's
+        // identity, so it is recorded as a class reference. The interning
+        // above already reserved THIS node, so a class that is its own
+        // metaclass (`StandardClass`) closes the cycle as a self-ref
+        // instead of recursing. An image written before the field
+        // existed has no key; the restore falls back to the standard
+        // metaclass.
+        if let Some(metaclass) = class.metaclass.borrow().as_ref() {
+            let meta_id = self.class(metaclass, &format!("{path}.metaclass"))?;
+            payload["metaclass"] = serde_json::json!({ "$ref": meta_id });
+        }
         if let Some(text) = self.doc_payload(class.doc.borrow().as_ref()) {
             payload["doc"] = serde_json::Value::String(text);
         }
@@ -755,8 +832,11 @@ impl Encoder {
         instance: &crate::value::ZosInstance,
         path: &str,
     ) -> Result<usize, EvalError> {
-        // Explicit identity interns; anonymous instances clone per
-        // occurrence, matching the language's own clone semantics.
+        // ADR-087 决定 3: the run identity is unique per live instance,
+        // so one live instance is one node however many roots (or
+        // aliases) reach it. The persistent label — the id a previous
+        // run recorded — rides the node as the object's name across
+        // runs; it never keys the graph.
         let key = instance.header.identity.map(GraphKey::Object);
         if let Some(key) = key {
             if let Some(id) = self.interned.get(&key) {
@@ -768,12 +848,26 @@ impl Encoder {
         if let Some(key) = key {
             self.interned.insert(key, reserved);
         }
-        let class_id = self.class(&instance.header.class, path)?;
-        let mut slots = serde_json::Map::new();
+        // The instance presents the revision its effective view names
+        // (ADR-068 决定 3), so the image records THAT revision — the
+        // class the restored instance belongs to is the class it was
+        // last seen presenting.
+        let effective_class = crate::zos::class::instance_view_class(instance);
+        let class_id = self.class(&effective_class, path)?;
+        // The EFFECTIVE view is what the instance presents right now
+        // (ADR-068 决定 3): after a class commit the instance carries a
+        // migrated view, and a `set-slot!` write lands there. Encoding
+        // the raw slot map would drop the newest values, so the view
+        // wins when it exists.
+        let effective = crate::zos::class::instance_view_slots(instance);
         // Same node-numbering discipline as env bindings: slot iteration
         // must not depend on the hash seed (name order, like the fns walk).
-        let mut named_slots: Vec<(&String, &Value)> = instance.slots.iter().collect();
+        let mut named_slots: Vec<(&String, &Value)> = effective.iter().collect();
         named_slots.sort_by(|a, b| a.0.cmp(b.0));
+        // The node id is RESERVED before the slots are encoded, so a
+        // slot holding the instance itself (`(set-slot! b :next b)`)
+        // resolves to this very node instead of recursing.
+        let mut slots = serde_json::Map::new();
         for (name, slot) in named_slots {
             let encoded = self.value(slot, &format!("{path}.{name}"))?;
             let encoded = match encoded {
@@ -784,7 +878,10 @@ impl Encoder {
         }
         self.nodes[reserved].payload = serde_json::json!({
             "class": { "$ref": class_id },
-            "identity": instance.header.identity,
+            // The persistent label of the object: the label a previous
+            // run recorded, or this run's identity when the object is
+            // being saved for the first time.
+            "identity": instance.header.persistent_id.or(instance.header.identity),
             "flags": instance.header.flags.bits(),
             "slots": slots,
         });
@@ -855,11 +952,49 @@ fn root_kind(value: &Value) -> &'static str {
         }
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",
-        Value::Keyword(_) => "keyword",
+        Value::DsRef(_) => "dsref",
         Value::Char(_) => "char",
         Value::List(_, _) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
         _ => unreachable!("identity carriers and refused values never inline at root"),
     }
+}
+
+/// The plain-data module scope payload (R-MOD-13 + ADR-087 prelude
+/// 定制): every collection sorted, so two processes saving the same
+/// world produce the same bytes.
+fn scope_payload(scope: &crate::module::ModuleScope) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    if let Some(module) = &scope.module {
+        map.insert("module".into(), serde_json::json!(module));
+    }
+    if !scope.prefixes.is_empty() {
+        let mut prefixes = serde_json::Map::new();
+        let mut entries: Vec<_> = scope.prefixes.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (prefix, path) in entries {
+            prefixes.insert(prefix.clone(), serde_json::json!(path));
+        }
+        map.insert("prefixes".into(), serde_json::Value::Object(prefixes));
+    }
+    if !scope.required.is_empty() {
+        let mut required: Vec<String> = scope.required.iter().cloned().collect();
+        required.sort();
+        map.insert("required".into(), serde_json::json!(required));
+    }
+    if !scope.shadow.is_empty() {
+        let mut shadow = scope.shadow.clone();
+        shadow.sort();
+        map.insert("shadow".into(), serde_json::json!(shadow));
+    }
+    if scope.prelude_none {
+        map.insert("prelude-none".into(), serde_json::Value::Bool(true));
+    }
+    if !scope.prelude_hidden.is_empty() {
+        let mut hidden = scope.prelude_hidden.clone();
+        hidden.sort();
+        map.insert("prelude-hidden".into(), serde_json::json!(hidden));
+    }
+    serde_json::Value::Object(map)
 }

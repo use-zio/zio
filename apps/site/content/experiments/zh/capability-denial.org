@@ -12,6 +12,7 @@
 
 保存镜像用的种子程序——它在 =image save= 时实跑一次，把便签写入宿主文件；镜像本身只保存静态绑定，不携带文件内容，也不携带任何授权：
 
+#+ZIO_TEST: skip host Seed 步由 zioge image save 在平台入口执行；/tmp/zioge-p6a-demo 目录由页内 shell 步准备，doc runner 无此环境
 #+BEGIN_SRC zio
 (spit "/tmp/zioge-p6a-demo/note.txt" "written-at-prepare-time\n")
 #+END_SRC
@@ -32,6 +33,7 @@ cat /tmp/zioge-p6a-demo/note.txt   # 确认 prepare 产物存在
 
 在恢复的镜像会话里读 runtime 能力声明；映射打印顺序不是语言保证，观察抽取固定字段：
 
+#+ZIO_TEST: skip host 页内观察以 zioge image run 为准——镜像面 :engines 报告注册真值，与脚本面输出不同（页内已注明）
 #+BEGIN_SRC zio
 (def caps (language-capabilities))
 (println (get caps :remote-restart))
@@ -48,6 +50,7 @@ zio image run note-image.zioge --eval '(def caps (language-capabilities)) (print
 
 同一镜像、零授权目录，eval 读取 prepare 产物：
 
+#+ZIO_TEST: skip host Step 2 属 zioge image run --eval … --grant-dir empty-grants 平台流，需镜像与授权目录
 #+BEGIN_SRC zio
 (println (slurp "/tmp/zioge-p6a-demo/note.txt"))
 #+END_SRC
@@ -62,6 +65,7 @@ zio image run note-image.zioge --eval '(println (slurp "/tmp/zioge-p6a-demo/note
 
 唯一改动：把授权目录指向文件所在根。eval 的表达式与步骤 2 相同：
 
+#+ZIO_TEST: skip host Step 3 属 zioge image run --eval … --grant-dir /tmp/zioge-p6a-demo 平台流，需镜像与授权目录
 #+BEGIN_SRC zio
 (println (slurp "/tmp/zioge-p6a-demo/note.txt"))
 #+END_SRC

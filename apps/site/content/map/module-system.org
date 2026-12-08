@@ -8,13 +8,19 @@
 
 模块是文件级装载单位：点分名映射到授权根下的路径，=require= 按需装载并缓存。
 
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require :std.cl)            ;; <root>/libs/std/cl.zio
 (require :numa.vector)
-(require :libs.plugins.procs :refer [plugin-manifest])
-(module-exports :libs.plugins.procs)
-;; 装载前 => :not-loaded；require 后列出导出
+(println (get (module-exports (quote std.cl)) :name))
+(println (get (module-exports (quote numa.vector)) :name))
+;; 装载前 => :not-loaded；require 后 :found 并列出导出
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+std.cl
+numa.vector
+#+END_EXAMPLE
 
 * 设计思路
 

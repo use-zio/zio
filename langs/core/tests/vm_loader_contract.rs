@@ -214,7 +214,7 @@ fn file_module_wrapped_export_form_exports_like_inline() {
     // :as 别名 map 路径。
     let value = run(
         "use-wrapped-as",
-        "(require :wrapped :as w) ((get w :double) 21)",
+        "(require :wrapped :as w) (funcall (get w :double) 21)",
     );
     assert_eq!(value, Value::Integer(42));
     // 重复 require 幂等，仍取缓存模块。

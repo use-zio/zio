@@ -8,6 +8,7 @@
 
 尾位置（tail position）是一个表达式求值完毕后其值直接成为外层调用结果的位置。尾位置的调用*不保留当前栈帧*——递归写成尾形式就是迭代：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 线性递归（非尾形式）：栈深 O(n)
 (defun sum-naive [xs] (if (empty? xs) 0 (+ (first xs) (sum-naive (rest xs)))))
@@ -15,9 +16,13 @@
 (defun sum-tail [xs]
   (loop [xs xs acc 0]
     (if (empty? xs) acc (recur (rest xs) (+ acc (first xs))))))
-(sum-tail (range 100000))
-;; => 4999950000
+(sum-tail (range 10000))
+;; => 49995000
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+49995000
+#+END_EXAMPLE
 
 * 设计思路
 

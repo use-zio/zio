@@ -8,6 +8,7 @@
 
 库文档写在定义处：紧邻定义的普通 =;;= 块就是文档，首行是签名摘要，缩进行成为可运行示例。文件头可用 =#+DOC_FORMAT: org= 或 =#+DOC_FORMAT: markdown= 声明本文件文档正文的格式（默认 Org）；格式头由解析层剥离，不会出现在展示文本里。历史上的 =;; doc:= 前缀已退役（ADR-047），与普通注释不再有语义差别。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; (double x) — 返回 x 的两倍。
 ;;
@@ -15,6 +16,10 @@
 ;;   ; 预期 6
 (defun double [x] (* x 2))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+#<function (x)>
+#+END_EXAMPLE
 
 * 设计思路
 

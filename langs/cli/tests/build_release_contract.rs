@@ -241,7 +241,7 @@ fn a_compatible_runner_restores_and_an_incompatible_one_refuses() {
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &ImageLimits::default()).expect("restore");
     ctx2.env.set("root".to_string(), roots[0].clone());
-    let out = zio_core::bootstrap::eval_source(&ctx2, "use.zio", "((get root 1))")
+    let out = zio_core::bootstrap::eval_source(&ctx2, "use.zio", "(funcall (get root 1))")
         .expect("call restored closure");
     assert_eq!(
         out,

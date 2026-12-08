@@ -41,6 +41,11 @@ pub(crate) struct WireFunction {
     name: Option<String>,
     params: Vec<String>,
     rest: Option<String>,
+    /// ADR-088 §1.1: the `&state` descriptor locals of a clause function
+    /// (see `FunctionRecord::state_locals`). Absent on every older
+    /// artifact; decode defaults to empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    state_locals: Vec<u32>,
     locals: usize,
     /// Lexical descriptors; shared runtime cells do not cross the artifact wire.
     captures: Vec<serde_json::Value>,
@@ -106,6 +111,12 @@ pub(crate) enum WireInstruction {
     DefineFn(String),
     #[serde(rename = "define-if-unbound")]
     DefineIfUnbound(String),
+    #[serde(rename = "define-constant")]
+    DefineConstant(String, Option<usize>),
+    #[serde(rename = "define-constant-local")]
+    DefineConstantLocal(usize, String),
+    #[serde(rename = "head-not-callable")]
+    HeadNotCallable,
     #[serde(rename = "jump")]
     Jump(usize),
     #[serde(rename = "jump-false")]
@@ -131,7 +142,7 @@ pub(crate) enum WireInstruction {
     #[serde(rename = "quasi-list")]
     QuasiList,
     #[serde(rename = "handler")]
-    Handler(Vec<(String, usize, Option<String>)>),
+    Handler(Vec<WireCatchEntry>),
     #[serde(rename = "unhandler")]
     Unhandler,
     #[serde(rename = "clear-error")]
@@ -152,10 +163,30 @@ pub(crate) enum WireInstruction {
     DynamicWind,
     #[serde(rename = "end-dynamic-wind")]
     EndDynamicWind,
+    #[serde(rename = "with-extent")]
+    WithExtent {
+        /// 0 = `:each-exit`, 1 = `:once` (ADR-088 §5.1).
+        cleanup: u8,
+        /// 0 = `:allow`, 1 = `:deny`.
+        reentry: u8,
+    },
+    #[serde(rename = "layer-begin")]
+    LayerBegin {
+        /// 0 = `:activate`, 1 = `:mask`, 2 = `:mask-all`.
+        op: u8,
+    },
+    #[serde(rename = "layer-end")]
+    LayerEnd,
     #[serde(rename = "effect-handler")]
     EffectHandler(usize),
     #[serde(rename = "set-effect-handler-return")]
     SetEffectHandlerReturn,
+    #[serde(rename = "set-effect-handler-else")]
+    SetEffectHandlerElse,
+    #[serde(rename = "set-effect-handler-once")]
+    SetEffectHandlerOnce(usize),
+    #[serde(rename = "set-effect-handler-shallow")]
+    SetEffectHandlerShallow,
     #[serde(rename = "run-effect-handler-return")]
     RunEffectHandlerReturn,
     #[serde(rename = "end-effect-handler-return")]
@@ -166,6 +197,14 @@ pub(crate) enum WireInstruction {
     EndEffectHandler,
     #[serde(rename = "deliver-pending")]
     DeliverPending,
+    #[serde(rename = "effect-handler-with-states")]
+    EffectHandlerWithStates(usize, usize),
+    #[serde(rename = "state-load")]
+    StateLoad(usize),
+    #[serde(rename = "state-store")]
+    StateStore(usize),
+    #[serde(rename = "extract-resume")]
+    ExtractResume(usize, Vec<(u32, usize)>),
     #[serde(rename = "values")]
     Values(u32),
     #[serde(rename = "mv-bind")]
@@ -220,6 +259,21 @@ pub(crate) enum WireInstruction {
     MethodDoc(usize),
     #[serde(rename = "module-doc")]
     ModuleDoc(usize),
+}
+
+/// One catch-table entry on the wire (ADR-087 决定 2). Untagged so the
+/// legacy category entry keeps its historical JSON shape byte for byte —
+/// an older reader decodes every category-only artifact unchanged — while
+/// a class selector entry is the additive two-element shape. The selector
+/// VALUE never crosses the wire: the compiler evaluated it before the
+/// `handler` instruction and the install pops it off the operand stack.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum WireCatchEntry {
+    /// `["category", target, binding?]` — the legacy shape.
+    Category(String, usize, Option<String>),
+    /// `[target, binding?]` — a class selector entry.
+    Class(usize, Option<String>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -349,6 +403,7 @@ impl ModuleArtifact {
                         params: f.params.iter().cloned().collect(),
                         rest: f.rest.clone(),
                         locals: f.locals,
+                        state_locals: f.state_locals.clone(),
                         captures: f
                             .captures
                             .iter()
@@ -434,6 +489,7 @@ impl ModuleArtifact {
                 params: f.params.iter().cloned().collect(),
                 rest: f.rest.clone(),
                 locals: f.locals,
+                state_locals: f.state_locals.clone(),
                 captures: f
                     .captures
                     .iter()
@@ -540,6 +596,13 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Define(s) => WireInstruction::Define(s.clone()),
         Instruction::DefineFn(s) => WireInstruction::DefineFn(s.clone()),
         Instruction::DefineIfUnbound(s) => WireInstruction::DefineIfUnbound(s.clone()),
+        Instruction::DefineConstant(s, doc) => {
+            WireInstruction::DefineConstant(s.clone(), *doc)
+        }
+        Instruction::DefineConstantLocal(slot, s) => {
+            WireInstruction::DefineConstantLocal(*slot, s.clone())
+        }
+        Instruction::HeadNotCallable => WireInstruction::HeadNotCallable,
         Instruction::Jump(n) => WireInstruction::Jump(*n),
         Instruction::JumpFalse(n) => WireInstruction::JumpFalse(*n),
         Instruction::JumpTrue(n) => WireInstruction::JumpTrue(*n),
@@ -555,7 +618,12 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Handler(table) => WireInstruction::Handler(
             table
                 .iter()
-                .map(|(a, b, c)| (a.clone(), *b, c.clone()))
+                .map(|(selector, target, binding)| match selector {
+                    CatchSelector::Category(name) => {
+                        WireCatchEntry::Category(name.clone(), *target, binding.clone())
+                    }
+                    CatchSelector::Class => WireCatchEntry::Class(*target, binding.clone()),
+                })
                 .collect(),
         ),
         Instruction::Unhandler => WireInstruction::Unhandler,
@@ -569,12 +637,30 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::DynamicWind => WireInstruction::DynamicWind,
         Instruction::EndDynamicWind => WireInstruction::EndDynamicWind,
         Instruction::EffectHandler(n) => WireInstruction::EffectHandler(*n),
+        Instruction::WithExtent(cleanup, reentry) => WireInstruction::WithExtent {
+            cleanup: cleanup.code(),
+            reentry: reentry.code(),
+        },
+        Instruction::LayerBegin(op) => WireInstruction::LayerBegin { op: op.code() },
+        Instruction::LayerEnd => WireInstruction::LayerEnd,
         Instruction::SetEffectHandlerReturn => WireInstruction::SetEffectHandlerReturn,
+        Instruction::SetEffectHandlerElse => WireInstruction::SetEffectHandlerElse,
+        Instruction::SetEffectHandlerOnce(n) => WireInstruction::SetEffectHandlerOnce(*n),
+        Instruction::SetEffectHandlerShallow => WireInstruction::SetEffectHandlerShallow,
         Instruction::RunEffectHandlerReturn => WireInstruction::RunEffectHandlerReturn,
         Instruction::EndEffectHandlerReturn => WireInstruction::EndEffectHandlerReturn,
         Instruction::Perform(n) => WireInstruction::Perform(*n),
         Instruction::EndEffectHandler => WireInstruction::EndEffectHandler,
         Instruction::DeliverPending => WireInstruction::DeliverPending,
+        Instruction::EffectHandlerWithStates(clauses, states) => {
+            WireInstruction::EffectHandlerWithStates(*clauses, *states)
+        }
+        Instruction::StateLoad(n) => WireInstruction::StateLoad(*n),
+        Instruction::StateStore(n) => WireInstruction::StateStore(*n),
+        Instruction::ExtractResume(cont, states) => {
+            WireInstruction::ExtractResume(*cont, states.clone())
+        }
+
         Instruction::Values(n) => WireInstruction::Values(*n),
         Instruction::MvBind(first, count) => WireInstruction::MvBind(*first, *count),
         Instruction::MvList => WireInstruction::MvList,
@@ -650,6 +736,11 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::Define(s) => Instruction::Define(s.clone()),
         WireInstruction::DefineFn(s) => Instruction::DefineFn(s.clone()),
         WireInstruction::DefineIfUnbound(s) => Instruction::DefineIfUnbound(s.clone()),
+        WireInstruction::DefineConstant(s, doc) => Instruction::DefineConstant(s.clone(), *doc),
+        WireInstruction::DefineConstantLocal(slot, s) => {
+            Instruction::DefineConstantLocal(*slot, s.clone())
+        }
+        WireInstruction::HeadNotCallable => Instruction::HeadNotCallable,
         WireInstruction::Jump(n) => Instruction::Jump(*n),
         WireInstruction::JumpFalse(n) => Instruction::JumpFalse(*n),
         WireInstruction::JumpTrue(n) => Instruction::JumpTrue(*n),
@@ -664,8 +755,17 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::QuasiList => Instruction::QuasiList,
         WireInstruction::Handler(t) => {
             let mut table = Vec::with_capacity(t.len());
-            for (name, target, binding) in t.iter() {
-                table.push((name.clone(), *target, binding.clone()));
+            for entry in t.iter() {
+                match entry {
+                    WireCatchEntry::Category(name, target, binding) => table.push((
+                        CatchSelector::Category(name.clone()),
+                        *target,
+                        binding.clone(),
+                    )),
+                    WireCatchEntry::Class(target, binding) => {
+                        table.push((CatchSelector::Class, *target, binding.clone()))
+                    }
+                }
             }
             Instruction::Handler(table)
         }
@@ -686,12 +786,37 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::DynamicWind => Instruction::DynamicWind,
         WireInstruction::EndDynamicWind => Instruction::EndDynamicWind,
         WireInstruction::EffectHandler(n) => Instruction::EffectHandler(*n),
+        WireInstruction::WithExtent { cleanup, reentry } => Instruction::WithExtent(
+            super::types::ExtentCleanup::from_code(*cleanup).ok_or_else(|| {
+                EvalError::invalid_form(format!("unknown extent cleanup code {cleanup}"))
+            })?,
+            super::types::ExtentReentry::from_code(*reentry).ok_or_else(|| {
+                EvalError::invalid_form(format!("unknown extent reentry code {reentry}"))
+            })?,
+        ),
+        WireInstruction::LayerBegin { op } => Instruction::LayerBegin(
+            super::types::LayerOp::from_code(*op)
+                .ok_or_else(|| EvalError::invalid_form(format!("unknown layer op code {op}")))?,
+        ),
+        WireInstruction::LayerEnd => Instruction::LayerEnd,
         WireInstruction::SetEffectHandlerReturn => Instruction::SetEffectHandlerReturn,
+        WireInstruction::SetEffectHandlerElse => Instruction::SetEffectHandlerElse,
+        WireInstruction::SetEffectHandlerOnce(n) => Instruction::SetEffectHandlerOnce(*n),
+        WireInstruction::SetEffectHandlerShallow => Instruction::SetEffectHandlerShallow,
         WireInstruction::RunEffectHandlerReturn => Instruction::RunEffectHandlerReturn,
         WireInstruction::EndEffectHandlerReturn => Instruction::EndEffectHandlerReturn,
         WireInstruction::Perform(n) => Instruction::Perform(*n),
         WireInstruction::EndEffectHandler => Instruction::EndEffectHandler,
         WireInstruction::DeliverPending => Instruction::DeliverPending,
+        WireInstruction::EffectHandlerWithStates(clauses, states) => {
+            Instruction::EffectHandlerWithStates(*clauses, *states)
+        }
+        WireInstruction::StateLoad(n) => Instruction::StateLoad(*n),
+        WireInstruction::StateStore(n) => Instruction::StateStore(*n),
+        WireInstruction::ExtractResume(cont, states) => {
+            Instruction::ExtractResume(*cont, states.clone())
+        }
+
         WireInstruction::Values(n) => Instruction::Values(*n),
         WireInstruction::MvBind(first, count) => Instruction::MvBind(*first, *count),
         WireInstruction::MvList => Instruction::MvList,
@@ -809,6 +934,7 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
 mod tests {
     use super::*;
     use crate::value::Value;
+    use crate::vm::convert::instruction_to_value;
 
     /// S-4 (二轮 SICP 审核): the compiler's wire names ↔ the serde
     /// renames below ↔ the `Instruction` variants are three parallel
@@ -817,11 +943,14 @@ mod tests {
     /// This probe encodes one minimal, validation-legal instance of
     /// every `Instruction` variant through `to_wire` → `from_wire` and
     /// asserts each opcode returns intact, so any rename/decode
-    /// asymmetry fails here at test time instead.
+    /// asymmetry fails here at test time instead. The probe also pins
+    /// the portable emit form (`instruction_to_value`): the VM-side
+    /// `[:op …]` keyword and the JSON wire `"op"` tag must name every
+    /// variant identically — two encodings, one opcode vocabulary.
     ///
-    /// Extend `probe_instructions` (and `VARIANT_COUNT`) whenever an
-    /// `Instruction` variant is added; the count pin below turns a
-    /// forgotten extension red.
+    /// Extend `probe_instructions` (and `probe_wire_ops`) whenever an
+    /// `Instruction` variant is added; the count pin and the
+    /// dedup/set checks below turn a forgotten or duplicated probe red.
     fn probe_instructions() -> Vec<Instruction> {
         vec![
             Instruction::Const(0),
@@ -849,6 +978,9 @@ mod tests {
             Instruction::Define("probe-define".into()),
             Instruction::DefineFn("probe-define-fn".into()),
             Instruction::DefineIfUnbound("probe-define-if-unbound".into()),
+            Instruction::DefineConstant("probe-define-constant".into(), Some(0)),
+            Instruction::DefineConstantLocal(1, "probe-define-constant-local".into()),
+            Instruction::HeadNotCallable,
             Instruction::Jump(0),
             Instruction::JumpFalse(0),
             Instruction::JumpTrue(0),
@@ -861,7 +993,11 @@ mod tests {
             Instruction::MapN(1),
             Instruction::QuasiConj(true),
             Instruction::QuasiList,
-            Instruction::Handler(vec![("probe-catch".into(), 0, None)]),
+            Instruction::Handler(vec![(
+                CatchSelector::Category("probe-catch".into()),
+                0,
+                None,
+            )]),
             Instruction::Unhandler,
             Instruction::ClearError,
             Instruction::WithHandlers(1),
@@ -872,13 +1008,33 @@ mod tests {
             Instruction::EndUnwindProtect,
             Instruction::DynamicWind,
             Instruction::EndDynamicWind,
+            Instruction::LayerBegin(super::types::LayerOp::Activate),
+            Instruction::LayerEnd,
             Instruction::EffectHandler(0),
+            Instruction::WithExtent(
+                super::types::ExtentCleanup::Once,
+                super::types::ExtentReentry::Deny,
+            ),
             Instruction::SetEffectHandlerReturn,
+            Instruction::SetEffectHandlerElse,
+            Instruction::SetEffectHandlerOnce(1),
+            Instruction::SetEffectHandlerShallow,
             Instruction::RunEffectHandlerReturn,
             Instruction::EndEffectHandlerReturn,
             Instruction::Perform(1),
             Instruction::EndEffectHandler,
             Instruction::DeliverPending,
+            Instruction::EffectHandlerWithStates(2, 1),
+            Instruction::StateLoad(1),
+            Instruction::StateStore(1),
+            Instruction::ExtractResume(0, vec![(0, 1)]),
+            Instruction::Values(2),
+            Instruction::MvBind(0, 2),
+            Instruction::MvList,
+            Instruction::NthValue,
+            Instruction::MvCollect(1),
+            Instruction::MvCall,
+            Instruction::MvSeal,
             Instruction::Signal(1),
             Instruction::InvokeRestart(1),
             Instruction::FindRestart,
@@ -946,6 +1102,9 @@ mod tests {
             "define",
             "define-fn",
             "define-if-unbound",
+            "define-constant",
+            "define-constant-local",
+            "head-not-callable",
             "jump",
             "jump-false",
             "jump-true",
@@ -969,13 +1128,30 @@ mod tests {
             "end-unwind-protect",
             "dynamic-wind",
             "end-dynamic-wind",
+            "layer-begin",
+            "layer-end",
             "effect-handler",
+            "with-extent",
             "set-effect-handler-return",
+            "set-effect-handler-else",
+            "set-effect-handler-once",
+            "set-effect-handler-shallow",
             "run-effect-handler-return",
             "end-effect-handler-return",
             "perform",
             "end-effect-handler",
             "deliver-pending",
+            "effect-handler-with-states",
+            "state-load",
+            "state-store",
+            "extract-resume",
+            "values",
+            "mv-bind",
+            "mv-list",
+            "nth-value",
+            "mv-collect",
+            "mv-call",
+            "mv-seal",
             "signal",
             "invoke-restart",
             "find-restart",
@@ -1005,8 +1181,10 @@ mod tests {
         /// GlobalFn + DefineFn; B4 added DefineIfUnbound at 49; T2-S1
         /// ADR-043 added EffectHandler/Perform/EndEffectHandler/
         /// DeliverPending; S1 added the three labeled `:return` operations;
-        /// ADR-080 added 10 docstring instructions).
-        const VARIANT_COUNT: usize = 72;
+        /// ADR-080 added 10 docstring instructions; ADR-088 added the
+        /// extent/layer/state instructions; ADR-050 added the seven
+        /// multiple-values instructions).
+        const VARIANT_COUNT: usize = 92;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(
@@ -1019,10 +1197,25 @@ mod tests {
             VARIANT_COUNT,
             "wire op-name table out of sync with probe_instructions"
         );
+        let probe_count = probes.len();
+        // One probe per DISTINCT variant: the Debug prefix is the Rust
+        // ident, so a copy-pasted probe shows up as a duplicate name
+        // and a forgotten variant stays covered by the count pin above.
+        let mut variant_names: Vec<String> = probes
+            .iter()
+            .map(|instr| format!("{instr:?}").split('(').next().unwrap().to_string())
+            .collect();
+        variant_names.sort();
+        variant_names.dedup();
+        assert_eq!(
+            variant_names.len(),
+            probe_count,
+            "two probes cover the same Instruction variant — one probe per opcode"
+        );
 
-        // The single `Global` probe allocates exactly one slot at decode
-        // (ADR-039: the wire carries the name, never the index), so slot
-        // 0 roundtrips to operand 0.
+        // The three `Global*` probes re-allocate exactly their three slots
+        // at decode (ADR-039: the wire carries the name, never the index),
+        // so each slot index roundtrips to its operand.
         let artifact = ModuleArtifact {
             version: MODULE_VERSION,
             name: "wire-roundtrip-probe".into(),
@@ -1032,6 +1225,7 @@ mod tests {
                 params: Vector::new(),
                 rest: None,
                 locals: 2,
+                state_locals: Vec::new(),
                 captures: im::vector![Value::Vector(Arc::new(im::vector![
                     Value::Keyword("local".into()),
                     Value::Integer(0),
@@ -1061,18 +1255,47 @@ mod tests {
         // Layer 1: the encoded wire carries the canonical op name for
         // every variant (catches a missing/typo'd serde rename — the
         // rename is what real compiler.zio output decodes through).
-        for (i, (op, instr)) in wire_ops
+        let encoded_ops: Vec<String> = wire.functions[0]
+            .code
             .iter()
-            .zip(wire.functions[0].code.iter())
-            .enumerate()
-        {
-            let encoded = serde_json::to_value(instr).unwrap();
+            .map(|instr| {
+                serde_json::to_value(instr)
+                    .expect("probe instruction must serialize")
+                    .get("op")
+                    .and_then(|op| op.as_str())
+                    .expect("every wire instruction carries an op tag")
+                    .to_string()
+            })
+            .collect();
+        for (i, op) in wire_ops.iter().enumerate() {
             assert_eq!(
-                encoded.get("op").and_then(|op| op.as_str()),
-                Some(*op),
+                encoded_ops[i].as_str(),
+                *op,
                 "code[{i}]: wire op name diverged from the compiler.zio contract"
             );
         }
+
+        // Layer 2: set-level dedup on the encoded side. An op name shared
+        // by two variants (serde would silently route both through one
+        // rename) or a stale pinned entry must fail here rather than
+        // dilute the per-variant guarantee.
+        let mut encoded_ops_set: Vec<&str> =
+            encoded_ops.iter().map(String::as_str).collect();
+        encoded_ops_set.sort_unstable();
+        encoded_ops_set.dedup();
+        assert_eq!(
+            encoded_ops_set.len(),
+            probe_count,
+            "two Instruction variants encode to the same wire op name"
+        );
+        let mut pinned_ops_set: Vec<&str> = wire_ops.clone();
+        pinned_ops_set.sort_unstable();
+        pinned_ops_set.dedup();
+        assert_eq!(
+            pinned_ops_set.len(),
+            probe_count,
+            "the pinned wire op table repeats an op name"
+        );
 
         // Module-level fields survive the wire verbatim.
         assert_eq!(decoded.version, MODULE_VERSION);
@@ -1089,6 +1312,24 @@ mod tests {
         );
         for (i, (expected, actual)) in expected.iter().zip(record.code.iter()).enumerate() {
             assert_instruction_equal(&format!("code[{i}]"), expected, actual);
+        }
+
+        // Layer 3: the portable VM form agrees with the wire — the same
+        // variant renders `[:op …]` in the compiler's emit form and
+        // `{"op": …}` on the JSON wire under ONE canonical name, so the
+        // two encodings cannot drift apart per opcode.
+        for (i, (op, instr)) in wire_ops.iter().zip(expected.iter()).enumerate() {
+            let Value::Vector(portable) = instruction_to_value(instr, &artifact.slots) else {
+                panic!("code[{i}]: portable form is not an instruction vector");
+            };
+            let Value::Keyword(keyword) = &portable[0] else {
+                panic!("code[{i}]: portable form does not open with an op keyword");
+            };
+            assert_eq!(
+                keyword.as_str(),
+                *op,
+                "code[{i}]: portable op keyword diverged from the wire op name"
+            );
         }
 
         // Function-level fields: the capture descriptor normalizes back
@@ -1119,5 +1360,178 @@ mod tests {
         assert_eq!(decoded.slots[1].ns, SlotNs::Fn);
         assert_eq!(decoded.slots[2].name, "probe-global-call");
         assert_eq!(decoded.slots[2].ns, SlotNs::Call);
+    }
+
+    /// ADR-088 §1.1: an artifact compiled BEFORE the `&state` batch —
+    /// `effect-handler` carrying only the clause count and every function
+    /// record omitting `state-locals` — still decodes, with the states
+    /// defaulting to empty. Old bytecode must stay readable verbatim.
+    #[test]
+    fn old_wire_without_state_fields_decodes() {
+    use crate::vm::convert::{validate_declarations, validate_function};
+
+        let wire = serde_json::json!({
+            "version": MODULE_VERSION,
+            "name": "pre-state-artifact",
+            "entry": 0,
+            "entry-name": "pre-state",
+            "functions": [{
+                "name": "pre-state",
+                "params": [],
+                "rest": null,
+                "locals": 1,
+                "captures": [],
+                "code": [
+                    {"op": "effect-handler", "arg": 2},
+                    {"op": "end-effect-handler"}
+                ],
+                "debug": [null, null]
+            }],
+            "constants": [],
+            "docs": []
+        });
+        let wire: WireModule =
+            serde_json::from_value(wire).expect("the legacy JSON artifact must deserialize");
+        let module = ModuleArtifact::from_wire(&wire).unwrap();
+        assert_eq!(
+            format!("{:?}", module.functions[0].code[0]),
+            format!("{:?}", Instruction::EffectHandler(2)),
+            "the single-operand effect-handler form must keep decoding"
+        );
+        assert!(module.functions[0].state_locals.is_empty());
+    }
+
+    /// ADR-087 决定 2: the typed catch wire keeps the legacy category
+    /// entry byte-identical so a same-version artifact written before
+    /// class selectors still decodes, while a class selector entry is
+    /// the additive two-element shape. A mixed table must decode to the
+    /// typed selectors and re-encode to exactly the JSON it came from.
+    #[test]
+    fn legacy_handler_category_json_still_decodes() {
+        let wire = serde_json::json!({
+            "version": MODULE_VERSION,
+            "name": "legacy-catch-artifact",
+            "entry": 0,
+            "entry-name": "legacy-catch",
+            "functions": [{
+                "name": "legacy-catch",
+                "params": [],
+                "rest": null,
+                "locals": 1,
+                "captures": [],
+                "code": [
+                    {"op": "handler", "arg": [["error", 1, null], [1, null]]},
+                    {"op": "return"}
+                ],
+                "debug": [null, null]
+            }],
+            "constants": [],
+            "docs": []
+        });
+        let wire: WireModule =
+            serde_json::from_value(wire).expect("the legacy handler JSON must deserialize");
+        let module = ModuleArtifact::from_wire(&wire).unwrap();
+        let expected = Instruction::Handler(vec![
+            (CatchSelector::Category("error".into()), 1, None),
+            (CatchSelector::Class, 1, None),
+        ]);
+        assert_eq!(
+            format!("{:?}", module.functions[0].code[0]),
+            format!("{expected:?}"),
+            "the legacy three-element category entry must decode to a category \
+             selector and the two-element entry to a class selector"
+        );
+
+        // The current encoder reproduces the legacy byte shape for a
+        // category entry and the additive two-element shape for a class
+        // entry — the fixed schema an older reader depends on.
+        let encoded = serde_json::to_value(instruction_to_wire(&expected, &[])).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "op": "handler",
+                "arg": [["error", 1, null], [1, null]]
+            }),
+            "catch-table wire shapes diverged from the legacy/new contract"
+        );
+    }
+
+    /// ADR-088 §1.1: the wire verifier refuses broken `&state` metadata —
+    /// a descriptor local outside the frame, one overlapping a binding
+    /// slot, duplicate slots, a `state-load`/`state-store` local outside
+    /// the frame, unsorted `extract-resume` slots, and install counts
+    /// over the overflow ceiling — each as a typed `InvalidForm` failure
+    /// whose message names the real validation category.
+    #[test]
+    fn state_metadata_validation_refuses_broken_artifacts() {
+        use crate::vm::convert::{validate_declarations, validate_function};
+        fn record(code: Vec<Instruction>, state_locals: Vec<u32>) -> FunctionRecord {
+            FunctionRecord {
+                name: None,
+                params: Vector::new(),
+                rest: None,
+                locals: 2,
+                state_locals,
+                captures: Vector::new(),
+                code: code.into_boxed_slice(),
+                debug: Vector::new(),
+                doc: None,
+                doc_format: None,
+            }
+        }
+        fn assert_invalid_form(err: EvalError, expected: &str) {
+            match err {
+                EvalError::InvalidForm(message, _) => assert_eq!(message, expected),
+                other => panic!("expected a typed InvalidForm failure, got {other:?}"),
+            }
+        }
+        let out_of_range = record(vec![Instruction::Return], vec![7]);
+        assert_invalid_form(
+            validate_declarations(&out_of_range).unwrap_err(),
+            "state local index 7 out of range",
+        );
+        let overlapping = FunctionRecord {
+            captures: im::vector![Value::Nil],
+            ..record(vec![Instruction::Return], vec![0])
+        };
+        assert_invalid_form(
+            validate_declarations(&overlapping).unwrap_err(),
+            "state local index 0 overlaps a binding slot",
+        );
+        let duplicate = record(vec![Instruction::Return], vec![1, 1]);
+        assert_invalid_form(
+            validate_declarations(&duplicate).unwrap_err(),
+            "state local slots must be strictly increasing and unique",
+        );
+        let oversized = record(
+            vec![
+                Instruction::EffectHandlerWithStates(1 << 17, 0),
+                Instruction::Return,
+            ],
+            Vec::new(),
+        );
+        assert_invalid_form(
+            validate_function(&oversized, 1, 0, 0, 0).unwrap_err(),
+            "effect-handler-with-states counts exceed ceiling",
+        );
+        let bad_state_local = record(
+            vec![Instruction::StateLoad(9), Instruction::Return],
+            Vec::new(),
+        );
+        assert_invalid_form(
+            validate_function(&bad_state_local, 1, 0, 0, 0).unwrap_err(),
+            "state local index 9 out of range",
+        );
+        let unsorted = record(
+            vec![
+                Instruction::ExtractResume(0, vec![(1, 0), (0, 1)]),
+                Instruction::Return,
+            ],
+            Vec::new(),
+        );
+        assert_invalid_form(
+            validate_function(&unsorted, 1, 0, 0, 0).unwrap_err(),
+            "extract-resume state slots must be strictly increasing and unique",
+        );
     }
 }

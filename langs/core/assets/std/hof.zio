@@ -1,0 +1,126 @@
+;; ADR-087 §2.3 补丁 6 (S6b): the production higher-order traversals as
+;; Zio functions.
+;;
+;; The former Rust natives (collections.rs map_fn/reduce_fn) invoked the
+;; user callback through crate::eval::apply, which runs a compiled
+;; callback in a nested run_loop whose frame chain cannot reach the
+;; handle exit — the ADR-043 S1 native-callback boundary. These
+;; definitions re-express the same contracts in Zio: compiled and
+;; installed into the base env's function slots, the callback is
+;; dispatched in the caller's VM frame chain (funcall/apply are the
+;; in-frame Lisp-2 call primitives, Plan A #622), so perform/resume
+;; traverse the outer handle.
+;;
+;; The walk is tail-recursive (loop/recur over first/rest) with a
+;; vector accumulator — the same discipline as filter/take: O(n)
+;; traversal at constant frame depth, no per-element recursion growth.
+;; Output parity with the natives: map/mapcar always return a list
+;; (the native from_spine result, regardless of input kind), reduce
+;; returns the accumulator. A dotted list walks its spine exactly like
+;; the natives' spine clone; a set walks its members; nil is the empty
+;; sequence.
+
+;; (core--hof-seq coll) — the walk sequence of one collection argument:
+;; lists and vectors walk as themselves; a set walks its members; nil
+;; is the empty sequence. Anything else fails the first-class check-type
+;; guard — the same typed `type-error` family the former Rust native
+;; raised (`type_error("sequential", …)`), catchable as `type-error`
+;; (ADR-093 决定 7), not a text-simulated error.
+(defun core--hof-seq [coll]
+  (if (list? coll)
+    coll
+    (if (vector? coll)
+      coll
+      (if (nil? coll)
+        nil
+        (if (set? coll)
+          (into [] coll)
+          (check-type coll (quote (Or Nil List Vector Set))))))))
+
+;; (core--hof-seqs colls) — every collection of the argument list,
+;; normalized by core--hof-seq, order preserved.
+(defun core--hof-seqs [colls]
+  (if (nil? colls)
+    nil
+    (list* (core--hof-seq (first colls)) (core--hof-seqs (rest colls)))))
+
+;; (core--hof-row colls acc) — the row of current heads, left to right,
+;; or nil when ANY collection is exhausted (zip-shortest).
+(defun core--hof-row [colls acc]
+  (if (nil? colls)
+    acc
+    (let [c (first colls)]
+      (if (and (list? c) (not (nil? c)))
+        (core--hof-row (rest colls) (vector-conj acc (first c)))
+        (if (and (vector? c) (> (count c) 0))
+          (core--hof-row (rest colls) (vector-conj acc (first c)))
+          nil)))))
+
+;; (core--hof-rest colls) — every collection advanced one position.
+(defun core--hof-rest [colls]
+  (if (nil? colls)
+    nil
+    (list* (rest (first colls)) (core--hof-rest (rest colls)))))
+
+;; (core--map-1 f coll) — the one-collection walk, the hot path: the
+;; callback is called positionally through funcall, the in-frame
+;; Lisp-2 call primitive.
+(defun core--map-1 [f coll]
+  (loop [c coll acc []]
+    (if (and (list? c) (not (nil? c)))
+      (recur (rest c) (vector-conj acc (funcall f (first c))))
+      (if (and (vector? c) (> (count c) 0))
+        (recur (rest c) (vector-conj acc (funcall f (first c))))
+        (apply (function list) acc)))))
+
+;; (core--map-n f colls) — the multi-collection walk: one row per
+;; position, zip-shortest, the row spread as positional arguments.
+(defun core--map-n [f colls]
+  (loop [cs colls acc []]
+    (let [row (core--hof-row cs [])]
+      (if (nil? row)
+        (apply (function list) acc)
+        (recur (core--hof-rest cs) (vector-conj acc (apply f row)))))))
+
+;; (map f coll coll ...) — apply f to the elements of one or more
+;; collections, position by position, and return a list holding the
+;; results, in order. Two or more collections walk together and stop at
+;; the shortest one (Clojure truncation). f is a function value: pass
+;; #'name or a fn. Example: (map #'inc [1 2 3]) => (2 3 4);
+;; (map #'+ [1 2] [3 4]) => (4 6).
+;;
+;; ADR-087 S6b: the callback is dispatched in the caller's VM frame
+;; chain, so perform/resume traverse an outer handle (the former Rust
+;; native refused at the ADR-043 S1 boundary).
+;; real ABI [f coll & colls] — the same declared shape the former Rust
+;; native carried (MAP_META: f, coll, rest "coll ..."): one required
+;; collection, so calling (map f) is the VM's own arity refusal and the
+;; callable info / docs agree with the argument list.
+(defun map [f coll & colls]
+  (if (nil? colls)
+    (core--map-1 f (core--hof-seq coll))
+    (core--map-n f (core--hof-seqs (list* coll colls)))))
+
+;; (mapcar f coll) — CL 拼写别名（ADR-053 别名层）：与 map 同语义——逐元素应用函数，返回新列表。
+;;   (mapcar (fn [x] (* x x)) '(1 2 3))
+;;   ;; => (1 4 9)
+;;
+;; The former native declared (mapcar f coll) but dispatched to map_fn,
+;; so multi-collection calls actually worked; the forwarding alias with
+;; [f & colls] keeps that actual behavior and matches the CL spelling.
+(defun mapcar [f & colls]
+  (apply (function map) f colls))
+
+;; (reduce f init coll) — fold f over a list or vector, starting from
+;; init: (f ... (f (f init x1) x2) ...). Example: (reduce + 0 [1 2 3])
+;; => 6.
+
+;; ADR-087 S6b: the callback is dispatched in the caller's VM frame
+;; chain, so perform/resume traverse an outer handle.
+(defun reduce [f init coll]
+  (loop [c (core--hof-seq coll) acc init]
+    (if (and (list? c) (not (nil? c)))
+      (recur (rest c) (funcall f acc (first c)))
+      (if (and (vector? c) (> (count c) 0))
+        (recur (rest c) (funcall f acc (first c)))
+        acc))))

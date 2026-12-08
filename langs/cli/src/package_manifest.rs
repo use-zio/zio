@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::{collections::BTreeMap, fs, sync::Arc};
 
+use crate::pkg::parse_constraint;
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode::run_source;
 use zio_core::reader::reader::read_package_manifest;
@@ -178,6 +179,13 @@ pub(crate) struct PackFile {
 pub(crate) struct PackSource {
     pub name: String,
     pub version: String,
+    /// Declared `(edition N)`, defaulting to 1 — the edition the
+    /// derived PACK.zio records and the lock pins.
+    pub edition: u64,
+    /// Declared `(dependency package constraint)` edges, keyed by
+    /// package name — carried into PACK.zio `:deps` so resolution,
+    /// lock and verify see one graph.
+    pub deps: BTreeMap<String, String>,
     pub files: Vec<PackFile>,
 }
 
@@ -194,6 +202,8 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
     let manifest = validate(&manifest_path)?;
     let package = string_field(&manifest, "name")?.to_string();
     let mut version = None;
+    let mut edition = 1u64;
+    let mut deps = BTreeMap::new();
     let mut files: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for child in vector_field(&manifest, "children")? {
         match string_field(child, "declaration")? {
@@ -223,6 +233,43 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
                     &relative.clone(),
                     &relative,
                 )?;
+            }
+            "edition" => {
+                // The validator has already checked the literal's kind
+                // (`:integer`); what arrives here is its text.
+                let raw = argument_at(child, 0)?;
+                match raw.parse::<u64>() {
+                    Ok(number) if number >= 1 => {
+                        if edition != 1 {
+                            return Err(diagnostic(&label, child, "duplicate edition declaration"));
+                        }
+                        edition = number;
+                    }
+                    _ => {
+                        return Err(diagnostic(&label, child, "edition expects an integer >= 1"));
+                    }
+                }
+            }
+            "dependency" => {
+                let dep_package = argument_at(child, 0)?.to_string();
+                let constraint = argument_at(child, 1)?.to_string();
+                if dep_package.starts_with('#') {
+                    return Err(diagnostic(
+                        &label,
+                        child,
+                        "foreign dependencies are locked in the project zio.lock, not packed",
+                    ));
+                }
+                parse_constraint(&constraint).map_err(|error| {
+                    diagnostic(&label, child, &format!("dependency {dep_package}: {error}"))
+                })?;
+                if deps.insert(dep_package.clone(), constraint).is_some() {
+                    return Err(diagnostic(
+                        &label,
+                        child,
+                        &format!("duplicate dependency {dep_package}"),
+                    ));
+                }
             }
             _ => {}
         }
@@ -254,6 +301,8 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
     Ok(PackSource {
         name: package,
         version,
+        edition,
+        deps,
         files: declared,
     })
 }

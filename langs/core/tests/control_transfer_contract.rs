@@ -25,9 +25,11 @@
 //!   skip-list forgot extents popped in earlier iterations. Pinned here
 //!   at both one-wind and nested-wind shapes.
 //! - cancellation: a parked fiber harvested by a scope cancel leaves its
-//!   extent WITHOUT running the after thunk (the snapshot is dropped) —
-//!   pinned as-is; the「取消收尾」取舍 lives in the task chapter's
-//!   acceptance record.
+//!   extent THROUGH the cleanup (ADR-088 §5.1: the cancellation is a
+//!   termination, not an abandonment — the frozen snapshot is reinstated
+//!   for one unwind and the after thunk runs exactly once). This shape
+//!   once dropped the snapshot wholesale, skipping the after thunk
+//!   entirely.
 //!
 //! The ADR-043 park discipline is pinned by the coexistence case: while
 //! one fiber sits parked inside a wind, OTHER fibers complete — the
@@ -214,7 +216,7 @@ fn an_effect_resume_continues_from_the_perform_point_without_rerunning_the_exten
          (do (def r (probe-with (fn []
                       (note :performing)
                       (handle (perform 'query :x)
-                              ((query what r) (note :handling) (resume-effect r))))))
+                              ('query (what) (note :handling) (resume-effect #'resume))))))
                     [r (cell-get log)])"
     ));
     let Value::Vector(items) = &value else {
@@ -246,7 +248,7 @@ fn nested_extents_exit_inner_first_and_re_run_nothing_on_resume() {
                    (fn [] (note4 :inner-enter))
                    (fn [] (note4 :body)
                           (handle (perform 'query :x)
-                                  ((query what r) (note4 :handling) (resume-effect r))))
+                                  ('query (what) (note4 :handling) (resume-effect #'resume))))
                    (fn [] (note4 :inner-exit))))
                (fn [] (note4 :outer-exit)))
              (cell-get log4))");
@@ -270,7 +272,7 @@ fn a_resume_delivers_a_single_value_into_a_multiple_value_context() {
     // produce a multiple value, the perform point receives its primary.
     let value = run("(multiple-value-bind (a b)
             (handle (perform 'query :mv)
-                    ((query what r) (funcall r (values :primary :dropped))))
+                    ('query (what) (resume (values :primary :dropped))))
           [a b])");
     let Value::Vector(items) = &value else {
         panic!("expected [a b], got {value:?}");
@@ -287,16 +289,15 @@ fn a_resume_delivers_a_single_value_into_a_multiple_value_context() {
     );
 }
 
-// ── 5. cancellation: a harvested parked fiber's extent has no cleanup ──
+// ── 5. cancellation: a harvested parked fiber's extent closes exactly once ──
 
 #[test]
-fn cancellation_harvests_a_parked_fiber_without_its_extent_cleanup() {
+fn cancellation_unwinds_a_parked_fibers_extent_exactly_once() {
     // The victim parks inside a wind extent; the canceler harvests its
-    // scope. The frozen snapshot is DROPPED: the after thunk never runs.
-    // This is the behavior as it stands — the「挂起任务取消时的收尾」
-    // trade-off is recorded in the task chapter's acceptance record, not
-    // hidden here. The canceler itself completes and the timer is pruned
-    // (run! does not wait out the victim's 60s sleep).
+    // scope (ADR-088 §5.1). The frozen snapshot is reinstated for ONE
+    // cancellation unwind: the after thunk runs exactly once and the
+    // body never resumes. The canceler itself completes and the timer is
+    // pruned (run! does not wait out the victim's 60s sleep).
     let value = run("(do (def sched (scheduler-new))
              (def scope (scope-new sched 0))
              (def log5 (make-cell []))
@@ -319,9 +320,9 @@ fn cancellation_harvests_a_parked_fiber_without_its_extent_cleanup() {
              (cell-get log5))");
     assert_eq!(
         log_of(&value),
-        [":enter", ":canceler-wakes", ":run-complete"],
-        "the harvested fiber's extent leaves no cleanup trace; the run completes \
-         without waiting out the pruned timer"
+        [":enter", ":canceler-wakes", ":exit", ":run-complete"],
+        "the harvested fiber's extent closes through its cleanup exactly \
+         once, and the run completes without waiting out the pruned timer"
     );
 }
 
@@ -406,7 +407,7 @@ fn events_name_the_mechanism_for_each_transfer_and_stats_record_the_run() {
              ;; 4. effect resume
              (probe7 (fn []
                (handle (perform 'query :x)
-                       ((query what r) (resume-effect r)))))
+                       ('query (what) (resume-effect #'resume)))))
              ;; 5. cancellation
              (def sched7 (scheduler-new))
              (def scope7 (scope-new sched7 0))

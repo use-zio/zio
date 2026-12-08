@@ -1096,7 +1096,7 @@ fn save_produces_zioge_by_default_and_legacy_only_as_conversion_boundary() {
             "run",
             &image.display().to_string(),
             "--eval",
-            "(do ((get root-0 :bump)) ((get root-0 :get)))",
+            "(do (funcall (get root-0 :bump)) (funcall (get root-0 :get)))",
         ],
         &[],
     );
@@ -1137,7 +1137,7 @@ fn save_produces_zioge_by_default_and_legacy_only_as_conversion_boundary() {
             "run",
             &converted.display().to_string(),
             "--eval",
-            "(do ((get root-0 :bump)) ((get root-0 :get)))",
+            "(do (funcall (get root-0 :bump)) (funcall (get root-0 :get)))",
         ],
         &[],
     );
@@ -1202,7 +1202,7 @@ fn build_consumes_zioge_containers_for_native_apps() {
             "-o",
             &app.display().to_string(),
             "--entry",
-            "((get root-0 :bump))",
+            "(funcall (get root-0 :bump))",
         ],
         &[],
     );

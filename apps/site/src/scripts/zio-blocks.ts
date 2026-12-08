@@ -72,7 +72,8 @@ async function execute(block: Block) {
 }
 
 function enhance(pre: HTMLElement) {
-  if (pre.closest('[data-zio-signature], #doc-execution, .zio-repl-panel')) return;
+  // [data-zio-no-exec] 由 org 管线从 `:eval no`/`:eval never` 产出（org-render.mjs）。
+  if (pre.closest('[data-zio-signature], #doc-execution, .zio-repl-panel, [data-zio-no-exec]')) return;
   if (pre.dataset.zioEnhanced === '1') return; // 幂等:函数地图重渲染会再次扫描
   pre.dataset.zioEnhanced = '1';
   const code = pre.querySelector('code');

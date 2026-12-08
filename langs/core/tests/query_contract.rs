@@ -247,7 +247,7 @@ fn query_semantics_are_shared_by_ast_meta_and_explicit_vm() {
         Value::Vector(Arc::new(vector![Value::String("x".into())])),
         Value::String("xs".into()),
         keyword("macro"),
-        keyword("native"),
+        keyword("function"),
         keyword("special-form"),
         keyword("not-found"),
         Value::Boolean(false)
@@ -804,8 +804,10 @@ fn doc_format_defaults_to_org_and_non_source_docs_stay_unknown() {
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'fmt-default-fn)");
     assert_eq!(field(&description, "doc-format"), &keyword("org"));
+    // `map` migrated to a source defun (hof.zio); `count` is the stable
+    // native representative: real native metadata, no source file.
     assert_eq!(
-        run(&ctx, "(get (describe-symbol 'map) :doc-format)"),
+        run(&ctx, "(get (describe-symbol 'count) :doc-format)"),
         Value::Nil
     );
     assert_eq!(

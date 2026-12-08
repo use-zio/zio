@@ -8,10 +8,15 @@
 
 读取器（reader）把源码文本解析成 S-expression。Zio 的读取器支持列表、向量、映射、集合、字符串、关键字（​=:kw=​）、字符、数字与符号；每个字面量都携带来源位置（文件、行、UTF-8 字节跨度），供诊断、文档提取与受控修改使用：
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 '(1 "two" :three [4 5] {:six 6})
 ;; => (1 "two" :three [4 5] {:six 6})
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(1 "two" :three [4 5] {:six 6})
+#+END_EXAMPLE
 
 * 设计思路
 

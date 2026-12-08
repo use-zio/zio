@@ -1,0 +1,6 @@
+;; ADR-087 prelude 定制：`(prelude :none)` 之下仍可显式 require 公开
+;; prelude 面 `zio/core`——`:refer` 落入模块自有槽、照常胜出掩码
+;;（显式导入与掩码相互独立）。输出 2。
+(module m/t (prelude :none) (require [zio/core :refer [count]]) (export [f])
+  (defn f [] (count '(a b))))
+(m/t/f)

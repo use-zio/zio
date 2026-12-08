@@ -8,6 +8,7 @@
 
 ZOS 是 Zio 的对象协议层：类定义槽与结构，泛型函数按*全部参数类型*选择方法（多分派），方法可组合。
 
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defclass point () ((x :initarg :x) (y :initarg :y)))
 (def p (make-instance point :x 10 :y 20))
@@ -19,6 +20,10 @@ ZOS 是 Zio 的对象协议层：类定义槽与结构，泛型函数按*全部�
 (defclass rect (shape) ((w :initarg :w) (h :initarg :h)))
 ;; 泛型函数按参数类型分派——双参数都是 shape 的组合决定方法
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+#<rect>
+#+END_EXAMPLE
 
 * 设计思路
 

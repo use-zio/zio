@@ -10,13 +10,13 @@
 
 Zio 是表达式语言：程序由顶层表达式组成，每个表达式求值得到一个值。值有类别而无隐式转换——标量（整数、浮点、字符串、字符、关键字、布尔、nil）与复合（向量、映射、集合）。调用形式 =(head argument...)= 先求 head 再从左到右求实参。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println (let [x 2] (+ x 40)))
 (println (if nil "yes" "no") (if 0 "yes" "no"))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 42
 no yes
@@ -30,14 +30,14 @@ no yes
 
 代码本身也是数据：quote 不求值，quasiquote 用模板拼装结构，=eval= 把数据交回求值器。这条「代码 ↔ 数据」的往返是宏的地基。
 
+预期 stdout：
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println '(+ 1 2))
 (println (let [x 3] `(+ ,x 1)))
 (println (eval '(+ 1 2)))
 #+END_SRC
-
-预期 stdout：
-
+#+RESULTS:
 #+BEGIN_SRC text
 (+ 1 2)
 (+ 3 1)

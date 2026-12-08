@@ -8,11 +8,12 @@
 
 原生宿主的 =js/*= 是 QuickJS 引擎面：值按句柄跨越边界，回调经 =js/on= 注册：
 
+#+ZIO_TEST: skip host 原生 QuickJS profile（按 interop 合同验证；裸/浏览器不同，runner 面不保证 js-engine）
 #+BEGIN_SRC zio
 (def e (js/new))
 (js/eval e "2 + 3")       ;; => 5
 (js/on e "callback" (fn [x] (* x 2)))
-(js/call e "callback" [21])  ;; JS 调回 Zio => 42
+(js/call e (js/eval e "callback") [21])  ;; js/call 第二参接函数句柄；JS 调回 Zio => 42
 #+END_SRC
 
 浏览器 WASM 的 =js/*= 直连 =globalThis=：=js/dom-set-text=​、​=js/console-log=​、点分全局符号——在线运行与 playground 用它操作页面。

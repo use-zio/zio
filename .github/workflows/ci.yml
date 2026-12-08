@@ -84,9 +84,9 @@ jobs:
           bun install --frozen-lockfile
           bun scripts/build-assets.mjs
 
-      - name: Site build identity contracts
+      - name: Site contracts
         run: |
-          node --test apps/site/src/lib/build-info.test.mjs
+          node --test apps/site/src/lib/build-info.test.mjs apps/site/src/lib/org-render.test.mjs
           node apps/site/scripts/check-build-info.mjs
 
       - name: Upload integrated report

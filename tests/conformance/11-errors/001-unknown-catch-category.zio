@@ -1,2 +1,4 @@
-;; R-ERR-04（catch 类别名）：未知类别名必须被拒绝，三面同一文案。
+;; R-ERR-04 / ADR-087 决定 2：类别表外的名字是 CLASS selector，按普通值
+;; 在保护体之前解析一次。未绑定的 `nope` 以它自己的解析错误失败——
+;; 三面同一文案（symbol not found），绝不留下永不匹配的死 handler。
 (println (try 1 (catch nope 2 3)))

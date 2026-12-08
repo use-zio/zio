@@ -220,8 +220,16 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         args.roots
             .iter()
             .map(|name| {
+                // ADR-087 D1: a defn name lives in the function slot, so
+                // a named function root is fetched from there when the
+                // name has no owned value. The value probe keeps its
+                // priority — a name bound in both slots saves the value,
+                // the existing selection principle — and the function
+                // probe is OWN scope only: an inherited prelude binding
+                // or macro is never captured as an application root.
                 ctx.env
                     .get_owned(name)
+                    .or_else(|| ctx.env.get_fn_owned(name))
                     .map(|value| (name.clone(), value))
                     .ok_or_else(|| {
                         EvalError::invalid_form(format!("image save: no binding named {name:?}"))
@@ -229,6 +237,38 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
             })
             .collect::<Result<_, _>>()?
     };
+    // `--kind app --entry NAME` stamps an entry the launcher calls as a
+    // function with [argv config]. Validating at save names the missing
+    // or non-function entry here instead of at every later launch: the
+    // name must resolve in this program's own scopes (function slot
+    // first; a callable value-slot binding keeps the pre-D1 reading),
+    // and a macro is refused — a macro is not a function value an entry
+    // call can run.
+    if let Some(entry) = &args.entry {
+        let callable = ctx
+            .env
+            .get_fn_owned(entry)
+            .or_else(|| ctx.env.get_owned(entry))
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "image save: --entry {entry:?} names no function in the program"
+                ))
+            })?;
+        match callable {
+            Value::Function(_) | Value::NativeFunction(_) => {}
+            Value::Macro(_) => {
+                return Err(EvalError::invalid_form(format!(
+                    "image save: --entry {entry:?} is a macro, not a function"
+                )));
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "image save: --entry {entry:?} is a {}, not a function",
+                    other.value_type()
+                )));
+            }
+        }
+    }
     let is_legacy = args
         .output
         .extension()
@@ -520,7 +560,17 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
         })
         .collect();
     for (name, value) in names.iter().zip(roots.iter()) {
-        ctx.env.set(name.clone(), value.clone());
+        // ADR-087 D1: a callable root binds in the function namespace so
+        // a call expression resolves it; value roots keep the value slot
+        // the image stored them in. One root, one slot.
+        if matches!(
+            value,
+            Value::Function(_) | Value::NativeFunction(_) | Value::Macro(_)
+        ) {
+            ctx.env.set_fn(name.clone(), value.clone());
+        } else {
+            ctx.env.set(name.clone(), value.clone());
+        }
     }
 
     let expression = args

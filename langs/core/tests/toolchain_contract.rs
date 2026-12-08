@@ -139,7 +139,7 @@ fn rest_higher_order_and_closures() {
         "(defn total [first & rest] (+ first (reduce #'+ 0 rest)))\n\
          (defn adder [n] (fn [x] (+ n x)))\n\
          [(total 1 2 3) (total 4) (apply #'total [4 5 6])\n\
-          (reduce #'+ 0 (map (adder 10) [1 2 3])) ((adder 20) 2)]",
+          (reduce #'+ 0 (map (adder 10) [1 2 3])) (funcall (adder 20) 2)]",
         integers(&[6, 4, 15, 36, 22]),
         "",
     );
@@ -297,9 +297,118 @@ fn try_catch_and_finally() {
         None,
         &[],
     );
-    // Finally is planned; it is currently an unresolved ordinary operator.
+    // Finally (ADR-087 决定 2): the one trailing cleanup clause, reusing
+    // the unwind-protect contract — it runs exactly once on every exit,
+    // after a matched catch, before an unmatched error propagates.
+    contract(
+        "(try (println \"body\") 7 (finally (println \"cleanup\")))",
+        Value::Integer(7),
+        "body\ncleanup\n",
+    );
+    contract(
+        "(try (println \"body\") (/ 1 0)\n\
+         (catch division-by-zero (println \"caught\") 42)\n\
+         (finally (println \"cleanup\")))",
+        Value::Integer(42),
+        "body\ncaught\ncleanup\n",
+    );
+    // Unmatched: the cleanup still runs, then the ORIGINAL error
+    // propagates — finally never replaces the failed catch search.
     error_contract(
-        "(try 7 (finally (println \"must not execute\")))",
+        "(try (println \"body\") (/ 1 0)\n\
+         (catch type-error 42)\n\
+         (finally (println \"cleanup\")))",
+        ErrorPayload::DivisionByZero,
+        "body\ncleanup\n",
+        None,
+        &[],
+    );
+    // A failing cleanup folds WithCleanupError: the original exit cause
+    // stays first, the cleanup's failure rides second. The assertion is
+    // on the error VARIANT and its two payloads, not on Display wording.
+    for engine in ENGINES {
+        let (ctx, io) = context(&[]);
+        let error = execute(
+            engine,
+            &ctx,
+            "(try (println \"body\") (/ 1 0)\n\
+             (catch type-error 42)\n\
+             (finally (error \"cleanup-failed\")))",
+        )
+        .expect_err("cleanup failure must surface");
+        match error {
+            EvalError::WithCleanupError { cause, cleanup, .. } => {
+                assert!(
+                    matches!(*cause, EvalError::DivisionByZero { .. }),
+                    "{engine:?}: cause must stay the original error: {cause:?}"
+                );
+                // The `error` builtin renders its message argument with
+                // the value's own Display, so a string argument keeps
+                // its quotes — the payload is the cleanup's own error,
+                // not a re-worded one.
+                assert!(
+                    matches!(*cleanup, EvalError::Custom(ref msg, _) if msg.contains("cleanup-failed")),
+                    "{engine:?}: cleanup payload must be the cleanup's own error: {cleanup:?}"
+                );
+            }
+            other => panic!("{engine:?}: expected WithCleanupError, got {other:?}"),
+        }
+        assert_eq!(io.get_output(), "body\n", "{engine:?}");
+    }
+    // The cleanup runs exactly once: the trace shows body, the caught
+    // handler, then exactly one cleanup entry. Lisp-2: `defn` writes the
+    // FUNCTION slot, so the helper is referenced through `#'note` and
+    // invoked with funcall — a bare `note` would be a VALUE-slot read
+    // and would fail with the function hint.
+    contract(
+        "(do (def log [])\n\
+         (defn note [x] (set! log (conj log x)) nil)\n\
+         (try (do (funcall #'note \"body\") (/ 1 0))\n\
+           (catch division-by-zero (funcall #'note \"caught\") :ok)\n\
+           (finally (funcall #'note \"cleanup\")))\n\
+         log)",
+        vector([
+            Value::String("body".into()),
+            Value::String("caught".into()),
+            Value::String("cleanup".into()),
+        ]),
+        "",
+    );
+    // The cleanup's OWN delivery must not overwrite the body's: the
+    // cleanup calls a function that delivers a different values vector,
+    // and the protected form still returns the body's values.
+    contract(
+        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+         (multiple-value-list (try (values 1 2) (finally (noise)))))",
+        Value::from_spine(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
+        "",
+    );
+    // The catch clauses keep their SOURCE order with a trailing finally
+    // present: the first matching clause in source order wins, exactly
+    // as without a finally (contract control_macros_contract.rs
+    // catch_clauses_select_the_first_match_in_source_order).
+    contract(
+        "[(try (/ 1 0) (catch type-error :wrong-type) (catch any :first-match) (finally :cleanup))\n\
+         (try (/ 1 0) (catch division-by-zero :first-match) (catch any :later-match) (finally :cleanup))]",
+        vector([
+            Value::Keyword("first-match".into()),
+            Value::Keyword("first-match".into()),
+        ]),
+        "",
+    );
+    // Validation: at most one finally, and it must be trailing — a catch
+    // after the finally is refused at compile time.
+    error_contract(
+        "(try 1 (finally :a) (catch any :b))",
+        ErrorPayload::InvalidForm,
+        "",
+        None,
+        &[],
+    );
+    // A non-trailing finally is not a clause: it stays an ordinary
+    // expression of the body (and never runs as cleanup).
+    error_contract(
+        "(try (finally (println \"must not run as cleanup\")) 7)",
         ErrorPayload::Symbol("finally".into()),
         "",
         None,
@@ -461,6 +570,14 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
             got,
             span,
         } => (ErrorPayload::Type(expected, got.clone()), span),
+        // ADR-093 L1: a dynamic type-descriptor check is a type
+        // rejection whose expected description is rendered at run
+        // time; the shape record keeps the found kind.
+        TypeCheck {
+            expected: _,
+            got,
+            span,
+        } => (ErrorPayload::Type("type-descriptor", got.clone()), span),
         DivisionByZero { span } => (ErrorPayload::DivisionByZero, span),
         InvalidForm(_, span) => (ErrorPayload::InvalidForm, span),
         MacroError(_, span) => (ErrorPayload::Macro, span),
@@ -498,9 +615,29 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         // diagnostics surface as Custom payloads in this harness-only
         // shape record (their contracts pin the structured text).
         PerformRequest(p) => (ErrorPayload::Custom, &p.span),
+        // ADR-088 §3: the resume-with request is the same internal
+        // control channel (converted at the VM call site, before any
+        // user-visible surface).
+        ResumeWithRequest { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-088 §2 / R-ERR-09: the abortive-handle refusal is a typed
+        // program error; this contract records the payload shape only.
+        EffectCannotResume { span } => (ErrorPayload::Custom, span),
         EffectContinuationWrongRun { span, .. } => (ErrorPayload::Custom, span),
         EffectContinuationWrongFiber { span, .. } => (ErrorPayload::Custom, span),
         CompilerDiagnostic { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-088 §5.1: the cancel-unwind error never surfaces through a
+        // run envelope (the scheduler consumes it); the harness shape
+        // record keeps it in the Custom family for exhaustiveness.
+        FiberCancelled { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-088 §5.1: the cleanup's suspension refusal is a typed
+        // program error (the cleanup may handle it); the harness shape
+        // record keeps it in the Custom family for exhaustiveness.
+        CleanupSuspensionRefused { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-088 §5.1 / ADR-091 §2.3: the extent refusals are typed
+        // program errors (their contracts pin the structured text); the
+        // harness shape record keeps them in the Custom family.
+        ReleasedResourceReentered { span, .. }
+        | InvalidExtentOptionCombination { span, .. } => (ErrorPayload::Custom, span),
     };
     (payload, context.span)
 }
@@ -554,7 +691,12 @@ fn runtime_errors_preserve_payload_and_location() {
     for (expression, expected) in [
         ("missing", ErrorPayload::Symbol("missing".into())),
         ("(/ 1 0)", ErrorPayload::DivisionByZero),
-        ("(1 2)", ErrorPayload::NotFunction("integer 1".into())),
+        ("(funcall 1)", ErrorPayload::NotFunction("integer 1".into())),
+        // ADR-087 D1: a compound call head is refused as a typed
+        // invalid-form at the head position (before the head even
+        // evaluates); NotFunction stays the runtime payload for a
+        // value-slot read like (funcall 1) above.
+        ("(1 2)", ErrorPayload::InvalidForm),
         ("((fn [x] x))", ErrorPayload::Arity(1, 0)),
         ("(+ 1 \"x\")", ErrorPayload::Type("number", "string".into())),
     ] {
