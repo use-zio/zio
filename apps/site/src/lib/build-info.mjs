@@ -54,6 +54,9 @@ const BUILD_WRITTEN_FILES = [
   IDENTITY_FILE,
   'apps/site/src/data/release-latest.json',
   'apps/site/public/wasm/zio_core.wasm',
+  'apps/site/public/wasm/zio_core.js',
+  'apps/site/public/wasm/zio_core.d.ts',
+  'apps/site/public/wasm/zio_core.wasm.d.ts',
 ];
 
 export function getBuildInfo(root, env = process.env) {
