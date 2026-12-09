@@ -516,6 +516,113 @@ fn help_renders_special_form_signature_doc_and_category() {
     assert!(text.contains("条件分支"));
 }
 
+/// The eight mechanism arms that used to be help-table gaps must be
+/// reachable through the REAL query path — `describe-symbol`, `help`
+/// and `apropos` — not merely present in the static slice. Each row
+/// carries its own concrete arity and Chinese doc, and the mechanism
+/// surfaces say so in the text rather than posing as ordinary
+/// end-user features.
+#[test]
+fn newly_documented_mechanism_arms_are_reachable_through_the_query_path() {
+    let ctx = context();
+    let expected = [
+        ("documentation", vec!["x"], "ADR-080"),
+        ("set-documentation", vec!["x", "doc"], "ADR-080"),
+        (
+            "update-class",
+            vec!["name", "supers", "slots", "migrations"],
+            "ADR-068",
+        ),
+        ("deflayer", vec!["name", "superlayers?"], "ADR-089"),
+        ("with-layers", vec!["layers", "body..."], "ADR-089"),
+        ("without-layers", vec!["layers", "body..."], "ADR-089"),
+        ("defassembly", vec!["name", "clauses..."], "ADR-089"),
+        (
+            "zio--assembly-frame",
+            vec!["assemblies", "body..."],
+            "ADR-089",
+        ),
+    ];
+    for (name, params, phrase) in expected {
+        // 1. describe-symbol: the structured description answers.
+        let description = run(&ctx, &format!("(describe-symbol '{name})"));
+        assert_eq!(
+            field(&description, "kind"),
+            &keyword("special-form"),
+            "{name}: kind"
+        );
+        assert_eq!(
+            field(&description, "documentation"),
+            &keyword("available"),
+            "{name}: documentation"
+        );
+        assert_eq!(
+            field(&description, "params"),
+            &Value::Vector(Arc::new(
+                params.iter().map(|p| Value::String((*p).into())).collect()
+            )),
+            "{name}: params"
+        );
+        let Value::String(doc) = field(&description, "doc") else {
+            panic!("{name}: doc must be a string")
+        };
+        assert!(
+            doc.starts_with(&format!("({name} ")) && doc.contains("—"),
+            "{name}: doc must be the `(name shape) — 摘要` shape, got {doc:?}"
+        );
+        assert!(
+            doc.contains(phrase),
+            "{name}: doc must name its ADR ({phrase}), got {doc:?}"
+        );
+
+        // 2. apropos: the row is discoverable, not only addressable.
+        let searched = run(&ctx, &format!("(apropos \"{name}\")"));
+        let Value::Vector(found) = field(&searched, "items") else {
+            panic!("{name}: apropos items must be a vector")
+        };
+        assert!(
+            found
+                .iter()
+                .any(|item| field(item, "name") == &Value::String(name.into())),
+            "{name}: apropos must find the row"
+        );
+    }
+}
+
+/// The mechanism surfaces must be labeled as such: the doc text says
+/// "mechanism" (机制面) / "internal head" (内部帧头) rather than
+/// presenting `defassembly` / `zio--assembly-frame` as ordinary
+/// end-user features.
+#[test]
+fn internal_mechanism_rows_are_labeled_as_mechanism_surfaces() {
+    let ctx = context();
+    for (name, marker) in [
+        ("documentation", "机制面"),
+        ("set-documentation", "机制面"),
+        ("defassembly", "机制面"),
+        ("zio--assembly-frame", "内部帧头"),
+    ] {
+        let description = run(&ctx, &format!("(describe-symbol '{name})"));
+        let Value::String(doc) = field(&description, "doc") else {
+            panic!("{name}: doc must be a string")
+        };
+        assert!(
+            doc.contains(marker),
+            "{name}: doc must label the surface as {marker}, got {doc:?}"
+        );
+    }
+    // `zio--assembly-frame` is the internal head installed by the
+    // stdlib `with-assembly` macro: programs do not write it.
+    let description = run(&ctx, "(describe-symbol 'zio--assembly-frame)");
+    let Value::String(doc) = field(&description, "doc") else {
+        panic!("doc must be a string")
+    };
+    assert!(
+        doc.contains("with-assembly") && doc.contains("程序不直接书写"),
+        "the internal head must name its generator and stay unwritable by hand: {doc:?}"
+    );
+}
+
 #[test]
 fn numeric_natives_are_documented_with_convention_shape() {
     let ctx = context();

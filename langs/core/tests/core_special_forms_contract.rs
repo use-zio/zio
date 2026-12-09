@@ -9,6 +9,9 @@
 //!    on an explicit, reason-carrying whitelist. A new dispatch arm
 //!    without a help entry (or a rename on either side) fails here —
 //!    the hand-maintained double column cannot drift silently again.
+//!    The whitelist is currently EMPTY: all 63 arms carry a help row,
+//!    and the gap list is pinned empty so a gap cannot reappear
+//!    silently.
 //! 2. The adopted v1 core names (R-EVAL-16; `handle` swapped for
 //!    `handler` by ADR-088 D1 with `handle` kept as the inline
 //!    equivalent) are all reserved heads TODAY. `is_special_form_name`
@@ -123,43 +126,14 @@ const DISPATCH_ARMS: &[&str] = &[
 ];
 
 /// Dispatch arms deliberately absent from the public help table, each
-/// with the surface that owes the entry. Every entry here is a tracked
-/// help-table gap, not a hidden form: removing the gap means adding the
-/// row to SPECIAL_FORMS and deleting the entry from this list.
-const HELP_TABLE_WHITELIST: &[(&str, &str)] = &[
-    (
-        "documentation",
-        "ADR-080 documentation accessors — mechanism surface, no help row yet",
-    ),
-    (
-        "set-documentation",
-        "ADR-080 documentation accessors — mechanism surface, no help row yet",
-    ),
-    (
-        "update-class",
-        "ADR-068 transactional redefinition — AMOP surface, no help row yet",
-    ),
-    (
-        "deflayer",
-        "ADR-089 Layer track — dynamic Layer surface, no help row yet",
-    ),
-    (
-        "with-layers",
-        "ADR-089 Layer track — dynamic Layer surface, no help row yet",
-    ),
-    (
-        "without-layers",
-        "ADR-089 Layer track — dynamic Layer surface, no help row yet",
-    ),
-    (
-        "defassembly",
-        "ADR-089 §2.3 Assembly track — compile-face assembly unit, no help row yet",
-    ),
-    (
-        "zio--assembly-frame",
-        "ADR-089 §2.3 Assembly track — compile-face assembly unit, no help row yet",
-    ),
-];
+/// with the surface that owes the entry.
+///
+/// The list is EMPTY: every dispatch arm now carries a help row, so
+/// the help table and the dispatcher share one name set with no gap.
+/// A future arm that has no row must be added here with its reason —
+/// but a row is cheaper than a gap, and a gap is a user-visible hole
+/// in `(help 'name)`.
+const HELP_TABLE_WHITELIST: &[(&str, &str)] = &[];
 
 #[test]
 fn help_table_and_dispatch_share_one_name_set() {
@@ -187,6 +161,36 @@ fn help_table_and_dispatch_share_one_name_set() {
         assert!(
             DISPATCH_ARMS.contains(name),
             "whitelist entry {name:?} is not a dispatch arm"
+        );
+    }
+}
+
+/// The gap list is empty: the eight previously whitelisted mechanism
+/// arms (`documentation`, `set-documentation`, `update-class`,
+/// `deflayer`, `with-layers`, `without-layers`, `defassembly`,
+/// `zio--assembly-frame`) now carry help rows of their own. A new gap
+/// must be justified here — the list is a register of debt, not a
+/// parking space.
+#[test]
+fn the_help_table_gap_list_is_empty() {
+    assert!(
+        HELP_TABLE_WHITELIST.is_empty(),
+        "help-table gaps reopened: {:?}",
+        HELP_TABLE_WHITELIST
+    );
+    for name in [
+        "documentation",
+        "set-documentation",
+        "update-class",
+        "deflayer",
+        "with-layers",
+        "without-layers",
+        "defassembly",
+        "zio--assembly-frame",
+    ] {
+        assert!(
+            SPECIAL_FORMS.iter().any(|info| info.name == name),
+            "{name:?} must carry a help row"
         );
     }
 }

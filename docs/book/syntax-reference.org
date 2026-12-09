@@ -121,7 +121,7 @@ values  multiple-value-bind  multiple-value-list  nth-value  multiple-value-call
 perform  handle  handler  %with-extent  defassembly  zio--assembly-frame
 #+END_SRC
 
-其中 =call-cc=​、=dynamic-wind=​、=perform=​、=handle=​、=handler=​（ADR-088）与 =%with-extent=​ 只在指令 VM（编译路径）可用，AST 面按 ADR-021／ADR-043／ADR-088 类型化拒绝而非提供第二套语义。=defassembly=​ 与内部头 =zio--assembly-frame=​（ADR-089 §2.3 Assembly 轨道）同样只在指令 VM 可用、AST 面类型化拒绝：=defassembly=​ 是编译面 assembly 声明单元，=zio--assembly-frame=​ 是 stdlib =with-assembly=​ 宏安装的内部帧头，不供程序直接书写。二者与 =update-class=​、=deflayer=​／=with-layers=​／=without-layers=​ 及 =documentation=​／=set-documentation=​ 同属「有派发、帮助行暂缺」的机制面白名单（=langs/core/tests/core_special_forms_contract.rs=​ 钉住）。=deflayer=​／=with-layers=​／=without-layers=​ 是 ADR-089 决定 2 动态 Layer 轨道的特殊形式，三个执行面一致。保留名清单与实现表同步维护：改表必改本节。
+其中 =call-cc=、=dynamic-wind=、=perform=、=handle=、=handler=（ADR-088）与 =%with-extent= 只在指令 VM（编译路径）可用，AST 面按 ADR-021／ADR-043／ADR-088 类型化拒绝而非提供第二套语义。=defassembly= 与内部头 =zio--assembly-frame=（ADR-089 §2.3 Assembly 轨道）同样只在指令 VM 可用、AST 面类型化拒绝：=defassembly= 是编译面 assembly 声明单元，=zio--assembly-frame= 是 stdlib =with-assembly= 宏安装的内部帧头，不供程序直接书写。=deflayer=／=with-layers=／=without-layers= 是 ADR-089 决定 2 动态 Layer 轨道的特殊形式，三个执行面一致。全部 63 个注册臂在 =SPECIAL_FORMS= 帮助表中逐名有行——帮助表与派发表共用同一名字集，缺口表为空（=langs/core/tests/core_special_forms_contract.rs= 钉住）；其中 =update-class=、=deflayer=／=with-layers=／=without-layers=、=documentation=／=set-documentation= 与 =defassembly=／=zio--assembly-frame= 的帮助行如实标注为机制面（后者标为内部帧头），不冒充普通用户特性。保留名清单与实现表同步维护：改表必改本节。
 
 * 4. quote 与 quasiquote
 

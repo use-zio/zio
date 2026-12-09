@@ -12,10 +12,12 @@
   同样的 63 名清单固定在
   `langs/core/tests/core_special_forms_contract.rs::DISPATCH_ARMS`（新增/删除臂
   会失败），因此该测试是审计的权威镜像。
-- **帮助表缺口**：`core_special_forms_contract.rs::HELP_TABLE_WHITELIST` 记录
-  8 个「有派发、无帮助行」的机制面名字：`documentation`、`set-documentation`、
-  `update-class`、`deflayer`、`with-layers`、`without-layers`、`defassembly`、
-  `zio--assembly-frame`。
+- **帮助表缺口**：已清零。`core_special_forms_contract.rs::HELP_TABLE_WHITELIST`
+  现在是空表，并由 `the_help_table_gap_list_is_empty` 钉住；63 个注册臂
+  在 `langs/core/src/builtins/query.rs::SPECIAL_FORMS` 中逐名有行。此前记录
+  的 8 个「有派发、无帮助行」机制面名字（`documentation`、
+  `set-documentation`、`update-class`、`deflayer`、`with-layers`、
+  `without-layers`、`defassembly`、`zio--assembly-frame`）已补行。
 - **文档里的三个数字互相不一致**：
   - `docs/plan/status.md` 写 **67**：`tools/zio/project-status.zio`
     的 `count-special-forms` 统计「行首引号 + `" =>`」的行，把
@@ -96,8 +98,8 @@
 | `defparameter` | R-EVAL-10 | 速查 §3；参考 §绑定 | `special/bindings.rs::do_defparameter` | implemented+documented |
 | `defconstant` | R-EVAL-10 | 速查 §3；参考 §绑定 | `special/bindings.rs::do_defconstant` | implemented+documented |
 | `function` | R-EVAL-13 | 速查 §3；参考 §绑定 | `special/bindings.rs::do_function` | canonical |
-| `documentation` | R-ZOS-09；ADR-080 | 参考 §查询与帮助；章 1 文档注释 | `special/doc_forms.rs::do_documentation` | implemented+documented（帮助表缺行，白名单登记） |
-| `set-documentation` | R-ZOS-09；ADR-080 | 参考 §查询与帮助 | `special/doc_forms.rs::do_set_documentation` | implemented+documented（帮助表缺行） |
+| `documentation` | R-ZOS-09；ADR-080 | 参考 §查询与帮助；章 1 文档注释 | `special/doc_forms.rs::do_documentation` | implemented+documented（已有帮助行） |
+| `set-documentation` | R-ZOS-09；ADR-080 | 参考 §查询与帮助 | `special/doc_forms.rs::do_set_documentation` | implemented+documented（已有帮助行） |
 | `fn` | R-EVAL-11 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_fn`；`special/patterns.rs::expand_fn_params` | canonical |
 | `lambda` | R-EVAL-11；ADR-044 | 速查 §3／§5；参考 §函数 | 同 `fn`（`special/mod.rs` 直接复用 `do_fn`） | duplicate（`fn` 的永久同义拼写；ADR-087 目标迁 `zio/shape/cl`） |
 | `defmacro` | R-MACR-01／06 | 速查 §6；参考 §宏 | `special/bindings.rs::do_defmacro`；`macros.rs` | canonical |
@@ -154,7 +156,7 @@
 | 形式 | 规范条款 | 书中位置 | 实现锚点 | 状态 |
 |---|---|---|---|---|
 | `defclass` | R-ZOS-01／06／10 | 速查 §8；参考 §ZOS；章 5 | `special/zos_forms.rs::do_defclass` | implemented+documented（ADR-087 目标迁宏） |
-| `update-class` | R-ZOS-06／10 | 速查 §8；参考 §ZOS；章 5 §5.3 | `special/zos_forms.rs::do_update_class` | implemented+documented（帮助表缺行） |
+| `update-class` | R-ZOS-06／10 | 速查 §8；参考 §ZOS；章 5 §5.3 | `special/zos_forms.rs::do_update_class` | implemented+documented（已有帮助行） |
 | `defgeneric` | R-ZOS-03 | 速查 §8；参考 §ZOS | `special/zos_forms.rs::do_defgeneric` | implemented+documented（目标迁宏） |
 | `defmethod` | R-ZOS-03／07 | 速查 §8；参考 §ZOS | `special/zos_forms.rs::do_defmethod` | implemented+documented（目标迁宏） |
 | `call-next-method` | R-ZOS-03 | 速查 §8；参考 §ZOS | `special/zos_forms.rs::do_call_next_method` | implemented+documented（目标迁宏） |
@@ -164,11 +166,11 @@
 
 | 形式 | 规范条款 | 书中位置 | 实现锚点 | 状态 |
 |---|---|---|---|---|
-| `deflayer` | R-ZOS-10；ADR-089 §2 | 速查 §3.1 名单；章 5 §5.4 | `special/layer_forms.rs::do_deflayer` | implemented+documented（帮助表缺行；不在 18 名单，去向开放） |
-| `with-layers` | R-ZOS-10；ADR-089 §2 | 速查 §3.1 名单；章 5 §5.4 | `special/layer_forms.rs::do_with_layers` | implemented+documented（帮助表缺行） |
-| `without-layers` | R-ZOS-10；ADR-089 §2 | 速查 §3.1 名单；章 5 §5.4 | `special/layer_forms.rs::do_without_layers` | implemented+documented（帮助表缺行） |
-| `defassembly` | R-ZOS-10；ADR-089 §2.3 | 速查 §3.1 名单；章 5 §5.4；章 6 | `special/mod.rs`（VM-only 臂）；`vm/assembly.rs` | implemented+documented（仅指令 VM；帮助表缺行） |
-| `zio--assembly-frame` | R-ZOS-10；ADR-089 §2.3 | 速查 §3.1 名单；章 5 | `special/mod.rs`（VM-only 臂）；`assets/std/core.zio::with-assembly` 生成 | implemented+documented（内部头，不供直接书写；帮助表缺行） |
+| `deflayer` | R-ZOS-10；ADR-089 §2 | 速查 §3.1 名单；章 5 §5.4 | `special/layer_forms.rs::do_deflayer` | implemented+documented（已有帮助行；不在 18 名单，去向开放） |
+| `with-layers` | R-ZOS-10；ADR-089 §2 | 速查 §3.1 名单；章 5 §5.4 | `special/layer_forms.rs::do_with_layers` | implemented+documented（已有帮助行） |
+| `without-layers` | R-ZOS-10；ADR-089 §2 | 速查 §3.1 名单；章 5 §5.4 | `special/layer_forms.rs::do_without_layers` | implemented+documented（已有帮助行） |
+| `defassembly` | R-ZOS-10；ADR-089 §2.3 | 速查 §3.1 名单；章 5 §5.4；章 6 | `special/mod.rs`（VM-only 臂）；`vm/assembly.rs` | implemented+documented（仅指令 VM；已有帮助行，标注为编译面机制面） |
+| `zio--assembly-frame` | R-ZOS-10；ADR-089 §2.3 | 速查 §3.1 名单；章 5 | `special/mod.rs`（VM-only 臂）；`assets/std/core.zio::with-assembly` 生成 | implemented+documented（内部头，不供直接书写；已有帮助行，标注为内部帧头） |
 
 ### 2.8 条件、重启与清理
 

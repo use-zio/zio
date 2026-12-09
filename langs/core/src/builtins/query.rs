@@ -134,6 +134,16 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(defparameter name value) — 总是求值 value 并（重）绑定 name，返回 value。",
     },
     SpecialFormInfo {
+        name: "documentation",
+        signature: "x",
+        doc: "(documentation x) — ADR-080 文档读取面（机制面）：x 是符号时按 Lisp-2 顺序按名读取（函数槽优先、值槽回退），是表达式时求值后从该值读取；缺失或未剥离一律返回 nil，不区分「没有」与「未知」。读取文档不执行目标函数、宏、getter 或 printer。",
+    },
+    SpecialFormInfo {
+        name: "set-documentation",
+        signature: "x doc",
+        doc: "(set-documentation x doc) — ADR-080 文档写入面（机制面）：doc 求值后必须是字符串，x 的寻址规则同 documentation（符号按名、表达式取值）；值自身带 doc 槽时（函数、宏、泛型函数、类）文档落在值上，否则落在绑定的旁表。返回写入的字符串。",
+    },
+    SpecialFormInfo {
         name: "defconstant",
         signature: "name value",
         doc: "(defconstant name value) — 绑定按约定不可变的全局 name；与既有不同值的重定义是类型化拒绝，相同值幂等返回。",
@@ -224,6 +234,11 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(defclass name superclass? slots) — 定义 ZOS 类：superclass 是符号、nil 或父类列表；slots 形如 ((slot :initarg k :accessor acc)...)；类经 C3 线性化并以类实例形式绑定到 name。",
     },
     SpecialFormInfo {
+        name: "update-class",
+        signature: "name supers slots migrations",
+        doc: "(update-class name supers slots migrations) — ADR-068 事务式类重定义：supers 是父类名列表、slots 是槽定义列表、migrations 是「槽名 → 迁移函数」的映射（迁移函数形如 (fn (old) new-value)，old 是旧实例的槽位 keyword Map）；与已提交版本求差后，不兼容变更缺迁移函数即事务拒绝、旧版本原样生效，提交原子切换版本指针；既有实例在首次触达时惰性迁移，在途调用按解析时的版本钉帧。",
+    },
+    SpecialFormInfo {
         name: "defgeneric",
         signature: "name lambda-list",
         doc: "(defgeneric name lambda-list) — 声明泛型函数（lambda-list 形如 (x y)），绑定到值命名空间并返回 nil。",
@@ -232,6 +247,21 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "defmethod",
         signature: "name qualifier? specializers body...",
         doc: "(defmethod name qualifier? specializers body...) — 向泛型函数添加方法：qualifier 为 :before/:after/:around（省略即主方法）；specializers 形如 (x (y TypeName))，裸符号为 T 特化；泛型未找到是错误。",
+    },
+    SpecialFormInfo {
+        name: "deflayer",
+        signature: "name superlayers?",
+        doc: "(deflayer name superlayers?) — ADR-089 决定 2 轨道 B 动态 Layer 面：声明一等层并绑定到值命名空间（层按名引用，不可调用）；superlayers 是父层名列表，在声明时解析；同名重定义铸出新的层身份——方法挂在身份上，从不挂在名字上。",
+    },
+    SpecialFormInfo {
+        name: "with-layers",
+        signature: "layers body...",
+        doc: "(with-layers layers body...) — ADR-089 决定 2 轨道 B：在 body 的动态范围内激活 layers（层列表按源序求值，每个元素必须是层值；后列优先，等价于嵌套）；离开该形式（含错误传播与 restart 转移）时层帧全部弹出。",
+    },
+    SpecialFormInfo {
+        name: "without-layers",
+        signature: "layers body...",
+        doc: "(without-layers layers body...) — ADR-089 决定 2 轨道 B：在 body 的动态范围内把 layers 从继承链中屏蔽（等价的 (without-layers :all body...) 屏蔽一切外链继承层，内部新激活的层仍叠在清空后的基座上）；离开该形式时屏蔽帧还原。",
     },
     SpecialFormInfo {
         name: "call-next-method",
@@ -317,6 +347,16 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "handler",
         signature: "clauses...",
         doc: "(handler clause...) — 构造一等处理器值（ADR-088 §1）：构造时依书写序在构造点词法环境求值各 op-expr 一次，记录子句闭包；结果为单 thunk 闭包，(with-handler h thunk) 或 (funcall h thunk) 安装并调用，可复用。子句形如 (op-expr params body...)，局部函数槽 resume 恢复，#'resume 取一等续体句柄；&result/&else 元子句与 (handle ...) 共用同一子句面与分派语义。仅指令 VM 支持，AST 求值器拒绝。",
+    },
+    SpecialFormInfo {
+        name: "defassembly",
+        signature: "name clauses...",
+        doc: "(defassembly name clauses...) — ADR-089 §2.3 装配单元声明（编译面机制面，不是一般用户特性）：name 是符号，clauses 是 (:syntax …)／(:tags …)／(:layers …)／(:handlers …) 子句，每个子句至多一次；tag 处理器在定义单元捕获、层与一等 handler 在定义作用域求值一次，离开装配体即还原。声明单元是带身份的不可伪造对象。",
+    },
+    SpecialFormInfo {
+        name: "zio--assembly-frame",
+        signature: "assemblies body...",
+        doc: "(zio--assembly-frame assemblies body...) — ADR-089 §2.3 内部帧头（编译面机制面）：由 stdlib with-assembly 宏展开生成，程序不直接书写；它在同一词法与动态作用域内按序装入 assemblies 的各条轨道（tag 展开、动态层、一等 handler），离开即卸载并还原词法语法。仅指令 VM 支持，AST 求值器拒绝。",
     },
 ];
 
