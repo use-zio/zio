@@ -86,9 +86,11 @@ pub fn read_with_source(input: &str, source_id: SourceId) -> Result<Sexp, Reader
 pub fn read_program(input: &str) -> Result<Vec<Sexp>, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
+    let line_starts = crate::span::line_starts_of(input);
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0, false)?;
+        let (sexp, _) =
+            read_from_tokens_inner(&mut tokens, SourceId::NONE, input, &line_starts, 0, false)?;
         results.push(strip_spans(sexp));
     }
     Ok(results)
@@ -115,9 +117,11 @@ fn read_located_program(
 ) -> Result<Vec<Sexp>, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
+    let line_starts = crate::span::line_starts_of(input);
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0, package_refs)?;
+        let (sexp, _) =
+            read_from_tokens_inner(&mut tokens, source_id, input, &line_starts, 0, package_refs)?;
         results.push(sexp);
     }
     Ok(results)
@@ -192,13 +196,25 @@ fn read_from_tokens(
     depth: usize,
     package_refs: bool,
 ) -> Result<(Sexp, bool), ReaderError> {
+    let line_starts = crate::span::line_starts_of(input);
+    read_from_tokens_inner(tokens, source_id, input, &line_starts, depth, package_refs)
+}
+
+fn read_from_tokens_inner(
+    tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>,
+    source_id: SourceId,
+    input: &str,
+    line_starts: &[BytePos],
+    depth: usize,
+    package_refs: bool,
+) -> Result<(Sexp, bool), ReaderError> {
     if depth > MAX_NESTING {
         return Err(ReaderError::NestingTooDeep(MAX_NESTING));
     }
     let mut stack: Vec<ListFrame> = Vec::new();
 
-    // Precompute line starts once so every span gets a real line/column.
-    let line_starts = crate::span::line_starts_of(input);
+    // Line starts are computed once per top-level read and threaded
+    // through every recursion; a span never rescans the source.
     let span_of = |start: BytePos, end: BytePos| {
         let (line, col) = crate::span::line_col_of(input, &line_starts, start.0);
         Span {
@@ -224,8 +240,14 @@ fn read_from_tokens(
                     return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                 }
                 // Reader macro: 'x → (quote x)
-                let (inner, _) =
-                    read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                let (inner, _) = read_from_tokens_inner(
+                    tokens,
+                    source_id,
+                    input,
+                    line_starts,
+                    depth + 1,
+                    package_refs,
+                )?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
@@ -251,8 +273,14 @@ fn read_from_tokens(
                     "," => "unquote",
                     _ => "unquote-splicing",
                 };
-                let (inner, _) =
-                    read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                let (inner, _) = read_from_tokens_inner(
+                    tokens,
+                    source_id,
+                    input,
+                    line_starts,
+                    depth + 1,
+                    package_refs,
+                )?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol(form.into(), Some(span_of(start, start)));
@@ -286,10 +314,11 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) = read_from_tokens(
+                                    let (inner, _) = read_from_tokens_inner(
                                         tokens,
                                         source_id,
                                         input,
+                                        line_starts,
                                         depth + 1,
                                         package_refs,
                                     )?;
@@ -322,10 +351,11 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) = read_from_tokens(
+                                    let (inner, _) = read_from_tokens_inner(
                                         tokens,
                                         source_id,
                                         input,
+                                        line_starts,
                                         depth + 1,
                                         package_refs,
                                     )?;
@@ -350,8 +380,14 @@ fn read_from_tokens(
                         {
                             return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                         }
-                        let (inner, _) =
-                            read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                        let (inner, _) = read_from_tokens_inner(
+                            tokens,
+                            source_id,
+                            input,
+                            line_starts,
+                            depth + 1,
+                            package_refs,
+                        )?;
                         let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                         let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                         // ADR-044: #' reads as (function expr) — the
@@ -420,10 +456,11 @@ fn read_from_tokens(
                                         )
                                         .at(span_of(start, end)));
                                     }
-                                    let (inner, _) = read_from_tokens(
+                                    let (inner, _) = read_from_tokens_inner(
                                         tokens,
                                         source_id,
                                         input,
+                                        line_starts,
                                         depth + 1,
                                         package_refs,
                                     )?;
