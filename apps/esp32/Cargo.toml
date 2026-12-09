@@ -1,0 +1,44 @@
+[package]
+name = "zio-esp32"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Zio ESP32-C3 firmware: boots the language core on the device and evaluates a program"
+
+# The firmware app is deliberately OUT of the default workspace: it is a
+# tier-3 `riscv32imc-esp-espidf` target that needs `-Zbuild-std` and an
+# installed ESP-IDF SDK, neither of which the host gates can assume. It
+# declares its own `[workspace]` below and builds with its own lockfile
+# and its own CARGO_TARGET_DIR.
+[workspace]
+
+[[bin]]
+name = "zio-esp32"
+harness = false
+
+[dependencies]
+# The language core, path-pinned to the repo copy. This is the ONE
+# dependency that carries the language semantics into the firmware.
+zio-core = { path = "../../langs/core" }
+# ESP-IDF bindings. `critical-section` gives portable-atomic (used by
+# zio-core on riscv32imc, which has no A extension and therefore no
+# std AtomicU64) a real implementation instead of the portable-atomic
+# fallback.
+esp-idf-svc = { version = "0.54", features = ["critical-section"] }
+
+[build-dependencies]
+# The `espidf` feature is what makes `embuild::espidf::sysenv` exist:
+# `build.rs` needs it to re-emit `esp-idf-sys`'s cfg/include/link
+# metadata for this crate.
+embuild = { version = "0.33.7", features = ["espidf"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = "z"

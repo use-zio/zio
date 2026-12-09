@@ -11,7 +11,7 @@
 | **native host**（Linux x86_64/aarch64、macOS aarch64） | 预编译 std，stable 工具链 | 全部（reader/求值/VM/字节码/ZOS/模块/错误） | `host/`、`proc/`、`py/`（sidecar）、`rs/`、native QuickJS `js/`，按 [CapabilitySet](../design/spec/14-profiles.org) 授权 | host：真实文件/进程/网络，经 CLI 或嵌入方授权（R-FFI-05/06） | `just check`、`just test`；发行形态 `zio build --target native`（R-PROF-03） |
 | **browser** `wasm32-unknown-unknown` | `rustup target add wasm32-unknown-unknown`，`--features wasm` | 同上（同一 crates 源，无第二套语义） | `js/` 浏览器族（`js-sys`/`web-sys`，globalThis 直通）；`host/`、`proc/`、`py/`、native QuickJS 缺席（R-PROF-04） | browser：内存 `IoHost`，无宿主文件系统；DOM/事件面经 `js/` | `just build-wasm`、`just test-wasm`；`zio build --target browser`（A01） |
 | **wasi** `wasm32-wasip1` | `rustup target add wasm32-wasip1` | 同上 | **无**适配器：WASI-imports-only，browser-only 头符号（`js/eval`、`globalThis` 等）构建期拒绝（R-PROF-04） | wasi：仅 WASI imports；preopen **且** `--grant` 才可读写 | `cargo build -p zio-wasi --target wasm32-wasip1 --release`；`zio build --target wasm-wasi` 产出单 `.wasm`（A02） |
-| **esp32** `riscv32imc-esp-espidf` | tier-3 目标：nightly + `rust-src` + `-Zbuild-std`，riscv32-esp-elf 工具链与 `ldproxy`；elf/上板另需 ESP-IDF SDK | 核心面按定义可编译（`zio-core` rlib）；**无实跑证据** | **无**：无 `host/`、`proc/`、`py/`、`js/`、无 stdlib 自举编译器（精简 profile，ADR-076 决定 2） | firmware：无 std 适配器；IO 必须由嵌入应用提供 `IoHost`（今天未接线） | 见 §4 的编译门；不产生 elf/QEMU/上板判据 |
+| **esp32** `riscv32imc-esp-espidf` | tier-3 目标：nightly + `rust-src` + `-Zbuild-std`，riscv32-esp-elf 工具链与 `ldproxy`；elf/上板另需 ESP-IDF SDK | 核心面按定义可编译（`zio-core` rlib）；**QEMU 上已用最小 AST 上下文求值固定程序** | **无**：无 `host/`、`proc/`、`py/`、`js/`、无 stdlib 自举编译器（精简 profile，ADR-076 决定 2） | firmware：无 std 适配器；IO 由嵌入应用提供 `IoHost`；当前示例走默认 `StdIoHost` | 见 §4 的编译门与 QEMU 记录；**无实板判据，不宣称已支持硬件** |
 
 矩阵的「语言核心面」一列是**同一份源码**，不是四份实现：reader、值域、求值器、字节码 VM、ZOS 与错误形状由全仓合同套件钉住（[特性矩阵](feature-matrix.md)），目标差异只在依赖、cfg 分支与可选适配器上。
 
@@ -19,9 +19,9 @@
 
 | 层 | 内容 | 存在于哪些目标 | 纪律 |
 | --- | --- | --- | --- |
-| 核心（standard/core） | reader、值域与数值塔、求值器、字节码 VM、ZOS、模块、错误/条件 | 四目标全有（espidf 仅编译） | 语义面唯一，实现锚点与合同见[特性矩阵](feature-matrix.md)；目标差异不得改变可观察语义（ADR-077 条文 1） |
+| 核心（standard/core） | reader、值域与数值塔、求值器、字节码 VM、ZOS、模块、错误/条件 | 四目标全有（espidf 为最小 AST 运行面） | 语义面唯一，实现锚点与合同见[特性矩阵](feature-matrix.md)；目标差异不得改变可观察语义（ADR-077 条文 1） |
 | 可选适配器 | `host/`（宿主平台/张量）、`proc/`（子进程）、`py/`（Python sidecar）、`js/`（浏览器族 + native QuickJS）、`rs/` 回调面 | 只有 native host 全量；browser 仅 `js/`；wasi/espidf 无 | 适配器 crate 不进入核心依赖；缺席以类型化错误呈现（R-PROF-05），构建期可判的差异在构建期拒绝 |
-| 能力与预算 | CapabilitySet 六位 + fuel/duration/output/depth 四类预算 | 四目标同一集合（espidf 目前只编译） | R-PROF-01；宿主永不自授权 |
+| 能力与预算 | CapabilitySet 六位 + fuel/duration/output/depth 四类预算 | 四目标同一集合（espidf 已在 QEMU 设 fuel/depth） | R-PROF-01；宿主永不自授权 |
 
 适配器的归属是 crate 边界而不是语言开关：`contribs/native/host`、`contribs/native/proc`、`contribs/native/py`、`contribs/native/js` 各自在 `Cargo.toml` 里声明自己能构建的目标；`zio-core` 不依赖其中任何一个。
 
@@ -34,7 +34,7 @@
 | wasi | WASI imports | preopen 目录 **且** `--grant` | WASI socket 面（如提供） | WASI 模块读不到自身，payload 必须编译进模块（R-PROF-03） |
 | firmware（espidf） | 嵌入应用自备 | — | — | 本仓库今天不提供适配器；无适配器即无 IO 语言面，不是「降级成空实现」 |
 
-## 4. ESP32 编译门（compile-only）
+## 4. ESP32 编译门与 QEMU 运行
 
 补丁面（均已落地在本仓库）：
 
@@ -60,9 +60,26 @@ PATH="$HOME/.cargo/bin:$RISCV32_ESP_ELF/bin:$PATH" \
 
 **已知硬件限制（不是已测结论，是待测边界）**：
 
-- ESP32-C3 无 PSRAM：按 ADR-076 决定 2 走「只加载 stdlib、不含自举编译器」的精简 profile；动态求值必须靠显式 `depth` 上限，不能在板子上依赖栈段增长。
-- 堆余量/碎片、Flash 占用、计时与 HID 均**未测**：debug rlib 约 54MB 带 debuginfo，release + `opt-level="z"` + `panic_abort` 的链接尺寸预估 1–2MB 量级，只是预估。带 PSRAM 的 S3+N8R8 是堆余量验证目标，不是已验收目标。
-- 未完成：elf 链接（需 ESP-IDF SDK）、QEMU、实板运行。在任一项留下记录前，本仓库不宣称 ESP32 支持、不宣称硬实时、不宣称 MCU 上自举。
+- ESP32-C3 无 PSRAM：按 ADR-076 决定 2 的精简 profile，QEMU 实测通用堆约 198 KiB；完整 `language_context`（stdlib + 自举编译器）启动时分配 196,608 字节失败。板载运行必须走最小 AST 上下文，或换带 PSRAM 的板。
+- 堆余量/碎片、Flash 占用、计时与 HID 均**未在实板测**：debug rlib 约 63 MB 带 debuginfo；release + `opt-level="z"` + `panic_abort` 的 QEMU 镜像约 1.3 MB app bin，放在 2.9 MB factory 分区。
+- 未完成：实板 flash/运行。下面的 QEMU 记录不是硬件支持声明，也不宣称硬实时或 MCU 上自举。
+
+### 4.1 QEMU 实跑记录（2026-12-09）
+
+镜像 [`apps/esp32`](../../apps/esp32) 用 ESP-IDF 5.5、nightly `rust-src`、`riscv32-esp-elf` 16.2 构建，QEMU 为 Espressif `qemu-system-riscv32`（`-M esp32c3`）。构建/镜像步骤见 [`apps/esp32/README.md`](../../apps/esp32/README.md)。
+
+实测启动日志（4 MB flash、`partitions.csv` 的 2.9 MB factory 分区）：
+
+```
+ZIO-ESP32 boot
+3
+ZIO-ESP32 result: nil
+ZIO-ESP32 ok
+```
+
+- `zio-core` 交叉编译 rlib 成功（`tar` 在 espidf 上被 target-gate 掉，因为 `tar`→`filetime` 需要 newlib 没有的 `utimensat`）。
+- 镜像使用 `EvalContext` + `builtins::setup_env` 求值固定程序，不加载 stdlib/编译器；求值放在独立 32 KiB 栈任务中。ESP-IDF main task 默认 3,584 字节栈不足以承载 AST 求值器。
+- 这是 QEMU 仿真证据，不是实板证据；实板仍需 `espflash`/串口记录。
 
 ## 5. 产物分层：核心 vs 工具
 
@@ -82,3 +99,4 @@ PATH="$HOME/.cargo/bin:$RISCV32_ESP_ELF/bin:$PATH" \
 | browser | `just build-wasm`、`just test-wasm` | 产物版本身份一致 |
 | wasi | `cargo build -p zio-wasi --target wasm32-wasip1 --release` | 退出码 0 |
 | ESP32 编译门 | §4 命令 + `cargo tree` 判据 | rlib 产出且无 `stacker`/`std AtomicU64` |
+| ESP32 QEMU | [`apps/esp32/README.md`](../../apps/esp32/README.md) 的构建/镜像/QEMU 命令 | 串口出现 `ZIO-ESP32 boot` 与 `3`；实板另计 |

@@ -129,3 +129,36 @@ ldproxy 只有在 esp-idf-sys 的 build 脚本注入 `--ldproxy-linker` 参数�
 - 仓库零改动：`git status` 的 220 个脏文件全部是 2026-11-26（昨天）已存在的他人改动，本会话（今日 13:33 起）对仓库无任何写入；无 git 操作。
 - 写入范围：/tmp/esp32-m1（工作区+产物）、~/.cargo（ldproxy 已存在未动）、~/.rustup（rust-src 组件在上一轮已装；本轮只打了 3 个 std 源文件补丁 + 恢复原样的 lock，重装 nightly 即回滚）。
 - 下载量：155MB（GCC）+ 少量 crates；未超 500MB 门槛。
+
+## 2026-12-09 续：ELF 与 QEMU 启动
+
+里程碑 A 的「只差 ESP-IDF」已补齐。ESP-IDF v5.5、nightly `rust-src`、
+riscv32-esp-elf 16.2 与 Espressif QEMU 安装后，仓库内新增
+[`apps/esp32`](../../../apps/esp32)，不再依赖旧 `/tmp` 骨架：
+
+- `zio-core` debug rlib：63 MB（含 debuginfo），`riscv32imc-esp-espidf`。
+- `apps/esp32` release ELF：约 2.4 MB；`esptool.py elf2image` app bin 约
+  1.3 MB，放入 4 MB flash 的 2.9 MB factory 分区。
+- QEMU 命令：
+  `qemu-system-riscv32 -M esp32c3 -nographic -drive file=<flash.bin>,if=mtd,format=raw`。
+- 实测串口：
+
+```
+ZIO-ESP32 boot
+3
+ZIO-ESP32 result: nil
+ZIO-ESP32 ok
+```
+
+关键运行期发现：
+
+1. 完整 `bootstrap::language_context` 在 C3 约 198 KiB 通用堆上分配
+   196,608 字节失败；改为 `EvalContext` + `builtins::setup_env` 的最小
+   AST 上下文，不加载 stdlib/编译器，固定程序可完成求值。
+2. ESP-IDF main task 默认 3,584 字节栈承载不了 AST 求值器；示例把求值
+   放到独立 32 KiB 栈任务，主任务只保留串口与 keep-alive。
+3. `tar` 在 espidf 上被 target-gate 掉：`tar` 依赖 `filetime`，后者调用
+   newlib 没有的 `utimensat`；固件不需要打包面。
+
+这是 QEMU 仿真证据，不是实板证据。仍需 ESP32-C3（4 MB flash）实板
+`espflash`/串口记录；带 PSRAM 的 S3 是完整 context 的后续验证目标。

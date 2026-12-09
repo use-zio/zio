@@ -269,6 +269,31 @@ console，Node live 4/4。终态两探针确认 `&once` 原样与旧差异相同
 
 **版本基线**：全仓版本重置为 `0.0.1`，`tools/bump-version.sh --check` 纳入 `check`/`ci`/`release` 门禁；普通 MR 禁止改版本，只有 release MR 可用 bump 脚本同步全部副本，并须更新 CHANGELOG、重建 WASM、通过 `just version-check` 与 `just verify release`。
 
+## 语法帮助表、reader 热路径与 ESP32 QEMU（2026-12-09）
+
+**语法帮助表清零**：`documentation`、`set-documentation`、`update-class`、
+`deflayer`、`with-layers`、`without-layers`、`defassembly`、
+`zio--assembly-frame` 八个机制面补入 `SPECIAL_FORMS`；`HELP_TABLE_WHITELIST`
+清空并由 `the_help_table_gap_list_is_empty` 钉住。63 个注册臂与帮助表同集。
+实跑：`core_special_forms` 7/7、`query_contract` 28/28，新增真实
+`describe-symbol`/`help`/`apropos` 路径合同；`just test-org-syntax` 23/23；
+`tools/project-status.sh --check` 通过。
+
+**reader 热路径**：`line_starts` 从每个递归 `read_from_tokens` 重新扫描改为
+每个顶层程序计算一次并沿递归传递；`span_of` 使用同一份切片。reader 单元
+32/32、reader/lexer/span 定向合同 41/41 通过。同机 pin 核、各 10 样本的
+`vm_compile` 对照：`sum_loop_unit` 6.764→6.640 ms（约 −1.9%），
+`recursion_unit` 21.908→21.311 ms（约 −2.7%）；主机有并发负载，不宣称
+更大倍率。
+
+**ESP32 QEMU**：新增 [`apps/esp32`](../../apps/esp32)，用 ESP-IDF 5.5、
+nightly `rust-src`、riscv32-esp-elf 16.2 构建，QEMU `esp32c3` 实跑输出
+`ZIO-ESP32 boot` / `3` / `ZIO-ESP32 result: nil` / `ZIO-ESP32 ok`。完整
+`language_context` 在 C3 约 198 KiB 堆上分配 196,608 字节失败，故固件用
+`EvalContext` + 核心 builtins 的最小 AST 面；求值放独立 32 KiB 栈任务。
+这是仿真证据，不是实板支持声明。`tar` 在 espidf 上 target-gate（其
+`filetime` 依赖需要 newlib 没有的 `utimensat`）。
+
 ## 工作纪律
 
 行为改动合同先行（红 → 绿）；验收命令、退出码与未测范围如实记录；五门验收纪律见 [AGENTS.md](../../AGENTS.md)。

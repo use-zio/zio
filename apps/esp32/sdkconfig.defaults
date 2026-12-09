@@ -1,0 +1,26 @@
+# ESP-IDF defaults for the Zio ESP32-C3 firmware.
+#
+# Two measured facts drive this file:
+#
+# 1. The release firmware image (Rust ELF -> ESP32-C3 app image) is
+#    ~1.29 MB. The ESP-IDF default `partitions_singleapp.csv` gives the
+#    `factory` app partition only 1 MB, and the bootloader then refuses
+#    the image with "Image length 1315296 doesn't fit in partition
+#    length 1048576". `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE`
+#    selects the built-in `partitions_singleapp_large.csv`, whose
+#    `factory` partition is 1500K — enough for the measured image.
+#    The built-in table is used rather than a custom CSV because the
+#    ESP-IDF resolves a custom CSV name against the IDF project
+#    directory (the `esp-idf-sys` build output directory), not against
+#    this crate.
+# 2. The app partition at 0x10000 plus 1500K needs more than a 2 MB
+#    flash, so the device is declared as 4 MB — the common ESP32-C3
+#    module size.
+#
+# `CONFIG_ESPTOOLPY_FLASHMODE_DIO` matches the SPI mode the ESP-IDF
+# bootloader itself selects for ESP32-C3 (QEMU's log: "mode:DIO").
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
