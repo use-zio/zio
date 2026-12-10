@@ -159,6 +159,10 @@ path = "tests/host_io_contract.rs"
  name = "prelude_scope_contract"
 path = "tests/prelude_scope_contract.rs"
 
+[[test]]
+name = "prelude_artifact"
+path = "tests/prelude_artifact.rs"
+
 
 
 [[bench]]

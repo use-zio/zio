@@ -38,16 +38,38 @@ pub fn install(ctx: &EvalContext) -> Result<(), EvalError> {
     let wire: crate::vm::WireModule = serde_json::from_str(crate::core_artifact_wire())
         .map_err(|error| EvalError::custom(format!("core prelude wire: {error}")))?;
     let mut artifact = crate::vm::ModuleArtifact::from_wire(&wire)?;
-    // Definition-site provenance binds ONCE here (span decode runs the
-    // in-process Rust reader, never a second hidden parse of the source),
-    // and the registration is marked engine-shipped stdlib so the
-    // FIX-LIB-2 gate keeps re-attributing stdlib frames to the real
-    // caller — the CLI's hidden source frames survive the artifact swap.
-    // Bound up front, the VM's eager per-entry provenance bind reuses
-    // this registration instead of paying it per call.
+    // Definition-site provenance binds ONCE here, and the registration is
+    // marked engine-shipped stdlib so the FIX-LIB-2 gate keeps
+    // re-attributing stdlib frames to the real caller — the CLI's hidden
+    // source frames survive the artifact swap. Bound up front, the VM's
+    // eager per-entry provenance bind reuses this registration instead of
+    // paying it per call.
+    //
+    // The install deliberately does NOT decode the span table. Decoding
+    // runs the Rust reader over the full embedded `core.zio` text on
+    // every process — measured 7.2 ms of a 16.5 ms install, the dominant
+    // cold-start cost of the swap — for a table no runtime path reads:
+    // error attribution filters stdlib frames before any span lookup
+    // (`engine::attach_instruction_span` receives the prelude's source id
+    // stripped by FIX-LIB-2), and core.zio compiles no `signal` form, so
+    // `span_at` is unreachable for it. `stdlib_span_contract` pins the
+    // intent: stdlib internals never claim a span. Seeding the OnceCell
+    // empty keeps that fail-closed — later binds skip the decode, and any
+    // span lookup for a stdlib frame resolves to no span, exactly what
+    // the filter mandates — while the registration itself (the id the
+    // embedded-span remap and per-entry binds reuse) stays real.
     if let Some(source) = &artifact.source {
-        let id = source.bind(&artifact.name, ctx)?;
-        ctx.source_map().mark_stdlib(id);
+        let source_map = ctx.source_map();
+        let id = source_map.register(artifact.name.clone(), source.text.clone());
+        source_map.mark_stdlib(id);
+        // Prime the provenance's registration list: the VM's per-entry
+        // bind finds this map already registered and reuses the id —
+        // no second register, no hidden decode.
+        source
+            .registrations
+            .borrow_mut()
+            .push((std::sync::Arc::downgrade(source_map), id));
+        let _ = source.spans.set(std::collections::BTreeMap::new());
         // The embedded syntax-node spans (defsyntax definition bodies,
         // their origins and call sites) carry the GENERATION context's
         // SourceId for `core.zio`; this context knows the same text under
@@ -96,7 +118,10 @@ fn remap_span_sources(constants: &mut Box<[crate::vm::Constant]>, id: crate::spa
     if id.0 == 0 {
         return;
     }
-    let mut all = constants.to_vec();
+    // `into_vec` MOVES the allocation out of the boxed slice — the walk
+    // below mutates in place instead of deep-cloning every constant
+    // (the prelude ships ~18k constants; the clone was per process).
+    let mut all = std::mem::replace(constants, Vec::new().into_boxed_slice()).into_vec();
     let target_id = id.0 as i64;
     let target = match all
         .iter()

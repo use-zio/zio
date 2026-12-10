@@ -318,10 +318,29 @@ sum_loop_unit 0.44x、stateless resume 0.55x、stateless decline 1.26x；
 冷启动 trivial CLI 脚本 +8.5%，`--version` 无变化。结果为标注 host 噪声的
 对照，测试产物存 /tmp，未保留。
 
-**未解决**：嵌套 `&once` cross-closure resume、stateless decline 回归、
-trivial-script 冷启动回归，均未解决；完整 `just test`／release／selfhost 未跑；
-ESP32 延后；MCP 仍为 Rust bootstrap。ADR-087 的 63→18 不宣称完成——
-special forms 仍为 63。
+**两处性能项复核（2026-12-10）**：
+
+stateless decline 回归不成立。基线 `02cf2f0` 与 `3e3e5f7` 各自隔离构建、
+同一 bench harness、`taskset` 固定单核、3 轮 BASE/HEAD 交替：预热后 0/3 轮
+HEAD 更慢，r2、r3 HEAD 更快（5.05 ms vs 10.39 ms；4.96 ms vs 5.36 ms）；
+同一基线二进制三轮 decline 中位数 6.43 → 10.39 → 5.36 ms（1.94x），先前的
+1.26x 落在二进制自身波动之内。`vm/engine.rs` 未改动。
+
+trivial-script 冷启动回归成立并已修：`prelude_artifact::install` 不再每进程
+用 Rust reader 重新解析 52 KB 内嵌 `core.zio` 生成 span 表（占 16.5 ms 安装
+的 7.2 ms），改为注册源码 + 标记 stdlib + 预置空 span 表（fail-closed，
+FIX-LIB-2 本就要求 stdlib 帧不占 span）；`remap_span_sources` 改为移动常量
+分配而非深拷贝 ~18k 常量。40 样本冷进程配对、bootstrap CI：trivial 脚本
++5.93 ms（CI [+4.72,+7.35]）→ +4.17 ms（CI [+3.19,+4.94]）；单 prelude 调用
++7.33 ms（CI [+6.59,+7.62]）→ +4.19 ms（CI [+3.54,+4.68]）。run 阶段
+（读 + 编译 + VM）两版一致（0.6 ms vs 0.5 ms），增量全在 pre-run。
+
+**未解决**：残余 +4.2 ms 冷启动增量来自预编译 prelude 本身的设计成本
+（serde_json 解析 3.7 ms、`from_wire` 1.9 ms、VM run 2.5 ms、
+`run_artifact_in` 克隆 0.5 ms），需改 wire 格式与 `vm/types.rs`、
+`vm/frontend.rs`；嵌套 `&once` cross-closure resume；完整 `just test`／
+release／selfhost 未跑；ESP32 延后；MCP 仍为 Rust bootstrap。ADR-087 的
+63→18 不宣称完成——special forms 仍为 63。
 
 ## 工作纪律
 
