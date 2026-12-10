@@ -6,6 +6,9 @@ fn context() -> (EvalContext, Arc<BufferIoHost>) {
     let io = Arc::new(BufferIoHost::default());
     let ctx =
         bootstrap::language_context_with_io(bootstrap::ModuleRoots::empty(), io.clone()).unwrap();
+    // These contracts drive the metacircular entries from Zio source;
+    // the public aliases are opt-in now, so ask for them explicitly.
+    zio_core::interpreter::register(&ctx);
     io.clear_output();
     (ctx, io)
 }

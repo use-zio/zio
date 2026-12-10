@@ -23,7 +23,9 @@ fn catch_clauses_select_the_first_match_in_source_order() {
     let executors: [(&str, Eval); 3] = [
         ("AST", bootstrap::eval_source),
         ("meta", interpreter::eval_source),
-        ("VM", bytecode::run_source),
+        ("VM", |ctx: &EvalContext, name: &str, src: &str| {
+            bytecode::run_source(ctx, name, src)
+        }),
     ];
     let actual: Vec<_> = executors
         .into_iter()

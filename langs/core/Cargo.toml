@@ -23,7 +23,12 @@ keywords = ["language", "compiler", "lisp", "self-hosting"]
 autotests = false
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# rlib only: the native hosts and the ESP-IDF firmware link the rlib, and
+# an unconditional cdylib makes the ESP-IDF target emit "dropping
+# unsupported crate type cdylib". The browser engine's cdylib is requested
+# per-build by tools/build-wasm.sh via `cargo rustc --crate-type cdylib`
+# on wasm32-unknown-unknown; nothing consumes a native zio_core cdylib.
+crate-type = ["rlib"]
 
 [dependencies]
 im = "15.1.0"

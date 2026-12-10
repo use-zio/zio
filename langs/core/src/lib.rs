@@ -47,6 +47,7 @@ pub mod macros;
 pub mod module;
 pub mod mvalues;
 pub mod observer;
+pub mod prelude_artifact;
 pub mod reader;
 pub mod sexp;
 pub mod span;
@@ -85,4 +86,12 @@ pub fn hof_source() -> &'static str {
 /// guard contract test recompiles the source and byte-compares.
 pub fn hof_artifact_wire() -> &'static str {
     include_str!("../assets/std/hof.wire.json")
+}
+
+/// Return the embedded canonical compiled core prelude artifact: the
+/// wire JSON of [`stdlib_source`], regenerated with
+/// `zio compile core.zio -o core.wire.json` from `assets/std`. The drift
+/// guard contract test recompiles the source and byte-compares.
+pub fn core_artifact_wire() -> &'static str {
+    include_str!("../assets/std/core.wire.json")
 }

@@ -44,7 +44,8 @@ fi
 export ZIO_BUILD_COMMIT ZIO_BUILD_REF ZIO_BUILD_TIME
 echo "wasm build stamp: commit=$ZIO_BUILD_COMMIT ref=$ZIO_BUILD_REF time=$ZIO_BUILD_TIME"
 
-cargo build -p zio-core --target wasm32-unknown-unknown --release --features wasm
+cargo rustc --locked -p zio-core --lib --target wasm32-unknown-unknown \
+  --release --features wasm --crate-type cdylib
 wasm-bindgen --target web \
   target/wasm32-unknown-unknown/release/zio_core.wasm \
   --out-dir apps/site/public/wasm

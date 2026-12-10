@@ -350,4 +350,30 @@ mod tests {
              interrupted dispatch the resume re-executes"
         );
     }
+
+    /// A parsed span-bearing datum must run on the compiled origin path:
+    /// the provenance bind reenters the SourceMap during compilation, so
+    /// any lock held across `run_forms` deadlocks here, and the datum's
+    /// own execution reenters `eval` again (the None-origin face).
+    #[test]
+    fn eval_datum_with_registered_origin_compiles_and_reenters() {
+        let c = ctx();
+        let source = "(+ 1 (eval '(+ 40 1)))";
+        let id = c.source_map.register("origin.zio".into(), source.into());
+        let forms = crate::reader::reader::read_program_with_source(source, id).unwrap();
+        let v = eval_datum(&c, "eval", forms.first().unwrap()).unwrap();
+        assert_eq!(v, Value::Integer(42));
+    }
+
+    #[test]
+    fn eval_datum_with_unregistered_origin_refuses() {
+        let c = ctx();
+        let forms = crate::reader::reader::read_program_with_source(
+            "(+ 1 2)",
+            crate::span::SourceId(9_999),
+        )
+        .unwrap();
+        let error = eval_datum(&c, "eval", forms.first().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("unregistered source"));
+    }
 }

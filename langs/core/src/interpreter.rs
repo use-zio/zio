@@ -489,20 +489,27 @@ const ZIO_META_EVAL_META: NativeMetadata = NativeMetadata {
     category: "meta",
 };
 
-/// Register lazy public entries and storage/capability primitives in this context.
+/// Opt-in: alias the public reference entries (`zio-meta-read`,
+/// `zio-meta-eval`) into the shared base env, bound to the SAME
+/// interpreter State the private compiler-env entries use. The default
+/// assembly (`language_context*`) installs only the mechanism natives
+/// the compiled frontend calls plus the private track — the
+/// metacircular surface is a reference face, not a production entry.
+/// Hosts that document it (the CLI tool surface) and reference tests
+/// that drive the entries from Zio source call this explicitly.
 pub fn register(ctx: &EvalContext) {
-    // The mechanism natives live in the shared base env (WP-02); the
-    // idempotence check must consult the same surface registration
-    // targets, or every call would stack a fresh State whose loader
-    // scope is a fresh counter, and `require` inside a meta evaluation
-    // would stop seeing the active meta scope.
-    if matches!(
-        &crate::bootstrap::base_env(ctx).get_fn_owned("zio-meta-eval"),
-        Some(Value::NativeFunction(f)) if f.name() == "zio-meta-eval"
-    ) {
-        return;
+    if ctx.compiler_env.get_fn("zio--meta-eval").is_none() {
+        register_with_scope(ctx, Rc::new(Cell::new(0)));
     }
-    register_with_scope(ctx, Rc::new(Cell::new(0)));
+    let base = crate::bootstrap::base_env(ctx);
+    for (public, private) in [
+        ("zio-meta-read", "zio--meta-read"),
+        ("zio-meta-eval", "zio--meta-eval"),
+    ] {
+        if let Some(function) = ctx.compiler_env.get_fn(private) {
+            base.set_fn(public.to_string(), function);
+        }
+    }
 }
 
 /// The definition-site lane ops (ADR-087 privacy seam): reachable ONLY
@@ -528,6 +535,14 @@ fn gated_lane_op(arg: Option<&Value>) -> Option<&'static str> {
 }
 
 pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize>>) {
+    // One State per context chain: a module require inside a meta
+    // evaluation builds its child context on the SAME base and compiler
+    // envs, and re-registering here would swap a fresh State under the
+    // live private lane mid-evaluation. The first install wins; the
+    // profile's loader scope is already baked into it.
+    if ctx.compiler_env.get_fn("zio--meta-eval").is_some() {
+        return;
+    }
     let base = crate::bootstrap::base_env(ctx);
     let state = Rc::new(State {
         implementation: Gc::new(Env::new(None)),
@@ -638,7 +653,10 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
     // bundle's env (a sibling of the user root, never in its chain).
     // User code reaches neither, so no spelling, handle or handle
     // forgery routes a lane op; the public `interpreter/env` above
-    // refuses the lane ops outright.
+    // refuses the lane ops outright. The lane keeps only a Weak handle:
+    // the private reference entries below (and the public aliases when
+    // a host opts in) are the strong owners, so no Rc cycle forms
+    // through State → implementation env → lane.
     let weak = Rc::downgrade(&state);
     let lane = Value::NativeFunction(Arc::new(
         NativeFn::new("zio--env", move |args, engine| {
@@ -655,14 +673,20 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         .set_fn("zio--env".to_string(), lane.clone());
     ctx.compiler_env.set_fn("zio--env".to_string(), lane);
 
-    for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
+    // The reference track: PRIVATE compiler-env entries (WP-02). The
+    // default assembly installs no `zio-meta-*` binding in the base
+    // env — `interpreter::register` is the explicit opt-in that
+    // aliases these same closures (same State, same loader scope)
+    // into the base env, and the Rust `eval_source`/`read_source`
+    // API drives the private names directly.
+    for (name, evaluate) in [("zio--meta-read", false), ("zio--meta-eval", true)] {
         let state = state.clone();
         let meta = if evaluate {
             &ZIO_META_EVAL_META
         } else {
             &ZIO_META_READ_META
         };
-        crate::bootstrap::base_env(ctx).set_fn(
+        ctx.compiler_env.set_fn(
             name.into(),
             Value::NativeFunction(Arc::new(
                 NativeFn::new(name, move |args, engine| {
@@ -692,12 +716,12 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
 
 /// Execute source through the source-defined reader and evaluator, never Rust target eval.
 pub fn eval_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
-    public_entry(ctx, "zio-meta-eval", name, source)
+    public_entry(ctx, "zio--meta-eval", name, source)
 }
 
 /// Read source through the source-defined lexer/reader into strict syntax nodes.
 pub fn read_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
-    public_entry(ctx, "zio-meta-read", name, source)
+    public_entry(ctx, "zio--meta-read", name, source)
 }
 
 fn public_entry(
@@ -706,10 +730,20 @@ fn public_entry(
     name: &str,
     source: &str,
 ) -> Result<Value, EvalError> {
-    register(ctx);
-    let function = crate::bootstrap::base_env(ctx)
-        .get_fn(entry)
-        .ok_or_else(|| EvalError::symbol_not_found(entry))?;
+    // The Rust reference API drives the PRIVATE compiler-env entries
+    // directly: no public alias has to exist in the base env. A context
+    // assembled without the interpreter (a bare test context) installs
+    // on first use, with a fresh loader scope — the reference track it
+    // serves never requires through a profile meta scope.
+    let function = match ctx.compiler_env.get_fn(entry) {
+        Some(function) => function,
+        None => {
+            register_with_scope(ctx, Rc::new(Cell::new(0)));
+            ctx.compiler_env
+                .get_fn(entry)
+                .ok_or_else(|| EvalError::symbol_not_found(entry))?
+        }
+    };
     finish(
         crate::eval::apply(
             function,

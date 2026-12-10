@@ -624,13 +624,6 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
     Ok(())
 }
 
-pub(crate) fn run_artifact(
-    ctx: &EvalContext,
-    artifact: &ModuleArtifact,
-) -> Result<Value, EvalError> {
-    run_artifact_in(ctx, artifact, &ctx.env)
-}
-
 /// Bind the artifact's entry against an explicit environment: user
 /// modules run against the root env, the compiler bundle against the
 /// private compiler env (WP-02).

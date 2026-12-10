@@ -356,38 +356,31 @@ pub fn do_load(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
     };
     let resolved = resolve_builtin_path(&path, engine)?;
     let source = engine.io().read_file(&resolved.to_string_lossy())?;
-    // Evaluate every top-level form, not just the first. Spans are kept and
-    // registered in the context's SourceMap so runtime errors inside the
-    // file carry line/column information.
-    let source_id = engine
-        .source_map()
-        .register(resolved.to_string_lossy().into_owned(), source.clone());
-    let forms = crate::reader::reader::read_program_with_source(&source, source_id)
-        .map_err(|e| EvalError::custom(format!("parse error in {}: {e}", resolved.display())))?;
-    let env = engine.env();
+    // The loaded file runs on the same compiled per-form path as every
+    // other source unit (ADR-021): run_source registers the text in the
+    // SourceMap and the frontend reader parses it, so spans attribute to
+    // the file, and each top-level form compiles only after the previous
+    // form's defs — a `(load ...)` or in-file `defmacro` is installed by
+    // the time the next form compiles, exactly as sequential evaluation
+    // behaved. The Rust reader no longer sees loaded text twice: the
+    // frontend reader is the production parse.
+    //
     // While this file is being evaluated, its own directory is where its
     // nested `(load "sibling.zio")` calls resolve — the same relocation
     // rule module evaluation already applies (bootstrap source_dir).
     // set_source_dir swaps the directory for the body below and restores
     // the previous one when evaluation returns or errors, so an outer
     // script keeps resolving against wherever it was loading from; the
-    // CWD fallback in resolve_builtin_path is untouched.
-    let prev_source_dir = engine.source_dir();
-    // Swap to the loaded file's directory for the body below; engines
-    // that keep no source directory no-op here (default impl), which
+    // CWD fallback in resolve_builtin_path is untouched. Engines that
+    // keep no source directory no-op here (default impl), which
     // preserves the pre-existing resolution behavior for external
-    // engines. Restored on success and on error alike. If evaluation
-    // unwinds (panic), the swap leaks for the process lifetime — same
-    // exposure as any RefCell field mutation during a panic; the loader
-    // does not catch-and-continue across load boundaries.
+    // engines. If evaluation unwinds (panic), the swap leaks for the
+    // process lifetime — same exposure as any RefCell field mutation
+    // during a panic; the loader does not catch-and-continue across
+    // load boundaries.
+    let prev_source_dir = engine.source_dir();
     engine.set_source_dir(resolved.parent().map(|dir| dir.to_path_buf()));
-    let mut last = Value::Nil;
-    let result = (|| {
-        for sexp in forms {
-            last = engine.eval_expr(&sexp, env, false)?.into_value();
-        }
-        Ok(last)
-    })();
+    let result = crate::bytecode::run_source(engine, &resolved.to_string_lossy(), &source);
     engine.set_source_dir(prev_source_dir);
     result
 }

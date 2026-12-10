@@ -612,23 +612,21 @@ const ESCAPE_SPIN: &str = "(loop [n 10000000] (if (= n 0) :done (recur (- n 1)))
 /// double-report shape and consumes only the remaining budget.
 #[test]
 fn budget_exhausted_inside_after_folds_once_under_the_original_error() {
-    let s = Session::new(
-        CapabilitySet::empty(),
-        SessionDefaults {
-            fuel: Some(ESCAPE_BUDGET),
-            ..SessionDefaults::default()
-        },
-    );
-    let r = s.eval(
-        "g1-termination",
+    // The meter holds the RUN's charges alone (`run_budgeted`, this
+    // file's documented harness): the compiled prelude grew the compile
+    // phase past `ESCAPE_BUDGET`, and a `Session::eval` ceiling refuses
+    // in the compiler before any unwind. The ADR-064 fold itself is a
+    // run-phase fact; the ceiling value is unchanged.
+    let r = run_budgeted(
         &format!(
             r#"(dynamic-wind
                  (fn [] nil)
                  (fn [] (error! 'boom "original-failure"))
                  (fn [] {ESCAPE_SPIN}))"#
         ),
+        ESCAPE_BUDGET,
     );
-    let error = r.error.expect("the budget must stop the after thunk");
+    let error = r.expect_err("the budget must stop the after thunk");
     let _ = assert_budget_double_report(error, "dynamic-wind after");
 }
 

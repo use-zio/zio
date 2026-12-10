@@ -187,7 +187,7 @@ fn the_whole_file_unit_compiles_the_chain_faces_identically() {
                   (def alias (let [deep.a :alias] deep.a))\n";
     let module =
         zio_core::bytecode::compile_source(&ctx, "dot-unit.zio", source).expect("compiles");
-    zio_core::bytecode::execute_module(&ctx, &module).expect("runs");
+    zio_core::bytecode::execute_module(ctx.as_ref(), &module).expect("runs");
     assert_eq!(
         run(&ctx, "deep.a.b.c").expect("value chain"),
         Value::Integer(42)

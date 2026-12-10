@@ -35,7 +35,7 @@ fn a_bare_js_block_assembles_through_the_host_default_and_calls() {
     // The ADR-090 §2 acceptance shape: explicit parameter head, called
     // as a function value.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(do (def add-len #js(s n)< return s.length + n; >#) \
          (funcall add-len \"zio\" 4))",
@@ -44,7 +44,7 @@ fn a_bare_js_block_assembles_through_the_host_default_and_calls() {
     assert_eq!(value, Value::Integer(7));
 
     // No parameter head at all.
-    let value = run_source(&ctx, "test.zio", "(funcall #js< return 42; >#)")
+    let value = run_source(ctx.as_ref(), "test.zio", "(funcall #js< return 42; >#)")
         .expect("the parameterless shape assembles too");
     assert_eq!(value, Value::Integer(42));
 
@@ -52,7 +52,7 @@ fn a_bare_js_block_assembles_through_the_host_default_and_calls() {
     // the author opens with `<<` and the reader closes at the matching
     // `>>#` — never at the embedded `>#`.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(funcall #js(a b)<< return `${a}>#${b}`; >># \"x\" \"y\")",
     )
@@ -66,7 +66,9 @@ fn an_unauthorized_block_refuses_at_compile_time_and_warms_nothing() {
     // No grant: the default handler refuses before anything compiles —
     // typed, at the block's own compile time.
     let source = "(def add-len #js(s n)< return s.length + n; >#)";
-    let error = run_source(&ctx, "test.zio", source).err().expect("denied");
+    let error = run_source(ctx.as_ref(), "test.zio", source)
+        .err()
+        .expect("denied");
     assert!(
         matches!(&error, EvalError::CapabilityDenied { capability, .. } if capability.as_str() == "JsEngine"),
         "{error}"
@@ -75,7 +77,7 @@ fn an_unauthorized_block_refuses_at_compile_time_and_warms_nothing() {
     // source assembles and runs — the refusal left no cached callable.
     ctx.set_capabilities(CapabilitySet::from_bits([Capability::JsEngine]));
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(do (def add-len #js(s n)< return s.length + n; >#) \
          (funcall add-len \"zio\" 4))",
@@ -87,9 +89,13 @@ fn an_unauthorized_block_refuses_at_compile_time_and_warms_nothing() {
 #[test]
 fn revoking_the_grant_refuses_the_warmed_default_block_at_the_call_path() {
     let (ctx, _) = granted_host();
-    run_source(&ctx, "test.zio", "(def f #js(s)< return s.length; >#)")
-        .expect("the callable binds");
-    let block = run_source(&ctx, "test.zio", "f").expect("the binding reads back");
+    run_source(
+        ctx.as_ref(),
+        "test.zio",
+        "(def f #js(s)< return s.length; >#)",
+    )
+    .expect("the callable binds");
+    let block = run_source(ctx.as_ref(), "test.zio", "f").expect("the binding reads back");
     let value =
         match zio_core::eval::apply(block.clone(), vec![Value::String("abcd".into())], &*ctx)
             .expect("calls under the grant")
@@ -114,7 +120,7 @@ fn a_bad_body_is_a_compile_time_diagnostic_anchored_to_the_source() {
     let prefix = "(def bad #js(x)<";
     let body = " let bad = ; ";
     let source = format!("{prefix}{body}>#)");
-    let error = run_source(&ctx, "test.zio", &source)
+    let error = run_source(ctx.as_ref(), "test.zio", &source)
         .err()
         .expect("does not compile");
     let text = error.to_string();
@@ -143,8 +149,8 @@ fn a_runtime_failure_anchors_to_the_original_body_span() {
     let prefix = "(def f #js(n)<";
     let body = "  if (n === 0) {\n    throw new Error('boom');\n  }\n  return n;";
     let source = format!("{prefix}{body}>#)");
-    run_source(&ctx, "test.zio", &source).expect("compiles and defines");
-    let error = run_source(&ctx, "test.zio", "(funcall f 0)")
+    run_source(ctx.as_ref(), "test.zio", &source).expect("compiles and defines");
+    let error = run_source(ctx.as_ref(), "test.zio", "(funcall f 0)")
         .err()
         .expect("throws");
     let text = error.to_string();
@@ -174,7 +180,7 @@ fn the_lexical_lane_outranks_the_host_default_and_restores() {
     // Inside with-syntax the assembled handler wins; outside the same
     // form the host default answers again.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(defun mock [tag params body spans] (list 'quote 41)) \
          (list (with-syntax [(js mock)] #js(s)< return s.length; >#) \
@@ -194,7 +200,7 @@ fn a_tag_without_a_registered_backend_stays_typed_refused() {
     let (ctx, _) = granted_host();
     // Only the `js` backend is assembled here: `py` has no default, and
     // an unassembled tag never falls through to an ordinary call.
-    let error = run_source(&ctx, "test.zio", "(funcall #py< 1 >#)")
+    let error = run_source(ctx.as_ref(), "test.zio", "(funcall #py< 1 >#)")
         .err()
         .expect("py is not assembled");
     assert!(
@@ -213,7 +219,7 @@ fn the_default_assembly_relocates_through_the_host_vouched_digest() {
     // exactly what session A runs.
     let (ctx_a, host_a) = granted_host();
     let value = run_source(
-        &ctx_a,
+        ctx_a.as_ref(),
         "a.zio",
         "(do (def b #js(s n)< return s.length + n; >#) (funcall b \"zio\" 4))",
     )
@@ -227,16 +233,20 @@ fn the_default_assembly_relocates_through_the_host_vouched_digest() {
     // Session B is a genuinely fresh session. Before the host vouches,
     // the digest resolves to nothing and the load refuses fail closed.
     let (ctx_b, host_b) = granted_host();
-    let error = run_source(&ctx_b, "b.zio", &format!("(js/block-load \"{digest}\")"))
-        .err()
-        .expect("an unvouched digest refuses fail closed");
+    let error = run_source(
+        ctx_b.as_ref(),
+        "b.zio",
+        &format!("(js/block-load \"{digest}\")"),
+    )
+    .err()
+    .expect("an unvouched digest refuses fail closed");
     assert!(error.to_string().contains(&digest), "{error}");
 
     // The host vouches out of band; the loaded artifact runs through the
     // value bridge with no recompilation.
     host_b.trust(TrustedBlockArtifact::new(artifact, digest.clone()));
     let value = run_source(
-        &ctx_b,
+        ctx_b.as_ref(),
         "b.zio",
         &format!("(funcall (js/block-load \"{digest}\") \"zio\" 4)"),
     )
@@ -253,7 +263,7 @@ fn a_rebound_js_block_compile_never_rewires_the_default_lane() {
     // default assembles or after, never rewires the default lane.
     // Rebind BEFORE, block compiles and runs through the lane:
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(defn js/block-compile [a b c] :drifted) \
          (funcall #js(s n)< return s.length + n; ># \"zio\" 4)",
@@ -262,13 +272,17 @@ fn a_rebound_js_block_compile_never_rewires_the_default_lane() {
     assert_eq!(value, Value::Integer(7));
     // The user's own rebinding keeps working (head position reads the
     // public fn slot, Lisp-2).
-    let value = run_source(&ctx, "test.zio", "(js/block-compile nil \"ignored\" nil)")
-        .expect("the user's own rebinding still works");
+    let value = run_source(
+        ctx.as_ref(),
+        "test.zio",
+        "(js/block-compile nil \"ignored\" nil)",
+    )
+    .expect("the user's own rebinding still works");
     assert_eq!(value, Value::Keyword("drifted".into()));
     // Rebind AFTER (compile→run rebind): a precompiled expansion still
     // resolves through the lane, not the impostor.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(do (defn later [] (funcall #js(s)< return s.length; ># \"abcd\")) \
          (defn js/block-compile [a b c] :drifted-2) (later))",
@@ -278,7 +292,7 @@ fn a_rebound_js_block_compile_never_rewires_the_default_lane() {
     // A real local flet shadow of the public name does not hijack
     // either: the lane is not a lexical or public slot.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(flet ((js/block-compile [a b c] :shadowed)) \
          (funcall #js(s)< return s.length; ># \"zio\"))",
@@ -294,7 +308,7 @@ fn a_bare_block_assembles_inside_a_module_body_even_under_a_root_rebind() {
     // private lane, so a block defined inside a module body assembles
     // and runs even while the root rebinds the public spelling.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(defn js/block-compile [a b c] :drifted) \
          (do (module m (def len #js(s)< return s.length; >#) (export len)) \
@@ -312,7 +326,7 @@ fn a_macro_data_block_assembles_with_nil_provenance() {
     // provenance and the block still assembles and runs — the map never
     // invents offsets.
     let value = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(defmacro mk-block [] (quote (def g #js(s)< return s.length; >#))) \
          (do (mk-block) (funcall g \"zio\"))",
@@ -325,7 +339,7 @@ fn a_macro_data_block_assembles_with_nil_provenance() {
     // fabricated offset) while the message keeps the body-relative
     // coordinates.
     let error = run_source(
-        &ctx,
+        ctx.as_ref(),
         "test.zio",
         "(defmacro mk-throws [] (quote (def h #js(s)< throw new Error('late'); >#))) \
          (do (mk-throws) (funcall h \"zio\"))",
@@ -344,13 +358,13 @@ fn the_default_lane_survives_a_module_wire_into_a_fresh_registered_context() {
     // context, serialize, restore, execute.
     let (ctx_a, _) = granted_host();
     let module = zio_core::bytecode::compile_source(
-        &ctx_a,
+        ctx_a.as_ref(),
         "block-wire",
         "(funcall #js(x)< return x + 1; ># 6)",
     )
     .expect("the bare block compiles through the default lane");
-    let value =
-        zio_core::bytecode::execute_module(&ctx_a, &module).expect("session A executes the module");
+    let value = zio_core::bytecode::execute_module(ctx_a.as_ref(), &module)
+        .expect("session A executes the module");
     assert_eq!(value, Value::Integer(7));
     let wire = zio_core::bytecode::serialize_module(&module).expect("the wire serializes");
 
@@ -359,7 +373,7 @@ fn the_default_lane_survives_a_module_wire_into_a_fresh_registered_context() {
     // host-reserved key) and the block recompiles in the fresh realm.
     let (ctx_b, _) = granted_host();
     let restored = zio_core::bytecode::deserialize_module(&wire).expect("the wire restores");
-    let value = zio_core::bytecode::execute_module(&ctx_b, &restored)
+    let value = zio_core::bytecode::execute_module(ctx_b.as_ref(), &restored)
         .expect("a fresh registered context executes the wire");
     assert_eq!(value, Value::Integer(7));
 
@@ -370,7 +384,7 @@ fn the_default_lane_survives_a_module_wire_into_a_fresh_registered_context() {
     let ctx_c = Rc::new(language_context(ModuleRoots::empty()).expect("language context"));
     ctx_c.set_capabilities(CapabilitySet::from_bits([Capability::JsEngine]));
     let restored = zio_core::bytecode::deserialize_module(&wire).expect("the wire restores");
-    let error = zio_core::bytecode::execute_module(&ctx_c, &restored)
+    let error = zio_core::bytecode::execute_module(ctx_c.as_ref(), &restored)
         .err()
         .expect("an unregistered context fails closed on the wire");
     assert!(error.to_string().contains("js/block-compile"), "{error}");

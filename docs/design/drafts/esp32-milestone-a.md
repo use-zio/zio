@@ -138,7 +138,8 @@ riscv32-esp-elf 16.2 与 Espressif QEMU 安装后，仓库内新增
 
 - `zio-core` debug rlib：63 MB（含 debuginfo），`riscv32imc-esp-espidf`。
 - `apps/esp32` release ELF：约 2.4 MB；`esptool.py elf2image` app bin 约
-  1.3 MB，放入 4 MB flash 的 2.9 MB factory 分区。
+  1.3 MB，放入 4 MB flash 的 factory 分区（内置 `partitions_singleapp_large.csv`，
+  1500K = 1.5 MiB；早前记录误写为 2.9 MB，已更正）。
 - QEMU 命令：
   `qemu-system-riscv32 -M esp32c3 -nographic -drive file=<flash.bin>,if=mtd,format=raw`。
 - 实测串口：
@@ -162,3 +163,24 @@ ZIO-ESP32 ok
 
 这是 QEMU 仿真证据，不是实板证据。仍需 ESP32-C3（4 MB flash）实板
 `espflash`/串口记录；带 PSRAM 的 S3 是完整 context 的后续验证目标。
+
+## 附：ESP32 的 VM 同一性设计（设计注记）
+
+本文件以上各节是历史调研档案，保留当时的事实与措辞；其中「最小 AST
+上下文求值」的路径设计**已被取代**。现行设计裁决：**每个平台执行同一
+份 VM/字节码**，ESP32 不再有独立的 AST 求值器路径：
+
+- 固件构建面：`build.rs` 以 `zio-core` build-dependency 在主机侧把共享
+  fixture（见 [`apps/esp32/fixture.zio`](../../../apps/esp32/fixture.zio)）
+  经完整编译器编译成规范 wire JSON，原子写入 `OUT_DIR`——构建产物，
+  不提交生成物；主机编译失败即固件构建失败。构建脚本不需要 ESP 硬件
+  或网络。
+- 固件运行面：`include_str!` 嵌入 wire JSON，`deserialize_module` 还原
+  后在 `EvalContext` + `builtins::setup_env` 的精简上下文上
+  `execute_module` 执行。设备不读源码、不宏展开、不用
+  `eval::eval_in_context`；运行时源码求值/编译器是 **profile 能力**，
+  不是平台方言——设备只是不装配该 profile。
+- 跨平台验收面：native 与 WASM 消费逐字节相同的 wire，由
+  [`apps/esp32/acceptance.sh`](../../../apps/esp32/acceptance.sh)
+  固定；QEMU/实板记录只进 [平台矩阵 §4.1](../../plan/platforms.md)，
+  本文件不再承载运行台账。

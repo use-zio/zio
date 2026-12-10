@@ -1,12 +1,13 @@
 //! Observable AST/metacircular parity for synchronous recovery, not VM parity.
 use std::sync::Arc;
 use zio_core::{bootstrap, error::EvalError, io::BufferIoHost, value::Value};
-
 fn run(source: &str, meta: bool) -> (Result<Value, EvalError>, String, Option<String>) {
     let io = Arc::new(BufferIoHost::default());
     let ctx = bootstrap::language_context_with_io(bootstrap::ModuleRoots::empty(), io.clone())
         .expect("bootstrap");
-    io.clear_output();
+    // The meta arm drives `zio-meta-eval` from Zio source; the public
+    // reference aliases are opt-in now.
+    zio_core::interpreter::register(&ctx);
     let result = if meta {
         let driver = format!(
             "(zio-meta-eval {} \"target.zio\")",

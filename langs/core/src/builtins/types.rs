@@ -740,7 +740,10 @@ fn call_predicate(
         }
         Value::List(_, _) => {
             let sexp = crate::macros::value_to_sexp(pred)?;
-            match drive(engine.eval_expr(&sexp, engine.env(), false)?, engine)? {
+            // ADR-021: the predicate form evaluates on the compiled path
+            // — the same reentry `eval` uses — never the stage-0 AST
+            // evaluator. A compiler-less host refuses typed.
+            match crate::bytecode::eval_datum(engine, "where", &sexp)? {
                 // The form evaluated to the predicate: apply it.
                 callable @ (Value::Function(_) | Value::NativeFunction(_)) => drive(
                     crate::eval::apply(callable, vec![value.clone()], engine)?,
@@ -1071,7 +1074,10 @@ fn capture_predicate_value(
         Value::Symbol(name) => resolve_predicate_name(name, engine),
         Value::List(_, _) => {
             let sexp = crate::macros::value_to_sexp(item)?;
-            match drive(engine.eval_expr(&sexp, engine.env(), false)?, engine)? {
+            // ADR-021: the same compiled reentry `eval` uses — the
+            // definition-site capture must not run the form on the
+            // stage-0 AST evaluator.
+            match crate::bytecode::eval_datum(engine, "where", &sexp)? {
                 callable @ (Value::Function(_) | Value::NativeFunction(_)) => Ok(callable),
                 other => Err(EvalError::type_check_error(
                     "a callable Where predicate",

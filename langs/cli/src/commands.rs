@@ -213,7 +213,7 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
     let source = std::fs::read_to_string(&args.program)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", args.program)))?;
     let ctx = script_context(&args.program)?;
-    let result = zio_core::bootstrap::eval_source(&ctx, &args.program, &source)?;
+    let result = zio_core::bytecode::run_source(&ctx, &args.program, &source)?;
     let roots: Vec<(String, Value)> = if args.roots.is_empty() {
         vec![("root-0".to_string(), result)]
     } else {
@@ -576,7 +576,7 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
     let expression = args
         .eval_expr
         .unwrap_or_else(|| names.first().cloned().unwrap_or_else(|| "nil".to_string()));
-    let value = zio_core::bootstrap::eval_source(&ctx, &args.image, &expression)?;
+    let value = zio_core::bytecode::run_source(&ctx, &args.image, &expression)?;
     println!("{}", value);
     Ok(())
 }

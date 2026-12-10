@@ -746,6 +746,10 @@ JavaScript 互操作库包装一个嵌入式引擎（​=js/new=​、​=js/eva
 (%foreign-module :c "sqlite3")
 #+END_SRC
 
-* 显式元循环工具
+* 显式元循环工具（宿主选择加入）
 
-=(zio-meta-read "(+ 20 22)" "sample.zio")=​ 读取源码并返回语法节点向量，不执行目标程序；​=(zio-meta-eval "(+ 20 22)" "sample.zio")=​ 求值源码，返回 42，并保留该环境中的定义。这是显式读取与观察程序的工具入口，不是一套不同的语言语义，也不会增加宿主权限。
+元循环 reader/evaluator（=zio-meta-read= / =zio-meta-eval=）不再是默认装配的一部分：
+脚本与 REPL 默认只有一条生产执行路径（编译前端 + VM）。这两个入口保留为参考面，
+由宿主显式安装——Rust 侧调用 =zio_core::interpreter::register(&ctx)= 后，基础环境
+才会出现这两个名字，且与默认执行器共享同一个解释器状态；默认执行器不变，
+也不增加宿主权限。标准库与编译器自身的读取走编译前端的 =zi-read=，不经这两个入口。

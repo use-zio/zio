@@ -103,6 +103,109 @@ fn an_error_is_observed_with_its_source() {
     );
 }
 
+/// The bytecode face delivers the same error evidence through the
+/// common kernel: one unwind episode is one raise event, carrying the
+/// message and the span the kernel pinned at the first activation. A
+/// raised-then-caught error has still been raised — the event stands.
+#[test]
+fn a_vm_error_is_observed_with_its_source() {
+    let observer = Arc::new(RecordingObserver::new());
+    let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
+    ctx.attach_observer(observer.clone());
+    let result = zio_core::bytecode::run_source(&ctx, "observed.zio", "(error \"boom\")");
+    let err = result.expect_err("error raises");
+    let events = observer.events();
+    let errors: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Error)
+        .collect();
+    assert!(
+        errors[0].detail.contains("boom"),
+        "the message must be reported: {}",
+        errors[0].detail
+    );
+    let span = errors[0].span.expect("the event carries a span");
+    assert_eq!((span.line, span.col), (1, 1), "the span is the raise site");
+    assert!(err.to_string().contains("boom"), "the error is unchanged");
+
+    // Caught is still raised: the catch clause runs, and the event
+    // stands.
+    let observer = Arc::new(RecordingObserver::new());
+    let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
+    ctx.attach_observer(observer.clone());
+    let value = zio_core::bytecode::run_source(
+        &ctx,
+        "observed.zio",
+        "(try (error \"boom\") (catch any :caught))",
+    )
+    .expect("the catch catches");
+    assert_eq!(value.to_string(), ":caught");
+    let events = observer.events();
+    let errors: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "a caught raise is still one event");
+}
+
+/// DiffReview D3 pin: a raise INSIDE compiled-stdlib bytecode reports
+/// the USER call-site span — the report is deferred to the first
+/// non-stdlib span the unwind stamps, never pinned span-None at the
+/// first (stdlib) activation. Multiplicity stays one event per raise.
+#[test]
+fn a_stdlib_internal_error_is_observed_at_the_user_call_site() {
+    let observer = Arc::new(RecordingObserver::new());
+    let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
+    ctx.attach_observer(observer.clone());
+    let result = zio_core::bytecode::run_source(
+        &ctx,
+        "observed.zio",
+        "(def a 1)\n(def b 2)\n(nth [1 2] 5)\n",
+    );
+    let _err = result.expect_err("nth out of bounds raises");
+    let events = observer.events();
+    let errors: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "one raise is one event: {events:?}");
+    let span = errors[0]
+        .span
+        .expect("the event carries a span, not None from the stdlib raise point");
+    assert_eq!(
+        (span.line, span.col),
+        (3, 1),
+        "the event's span is the USER call site, not stdlib internals: {events:?}"
+    );
+}
+
+/// DiffReview D3 pin: control transfers are not failures — a resumed
+/// effect (an ADR-088 continuation transfer riding the error channel)
+/// produces no `Error` event at all, on the bytecode face that walks
+/// the shared kernel.
+#[test]
+fn a_resumed_effect_transfer_is_not_an_error_event() {
+    let observer = Arc::new(RecordingObserver::new());
+    let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
+    ctx.attach_observer(observer.clone());
+    let value = zio_core::bytecode::run_source(
+        &ctx,
+        "observed.zio",
+        "(handle (perform 'tick 1) ('tick (x) (resume (* x 2))))",
+    )
+    .expect("the resume completes the handle");
+    assert_eq!(value.to_string(), "2");
+    let events = observer.events();
+    assert!(
+        !events.iter().any(|e| e.kind == EventKind::Error),
+        "a continuation transfer is not a program failure: {:?}",
+        events
+            .iter()
+            .map(|e| (e.kind.as_str(), &e.detail))
+            .collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn a_macro_expansion_is_observed_with_its_call_site() {
     // A macro call produces two things: the macro that ran, and the code

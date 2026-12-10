@@ -1964,7 +1964,10 @@ mod tests {
 
     #[test]
     fn test_load_evaluates_all_top_level_forms() {
-        let ctx = make_ctx();
+        // ADR-021: `load` re-enters the compiled frontend, which only the
+        // full language context installs; the builtins-only `make_ctx` cannot
+        // satisfy it.
+        let ctx = language_ctx();
         let mut path = std::env::temp_dir();
         path.push("zio_load_multi_form_test.zio");
         std::fs::write(
@@ -2070,7 +2073,9 @@ mod tests {
 
     #[test]
     fn test_load_errors_carry_real_line_numbers() {
-        let ctx = make_ctx();
+        // See test_load_evaluates_all_top_level_forms: load needs the full
+        // language context's compiled frontend.
+        let ctx = language_ctx();
         let mut path = std::env::temp_dir();
         path.push("zio_load_span_test.zio");
         std::fs::write(&path, "(def ok 1)\n(missing-symbol-here)\n").expect("write span test file");
@@ -2225,25 +2230,25 @@ mod tests {
     #[test]
     fn test_eval_code_as_data() {
         // The homoiconicity primitive: data becomes running code.
-        assert_eq!(run("(eval (list '+ 1 2))").unwrap(), Value::Integer(3));
+        assert_eq!(run_std("(eval (list '+ 1 2))").unwrap(), Value::Integer(3));
         assert_eq!(
-            run("(eval (list 'let (list 'x 5) (list '* 'x 'x)))").unwrap(),
+            run_std("(eval (list 'let (list 'x 5) (list '* 'x 'x)))").unwrap(),
             Value::Integer(25)
         );
         // round trip: code -> data -> code
         assert_eq!(
-            run("(eval (car (list '(+ 40 2))))").unwrap(),
+            run_std("(eval (car (list '(+ 40 2))))").unwrap(),
             Value::Integer(42)
         );
         // runtime-constructed function is callable — through `funcall`:
         // after ADR-087 a call head must be a symbol, `(fn …)`, `(lambda …)`
         // or a keyword, never an arbitrary expression.
         assert_eq!(
-            run("(funcall (eval (list 'fn '[x] (list '* 2 'x))) 21)").unwrap(),
+            run_std("(funcall (eval (list 'fn '[x] (list '* 2 'x))) 21)").unwrap(),
             Value::Integer(42)
         );
         // eval runs in the global env: caller locals are not visible
-        assert!(run("(let [x 5] (eval 'x))").is_err());
+        assert!(run_std("(let [x 5] (eval 'x))").is_err());
     }
 
     #[test]

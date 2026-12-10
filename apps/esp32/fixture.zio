@@ -1,0 +1,13 @@
+;; The one firmware/shared fixture program. Deterministic on purpose;
+;; executed byte-for-byte (same wire JSON) on native, WASM and ESP32.
+;;
+;; Covers three VM paths in one artifact:
+;;   1. arithmetic + stdout  — `(println (+ 1 2))` must print `3`
+;;   2. macro expansion      — `twice` is expanded at HOST compile time;
+;;                             the wire carries only expanded bytecode
+;;   3. a real effect + resume — `perform`/`handle`/`resume` run as VM
+;;                             effect instructions at run time
+(defmacro twice [form] (list 'do form form))
+(println (+ 1 2))
+(twice (println :macro-ok))
+(println (handle (perform 'fetch 40) ('fetch (base) (resume (+ base 2)))))

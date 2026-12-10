@@ -366,6 +366,74 @@ fn bench_vm_execute_precompiled(c: &mut Criterion) {
     group.finish();
 }
 
+/// Focused ADR-088 stateless-prompt cost: each loop iteration evaluates
+/// a `(handle ...)` with NONEMPTY clauses (a fresh stateless install —
+/// the pair table moves off the operand stack, no state cells) plus
+/// exactly ONE perform dispatch; `decline` returns from the clause
+/// without resuming, `resume` delivers through the delimited slice back
+/// into the body. The totals pin both paths (Σi = 499500,
+/// Σ(2i+1) = 1000000) before any timing is believed.
+const VM_SOURCE_EFFECT_DECLINE: &str = "\
+(defn decline-once [x] (handle (perform 'tick x) ('tick (y) y))) \
+(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total (decline-once i))) total))";
+const VM_SOURCE_EFFECT_RESUME: &str = "\
+(defn resume-once [x] (handle (+ 1 (perform 'tick x)) ('tick (y) (resume (* y 2))))) \
+(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total (resume-once i))) total))";
+
+fn bench_vm_effect_stateless(c: &mut Criterion) {
+    let ctx = make_language_ctx();
+    let mut group = c.benchmark_group("vm_execute_precompiled");
+    for (name, source, expected) in [
+        (
+            "effect_stateless_decline",
+            VM_SOURCE_EFFECT_DECLINE,
+            "499500",
+        ),
+        (
+            "effect_stateless_resume",
+            VM_SOURCE_EFFECT_RESUME,
+            "1000000",
+        ),
+    ] {
+        let module = bytecode::compile_source(&ctx, "bench.zio", source).unwrap();
+        let label = format!("vm_execute_precompiled/{name}");
+        verify_vm(&ctx, &module, expected, &label);
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(timed_vm(&ctx, &module, &label)))
+        });
+    }
+    group.finish();
+}
+/// Focused tail-recursion hot loop (PerfReview P3): the self `recur`
+/// compiles to TailCall, so every iteration takes the exec_call tail
+/// path — the D2 single dyn-chain scan and the D4 boundary stamp both
+/// live there. The paired baseline is the SAME per-iteration work as
+/// bounded plain self-recursion (Outcome::Call push/pop, 1000-deep
+/// chunks so the depth ceiling never fires). The two cases share one
+/// group function, so their samples run adjacently in the same process
+/// — an interleaved pair, not a cold-process comparison. Totals are
+/// pinned (Σ = 100000) before any timing is believed.
+const VM_SOURCE_TAIL_LOOP: &str = "(defn spin [i] (if (< i 100000) (spin (inc i)) i)) (spin 0)";
+const VM_SOURCE_PLAIN_LOOP: &str = "(defn chunk [i] (if (< i 1000) (chunk (inc i)) i)) \
+ (loop [i 0 acc 0] (if (< i 100) (recur (inc i) (+ acc (chunk 0))) acc))";
+
+fn bench_vm_tail_loop(c: &mut Criterion) {
+    let ctx = make_language_ctx();
+    let mut group = c.benchmark_group("vm_execute_precompiled");
+    for (name, source, expected) in [
+        ("tail_loop_unit", VM_SOURCE_TAIL_LOOP, "100000"),
+        ("plain_loop_baseline", VM_SOURCE_PLAIN_LOOP, "100000"),
+    ] {
+        let module = bytecode::compile_source(&ctx, "bench.zio", source).unwrap();
+        let label = format!("vm_execute_precompiled/{name}");
+        verify_vm(&ctx, &module, expected, &label);
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(timed_vm(&ctx, &module, &label)))
+        });
+    }
+    group.finish();
+}
+
 fn bench_production_run_source(c: &mut Criterion) {
     let mut group = c.benchmark_group("production_run_source");
     for (name, source, expected) in [
@@ -421,5 +489,7 @@ criterion_group!(
     bench_vm_compile,
     bench_vm_execute_precompiled,
     bench_production_run_source,
+    bench_vm_effect_stateless,
+    bench_vm_tail_loop,
 );
 criterion_main!(benches);

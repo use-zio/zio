@@ -8,9 +8,12 @@
 //! selector is a typed parse error. An unknown name is never a silently
 //! dead handler clause.
 
+use std::sync::Arc;
+
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode;
 use zio_core::interpreter;
+use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
 
 fn ctx() -> zio_core::context::EvalContext {
@@ -147,4 +150,66 @@ fn known_category_with_error_binding_binds_the_error_object_on_every_face() {
         matches!(ast, Value::String(_)),
         "AST *error* is the message: {ast:?}"
     );
+}
+
+/// Mixed catch / restart-case / dynamic-wind nesting on the unified
+/// kernel: an unwind episode walks ONE dynamic chain in push order, so
+/// the innermost boundary of any kind consumes the error first. Each case
+/// pins the observable order (the wind's `after` hook prints before the
+/// catch clause runs, whatever sits between them) through a compiled,
+/// wire-transported module.
+#[test]
+fn mixed_catch_restart_extent_boundaries_unwind_in_push_order() {
+    let cases: [(&str, Value, &str); 4] = [
+        // 1. wind inside try: the error unwinds the extent first — the
+        //    after hook runs, then the catch catches outside the wind.
+        (
+            "(try (dynamic-wind (fn [] nil) (fn [] (error! 'boom \"x\")) (fn [] (println \"after\"))) (catch any :caught))",
+            Value::Keyword("caught".into()),
+            "after\n",
+        ),
+        // 2. catch inside wind: the catch wins inside the thunk, the
+        //    extent stays live and its after runs on the normal exit.
+        (
+            "(dynamic-wind (fn [] nil) (fn [] (try (error! 'boom \"x\") (catch any :inner))) (fn [] (println \"after\")))",
+            Value::Keyword("inner".into()),
+            "after\n",
+        ),
+        // 3. restart clause arity mismatch: the walk pops past the
+        //    restart case (0 args offered, 1 declared), then the extent,
+        //    then the catch.
+        (
+            "(try (dynamic-wind (fn [] nil) (fn [] (restart-case (error! 'boom \"x\") (r [x] :restart))) (fn [] (println \"after\"))) (catch any :caught))",
+            Value::Keyword("caught".into()),
+            "after\n",
+        ),
+        // 4. cross-activation: the catch lives in the caller, the extent
+        //    in the callee — the callee's after runs before the caller's
+        //    catch clause.
+        (
+            "(defn f [] (dynamic-wind (fn [] nil) (fn [] (error! 'boom \"x\")) (fn [] (println \"after\")))) (try (f) (catch any :caught))",
+            Value::Keyword("caught".into()),
+            "after\n",
+        ),
+    ];
+    for (i, (source, expected, expected_output)) in cases.iter().enumerate() {
+        let io = Arc::new(BufferIoHost::default());
+        let ctx = zio_core::bootstrap::language_context_with_io(
+            zio_core::bootstrap::ModuleRoots::empty(),
+            io.clone(),
+        )
+        .expect("bootstrap context");
+        let compiler =
+            zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
+                .expect("compiler bootstrap");
+        let compiled = bytecode::compile_source(&compiler, "mixed.zio", source)
+            .unwrap_or_else(|e| panic!("case {i} must compile: {e}"));
+        let wire = bytecode::serialize_module(&compiled).expect("portable module");
+        let module = bytecode::deserialize_module(&wire).expect("wire roundtrip");
+        io.clear_output();
+        let value =
+            bytecode::execute_module(&ctx, &module).unwrap_or_else(|e| panic!("case {i}: {e}"));
+        assert_eq!(&value, expected, "case {i} result");
+        assert_eq!(&io.get_output(), expected_output, "case {i} unwind order");
+    }
 }

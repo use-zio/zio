@@ -203,7 +203,7 @@ fn run_script(
     {
         *ctx.source_dir.borrow_mut() = Some(parent.to_path_buf());
     }
-    zio_core::bytecode::run_source(&ctx, &name, &source)
+    zio_core::bytecode::run_source(&*ctx, &name, &source)
 }
 
 /// A script's own directory is granted first, so a script sitting next to
@@ -1032,7 +1032,7 @@ fn run_repl() {
         // scripts — per-form compile→VM — so what you build here is what
         // your program runs. Parse errors surface from the reader inside
         // run_source; defs land in the ambient env across inputs.
-        match zio_core::bytecode::run_source(&ctx, &name, input) {
+        match zio_core::bytecode::run_source(&*ctx, &name, input) {
             Ok(val) => {
                 // Successful evaluation shifts the value history; an
                 // error never shifts, it only refreshes *e.

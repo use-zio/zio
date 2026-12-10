@@ -597,20 +597,47 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     Ok(())
 }
 
-fn call_frontend(function: Value, args: Vec<Value>, ctx: &EvalContext) -> Result<Value, EvalError> {
+fn call_frontend(
+    function: Value,
+    args: Vec<Value>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
     let _handles = crate::interpreter::HandleScope::enter();
     // ADR-089/090: each independent frontend call bounds its own tag
     // resolution — a with-syntax frame opened by this unit is invisible
     // to a nested compile (a handler requiring another module), and an
     // outer unit's assembly never leaks into this one.
     let _frontend_base = super::syntax_frame::FrontendBase::enter();
-    call_value(function, args, ctx)
+    call_value(function, args, engine)
 }
 
-/// Run `source` against `ctx` through the compiled path (ADR-021: the
-/// VM is the sole semantic authority for scripts, the REPL and
-/// `require`; the AST evaluator remains only as the stage-0 mechanism
-/// that installs the compiler itself).
+/// The capability name a compiler-less host's runtime reentry refuses
+/// with: source and code-data evaluation require the compiled frontend,
+/// and there is no AST fallback (ADR-021).
+const FRONTEND_CAPABILITY: &str = "CompilerFrontend";
+
+/// Resolve one frontend entry through the engine's private compiler env.
+/// The ONE runtime reentry seam for source and code data (ADR-021: the VM
+/// is the sole semantic authority for scripts, the REPL, `require`,
+/// `eval` and `load`; the AST evaluator remains only the stage-0
+/// mechanism that installs the compiler itself). A missing frontend — an
+/// engine without a compiler env, or one whose bootstrap never installed
+/// the bundle — is the typed capability refusal, never an AST fallback.
+fn frontend_fn(engine: &dyn EvalEngine, name: &str) -> Result<Value, EvalError> {
+    let compiler_env = engine
+        .compiler_env()
+        .ok_or_else(|| EvalError::capability_denied(FRONTEND_CAPABILITY))?;
+    // B5 (ADR-044): bundle functions live in the function slot — head
+    // order (fns first, value fallback for the pre-flip layout).
+    compiler_env
+        .get_fn(name)
+        .or_else(|| compiler_env.get(name))
+        .ok_or_else(|| EvalError::capability_denied(FRONTEND_CAPABILITY))
+}
+
+/// Run `source` against the engine through the compiled path (ADR-021:
+/// the VM is the sole semantic authority for scripts, the REPL and
+/// `require`).
 ///
 /// Each top-level form is compiled and executed in order — the REPL
 /// discipline. Compiling per form (not per file) keeps load-time
@@ -623,29 +650,24 @@ fn call_frontend(function: Value, args: Vec<Value>, ctx: &EvalContext) -> Result
 /// Top-level defs land in the ambient environment, so separately run
 /// units share state the same way sequential AST evaluation did — see
 /// `vm_loader_contract.rs`.
-pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
-    let source_id = ctx
+///
+/// This is the engine trait face of the loader: the runtime reentry
+/// natives (`eval`, `load`) hold `&dyn EvalEngine`, and the trait
+/// surface (`compiler_env`, `source_map`, `observation`, `env`) is the
+/// whole loader needs — no context downcast, no second evaluator.
+pub fn run_source(engine: &dyn EvalEngine, name: &str, source: &str) -> Result<Value, EvalError> {
+    let source_id = engine
         .source_map()
         .register(name.to_string(), source.to_string());
-    // The frontend lives in the private compiler env (WP-02): user
-    // definitions in the root env cannot reach it.
-    // B5 (ADR-044): bundle functions live in the function slot — head
-    // order (fns first, value fallback for the pre-flip layout).
-    let zi_read = ctx
-        .compiler_env
-        .get_fn("zi-read")
-        .or_else(|| ctx.compiler_env.get("zi-read"))
-        .ok_or_else(|| {
-            EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
-        })?;
-    let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
+    let zi_read = frontend_fn(engine, "zi-read")?;
+    let _source_guard = CompilationSourceGuard::enter(engine, source_id);
     let forms = call_frontend(
         zi_read,
         vec![
             Value::String(source.into()),
             Value::Integer(source_id.0 as i64),
         ],
-        ctx,
+        engine,
     )?;
     let Value::Vector(forms) = forms else {
         return Err(EvalError::custom(
@@ -655,7 +677,45 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
     if forms.is_empty() {
         return Ok(Value::Nil);
     }
-    run_forms(ctx, name, source, &forms, 0, None)
+    run_forms(engine, name, source, &forms, 0, None, true)
+}
+
+/// Evaluate ONE code-data form on the compiled path — the runtime
+/// reentry face for `eval` and the Where predicate positions. The datum
+/// converts through the trusted syntax bridge (`SyntaxNode::from_sexp`,
+/// the exact node shape the reader emits — no print/reparse round-trip),
+/// then compiles and executes exactly like a one-form `run_source` unit:
+/// same per-form discipline, same ambient environment, same budgets,
+/// continuation barrier and pause capture.
+///
+/// A datum whose spans point at a registered source keeps that unit's
+/// identity — the registered file is taken as a shared owned handle
+/// (`shared_source`, an O(1) `Arc` clone), never cloned per call and
+/// never held under the SourceMap lock: compilation reenters the map
+/// (provenance bind, span decoding), so no lock may be held across the
+/// run. The compiled unit carries `:source nil`: the registration
+/// itself is the provenance, so a repeated `eval`/Where judgment pays
+/// O(datum), not O(file), and the execution bind neither re-registers
+/// nor re-parses the file. Pause stamps still carry the text (cloned
+/// only when a pause is actually taken).
+pub fn eval_datum(engine: &dyn EvalEngine, name: &str, sexp: &Sexp) -> Result<Value, EvalError> {
+    let node = crate::syntax::SyntaxNode::from_sexp(sexp).to_value();
+    let span = sexp.span().filter(|span| !span.is_dummy());
+    let origin_id = span
+        .map(|span| span.source_id)
+        .filter(|id| *id != crate::span::SourceId::NONE);
+    let _source_guard = origin_id.map(|id| CompilationSourceGuard::enter(engine, id));
+    let forms = im::Vector::unit(node);
+    match origin_id {
+        Some(id) => {
+            let file = engine
+                .source_map()
+                .shared_source(id)
+                .ok_or_else(|| EvalError::custom("eval datum span names an unregistered source"))?;
+            run_forms(engine, &file.name, &file.source, &forms, 0, None, false)
+        }
+        None => run_forms(engine, name, "", &forms, 0, None, false),
+    }
 }
 
 /// Stamp a bare engine pause (WP-06 slice 3, ADR-032) with the program
@@ -683,20 +743,15 @@ fn stamp_pause(
 /// during compilation defers to the next execution checkpoint instead of
 /// freezing the compiler mid-expansion (ADR-032).
 fn run_forms(
-    ctx: &EvalContext,
+    engine: &dyn EvalEngine,
     name: &str,
     source: &str,
     forms: &im::Vector<Value>,
     start_form: usize,
     resume: Option<crate::vm::engine::Continuation>,
+    carry_source: bool,
 ) -> Result<Value, EvalError> {
-    let zio_compile = ctx
-        .compiler_env
-        .get_fn("zio--compile")
-        .or_else(|| ctx.compiler_env.get("zio--compile"))
-        .ok_or_else(|| {
-            EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
-        })?;
+    let zio_compile = frontend_fn(engine, "zio--compile")?;
     // ADR-093 §3: a source unit's top-level declares are legal in ANY
     // position and lift onto the declaration state before the remaining
     // forms compile — but this loop compiles one form at a time, so the
@@ -706,17 +761,11 @@ fn run_forms(
     // every per-form compile call below. Execution stays strictly
     // form-by-form: macro/require turn order and pause/resume are
     // untouched, only the compile INPUT gains the lifted declares.
-    let top_declares = ctx
-        .compiler_env
-        .get_fn("zio--top-declares")
-        .or_else(|| ctx.compiler_env.get("zio--top-declares"))
-        .ok_or_else(|| {
-            EvalError::custom("zio--top-declares is not bound; bootstrap_compiler was not called")
-        })?;
+    let top_declares = frontend_fn(engine, "zio--top-declares")?;
     let unit_declares = match call_frontend(
         top_declares,
         vec![Value::Vector(Arc::new(forms.clone()))],
-        ctx,
+        engine,
     ) {
         Ok(Value::Vector(declares)) => (*declares).clone(),
         Ok(_) => {
@@ -726,10 +775,10 @@ fn run_forms(
         }
         Err(e) => return Err(e),
     };
-    let pause_request = ctx.observation().pause_request();
+    let pause_request = engine.observation().pause_request();
     let mut last = Value::Nil;
     if let Some(continuation) = resume {
-        last = match crate::vm::engine::run_loop_resumed(ctx, &continuation) {
+        last = match crate::vm::engine::run_loop_resumed(engine, &continuation) {
             Ok(value) => value,
             Err(EvalError::Paused { state, .. }) => {
                 let mut state = *state;
@@ -750,8 +799,19 @@ fn run_forms(
         // only after bootstrap, for the same reason). Fuel stays armed —
         // it bounds user macro bodies expanding here, and is the hook the
         // complete compile-budget contract will tighten.
-        let user_depth = ctx.observation().depth_ceiling();
-        ctx.observation().set_depth_ceiling(0);
+        //
+        // The suspension happens ONLY at a fresh run boundary:
+        // `set_depth_ceiling` also zeroes the live depth counter, and a
+        // runtime reentry (`eval`, `load`, a Where predicate form) runs
+        // inside outer frames whose DepthGuards would then underflow the
+        // counter on drop. A nested reentry's compile recursion mirrors
+        // the datum's own nesting — user work — and charges against the
+        // user's ceiling like any other call.
+        let user_depth = engine.observation().depth_ceiling();
+        let at_run_boundary = engine.observation().depth_reached() == 0;
+        if at_run_boundary {
+            engine.observation().set_depth_ceiling(0);
+        }
         if let Some(request) = &pause_request {
             request.exec_gate.store(false, Ordering::Relaxed);
         }
@@ -765,24 +825,34 @@ fn run_forms(
         let compiled = call_frontend(
             zio_compile.clone(),
             vec![Value::String(name.into()), Value::Vector(Arc::new(unit))],
-            ctx,
+            engine,
         )
-        .map_err(|error| refront_expansion_span(error, form, ctx));
+        .map_err(|error| refront_expansion_span(error, form, engine));
         if let Some(request) = &pause_request {
             request.exec_gate.store(true, Ordering::Relaxed);
         }
-        ctx.observation().set_depth_ceiling(user_depth);
+        if at_run_boundary {
+            engine.observation().set_depth_ceiling(user_depth);
+        }
         let compiled = compiled?;
         // Carry the full source text as provenance: span decoding and
         // error attribution need the whole file, not just this form.
+        // A registered-origin reentry (`carry_source == false`) skips
+        // the copy: the text is already registered under the unit's id,
+        // so `:source nil` binds no duplicate provenance and the spans
+        // resolve through the existing registration.
         let Value::Map(mut module) = compiled else {
             return Err(EvalError::custom("compiler returned a non-module value"));
         };
         module.insert(
             Value::Keyword("source".into()),
-            Value::String(source.into()),
+            if carry_source {
+                Value::String(source.into())
+            } else {
+                Value::Nil
+            },
         );
-        last = match execute_module(ctx, &Value::Map(module)) {
+        last = match execute_module(engine, &Value::Map(module)) {
             Ok(value) => value,
             Err(EvalError::Paused { state, .. }) => {
                 let mut state = *state;
@@ -805,11 +875,11 @@ fn run_forms(
 /// compiled frontend's compile boundary. Spans already inside the
 /// compilation keep their precise position, and a form without a span
 /// keeps the original (nothing better is available).
-fn refront_expansion_span(error: EvalError, form: &Value, ctx: &EvalContext) -> EvalError {
+fn refront_expansion_span(error: EvalError, form: &Value, engine: &dyn EvalEngine) -> EvalError {
     let Some(span) = error.span_context().span else {
         return error;
     };
-    let Some(current) = super::types::active_compilation_source_id(ctx.source_map()) else {
+    let Some(current) = super::types::active_compilation_source_id(engine.source_map()) else {
         return error;
     };
     if span.source_id == current {
@@ -833,13 +903,7 @@ pub fn resume_source(
         source_text,
         next_form,
     } = paused;
-    let zi_read = ctx
-        .compiler_env
-        .get_fn("zi-read")
-        .or_else(|| ctx.compiler_env.get("zi-read"))
-        .ok_or_else(|| {
-            EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
-        })?;
+    let zi_read = frontend_fn(ctx, "zi-read")?;
     // Register the source text again: register always mints a fresh id,
     // so the remaining forms' spans attribute to a live entry rather than
     // guessing the paused run's id. The captured continuation keeps its
@@ -868,6 +932,7 @@ pub fn resume_source(
         &forms,
         next_form,
         Some(continuation),
+        true,
     )
 }
 
@@ -923,9 +988,36 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
 }
 
 /// Run an installed compiled module — the unit the compiler emits.
-pub fn execute_module(ctx: &EvalContext, module: &Value) -> Result<Value, EvalError> {
+pub fn execute_module(engine: &dyn EvalEngine, module: &Value) -> Result<Value, EvalError> {
     let artifact = value_to_artifact(module)?;
-    run_artifact(ctx, &artifact)
+    run_artifact_on_engine(engine, &artifact, engine.env())
+}
+
+/// The entry bind against an explicit environment on the engine trait
+/// face — the same module-entry rule [`crate::vm::frontend::run_artifact`]
+/// applies, expressed through the pub(crate) primitives the VM core
+/// already exposes so the runtime reentry never needs a context
+/// downcast. Callers holding `&EvalContext` coerce into `engine`.
+fn run_artifact_on_engine(
+    engine: &dyn EvalEngine,
+    artifact: &ModuleArtifact,
+    env: &Gc<crate::env::Env>,
+) -> Result<Value, EvalError> {
+    let module = Arc::new(artifact.clone());
+    let entry = artifact.entry;
+    let record = artifact
+        .functions
+        .get(entry)
+        .ok_or_else(|| EvalError::custom("entry function missing"))?;
+    bind_call(
+        module,
+        entry,
+        im::Vector::new(),
+        record,
+        Vec::new(),
+        env,
+        engine,
+    )
 }
 
 /// [`execute_module`] against an explicit environment — the private-env

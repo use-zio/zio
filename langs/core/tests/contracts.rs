@@ -207,6 +207,8 @@ mod vm_condition_contract;
 mod vm_frames_contract;
 #[path = "vm_loader_contract.rs"]
 mod vm_loader_contract;
+#[path = "vm_reentry_contract.rs"]
+mod vm_reentry_contract;
 #[path = "zioge_contract.rs"]
 mod zioge_contract;
 #[path = "zos_contract.rs"]

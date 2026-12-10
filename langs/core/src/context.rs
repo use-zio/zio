@@ -783,4 +783,22 @@ impl EvalContext {
         }
         ctx
     }
+    /// Arm the stop tokens a host runner shares across one untrusted
+    /// run and every module load it performs: cooperative cancellation
+    /// plus a wall-clock deadline anchored at `started`. The fuel
+    /// checkpoint — the AST evaluator and the VM dispatch loop alike —
+    /// refuses work once the token flips or the deadline expires, so a
+    /// pure loop that never touches the IoHost is still bounded by the
+    /// clock. Fuel and deadline stay independent: this arms no ceiling
+    /// and grants no fuel.
+    pub fn arm_run_stops(
+        &mut self,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        started: std::time::Instant,
+        budget: std::time::Duration,
+    ) {
+        self.observation.set_cancel_token(cancel);
+        let remaining = budget.saturating_sub(started.elapsed());
+        self.observation.set_deadline(remaining);
+    }
 }

@@ -2105,7 +2105,7 @@ pub fn run_command(argv: &[String]) -> Result<(), EvalError> {
             })?;
             let ceiling = ctx.steps_spent().saturating_add(PHASE_STEP_BUDGET);
             ctx.set_step_ceiling(ceiling);
-            if let Err(error) = zio_core::bootstrap::eval_source(&ctx, &hook.path, &source) {
+            if let Err(error) = zio_core::bytecode::run_source(&ctx, &hook.path, &source) {
                 return Err(EvalError::custom(format!(
                     "image run: readiness failed: hook {} failed: {error}",
                     hook.path
@@ -2137,7 +2137,7 @@ pub fn run_command(argv: &[String]) -> Result<(), EvalError> {
         };
         let ceiling = ctx.steps_spent().saturating_add(PHASE_STEP_BUDGET);
         ctx.set_step_ceiling(ceiling);
-        zio_core::bootstrap::eval_source(&ctx, &args.image, &expression)
+        zio_core::bytecode::run_source(&ctx, &args.image, &expression)
     })();
 
     // Cleanup runs whatever the outcome: this run's staging directories

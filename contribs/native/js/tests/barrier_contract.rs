@@ -32,7 +32,7 @@ fn zio_context() -> Rc<EvalContext> {
 fn a_continuation_has_no_js_argument_form() {
     let ctx = zio_context();
     let error = bytecode::run_source(
-        &ctx,
+        ctx.as_ref(),
         "js-barrier.zio",
         r#"
         (let* [e (js/new 0)
@@ -55,7 +55,7 @@ fn a_continuation_has_no_js_argument_form() {
 fn a_continuation_captured_in_a_registered_callback_is_refused_out_of_domain() {
     let ctx = zio_context();
     let error = bytecode::run_source(
-        &ctx,
+        ctx.as_ref(),
         "js-barrier.zio",
         r#"
         (def captured nil)
@@ -83,7 +83,7 @@ fn a_continuation_captured_in_a_registered_callback_is_refused_out_of_domain() {
 fn a_normal_registered_callback_is_not_harmed() {
     let ctx = zio_context();
     let value = bytecode::run_source(
-        &ctx,
+        ctx.as_ref(),
         "js-barrier.zio",
         r#"
         (let* [e (js/new 0)]

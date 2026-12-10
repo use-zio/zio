@@ -145,7 +145,6 @@ pub struct LoadProfile {
     source_map: Arc<SourceMap>,
     io: Arc<dyn IoHost>,
     modules: std::rc::Rc<std::cell::RefCell<crate::module::ModuleTable>>,
-    evaluator: SourceEvaluator,
     meta_scope: std::rc::Rc<std::cell::Cell<usize>>,
     /// The installing context's private compiler env (WP-02). Every
     /// module load builds a child context; without this handle the child
@@ -158,8 +157,6 @@ pub struct LoadProfile {
     packages: Option<std::rc::Rc<crate::module::PackageGraph>>,
 }
 
-pub type SourceEvaluator = fn(&EvalContext, &str, &str) -> Result<Value, EvalError>;
-
 impl LoadProfile {
     pub fn new(roots: ModuleRoots, source_map: Arc<SourceMap>, io: Arc<dyn IoHost>) -> Self {
         LoadProfile {
@@ -167,7 +164,6 @@ impl LoadProfile {
             source_map,
             io,
             modules: std::rc::Rc::new(std::cell::RefCell::new(crate::module::ModuleTable::new())),
-            evaluator: crate::bytecode::run_source,
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
             compiler_env: None,
             packages: None,
@@ -183,11 +179,6 @@ impl LoadProfile {
 
     pub fn source_map(&self) -> &Arc<SourceMap> {
         &self.source_map
-    }
-
-    pub fn with_evaluator(mut self, evaluator: SourceEvaluator) -> Self {
-        self.evaluator = evaluator;
-        self
     }
 
     pub fn with_modules(
@@ -244,10 +235,9 @@ impl LoadProfile {
             let ctx = self.load_context(module_env.clone(), &path);
             ctx.push_module_exports();
             let evaluation = if self.meta_scope.get() != 0 {
-                crate::interpreter::register_with_scope(&ctx, self.meta_scope.clone());
                 crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
             } else {
-                (self.evaluator)(&ctx, &path.to_string_lossy(), &source)
+                crate::bytecode::run_source(&ctx, &path.to_string_lossy(), &source)
             };
             let exports = ctx.take_module_exports();
             evaluation?;
@@ -301,10 +291,9 @@ impl LoadProfile {
             let ctx = self.load_context(module_env.clone(), &path);
             ctx.push_module_exports();
             let evaluation = if self.meta_scope.get() != 0 {
-                crate::interpreter::register_with_scope(&ctx, self.meta_scope.clone());
                 crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
             } else {
-                (self.evaluator)(&ctx, &path.to_string_lossy(), &source)
+                crate::bytecode::run_source(&ctx, &path.to_string_lossy(), &source)
             };
             let exports = ctx.take_module_exports();
             evaluation?;
@@ -468,13 +457,33 @@ pub fn bind_dot_mechanism_macro(env: &Gc<Env>) {
 /// Errors are returned, never downgraded to warnings: a half-loaded
 /// stdlib makes every later symbol resolution a guess.
 pub fn bootstrap(ctx: &EvalContext) -> Result<(), EvalError> {
+    bootstrap_with_scope(ctx, std::rc::Rc::new(std::cell::Cell::new(0)))
+}
+
+/// [`bootstrap`] with an explicit interpreter loader scope: the standard
+/// bootstrap steps, then the interpreter mechanism registration bound to
+/// `scope`, then the prelude module record. The record derives its export
+/// surface from the base env's owned bindings, so it assembles AFTER the
+/// registration — the `interpreter/*` mechanism natives are part of the
+/// published prelude face (they are not mechanism-spelled). The default
+/// scope keeps the reference track private; `language_context_full`
+/// passes the load profile's shared scope so a require inside a meta
+/// evaluation loads at the meta level.
+fn bootstrap_with_scope(
+    ctx: &EvalContext,
+    scope: std::rc::Rc<std::cell::Cell<usize>>,
+) -> Result<(), EvalError> {
     let base = base_env(ctx);
     crate::zos::class::install_meta_protocol(&base);
     // ADR-088 §2: the kernel Effect/Condition/Error roots — after the
     // metaclass protocol (the roots' reflection resolves the canonical
     // StandardClass), before any source can define a class.
     crate::zos::class::install_effect_roots(&base);
-    bootstrap_source_in_kind(ctx, "core.zio", crate::stdlib_source(), &base, true)?;
+    // The canonical compiled prelude replaces the interpreted stage-0
+    // load: the wire artifact deserializes and binds without a compiler
+    // run, so the public runtime prelude is bytecode from the first call
+    // and no interpreted copy runs at startup (see `prelude_artifact`).
+    crate::prelude_artifact::install(ctx)?;
     bind_dot_mechanism_macro(&base);
     crate::syntax::register(&base);
     crate::bytecode::register(ctx);
@@ -485,7 +494,7 @@ pub fn bootstrap(ctx: &EvalContext) -> Result<(), EvalError> {
     // the runtime path.
     crate::hof::install(ctx)?;
     crate::bytecode::bootstrap_compiler(ctx)?;
-    crate::interpreter::register(ctx);
+    crate::interpreter::register_with_scope(ctx, scope);
     register_prelude_module(ctx);
     Ok(())
 }
@@ -607,7 +616,6 @@ fn language_context_full(
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
     let mut profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
-        .with_evaluator(crate::bytecode::run_source)
         .with_compiler_env(ctx.compiler_env.clone());
     if let Some(graph) = graph {
         profile = profile.with_package_graph(graph);
@@ -624,13 +632,23 @@ fn language_context_full(
     if profile.packages.is_some() {
         ctx.set_path_loader(profile.path_loader());
     }
-    bootstrap(&ctx)?;
-    crate::interpreter::register_with_scope(&ctx, profile.meta_scope.clone());
+    // One assembly, one scope: the profile's meta scope rides into the
+    // bootstrap so the interpreter mechanisms, the private reference
+    // track and the prelude module record install in the canonical
+    // order. The PUBLIC reference aliases (`zio-meta-eval`,
+    // `zio-meta-read`) are NOT part of the default assembly — they are
+    // opt-in via `interpreter::register` for hosts and reference tests
+    // that document the metacircular surface.
+    bootstrap_with_scope(&ctx, profile.meta_scope.clone())?;
     Ok(ctx)
 }
 
-/// Evaluate every top-level form of `source` in `ctx`, returning the last
-/// value. The single entry point for "run this Zio text".
+/// Evaluate every top-level form of `source` in `ctx` on the REFERENCE
+/// AST evaluator (the stage-0 face), returning the last value. NOT the
+/// production script/module entry: the VM is the sole semantic authority
+/// for scripts, the REPL and `require` (ADR-021) — production hosts run
+/// `crate::bytecode::run_source`. This face stays public for the
+/// bootstrap itself and for reference tests that pin language behavior.
 pub fn eval_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
     let forms = parse_source(ctx, name, source)?;
     let mut last = Value::Nil;
@@ -641,7 +659,11 @@ pub fn eval_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value,
 }
 
 /// Parse `source` into forms without evaluating, registering the source.
-/// This is the compiler front end's reader boundary (T01).
+/// The reader boundary of the REFERENCE AST face: `eval_source` (stage-0
+/// bootstrap, reference tests) and the isolated candidate runner in
+/// `zio-host` (which deliberately evaluates without the compiler bundle)
+/// parse here. The production front end reads through the compiler
+/// bundle (`zi-read`), not this face.
 pub fn parse_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Vec<Sexp>, EvalError> {
     parse_source_kind(ctx, name, source, false)
 }

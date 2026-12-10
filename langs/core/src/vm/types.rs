@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 use im::Vector;
 use serde::{Deserialize, Serialize};
 
-use crate::context::{EvalContext, EvalEngine, EvalRuntime};
+use crate::context::{EvalEngine, EvalRuntime};
 use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::value::Value;
@@ -242,9 +242,13 @@ thread_local! {
 pub(crate) struct CompilationSourceGuard(Option<CompilationSource>);
 
 impl CompilationSourceGuard {
-    pub(crate) fn enter(ctx: &EvalContext, source_id: crate::span::SourceId) -> Self {
+    /// Enter a compilation unit registered in the engine's SourceMap.
+    /// The runtime reentry faces (`eval`, `load`, Where predicate forms)
+    /// drive the loader through the `EvalEngine` trait — no context
+    /// downcast — so the guard takes the trait surface it actually reads.
+    pub(crate) fn enter(rt: &dyn EvalRuntime, source_id: crate::span::SourceId) -> Self {
         let origin = CompilationSource {
-            map: Arc::clone(ctx.source_map()),
+            map: Arc::clone(rt.source_map()),
             id: source_id,
             provenance: None,
         };
@@ -290,16 +294,22 @@ pub(crate) fn compilation_provenance(
             return None;
         }
         if origin.provenance.is_none() {
-            let file = origin.map.get(origin.id)?;
+            // Shared handle, not `get`: no deep SourceFile clone, and no
+            // map lock held past this lookup. The one remaining O(file)
+            // cost is the text clone below into owned provenance —
+            // unavoidable while `SourceFile.source` stays a plain
+            // `String` (an `Arc<str>` swap would add a copy to every
+            // registration instead, a net loss).
+            let file = origin.map.shared_source(origin.id)?;
             if file.name != name {
                 return None;
             }
-            let source = Arc::new(SourceProvenance::new(file.source));
+            let source = Arc::new(SourceProvenance::new(file.source.clone()));
             source
                 .registrations
                 .borrow_mut()
                 .push((Arc::downgrade(&origin.map), origin.id));
-            origin.provenance = Some((file.name, source));
+            origin.provenance = Some((file.name.clone(), source));
         }
         origin
             .provenance

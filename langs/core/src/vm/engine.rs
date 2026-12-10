@@ -48,8 +48,12 @@ pub fn invoke_function(
 /// ordinary catchable error at the invoke site.
 fn extent_reentry_check(cont: &Continuation) -> Result<(), EvalError> {
     for frame in &cont.dyn_frames {
-        if let DynFrame::Wind {
-            policy: Some(policy),
+        if let DynFrame::Extent {
+            payload:
+                ExtentPayload::Hooks {
+                    policy: Some(policy),
+                    ..
+                },
             ..
         } = frame
         {
@@ -193,25 +197,6 @@ fn barrier_invoke_check(cont: &Continuation) -> Result<(), EvalError> {
 
 // ─── VM core ────────────────────────────────────────────────────────────
 
-/// A protected operand-stack region and its lexical environment.
-#[derive(Debug, Clone)]
-pub(crate) struct HandlerFrame {
-    table: Vec<(CatchSelector, usize, Option<String>)>,
-    /// The class-selector VALUES the compiler pushed before the
-    /// `handler` instruction, popped at install in written order (ADR-087
-    /// 决定 2): the k-th `CatchSelector::Class` entry of `table` matches
-    /// against `classes[k]`.
-    classes: Vec<Value>,
-    stack_len: usize,
-    env: Gc<Env>,
-    error_depth: usize,
-    /// Dynamic-chain length when this legacy try/catch table was pushed.
-    /// Unwinding compares it with the top dynamic frame's index so an
-    /// inner catch never loses an outer dynamic scope (and vice versa):
-    /// whichever boundary was pushed later runs first.
-    dyn_boundary: usize,
-}
-
 #[derive(Debug, Clone)]
 pub enum BindingFallback {
     Cell(Gc<RefCell<BindingCell>>),
@@ -248,17 +233,6 @@ unsafe impl crate::gc::Trace for LocalSlot {
         match self {
             LocalSlot::Inline(cell) => cell.trace(visit),
             LocalSlot::Shared(cell) => cell.trace(visit),
-        }
-    }
-}
-
-unsafe impl crate::gc::Trace for HandlerFrame {
-    fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        self.env.trace(visit);
-        // Class selector values are live language values (kernel class
-        // objects): they must reach the collector like the frame's env.
-        for class in &self.classes {
-            class.trace(visit);
         }
     }
 }
@@ -479,7 +453,6 @@ pub(crate) struct CallFrame<'a> {
     locals: Vec<LocalSlot>,
     env: Gc<Env>,
     stack: Vec<Value>,
-    handlers: Vec<HandlerFrame>,
     error_envs: Vec<Gc<Env>>,
     source_id: Option<crate::span::SourceId>,
     pc: usize,
@@ -526,38 +499,38 @@ pub(crate) enum DynFrame {
         owner: usize,
         env: Gc<Env>,
         error_depth: usize,
-        handler_depth: usize,
     },
-    /// `(unwind-protect ...)` — one zero-arg function record per cleanup
-    /// form; closures are built lazily when the frame is exited.
-    /// ADR-063: `id` is the one-shot identity of THIS activation and
-    /// `discharged` records that the cleanup set has run — re-entry of a
-    /// captured chain reinstates the frame discharged, never re-armed.
-    UnwindProtect {
-        cleanup_fns: Vec<usize>,
+    /// Legacy try/catch table (`handler` install, ADR-087 决定 2): the SAME
+    /// dynamic chain every other boundary walks — the parallel per-activation
+    /// handler stack and its `dyn_boundary` interleaving are gone. `owner`
+    /// is the installing call depth; `stack_len`/`env`/`error_depth` are the
+    /// owner activation's install-time coordinates the catch transfer rolls
+    /// back to; `classes` are the popped class selector values the k-th
+    /// `CatchSelector::Class` entry matches against. Dispatch matches in
+    /// written order; an unmatched error pops the table like any other
+    /// boundary.
+    Catch {
+        table: Vec<(CatchSelector, usize, Option<String>)>,
+        classes: Vec<Value>,
+        stack_len: usize,
+        env: Gc<Env>,
+        error_depth: usize,
         owner: usize,
-        id: u64,
-        discharged: bool,
     },
-    /// `(dynamic-wind before thunk after)` — the extent's entry and exit
-    /// hooks as evaluated function values (WP-06 slice 2). `id` identifies
-    /// this activation: escape unwinding runs `after` for abandoned
-    /// extents; continuation re-entry runs `before` for extents in the
-    /// captured chain that were not live at the invoke site.
-    ///
-    /// ADR-088 §5.1: `%with-extent` opens the SAME frame with a policy —
-    /// the legacy `dynamic-wind` cell is `policy: None` (equivalently
-    /// `:each-exit` × `:allow` with no token). Every copy of the
-    /// activation — the live frame, a captured snapshot, a frozen fiber —
-    /// clones the frame, and the policy's `Rc` release token rides along,
-    /// so slices, full continuations, and freeze roots share ONE
-    /// discharge state instead of VM/fiber-local numeric IDs.
-    Wind {
+    /// ONE dynamic extent (ADR-063, ADR-088 §5.1): the single lifecycle
+    /// every cleanup-bearing dynamic frame shares — opened by
+    /// `unwind-protect`, legacy `dynamic-wind`, or `%with-extent`; walked
+    /// by error unwinding, continuation re-entry, and `discard` through
+    /// the SAME one-variant match; closed by the pairing `End*`
+    /// instruction. `id` identifies this activation (escape unwinding
+    /// compares it against captured chains); `owner` is the capturing
+    /// call depth. WHAT a discharge runs is the payload; WHEN it may run
+    /// (once per activation, marked before any hook enters) is the
+    /// lifecycle's discharge discipline, shared by both payloads.
+    Extent {
         id: u64,
-        before: Value,
-        after: Value,
         owner: usize,
-        policy: Option<ExtentPolicy>,
+        payload: ExtentPayload,
     },
     /// `(handle body clause...)` — effect handler scope (ADR-043 S1).
     /// Clauses map op symbol → clause closure (the closure receives the
@@ -662,6 +635,39 @@ pub(crate) enum DynFrame {
     Layer {
         owner: usize,
         frame: crate::zos::layer::LayerFrame,
+    },
+}
+
+/// The cleanup payload of one extent — WHAT its discharge runs. The
+/// discharge discipline itself (at most once per activation for one-shot
+/// payloads, the discharge marked BEFORE any hook enters so a re-entry
+/// or a failing hook can never re-run it) is the shared `Extent`
+/// lifecycle, not the payload's business.
+#[derive(Debug, Clone)]
+pub(crate) enum ExtentPayload {
+    /// `dynamic-wind` / `%with-extent`: the entry and exit hooks as
+    /// evaluated function values (WP-06 slice 2). The legacy
+    /// `dynamic-wind` cell is `policy: None` (equivalently `:each-exit` ×
+    /// `:allow`): `after` re-runs on EVERY abandoned exit and `before`
+    /// replays on re-entry, so its discharge is repeatable. A
+    /// `%with-extent` policy carries its own `Rc` release token — every
+    /// copy of the activation (live frame, captured snapshot, frozen
+    /// fiber) shares ONE discharge state, and `nil` hooks are absent.
+    Hooks {
+        before: Value,
+        after: Value,
+        policy: Option<ExtentPolicy>,
+    },
+    /// `(unwind-protect ...)`: aggregate zero-arg cleanup function
+    /// records — ALL of them run, the FIRST failure kept, the rest never
+    /// skipped. One-shot per activation under the SAME release-token
+    /// contract a policy extent uses: the shared `Rc<ExtentRelease>`
+    /// rides every copy of the activation, so there is no second
+    /// lifecycle side table and no historic-ID growth — the record dies
+    /// with the last copy.
+    Cleanups {
+        cleanup_fns: Vec<usize>,
+        release: Rc<ExtentRelease>,
     },
 }
 /// ADR-088 §1.1: the Prompt activation identity source. Each
@@ -773,6 +779,17 @@ impl ExtentRelease {
             owner_fiber: Cell::new(crate::vm::scheduler::current_fiber()),
         }
     }
+
+    /// The one-shot discharge protocol, shared by a policy extent's
+    /// `:once` cleanup and every unwind-protect cleanup branch (normal
+    /// close, error unwind, re-entry compensation, discard): claim the
+    /// discharge atomically BEFORE any hook enters — `true` = this
+    /// caller claimed it and must run the hook, `false` = some earlier
+    /// exit already did and the hook must be skipped. A re-entrant hook
+    /// can therefore never re-open a claimed cleanup.
+    fn consume_once(&self) -> bool {
+        !self.released.replace(true)
+    }
 }
 
 /// The `%with-extent` policy of one extent activation.
@@ -797,7 +814,7 @@ impl ExtentPolicy {
     fn consume_for_exit(&self) -> bool {
         match self.cleanup {
             ExtentCleanup::EachExit => true,
-            ExtentCleanup::Once => !self.release.released.replace(true),
+            ExtentCleanup::Once => self.release.consume_once(),
         }
     }
 
@@ -839,12 +856,22 @@ unsafe impl crate::gc::Trace for DynFrame {
             }
             DynFrame::RestartCase { env, .. } => env.trace(visit),
             // The layer owner is a plain call-stack index — no GC edge.
-            DynFrame::Layer { .. } => {}
-            DynFrame::UnwindProtect { .. } => {}
-            DynFrame::Wind { before, after, .. } => {
-                before.trace(visit);
-                after.trace(visit);
+            DynFrame::Catch { classes, env, .. } => {
+                for class in classes {
+                    class.trace(visit);
+                }
+                env.trace(visit);
             }
+            DynFrame::Layer { .. } => {}
+            DynFrame::Extent { payload, .. } => match payload {
+                // Cleanup function records are call-stack indices — no
+                // GC edge; the release token holds no Values either.
+                ExtentPayload::Cleanups { .. } => {}
+                ExtentPayload::Hooks { before, after, .. } => {
+                    before.trace(visit);
+                    after.trace(visit);
+                }
+            },
             DynFrame::EffectHandler {
                 clauses,
                 env,
@@ -888,9 +915,9 @@ impl DynFrame {
         match self {
             Self::WithHandlers { owner, .. }
             | Self::RestartCase { owner, .. }
-            | Self::UnwindProtect { owner, .. }
-            | Self::Wind { owner, .. }
+            | Self::Extent { owner, .. }
             | Self::EffectHandler { owner, .. }
+            | Self::Catch { owner, .. }
             | Self::Layer { owner, .. } => *owner,
         }
     }
@@ -1048,7 +1075,9 @@ impl Continuation {
     pub(crate) fn has_wind(&self, id: u64) -> bool {
         self.dyn_frames
             .iter()
-            .any(|f| matches!(f, DynFrame::Wind { id: w, .. } if *w == id))
+            .any(|f| {
+                matches!(f, DynFrame::Extent { payload: ExtentPayload::Hooks { .. }, id: w, .. } if *w == id)
+            })
     }
 
     /// ADR-043 S1: whether this is a delimited effect slice (true for
@@ -1179,7 +1208,6 @@ struct CapturedFrame {
     locals: Vec<LocalSlot>,
     env: Gc<Env>,
     stack: Vec<Value>,
-    handlers: Vec<HandlerFrame>,
     error_envs: Vec<Gc<Env>>,
     source_id: Option<crate::span::SourceId>,
     pc: usize,
@@ -1201,7 +1229,6 @@ impl CapturedFrame {
             locals: frame.locals.clone(),
             env: frame.env.clone(),
             stack: frame.stack.clone(),
-            handlers: frame.handlers.clone(),
             error_envs: frame.error_envs.clone(),
             source_id: frame.source_id,
             pc: frame.pc,
@@ -1225,7 +1252,6 @@ unsafe impl crate::gc::Trace for Continuation {
             frame.env.trace(visit);
             frame.stack.trace(visit);
             frame.error_envs.trace(visit);
-            frame.handlers.trace(visit);
         }
         self.current.locals.trace(visit);
         self.current.env.trace(visit);
@@ -1376,12 +1402,6 @@ mod loop_depth_tests {
 #[derive(Default)]
 pub(crate) struct VmDynamicState {
     frames: RefCell<Vec<DynFrame>>,
-    /// ADR-063: unwind-protect activations whose cleanup set has run,
-    /// keyed by the frame's one-shot `id`. Lives across activations of
-    /// one executor so a multi-shot continuation re-entry can tell an
-    /// already-executed cleanup from one the reentry path bypassed
-    /// (which is compensated at the reentry boundary, exactly once).
-    discharged_unwind_protects: RefCell<std::collections::HashSet<u64>>,
     // A condition crossing nested VM calls is dispatched once, not at every
     // caller's unwind boundary. Keep its cell alive while the marker is
     // active so allocator address reuse cannot impersonate the same condition;
@@ -1787,7 +1807,17 @@ pub(crate) enum DynStep {
         stack_len: usize,
         env: Gc<Env>,
         error_depth: usize,
-        handler_depth: usize,
+    },
+    /// Legacy catch hit: truncate the operand stack to the install
+    /// boundary, restore the lexical error env, bind `*error*`/the clause
+    /// name, and resume at the clause target.
+    Catch {
+        target: usize,
+        binding: Option<String>,
+        instance: Option<Value>,
+        stack_len: usize,
+        env: Gc<Env>,
+        error_depth: usize,
     },
 }
 
@@ -1823,7 +1853,7 @@ enum Outcome<'a> {
         decline_token: Option<u64>,
     },
     /// A tail compiled call: the closure already rebound locals and
-    /// cleared stack/handlers/error-envs; only the module switch remains.
+    /// cleared stack/error-envs; only the module switch remains.
     Tail { module: Arc<ModuleArtifact> },
 }
 
@@ -1851,7 +1881,6 @@ pub(crate) struct RunState<'a> {
     locals: Vec<LocalSlot>,
     env: Gc<Env>,
     stack: Vec<Value>,
-    handlers: Vec<HandlerFrame>,
     error_envs: Vec<Gc<Env>>,
     source_id: Option<crate::span::SourceId>,
     pc: usize,
@@ -1908,6 +1937,22 @@ pub(crate) struct RunState<'a> {
     /// existing unwind (cleanups, catch tables, outward escape). The
     /// classification itself is `do_error_fn`'s, shared verbatim.
     pending_raise: Option<EvalError>,
+    /// FIX-LIB-2 boundary stamp: the call-site span of the most recent
+    /// SOURCE-FUL frame that entered the current stdlib region, through a
+    /// tail call OR a plain call. Stamped exactly at that boundary (a
+    /// call whose callee module has no user source) and cleared on every
+    /// entry into a user module; inside stdlib the chain's origin rides
+    /// through untouched (`stamp_tail_origin`). A tail rebind replaces
+    /// the current frame in place, so without the boundary stamp a user
+    /// callback that tail-calls a compiled stdlib function leaves no
+    /// frame for the unwind walk to stamp (`stdlib_span_contract`) — the
+    /// origin keeps the user call site attributable. The old
+    /// rebind-time stamping ran a SourceMap lookup plus a span resolution
+    /// on EVERY tail call and let a stale user-A origin survive
+    /// user-B→stdlib plain entries; boundary stamping costs the hot
+    /// user→user tail two `is_stdlib` set reads and no span work
+    /// (PerfReview fixes 1+2). Plain span data — no GC edge.
+    tail_origin: Option<crate::span::Span>,
 }
 
 /// ADR-088 §1.1: one staged adapter state view (see
@@ -1938,6 +1983,30 @@ pub(crate) struct PendingStateFill {
 // `Outcome::Tail` and applied by the loop. `fault_pc` is loop state, and
 // the dyn_base unwind boundary lives in the controller, so both stay
 // byte-identical.
+/// A tail call replaces the activation in place. A dynamic boundary the
+/// activation owns — a catch table, an extent, a restart case or an
+/// effect handler — could not survive that replacement (a catch table's
+/// `stack_len` names the REPLACED frame's stack), so a tail call with
+/// such a boundary live executes as an ORDINARY call instead (ADR-088
+/// §4.1 downgrade policy): the frame stays live, the boundary keeps its
+/// owner, and the delivered value is identical. Balanced bytecode pairs
+/// `unhandler`/`end-dynamic-wind` before any tail position, so this only
+/// gates unbalanced hand-written bytecode and tail calls into compiled
+/// stdlib helpers from inside an open boundary — the old per-activation
+/// handler stack silently dropped the table here. Grafted frames keep
+/// their CALLER's owner depths (they were not opened in this
+/// activation), so they never gate; the pairing test reads the
+/// innermost NON-grafted frame and the removal discipline is the
+/// unwind's business.
+fn tail_discards_dynamic_scope(state: &RunState<'_>) -> bool {
+    let frames = state.dyn_frames.frames.borrow();
+    frames.len() > state.dyn_base
+        && frames[state.dyn_base..]
+            .iter()
+            .rev()
+            .find(|frame| !frame_is_grafted(frame))
+            .is_some_and(|frame| frame.owner_depth() == state.calls.len())
+}
 
 /// Operand-stack, binding and control-flow ops: constants, locals,
 /// globals, jumps, closure materialization, collection builders. Never
@@ -2402,7 +2471,6 @@ fn capture_reduction_slice(state: &RunState<'_>) -> Continuation {
             locals: state.locals.clone(),
             env: state.env.clone(),
             stack: state.stack.clone(),
-            handlers: state.handlers.clone(),
             error_envs: state.error_envs.clone(),
             source_id: state.source_id,
             pc: state.fault_pc,
@@ -2719,7 +2787,6 @@ fn dispatch_perform<'a>(
                         locals: state.locals.clone(),
                         env: state.env.clone(),
                         stack: state.stack.clone(),
-                        handlers: state.handlers.clone(),
                         error_envs: state.error_envs.clone(),
                         source_id: state.source_id,
                         pc: state.pc + slice_pc_delta,
@@ -2914,7 +2981,6 @@ fn dispatch_perform<'a>(
                         locals: frame.locals.clone(),
                         env: frame.env.clone(),
                         stack: frame.stack.clone(),
-                        handlers: frame.handlers.clone(),
                         error_envs: frame.error_envs.clone(),
                         source_id: frame.source_id,
                         pc: frame.pc,
@@ -3086,7 +3152,6 @@ fn dispatch_perform<'a>(
                 locals: Vec::new(),
                 env: state.env.clone(),
                 stack: Vec::new(),
-                handlers: Vec::new(),
                 error_envs: Vec::new(),
                 source_id: state.source_id,
                 pc: 0,
@@ -3136,7 +3201,6 @@ fn dispatch_perform<'a>(
                 locals: state.locals.clone(),
                 env: state.env.clone(),
                 stack: state.stack.clone(),
-                handlers: state.handlers.clone(),
                 error_envs: state.error_envs.clone(),
                 source_id: state.source_id,
                 pc: state.pc + slice_pc_delta,
@@ -3353,7 +3417,6 @@ fn continuation_pending_target(state: &RunState<'_>) -> Continuation {
             locals: state.locals.clone(),
             env: state.env.clone(),
             stack: state.stack.clone(),
-            handlers: state.handlers.clone(),
             error_envs: state.error_envs.clone(),
             source_id: state.source_id,
             pc: state.pc,
@@ -3637,7 +3700,7 @@ fn dispatch_call_primitive<'a>(
                     .unwrap_or((0, 0)),
                 state.calls.len(),
             );
-            if tail {
+            if tail && !tail_discards_dynamic_scope(state) {
                 bind_locals_iter(
                     target,
                     closure.captures.clone(),
@@ -3646,8 +3709,8 @@ fn dispatch_call_primitive<'a>(
                     &mut state.locals,
                 )?;
                 state.stack.clear();
-                state.handlers.clear();
                 state.error_envs.clear();
+                stamp_tail_origin(state, engine, source_is_user(next_source, engine));
                 state.source_id = next_source;
                 state.fn_index = closure.fn_index;
                 state.env = callee_env.clone();
@@ -3789,28 +3852,16 @@ fn exec_call<'a>(
     match instr {
         Instruction::Call(n) | Instruction::TailCall(n) => {
             let tail = matches!(instr, Instruction::TailCall(_));
-            if tail {
-                let frames = state.dyn_frames.frames.borrow();
-                // ADR-088 §4.1: a relative-slice resume grafts the resume
-                // call point's chain onto the captured body chain. Those
-                // grafted frames carry the CALLER's owner depths — they
-                // were not opened in this activation, so a tail call does
-                // not strand them and must not refuse on their
-                // coordinates. The pairing test reads the innermost
-                // NON-grafted frame; the removal discipline (no DynStep
-                // pop past a grafted frame) is the unwind's business.
-                if frames.len() > state.dyn_base
-                    && frames[state.dyn_base..]
-                        .iter()
-                        .rev()
-                        .find(|frame| !frame_is_grafted(frame))
-                        .is_some_and(|frame| frame.owner_depth() == state.calls.len())
-                {
-                    return Err(EvalError::invalid_form(
-                        "tail call would discard a dynamic scope",
-                    ));
-                }
-            }
+            // ADR-088 §4.1 downgrade policy: the tail-vs-ordinary decision
+            // is taken ONCE, below, just before the operand-stack drain —
+            // one dyn-chain scan per tail call (DiffReview D2). The
+            // downgrade runs a tail call that would discard a dynamic
+            // scope this activation owns — a catch table, extent, restart
+            // case or effect handler — as an ORDINARY call: the frame
+            // stays live, the boundary keeps its owner, and the delivered
+            // value is identical. The interpreted face never tail-called
+            // here, so this restores the pre-compiled-prelude observable
+            // behavior without the old silent table drop.
             let start = state
                 .stack
                 .len()
@@ -4084,6 +4135,11 @@ fn exec_call<'a>(
                     state.calls.len(),
                 );
             }
+            // The ONE dyn-chain scan of this tail call: the downgrade
+            // decision reads the chain before the operand-stack drain's
+            // mutable borrow goes live, so both the compiled-closure and
+            // the native path below see the same `tail`.
+            let tail = tail && !tail_discards_dynamic_scope(state);
             let args: Vec<Value> = {
                 let args_iter = state.stack.drain(start..);
                 if let (Some((closure, callee_env)), Some(target)) =
@@ -4104,8 +4160,8 @@ fn exec_call<'a>(
                             &mut state.locals,
                         )?;
                         state.stack.clear();
-                        state.handlers.clear();
                         state.error_envs.clear();
+                        stamp_tail_origin(state, engine, source_is_user(next_source, engine));
                         state.source_id = next_source;
                         state.fn_index = closure.fn_index;
                         state.env = callee_env.clone();
@@ -4269,7 +4325,6 @@ fn exec_call<'a>(
                     locals: state.locals.clone(),
                     env: state.env.clone(),
                     stack: state.stack.clone(),
-                    handlers: state.handlers.clone(),
                     error_envs: state.error_envs.clone(),
                     source_id: state.source_id,
                     pc: *resume_pc,
@@ -4392,7 +4447,6 @@ fn capture_future_park(state: &mut RunState<'_>, future: Value) -> EvalError {
             locals: state.locals.clone(),
             env: state.env.clone(),
             stack: state.stack.clone(),
-            handlers: state.handlers.clone(),
             error_envs: state.error_envs.clone(),
             source_id: state.source_id,
             // Re-execute the call site (the pause capture uses the same
@@ -4430,11 +4484,11 @@ fn capture_future_park(state: &mut RunState<'_>, future: Value) -> EvalError {
 }
 
 /// Legacy try/catch tables and the condition system's dynamic extents:
-/// `Handler`/`Unhandler`/`ClearError` maintain the pc-table boundary whose
-/// `dyn_boundary` interleaves it with the dynamic chain, the
-/// With/End/RestartCase/UnwindProtect/DynamicWind pairs open and close the
-/// `DynFrame` extents shared by every nested `run_loop` of this run.
-/// Push/pop order against `dyn_base` is controller state, untouched here.
+/// `Handler`/`Unhandler` push and pair the catch-table frame on the SAME
+/// dynamic chain the With/End/RestartCase/UnwindProtect/DynamicWind pairs
+/// open and close — one chain, one walk, no parallel handler stack.
+/// `ClearError` maintains the lexical error-env stack. Push/pop order
+/// against `dyn_base` is controller state, untouched here.
 fn exec_dynamic<'a>(
     state: &mut RunState<'a>,
     instr: &Instruction,
@@ -4471,20 +4525,35 @@ fn exec_dynamic<'a>(
                     }
                 }
             }
-            state.handlers.push(HandlerFrame {
+            state.dyn_frames.frames.borrow_mut().push(DynFrame::Catch {
                 table: table.clone(),
                 classes,
                 stack_len: state.stack.len(),
                 env: state.env.clone(),
                 error_depth: state.error_envs.len(),
-                dyn_boundary: state.dyn_frames.frames.borrow().len(),
+                owner: state.calls.len(),
             });
         }
         Instruction::Unhandler => {
-            state
-                .handlers
-                .pop()
+            // Pairing by activation owner (the end-dynamic-wind pattern):
+            // a relative-slice resume re-mounts grafted frames ABOVE the
+            // table when the protected body performed and the reinstated
+            // suffix carries this Unhandler. Only the innermost CATCH frame
+            // owned by THIS activation pairs; foreign frames between it and
+            // the chain top are not the table's business.
+            let mut frames = state.dyn_frames.frames.borrow_mut();
+            let pos = frames
+                .iter()
+                .enumerate()
+                .rposition(|(i, frame)| {
+                    i >= state.dyn_base
+                        && matches!(
+                            frame,
+                            DynFrame::Catch { owner, .. } if *owner == state.calls.len()
+                        )
+                })
                 .ok_or_else(|| EvalError::custom("unbalanced handler"))?;
+            frames.remove(pos);
         }
         Instruction::ClearError => {
             state.env = state
@@ -4542,7 +4611,6 @@ fn exec_dynamic<'a>(
                     owner: state.calls.len(),
                     env: state.env.clone(),
                     error_depth: state.error_envs.len(),
-                    handler_depth: state.handlers.len(),
                 });
         }
         Instruction::EndRestartCase => {
@@ -4575,8 +4643,22 @@ fn exec_dynamic<'a>(
                 return Err(EvalError::custom("effect-handler stack underflow"));
             }
             let start = state.stack.len() - count;
-            let values = state.stack.drain(start..).collect::<Vec<_>>();
-            install_effect_handler(state, &values, *n, Vec::new())?;
+            // Stateless install fast path: the selector table is
+            // validated in place, then the [op, clause] pairs are MOVED
+            // off the operand stack straight into the prompt's clause
+            // table — no intermediate pair Vec and no Value clones. A
+            // refusal still leaves the whole pair window popped (the
+            // pre-fast-path contract: the window was drained before the
+            // refusal surfaced).
+            if let Err(error) = validate_clause_pairs(&state.stack[start..]) {
+                state.stack.truncate(start);
+                return Err(error);
+            }
+            let clauses = {
+                let mut pairs = state.stack.drain(start..);
+                take_clause_table(&mut pairs, *n)
+            };
+            open_effect_prompt(state, clauses, Vec::new());
         }
         Instruction::EffectHandlerWithStates(n, s) => {
             // ADR-088 §1.1: the ATOMIC stateful install — ONE dispatch
@@ -4604,7 +4686,13 @@ fn exec_dynamic<'a>(
             // the head of the drained window.
             let state_values: Vec<Value> = state.stack.split_off(start + (2 * n));
             let pair_values: Vec<Value> = state.stack.split_off(start);
-            install_effect_handler(state, &pair_values, n, state_values)?;
+            // The same selector validation contract as the stateless
+            // install — both windows are already detached, so a refusal
+            // surfaces with the stack already popped. The detached pair
+            // window moves into the clause table without cloning.
+            validate_clause_pairs(&pair_values)?;
+            let clauses = take_clause_table(&mut pair_values.into_iter(), n);
+            open_effect_prompt(state, clauses, state_values);
         }
         Instruction::SetEffectHandlerReturn => {
             let return_clause = pop_stack(&mut state.stack)?;
@@ -5086,33 +5174,40 @@ fn exec_dynamic<'a>(
             }
         }
         Instruction::UnwindProtect(cleanup_fns) => {
-            state
-                .dyn_frames
-                .frames
-                .borrow_mut()
-                .push(DynFrame::UnwindProtect {
+            state.dyn_frames.frames.borrow_mut().push(DynFrame::Extent {
+                id: next_wind_id(),
+                owner: state.calls.len(),
+                payload: ExtentPayload::Cleanups {
                     cleanup_fns: cleanup_fns.clone(),
-                    owner: state.calls.len(),
-                    id: next_wind_id(),
-                    discharged: false,
-                });
+                    release: Rc::new(ExtentRelease::new()),
+                },
+            });
         }
         Instruction::EndUnwindProtect => {
             let mut frames = state.dyn_frames.frames.borrow_mut();
             if frames.len() <= state.dyn_base
-                || !matches!(frames.last(), Some(DynFrame::UnwindProtect { owner, .. }) if *owner == state.calls.len())
+                || !matches!(
+                    frames.last(),
+                    Some(DynFrame::Extent {
+                        id: _,
+                        owner,
+                        payload: ExtentPayload::Cleanups { .. },
+                    }) if *owner == state.calls.len()
+                )
             {
                 return Err(EvalError::invalid_form(
                     "end-unwind-protect outside its scope",
                 ));
             }
-            let (cleanup_fns, up_id, discharged) = match frames.pop() {
-                Some(DynFrame::UnwindProtect {
-                    cleanup_fns,
-                    id,
-                    discharged,
+            let (cleanup_fns, release) = match frames.pop() {
+                Some(DynFrame::Extent {
+                    payload:
+                        ExtentPayload::Cleanups {
+                            cleanup_fns,
+                            release,
+                        },
                     ..
-                }) => (cleanup_fns, id, discharged),
+                }) => (cleanup_fns, release),
                 other => {
                     return Err(EvalError::custom(format!(
                         "unbalanced end-unwind-protect (found {other:?})"
@@ -5121,9 +5216,17 @@ fn exec_dynamic<'a>(
             };
             drop(frames);
             // ADR-063: the cleanup set runs at most once per activation.
-            // A frame reinstated by a continuation re-entry is already
-            // discharged — the normal exit pops it without re-running.
-            if discharged {
+            // The discharge is the SAME shared release token a policy
+            // extent consumes — every copy of the activation (a snapshot
+            // re-entered inside a reentrant cleanup included) sees it, so
+            // no side table is needed. A frame reinstated by a
+            // continuation re-entry is already discharged — the normal
+            // exit pops it without re-running.
+            // The discharge right is claimed ATOMICALLY before the
+            // cleanup enters (the shared `consume_once` protocol): a
+            // reentrant hook that re-enters a captured copy of this
+            // activation can never run the set twice.
+            if !release.consume_once() {
                 return Ok(Outcome::Continue);
             }
             // Cleanups run on the normal-body exit too, all of
@@ -5141,16 +5244,11 @@ fn exec_dynamic<'a>(
             let carried = crate::mvalues::peek();
             let result = run_cleanup_fns(
                 &state.module,
-                cleanup_fns,
+                &cleanup_fns,
                 &mut state.locals,
                 &state.env,
                 engine,
             );
-            state
-                .dyn_frames
-                .discharged_unwind_protects
-                .borrow_mut()
-                .insert(up_id);
             match carried {
                 Some(values) => crate::mvalues::set((*values).clone()),
                 None => crate::mvalues::clear(),
@@ -5173,14 +5271,16 @@ fn exec_dynamic<'a>(
             // are ordinary errors of the enclosing extent, not
             // exit hooks.
             call_value(before.clone(), Vec::new(), engine)?;
-            state.dyn_frames.frames.borrow_mut().push(DynFrame::Wind {
+            state.dyn_frames.frames.borrow_mut().push(DynFrame::Extent {
                 id: next_wind_id(),
-                before,
-                after,
                 owner: state.calls.len(),
                 // The legacy dynamic-wind cell: `:each-exit` × `:allow`
                 // with no release token.
-                policy: None,
+                payload: ExtentPayload::Hooks {
+                    before,
+                    after,
+                    policy: None,
+                },
             });
             state.stack.push(thunk);
         }
@@ -5212,33 +5312,46 @@ fn exec_dynamic<'a>(
             if before != Value::Nil {
                 call_value(before.clone(), Vec::new(), engine)?;
             }
-            state.dyn_frames.frames.borrow_mut().push(DynFrame::Wind {
+            state.dyn_frames.frames.borrow_mut().push(DynFrame::Extent {
                 id: next_wind_id(),
-                before,
-                after,
                 owner: state.calls.len(),
-                policy: Some(policy),
+                payload: ExtentPayload::Hooks {
+                    before,
+                    after,
+                    policy: Some(policy),
+                },
             });
         }
         Instruction::EndDynamicWind => {
             let mut frames = state.dyn_frames.frames.borrow_mut();
             // ADR-088 §4.1: a relative-slice resume grafts the resume call
             // point's chain onto the captured body chain, so the clause's
-            // own extents can sit ABOVE the wind this form is closing. The
-            // pairing is by activation owner depth — the innermost Wind
-            // owned by THIS frame, above the dyn base — not by chain-top
-            // position; the owner check still pins the extent to its
-            // opening activation.
+            // own extents can sit ABOVE the extent this form is closing.
+            // The pairing is by activation owner depth — the innermost
+            // HOOK extent owned by THIS frame, above the dyn base — not
+            // by chain-top position; the owner check still pins the
+            // extent to its opening activation. An unwind-protect's
+            // cleanup extent never pairs with `end-dynamic-wind`.
             let pos = frames
                 .iter()
                 .enumerate()
                 .rposition(|(i, frame)| {
                     i >= state.dyn_base
-                        && matches!(frame, DynFrame::Wind { owner, .. } if *owner == state.calls.len())
+                        && matches!(
+                            frame,
+                            DynFrame::Extent {
+                                id: _,
+                                owner,
+                                payload: ExtentPayload::Hooks { .. },
+                            } if *owner == state.calls.len()
+                        )
                 })
                 .ok_or_else(|| EvalError::invalid_form("end-dynamic-wind outside its scope"))?;
             let (after, policy) = match frames.remove(pos) {
-                DynFrame::Wind { after, policy, .. } => (after, policy),
+                DynFrame::Extent {
+                    payload: ExtentPayload::Hooks { after, policy, .. },
+                    ..
+                } => (after, policy),
                 other => {
                     return Err(EvalError::custom(format!(
                         "unbalanced end-dynamic-wind (found {other:?})"
@@ -5403,47 +5516,83 @@ fn exec_dynamic<'a>(
     Ok(Outcome::Continue)
 }
 
-/// ADR-088 §1.1: the shared install tail of `[:effect-handler n]` and the
-/// atomic `[:effect-handler-with-states clauses states]` — validates the
-/// `[op, clause]` pair table, mints the activation's state cells from the
-/// already-evaluated init values, and pushes the prompt frame. Stateless
-/// installs pass an empty `state_values` and allocate no state cells.
-fn install_effect_handler(
-    state: &mut RunState<'_>,
-    pair_values: &[Value],
-    clause_count: usize,
-    state_values: Vec<Value>,
-) -> Result<(), EvalError> {
-    let mut clauses: Vec<(Value, Value, bool)> = Vec::with_capacity(clause_count);
-    for pair in pair_values.chunks(2) {
-        // ADR-088 §2: a clause selector is an exact identity — a
-        // symbol, a keyword, a `make-effect` lexical label, or a
-        // ZOS instance under the kernel `Effect` root — or a class
-        // object, which selects by its stable class identity. An
-        // ordinary ZOS instance (one OUTSIDE the effect family) is an
-        // EVENT payload, never a rule: it cannot select a clause.
-        // Two selectors carrying ONE identity are a
-        // duplicate-effect-clause refusal; the secondary position
-        // names the FIRST clause.
-        let op = pair[0].clone();
-        if !is_clause_selector(&op) {
+/// ADR-088 §2: validate the `[op, clause, ...]` pair table in place, in
+/// written order. A clause selector is an exact identity — a symbol, a
+/// keyword, a `make-effect` lexical label, or a ZOS instance under the
+/// kernel `Effect` root — or a class object, which selects by its stable
+/// class identity. An ordinary ZOS instance (one OUTSIDE the effect
+/// family) is an EVENT payload, never a rule: it cannot select a clause.
+/// Two selectors carrying ONE identity are a duplicate-effect-clause
+/// refusal; the secondary position names the FIRST clause.
+fn validate_clause_pairs(pair_values: &[Value]) -> Result<(), EvalError> {
+    for (index, pair) in pair_values.as_chunks::<2>().0.iter().enumerate() {
+        let op = &pair[0];
+        if !is_clause_selector(op) {
             return Err(EvalError::invalid_form(format!(
                 "invalid-effect-id: {} cannot be a clause selector (a symbol, a keyword, an instance of the kernel Effect root, or a class object)",
-                crate::zos::object::value_short(&op)
+                crate::zos::object::value_short(op)
             )));
         }
-        if let Some(first) = clauses
+        // The selectors earlier in written order sit at stride 2 from
+        // the window head; the step-by position IS their clause index.
+        if let Some(first) = pair_values[..2 * index]
             .iter()
-            .position(|(key, ..)| same_clause_selector(key, &op))
+            .step_by(2)
+            .position(|key| same_clause_selector(key, op))
         {
-            return Err(duplicate_clause_refusal(&op, first, clauses.len()));
+            return Err(duplicate_clause_refusal(op, first, index));
         }
-        clauses.push((op, pair[1].clone(), false));
     }
-    let states = state_values
-        .into_iter()
-        .map(|value| Gc::new(RefCell::new(BindingCell::Bound(value))))
-        .collect();
+    Ok(())
+}
+
+/// Move the validated `[op, clause, ...]` window into the prompt's
+/// clause table in written order — each op and clause closure moves
+/// from its source (the operand stack or the detached pair window)
+/// straight into its single clause slot, with no intermediate pair
+/// buffer and no Value clones; `&once` flags default to false until
+/// `[:set-effect-handler-once]` arms them.
+fn take_clause_table(
+    pairs: &mut impl Iterator<Item = Value>,
+    clause_count: usize,
+) -> Vec<(Value, Value, bool)> {
+    let mut clauses = Vec::with_capacity(clause_count);
+    for _ in 0..clause_count {
+        let op = pairs.next().expect("validated even pair window");
+        let clause = pairs.next().expect("validated even pair window");
+        clauses.push((op, clause, false));
+    }
+    clauses
+}
+
+/// ADR-088 §1.1: the shared install tail of `[:effect-handler n]` and the
+/// atomic `[:effect-handler-with-states clauses states]` — pushes the
+/// prompt frame over an already-validated clause table and mints the
+/// activation's state cells from the already-evaluated init values.
+///
+/// Zero-state fast path: a prompt with no declared `&state` mints no
+/// state identity and no state cells — the state table stays an empty
+/// Vec (no heap allocation) and the state view is never staged, filled,
+/// forked, seeded or snapshotted. State identity 0 can never collide
+/// with a real descriptor identity (every minted identity is ≥ 1), so
+/// `StateLoad`/`StateStore` resolution and the dispatcher's
+/// state-locals fill behave exactly as with a minted identity.
+fn open_effect_prompt(
+    state: &mut RunState<'_>,
+    clauses: Vec<(Value, Value, bool)>,
+    state_values: Vec<Value>,
+) {
+    let (state_identity, states) = if state_values.is_empty() {
+        (0, Vec::new())
+    } else {
+        (
+            next_prompt_activation(),
+            state_values
+                .into_iter()
+                .map(|value| Gc::new(RefCell::new(BindingCell::Bound(value))))
+                .collect(),
+        )
+    };
     state
         .dyn_frames
         .frames
@@ -5459,7 +5608,7 @@ fn install_effect_handler(
             is_root_io_consult: false,
             result_armed: true,
             activation: next_prompt_activation(),
-            state_identity: next_prompt_activation(),
+            state_identity,
             states,
             derived: Vec::new(),
             owner: state.calls.len(),
@@ -5467,7 +5616,6 @@ fn install_effect_handler(
             env: state.env.clone(),
             exit: None,
         });
-    Ok(())
 }
 
 /// ADR-088 §2: the values a clause selector may carry. The identity
@@ -6222,7 +6370,6 @@ fn run_loop_inner<'a>(
         locals,
         env: lexical_env.clone(),
         stack: Vec::new(),
-        handlers: Vec::new(),
         error_envs: Vec::new(),
         source_id,
         pc: 0,
@@ -6234,6 +6381,7 @@ fn run_loop_inner<'a>(
         pending_resumes: Vec::new(),
         pending_state_fill: None,
         pending_raise: None,
+        tail_origin: None,
     };
     if let Some(snapshot) = resume_from {
         // Resume a parked run (WP-06 slice 3, ADR-032 / ADR-043 S2): the
@@ -6264,7 +6412,6 @@ fn run_loop_inner<'a>(
                 locals: captured.locals.clone(),
                 env: captured.env.clone(),
                 stack: captured.stack.clone(),
-                handlers: captured.handlers.clone(),
                 error_envs: captured.error_envs.clone(),
                 source_id: captured.source_id,
                 pc: captured.pc,
@@ -6286,7 +6433,6 @@ fn run_loop_inner<'a>(
         state.locals = current.locals.clone();
         state.env = current.env.clone();
         state.stack = current.stack.clone();
-        state.handlers = current.handlers.clone();
         state.error_envs = current.error_envs.clone();
         state.source_id = current.source_id;
         state.pc = current.pc;
@@ -6390,7 +6536,6 @@ fn run_loop_inner<'a>(
                             locals: state.locals.clone(),
                             env: state.env.clone(),
                             stack: state.stack.clone(),
-                            handlers: state.handlers.clone(),
                             error_envs: state.error_envs.clone(),
                             source_id: state.source_id,
                             pc: state.fault_pc,
@@ -6631,7 +6776,6 @@ fn run_loop_inner<'a>(
                 state.locals = frame.locals;
                 state.env = frame.env;
                 state.stack = frame.stack;
-                state.handlers = frame.handlers;
                 state.error_envs = frame.error_envs;
                 state.source_id = frame.source_id;
                 state.pc = frame.pc;
@@ -6653,6 +6797,15 @@ fn run_loop_inner<'a>(
                 depth,
                 decline_token,
             }) => {
+                // FIX-LIB-2 boundary stamp at PLAIN call entry, before the
+                // caller's identity moves into the pushed frame: a user
+                // frame calling stdlib stamps its call site; any entry
+                // into a user module clears. Without this, user B's
+                // plain call into stdlib left A's stale tail origin
+                // standing (PerfReview fix 2). Native callees (no module
+                // switch) keep the region's origin — the native error
+                // rides the same stdlib region.
+                stamp_tail_origin(&mut state, engine, source_is_user(next_source, engine));
                 let _ = fn_record.take();
                 state.calls.push(CallFrame {
                     module: std::mem::replace(&mut state.module, next_module),
@@ -6660,7 +6813,6 @@ fn run_loop_inner<'a>(
                     locals: std::mem::replace(&mut state.locals, next_locals),
                     env: state.env.clone(),
                     stack: std::mem::take(&mut state.stack),
-                    handlers: std::mem::take(&mut state.handlers),
                     error_envs: std::mem::take(&mut state.error_envs),
                     source_id: state.source_id,
                     pc: state.pc,
@@ -6676,9 +6828,9 @@ fn run_loop_inner<'a>(
                 fn_record = module_ref.functions.get(state.fn_index);
             }
             // A tail compiled call: the closure rebound locals and cleared
-            // stack/handlers/error-envs and set fn_index/env/pc/source_id;
-            // only the module switch remains, applied exactly where the
-            // in-place assignment used to run.
+            // stack/error-envs and set fn_index/env/pc/source_id; only the
+            // module switch remains, applied exactly where the in-place
+            // assignment used to run.
             Ok(Outcome::Tail {
                 module: next_module,
             }) => {
@@ -6710,6 +6862,14 @@ fn run_loop_inner<'a>(
                 // it with a restart request, which is a control transfer rather
                 // than the program's original error.
                 let mut episode_origin: Option<EvalError> = None;
+                // DiffReview D3: the episode's `EventKind::Error` report
+                // waits for the FIRST non-stdlib span the walk stamps
+                // (`report_episode_error`) — a raise inside compiled-stdlib
+                // frames used to report span None because reporting
+                // preceded the FIX-LIB-2 stamping. Still exactly one
+                // report per episode; the terminal fallback reports the
+                // best span the walk ended with.
+                let mut error_event_reported = false;
                 // ADR-087 决定 2: the class-catch projection materializes
                 // AT MOST ONCE per unwind episode and only when a table
                 // actually carries a class entry (lazy) — every table the
@@ -6735,9 +6895,40 @@ fn run_loop_inner<'a>(
                         error_pc,
                         frame_source,
                     );
+                    // FIX-LIB-2 tail boundary: a stdlib frame entered by a
+                    // tail call carries no source identity of its own, and
+                    // the user frame the rebind replaced never reaches
+                    // this walk — stamp the recorded call-site origin
+                    // instead (see `RunState::tail_origin`).
+                    if frame_source.is_none() && error.span_context().span.is_none() {
+                        if let Some(origin) = state.tail_origin {
+                            error = error.with_opt_span(Some(origin));
+                        }
+                    }
                     if episode_origin.is_none() {
+                        // Legacy observer delivery through the common
+                        // kernel (ADR-088): the bytecode face previously
+                        // never reported `EventKind::Error` — only the AST
+                        // face's `eval_inner` wrapper did (eval.rs). The
+                        // walk episode is the one-kernel raise point: one
+                        // unwind episode is one raise, reported ONCE. The
+                        // kernel's own closed exclusion set
+                        // (`is_language_catchable`) keeps control
+                        // transfers, cancels, pauses and budgets out: they
+                        // are not program failures riding the error
+                        // channel (error.rs). An error a handler then
+                        // catches has still been raised — the event
+                        // stands, matching the interpreted face.
                         episode_origin = Some(error.clone());
                     }
+                    // DiffReview D3: the report is DEFERRED — it fires at
+                    // the first non-stdlib span the walk stamps (a raise
+                    // inside compiled-stdlib frames previously reported
+                    // span None because reporting preceded the FIX-LIB-2
+                    // stamping) and otherwise at the episode's terminals
+                    // (the `caught` break and the exhausted-calls
+                    // return), with the best span the walk ended with.
+                    report_episode_error(&mut error_event_reported, engine, &error);
                     // ADR-043 S2: a park is a FREEZE (ADR-032 shape) — no
                     // condition dispatch, no cleanups, no wind thunks. The
                     // fiber's whole resumable state rides in the error's
@@ -6757,114 +6948,98 @@ fn run_loop_inner<'a>(
                     // but a propagated condition must not run its handlers twice.
                     error = state.dyn_frames.dispatch(error, engine);
                     // Phase B — unwind the innermost remaining boundary of
-                    // the current activation: dynamic frames the activation
-                    // owns, then its legacy try/catch tables, then suspend
-                    // the activation and continue with its caller. A frame
-                    // is consumed at most once per error, cleanups run
-                    // innermost-first, and a restart transfer resumes with
-                    // the owner activation's exact module/locals/stack.
+                    // the current activation off the ONE dynamic chain
+                    // (dynamic frames and catch tables the activation owns,
+                    // in push order), then suspend the activation and
+                    // continue with its caller. A frame is consumed at most
+                    // once per error, cleanups run innermost-first, and a
+                    // restart or catch transfer resumes with the owner
+                    // activation's exact module/locals/stack.
                     let mut caught = false;
                     loop {
-                        loop {
-                            let step: Option<DynStep> = {
-                                let mut frames = state.dyn_frames.frames.borrow_mut();
-                                if frames.len() <= state.dyn_base {
-                                    None
+                        let step: Option<DynStep> = {
+                            let mut frames = state.dyn_frames.frames.borrow_mut();
+                            if frames.len() <= state.dyn_base {
+                                None
+                            } else {
+                                let owner = frames.last().map(|f| f.owner_depth()).unwrap();
+                                // A caller activation owns every frame
+                                // above the current one only while one
+                                // EXISTS: `owner != calls.len()` then
+                                // means caller-owned — unwind its call
+                                // frame next. But when the call chain is
+                                // EXHAUSTED the dying activation owns
+                                // every remaining frame, stale caller
+                                // coordinates included (a grafted frame
+                                // re-mounted from the resume call point's
+                                // root blocks the frames below it with an
+                                // owner depth that can never match again);
+                                // stranding them at the transfer
+                                // acceptance pushed the restored chain on
+                                // top of the leftovers and left a duplicate
+                                // prompt for EndEffectHandler to close.
+                                // Drain them with the normal hook
+                                // semantics instead.
+                                if owner != state.calls.len() && !state.calls.is_empty() {
+                                    // ADR-043 S1: a reinstated DELIMITED
+                                    // slice carries dynamic frames whose
+                                    // owner activation lives BELOW the
+                                    // slice (the handle-form frame rides
+                                    // in the pending exit continuation, not
+                                    // in the slice). That is the delimited
+                                    // shape, not corruption — treat the
+                                    // frame as caller-owned so the unwind
+                                    // proceeds to the transfer acceptance.
+                                    None // caller activation: unwind it next
                                 } else {
-                                    let owner = frames.last().map(|f| f.owner_depth()).unwrap();
-                                    // A caller activation owns every frame
-                                    // above the current one only while one
-                                    // EXISTS: `owner != calls.len()` then
-                                    // means caller-owned — unwind its call
-                                    // frame next. But when the call chain is
-                                    // EXHAUSTED the dying activation owns
-                                    // every remaining frame, stale caller
-                                    // coordinates included (a grafted frame
-                                    // re-mounted from the resume call point's
-                                    // root blocks the frames below it with an
-                                    // owner depth that can never match again);
-                                    // stranding them at the transfer
-                                    // acceptance pushed the restored chain on
-                                    // top of the leftovers and left a duplicate
-                                    // prompt for EndEffectHandler to close.
-                                    // Drain them with the normal hook
-                                    // semantics instead.
-                                    if owner != state.calls.len() && !state.calls.is_empty() {
-                                        // ADR-043 S1: a reinstated DELIMITED
-                                        // slice carries dynamic frames whose
-                                        // owner activation lives BELOW the
-                                        // slice (the handle-form frame rides
-                                        // in the pending exit continuation, not
-                                        // in the slice). That is the delimited
-                                        // shape, not corruption — treat the
-                                        // frame as caller-owned so the unwind
-                                        // proceeds to the transfer acceptance.
-                                        None // caller activation: unwind it next
-                                    } else {
-                                        let inner = match state.handlers.last() {
-                                            Some(handler) => frames.len() > handler.dyn_boundary,
-                                            None => true,
-                                        };
-                                        if !inner {
-                                            None // legacy catch is the innermost boundary
-                                        } else {
-                                            let popped = frames.pop().unwrap();
-                                            match popped {
-                                                DynFrame::WithHandlers { .. } => {
-                                                    Some(DynStep::Continue)
-                                                }
-                                                DynFrame::Layer { .. } => {
-                                                    // The increment is abandoned
-                                                    // by the unwind: popping the
-                                                    // dyn frame IS the chain pop —
-                                                    // the active fold shrinks with
-                                                    // it, restoring the outer set
-                                                    // exactly.
-                                                    Some(DynStep::Continue)
-                                                }
-                                                DynFrame::EffectHandler { .. } => {
-                                                    // The handle scope is
-                                                    // abandoned by the unwind;
-                                                    // its pending exit
-                                                    // continuation was parked at
-                                                    // perform and is consumed by
-                                                    // the next DeliverPending —
-                                                    // or never (typed refusal).
-                                                    Some(DynStep::Continue)
-                                                }
-                                                DynFrame::UnwindProtect {
+                                    let popped = frames.pop().unwrap();
+                                    match popped {
+                                        DynFrame::WithHandlers { .. } => Some(DynStep::Continue),
+                                        DynFrame::Layer { .. } => {
+                                            // The increment is abandoned
+                                            // by the unwind: popping the
+                                            // dyn frame IS the chain pop —
+                                            // the active fold shrinks with
+                                            // it, restoring the outer set
+                                            // exactly.
+                                            Some(DynStep::Continue)
+                                        }
+                                        DynFrame::EffectHandler { .. } => {
+                                            // The handle scope is
+                                            // abandoned by the unwind;
+                                            // its pending exit
+                                            // continuation was parked at
+                                            // perform and is consumed by
+                                            // the next DeliverPending —
+                                            // or never (typed refusal).
+                                            Some(DynStep::Continue)
+                                        }
+                                        DynFrame::Extent { id, payload, .. } => {
+                                            match payload {
+                                                ExtentPayload::Cleanups {
                                                     cleanup_fns,
-                                                    id,
-                                                    discharged,
-                                                    ..
+                                                    release,
                                                 } => {
-                                                    if discharged {
+                                                    // The shared release token is
+                                                    // claimed ATOMICALLY by this
+                                                    // unwind — even if the
+                                                    // budget stops the
+                                                    // cleanup mid-way, a
+                                                    // later re-entry must
+                                                    // not re-run it
+                                                    // (ADR-063 × ADR-064).
+                                                    if release.consume_once() {
+                                                        Some(DynStep::RunCleanup(cleanup_fns))
+                                                    } else {
                                                         // ADR-063: the one-shot
                                                         // cleanup already ran (a
                                                         // re-entry reinstated this
                                                         // frame discharged) — the
                                                         // escape must not re-run it.
                                                         Some(DynStep::Continue)
-                                                    } else {
-                                                        // The one-shot slot is
-                                                        // consumed by this unwind —
-                                                        // even if the budget stops the
-                                                        // cleanup mid-way, a later
-                                                        // re-entry must not re-run it
-                                                        // (ADR-063 × ADR-064).
-                                                        state
-                                                            .dyn_frames
-                                                            .discharged_unwind_protects
-                                                            .borrow_mut()
-                                                            .insert(id);
-                                                        Some(DynStep::RunCleanup(
-                                                            cleanup_fns.clone(),
-                                                        ))
                                                     }
                                                 }
-                                                DynFrame::Wind {
-                                                    id, after, policy, ..
-                                                } => {
+                                                ExtentPayload::Hooks { after, policy, .. } => {
                                                     // An extent live at the
                                                     // invoke site AND in the
                                                     // captured chain is a
@@ -6914,114 +7089,191 @@ fn run_loop_inner<'a>(
                                                         }
                                                     }
                                                 }
-                                                DynFrame::RestartCase {
-                                                    clauses,
-                                                    stack_len,
-                                                    env: restart_env,
-                                                    error_depth,
-                                                    handler_depth,
-                                                    ..
-                                                } => {
-                                                    let transfer = match &error {
-                                                        EvalError::RestartRequested {
-                                                            name,
-                                                            args,
-                                                            ..
-                                                        } => clauses
-                                                            .iter()
-                                                            .rev()
-                                                            .find(|(n, _, _)| n == &**name)
-                                                            .map(|(n, arity, target)| {
-                                                                (
-                                                                    n.clone(),
-                                                                    args.as_ref().clone(),
-                                                                    *arity,
+                                            }
+                                        }
+                                        DynFrame::RestartCase { owner, .. }
+                                            if owner != state.calls.len() =>
+                                        {
+                                            Some(DynStep::Continue)
+                                        }
+                                        DynFrame::RestartCase {
+                                            clauses,
+                                            stack_len,
+                                            env: restart_env,
+                                            error_depth,
+                                            ..
+                                        } => {
+                                            let transfer = match &error {
+                                                EvalError::RestartRequested {
+                                                    name, args, ..
+                                                } => clauses
+                                                    .iter()
+                                                    .rev()
+                                                    .find(|(n, _, _)| n == &**name)
+                                                    .map(|(n, arity, target)| {
+                                                        (
+                                                            n.clone(),
+                                                            args.as_ref().clone(),
+                                                            *arity,
+                                                            *target,
+                                                        )
+                                                    }),
+                                                _ => None,
+                                            };
+                                            match transfer {
+                                                Some((_, args, arity, target))
+                                                    if args.len() == arity =>
+                                                {
+                                                    Some(DynStep::Transfer {
+                                                        target,
+                                                        args,
+                                                        stack_len,
+                                                        env: restart_env,
+                                                        error_depth,
+                                                    })
+                                                }
+                                                Some((n, args, arity, _)) => {
+                                                    error = EvalError::custom(format!(
+                                                        "restart '{n}' arity mismatch: expected {arity}, got {}",
+                                                        args.len()
+                                                    ));
+                                                    Some(DynStep::Continue)
+                                                }
+                                                None => Some(DynStep::Continue),
+                                            }
+                                        }
+                                        DynFrame::Catch { owner, .. }
+                                            if owner != state.calls.len() =>
+                                        {
+                                            Some(DynStep::Continue)
+                                        }
+                                        DynFrame::Catch {
+                                            table,
+                                            classes,
+                                            stack_len,
+                                            env: catch_env,
+                                            error_depth,
+                                            ..
+                                        } => {
+                                            // A cancellation is a TERMINATION, not a
+                                            // program signal — a catch table pops PAST
+                                            // it, so the cancelled program cannot
+                                            // resume (ADR-088 §5.1). The check covers
+                                            // the ADR-064 double report too: a cleanup
+                                            // that failed during the cancellation folds
+                                            // it into `WithCleanupError`, and a bare
+                                            // `(catch any ...)` must not catch that
+                                            // wrapper and let the cancelled program
+                                            // continue; the wrapper itself survives the
+                                            // pop and the double report still reaches
+                                            // the run boundary. A restart request or a
+                                            // continuation transfer is control flow,
+                                            // not an error: the table pops PAST it and
+                                            // the matching boundary below answers.
+                                            if matches!(
+                                                error,
+                                                EvalError::RestartRequested { .. }
+                                                    | EvalError::ContinuationTransfer { .. }
+                                            ) || carries_fiber_cancellation(&error)
+                                            {
+                                                Some(DynStep::Continue)
+                                            } else {
+                                                let kind =
+                                                    crate::special::zos_forms::extract_error_type(
+                                                        &error,
+                                                    );
+                                                // ADR-087 决定 2: ONE pass over the table in
+                                                // WRITTEN order — category entries match by
+                                                // extract_error_type exactly as before, class
+                                                // entries match the projected kernel instance by
+                                                // is_subclass_of (the same judgment the ONE effect
+                                                // selection uses). First match wins; CPL never
+                                                // reorders; an unmatched error pops the table and
+                                                // propagates to the next boundary.
+                                                let mut class_rank = 0usize;
+                                                let mut hit: Option<(
+                                                    usize,
+                                                    Option<String>,
+                                                    Option<Value>,
+                                                )> = None;
+                                                for (selector, target, binding) in &table {
+                                                    match selector {
+                                                        CatchSelector::Category(name) => {
+                                                            if *name == kind || *name == "any" {
+                                                                hit = Some((
                                                                     *target,
-                                                                )
-                                                            }),
-                                                        _ => None,
-                                                    };
-                                                    match transfer {
-                                                        Some((_, args, arity, target))
-                                                            if args.len() == arity =>
-                                                        {
-                                                            Some(DynStep::Transfer {
-                                                                target,
-                                                                args,
-                                                                stack_len,
-                                                                env: restart_env,
-                                                                error_depth,
-                                                                handler_depth,
-                                                            })
+                                                                    binding.clone(),
+                                                                    None,
+                                                                ));
+                                                                break;
+                                                            }
                                                         }
-                                                        Some((n, args, arity, _)) => {
-                                                            error = EvalError::custom(format!(
-                                                                "restart '{n}' arity mismatch: expected {arity}, got {}",
-                                                                args.len()
-                                                            ));
-                                                            Some(DynStep::Continue)
+                                                        CatchSelector::Class => {
+                                                            let selector_value =
+                                                                &classes[class_rank];
+                                                            class_rank += 1;
+                                                            // Lazy materialization: only a table
+                                                            // that actually consults a class entry
+                                                            // projects the error, once per episode.
+                                                            if class_condition.is_none() {
+                                                                class_condition = Some(
+                                                                            crate::special::zos_forms::catch_class_condition(
+                                                                                &error, &state.env,
+                                                                            ),
+                                                                        );
+                                                            }
+                                                            if let Some(instance) =
+                                                                class_condition.as_ref().unwrap()
+                                                            {
+                                                                if let Some(instance_class) =
+                                                                            crate::zos::class::effect_instance_class(
+                                                                                instance,
+                                                                            )
+                                                                        {
+                                                                            if crate::zos::class::class_object_ref(
+                                                                                selector_value,
+                                                                            )
+                                                                            .is_some_and(
+                                                                                |selector_class| {
+                                                                                    crate::zos::class::is_subclass_of(
+                                                                                        &instance_class,
+                                                                                        &selector_class,
+                                                                                    )
+                                                                                },
+                                                                            )
+                                                                            {
+                                                                                hit = Some((
+                                                                                    *target,
+                                                                                    binding.clone(),
+                                                                                    Some(instance.clone()),
+                                                                                ));
+                                                                                break;
+                                                                            }
+                                                                        }
+                                                            }
                                                         }
-                                                        None => Some(DynStep::Continue),
                                                     }
+                                                }
+                                                match hit {
+                                                    Some((target, binding, instance)) => {
+                                                        Some(DynStep::Catch {
+                                                            target,
+                                                            binding,
+                                                            instance,
+                                                            stack_len,
+                                                            env: catch_env,
+                                                            error_depth,
+                                                        })
+                                                    }
+                                                    None => Some(DynStep::Continue),
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            };
-                            let Some(step) = step else { break };
-                            match step {
-                                DynStep::Continue => {}
-                                DynStep::RunCleanup(cleanup_fns) => {
-                                    let first_failure = run_cleanup_fns(
-                                        &state.module,
-                                        cleanup_fns,
-                                        &mut state.locals,
-                                        &state.env,
-                                        engine,
-                                    );
-                                    error = combine_cleanup_failure(
-                                        error,
-                                        first_failure,
-                                        episode_origin.as_ref(),
-                                    );
-                                }
-                                DynStep::RunThunk(after) => {
-                                    let cleanup_failure =
-                                        call_value(after, Vec::new(), engine).err();
-                                    error = combine_cleanup_failure(
-                                        error,
-                                        cleanup_failure,
-                                        episode_origin.as_ref(),
-                                    );
-                                }
-                                DynStep::Transfer {
-                                    target,
-                                    args,
-                                    stack_len,
-                                    env: restart_env,
-                                    error_depth,
-                                    handler_depth,
-                                } => {
-                                    state.stack.truncate(stack_len);
-                                    state.env = restart_env;
-                                    state.error_envs.truncate(error_depth);
-                                    state.handlers.truncate(handler_depth);
-                                    for value in args {
-                                        state.stack.push(value);
-                                    }
-                                    state.pc = target;
-                                    caught = true;
-                                    break;
-                                }
                             }
-                        }
-                        if caught {
-                            break;
-                        }
-                        // Legacy try/catch tables of the current activation,
-                        // interleaved with dynamic frames by push order.
-                        let Some(handler) = state.handlers.last() else {
+                        };
+                        let Some(step) = step else {
                             // No boundaries left inside this activation:
                             // unwind to the caller and walk its frames.
                             let Some(frame) = state.calls.pop() else {
@@ -7100,7 +7352,12 @@ fn run_loop_inner<'a>(
                                         // the chain is reinstalled.
                                         let mut skip_before = winds_popped.clone();
                                         for frame in state.dyn_frames.frames.borrow().iter() {
-                                            if let DynFrame::Wind { id, .. } = frame {
+                                            if let DynFrame::Extent {
+                                                payload: ExtentPayload::Hooks { .. },
+                                                id,
+                                                ..
+                                            } = frame
+                                            {
                                                 skip_before.push(*id);
                                             }
                                         }
@@ -7208,7 +7465,6 @@ fn run_loop_inner<'a>(
                                                     locals: caller.locals.clone(),
                                                     env: caller.env.clone(),
                                                     stack: caller.stack.clone(),
-                                                    handlers: caller.handlers.clone(),
                                                     error_envs: caller.error_envs.clone(),
                                                     source_id: caller.source_id,
                                                     pc: caller.pc,
@@ -7283,7 +7539,6 @@ fn run_loop_inner<'a>(
                                                 // (a raise lands on the restored
                                                 // chain through the unwind walk).
                                                 state.stack = Vec::new();
-                                                state.handlers = Vec::new();
                                                 state.error_envs = Vec::new();
                                                 state.source_id = next_source;
                                                 state.pc = 0;
@@ -7321,7 +7576,6 @@ fn run_loop_inner<'a>(
                                                 state.env = current.env.clone();
                                                 state.stack = current.stack.clone();
                                                 state.stack.pop();
-                                                state.handlers = current.handlers.clone();
                                                 state.error_envs = current.error_envs.clone();
                                                 state.source_id = current.source_id;
                                                 state.pc = current.pc;
@@ -7379,7 +7633,6 @@ fn run_loop_inner<'a>(
                                                 state.locals = current.locals.clone();
                                                 state.env = current.env.clone();
                                                 state.stack = current.stack.clone();
-                                                state.handlers = current.handlers.clone();
                                                 state.error_envs = current.error_envs.clone();
                                                 state.source_id = current.source_id;
                                                 state.pc = current.pc;
@@ -7401,6 +7654,11 @@ fn run_loop_inner<'a>(
                                         span: crate::error::SpanContext::DUMMY,
                                     });
                                 }
+                                // Exhausted-calls terminal: the error
+                                // leaves the loop unwound — report the
+                                // episode with the best span the walk
+                                // stamped (DiffReview D3 fallback).
+                                report_episode_error(&mut error_event_reported, engine, &error);
                                 return Err(error);
                             };
                             let _ = fn_record.take();
@@ -7409,7 +7667,6 @@ fn run_loop_inner<'a>(
                             state.locals = frame.locals;
                             state.env = frame.env;
                             state.stack = frame.stack;
-                            state.handlers = frame.handlers;
                             state.error_envs = frame.error_envs;
                             state.source_id = frame.source_id;
                             state.pc = frame.pc;
@@ -7418,114 +7675,88 @@ fn run_loop_inner<'a>(
                             fn_record = module_ref.functions.get(state.fn_index);
                             break;
                         };
-                        if matches!(
-                            error,
-                            EvalError::RestartRequested { .. }
-                                | EvalError::ContinuationTransfer { .. }
-                        ) || carries_fiber_cancellation(&error)
-                        {
-                            // ADR-088 §5.1: a cancellation is a
-                            // TERMINATION, not a program signal — a
-                            // legacy catch table pops PAST it, so the
-                            // cancelled program cannot resume. The
-                            // check covers the ADR-064 double report
-                            // too: a cleanup that failed during the
-                            // cancellation folds the cancellation into
-                            // `WithCleanupError { cause, cleanup }`, and
-                            // a bare `(catch any ...)` must not catch
-                            // that wrapper and let the cancelled
-                            // program continue. The wrapper itself
-                            // survives the pop — the double report
-                            // still reaches the run boundary.
-                            state.handlers.pop();
-                            continue;
-                        }
-                        let kind = crate::special::zos_forms::extract_error_type(&error);
-                        // ADR-087 决定 2: ONE pass over the table in
-                        // WRITTEN order — category entries match by
-                        // extract_error_type exactly as before, class
-                        // entries match the projected kernel instance by
-                        // is_subclass_of (the same judgment the ONE effect
-                        // selection uses). First match wins; CPL never
-                        // reorders; an unmatched error pops the table and
-                        // propagates to the next boundary.
-                        let mut class_rank = 0usize;
-                        let mut hit: Option<(usize, Option<String>, Option<Value>)> = None;
-                        for (selector, target, binding) in &handler.table {
-                            match selector {
-                                CatchSelector::Category(name) => {
-                                    if *name == kind || *name == "any" {
-                                        hit = Some((*target, binding.clone(), None));
-                                        break;
-                                    }
+                        match step {
+                            DynStep::Continue => {}
+                            DynStep::RunCleanup(cleanup_fns) => {
+                                let first_failure = run_cleanup_fns(
+                                    &state.module,
+                                    &cleanup_fns,
+                                    &mut state.locals,
+                                    &state.env,
+                                    engine,
+                                );
+                                error = combine_cleanup_failure(
+                                    error,
+                                    first_failure,
+                                    episode_origin.as_ref(),
+                                );
+                            }
+                            DynStep::RunThunk(after) => {
+                                let cleanup_failure = call_value(after, Vec::new(), engine).err();
+                                error = combine_cleanup_failure(
+                                    error,
+                                    cleanup_failure,
+                                    episode_origin.as_ref(),
+                                );
+                            }
+                            DynStep::Transfer {
+                                target,
+                                args,
+                                stack_len,
+                                env: restart_env,
+                                error_depth,
+                            } => {
+                                state.stack.truncate(stack_len);
+                                state.env = restart_env;
+                                state.error_envs.truncate(error_depth);
+                                for value in args {
+                                    state.stack.push(value);
                                 }
-                                CatchSelector::Class => {
-                                    let selector_value = &handler.classes[class_rank];
-                                    class_rank += 1;
-                                    // Lazy materialization: only a table
-                                    // that actually consults a class entry
-                                    // projects the error, once per episode.
-                                    if class_condition.is_none() {
-                                        class_condition =
-                                            Some(crate::special::zos_forms::catch_class_condition(
-                                                &error, &state.env,
-                                            ));
-                                    }
-                                    if let Some(instance) = class_condition.as_ref().unwrap() {
-                                        if let Some(instance_class) =
-                                            crate::zos::class::effect_instance_class(instance)
-                                        {
-                                            if crate::zos::class::class_object_ref(selector_value)
-                                                .is_some_and(|selector_class| {
-                                                    crate::zos::class::is_subclass_of(
-                                                        &instance_class,
-                                                        &selector_class,
-                                                    )
-                                                })
-                                            {
-                                                hit = Some((
-                                                    *target,
-                                                    binding.clone(),
-                                                    Some(instance.clone()),
-                                                ));
-                                                break;
-                                            }
-                                        }
-                                    }
+                                state.pc = target;
+                                caught = true;
+                                break;
+                            }
+                            DynStep::Catch {
+                                target,
+                                binding,
+                                instance,
+                                stack_len,
+                                env: catch_env,
+                                error_depth,
+                            } => {
+                                state.stack.truncate(stack_len);
+                                state.error_envs.truncate(error_depth);
+                                state.error_envs.push(catch_env.clone());
+                                state.env = Gc::new(Env::new(Some(catch_env)));
+                                state
+                                    .env
+                                    .set("*error*".into(), Value::String(error.to_string()));
+                                // The binding depends on the entry kind: a
+                                // category clause binds the error object exactly
+                                // like the Rust special form (zos_forms.rs
+                                // error_object, a map {:type <category>
+                                // :message <rendered>}); a class clause binds
+                                // the projected condition INSTANCE itself
+                                // (eq?-identical with an explicit `(error
+                                // inst)`, `slot-value` reads :message/:span/:data).
+                                if let Some(name) = binding {
+                                    let bound = match instance {
+                                        Some(instance) => instance,
+                                        None => crate::special::zos_forms::error_object(&error),
+                                    };
+                                    state.env.set(name.into(), bound);
                                 }
+                                state.pc = target;
+                                caught = true;
+                                break;
                             }
                         }
-                        if let Some((target, binding, instance)) = hit {
-                            let handler = state.handlers.pop().unwrap();
-                            state.stack.truncate(handler.stack_len);
-                            state.error_envs.truncate(handler.error_depth);
-                            state.error_envs.push(handler.env.clone());
-                            state.env = Gc::new(Env::new(Some(handler.env)));
-                            state
-                                .env
-                                .set("*error*".into(), Value::String(error.to_string()));
-                            // The binding depends on the entry kind: a
-                            // category clause binds the error object exactly
-                            // like the Rust special form (zos_forms.rs
-                            // error_object, a map {:type <category>
-                            // :message <rendered>}); a class clause binds
-                            // the projected condition INSTANCE itself
-                            // (eq?-identical with an explicit `(error
-                            // inst)`, `slot-value` reads :message/:span/:data).
-                            if let Some(name) = binding {
-                                let bound = match instance {
-                                    Some(instance) => instance,
-                                    None => crate::special::zos_forms::error_object(&error),
-                                };
-                                state.env.set(name.into(), bound);
-                            }
-                            state.pc = target;
-                            caught = true;
-                            break;
-                        }
-                        state.handlers.pop();
                     }
                     if caught {
+                        // Terminal fallback: the episode ends here with
+                        // the best span the walk stamped (see the D3 note
+                        // at the deferred wake site above).
+                        report_episode_error(&mut error_event_reported, engine, &error);
                         *state.dyn_frames.dispatched.borrow_mut() = None;
                         break;
                     }
@@ -7533,6 +7764,28 @@ fn run_loop_inner<'a>(
             }
         }
     }
+}
+
+/// One `EventKind::Error` per unwind episode (ADR-088 legacy delivery
+/// through the common kernel), DEFERRED to the first non-stdlib span the
+/// walk stamps (DiffReview D3: raises inside compiled-stdlib frames used
+/// to report span None because reporting preceded the FIX-LIB-2
+/// stamping); the episode's terminals call this as the fallback with the
+/// best span the walk ended with. The closed exclusion set
+/// (`is_language_catchable`) keeps control transfers, cancels, pauses
+/// and budgets out: they are not program failures riding the error
+/// channel (error.rs).
+fn report_episode_error(reported: &mut bool, engine: &dyn EvalEngine, error: &EvalError) {
+    if *reported || !engine.observation().is_active() || !error.is_language_catchable() {
+        return;
+    }
+    *reported = true;
+    let span = error.span_context().span;
+    engine.observation().report(
+        crate::observer::EventKind::Error,
+        || error.to_string(),
+        span,
+    );
 }
 
 /// Whether the error carries a fiber cancellation — bare, or folded
@@ -7716,6 +7969,14 @@ fn fork_state_frame(boundary: &DynFrame, source: &DynFrame) -> Option<DynFrame> 
     else {
         return None;
     };
+    if source_states.is_empty() {
+        // Zero-state fast path: no declared state — no state view to
+        // fork. The caller keeps the re-armed boundary as-is; a
+        // zero-state prompt's state identity is never consulted by
+        // descriptor resolution, so skipping the mint and the frame
+        // clone changes nothing observable.
+        return None;
+    }
     let mut fresh: Vec<Gc<RefCell<BindingCell>>> = Vec::with_capacity(source_states.len());
     for cell in source_states.iter() {
         let value = match &*cell.borrow() {
@@ -7789,8 +8050,10 @@ fn resume_continuation<'a>(
     };
     for frame in composed.iter() {
         match frame {
-            DynFrame::Wind {
-                id, before, policy, ..
+            DynFrame::Extent {
+                payload: ExtentPayload::Hooks { before, policy, .. },
+                id,
+                ..
             } => {
                 // NOTE: no release-token refusal here. Every transfer
                 // that carries a USER-held continuation was already
@@ -7823,22 +8086,26 @@ fn resume_continuation<'a>(
                     call_value(before.clone(), Vec::new(), engine)?;
                 }
             }
-            DynFrame::UnwindProtect {
-                cleanup_fns,
+            DynFrame::Extent {
+                payload:
+                    ExtentPayload::Cleanups {
+                        cleanup_fns,
+                        release,
+                    },
                 owner,
-                id,
-                discharged,
+                ..
             } => {
                 // ADR-063 clause 3: unwind-protect is one-shot. A cleanup
-                // that already executed (recorded on the frame after a
-                // re-entry, or in the executor's discharge set after an
-                // earlier escape) is reinstated discharged — a later
-                // unwind or normal exit pops it without re-running. A
-                // cleanup the reentry path BYPASSED is compensated at
+                // that already executed (its shared release token is
+                // consumed — marked on the live frame, an earlier escape,
+                // or an earlier re-entry) is reinstated discharged — a
+                // later unwind or normal exit pops it without re-running.
+                // A cleanup the reentry path BYPASSED is compensated at
                 // the reentry boundary, exactly once.
-                let already =
-                    *discharged || dyn_frames.discharged_unwind_protects.borrow().contains(id);
-                if !already {
+                // The claim is ATOMIC and precedes the hook: a re-entrant
+                // hook inside the compensation can never re-open this
+                // cleanup (the shared `consume_once` protocol).
+                if release.consume_once() {
                     let captured = continuation
                         .frames
                         .get(*owner)
@@ -7846,28 +8113,18 @@ fn resume_continuation<'a>(
                     let mut locals = captured.locals.clone();
                     let failure = run_cleanup_fns(
                         &captured.module,
-                        cleanup_fns.clone(),
+                        cleanup_fns,
                         &mut locals,
                         &captured.env,
                         engine,
                     );
-                    dyn_frames
-                        .discharged_unwind_protects
-                        .borrow_mut()
-                        .insert(*id);
                     if let Some(e) = failure {
                         return Err(e);
                     }
                 }
-                dyn_frames
-                    .frames
-                    .borrow_mut()
-                    .push(DynFrame::UnwindProtect {
-                        cleanup_fns: cleanup_fns.clone(),
-                        owner: *owner,
-                        id: *id,
-                        discharged: true,
-                    });
+                // The reinstated copy shares the SAME release token — its
+                // discharge state travels with it, no per-copy flag.
+                dyn_frames.frames.borrow_mut().push(frame.clone());
                 continue;
             }
             _ => {}
@@ -7894,7 +8151,6 @@ fn resume_continuation<'a>(
             locals: captured.locals.clone(),
             env: captured.env.clone(),
             stack: captured.stack.clone(),
-            handlers: captured.handlers.clone(),
             error_envs: captured.error_envs.clone(),
             source_id: captured.source_id,
             pc: captured.pc,
@@ -8008,13 +8264,13 @@ pub(crate) fn make_function_value(
 /// copies did.
 fn run_cleanup_fns(
     module: &Arc<ModuleArtifact>,
-    cleanup_fns: Vec<usize>,
+    cleanup_fns: &[usize],
     locals: &mut [LocalSlot],
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Option<EvalError> {
     let mut first_failure: Option<EvalError> = None;
-    for idx in cleanup_fns {
+    for &idx in cleanup_fns {
         let result = make_function_value(module, idx, locals, env)
             .and_then(|closure| call_value(closure, Vec::new(), engine));
         if let Err(e) = result
@@ -8086,25 +8342,16 @@ pub(crate) fn discard_owned_extents(
     let taken: std::collections::HashSet<u64> = owned
         .iter()
         .filter_map(|f| match f {
-            DynFrame::UnwindProtect { id, .. } | DynFrame::Wind { id, .. } => Some(*id),
+            DynFrame::Extent { id, .. } => Some(*id),
             _ => None,
         })
         .collect();
     VM_DYN_FRAMES.with(|slot| {
         if let Some((_, chain)) = slot.borrow().as_ref() {
             chain.frames.borrow_mut().retain(|f| match f {
-                DynFrame::UnwindProtect { id: i, .. } | DynFrame::Wind { id: i, .. } => {
-                    !taken.contains(i)
-                }
+                DynFrame::Extent { id: i, .. } => !taken.contains(i),
                 _ => true,
             });
-            // Belt and braces for any path that still consults the shared
-            // one-shot set (re-entry reinstatements).
-            for frame in owned.iter() {
-                if let DynFrame::UnwindProtect { id, .. } = frame {
-                    chain.discharged_unwind_protects.borrow_mut().insert(*id);
-                }
-            }
         }
     });
     // Run ALL still-owned dissolutions innermost-first; the FIRST failure
@@ -8115,29 +8362,39 @@ pub(crate) fn discard_owned_extents(
     let mut first_failure: Option<EvalError> = None;
     for frame in owned.iter().rev() {
         match frame {
-            DynFrame::UnwindProtect {
-                cleanup_fns,
+            DynFrame::Extent {
+                payload:
+                    ExtentPayload::Cleanups {
+                        cleanup_fns,
+                        release,
+                    },
                 owner,
-                discharged,
                 ..
             } => {
-                if *discharged {
+                // The discharge is marked BEFORE the cleanup enters (the
+                // shared one-shot contract): even if the budget stops the
+                // cleanup mid-way, no other copy of this activation —
+                // live or captured — can re-run it.
+                // The claim is ATOMIC and precedes the hook (the shared
+                // `consume_once` protocol): even if the budget stops the
+                // cleanup mid-way, no other copy of this activation —
+                // live or captured — can re-run it.
+                if !release.consume_once() {
                     continue;
                 }
                 let src = captured(*owner);
                 let mut locals = src.locals.clone();
-                if let Some(e) = run_cleanup_fns(
-                    &src.module,
-                    cleanup_fns.clone(),
-                    &mut locals,
-                    &src.env,
-                    engine,
-                ) && first_failure.is_none()
+                if let Some(e) =
+                    run_cleanup_fns(&src.module, cleanup_fns, &mut locals, &src.env, engine)
+                    && first_failure.is_none()
                 {
                     first_failure = Some(e);
                 }
             }
-            DynFrame::Wind { after, policy, .. } => {
+            DynFrame::Extent {
+                payload: ExtentPayload::Hooks { after, policy, .. },
+                ..
+            } => {
                 // The real-exit protocol: consume the release token BEFORE
                 // the after hook. `owned` guarantees no live branch shares
                 // this extent, so consuming here cannot strand one.
@@ -8291,6 +8548,43 @@ fn report_return(
             value_kind,
         });
     }
+}
+
+/// FIX-LIB-2 boundary stamping (see `RunState::tail_origin`): the origin
+/// is the call site of the most recent source-ful frame that entered the
+/// current stdlib region. Called at EVERY frame entry — tail rebinds
+/// (before the rebind overwrites `source_id`/`fn_index`, so the old
+/// frame's identity is what a stamp records) and plain `Outcome::Call`
+/// switches alike:
+///
+/// - callee is a USER module → clear (the user frame resolves its own
+///   spans; no stale origin may outlive the boundary — PerfReview fix 2:
+///   user A tail-calls user B, B plain-calls stdlib and errors must
+///   attribute B's call site, not A's);
+/// - callee is stdlib/source-less and the CALLER is user → stamp the
+///   caller's call site (`span_at` runs only on this genuine boundary
+///   branch, so a hot user→user tail pays no span work — PerfReview
+///   fix 1);
+/// - caller is itself stdlib/unbound → the chain's origin rides through.
+fn stamp_tail_origin(state: &mut RunState<'_>, engine: &dyn EvalEngine, callee_is_user: bool) {
+    state.tail_origin = if callee_is_user {
+        None
+    } else if source_is_user(state.source_id, engine) {
+        span_at(
+            &state.module,
+            state.fn_index,
+            state.fault_pc,
+            state.source_id,
+        )
+    } else {
+        state.tail_origin
+    };
+}
+
+/// Whether a bound source identity names a USER source (engine-shipped
+/// stdlib excluded). One `is_stdlib` set read — no span resolution.
+fn source_is_user(id: Option<crate::span::SourceId>, engine: &dyn EvalEngine) -> bool {
+    matches!(id, Some(id) if !engine.source_map().is_stdlib(id))
 }
 
 /// Resolve the source span of an instruction, mirroring

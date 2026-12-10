@@ -58,8 +58,10 @@ pub fn eval_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let sexp = macros::value_to_sexp(&args[0])?;
-    let env = engine.env();
-    engine.eval_expr(&sexp, env, false).map(|r| r.into_value())
+    // ADR-021: the compiled VM is the sole semantic authority — `eval`
+    // re-enters the same compiled path a loaded file runs, never the
+    // stage-0 AST evaluator. A compiler-less host refuses typed.
+    crate::bytecode::eval_datum(engine, "eval", &sexp)
 }
 
 pub fn macroexpand_1_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {

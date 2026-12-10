@@ -24,17 +24,20 @@
 //!   `Value::Function` or `Value::NativeFunction` slip out as the
 //!   candidate's answer.
 //!
-//! Step bounding rides on `zio_core`'s observation port: every
-//! `eval_inner` charges one fuel unit and the candidate is refused
-//! at the wall defined by `max_steps`. The VM hook the compiler agent
-//! is adding will charge inside `invoke_closure`; until that lands,
-//! the interpreter path is what is bounded, and the "compiled"
-//! engine routes through the same interpreter because
-//! `Function::compiled` is never set by anything reachable today.
+//! Step bounding rides on `zio_core`'s observation port: the VM
+//! dispatch loop charges fuel in blocks (`FUEL_BLOCK`) and the
+//! candidate is refused at the wall defined by `max_steps`. The
+//! trusted pure bootstrap (stdlib, compiler natives, self-hosted
+//! frontend) installs before the ceiling is armed, so only candidate
+//! work — compilation, macro expansion and execution — is metered.
 //!
-//! Wall-clock bounding rides on a watchdog thread that flips a shared
-//! flag after `timeout_ms`; the interpreter surfaces it as a refusal
-//! on the next fuel-charge boundary.
+//! Wall-clock bounding is independent of fuel: a watchdog thread
+//! flips a shared flag after `timeout_ms` and that same flag is armed
+//! as the observation's cancel token and deadline, so the VM dispatch
+//! loop and the compiler both stop at the next fuel-checkpoint
+//! boundary — a pure loop with no IoHost traffic is still bounded by
+//! the clock. The deadline is anchored once at the candidate's start
+//! and shared with every frozen-module load; no extra fuel is granted.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -119,16 +122,6 @@ impl ExecutionLimits {
     }
 }
 
-/// Engine selection. Today both go through the interpreter — the VM
-/// hook has not landed yet, so `Compiled` is functionally equivalent.
-/// The distinction is preserved so the boundary is stable once the
-/// compiler agent's `invoke_closure` fuel hook arrives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExecutionEngine {
-    Compiled,
-    Interpreter,
-}
-
 /// Evaluate a candidate source string. Always returns an envelope
 /// `Value`. `Result::Err` is reserved for envelope-impossible
 /// conditions — only the configuration failures above; an invalid
@@ -141,30 +134,6 @@ pub fn evaluate(
     input: Option<Value>,
     limits: ExecutionLimits,
     modules: FrozenModules,
-) -> Result<Value, EvalError> {
-    evaluate_with_engine(
-        source,
-        name,
-        entry,
-        input,
-        limits,
-        modules,
-        ExecutionEngine::Interpreter,
-    )
-}
-
-/// Same as [`evaluate`] but with an explicit engine choice. Both
-/// engines run through the interpreter today — the VM hook has not
-/// landed — so the distinction is reserved for when the compiler
-/// agent finishes wiring `spend_fuel` inside `invoke_closure`.
-pub fn evaluate_with_engine(
-    source: &str,
-    name: &str,
-    entry: Option<&str>,
-    input: Option<Value>,
-    limits: ExecutionLimits,
-    modules: FrozenModules,
-    _engine: ExecutionEngine,
 ) -> Result<Value, EvalError> {
     if let Err(error) = limits.validate() {
         return Ok(refused_envelope(&error.to_string(), 0, false));
@@ -472,38 +441,24 @@ fn run_candidate(
         output: Arc::clone(&output),
     });
 
-    // Watchdog: if the candidate burns more wall-clock than the
-    // caller allowed, flip the flag. The interpreter checks the flag
-    // through every IoHost call; combined with the step ceiling,
-    // runaway native loops get bounded on the next fuel charge.
     let timeout_ms = limits.timeout_ms;
-    let watchdog_cancelled = Arc::clone(&cancelled);
-    let _watchdog = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(timeout_ms));
-        watchdog_cancelled.store(true, Ordering::Relaxed);
-    });
 
-    // Build the candidate's context. Fresh env, no parent. Install
-    // only the safe surface.
+    // Restricted base below both the candidate root and the private
+    // compiler env (WP-02 layout): a candidate definition cannot
+    // shadow what the compiler resolves, and the compiler never sees
+    // the candidate's root.
     let io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &modules));
-    let env = Gc::new(Env::new(None));
-    let ctx = EvalContext::with_io(env, Arc::clone(&io));
-    install_isolated_bindings(&ctx);
-    zio_core::syntax::register(&ctx.env);
-    install_frozen_loader(&ctx, Arc::clone(&state), modules, limits.max_steps);
-    ctx.set_step_ceiling(limits.max_steps);
-    ctx.attach_observer(Arc::clone(&observer));
+    let base = Gc::new(Env::new(None));
+    let env = Gc::new(Env::new(Some(base.clone())));
+    let mut ctx = EvalContext::with_io(env, Arc::clone(&io));
 
-    // Load the language standard library. It defines safe helpers
-    // (defun, defn, reduce, get-in, …); it does not define slurp / load /
-    // spit / recv! / etc., which live in `builtins::io` and
-    // `builtins::concurrency`.
-    if let Err(error) = bootstrap::bootstrap_source_in(
-        &ctx,
-        "core.zio",
-        zio_core::stdlib_source(),
-        &zio_core::bootstrap::base_env(&ctx),
-    ) {
+    // Trusted pure bootstrap — the same assembly `bootstrap::bootstrap`
+    // performs for a production launcher: stdlib into the base, syntax,
+    // the compiler mechanism natives, the compiled HOF artifacts and the
+    // self-hosted frontend into the private compiler env. The ceiling
+    // and the deadline arm only after it, so trusted setup stays
+    // outside the candidate's budgets.
+    if let Err(error) = bootstrap::bootstrap(&ctx) {
         cancelled.store(true, Ordering::Relaxed);
         return finish(
             Outcome::Failed {
@@ -514,15 +469,73 @@ fn run_candidate(
         );
     }
 
-    // Parse first so a syntax error becomes an envelope rather than
-    // a panic during evaluation.
-    let forms = match bootstrap::parse_source(&ctx, name, source) {
-        Ok(forms) => forms,
+    // The safe surface: pure helper natives plus typed refusals for
+    // every capability name, installed on the shared base. The base is
+    // the only parent, so neither the candidate nor a frozen module can
+    // reach a real filesystem / concurrency implementation through a
+    // parent lookup.
+    install_isolated_bindings(&base);
+
+    let started = std::time::Instant::now();
+    // Watchdog: if the candidate burns more wall-clock than the
+    // caller allowed, flip the shared flag. The same flag is armed as
+    // the observation's cancel token and deadline (`arm_run_stops`),
+    // so the VM dispatch loop and the compiler both stop at the next
+    // fuel-checkpoint boundary; the IoHost checks it directly too.
+    // Anchored at the candidate's start — after the trusted bootstrap —
+    // the same anchor the shared deadline uses.
+    let watchdog_cancelled = Arc::clone(&cancelled);
+    let _watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(timeout_ms));
+        watchdog_cancelled.store(true, Ordering::Relaxed);
+    });
+    let observation = ctx.observation.clone();
+    install_frozen_loader(
+        &ctx,
+        Arc::clone(&state),
+        modules,
+        limits.max_steps,
+        observation,
+    );
+    // Budgets arm AFTER the trusted bootstrap. `set_step_ceiling`
+    // resets the counter, so steps and the ceiling measure candidate
+    // work only — compilation and user macro expansion included — and
+    // the deadline is anchored here once, shared with every
+    // frozen-module load.
+    ctx.arm_run_stops(
+        Arc::clone(&cancelled),
+        started,
+        Duration::from_millis(timeout_ms),
+    );
+    ctx.set_step_ceiling(limits.max_steps);
+    ctx.attach_observer(Arc::clone(&observer));
+
+    // ADR-021: the VM is the sole semantic authority for scripts. The
+    // candidate compiles and runs through `run_source`; the AST
+    // eval/apply loop is gone. Each top-level form is compiled and
+    // executed in order and the last form's value becomes the
+    // candidate's `result`.
+    let last = match zio_core::bytecode::run_source(&ctx, name, source) {
+        Ok(value) => value,
         Err(error) => {
+            let message = error.to_string();
+            // Classify BEFORE stopping the watchdog flag: once
+            // `cancelled` is set, every error would read as a timeout.
+            let timeout = is_budget_stop(
+                &state,
+                started,
+                Duration::from_millis(timeout_ms),
+                &ctx.observation,
+                limits.max_steps,
+            );
             cancelled.store(true, Ordering::Relaxed);
             return finish(
                 Outcome::Failed {
-                    error: error.to_string(),
+                    error: if timeout {
+                        format!("timeout: {message}")
+                    } else {
+                        message
+                    },
                 },
                 &state,
                 ctx.steps_spent(),
@@ -530,85 +543,19 @@ fn run_candidate(
         }
     };
 
-    // If an entry point was named, defer lookup until after the
-    // candidate runs — `defn`/`defun` lives in the body. The run loop
-    // populates the env, and the entry resolves when the loop
-    // completes.
-
-    // Run the candidate. Each top-level form is evaluated; the last
-    // form's value becomes the candidate's `result`.
-    let mut last = Value::Nil;
-    for sexp in forms.iter() {
-        if state.is_cancelled() {
-            return finish(
-                Outcome::Failed {
-                    error: "timeout: wall-clock budget exhausted".into(),
-                },
-                &state,
-                ctx.steps_spent(),
-            );
-        }
-        match ctx.eval_expr(sexp, &ctx.env, false) {
-            Ok(zio_core::special::TailResult::Value(value)) => last = value,
-            Ok(zio_core::special::TailResult::TailCall(func, args)) => {
-                match zio_core::eval::apply(func, args, &ctx) {
-                    Ok(zio_core::special::TailResult::Value(value)) => last = value,
-                    Ok(_) => {
-                        cancelled.store(true, Ordering::Relaxed);
-                        return finish(
-                            Outcome::Failed {
-                                error: "internal: tail-call did not resolve".into(),
-                            },
-                            &state,
-                            ctx.steps_spent(),
-                        );
-                    }
-                    Err(error) => {
-                        cancelled.store(true, Ordering::Relaxed);
-                        return finish(
-                            Outcome::Failed {
-                                error: error.to_string(),
-                            },
-                            &state,
-                            ctx.steps_spent(),
-                        );
-                    }
-                }
-            }
-            Ok(zio_core::special::TailResult::Recur(_)) => {
-                cancelled.store(true, Ordering::Relaxed);
-                return finish(
-                    Outcome::Failed {
-                        error: "recur escaped a top-level form".into(),
-                    },
-                    &state,
-                    ctx.steps_spent(),
-                );
-            }
-            Err(error) => {
-                let message = error.to_string();
-                let timeout = state.is_cancelled() || message.contains("step limit exhausted");
-                cancelled.store(true, Ordering::Relaxed);
-                return finish(
-                    Outcome::Failed {
-                        error: if timeout {
-                            format!("timeout: {message}")
-                        } else {
-                            message
-                        },
-                    },
-                    &state,
-                    ctx.steps_spent(),
-                );
-            }
-        }
-    }
-
     // Resolve the entry function if one was named. The entry sees
     // the JSON-safe `input` as its single argument; its return
-    // value is the candidate's `result`.
+    // value is the candidate's `result`. The call goes through the
+    // VM's `call_value` — compiled closures, continuations and
+    // tail chains all dispatch there.
     let result = if let Some(entry_name) = entry {
-        let function = match ctx.env.get(entry_name) {
+        // Lisp-2: `defn`/`defun` own the FUNCTION slot; the value slot
+        // only carries a callable when the body bound one directly.
+        let function = match ctx
+            .env
+            .get_fn(entry_name)
+            .or_else(|| ctx.env.get(entry_name))
+        {
             Some(value @ (Value::Function(_) | Value::NativeFunction(_))) => value,
             _ => {
                 cancelled.store(true, Ordering::Relaxed);
@@ -624,47 +571,17 @@ fn run_candidate(
             }
         };
         let arg = input.unwrap_or(Value::Nil);
-        let call_args: Vec<Value> = vec![arg];
-        match zio_core::eval::apply(function, call_args, &ctx) {
-            Ok(zio_core::special::TailResult::Value(value)) => value,
-            Ok(zio_core::special::TailResult::TailCall(func, args)) => {
-                match zio_core::eval::apply(func, args, &ctx) {
-                    Ok(zio_core::special::TailResult::Value(value)) => value,
-                    Ok(_) => {
-                        cancelled.store(true, Ordering::Relaxed);
-                        return finish(
-                            Outcome::Failed {
-                                error: "internal: tail-call did not resolve".into(),
-                            },
-                            &state,
-                            ctx.steps_spent(),
-                        );
-                    }
-                    Err(error) => {
-                        cancelled.store(true, Ordering::Relaxed);
-                        return finish(
-                            Outcome::Failed {
-                                error: error.to_string(),
-                            },
-                            &state,
-                            ctx.steps_spent(),
-                        );
-                    }
-                }
-            }
-            Ok(zio_core::special::TailResult::Recur(_)) => {
-                cancelled.store(true, Ordering::Relaxed);
-                return finish(
-                    Outcome::Failed {
-                        error: "recur escaped the entry call".into(),
-                    },
-                    &state,
-                    ctx.steps_spent(),
-                );
-            }
+        match zio_core::bytecode::call_value(function, vec![arg], &ctx) {
+            Ok(value) => value,
             Err(error) => {
                 let message = error.to_string();
-                let timeout = state.is_cancelled() || message.contains("step limit exhausted");
+                let timeout = is_budget_stop(
+                    &state,
+                    started,
+                    Duration::from_millis(timeout_ms),
+                    &ctx.observation,
+                    limits.max_steps,
+                );
                 cancelled.store(true, Ordering::Relaxed);
                 return finish(
                     Outcome::Failed {
@@ -705,25 +622,62 @@ fn finish(
     (outcome, text, truncated, steps)
 }
 
-// ── Isolated context construction ────────────────────────────────
+/// Whether a failure is the typed budget stop, classified from state —
+/// never from error text, which a candidate can forge through
+/// `(error "…")`: the watchdog flag is the shared cancel token, the
+/// deadline anchor measures the shared wall clock, and the shared fuel
+/// counter strictly past its ceiling proves a charge was refused.
+/// All three surface as the same `timeout:` envelope.
+fn is_budget_stop(
+    state: &IsolatedState,
+    started: std::time::Instant,
+    budget: Duration,
+    observation: &zio_core::observer::Observation,
+    max_steps: u64,
+) -> bool {
+    state.is_cancelled() || started.elapsed() >= budget || observation.fuel_spent() > max_steps
+}
 
-/// Register exactly the safe surface. Every host / transport /
-/// storage / tensor binding that the parent `install` provides is
-/// absent. Globals like `slurp`, `load`, `recv!`, `chan`, `spit`,
-/// `read-line`, `file-exists?`, `read-string` are replaced by
-/// refusal natives so the candidate cannot reach the real
-/// implementations even through a namespace alias.
-fn install_isolated_bindings(ctx: &EvalContext) {
+/// Register exactly the safe surface on the restricted base env. Every
+/// host / transport / storage / tensor binding that the parent
+/// `install` provides is absent. Globals like `slurp`, `load`,
+/// `recv!`, `chan`, `spit`, `read-line`, `file-exists?`,
+/// `read-string` are replaced by refusal natives so the candidate
+/// cannot reach the real implementations even through a namespace
+/// alias. The base is the shared parent of the candidate root, every
+/// module env and the compiler env — one surface, no bypass.
+fn install_isolated_bindings(base: &Gc<Env>) {
     use zio_core::builtins;
-    builtins::numeric::register(&ctx.env);
-    builtins::predicates::register(&ctx.env);
-    builtins::collections::register(&ctx.env);
-    builtins::strings::register(&ctx.env);
-    builtins::buffer::register(&ctx.env);
-    builtins::json::register(&ctx.env);
-    builtins::zos_access::register(&ctx.env);
-    builtins::macroexpand::register(&ctx.env);
-    ctx.env.set_fn(
+    builtins::numeric::register(&base);
+    builtins::predicates::register(&base);
+    builtins::collections::register(&base);
+    builtins::strings::register(&base);
+    builtins::buffer::register(&base);
+    builtins::json::register(&base);
+    builtins::zos_access::register(&base);
+    builtins::macroexpand::register(&base);
+    // Console output: the print family routes through the context's
+    // IoHost — here the bounded, refusing IsolatedIoHost. The rest of
+    // builtins::io (slurp, load, read-string, …) is never registered;
+    // the refusal natives below name the capabilities instead.
+    use zio_core::builtins::io;
+    base.set_fn(
+        "print".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("print", io::print_fn))),
+    );
+    base.set_fn(
+        "println".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("println", io::println))),
+    );
+    base.set_fn(
+        "prn".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("prn", io::prn))),
+    );
+    base.set_fn(
+        "pprint".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("pprint", io::pprint_fn))),
+    );
+    base.set_fn(
         "error".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("error", error_native_fn))),
     );
@@ -733,73 +687,73 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     // `print` / `println` / `prn` / `pprint` stay real — they route
     // through the bounded-output IoHost so the envelope can report
     // what was produced (and whether truncation happened).
-    ctx.env.set_fn(
+    base.set_fn(
         "slurp".into(),
         Value::NativeFunction(Arc::new(refusal("slurp", "filesystem access"))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "spit".into(),
         Value::NativeFunction(Arc::new(refusal("spit", "filesystem access"))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "load".into(),
         Value::NativeFunction(Arc::new(refusal("load", "filesystem access"))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "read-string".into(),
         Value::NativeFunction(Arc::new(refusal("read-string", "filesystem access"))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "file-exists?".into(),
         Value::NativeFunction(Arc::new(refusal("file-exists?", "filesystem access"))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "read-line".into(),
         Value::NativeFunction(Arc::new(refusal("read-line", "stdio is not available"))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "chan".into(),
         Value::NativeFunction(Arc::new(refusal(
             "chan",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "send!".into(),
         Value::NativeFunction(Arc::new(refusal(
             "send!",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "recv!".into(),
         Value::NativeFunction(Arc::new(refusal(
             "recv!",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "promise".into(),
         Value::NativeFunction(Arc::new(refusal(
             "promise",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "deliver".into(),
         Value::NativeFunction(Arc::new(refusal(
             "deliver",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "deref".into(),
         Value::NativeFunction(Arc::new(refusal(
             "deref",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set_fn(
+    base.set_fn(
         "future-call".into(),
         Value::NativeFunction(Arc::new(refusal(
             "future-call",
@@ -818,12 +772,29 @@ fn install_isolated_bindings(ctx: &EvalContext) {
 /// A boxed loader that reads modules only from the supplied frozen
 /// map, with cycle detection via `ModuleTable::begin_loading`'s
 /// loading stack. The same module entered twice fails with
-/// `circular require detected`.
+/// `circular require detected`. Every module context shares the
+/// candidate's private compiler env (WP-02) and a clone of the
+/// candidate's observation port: ONE fuel counter against ONE ceiling
+/// spans the candidate and every module load — total-fuel
+/// enforcement, no fresh per-module budget — and the wall-clock
+/// deadline and cancel token ride the same clone.
 struct FrozenLoader {
     frozen: Arc<FrozenModules>,
     modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     state: Arc<IsolatedState>,
     max_steps: u64,
+    /// The candidate's private compiler env: the module compiles
+    /// through the same frontend instead of assembling its own.
+    compiler_env: Gc<Env>,
+    /// The candidate's SourceMap: macro-expanded nodes carry spans
+    /// into stdlib and compiler-bundle sources, and the module
+    /// context must validate them against the SAME registry the
+    /// candidate registered those sources in (production parity —
+    /// one SourceMap per run).
+    source_map: Arc<zio_core::span::SourceMap>,
+    /// Clone of the candidate's observation port: shared fuel
+    /// counter, ceiling, deadline and cancel token.
+    observation: zio_core::observer::Observation,
 }
 
 impl FrozenLoader {
@@ -832,6 +803,9 @@ impl FrozenLoader {
         let modules = self.modules.clone();
         let state = Arc::clone(&self.state);
         let max_steps = self.max_steps;
+        let compiler_env = self.compiler_env.clone();
+        let source_map = Arc::clone(&self.source_map);
+        let observation = self.observation.clone();
         Box::new(
             move |mod_name: &[String], _source: &str, parent_env: &Gc<Env>| {
                 let name_str = mod_name.join(".");
@@ -862,10 +836,13 @@ impl FrozenLoader {
                     &pseudo_path,
                     &source_text,
                     parent_env,
+                    compiler_env.clone(),
                     Arc::clone(&frozen),
                     modules.clone(),
                     Arc::clone(&state),
                     max_steps,
+                    Arc::clone(&source_map),
+                    observation.clone(),
                 );
 
                 modules.borrow_mut().end_loading(pseudo_path.as_path());
@@ -883,6 +860,7 @@ fn install_frozen_loader(
     state: Arc<IsolatedState>,
     modules: FrozenModules,
     max_steps: u64,
+    observation: zio_core::observer::Observation,
 ) {
     let shared = Arc::new(std::rc::Rc::new(
         std::cell::RefCell::new(ModuleTable::new()),
@@ -893,81 +871,79 @@ fn install_frozen_loader(
         modules: (*shared).clone(),
         state: Arc::clone(&state),
         max_steps,
+        compiler_env: ctx.compiler_env.clone(),
+        source_map: ctx.source_map().clone(),
+        observation,
     };
     *ctx.loader.borrow_mut() = Some(loader.loader());
 }
 
-/// Load one module's body. The module body is evaluated in a fresh
-/// sub-context that shares the parent's SourceMap and the frozen
-/// module set, so a `require` inside a module routes through the
-/// same loader. The step ceiling is the candidate's ceiling: a
-/// module that loops cannot consume more than the candidate was
-/// allotted.
+/// Load one module's body on the VM. The module body compiles and runs
+/// through `bytecode::run_source` — the same production loader path
+/// (`bootstrap::LoadProfile::load_by_name`), no AST fallback. The
+/// context shares the candidate's private compiler env, the frozen
+/// module set, the candidate's SourceMap (macro-expanded nodes carry
+/// spans into stdlib and compiler-bundle sources — one registry per
+/// run, production parity) and a clone of the candidate's observation
+/// port: the fuel counter, ceiling, deadline and cancel token are the
+/// candidate's own, so module work draws from the SAME total budget —
+/// total-fuel enforcement, never a fresh per-module allocation — and
+/// the shared base (stdlib, refusal natives) resolves through the
+/// module env's parent chain.
 fn load_module_body(
     mod_name: &[String],
     pseudo_path: &Path,
     source_text: &str,
     parent_env: &Gc<Env>,
+    compiler_env: Gc<Env>,
     frozen: Arc<FrozenModules>,
     shared_modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     state: Arc<IsolatedState>,
     max_steps: u64,
+    source_map: Arc<zio_core::span::SourceMap>,
+    observation: zio_core::observer::Observation,
 ) -> Result<Module, EvalError> {
     let module_env = Gc::new(Env::new(Some(parent_env.clone())));
     let module_io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &frozen));
 
-    // Recursive loader — same frozen map, same shared module table.
+    // Recursive loader — same frozen map, same shared module table,
+    // same compiler env, same SourceMap, same shared observation port.
     let recursive_loader = FrozenLoader {
         frozen: Arc::clone(&frozen),
         modules: shared_modules.clone(),
         state: Arc::clone(&state),
         max_steps,
+        compiler_env: compiler_env.clone(),
+        source_map: Arc::clone(&source_map),
+        observation: observation.clone(),
     };
 
-    // The isolated run owns its SourceMap: the candidate's sources are
-    // registered here and nowhere else, so an error names the candidate's
-    // own text and not a file the host happened to be reading.
-    let source_map = Arc::new(zio_core::span::SourceMap::new());
-    let ctx = EvalContext::with_shared_modules(
+    let mut ctx = EvalContext::with_shared_modules_and_compiler(
         module_env.clone(),
         recursive_loader.loader(),
         Arc::clone(&module_io),
-        Arc::clone(&source_map),
+        source_map,
         // The table is shared with the loader through an `Rc`; the
         // context takes that same `Rc` so both really see one table
         // rather than two that can drift.
         shared_modules.clone(),
+        Some(compiler_env),
     );
-    // Modules export nothing by default; the body declares with
-    // `(export name)` and we read the accumulator afterwards.
-    install_isolated_bindings(&ctx);
-    zio_core::syntax::register(&ctx.env);
-    ctx.set_step_ceiling(max_steps);
+    // The candidate's observation port, cloned in: ONE fuel counter
+    // against ONE ceiling spans candidate and modules (total-fuel
+    // enforcement), and the deadline and cancel token ride along.
+    // Never a fresh per-module budget.
+    ctx.observation = observation;
 
     ctx.push_module_exports();
     let evaluation = (|| -> Result<Value, EvalError> {
         if state.is_cancelled() {
             return Err(EvalError::custom("timeout: wall-clock budget exhausted"));
         }
-        let forms = bootstrap::parse_source(&ctx, &pseudo_path.to_string_lossy(), source_text)?;
-        let mut last = Value::Nil;
-        for sexp in forms.iter() {
-            // Evaluate in the MODULE's environment, not the context's
-            // root. Evaluating against the root would put the module's
-            // definitions in the caller's scope, so `require` would find
-            // nothing to export and a module could see — and shadow —
-            // the program's own bindings.
-            match ctx.eval_expr(sexp, &module_env, false) {
-                Ok(zio_core::special::TailResult::Value(value)) => last = value,
-                Ok(_) => {
-                    return Err(EvalError::custom(
-                        "internal: tail result not unwound in module load",
-                    ));
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(last)
+        // ADR-021: the module body compiles and executes on the same
+        // VM the production loader uses — compilation and macro
+        // expansion are metered by the module ceiling.
+        zio_core::bytecode::run_source(&ctx, &pseudo_path.to_string_lossy(), source_text)
     })();
     let exports = ctx.take_module_exports();
     evaluation?;
@@ -1216,3 +1192,6 @@ fn integer_field(map: &HashMap<Value, Value>, key: &str) -> Result<u64, EvalErro
         ))),
     }
 }
+#[cfg(test)]
+#[path = "execution_tests.rs"]
+mod execution_tests;

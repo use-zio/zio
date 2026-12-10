@@ -1,4 +1,5 @@
 use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A byte position in source text.
@@ -171,7 +172,7 @@ pub fn line_col_of(source: &str, line_starts: &[BytePos], offset: usize) -> (usi
 /// Global registry of source files, allowing lazy line/col resolution.
 #[derive(Debug)]
 pub struct SourceMap {
-    files: Mutex<Vec<Option<SourceFile>>>,
+    files: Mutex<Vec<Option<Arc<SourceFile>>>>,
     next_id: AtomicUsize,
     /// Sources registered as engine-shipped stdlib (FIX-LIB-2). Errors
     /// escaping a stdlib body re-attribute to the caller's frame, so
@@ -200,7 +201,7 @@ impl SourceMap {
         while files.len() <= id.0 {
             files.push(None);
         }
-        files[id.0] = Some(file);
+        files[id.0] = Some(Arc::new(file));
         id
     }
 
@@ -209,8 +210,16 @@ impl SourceMap {
     /// ordinary sources and keep their own spans (FIX-LIB-2).
     pub fn register_stdlib(&self, name: String, source: String) -> SourceId {
         let id = self.register(name, source);
-        self.stdlib_ids.lock().push(id.0);
+        self.mark_stdlib(id);
         id
+    }
+
+    /// Mark an ALREADY-registered source as engine-shipped stdlib: the
+    /// compiled prelude artifact binds its provenance once at install
+    /// time and flags the resulting registration here, so the VM's
+    /// per-entry provenance bind reuses the marked id (FIX-LIB-2).
+    pub fn mark_stdlib(&self, id: SourceId) {
+        self.stdlib_ids.lock().push(id.0);
     }
 
     /// Whether this source was registered as engine-shipped stdlib.
@@ -251,10 +260,18 @@ impl SourceMap {
         Some(f(&file.source))
     }
 
+    /// Owned shared handle to the registered file of `id`: an O(1) `Arc`
+    /// clone that releases the map lock. Safe to hold across reentrant
+    /// evaluation, unlike `with_source`, which holds the map lock
+    /// through `f`.
+    pub fn shared_source(&self, id: SourceId) -> Option<Arc<SourceFile>> {
+        self.files.lock().get(id.0)?.clone()
+    }
+
     /// Look up a source file by ID, returning a guard.
     pub fn get(&self, id: SourceId) -> Option<SourceFile> {
         let files = self.files.lock();
-        files.get(id.0)?.clone()
+        files.get(id.0)?.as_deref().cloned()
     }
 
     /// Get the source name for display.

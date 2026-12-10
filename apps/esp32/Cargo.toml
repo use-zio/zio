@@ -32,6 +32,12 @@ esp-idf-svc = { version = "0.54", features = ["critical-section"] }
 # `build.rs` needs it to re-emit `esp-idf-sys`'s cfg/include/link
 # metadata for this crate.
 embuild = { version = "0.33.7", features = ["espidf"] }
+# Host-side only: `build.rs` compiles the fixed firmware program into
+# canonical wire JSON at build time. The device never sees a compiler —
+# the same zio-core is compiled twice here, once for the host build
+# script (compiles the program) and once for the target (executes the
+# wire module on the VM).
+zio-core = { path = "../../langs/core" }
 
 [profile.release]
 opt-level = "z"

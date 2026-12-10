@@ -294,6 +294,35 @@ nightly `rust-src`、riscv32-esp-elf 16.2 构建，QEMU `esp32c3` 实跑输出
 这是仿真证据，不是实板支持声明。`tar` 在 espidf 上 target-gate（其
 `filetime` 依赖需要 newlib 没有的 `utimensat`）。
 
+## 单 VM 统一效应内核与性能对照（2026-12-10）
+
+**单 VM 生产面**：AST/meta eval/load/Where reentry 已移除；host 候选路径与
+生产路径同一 VM。生产 prelude 可调用函数全部改用预编译字节码。
+
+**动态清理统一到 Extent**：try/catch、with-handlers、restart-case、
+unwind-protect、dynamic-wind 现共用一条 DynFrame 链；由非当前 activation 持有的
+陈旧 Catch/RestartCase 帧直接弹出，不再转移。
+
+**eval_datum 不再持有 SourceMap 锁，也不再每次调用复制文件**；仅剩的一处按需
+源克隆只用于 macro-defining／syntax-frame／positioned-diagnostic 编译单元。
+
+**测试替换**：原先误导性的 spanless 分配测试改为 source-backed origin eval 回归测试。
+
+**证据**：`just check` 单元 269 通过，core contracts 1540 通过，Org 23/23，
+host isolation 5/5，CLI 22/22，zio-js 21/21，lint 0 warnings。
+
+**一致性与性能对照**：native 与 WASM 执行同一 `fixture.zioc`，
+sha256 `877cd41e9bfd82aef3bba58743bebdc2c323cf176533d51d0e5f0088b4a31679`，
+stdout 逐字节一致。配对隔离 HEAD vs worktree，预编译热 VM 中位数：
+sum_loop_unit 0.44x、stateless resume 0.55x、stateless decline 1.26x；
+冷启动 trivial CLI 脚本 +8.5%，`--version` 无变化。结果为标注 host 噪声的
+对照，测试产物存 /tmp，未保留。
+
+**未解决**：嵌套 `&once` cross-closure resume、stateless decline 回归、
+trivial-script 冷启动回归，均未解决；完整 `just test`／release／selfhost 未跑；
+ESP32 延后；MCP 仍为 Rust bootstrap。ADR-087 的 63→18 不宣称完成——
+special forms 仍为 63。
+
 ## 工作纪律
 
 行为改动合同先行（红 → 绿）；验收命令、退出码与未测范围如实记录；五门验收纪律见 [AGENTS.md](../../AGENTS.md)。
