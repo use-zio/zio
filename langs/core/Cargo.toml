@@ -43,7 +43,7 @@ serde_json = "1"
 # writes, wasm-safe via the pure-Rust flate2 backend. flate2 is listed
 # explicitly because zip's dependency suppresses default features; the
 # rust_backend (miniz_oxide) is the wasm32-safe choice.
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 sha2 = "0.10"
 unicode-normalization = "0.1"

@@ -261,7 +261,15 @@ impl ArchiveReader {
             let file = self.archive.by_index_raw(index).map_err(|error| {
                 EvalError::invalid_form(format!("archive entry {index}: {error} ({what})"))
             })?;
-            let name = file.name().to_string();
+            // zip 9 made the decoded name fallible: a byte name that is
+            // not valid in the entry's encoding is malformed input, not
+            // something to paper over with a lossy replacement.
+            let name = file
+                .name()
+                .map_err(|error| {
+                    EvalError::invalid_form(format!("archive entry {index}: {error} ({what})"))
+                })?
+                .into_owned();
             let path = format!("{what} entry {name:?}");
             match file.compression() {
                 CompressionMethod::Stored | CompressionMethod::Deflated => {}
@@ -318,7 +326,9 @@ impl ArchiveReader {
         let mut names = Vec::with_capacity(self.archive.len());
         for index in 0..self.archive.len() {
             if let Ok(file) = self.archive.by_index_raw(index) {
-                names.push(file.name().to_string());
+                if let Ok(name) = file.name() {
+                    names.push(name.into_owned());
+                }
             }
         }
         names.sort();
