@@ -96,6 +96,37 @@ pub fn check_defsite_binder(name: &str, span: Option<Span>) -> Result<(), EvalEr
     Ok(())
 }
 
+/// The code-data seam (`eval`, `where` predicates): a PLAIN symbol whose
+/// spelling carries the lane mark can only be fabricated display data —
+/// the reader terminates atoms at the mark and a real scoped reference
+/// arrives as `Sexp::DsRef` — so the compiled reentry refuses it before
+/// the unit compiles, the same typed refusal the AST symbol seam raises.
+/// Without this the VM slot resolution would route the spelling through
+/// the private lane and re-enter the definition module's binding.
+pub fn refuse_defsite_datum(form: &Sexp) -> Result<(), EvalError> {
+    match form {
+        Sexp::Symbol(name, span) if is_defsite_spelling(name) => {
+            Err(defsite_capture_conflict(name).with_opt_span(*span))
+        }
+        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+            items.iter().try_for_each(refuse_defsite_datum)
+        }
+        Sexp::Dotted(items, tail, _) => {
+            items.iter().try_for_each(refuse_defsite_datum)?;
+            refuse_defsite_datum(tail)
+        }
+        Sexp::Map(items, _) => items.iter().try_for_each(|(key, value)| {
+            refuse_defsite_datum(key)?;
+            refuse_defsite_datum(value)
+        }),
+        Sexp::Complex(real, imaginary, _) => {
+            refuse_defsite_datum(real)?;
+            refuse_defsite_datum(imaginary)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// How an identifier came into existence — the 绑定引入位/引用位
 /// distinction the binding analysis assigns.
 #[derive(Debug, Clone, PartialEq, Eq)]

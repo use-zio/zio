@@ -699,6 +699,10 @@ pub fn run_source(engine: &dyn EvalEngine, name: &str, source: &str) -> Result<V
 /// nor re-parses the file. Pause stamps still carry the text (cloned
 /// only when a pause is actually taken).
 pub fn eval_datum(engine: &dyn EvalEngine, name: &str, sexp: &Sexp) -> Result<Value, EvalError> {
+    // ADR-087 定义处卫生: the datum seam refuses a published lane key
+    // before compilation — the VM resolves marker spellings through the
+    // private lane, so only a hygiene-lowered DsRef node may reach it.
+    crate::hygiene::refuse_defsite_datum(sexp)?;
     let node = crate::syntax::SyntaxNode::from_sexp(sexp).to_value();
     let span = sexp.span().filter(|span| !span.is_dummy());
     let origin_id = span
