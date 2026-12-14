@@ -10,13 +10,33 @@ use crate::error::EvalError;
 use super::ImageLimits;
 
 pub const FORMAT: &str = "zio-image";
-pub const FORMAT_VERSION: u32 = 1;
+/// The image graph format version — the artifact-format axis, independent of
+/// the product version and of [`Header::runtime`] (provenance only). The
+/// ADR-096/097/098 switch changed what a graph may carry (compiled module
+/// artifacts and AST bodies read under the old reader), so a version 1 graph
+/// is refused and never reinterpreted — not by the runtime, and not by the
+/// conversion boundary either: this runtime does not convert a pre-switch
+/// graph, so one must be re-exported by the release that wrote it.
+///
+/// The version axis is independent of the legacy *container*: a `.zio-image`
+/// file is the bare JSON text, and the conversion boundary carries the
+/// current graph version in it. The container is legacy; the graph inside it
+/// is not, and it keeps saying which graph version it is.
+pub const FORMAT_VERSION: u32 = 2;
+/// The retired pre-switch graph format. Named so a refusal can say which
+/// version it refused, and so a fixture can reproduce one.
+pub const LEGACY_FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Header {
     pub format: String,
+    /// The graph format version: exact match against [`FORMAT_VERSION`].
+    /// This axis is independent of the product version, so a product
+    /// version bump never makes an old-format graph acceptable.
     #[serde(rename = "format_version")]
     pub format_version: u32,
+    /// The product version that wrote the graph: provenance and the
+    /// runtime-compatibility axis, never the format gate.
     pub runtime: String,
     pub profile: String,
 }
@@ -76,10 +96,17 @@ pub struct Image {
 }
 
 impl Image {
+    /// Parse a current-format graph. A pre-switch (version 1) graph is
+    /// refused here with rebuild guidance.
     pub fn parse(text: &str) -> Result<Self, EvalError> {
+        Self::parse_with_limits(text, &ImageLimits::default())
+    }
+
+    /// [`Image::parse`] against explicit budgets.
+    pub fn parse_with_limits(text: &str, limits: &ImageLimits) -> Result<Self, EvalError> {
         let image: Image = serde_json::from_str(text)
             .map_err(|error| EvalError::invalid_form(format!("malformed image: {error}")))?;
-        image.validate(&ImageLimits::default())?;
+        image.validate(limits)?;
         Ok(image)
     }
 
@@ -87,19 +114,34 @@ impl Image {
         serde_json::to_string(self).map_err(|error| EvalError::custom(format!("encode: {error}")))
     }
 
-    /// Bounded structural validation. Every failure is a named error; the
-    /// reference walk is iterative so a hostile payload cannot exhaust the
-    /// stack while being rejected.
+    /// Bounded structural validation against the current format version.
+    /// Every failure is a named error; the reference walk is iterative so a
+    /// hostile payload cannot exhaust the stack while being rejected.
     pub fn validate(&self, limits: &ImageLimits) -> Result<(), EvalError> {
+        self.validate_version(limits, FORMAT_VERSION)
+    }
+
+    /// Validation against an explicit format version. The runtime and the
+    /// conversion boundary both pass [`FORMAT_VERSION`]: the boundary
+    /// repacks a graph, it does not reinterpret an older one.
+    fn validate_version(&self, limits: &ImageLimits, expected: u32) -> Result<(), EvalError> {
         if self.header.format != FORMAT {
             return Err(EvalError::invalid_form(format!(
                 "unknown image format {:?}; expected {FORMAT:?}",
                 self.header.format
             )));
         }
-        if self.header.format_version != FORMAT_VERSION {
+        if self.header.format_version != expected {
+            let detail = if self.header.format_version < expected {
+                "it predates the v0.1 syntax switch (ADR-096/097/098) and this runtime does not \
+                 convert it — re-save the image with this runtime, or re-export it with the \
+                 release that wrote it"
+            } else {
+                "it was written by a newer runtime — upgrade this runtime"
+            };
             return Err(EvalError::invalid_form(format!(
-                "unsupported image format version {}; expected {FORMAT_VERSION}",
+                "image graph format version {} is not readable (this runtime reads {expected}): \
+                 {detail}",
                 self.header.format_version
             )));
         }
@@ -126,6 +168,7 @@ impl Image {
             }
             let path = format!("nodes[{}]", node.id);
             check_shape(node, &path)?;
+            check_module_artifact(node, &path)?;
             let mut edges = 0usize;
             for (id, at) in collect_refs(&node.payload, &path, limits)? {
                 edges += 1;
@@ -260,6 +303,60 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
     }
 }
 
+/// A module node embeds a compiled wire artifact as a JSON string. Its own
+/// format version is the gate: a graph carrying a pre-switch artifact is
+/// refused at validation, never restored halfway.
+fn check_module_artifact(node: &Node, path: &str) -> Result<(), EvalError> {
+    if node.kind != "module" {
+        return Ok(());
+    }
+    let Some(json) = node.payload["json"].as_str() else {
+        return Err(EvalError::invalid_form(format!(
+            "module node payload is not a string at {path}"
+        )));
+    };
+    match artifact_wire_version(json) {
+        Some(version) if version == crate::vm::MODULE_VERSION => Ok(()),
+        Some(version) if version < crate::vm::MODULE_VERSION => {
+            Err(EvalError::invalid_form(format!(
+                "module node at {path} carries a compiled artifact of wire format version \
+                 {version}, which predates the v0.1 syntax switch; re-save the image with this \
+                 runtime — an old artifact is never reinterpreted"
+            )))
+        }
+        Some(version) => Err(EvalError::invalid_form(format!(
+            "module node at {path} carries a compiled artifact of wire format version {version} \
+             from a newer compiler than this runtime (reads {})",
+            crate::vm::MODULE_VERSION
+        ))),
+        None => Err(EvalError::invalid_form(format!(
+            "module node at {path} carries an artifact with no wire format version"
+        ))),
+    }
+}
+
+/// The wire format version of an embedded module artifact. The canonical
+/// serializer writes `version` first, so the common path reads the prefix
+/// instead of parsing a multi-megabyte artifact just to see its version; a
+/// non-canonical key order falls back to a full parse.
+fn artifact_wire_version(json: &str) -> Option<u32> {
+    let rest = json.strip_prefix('{')?.trim_start();
+    if let Some(rest) = rest.strip_prefix("\"version\"") {
+        let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if let Ok(version) = rest[..end].parse::<u32>() {
+            return Some(version);
+        }
+    }
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()?
+        .get("version")?
+        .as_u64()
+        .and_then(|version| u32::try_from(version).ok())
+}
+
 /// Iteratively collect `{"$ref": id}` values from a payload, capping
 /// nesting depth. Returns `(node id, path)` pairs in encounter order.
 fn collect_refs(
@@ -300,4 +397,97 @@ fn collect_refs(
         }
     }
     Ok(refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph(format_version: u32) -> Image {
+        Image {
+            header: Header {
+                format: FORMAT.to_string(),
+                format_version,
+                runtime: "0.0.1".to_string(),
+                profile: "test".to_string(),
+            },
+            roots: vec![0],
+            root_names: Vec::new(),
+            nodes: vec![Node {
+                id: 0,
+                kind: "integer".to_string(),
+                payload: serde_json::json!({ "value": 1 }),
+            }],
+            modules: Vec::new(),
+            resources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_format_axis_is_exact_and_independent_of_the_product_version() {
+        // A pre-switch graph is refused even when the product version string
+        // matches exactly: the format gate never reads `runtime`.
+        let mut old = graph(LEGACY_FORMAT_VERSION);
+        old.header.runtime = "0.0.1".to_string();
+        let error = old.validate(&ImageLimits::default()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("predates the v0.1 syntax switch"),
+            "{error}"
+        );
+        // A newer format is refused too, with the upgrade direction.
+        let error = graph(FORMAT_VERSION + 1)
+            .validate(&ImageLimits::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("newer runtime"), "{error}");
+        assert!(
+            graph(FORMAT_VERSION)
+                .validate(&ImageLimits::default())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_graph_carrying_a_pre_switch_compiled_artifact_is_refused() {
+        let mut image = graph(FORMAT_VERSION);
+        image.nodes.push(Node {
+            id: 1,
+            kind: "module".to_string(),
+            payload: serde_json::json!({
+                "json": r#"{"version":1,"name":"old.zio","entry":0,"functions":[],"constants":[]}"#
+            }),
+        });
+        let error = image.validate(&ImageLimits::default()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("predates the v0.1 syntax switch"),
+            "{error}"
+        );
+        let mut current = graph(FORMAT_VERSION);
+        current.nodes.push(Node {
+            id: 1,
+            kind: "module".to_string(),
+            payload: serde_json::json!({
+                "json": format!(
+                    r#"{{"version":{},"name":"new.zio","entry":0,"functions":[],"constants":[]}}"#,
+                    crate::vm::MODULE_VERSION
+                )
+            }),
+        });
+        current.validate(&ImageLimits::default()).unwrap();
+    }
+
+    #[test]
+    fn a_pre_switch_graph_is_refused_by_every_read_path() {
+        // The retired graph version is named so a fixture can reproduce
+        // one, but no read path accepts it: not the runtime, and not the
+        // conversion boundary either — a pre-switch graph must be
+        // re-exported by the release that wrote it, never reinterpreted
+        // under the current semantics.
+        let legacy = graph(LEGACY_FORMAT_VERSION);
+        let text = legacy.canonical().unwrap();
+        assert!(Image::parse(&text).is_err());
+    }
 }

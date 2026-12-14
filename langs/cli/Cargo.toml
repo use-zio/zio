@@ -1,5 +1,5 @@
 [package]
-name = "zio-cli"
+name = "zio-lang"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,6 +7,19 @@ repository.workspace = true
 authors.workspace = true
 description = "The Zio language entry point: REPL, script runner, bounded candidate runner, and application launcher"
 readme = "../../README.md"
+
+
+# The package is `zio-lang`; the artifact and the crate users write are
+# both `zio`. The library re-exports the language core from `zio-core`:
+# the host and engine crates depend on that core and this binary depends
+# on them, so one package holding both ends of that edge would be a
+# cargo dependency cycle.
+[lib]
+name = "zio"
+
+[[bin]]
+name = "zio"
+path = "src/main.rs"
 
 [features]
 default = ["js-engine", "host-platform", "py-bridge"]
@@ -48,9 +61,3 @@ sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
-
-# The crate target stays `zio-cli` on purpose. Declaring `[[bin]] name =
-# "zio"` would rename the target, and cargo only sets
-# `CARGO_BIN_EXE_zio-cli` for the name it knows — which every
-# integration test resolves the binary through. The installed name is
-# `zio`; tools/build.sh does the rename.

@@ -20,8 +20,22 @@ use crate::gc::Gc;
 
 // ─── Public wire-level types ────────────────────────────────────────────
 
-/// The one wire version the compiler emits and the runtime accepts.
-pub const MODULE_VERSION: u32 = 1;
+/// The compiled-artifact wire format version: the one number the compiler
+/// emits and the runtime accepts.
+///
+/// This is the artifact-format axis, independent of the product version and
+/// of the package `edition`: the product version never decides whether an
+/// artifact can be read, and neither does `edition`. A format change bumps
+/// THIS number, in the same batch that changes the producer.
+///
+/// ADR-088 extended the instruction set inside version 1, so a new runtime
+/// read old bytecode. The ADR-096/097/098 switch is not such an extension:
+/// prelude macros and `defsyntax` rules travel inside artifacts as syntax
+/// constants, so a version 1 artifact compiled under the old reader would
+/// expand the old shapes and be silently misread by the new VM. Version 2
+/// marks the post-switch format; version 1 artifacts are refused with a
+/// rebuild instruction and are never reinterpreted.
+pub const MODULE_VERSION: u32 = 2;
 
 /// A compiled callable with shared cells for captured lexical bindings.
 #[derive(Debug, Clone)]
@@ -587,7 +601,7 @@ impl LayerOp {
 /// ADR-088 §1.1: the frozen state seed an extracted `#'resume` handle
 /// carries. `source_identity` is the identity of the state context the
 /// alias was extracted under; `values` are slot-ordered (slot, cell)
-/// pairs — the resolved cells at extraction time. Every funcall of the
+/// pairs — the resolved cells at extraction time. Every `call` of the
 /// handle forks independent branch cells from this seed (shallow value
 /// clones — the stored values stay shared by reference); siblings never
 /// share it, and the compose fork keys the branch's derived mapping on
@@ -633,7 +647,7 @@ pub enum Instruction {
     /// the compiler knows is a LEXICAL value binding (let / loop / params
     /// / local def) with no function-slot shadow. Raised at RUNTIME (not a
     /// compile rejection) so every face reports the same catchable
-    /// `symbol-not-found` error with the funcall hint. Wire form
+    /// `symbol-not-found` error with the `call` hint. Wire form
     /// `[:head-not-function "name"]`.
     HeadNotFunction(String),
     /// Same strict-head rejection, but the compiler retained the lexical
@@ -679,11 +693,11 @@ pub enum Instruction {
     /// `[:define-constant-local slot "name"]`.
     DefineConstantLocal(usize, String),
     /// ADR-087 D1: a compound call head that is neither a symbol, a
-    /// `(fn …)`/`(lambda …)` form nor a keyword. Raised at RUNTIME at the
+    /// `(fn …)` form nor a keyword. Raised at RUNTIME at the
     /// head position — before the head expression and any argument
     /// evaluate — so all three faces agree, including on unreachable
     /// branches and inside try. Catchable as `invalid-form`; the message
-    /// carries the `funcall` hint. Wire form `[:head-not-callable]`.
+    /// carries the `call` hint. Wire form `[:head-not-callable]`.
     HeadNotCallable,
     Jump(usize),
     JumpFalse(usize),
@@ -859,7 +873,7 @@ pub enum Instruction {
     /// `&once` gate but carries its OWN state seed — the (identity,
     /// value) snapshot of the `states` locals (operand
     /// `[cont-local, [[slot state-local] …]]`) resolved at THIS reference
-    /// point. Every funcall of the handle forks independent branch cells
+    /// point. Every `call` of the handle forks independent branch cells
     /// from that frozen seed; the raw continuation keeps forking live at
     /// its call points. The engine arm shares the captured frames instead
     /// of deep-cloning them — allocation is the seed only.

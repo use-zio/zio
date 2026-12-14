@@ -41,7 +41,7 @@ fn a_continuation_captured_in_a_host_callback_is_refused_out_of_domain() {
     let error = bytecode::run_source(
         &ctx,
         "wasm-barrier.zio",
-        "(do (def k (wasm-host-callback (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
+        "(do (def k (wasm-host-callback (fn () (call-cc (fn (c) c))))) (call k :late))",
     )
     .expect_err("the out-of-domain re-entry must be refused");
     let message = format!("{error}");
@@ -75,13 +75,13 @@ fn a_normal_host_callback_is_not_harmed() {
 #[test]
 fn the_wasm_export_face_has_no_continuation_form() {
     let session = ZioSession::new().expect("wasm session");
-    let answer = session.eval("(call-cc (fn [c] c))");
+    let answer = session.eval("(call-cc (fn (c) c))");
     assert_eq!(
         answer, "#<continuation>",
         "the export face answers in text, never with a live stack"
     );
     let ctx = language_context(ModuleRoots::empty()).expect("language context");
-    let continuation = bytecode::run_source(&ctx, "wasm-barrier.zio", "(call-cc (fn [c] c))")
+    let continuation = bytecode::run_source(&ctx, "wasm-barrier.zio", "(call-cc (fn (c) c))")
         .expect("the capture must succeed");
     let error = zio_core::builtins::json::to_json(&continuation)
         .expect_err("a continuation must not cross the JSON boundary");
@@ -115,7 +115,7 @@ fn a_normal_export_call_is_not_harmed() {
 #[test]
 fn a_continuation_captured_in_an_export_call_is_refused_out_of_domain() {
     let session = ZioSession::new().expect("wasm session");
-    let captured = session.eval("(def k (call-cc (fn [c] c)))");
+    let captured = session.eval("(def k (call-cc (fn (c) c)))");
     assert!(
         !captured.starts_with("Error:"),
         "the capture must be legal inside the export: {captured}"

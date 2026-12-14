@@ -36,16 +36,19 @@ fn list(items: Vec<Sexp>) -> Sexp {
     Sexp::List(items.into_iter().collect(), None)
 }
 
-fn is_sequential(s: &Sexp) -> bool {
-    matches!(s, Sexp::Vector(..) | Sexp::List(..))
-}
-
-/// Multi-clause detection shared by `fn` and `defn`: the params slot is a
-/// *list* whose first element is itself sequential. `(fn (a b) …)` (list
-/// params, symbol head) stays single-arity; `(fn ([x] A))` is one clause.
-pub fn is_clause_list(s: &Sexp) -> bool {
+/// Branch-form detection (ADR-097 决定 1): the parameter position is a
+/// list whose first item is itself a parenthesized list — an empty `()`
+/// counts as the marker. `(x y)` (symbol head) and `([x y] z)` (vector
+/// head) are single parameter tables; `P = ()` has no head and is the
+/// single zero-parameter table.
+///
+/// The reader reads both `()` and `nil` as [`Sexp::Nil`], so a
+/// macro-built empty table (a `(list)` value round-tripped through
+/// `value_to_sexp`) arrives as `Sexp::Nil` in either position; it is the
+/// same empty paren table.
+pub fn is_branch_form(s: &Sexp) -> bool {
     match s {
-        Sexp::List(items, _) => matches!(items.front(), Some(first) if is_sequential(first)),
+        Sexp::List(items, _) => matches!(items.front(), Some(Sexp::List(..) | Sexp::Nil)),
         _ => false,
     }
 }
@@ -81,7 +84,7 @@ fn ge_count_form(coll: &str, n: usize) -> Sexp {
 }
 
 /// `(apply list (slice coll n (count coll)))` — the remaining tail as a
-/// list, matching the `& rest` binding shape of `fn`/`defn`. (`into`
+/// list, matching the `&rest` binding shape of `fn`/`defun`. (`into`
 /// needs a real list target; an empty-list literal reads as `nil` on
 /// every face.)
 fn tail_as_list_form(coll: &str, n: usize) -> Sexp {
@@ -314,89 +317,426 @@ fn destructure_map(
     Ok(())
 }
 
-/// Flat (name, init) pairs as a bindings vector, the shape `let` parses.
-fn bindings_vector(pairs: Pairs) -> Sexp {
-    let mut items = Vector::new();
+/// A paired binding section `((name init) …)` — the shape `let`/`let*`
+/// read (ADR-096 决定 5), and the shape manufactured extraction wraps
+/// emit into their generated `let*`.
+fn bindings_section(pairs: Pairs) -> Sexp {
+    let mut items: Vector<Sexp> = Vector::new();
     for (name, init) in pairs {
-        items.push_back(sym(&name));
-        items.push_back(init);
+        items.push_back(list(vec![sym(&name), init]));
     }
-    Sexp::Vector(items, None)
+    Sexp::List(items, None)
 }
 
-// ── fn parameter expansion ─────────────────────────────────────────
+// ── parameter tables (ADR-096 S3 / ADR-097 A) ─────────────────────
 
-/// Parsed fn-style parameters with destructuring rewritten away.
+/// Parsed function parameters with destructuring rewritten away.
 pub struct FnParams {
     /// Fixed parameter symbols (patterns replaced by `%`-temps).
     pub params: Vector<String>,
-    /// Rest parameter symbol, if the parameter list ends in `&`.
+    /// The function's rest slot: the user's `&rest` name on a plain fixed
+    /// table, or the synthetic `%args` accumulator when the CL
+    /// lambda-list form extracts optionals or keys.
     pub rest_param: Option<String>,
-    /// Extraction bindings when any parameter was a pattern; the caller
-    /// wraps the body in `(let <these> body…)`.
+    /// Extraction bindings when a parameter was a pattern or the table
+    /// carries optionals/keys; the caller wraps the body in
+    /// `(let* <these> body…)`.
     pub wrap: Option<Sexp>,
 }
 
-/// Parse fn/defn parameters, desugaring destructuring patterns exactly
-/// like `let` bindings. Error messages for the symbol-only shapes are
-/// byte-identical to `parse_params` (the strict parser `defmacro` and
-/// `restart-case` still use).
-pub fn expand_fn_params(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
+fn branch_marker_rejected(marker: &str) -> EvalError {
+    EvalError::invalid_form(format!(
+        "multi-branch parameter tables do not accept {marker} (single parameter table only)"
+    ))
+}
+
+/// Parse one parenthesized parameter table (ADR-096 决定 3 / ADR-097 A2).
+///
+/// The carrier is always a paren list; a vector parameter table is
+/// retired. `branch` selects the multi-branch rules: only required
+/// patterns plus at most one `&rest`, with `&optional`/`&key` rejected at
+/// definition time (ADR-097 A5). The single-table form also reads the CL
+/// lambda-list markers with their ordered, lazy initforms (R-CALL-07).
+pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, EvalError> {
     let items = match param_sexp {
-        Sexp::Vector(v, _) => v.clone(),
-        Sexp::List(l, _) => l.clone(),
+        Sexp::List(items, _) => items,
+        // `()` reads as Nil, and so does a macro-built empty table.
+        Sexp::Nil => {
+            return Ok(FnParams {
+                params: Vector::new(),
+                rest_param: None,
+                wrap: None,
+            });
+        }
         other => {
             return Err(EvalError::invalid_form(format!(
-                "params must be a vector or list, got {}",
+                "a parameter table must be a parenthesized list (…), got {}",
                 other.kind()
             )));
         }
     };
-    let mut names: Vector<String> = Vector::new();
-    let mut rest_param: Option<String> = None;
+    #[derive(PartialEq)]
+    enum Section {
+        Required,
+        Optional,
+        Rest,
+        Key,
+    }
+    let mut section = Section::Required;
+    let mut params: Vector<String> = Vector::new();
     let mut pairs: Pairs = Vec::new();
     let mut temps = Temps::new();
-    let mut rest_seen = false;
+    let mut optionals: Vec<(String, Option<Sexp>)> = Vec::new();
+    let mut rest: Option<String> = None;
+    let mut keys: Vec<(String, Option<Sexp>)> = Vec::new();
+    let mut rest_marker = false;
     for item in items.iter() {
         match item {
-            Sexp::Symbol(s, _) if s == "&" => {
-                rest_seen = true;
-            }
-            Sexp::Symbol(s, _) => {
-                // Same tolerance as the strict parser: every symbol after
-                // `&` rewrites the rest parameter, so the last one wins.
-                if rest_seen {
-                    rest_param = Some(s.clone());
-                } else {
-                    names.push_back(s.clone());
+            Sexp::Symbol(s, _) if s == "&optional" => {
+                if branch {
+                    return Err(branch_marker_rejected(s));
                 }
+                section = Section::Optional;
+            }
+            Sexp::Symbol(s, _) if s == "&rest" => {
+                if rest_marker {
+                    return Err(at_most_one_rest());
+                }
+                rest_marker = true;
+                section = Section::Rest;
+            }
+            Sexp::Symbol(s, _) if s == "&key" => {
+                if branch {
+                    return Err(branch_marker_rejected(s));
+                }
+                section = Section::Key;
+            }
+            Sexp::Symbol(s, _) if s == "&" => {
+                return Err(EvalError::invalid_form(
+                    "the bare & rest marker is retired (ADR-096 S3): write &rest name",
+                ));
+            }
+            Sexp::Symbol(s, _) if s.starts_with('&') => {
+                return Err(EvalError::invalid_form(format!(
+                    "unknown lambda-list keyword {s} (supported: &optional &rest &key)"
+                )));
+            }
+            Sexp::Symbol(s, _) => match section {
+                Section::Required => {
+                    // `_` is the ignore position: bind a private temp so an
+                    // outer `_` value binding is neither read nor shadowed.
+                    if s == "_" {
+                        params.push_back(temps.fresh());
+                    } else {
+                        params.push_back(s.clone());
+                    }
+                }
+                Section::Optional => {
+                    let name = if s == "_" { temps.fresh() } else { s.clone() };
+                    optionals.push((name, None));
+                }
+                Section::Rest => {
+                    if rest.is_some() {
+                        return Err(at_most_one_rest());
+                    }
+                    rest = Some(if s == "_" { temps.fresh() } else { s.clone() });
+                }
+                Section::Key => {
+                    let name = if s == "_" { temps.fresh() } else { s.clone() };
+                    keys.push((name, None));
+                }
+            },
+            Sexp::Vector(..) | Sexp::Map(..) if section == Section::Required => {
+                // Required slots are ordinary patterns (R-CALL-05 决定 2):
+                // a `[…]`/`{…}` destructures its positional argument.
+                let temp = temps.fresh();
+                params.push_back(temp.clone());
+                destructure(item, &temp, &mut pairs, &mut temps)?;
             }
             Sexp::Vector(..) | Sexp::Map(..) => {
-                let temp = temps.fresh();
-                if rest_seen {
-                    rest_param = Some(temp.clone());
-                } else {
-                    names.push_back(temp.clone());
+                return Err(EvalError::invalid_form(
+                    "&optional/&rest/&key items accept a name, not a destructuring pattern",
+                ));
+            }
+            Sexp::List(l, _) => {
+                if l.len() > 2 {
+                    return Err(EvalError::invalid_form(
+                        "lambda-list (name initform) takes a name and at most one initform",
+                    ));
                 }
-                destructure(item, &temp, &mut pairs, &mut temps)?;
+                let name = match l.get(0) {
+                    Some(Sexp::Symbol(s, _)) if s == "_" => temps.fresh(),
+                    Some(Sexp::Symbol(s, _)) => s.clone(),
+                    _ => {
+                        return Err(EvalError::invalid_form(
+                            "lambda-list (name initform) requires a symbol name",
+                        ));
+                    }
+                };
+                let init = l.get(1).cloned();
+                match section {
+                    Section::Optional => optionals.push((name, init)),
+                    Section::Key => keys.push((name, init)),
+                    _ => {
+                        return Err(EvalError::invalid_form(
+                            "only &optional and &key accept (name initform)",
+                        ));
+                    }
+                }
             }
             other => {
                 return Err(EvalError::invalid_form(format!(
-                    "param name must be a symbol, got {}",
+                    "param name must be a symbol or a [..]/{{..}} pattern, got {}",
                     other.kind()
                 )));
             }
         }
     }
-    let wrap = if pairs.is_empty() {
-        None
-    } else {
-        Some(bindings_vector(pairs))
-    };
+    if rest_marker && rest.is_none() {
+        return Err(EvalError::invalid_form("&rest requires a binding name"));
+    }
+    // A plain fixed table: positional binding, a named `&rest` (if any)
+    // collecting the tail.
+    if optionals.is_empty() && keys.is_empty() {
+        return Ok(FnParams {
+            params,
+            rest_param: rest,
+            wrap: if pairs.is_empty() {
+                None
+            } else {
+                Some(bindings_section(pairs))
+            },
+        });
+    }
+    // CL lambda-list: the function collects every argument beyond the
+    // fixed positions into `%args`; the wrap extracts optionals, the
+    // named rest tail and the keys from it with the hygienic
+    // `%arg-ref`/`%key-ref` primitives, so initforms stay ordered and
+    // lazy (ADR-087 决定 1).
+    let sym = |name: &str| Sexp::Symbol(name.to_string(), None);
+    let list1 = |head: &str, arg: Sexp| Sexp::List(Vector::from(vec![sym(head), arg]), None);
+    for (index, (name, init)) in optionals.iter().enumerate() {
+        let default = init.clone().unwrap_or(Sexp::Nil);
+        // `(fn () default)`: the empty single zero-parameter table
+        // (ADR-097 A3 — `(fn (() …))` would be the one-branch form).
+        let thunk = list(vec![sym("fn"), Sexp::List(Vector::new(), None), default]);
+        pairs.push((
+            name.clone(),
+            call(
+                "%arg-ref",
+                vec![sym(ARGS), Sexp::Integer(index as i64, None), thunk],
+            ),
+        ));
+    }
+    let tail_start = optionals.len() as i64;
+    if rest.is_some() || !keys.is_empty() {
+        pairs.push((
+            "%tail".into(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("apply"),
+                    function_ref("list"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("slice"),
+                            sym(ARGS),
+                            Sexp::Integer(tail_start, None),
+                            list1("count", sym(ARGS)),
+                        ]),
+                        None,
+                    ),
+                ]),
+                None,
+            ),
+        ));
+    }
+    if !keys.is_empty() {
+        pairs.push((
+            "%keys".into(),
+            Sexp::List(
+                Vector::from(vec![sym("apply"), function_ref("hash-map"), sym("%tail")]),
+                None,
+            ),
+        ));
+    }
+    if let Some(r) = &rest {
+        pairs.push((r.clone(), sym("%tail")));
+    }
+    for (name, init) in &keys {
+        let default = init.clone().unwrap_or(Sexp::Nil);
+        let thunk = list(vec![sym("fn"), Sexp::List(Vector::new(), None), default]);
+        pairs.push((
+            name.clone(),
+            call(
+                "%key-ref",
+                vec![sym("%keys"), Sexp::Keyword(name.clone(), None), thunk],
+            ),
+        ));
+    }
+    // Fixed-arity guard: with no &rest and no &key, extra arguments are a
+    // typed rejection (CL too-many-args), raised before the body runs.
+    // The condition name must be quoted — `error!` evaluates it.
+    if rest.is_none() && keys.is_empty() {
+        pairs.push((
+            "%arity-guard".into(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("if"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym(">"),
+                            list1("count", sym(ARGS)),
+                            Sexp::Integer(optionals.len() as i64, None),
+                        ]),
+                        None,
+                    ),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("error!"),
+                            Sexp::List(
+                                Vector::from(vec![sym("quote"), sym("too-many-args")]),
+                                None,
+                            ),
+                            Sexp::Integer(optionals.len() as i64, None),
+                            list1("count", sym(ARGS)),
+                        ]),
+                        None,
+                    ),
+                    Sexp::Nil,
+                ]),
+                None,
+            ),
+        ));
+    }
+    // Keyword guard (ADR-044 L1 增补注): every keyword in the key region
+    // must be declared — an undeclared one is a typed rejection
+    // (invalid-keyword-arg), raised before the body runs.
+    if !keys.is_empty() {
+        let start = optionals.len() as i64;
+        let undeclared = Sexp::List(
+            Vector::from(vec![
+                sym("error!"),
+                Sexp::List(
+                    Vector::from(vec![sym("quote"), sym("invalid-keyword-arg")]),
+                    None,
+                ),
+                sym("k"),
+            ]),
+            None,
+        );
+        let chain = keys.iter().rev().fold(undeclared, |acc, (name, _)| {
+            Sexp::List(
+                Vector::from(vec![
+                    sym("if"),
+                    Sexp::List(
+                        Vector::from(vec![sym("="), sym("k"), Sexp::Keyword(name.clone(), None)]),
+                        None,
+                    ),
+                    Sexp::Nil,
+                    acc,
+                ]),
+                None,
+            )
+        });
+        pairs.push((
+            "%kw-guard".into(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("do"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("loop"),
+                            Sexp::Vector(
+                                Vector::from(vec![sym("i"), Sexp::Integer(start, None)]),
+                                None,
+                            ),
+                            Sexp::List(
+                                Vector::from(vec![
+                                    sym("if"),
+                                    Sexp::List(
+                                        Vector::from(vec![
+                                            sym("<"),
+                                            sym("i"),
+                                            list1("count", sym(ARGS)),
+                                        ]),
+                                        None,
+                                    ),
+                                    Sexp::List(
+                                        Vector::from(vec![
+                                            sym("do"),
+                                            Sexp::List(
+                                                Vector::from(vec![
+                                                    sym("let"),
+                                                    Sexp::List(
+                                                        Vector::from(vec![list(vec![
+                                                            sym("k"),
+                                                            Sexp::List(
+                                                                Vector::from(vec![
+                                                                    sym("nth"),
+                                                                    sym(ARGS),
+                                                                    sym("i"),
+                                                                ]),
+                                                                None,
+                                                            ),
+                                                        ])]),
+                                                        None,
+                                                    ),
+                                                    Sexp::List(
+                                                        Vector::from(vec![
+                                                            sym("if"),
+                                                            Sexp::List(
+                                                                Vector::from(vec![
+                                                                    sym("keyword?"),
+                                                                    sym("k"),
+                                                                ]),
+                                                                None,
+                                                            ),
+                                                            chain,
+                                                            Sexp::Nil,
+                                                        ]),
+                                                        None,
+                                                    ),
+                                                ]),
+                                                None,
+                                            ),
+                                            Sexp::List(
+                                                Vector::from(vec![
+                                                    sym("recur"),
+                                                    Sexp::List(
+                                                        Vector::from(vec![
+                                                            sym("+"),
+                                                            sym("i"),
+                                                            Sexp::Integer(1, None),
+                                                        ]),
+                                                        None,
+                                                    ),
+                                                ]),
+                                                None,
+                                            ),
+                                        ]),
+                                        None,
+                                    ),
+                                    Sexp::Nil,
+                                ]),
+                                None,
+                            ),
+                        ]),
+                        None,
+                    ),
+                    Sexp::Nil,
+                ]),
+                None,
+            ),
+        ));
+    }
     Ok(FnParams {
-        params: names,
-        rest_param,
-        wrap,
+        params,
+        rest_param: Some(ARGS.to_string()),
+        wrap: if pairs.is_empty() {
+            None
+        } else {
+            Some(bindings_section(pairs))
+        },
     })
 }
 
@@ -425,64 +765,79 @@ pub fn compose_body(wrap: &Option<Sexp>, body_forms: Vec<Sexp>) -> Result<Sexp, 
     })
 }
 
-// ── multi-arity dispatcher ─────────────────────────────────────────
+// ── multi-branch dispatcher ────────────────────────────────────────
 
-/// Build the multi-arity dispatcher function value from `fn`/`defn`
-/// clauses. Each clause is `(params body…)`. Dispatch tries clauses in
-/// source order; a fixed-arity clause matches `count == n`, a `& rest`
-/// clause matches `count >= n`. Zero matches raise the `no-matching-arity`
-/// condition carrying the expected arity vector and the actual count.
-pub fn dispatcher_function(clauses: &[Sexp], env: &Gc<Env>) -> Result<Value, EvalError> {
+fn at_most_one_rest() -> EvalError {
+    EvalError::invalid_form("a parameter table accepts at most one &rest")
+}
+
+fn at_most_one_rest_branch() -> EvalError {
+    EvalError::invalid_form("a multi-branch form accepts at most one &rest branch")
+}
+
+fn duplicate_fixed_arity(n: usize) -> EvalError {
+    EvalError::invalid_form(format!("a multi-branch form repeats the fixed arity {n}"))
+}
+
+/// Build the multi-branch dispatch function value from `fn`/`defun`
+/// branches. Each branch is `(param-table body…)` with a paren parameter
+/// table (ADR-097 A1). Dispatch is by argument count — the fixed-arity
+/// branches first, then the single `&rest` branch — so the outcome does
+/// not depend on source order (ADR-097 A4/A6). Definition-time
+/// rejections: a repeated fixed arity, a second `&rest` branch, and a
+/// member that is not a branch (ADR-097 A5). Zero matches raise the
+/// `no-matching-arity` condition carrying the expected arity vector
+/// (branch source order) and the actual count.
+pub fn dispatcher_function(branches: &[Sexp], env: &Gc<Env>) -> Result<Value, EvalError> {
     let mut cond_clauses: Vec<Sexp> = Vec::new();
+    let mut rest_clause: Option<Sexp> = None;
+    let mut fixed_arities: Vec<usize> = Vec::new();
     let mut expected: Vec<usize> = Vec::new();
-    for clause in clauses {
-        let items = match clause {
+    for branch in branches {
+        let items = match branch {
             Sexp::List(items, _) => items,
             other => {
                 return Err(EvalError::invalid_form(format!(
-                    "multi-arity clause must be a list, got {}",
+                    "a multi-branch form's members must be branches (param-table body…), got {}",
                     other.kind()
                 )));
             }
         };
-        let first = items.front().ok_or_else(|| {
-            EvalError::invalid_form("multi-arity clause requires a parameter vector")
-        })?;
-        let parsed = expand_fn_params(first)?;
+        let table = match items.front() {
+            Some(table @ (Sexp::List(..) | Sexp::Nil)) => table,
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "each branch must start with a parenthesized parameter table: ((x) body)",
+                ));
+            }
+        };
+        // Parsing validates the branch table (and rejects &optional/&key).
+        let parsed = parse_param_table(table, true)?;
         let body_forms: Vec<Sexp> = items.iter().skip(1).cloned().collect();
-        let body = compose_body(&parsed.wrap, body_forms)?;
+        let body = compose_body(&None, body_forms)?;
         let n = parsed.params.len();
-        let mut fn_form = vec![sym("fn"), params_sexp(&parsed)];
+        let mut fn_form = vec![sym("fn"), table.clone()];
         fn_form.push(body);
-        // A rest clause receives its tail spread: `apply` over a vector
-        // that appends the tail list after the fixed extractions, so the
-        // clause's own `& rest` collects them exactly as a direct call
-        // would. The two-argument `apply` shape keeps all three faces on
-        // one generated form (the meta evaluator's apply takes (f coll)).
-        let fixed_gets: Vec<Sexp> = (0..n).map(|i| get_form(ARGS, i as i64)).collect();
-        let call_form = if parsed.rest_param.is_some() {
-            list(vec![
-                sym("apply"),
-                list(fn_form),
-                list(vec![
-                    sym("into"),
-                    list(vec![sym("vector")].into_iter().chain(fixed_gets).collect()),
-                    tail_as_list_form(ARGS, n),
-                ]),
-            ])
+        // `%args` is this call's complete argument list, and the count test
+        // has already selected the branch — hand it to the branch function
+        // whole. `apply` keeps every face on one generated form and never
+        // manufactures a compound call head.
+        let call_form = list(vec![sym("apply"), list(fn_form), sym(ARGS)]);
+        if parsed.rest_param.is_some() {
+            if rest_clause.is_some() {
+                return Err(at_most_one_rest_branch());
+            }
+            rest_clause = Some(list(vec![ge_count_form(ARGS, n), call_form]));
         } else {
-            let mut call = vec![list(fn_form)];
-            call.extend(fixed_gets);
-            list(call)
-        };
-        let test = if parsed.rest_param.is_some() {
-            ge_count_form(ARGS, n)
-        } else {
-            eq_count_form(ARGS, n)
-        };
-        cond_clauses.push(list(vec![test, call_form]));
+            if fixed_arities.contains(&n) {
+                return Err(duplicate_fixed_arity(n));
+            }
+            fixed_arities.push(n);
+            cond_clauses.push(list(vec![eq_count_form(ARGS, n), call_form]));
+        }
         expected.push(n);
     }
+    cond_clauses.extend(rest_clause);
     cond_clauses.push(list(vec![sym("else"), no_match_form(&expected)]));
     let mut cond_form = vec![sym("cond")];
     cond_form.extend(cond_clauses);
@@ -494,16 +849,6 @@ pub fn dispatcher_function(clauses: &[Sexp], env: &Gc<Env>) -> Result<Value, Eva
         compiled: None,
         doc: Default::default(),
     })))
-}
-
-/// `[symbols…]` or `[symbols… & rest]` from parsed parameters.
-fn params_sexp(parsed: &FnParams) -> Sexp {
-    let mut items: Vector<Sexp> = parsed.params.iter().map(|p| sym(p)).collect();
-    if let Some(rest) = &parsed.rest_param {
-        items.push_back(sym("&"));
-        items.push_back(sym(rest));
-    }
-    Sexp::Vector(items, None)
 }
 
 // ── let binding expansion ──────────────────────────────────────────
@@ -555,342 +900,9 @@ pub fn expand_let_form(binding_sexp: &Sexp, body: &[Sexp], head: &str) -> Result
             }
         }
     }
-    let mut let_form = vec![sym(head), bindings_vector(out)];
+    let mut let_form = vec![sym(head), bindings_section(out)];
     let_form.extend(body.iter().cloned());
     Ok(list(let_form))
-}
-
-// ── CL lambda-list (defun paren form, ADR-044 B3) ──────────────────
-
-/// Parse a CL lambda-list — `(a b &optional (z 1) &rest r &key (k 42))` —
-/// into the same `FnParams` shape as vector params: the required symbols
-/// become fixed params, a synthetic `%args` rest captures everything
-/// beyond them, and the wrap extracts optionals / keys / the named rest
-/// from `%args` with plain `get` / `apply list` / `slice` forms. Destructuring
-/// is a vector-form-only feature (ADR-044); paren params must be plain
-/// symbols or `(name initform)` pairs under `&optional` / `&key`.
-///
-/// Semantics pinned here (CL, no supplied-p):
-/// - an optional binds its initform only when the positional slot is
-///   MISSING — `get` on a list returns an explicit nil, so `(f nil)`
-///   binds nil, not the default;
-/// - `&rest r` binds the whole tail after the optionals as a LIST;
-/// - `&key` parses the same tail as keyword/value pairs — `r` (when
-///   present) and the keys therefore see identical argument tails.
-pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
-    let items = match param_sexp {
-        Sexp::List(l, _) => l.clone(),
-        other => {
-            return Err(EvalError::invalid_form(format!(
-                "defun paren params must be a list, got {}",
-                other.kind()
-            )));
-        }
-    };
-    #[derive(PartialEq)]
-    enum Section {
-        Required,
-        Optional,
-        Rest,
-        Key,
-    }
-    let mut section = Section::Required;
-    let mut required: Vector<String> = Vector::new();
-    let mut optionals: Vec<(String, Option<Sexp>)> = Vec::new();
-    let mut rest_param: Option<String> = None;
-    let mut keys: Vec<(String, Option<Sexp>)> = Vec::new();
-    for item in items.iter() {
-        match item {
-            Sexp::Symbol(s, _) if s == "&optional" => section = Section::Optional,
-            Sexp::Symbol(s, _) if s == "&rest" => section = Section::Rest,
-            Sexp::Symbol(s, _) if s == "&key" => section = Section::Key,
-            Sexp::Symbol(s, _) if s.starts_with('&') => {
-                return Err(EvalError::invalid_form(format!(
-                    "unknown lambda-list keyword {s} (supported: &optional &rest &key)"
-                )));
-            }
-            Sexp::Symbol(s, _) => match section {
-                Section::Required => required.push_back(s.clone()),
-                Section::Optional => optionals.push((s.clone(), None)),
-                Section::Rest => {
-                    if rest_param.is_some() {
-                        return Err(EvalError::invalid_form(
-                            "lambda-list accepts at most one &rest parameter",
-                        ));
-                    }
-                    rest_param = Some(s.clone());
-                }
-                Section::Key => keys.push((s.clone(), None)),
-            },
-            Sexp::List(l, _) => {
-                let name = match l.get(0) {
-                    Some(Sexp::Symbol(s, _)) => s.clone(),
-                    _ => {
-                        return Err(EvalError::invalid_form(
-                            "lambda-list (name initform) requires a symbol name",
-                        ));
-                    }
-                };
-                let init = l.get(1).cloned();
-                match section {
-                    Section::Optional => optionals.push((name, init)),
-                    Section::Key => keys.push((name, init)),
-                    _ => {
-                        return Err(EvalError::invalid_form(
-                            "only &optional and &key accept (name initform)",
-                        ));
-                    }
-                }
-            }
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "lambda-list parameter must be a symbol or (name initform), got {}",
-                    other.kind()
-                )));
-            }
-        }
-    }
-
-    // Fixed params; the synthetic `%args` rest rides in `rest_param`
-    // (the Function field layout takes fixed params and the rest name
-    // separately — embedding `& %args` here would double-encode them
-    // into the arity).
-    let params = required;
-
-    // The wrap: extraction bindings over %args, in dependency order.
-    let mut pairs: Pairs = Vec::new();
-    let sym = |name: &str| Sexp::Symbol(name.to_string(), None);
-    let list1 = |head: &str, arg: Sexp| Sexp::List(Vector::from(vec![sym(head), arg]), None);
-    for (index, (name, init)) in optionals.iter().enumerate() {
-        let default = init.clone().unwrap_or(Sexp::Nil);
-        let thunk = list(vec![sym("fn"), Sexp::Vector(Vector::new(), None), default]);
-        pairs.push((
-            name.clone(),
-            call(
-                "%arg-ref",
-                vec![sym("%args"), Sexp::Integer(index as i64, None), thunk],
-            ),
-        ));
-    }
-    let tail_start = optionals.len() as i64;
-    if rest_param.is_some() || !keys.is_empty() {
-        pairs.push((
-            "%tail".into(),
-            Sexp::List(
-                Vector::from(vec![
-                    sym("apply"),
-                    function_ref("list"),
-                    Sexp::List(
-                        Vector::from(vec![
-                            sym("slice"),
-                            sym("%args"),
-                            Sexp::Integer(tail_start, None),
-                            list1("count", sym("%args")),
-                        ]),
-                        None,
-                    ),
-                ]),
-                None,
-            ),
-        ));
-    }
-    if !keys.is_empty() {
-        pairs.push((
-            "%keys".into(),
-            Sexp::List(
-                Vector::from(vec![sym("apply"), function_ref("hash-map"), sym("%tail")]),
-                None,
-            ),
-        ));
-    }
-    if let Some(r) = &rest_param {
-        pairs.push((r.clone(), sym("%tail")));
-    }
-    for (name, init) in &keys {
-        let default = init.clone().unwrap_or(Sexp::Nil);
-        let thunk = list(vec![sym("fn"), Sexp::Vector(Vector::new(), None), default]);
-        pairs.push((
-            name.clone(),
-            call(
-                "%key-ref",
-                vec![sym("%keys"), Sexp::Keyword(name.clone(), None), thunk],
-            ),
-        ));
-    }
-    // Fixed-arity guard: with no &rest and no &key, extra arguments are a
-    // typed rejection (CL too-many-args), raised before the body runs.
-    // ADR-044 L1 增补注: the condition name must be quoted — `error!`
-    // evaluates it, and the dispatcher's no-matching-arity arm already
-    // carries `(quote …)`; this arm must not diverge.
-    if rest_param.is_none() && keys.is_empty() {
-        pairs.push((
-            "%arity-guard".into(),
-            Sexp::List(
-                Vector::from(vec![
-                    sym("if"),
-                    Sexp::List(
-                        Vector::from(vec![
-                            sym(">"),
-                            list1("count", sym("%args")),
-                            Sexp::Integer(optionals.len() as i64, None),
-                        ]),
-                        None,
-                    ),
-                    Sexp::List(
-                        Vector::from(vec![
-                            sym("error!"),
-                            Sexp::List(
-                                Vector::from(vec![sym("quote"), sym("too-many-args")]),
-                                None,
-                            ),
-                            Sexp::Integer(optionals.len() as i64, None),
-                            list1("count", sym("%args")),
-                        ]),
-                        None,
-                    ),
-                    Sexp::Nil,
-                ]),
-                None,
-            ),
-        ));
-    }
-    // Keyword guard (ADR-044 L1 增补注): every keyword argument in the
-    // key region must be a declared key — an undeclared one is a typed
-    // rejection (CL invalid-keyword-arg), raised before the body runs.
-    // Previously an undeclared key silently bound nil. The scan starts at
-    // the first non-positional argument (%args excludes the required
-    // params, so optionals.len() is where the key region begins); a
-    // keyword seen there that is not in the declared set fires the
-    // condition with the offending keyword as payload.
-    if !keys.is_empty() {
-        let start = optionals.len() as i64;
-        let undeclared = Sexp::List(
-            Vector::from(vec![
-                sym("error!"),
-                Sexp::List(
-                    Vector::from(vec![sym("quote"), sym("invalid-keyword-arg")]),
-                    None,
-                ),
-                sym("k"),
-            ]),
-            None,
-        );
-        // (if (= k :k1) nil (if (= k :k2) nil …undeclared))
-        let chain = keys.iter().rev().fold(undeclared, |acc, (name, _)| {
-            Sexp::List(
-                Vector::from(vec![
-                    sym("if"),
-                    Sexp::List(
-                        Vector::from(vec![sym("="), sym("k"), Sexp::Keyword(name.clone(), None)]),
-                        None,
-                    ),
-                    Sexp::Nil,
-                    acc,
-                ]),
-                None,
-            )
-        });
-        pairs.push((
-            "%kw-guard".into(),
-            Sexp::List(
-                Vector::from(vec![
-                    sym("do"),
-                    Sexp::List(
-                        Vector::from(vec![
-                            sym("loop"),
-                            Sexp::Vector(
-                                Vector::from(vec![sym("i"), Sexp::Integer(start, None)]),
-                                None,
-                            ),
-                            Sexp::List(
-                                Vector::from(vec![
-                                    sym("if"),
-                                    Sexp::List(
-                                        Vector::from(vec![
-                                            sym("<"),
-                                            sym("i"),
-                                            list1("count", sym("%args")),
-                                        ]),
-                                        None,
-                                    ),
-                                    Sexp::List(
-                                        Vector::from(vec![
-                                            sym("do"),
-                                            Sexp::List(
-                                                Vector::from(vec![
-                                                    sym("let"),
-                                                    Sexp::Vector(
-                                                        Vector::from(vec![
-                                                            sym("k"),
-                                                            Sexp::List(
-                                                                Vector::from(vec![
-                                                                    sym("nth"),
-                                                                    sym("%args"),
-                                                                    sym("i"),
-                                                                ]),
-                                                                None,
-                                                            ),
-                                                        ]),
-                                                        None,
-                                                    ),
-                                                    Sexp::List(
-                                                        Vector::from(vec![
-                                                            sym("if"),
-                                                            Sexp::List(
-                                                                Vector::from(vec![
-                                                                    sym("keyword?"),
-                                                                    sym("k"),
-                                                                ]),
-                                                                None,
-                                                            ),
-                                                            chain,
-                                                            Sexp::Nil,
-                                                        ]),
-                                                        None,
-                                                    ),
-                                                ]),
-                                                None,
-                                            ),
-                                            Sexp::List(
-                                                Vector::from(vec![
-                                                    sym("recur"),
-                                                    Sexp::List(
-                                                        Vector::from(vec![
-                                                            sym("+"),
-                                                            sym("i"),
-                                                            Sexp::Integer(1, None),
-                                                        ]),
-                                                        None,
-                                                    ),
-                                                ]),
-                                                None,
-                                            ),
-                                        ]),
-                                        None,
-                                    ),
-                                    Sexp::Nil,
-                                ]),
-                                None,
-                            ),
-                        ]),
-                        None,
-                    ),
-                    Sexp::Nil,
-                ]),
-                None,
-            ),
-        ));
-    }
-    let wrap = if pairs.is_empty() {
-        None
-    } else {
-        Some(bindings_vector(pairs))
-    };
-    Ok(FnParams {
-        params,
-        rest_param: Some("%args".into()),
-        wrap,
-    })
 }
 
 #[cfg(test)]
@@ -920,7 +932,7 @@ mod tests {
     #[test]
     fn test_let_vector_destructure() {
         assert_eq!(
-            run("(let [[a b] [1 2]] (+ a b))").unwrap(),
+            run("(let (([a b] [1 2])) (+ a b))").unwrap(),
             Value::Integer(3)
         );
     }
@@ -928,7 +940,7 @@ mod tests {
     #[test]
     fn test_let_rest_and_as() {
         assert_eq!(
-            run("(let [[a & c :as all] [1 2 3 4]] (get c 0))").unwrap(),
+            run("(let (([a & c :as all] [1 2 3 4])) (get c 0))").unwrap(),
             Value::Integer(2)
         );
     }
@@ -936,7 +948,7 @@ mod tests {
     #[test]
     fn test_let_map_keys() {
         assert_eq!(
-            run("(let [{:keys [x]} {:x 1}] x)").unwrap(),
+            run("(let (({:keys [x]} {:x 1})) x)").unwrap(),
             Value::Integer(1)
         );
     }
@@ -944,15 +956,50 @@ mod tests {
     #[test]
     fn test_recur_shape_replica() {
         // The exact loop/recur shape of compiler.zio's zc-map-destructure
-        // (a defn whose loop recur carries an inner loop as an argument,
+        // (a defun whose loop recur carries an inner loop as an argument,
         // reached through let/cond chains). This runs on the same face the
         // bootstrap compiler executes on.
-        let src = r#"(do (defn bind2 [pairs target init] (vector-conj (vector-conj pairs target) init)) (defn require2 [ok msg] (if ok true (error! (quote probe) msg))) (defn md [x temp pairs] (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let [k (get ks i)] (cond ((= k :keys) (let [names (get x k)] (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let [nm (get names j)] (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
+        let src = r#"(do (defun bind2 (pairs target init) (vector-conj (vector-conj pairs target) init)) (defun require2 (ok msg) (if ok true (error! (quote probe) msg))) (defun md (x temp pairs) (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let ((k (get ks i))) (cond ((= k :keys) (let ((names (get x k))) (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let ((nm (get names j))) (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
         let value = run(src).unwrap();
         let pairs = match value {
             Value::Vector(items) => items,
             other => panic!("expected vector, got {other}"),
         };
         assert_eq!(pairs.len(), 4);
+    }
+
+    #[test]
+    fn macro_built_empty_param_table_is_accepted() {
+        // `(list)` yields nil, so a macro-built parameter position arrives
+        // as Sexp::Nil, not an empty list — still the zero-parameter table.
+        assert_eq!(
+            run("(do (defmacro make-zero [] (list 'fn (list) 42)) (def z (make-zero)) (call z))")
+                .unwrap(),
+            Value::Integer(42)
+        );
+    }
+
+    #[test]
+    fn macro_built_zero_param_branch_and_empty_bindings_are_accepted() {
+        let branch_macro =
+            "(defmacro make-branch [] (list 'fn (list (list) 1) (list (list 'x) 'x)))";
+        assert_eq!(
+            run(&format!(
+                "(do {branch_macro} (def b (make-branch)) (call b))"
+            ))
+            .unwrap(),
+            Value::Integer(1)
+        );
+        assert_eq!(
+            run(&format!(
+                "(do {branch_macro} (def b (make-branch)) (call b 5))"
+            ))
+            .unwrap(),
+            Value::Integer(5)
+        );
+        assert_eq!(
+            run("(do (defmacro make-let [] (list 'let (list) 7)) (make-let))").unwrap(),
+            Value::Integer(7)
+        );
     }
 }

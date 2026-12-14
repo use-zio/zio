@@ -22,7 +22,7 @@ fn session() -> Session {
 
 /// A long recur loop: ~tens of millions of dispatch checkpoints, far past
 /// any pause latency, finishing only when left alone.
-const LONG_LOOP: &str = r#"(def i (loop [n 0]
+const LONG_LOOP: &str = r#"(def i (loop ((n 0))
                               (if (< n 20000000) (recur (+ n 1)) n)))
                            i"#;
 
@@ -118,7 +118,7 @@ fn pause_mid_run_then_resume_completes() {
 fn resume_keeps_effects_output_and_budget() {
     let s = session();
     let program = r#"(println "before pause")
-           (def i (loop [n 0] (if (< n 20000000) (recur (+ n 1)) n)))
+           (def i (loop ((n 0)) (if (< n 20000000) (recur (+ n 1)) n)))
            (println "after resume")
            i"#;
     // The preservation pins below need the pause to land AFTER the

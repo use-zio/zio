@@ -92,7 +92,7 @@ fn resume_with_thunk_performs_inside_the_restored_domain() {
         "(do (def saved (make-cell nil)) \
              (handle (perform :park) \
                (:park [] (do (cell-set! saved #'resume) :parked))) \
-             (handle (resume-with (cell-get saved) (fn [] (perform :resume))) \
+             (handle (resume-with (cell-get saved) (fn () (perform :resume))) \
                (:resume [] (resume :inner-handled))))",
     );
     let text = format!("{value}");
@@ -110,11 +110,11 @@ fn resume_with_thunk_performs_inside_the_restored_domain() {
 fn resume_with_delivers_zero_one_and_many_observably() {
     let value = vm_value(
         "[(handle (multiple-value-list (perform :z)) \
-            (:z [] (resume-with #'resume (fn [] (values))))) \
+            (:z [] (resume-with #'resume (fn () (values))))) \
           (handle (multiple-value-list (perform :n)) \
-            (:n [] (resume-with #'resume (fn [] nil)))) \
+            (:n [] (resume-with #'resume (fn () nil)))) \
           (handle (multiple-value-list (perform :m)) \
-            (:m [] (resume-with #'resume (fn [] (values 1 2)))))]",
+            (:m [] (resume-with #'resume (fn () (values 1 2)))))]",
     );
     let text = format!("{value}");
     assert_eq!(text, "[nil (nil) (1 2)]", "{text}");
@@ -128,7 +128,7 @@ fn resume_with_delivers_zero_one_and_many_observably() {
 fn resume_with_result_feeds_the_perform_suffix() {
     let value = vm_value(
         "(handle (+ 10 (perform :add)) \
-           (:add [] (resume-with #'resume (fn [] (* 2 21)))))",
+           (:add [] (resume-with #'resume (fn () (* 2 21)))))",
     );
     let text = format!("{value}");
     assert!(text.contains("52"), "{text}");
@@ -142,7 +142,7 @@ fn resume_with_result_feeds_the_perform_suffix() {
 fn resume_with_thunk_performs_at_an_inner_prompt_in_the_restored_segment() {
     let value = vm_value(
         "(handle \
-           (handle (perform :a) (:a [] (resume-with #'resume (fn [] (perform :b))))) \
+           (handle (perform :a) (:a [] (resume-with #'resume (fn () (perform :b))))) \
            (:b [] (resume :inner)))",
     );
     let text = format!("{value}");
@@ -194,7 +194,7 @@ fn throw_to_class_handler_intercepts_the_original_instance() {
              (def boom (make-instance 'Boom)) \
              (handle (with-handler \
                        (handler (Boom [e] (cell-set! saved e) :handled)) \
-                       (fn [] (perform :k))) \
+                       (fn () (perform :k))) \
                (:k [] (throw-to #'resume boom))) \
              (list :same (eq? (cell-get saved) boom)))",
     );
@@ -218,15 +218,15 @@ fn throw_to_unwind_runs_both_wind_afters_and_folds_under_the_original_error() {
              (try
                (handle
                  (dynamic-wind
-                   (fn [] (cell-set! log (vector-conj (cell-get log) :outer-in)))
-                   (fn []
+                   (fn () (cell-set! log (vector-conj (cell-get log) :outer-in)))
+                   (fn ()
                      (dynamic-wind
-                       (fn [] (cell-set! log (vector-conj (cell-get log) :inner-in)))
-                       (fn [] (perform :k))
-                       (fn []
+                       (fn () (cell-set! log (vector-conj (cell-get log) :inner-in)))
+                       (fn () (perform :k))
+                       (fn ()
                          (cell-set! log (vector-conj (cell-get log) :inner-out))
                          (error "inner-after-failed"))))
-                   (fn []
+                   (fn ()
                      (cell-set! log (vector-conj (cell-get log) :outer-out))
                      (error "outer-after-failed")))
                  (:k [] (throw-to #'resume "original-thrown")))
@@ -261,8 +261,8 @@ fn throw_to_unwind_runs_both_wind_afters_and_folds_under_the_original_error() {
 fn once_gate_consumes_on_resume_with_start_and_refuses_later() {
     let error = vm_error(
         "(handle (perform :k) (&once :k [] \
-           (do (resume-with #'resume (fn [] :first)) \
-               (resume-with #'resume (fn [] :second)))))",
+           (do (resume-with #'resume (fn () :first)) \
+               (resume-with #'resume (fn () :second)))))",
     );
     assert!(
         error.contains("effect-continuation-already-resumed"),
@@ -279,8 +279,8 @@ fn once_gate_stays_consumed_when_the_thunk_raises_into_the_slice() {
         "(handle \
            (try (perform :k) (catch any :slice-caught)) \
            (&once :k [] \
-             (do (resume-with #'resume (fn [] (error \"boom\"))) \
-                 (try (resume-with #'resume (fn [] :again)) \
+             (do (resume-with #'resume (fn () (error \"boom\"))) \
+                 (try (resume-with #'resume (fn () :again)) \
                    (catch any :refused)))))",
     );
     // The slice's own catch handles the raise; the slice completes,
@@ -301,9 +301,9 @@ fn once_gate_stays_consumed_when_the_thunk_raises_into_the_slice() {
 fn closed_handle_refuses_before_the_once_commit() {
     let error = vm_error(
         "(handle (perform :k) (&once :k [] \
-           (do (resume-with #'resume (fn [] :first)) \
+           (do (resume-with #'resume (fn () :first)) \
                (discard #'resume) \
-               (resume-with #'resume (fn [] :second)))))",
+               (resume-with #'resume (fn () :second)))))",
     );
     assert!(error.contains("effect-continuation-closed"), "{error}");
     assert!(!error.contains("already-resumed"), "{error}");
@@ -317,7 +317,7 @@ fn discard_closes_every_alias() {
     let sources = [
         "(do (def saved (make-cell nil)) \
              (handle (perform :k) (:k [] (do (cell-set! saved #'resume) (discard #'resume) :declined))) \
-             (funcall (cell-get saved) :late))",
+             (call (cell-get saved) :late))",
         "(do (def saved (make-cell nil)) \
              (handle (perform :k) (:k [] (do (cell-set! saved #'resume) (discard #'resume) :declined))) \
              (resume (cell-get saved) :late))",
@@ -326,7 +326,7 @@ fn discard_closes_every_alias() {
              (apply (cell-get saved) [:late]))",
         "(do (def saved (make-cell nil)) \
              (handle (perform :k) (:k [] (do (cell-set! saved #'resume) (discard #'resume) :declined))) \
-             (resume-with (cell-get saved) (fn [] :x)))",
+             (resume-with (cell-get saved) (fn () :x)))",
     ];
     for source in sources {
         let error = vm_error(source);
@@ -345,7 +345,7 @@ fn discard_closes_every_alias() {
 fn double_discard_ends_the_suspended_activation_exactly_once() {
     let value = vm_value(
         "(do (def log (make-cell [])) \
-             (defn bump [] (cell-set! log (conj (cell-get log) :cleanup))) \
+             (defun bump () (cell-set! log (conj (cell-get log) :cleanup))) \
              (def result \
                (handle \
                  (unwind-protect (perform :k) (bump)) \
@@ -365,7 +365,7 @@ fn double_discard_ends_the_suspended_activation_exactly_once() {
 fn running_branch_survives_close_and_its_cleanup_runs_once() {
     let value = vm_value(
         "(do (def log (make-cell [])) \
-             (defn bump [] (cell-set! log (conj (cell-get log) :cleanup))) \
+             (defun bump () (cell-set! log (conj (cell-get log) :cleanup))) \
              (def saved (make-cell nil)) \
              (def result \
                (handle \
@@ -373,7 +373,7 @@ fn running_branch_survives_close_and_its_cleanup_runs_once() {
                  (:k [] \
                    (do (cell-set! saved #'resume) \
                        (resume-with #'resume \
-                         (fn [] (do (discard (cell-get saved)) :branch-value))))))) \
+                         (fn () (do (discard (cell-get saved)) :branch-value))))))) \
              (list result (cell-get log)))",
     );
     let text = format!("{value}");
@@ -390,15 +390,15 @@ fn running_branch_survives_close_and_its_cleanup_runs_once() {
 fn discard_runs_all_owned_dissolutions_and_keeps_first_failure() {
     let value = vm_value(
         r#"(do (def log (make-cell []))
-  (defn bump [tag] (cell-set! log (conj (cell-get log) tag)))
+  (defun bump (tag) (cell-set! log (conj (cell-get log) tag)))
   (def out
     (try
       (handle
         (dynamic-wind
-          (fn [] nil)
-          (fn [] (unwind-protect (perform :k)
+          (fn () nil)
+          (fn () (unwind-protect (perform :k)
                    (do (bump :inner) (error! 'cleanup-broken "boom"))))
-          (fn [] (bump :outer-after)))
+          (fn () (bump :outer-after)))
         (:k [] (discard #'resume)))
       (catch error e (get e :message))))
   (list out (cell-get log)))"#,
@@ -425,8 +425,8 @@ fn discard_runs_all_owned_dissolutions_and_keeps_first_failure() {
 /// delimiter error, not silently resumed through a second surface.
 #[test]
 fn whole_continuations_stay_on_their_own_invoke_channel() {
-    let error = vm_error("(resume-with (call-cc (fn [k] k)) (fn [] :x))");
+    let error = vm_error("(resume-with (call-cc (fn (k) k)) (fn () :x))");
     assert!(error.contains("delimited"), "{error}");
-    let error = vm_error("(discard (call-cc (fn [k] k)))");
+    let error = vm_error("(discard (call-cc (fn (k) k)))");
     assert!(error.contains("delimited"), "{error}");
 }

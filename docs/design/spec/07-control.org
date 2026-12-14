@@ -97,10 +97,10 @@
   run_token 合同，「continuation escaped its run」）——**不受**该例外位
   影响：唯一合法的跨激活续行 = 例外位 + [[../adrs.org][ADR-032]] resume
   协议。域内捕获合法、域内同步续体转移合法（经 =call_value= 通道：
-  续体若由局部变量持有，须用 =funcall=/=apply= 显式调用——ADR-072
+  续体若由局部变量持有，须用 =call=/=apply= 显式调用——ADR-072
   严格 Lisp-2 下头位不接受帧层值绑定）。同理，=handle= 子句的 =resume=
-  是协议提供的*函数值*（值命名空间），调用它须用 =funcall=
-  （=(funcall resume …)=）——与 CL 的 handler 续延同一纪律。当前 S1/S2 另提供普通函数 =(resume k val)=，其定界投递为单值。
+  是协议提供的*函数值*（值命名空间），调用它须用 =call=
+  （=(call resume …)=）——与 CL 的 handler 续延同一纪律。当前 S1/S2 另提供普通函数 =(resume k val)=，其定界投递为单值。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/special/mod.rs:130-146（AST 面拒绝）；langs/core/src/vm/convert.rs:582/606-607/616-621（编译面）；langs/core/src/vm/engine.rs:1315（CallCC）、:1538（Perform）、:2004-2025（DynamicWind/End）
 - 合同测试：langs/core/tests/continuation_contract.rs::ast_surface_rejects_callcc_with_a_typed_error
@@ -135,7 +135,7 @@
 - 正文：控制流的提前退出途径固定为四种：①正常返回（含尾调用）；
   ②=recur= 重启循环；③抛错误/条件（=error!=／=signal-condition!=，
   穿 =try=/=with-handlers= 捕获，见 [[11-errors.org]]）；④续体调用
-  （VM 面 escape，=funcall= 续体是控制转移见
+  （VM 面 escape；以 =call= 调用续体是控制转移，见
   [[05-callables.org][R-CALL-03]]）。=unwind-protect= 保证③④路径上
   的清理（R-ERR-07）。不存在 return/throw 特殊形式。
 - 适用：core，全版本
@@ -172,7 +172,7 @@
 - =(handler clause...)= 依源序在构造处求值操作选择器一次。安装 =(with-handler h thunk)= 时初始化独立 =&state=，再执行 thunk。主体首位的 =(handle body clause...)= 具有同一求值顺序。操作参数接受纯 CL 括号与向量形式，空列表原始语法节点有别于字面 =nil=，参数表不混入续体修饰标记。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（参数 =initform= 中不可见），取一等续体句柄用 =#'resume=；需要显式单次线性契约时用子句头 =(&once op-expr params form+)=。元子句为 =&result=、=&else=、=&shallow=、=&state=。
 - 状态只在子句词法范围可见，初值用构造点词法环境且互不可见。=set!= 按卫生绑定身份解析。状态闭包在同源恢复分支引用对应状态槽，离开该分支沿用自己的词法捕获。子句对自身状态槽的修改留在当前激活槽中，每次恢复从中分叉独立分支槽，逃逸 =#'resume= 捕获逃逸时刻状态种子；普通可变词法槽跨恢复共享。
 - 操作身份类别为关键字、符号、词法标签及合法 ZOS 实例。类仅作选择器，实例首参须单参且继承 =Effect=。内层 Prompt 优先；同层实例按 CPL 判定匹配后取书写最前者，未命中再用本层 =&else=，其形参接收原 op 与 payload 列表。条件及重启见 [[file:11-errors.org::#r-err-09][R-ERR-09]]。
-- 所选子句及参数默认式运行在 Prompt 外侧。深处理器的 =&result= 对主体及每次恢复的正常完成生效；浅处理器（=&shallow=）命中任意效应子句或 =&else= 后，本层分派资格与 =&result= 一并卸载，=&result= 仅在主体本步未触发效应而正常完成时执行一次。体中未引用 =resume=/=#'resume= 的中止子句先完成局部清理再运行子句，并跳过 =&result=。局部 =(resume)= 交付一个 nil，尾随多个实参交付多个值；逃逸的一等续体句柄 =k= 经标准 =funcall=/=apply=/=multiple-value-call= 调用。=(resume-with k thunk)= 在恢复点求值并透传含零值在内的完整结果；=(throw-to k err)= 为在挂起点抛出错误的快捷函数；=(discard k)= 关闭共享句柄并结束尚由其持有的挂起激活。
+- 所选子句及参数默认式运行在 Prompt 外侧。深处理器的 =&result= 对主体及每次恢复的正常完成生效；浅处理器（=&shallow=）命中任意效应子句或 =&else= 后，本层分派资格与 =&result= 一并卸载，=&result= 仅在主体本步未触发效应而正常完成时执行一次。体中未引用 =resume=/=#'resume= 的中止子句先完成局部清理再运行子句，并跳过 =&result=。局部 =(resume)= 交付一个 nil，尾随多个实参交付多个值；逃逸的一等续体句柄 =k= 经标准 =call=/=apply=/=multiple-value-call= 调用。=(resume-with k thunk)= 在恢复点求值并透传含零值在内的完整结果；=(throw-to k err)= 为在挂起点抛出错误的快捷函数；=(discard k)= 关闭共享句柄并结束尚由其持有的挂起激活。
 - 纯定界切片在同会话、同堆、同线程内可跨轮次与 Fiber，使用目标外链及其预算、授权和取消，内层 Fluid 叠放，逻辑 Extent 放电令牌共享。暂挂、继续及原运行冻结不触发钩子。独占范围、依赖原归属或带宿主标记的切片沿用归属校验；完整续体、park 与 ADR-032 暂停继续各自协议。Gate 1/2 与镜像边界沿用 ADR-065/079。
 
 * 待核实

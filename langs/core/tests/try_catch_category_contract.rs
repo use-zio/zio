@@ -99,7 +99,7 @@ fn every_known_category_behaves_alike_on_every_face() {
         ("symbol-not-found", "undefined-fn-xyz"),
         ("uninitialized-binding", "(def pending pending)"),
         ("type-error", "(+ 1 \"x\")"),
-        ("wrong-arg-count", "((fn [a b] a) 1)"),
+        ("wrong-arg-count", "((fn (a b) a) 1)"),
         ("division-by-zero", "(/ 1 0)"),
     ] {
         let source = format!("(try {trigger} (catch {category} 42))");
@@ -164,14 +164,14 @@ fn mixed_catch_restart_extent_boundaries_unwind_in_push_order() {
         // 1. wind inside try: the error unwinds the extent first — the
         //    after hook runs, then the catch catches outside the wind.
         (
-            "(try (dynamic-wind (fn [] nil) (fn [] (error! 'boom \"x\")) (fn [] (println \"after\"))) (catch any :caught))",
+            "(try (dynamic-wind (fn () nil) (fn () (error! 'boom \"x\")) (fn () (println \"after\"))) (catch any :caught))",
             Value::Keyword("caught".into()),
             "after\n",
         ),
         // 2. catch inside wind: the catch wins inside the thunk, the
         //    extent stays live and its after runs on the normal exit.
         (
-            "(dynamic-wind (fn [] nil) (fn [] (try (error! 'boom \"x\") (catch any :inner))) (fn [] (println \"after\")))",
+            "(dynamic-wind (fn () nil) (fn () (try (error! 'boom \"x\") (catch any :inner))) (fn () (println \"after\")))",
             Value::Keyword("inner".into()),
             "after\n",
         ),
@@ -179,7 +179,7 @@ fn mixed_catch_restart_extent_boundaries_unwind_in_push_order() {
         //    restart case (0 args offered, 1 declared), then the extent,
         //    then the catch.
         (
-            "(try (dynamic-wind (fn [] nil) (fn [] (restart-case (error! 'boom \"x\") (r [x] :restart))) (fn [] (println \"after\"))) (catch any :caught))",
+            "(try (dynamic-wind (fn () nil) (fn () (restart-case (error! 'boom \"x\") (r [x] :restart))) (fn () (println \"after\"))) (catch any :caught))",
             Value::Keyword("caught".into()),
             "after\n",
         ),
@@ -187,7 +187,7 @@ fn mixed_catch_restart_extent_boundaries_unwind_in_push_order() {
         //    in the callee — the callee's after runs before the caller's
         //    catch clause.
         (
-            "(defn f [] (dynamic-wind (fn [] nil) (fn [] (error! 'boom \"x\")) (fn [] (println \"after\")))) (try (f) (catch any :caught))",
+            "(defun f () (dynamic-wind (fn () nil) (fn () (error! 'boom \"x\")) (fn () (println \"after\")))) (try (f) (catch any :caught))",
             Value::Keyword("caught".into()),
             "after\n",
         ),

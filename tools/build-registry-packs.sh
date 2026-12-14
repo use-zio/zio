@@ -94,7 +94,7 @@ done
 cd "$ROOT"
 
 if [ -z "$CLI" ]; then
-  for candidate in target/debug/zio-cli target/release/zio-cli; do
+  for candidate in target/debug/zio target/release/zio; do
     if [ -x "$candidate" ]; then CLI="$candidate"; break; fi
   done
   [ -n "$CLI" ] || CLI="$(command -v zio || true)"
@@ -156,11 +156,68 @@ EOF
     printf '}\n'
   } > "$dir/PACK.zio"
 }
+# ── staged module headers: installed-path names (ADR-098) ──────────
+# `pkg pack` copies sources verbatim, but a module file's header name and
+# its intra-package require paths must name the installed layout: the
+# source tree serves local names (`--lib-dir libs` → `rill/cli`,
+# `numa/vector`), while an installed pack root is
+# `packs/zio/<short>/<version>` and its modules live at `zio/<short>/…`.
+# Only the FIRST form's `(module …)` header (leading blank lines and `;;`
+# comments skipped) and `[path …` specs INSIDE a `(require …)` clause are
+# rewritten — comments, strings and data files (PACK.zio) stay untouched.
+# A staged module with no leading literal header is a packaging FAILURE:
+# the installer could not import what the pack claims to ship.
+retarget_pack_headers() { # <pack-root>
+  local root="$1" i j file rel map tmp
+  local -a files=() names=()
+  while IFS= read -r -d '' file; do
+    rel="${file#"$root"/}"
+    rel="${rel%.zio}"
+    files+=("$file")
+    names+=("$rel")
+  done < <(find "$root" -type f -name '*.zio' ! -name 'PACK.zio' -print0)
+  for i in "${!files[@]}"; do
+    file="${files[$i]}"
+    rel="${names[$i]}"
+    map=""
+    for j in "${!files[@]}"; do
+      [ "$j" = "$i" ] && continue
+      map="${map}${map:+,}${names[$j]#zio/}=${names[$j]}"
+    done
+    tmp="$file.retarget"
+    # The names ride the environment: a `/`-path spliced into the program
+    # text would terminate a substitution delimiter.
+    if REL="$rel" MAP="$map" perl -0pe '
+      my @map = map { [split /=/, $_, 2] } grep { length } split /,/ => ($ENV{MAP} // "");
+      my @l = split /(?<=\n)/, $_;
+      my $k = 0;
+      $k++ while $k < @l && $l[$k] =~ /^\s*(?:;.*)?$/;
+      exit 1 if $k >= @l;
+      exit 1 unless $l[$k] =~ s!^\s*\(module\s+[^\s()]+!(module $ENV{REL}!;
+      $_ = join "", @l;
+      for my $pair (@map) {
+        my ($from, $to) = @$pair;
+        s{(\(require\b[^()]*\))}{
+          my $c = $1;
+          $c =~ s!(\[\s*)\Q$from\E(?=[[:space:]:)\]])!$1$to!g;
+          $c
+        }ge;
+      }
+    ' "$file" > "$tmp"; then
+      mv "$tmp" "$file"
+    else
+      rm -f "$tmp"
+      echo "build-registry-packs: $rel has no leading literal (module …) header; refusing to pack a module the installer cannot import" >&2
+      return 1
+    fi
+  done
+}
 
 # ── zio/rill — universal source pack ─────────────────────────────
 pack_one "zio/rill" rill "$RILL_V"
 mkdir -p "$STAGING/rill/zio/rill"
 cp libs/rill/cli.zio "$STAGING/rill/zio/rill/cli.zio"
+retarget_pack_headers "$STAGING/rill" || exit 1
 RILL_ARCHIVE="pack-rill-$RILL_V.tar.gz"
 "$CLI" pkg pack "$STAGING/rill" -o "$OUT/registry/$RILL_ARCHIVE"
 RILL_SHA="$(sha_of "$OUT/registry/$RILL_ARCHIVE")"
@@ -170,6 +227,7 @@ pack_one "zio/numa" numa "$NUMA_V"
 mkdir -p "$STAGING/numa/zio/numa"
 cp libs/numa/numeric.zio libs/numa/vector.zio libs/numa/tensor.zio \
   "$STAGING/numa/zio/numa/"
+retarget_pack_headers "$STAGING/numa" || exit 1
 NUMA_ARCHIVE="pack-numa-$NUMA_V.tar.gz"
 "$CLI" pkg pack "$STAGING/numa" -o "$OUT/registry/$NUMA_ARCHIVE"
 NUMA_SHA="$(sha_of "$OUT/registry/$NUMA_ARCHIVE")"
@@ -294,8 +352,8 @@ EOF
   # require surface (exports only): rill's CLI spec count and a real
   # numa-sum over finite values.
   cat > "$proj/app.zio" <<'EOF'
-(require :zio.rill.cli :refer [rill-grove-spec])
-(require :zio.numa.numeric :refer [numa-sum])
+(require [zio/rill/cli :refer [rill-grove-spec]])
+(require [zio/numa/numeric :refer [numa-sum]])
 (prn (count (get rill-grove-spec :command-order)))
 (prn :numa-sum (numa-sum [1.5 2.5 28.0]))
 EOF

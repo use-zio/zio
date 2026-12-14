@@ -2,10 +2,10 @@
 // apps/server/selfcheck.mjs — P7-a SSR 服务器应用的黑盒合同自验证。
 //
 // 无外部依赖（node 内置 http/net/fs/os 即可）。流程：
-//   1. cargo build -p zio-cli（worktree 内）；
+//   1. cargo build -p zio-lang（worktree 内）；
 //   2. 造一个最小 web-root（styles.css / favicon.svg / data/*.json，
 //      内容源从只读的 apps/site/public/data/ 复制）；
-//   3. 以 `ZIO_APP_ENTRY=main zio-cli --app apps/server/main.zio --app-bind …
+//   3. 以 `ZIO_APP_ENTRY=main zio --app apps/server/main.zio --app-bind …
 //      --app-root <tmp> --app-web-root <web-root>` 启动应用；
 //   4. 黑盒 HTTP 断言（合同先行：本脚本的断言是应用先立的合同）。
 //
@@ -26,7 +26,7 @@ import os from "node:os";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
 const WORKTREE = ROOT; // 脚本假定在 worktree 的 apps/server/ 下
-const ZIO_BIN = path.join(WORKTREE, "target", "debug", "zio-cli");
+const ZIO_BIN = path.join(WORKTREE, "target", "debug", "zio");
 const APP_MAIN = path.join(WORKTREE, "apps", "server", "main.zio");
 const CONTENT_SOURCE = path.join(WORKTREE, "apps", "site", "public", "data", "concepts-graph.json");
 // 星图壳的事实源（39–46）：节点路由与同级次序（star-graph）、章节正文与
@@ -1516,7 +1516,7 @@ async function main() {
   console.log(`worktree: ${WORKTREE}`);
 
   if (!fs.existsSync(ZIO_BIN)) {
-    console.log(`FAIL  前置 cargo build -p zio-cli（缺少 ${ZIO_BIN}）`);
+    console.log(`FAIL  前置 cargo build -p zio-lang（缺少 ${ZIO_BIN}）`);
     process.exit(1);
   }
 

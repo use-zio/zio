@@ -1,5 +1,5 @@
 mod analysis;
-use analysis::{Analysis, MAX_SOURCE, Target, offset, position, range};
+use analysis::{Analysis, MAX_SOURCE, Target, is_module_path, offset, position, range};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
@@ -19,8 +19,11 @@ const TOKEN_TYPES: &[&str] = &[
 ];
 const BUILTINS: &[&str] = &[
     "def",
-    "defn",
+    "defun",
     "fn",
+    "call",
+    "labels",
+    "flet",
     "defmacro",
     "quote",
     "if",
@@ -118,6 +121,7 @@ fn path_uri(path: &Path) -> String {
     }
     uri
 }
+
 fn frame(r: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut size = None;
     let mut total = 0;
@@ -223,15 +227,10 @@ impl Server {
             {
                 continue;
             }
-            if module.split('.').any(|part| {
-                part.is_empty()
-                    || !part
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-            }) {
+            if !is_module_path(&module) {
                 continue;
             }
-            let filename = format!("{}.zio", module.replace('.', "/"));
+            let filename = format!("{}.zio", module);
             for root in &self.roots {
                 let Ok(path) = root.join(&filename).canonicalize() else {
                     continue;
@@ -270,25 +269,11 @@ impl Server {
                 break;
             }
         }
+        // A headerless file is a script: it exports nothing and is not
+        // importable, so only files with a module header enter the map.
         let mut modules = BTreeMap::new();
         for a in self.analyses.values() {
             modules.extend(a.modules.clone());
-        }
-        // Plain required files export only explicit owned names, never all observed bindings.
-        for (uri, a) in &self.analyses {
-            if let Some(path) = uri_path(uri) {
-                for root in &self.roots {
-                    if let Ok(relative) = path.strip_prefix(root) {
-                        if relative.extension().is_some_and(|x| x == "zio") {
-                            let name = relative
-                                .with_extension("")
-                                .to_string_lossy()
-                                .replace('/', ".");
-                            modules.entry(name).or_insert_with(|| a.exports.clone());
-                        }
-                    }
-                }
-            }
         }
         for a in self.analyses.values_mut() {
             let imports = a.imports.clone();

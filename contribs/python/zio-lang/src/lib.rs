@@ -2,7 +2,7 @@
 //!
 //! 公开面与 wasm 嵌入面（`langs/core/src/wasm.rs` 的 `ZioSession`）对齐，
 //! 基座不同：这里直接持有**同一个** `EvalContext` 跨 `eval` 复用，所以
-//! `defn` / `defvar` 等顶层定义跨调用保留；`zio_core::harness::Session`
+//! `defun` / `defvar` 等顶层定义跨调用保留；`zio_core::harness::Session`
 //! 是"每次 run 一个全新 context"的执行契约面，不满足持久会话语义，
 //! 故只复用它公开的能力门（`CapabilitySet::empty()` +
 //! `CapabilityEnforcingIoHost`）做 fail-closed。
@@ -230,7 +230,7 @@ impl SessionCore {
 ///
 /// 只能在创建它的线程上使用（内部状态非 Send，pyo3 强制同线程访问）；
 /// 跨线程共享请自行用队列把源码交给会话线程。零能力 fail-closed：
-/// 无文件、无网络、无 stdin，require 只认内联 `(module ...)`。
+/// 无文件、无网络、无 stdin；没有文件装载面，因此也没有模块（module 头不可用）。
 #[pyclass(unsendable)]
 struct Session {
     core: SessionCore,
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn state_persists_across_evals() {
         let core = SessionCore::new().unwrap();
-        core.eval("(defn f [x] (* x 2))").unwrap();
+        core.eval("(defun f (x) (* x 2))").unwrap();
         assert_eq!(core.eval("(f 21)").unwrap(), "42");
         core.eval("(defvar answer 42)").unwrap();
         assert_eq!(core.eval("answer").unwrap(), "42");
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn module_roots_empty_blocks_require() {
         let core = SessionCore::new().unwrap();
-        let error = core.eval("(require nonexistent.module)").unwrap_err();
+        let error = core.eval("(require [nonexistent/module])").unwrap_err();
         assert!(error.to_string().contains("module not found"));
     }
 
@@ -392,7 +392,7 @@ mod tests {
         Python::attach(|py| {
             assert_eq!(eval("(+ 1 2)").unwrap(), "3");
             // 坏语法：parse 在求值前整体失败，ZioError 文本带 parse error。
-            let error = eval("(defn broken [x]").unwrap_err();
+            let error = eval("(defun broken (x)").unwrap_err();
             assert!(error.is_instance_of::<ZioError>(py));
             assert!(error.to_string().contains("parse error"));
         });
@@ -403,7 +403,7 @@ mod tests {
         Python::attach(|py| {
             let _ = py;
             let mut session = Session::new().unwrap();
-            session.eval("(defn f [x] (* x 2))").unwrap();
+            session.eval("(defun f (x) (* x 2))").unwrap();
             assert_eq!(session.eval("(f 21)").unwrap(), "42");
             session.eval("(defvar greeting \"hola\")").unwrap();
             assert_eq!(session.eval("greeting").unwrap(), r#""hola""#);

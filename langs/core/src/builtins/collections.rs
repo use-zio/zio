@@ -228,14 +228,14 @@ static LIST_STAR_META: NativeMetadata = NativeMetadata {
     category: "collections",
 };
 
-static FUNCALL_META: NativeMetadata = NativeMetadata {
+static CALL_META: NativeMetadata = NativeMetadata {
     params: &["f"],
     rest: Some("arg ..."),
-    doc: "(funcall f arg ...) — 以位置参数调用函数值 f，不展开任何参数。
+    doc: "(call f arg ...) — 以位置参数调用函数值 f，不展开任何参数。
 f 是 continuation 时经由 call_value 转交（调用被捕获的 resume 的正式途径）；
 宏值在参数位置被拒绝而不展开。参数不足 1 个按参数个数拒绝。
 
-  (funcall (fn [x] (* x 2)) 21)
+  (call (fn (x) (* x 2)) 21)
   ;; => 42",
     category: "collections",
 };
@@ -243,7 +243,7 @@ f 是 continuation 时经由 call_value 转交（调用被捕获的 resume 的�
 static RESUME_META: NativeMetadata = NativeMetadata {
     params: &["k", "value"],
     rest: None,
-    doc: "(resume k value) — 将一个值交付给 effect continuation。只接受单值恢复；行为与 `funcall` / `apply` 的续体调用一致。",
+    doc: "(resume k value) — 将一个值交付给 effect continuation。只接受单值恢复；行为与 `call` / `apply` 的续体调用一致。",
     category: "control",
 };
 
@@ -998,7 +998,7 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
             other => return Err(EvalError::type_error("list or vector", other.value_type())),
         }
     }
-    // Same split as funcall: only a continuation callee transfers through
+    // Same split as call: only a continuation callee transfers through
     // call_value; macro values keep apply's non-expanding rejection.
     if matches!(func, Value::Continuation(_)) {
         return crate::vm::engine::call_value(func, arg_list, engine);
@@ -1013,7 +1013,7 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
     }
 }
 
-/// `(funcall f & args)` — call a function value with positional args, no
+/// `(call f & args)` — call a function value with positional args, no
 /// spreading (ADR-044: the `#'f` companion).
 pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
@@ -1029,7 +1029,7 @@ pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     // (ADR-043 S1). A whole `call/cc` continuation is not an effect k —
     // delivering through resume would fake a second resume surface for
     // the WP-06 capture. Invoke call/cc continuations directly (`(k v)`,
-    // `funcall`) as before; resume stays effect-only.
+    // `call`) as before; resume stays effect-only.
     if let Value::Continuation(cont) = &args[0]
         && !cont.is_delimited()
     {
@@ -1054,7 +1054,7 @@ pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
 static RESUME_WITH_META: NativeMetadata = NativeMetadata {
     params: &["k", "thunk"],
     rest: None,
-    doc: "(resume-with k thunk) — ADR-088 §3: 在挂起点恢复后的动态域执行零参 thunk，把结果值序列原样交付给请求点（包含零值）；允许在该域触发效应或条件，失败按挂起点的动态链处理。k 是子句局部 #'resume 句柄；throw-to k err 即 (resume-with k (fn [] (error err))) 的标准快捷。",
+    doc: "(resume-with k thunk) — ADR-088 §3: 在挂起点恢复后的动态域执行零参 thunk，把结果值序列原样交付给请求点（包含零值）；允许在该域触发效应或条件，失败按挂起点的动态链处理。k 是子句局部 #'resume 句柄；throw-to k err 即 (resume-with k (fn () (error err))) 的标准快捷。",
     category: "effects",
 };
 
@@ -1190,7 +1190,7 @@ pub fn discard_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
 /// `(with-handler handler thunk)` — ADR-088 §1: the plain-function
 /// installer. `handler` is the first-class value the `(handler …)`
 /// special form builds (a compiled one-thunk closure); installing it
-/// and calling the zero-arg `thunk` is exactly a funcall of that
+/// and calling the zero-arg `thunk` is exactly a call of that
 /// closure, so the native face adds only the arity/type contract and
 /// delegates — there is no second install surface.
 static WITH_HANDLER_META: NativeMetadata = NativeMetadata {
@@ -1204,7 +1204,7 @@ static WITH_HANDLER_META: NativeMetadata = NativeMetadata {
 /// operands, shared verbatim by every call entry that recognizes the
 /// primitive — the native body (`with_handler_fn`), and the VM's
 /// same-frame interceptions (exec_call's direct face and
-/// dispatch_call_primitive's funcall/apply face). Validation only:
+/// dispatch_call_primitive's call/apply face). Validation only:
 /// borrows the operand slice, allocates nothing.
 pub(crate) fn validate_with_handler_operands(args: &[Value]) -> Result<(), EvalError> {
     if args.len() != 2 {
@@ -1227,17 +1227,17 @@ pub(crate) fn validate_with_handler_operands(args: &[Value]) -> Result<(), EvalE
 
 pub fn with_handler_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     validate_with_handler_operands(args)?;
-    funcall_fn(args, engine)
+    call_fn(args, engine)
 }
 
-pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn call_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
     let func = args[0].clone();
     let arg_list: Vec<Value> = args[1..].to_vec();
     // A continuation callee is a control transfer, not an AST rejection —
-    // funcall is the documented way to invoke a captured `resume`
+    // call is the documented way to invoke a captured `resume`
     // (ADR-043 S1) and the WP-06 continuation contract — so it routes
     // through call_value. Everything else keeps the apply semantics,
     // which REJECT macro values in argument position without expanding
@@ -1250,7 +1250,7 @@ pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
         match result {
             TailResult::Value(v) => return Ok(v),
             TailResult::TailCall(f, a) => result = crate::eval::apply(f, a, engine)?,
-            _ => return Err(EvalError::custom("unexpected recur in funcall")),
+            _ => return Err(EvalError::custom("unexpected recur in call")),
         }
     }
 }
@@ -1259,16 +1259,16 @@ pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
 /// function (S2 普通函数化, Plan A #622 裁定). The syntax face compiles
 /// `(perform …)` straight to the VM's `Perform` instruction; this slot
 /// makes `#'perform` a first-class function value so the direct, `#'`,
-/// `funcall` and `apply` routes stay semantically equivalent. The native
+/// `call` and `apply` routes stay semantically equivalent. The native
 /// body has no VM state, so it raises the evaluated op and arguments as a
 /// request along the error channel; the nearest VM call site (the
-/// in-frame funcall/apply dispatch) runs the same dispatch as the
+/// in-frame call/apply dispatch) runs the same dispatch as the
 /// instruction. A native HOF callback face that catches the request has
 /// no handle exit in reach — the typed ADR-043 S1 boundary refusal.
 static PERFORM_META: NativeMetadata = NativeMetadata {
     params: &["op"],
     rest: Some("arg ..."),
-    doc: "(perform op arg ...) — raise the effect `op` with arguments, dispatching to the nearest dynamic handle clause. op is a symbol or keyword, or — as the only argument — a ZOS instance of the kernel Effect root (see make-effect); evaluated first, then the arguments left to right. The clause receives the resumed value's deliverer k plus the arguments (an instance event delivers the instance alone). Equivalent across direct call, #'perform, funcall, and apply. Example: (handle (perform :ask 7) (:on :ask [n] k (* n 2))) => 14.",
+    doc: "(perform op arg ...) — raise the effect `op` with arguments, dispatching to the nearest dynamic handle clause. op is a symbol or keyword, or — as the only argument — a ZOS instance of the kernel Effect root (see make-effect); evaluated first, then the arguments left to right. The clause receives the resumed value's deliverer k plus the arguments (an instance event delivers the instance alone). Equivalent across direct call, #'perform, call, and apply. Example: (handle (perform :ask 7) (:on :ask [n] k (* n 2))) => 14.",
     category: "effects",
 };
 
@@ -1730,7 +1730,7 @@ fn default_order_of(items: &[Value]) -> Result<Option<DefaultOrder>, EvalError> 
 }
 
 /// (sort cmp coll) → sorted vector — stable sort using comparator.
-/// Comparator is a function (fn [a b] ...) returning boolean (true if a < b).
+/// Comparator is a function (fn (a b) ...) returning boolean (true if a < b).
 pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     // (sort coll) uses the default order (ADR-069): numbers, strings
     // and keywords each have one, and a collection mixing them is a
@@ -1876,9 +1876,9 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
     env.set_fn(
-        "funcall".into(),
+        "call".into(),
         Value::NativeFunction(Arc::new(
-            NativeFn::new("funcall", funcall_fn).with_metadata(&FUNCALL_META),
+            NativeFn::new("call", call_fn).with_metadata(&CALL_META),
         )),
     );
     env.set_fn(

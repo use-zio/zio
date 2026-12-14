@@ -1,0 +1,37 @@
+;; acc/echo — module: bytes through an authorized child.
+;;
+;; The child is /usr/bin/cat, mounted read-only into the jail by the
+;; process grant's `read-only-mounts`; `scratch` is the writable root
+;; the launcher granted. The payload goes into the child's stdin and
+;; comes back through its stdout, so one round trip exercises the
+;; whole stream path (write, EOF, read back, exit).
+(module acc/echo
+  (require [zio/io :refer [close]]
+           [zio/proc :refer [spawn-process process-write-chunk process-close-stdin
+                             process-read-chunk process-wait]])
+  (export [spawn-cat echo-through]))
+
+(defun spawn-cat (scratch)
+  (spawn-process {"executable" "/usr/bin/cat"
+                  "argv" []
+                  "scratch" scratch
+                  "max-address-space" 1099511627776
+                  "max-processes" 4096
+                  "read-only-mounts" [{"source" "/usr" "target" "/usr"}]}))
+
+(defun echo-through (scratch payload)
+  (let* ((p (spawn-cat scratch))
+         (sent (process-write-chunk p payload)))
+    (process-close-stdin p)
+    (let* ((got (loop ((acc ""))
+                 (let ((chunk (process-read-chunk p 65536)))
+                   (if (= 0 (buffer-length chunk))
+                     acc
+                     (recur (str acc (buffer->string chunk)))))))
+           (exit (process-wait p)))
+      (close p)
+      {:sent sent
+       :bytes (buffer-length (bytes got))
+       :match (= got (buffer->string payload))
+       :code (get exit :code)})))
+

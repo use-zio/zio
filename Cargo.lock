@@ -450,7 +450,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -852,7 +852,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1480,7 +1480,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1496,6 +1496,15 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rustls-pemfile"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]
@@ -1797,7 +1806,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
 ]
 
 [[package]]
@@ -1824,6 +1845,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "whoami",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
 ]
 
 [[package]]
@@ -2110,7 +2141,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2332,19 +2363,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "zio-cli"
+name = "zio-c-embed"
 version = "0.0.1"
 dependencies = [
- "flate2",
- "im",
- "rusqlite",
- "sha2 0.10.9",
- "tar",
- "ureq",
+ "libc",
+ "num-bigint",
+ "parking_lot",
  "zio-core",
- "zio-host",
- "zio-js",
- "zio-py",
 ]
 
 [[package]]
@@ -2381,12 +2406,17 @@ dependencies = [
  "parking_lot",
  "postgres",
  "rusqlite",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",
  "tokio",
+ "tokio-rustls",
  "ureq",
+ "webpki-roots 1.0.9",
  "zio-core",
  "zio-proc",
 ]
@@ -2397,6 +2427,22 @@ version = "0.0.1"
 dependencies = [
  "rquickjs",
  "zio-core",
+]
+
+[[package]]
+name = "zio-lang"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "im",
+ "rusqlite",
+ "sha2 0.10.9",
+ "tar",
+ "ureq",
+ "zio-core",
+ "zio-host",
+ "zio-js",
+ "zio-py",
 ]
 
 [[package]]
@@ -2430,6 +2476,7 @@ dependencies = [
 name = "zio-py"
 version = "0.0.1"
 dependencies = [
+ "parking_lot",
  "serde_json",
  "zio-core",
  "zio-proc",

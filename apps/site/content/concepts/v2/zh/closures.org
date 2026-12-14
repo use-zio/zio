@@ -14,8 +14,8 @@
 预期 stdout：
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun make-adder [k] (fn [x] (+ x k)))
-(println (funcall (make-adder 4) 3))
+(defun make-adder (k) (fn (x) (+ x k)))
+(println (call (make-adder 4) 3))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_SRC text
@@ -27,11 +27,11 @@
 预期 stdout：
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun make-adder [k] (fn [x] (+ x k)))
+(defun make-adder (k) (fn (x) (+ x k)))
 (def add4 (make-adder 4))
 (def add10 (make-adder 10))
-(println (funcall add4 1) (funcall add10 1))
-(println (funcall add4 1) (funcall add10 1))
+(println (call add4 1) (call add10 1))
+(println (call add4 1) (call add10 1))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_SRC text

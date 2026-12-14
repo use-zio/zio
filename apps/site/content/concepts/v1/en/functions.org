@@ -13,11 +13,11 @@ Functions parameterize expressions. =fn= builds an anonymous function value; =de
 Expected stdout:
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun square [x] (* x x))
+(defun square (x) (* x x))
 (println (square 6))
-(println (funcall #'square 7))
-(println ((fn [x y] (+ x y)) 3 4))
-(defun collect [head & remaining] [head remaining])
+(println (call #'square 7))
+(println ((fn (x y) (+ x y)) 3 4))
+(defun collect (head &rest remaining) [head remaining])
 (println (collect 1 2 3))
 #+END_SRC
 #+RESULTS:
@@ -28,11 +28,11 @@ Expected stdout:
 [1 (2 3)]
 #+END_SRC
 
-Zio is a Lisp-2: names live in two namespaces, function slots and value slots. =#'square= (=(function square)=) reads the function value and =funcall= calls it; a =defun='d =square= works in head position directly, while a bare reference in value position is a typed rejection — preventing "passed a function name where a variable was meant" from slipping through silently. Multiple body forms run in order and the last expression's value is the return value; =loop= / =recur= provide tail-position iteration (see the language reference).
+Zio is a Lisp-2: names live in two namespaces, function slots and value slots. =#'square= (=(function square)=) reads the function value and =call= calls it; a =defun='d =square= works in head position directly, while a bare reference in value position is a typed rejection — preventing "passed a function name where a variable was meant" from slipping through silently. Multiple body forms run in order and the last expression's value is the return value; =loop= / =recur= provide tail-position iteration (see the language reference).
 
 * Design notes
 
-"Functions are first-class values" and "function slots / value slots are separate" are a deliberate pair of trade-offs: first-classness makes higher-order functions, callbacks and composition everyday tools, while Lisp-2 keeps a =defun='d name callable no matter what variable shadows it. Common Lisp chose Lisp-2; Scheme and Clojure chose Lisp-1 — more uniform, at the cost that =(f x)= must find a function value under =f= in the environment. Zio keeps the Lisp-2 contract explicit: =defun= and =defn= are synonymous — both place the definition in the function slot — and a function value stored in a value slot is called with =funcall=; see section 5 of the [[../../../../../docs/book/syntax-reference.org][syntax reference]].
+"Functions are first-class values" and "function slots / value slots are separate" are a deliberate pair of trade-offs: first-classness makes higher-order functions, callbacks and composition everyday tools, while Lisp-2 keeps a =defun='d name callable no matter what variable shadows it. Common Lisp chose Lisp-2; Scheme and Clojure chose Lisp-1 — more uniform, at the cost that =(f x)= must find a function value under =f= in the environment. Zio keeps the Lisp-2 contract explicit: =defun= writes the function slot, and a function value stored in a value slot is called with =call=; see section 5 of the [[../../../../../docs/book/syntax-reference.org][syntax reference]].
 
 * Going further
 

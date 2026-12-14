@@ -1,26 +1,27 @@
 #+TITLE: 能力包
 #+PARENT: module-system
 #+CATEGORY: modules
-#+SUMMARY: libs/plugins 的官方包；manifest 声明所需授权，require 按需装载。
+#+SUMMARY: 能力包通过 require 按需装载，manifest 声明所需授权。
 #+ORDER: 24
 
 * 概念
 
 能力包是普通的可 require 模块加上一份 manifest 约定：导出 =(plugin-manifest)= 返回声明表。
 
-#+ZIO_TEST: skip host require :libs.plugins.* 需以仓库根为授权根（默认根=cwd）；doc runner 仅授 --lib-dir libs 根
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-(require :libs.plugins.gh-issues :refer [plugin-manifest])
-(plugin-manifest)
-;; => {:name :gh-issues
-;;     :capabilities [:network :environment]   ; 需要什么授权
-;;     :host-natives ["host/http-request" "host/getenv"]
-;;     :functions {:issues-list "GET /repos/{repo}/issues ..."}}
+(require [plugins/procs :refer [plugin-manifest]])
+(let ((manifest (plugin-manifest)))
+  (println [(get manifest :name) (get manifest :capabilities)]))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[:procs [:process-spawn]]
+#+END_EXAMPLE
 
 * 设计思路
 
-manifest 不是注册表也不是授权书——它回答三个问题：这个包*需要*哪些能力位、依赖哪些原语面、提供哪些函数（附人读的 API 说明）。设计原则：*插件不授予任何东西*。require 按需装载是 fail-closed 的：缺宿主面时效果调用以 unbound 拒绝，而不是静默降级。当前两个官方包：gh-issues（GitHub REST）、procs（NDJSON 协议 worker 编排）；外部进程形态的接入（LSP、MCP、外部 agent）首选外部适配器三模式（subprocess/acp/relay）。
+manifest 说明包需要的能力位、依赖的宿主原语和提供的函数。=require= 按需装载模块，授权由启动器决定。上例读取 =procs= 的声明，运行进程仍需启动器授予 =:process-spawn=。
 
 * 延伸知识
 

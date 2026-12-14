@@ -16,7 +16,7 @@
 ;; quasiquote (`) writes the template directly; ~ evaluates a hole,
 ;; ~@ splices a list into the template.
 (defmacro nif [expr pos zero neg]
-  `(let [n ,expr]
+  `(let ((n ,expr))
      (cond
        ((pos? n) ,pos)
        ((zero? n) ,zero)
@@ -50,13 +50,13 @@
 ;; → (if false nil 42)
 
 (println (macroexpand-1 '(nif 5 "pos" "zero" "neg")))
-;; → (let [n 5] (cond ((pos? n) "pos") ((zero? n) "zero") (else "neg")))
+;; → (let ((n 5)) (cond ((pos? n) "pos") ((zero? n) "zero") (else "neg")))
 
 ;; ── def-logger — macro generating functions ───────────────────
 
 (println "=== def-logger macro (generating functions) ===")
 (defmacro def-logger [name level]
-  `(defun ,name [& msg]
+  `(defun ,name (&rest msg)
      (println (str "[" ,level "] " (apply (function str) msg)))))
 
 (def-logger log-info "INFO")

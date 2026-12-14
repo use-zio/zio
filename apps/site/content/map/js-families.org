@@ -12,7 +12,7 @@
 #+BEGIN_SRC zio
 (def e (js/new))
 (js/eval e "2 + 3")       ;; => 5
-(js/on e "callback" (fn [x] (* x 2)))
+(js/on e "callback" (fn (x) (* x 2)))
 (js/call e (js/eval e "callback") [21])  ;; js/call 第二参接函数句柄；JS 调回 Zio => 42
 #+END_SRC
 

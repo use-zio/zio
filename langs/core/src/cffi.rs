@@ -21,8 +21,11 @@
 //! ADR-079 §9.3 `{:type :continuation-barrier :boundary :c-callback}`
 //! rejection. Tier1 forbids cross-thread callbacks (typed rejection).
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{CString, c_void};
 use std::fmt::Write as _;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -35,9 +38,11 @@ use std::thread::ThreadId;
 
 use crate::barrier::{self, Boundary};
 use crate::context::EvalEngine;
+use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::harness::{Capability, CapabilitySet};
-use crate::value::Value;
+use crate::value::{NativeFn, Value};
 
 /// Endianness the generated bridge declares. Tier1 carries raw bytes
 /// with an explicit order rather than silently assuming one.
@@ -443,14 +448,24 @@ impl CffiManifest {
         if self.library.trim().is_empty() {
             return Err(manifest_error("manifest library name is empty"));
         }
-
+        // The library name is interpolated into the generated header's
+        // comment; names and symbols are interpolated into C and Rust
+        // source. Only spellings that cannot escape their position pass.
+        if !is_comment_safe(&self.library) {
+            return Err(manifest_error(format!(
+                "library {:?} carries a comment terminator or control character; \
+                 it is interpolated into generated source",
+                self.library
+            )));
+        }
         let mut names = BTreeSet::new();
         let mut symbols = BTreeSet::new();
         for function in &self.functions {
-            if function.name.trim().is_empty() || function.symbol.trim().is_empty() {
+            if !is_emitted_identifier(&function.symbol) {
                 return Err(manifest_error(format!(
-                    "function {:?} needs a non-empty name and C symbol",
-                    function.name
+                    "C symbol {:?} is not an identifier the generated C/Rust source \
+                     can carry",
+                    function.symbol
                 )));
             }
             if !names.insert(function.name.clone()) {
@@ -467,10 +482,11 @@ impl CffiManifest {
             }
             let mut params = BTreeSet::new();
             for param in &function.params {
-                if param.name.trim().is_empty() {
+                if !is_emitted_identifier(&param.name) {
                     return Err(manifest_error(format!(
-                        "function {:?} has an unnamed parameter",
-                        function.name
+                        "function {:?} parameter {:?} is not an identifier the generated \
+                         C/Rust source can carry",
+                        function.name, param.name
                     )));
                 }
                 if !params.insert(param.name.clone()) {
@@ -482,6 +498,26 @@ impl CffiManifest {
                 if param.ty == CffiType::Void {
                     return Err(void_param_error(&function.name, &param.name));
                 }
+                if let CffiType::OpaqueHandle(kind) = &param.ty {
+                    check_handle_kind(
+                        kind,
+                        &format!("function {:?} parameter {:?}", function.name, param.name),
+                    )?;
+                }
+            }
+            // A buffer emits a companion `<name>_len`; it must not collide
+            // with another parameter's emitted name.
+            for param in &function.params {
+                if param.ty.is_buffer() && params.contains(&format!("{}_len", param.name)) {
+                    return Err(manifest_error(format!(
+                        "function {:?} buffer parameter {:?} collides with its generated \
+                         companion {:?}_len",
+                        function.name, param.name, param.name
+                    )));
+                }
+            }
+            if let CffiType::OpaqueHandle(kind) = &function.returns {
+                check_handle_kind(kind, &format!("function {:?}", function.name))?;
             }
             if function.returns.is_buffer() {
                 return Err(EvalError::cffi(
@@ -561,18 +597,63 @@ impl CffiManifest {
                     "release binding {release:?} must take exactly one opaque handle and return void"
                 )));
             }
+            // The deallocator must free the kind the owner returns, so a
+            // token's kind names exactly one deallocator.
+            if let (CffiType::OpaqueHandle(free_kind), CffiType::OpaqueHandle(owned_kind)) =
+                (&free.params[0].ty, &function.returns)
+            {
+                if free_kind != owned_kind {
+                    return Err(ownership_error(format!(
+                        "release binding {release:?} frees opaque kind {free_kind:?}, \
+                         but function {:?} owns kind {owned_kind:?}",
+                        function.name
+                    )));
+                }
+            }
+        }
+
+        let mut released_by: BTreeMap<String, String> = BTreeMap::new();
+        for function in &self.functions {
+            let (CffiType::OpaqueHandle(kind), Some(release)) =
+                (&function.returns, &function.release)
+            else {
+                continue;
+            };
+            if function.returns_ownership != CffiOwnership::Owned {
+                continue;
+            }
+            if let Some(previous) = released_by.insert(kind.clone(), release.clone()) {
+                if previous != *release {
+                    return Err(ownership_error(format!(
+                        "opaque handle kind {kind:?} is released by both {previous:?} and \
+                         {release:?}; a handle kind has exactly one deallocator"
+                    )));
+                }
+            }
         }
 
         let mut callback_names = BTreeSet::new();
         for callback in &self.callbacks {
-            if callback.name.trim().is_empty() {
-                return Err(manifest_error("callback has an empty name"));
+            if !is_c_identifier(&callback.name) {
+                return Err(manifest_error(format!(
+                    "callback name {:?} is not a C identifier; declaration names are \
+                     interpolated into generated source",
+                    callback.name
+                )));
             }
             if !callback_names.insert(callback.name.clone()) {
                 return Err(manifest_error(format!(
                     "duplicate callback name {:?}",
                     callback.name
                 )));
+            }
+            if let CffiType::OpaqueHandle(kind) = &callback.returns {
+                check_handle_kind(kind, &format!("callback {:?}", callback.name))?;
+            }
+            for ty in &callback.params {
+                if let CffiType::OpaqueHandle(kind) = ty {
+                    check_handle_kind(kind, &format!("callback {:?}", callback.name))?;
+                }
             }
             validate_callback(callback)?;
         }
@@ -812,6 +893,50 @@ fn manifest_error(message: impl Into<String>) -> EvalError {
     EvalError::cffi("manifest", message)
 }
 
+/// A declaration spelling safe to interpolate into generated C and Rust
+/// source. Everything the generator emits as an identifier must pass this;
+/// a name that would close a statement or a comment is never emitted.
+fn is_c_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// C and Rust reserved words. An emitted name equal to one of these makes
+/// the generated C prototype or Rust `extern` block syntactically invalid.
+const RESERVED: &str = "\
+    _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert \
+    _Thread_local Self abstract as async auto await become box break case char const continue \
+    crate default do double dyn else enum extern false final float fn for gen goto if impl in \
+    inline int let long loop macro match mod move mut override priv pub ref register restrict \
+    return self short signed sizeof static struct super switch trait true try type typedef \
+    typeof union unsafe unsigned unsized use virtual void volatile where while yield";
+
+fn is_emitted_identifier(text: &str) -> bool {
+    is_c_identifier(text) && !RESERVED.split_whitespace().any(|word| word == text)
+}
+
+/// Text interpolated into a generated comment: it must not close the
+/// comment or carry a control character.
+fn is_comment_safe(text: &str) -> bool {
+    !text.is_empty() && !text.contains("*/") && !text.chars().any(char::is_control)
+}
+
+fn check_handle_kind(kind: &str, owner: &str) -> Result<(), EvalError> {
+    if is_comment_safe(kind) {
+        Ok(())
+    } else {
+        Err(manifest_error(format!(
+            "{owner} opaque handle kind {kind:?} carries a comment terminator or control \
+             character; it is interpolated into the generated header's comment"
+        )))
+    }
+}
+
+fn registration_error(message: impl Into<String>) -> EvalError {
+    EvalError::cffi("registration", message)
+}
+
 fn ownership_error(message: impl Into<String>) -> EvalError {
     EvalError::cffi("ownership", message)
 }
@@ -964,6 +1089,13 @@ pub enum CValue {
     CString(String),
     ByteBuffer(Vec<u8>),
     Handle(Arc<OpaqueHandle>),
+    /// An owned allocation produced by a wrapper's `CffiCall::own`. It
+    /// becomes a `Handle` only after the runtime has validated the
+    /// declaration, so a failed wrapper never leaks a token.
+    OwnedPointer {
+        kind: String,
+        pointer: NonNull<c_void>,
+    },
     Void,
 }
 
@@ -1073,6 +1205,415 @@ pub fn free_handle(handle: &OpaqueHandle) -> Result<(), EvalError> {
         ));
     }
     Ok(())
+}
+
+/// The typed host wrapper for one declared C function. The wrapper is
+/// compiled against the concrete C signature; the bridge only marshals
+/// declared Tier1 values and never reinterprets a function pointer.
+///
+/// Trusted-wrapper contract (the runtime cannot enforce it):
+/// * resources allocated before an `Err` or a rejected return shape stay
+///   the wrapper's to free — the runtime never saw the pointer;
+/// * a release wrapper must deallocate the pointer it was handed and must
+///   not re-enter the engine with that handle or retain the raw pointer:
+///   the runtime consumes the handle at release entry, so only the C call
+///   itself may use it.
+type NativeInvoke = dyn for<'call, 'data> Fn(&'call CffiCall<'data>) -> Result<CValue, EvalError>;
+
+/// One host registration: a declared function name and its typed wrapper.
+/// Registration is build-time in shape but host-supplied in fact, so a
+/// real package can install its own concrete C calls without a new
+/// dependency or symbol lookup.
+pub struct CffiBinding {
+    name: String,
+    invoke: Box<NativeInvoke>,
+}
+
+impl CffiBinding {
+    pub fn new(
+        name: impl Into<String>,
+        invoke: impl for<'call, 'data> Fn(&'call CffiCall<'data>) -> Result<CValue, EvalError> + 'static,
+    ) -> Self {
+        CffiBinding {
+            name: name.into(),
+            invoke: Box::new(invoke),
+        }
+    }
+}
+
+/// One typed call view handed to a host wrapper. Every accessor exposes
+/// only a declared Tier1 shape; an accessor that does not match its
+/// declaration refuses typed instead of panicking, so a wrapper bug is an
+/// error at the boundary, not a host abort.
+pub struct CffiCall<'a> {
+    function: &'a CffiFunctionDecl,
+    args: &'a [CValue],
+    handles: &'a HandleTable,
+}
+
+impl CffiCall<'_> {
+    pub fn arg(&self, index: usize) -> Result<&CValue, EvalError> {
+        self.args.get(index).ok_or_else(|| argument_error(index))
+    }
+
+    pub fn i32(&self, index: usize) -> Result<i32, EvalError> {
+        match self.arg(index)? {
+            CValue::I32(value) => Ok(*value),
+            _ => Err(argument_error(index)),
+        }
+    }
+
+    pub fn u64(&self, index: usize) -> Result<u64, EvalError> {
+        match self.arg(index)? {
+            CValue::U64(value) => Ok(*value),
+            _ => Err(argument_error(index)),
+        }
+    }
+
+    pub fn f64(&self, index: usize) -> Result<f64, EvalError> {
+        match self.arg(index)? {
+            CValue::F64(value) => Ok(*value),
+            _ => Err(argument_error(index)),
+        }
+    }
+
+    pub fn bytes(&self, index: usize) -> Result<&[u8], EvalError> {
+        match self.arg(index)? {
+            CValue::ByteBuffer(bytes) => Ok(bytes),
+            _ => Err(argument_error(index)),
+        }
+    }
+
+    /// The declared `cstring` as a NUL-terminated C string. The buffer
+    /// lives for the wrapper call; the wrapper passes `as_ptr()` to its
+    /// concrete C function and never keeps it past the call.
+    pub fn c_string(&self, index: usize) -> Result<CString, EvalError> {
+        match self.arg(index)? {
+            CValue::CString(text) => CString::new(text.as_str())
+                .map_err(|_| EvalError::cffi("type", "cstring contains an interior NUL byte")),
+            _ => Err(argument_error(index)),
+        }
+    }
+
+    /// The C pointer behind a declared opaque handle, resolved through
+    /// this runtime's host-owned token table.
+    pub fn handle_ptr(&self, index: usize) -> Result<*mut c_void, EvalError> {
+        let CValue::Handle(handle) = self.arg(index)? else {
+            return Err(argument_error(index));
+        };
+        self.handles
+            .resolve(handle)
+            .map(NonNull::as_ptr)
+            .ok_or_else(|| {
+                EvalError::cffi(
+                    "ownership",
+                    format!(
+                        "opaque handle {} ({}) has no host allocation token",
+                        handle.id(),
+                        handle.kind()
+                    ),
+                )
+            })
+    }
+
+    /// Declare the owned allocation the wrapper just made. The token is
+    /// committed only after the runtime validates this result against the
+    /// declaration, and a null pointer cannot be expressed. The wrapper is
+    /// trusted for the error path: if it fails after allocating, it must
+    /// free its own half-made allocation — the runtime never saw the
+    /// pointer, so it cannot roll it back.
+    pub fn own(&self, pointer: NonNull<c_void>) -> Result<CValue, EvalError> {
+        let CffiType::OpaqueHandle(kind) = &self.function.returns else {
+            return Err(ownership_error(format!(
+                "function {:?} does not declare an opaque-handle return",
+                self.function.name
+            )));
+        };
+        if self.function.returns_ownership != CffiOwnership::Owned {
+            return Err(ownership_error(format!(
+                "function {:?} does not declare an owned return",
+                self.function.name
+            )));
+        }
+        Ok(CValue::OwnedPointer {
+            kind: kind.clone(),
+            pointer,
+        })
+    }
+}
+
+fn argument_error(index: usize) -> EvalError {
+    EvalError::cffi(
+        "type",
+        format!("host wrapper read argument {index} as a shape its declaration does not carry"),
+    )
+}
+
+/// Host-owned token table for declared opaque handles (ADR-082 decision
+/// 4). A `Value::OpaqueHandle` never carries a C pointer: the pointer is
+/// keyed by the handle's identity here, so the value layout is unchanged
+/// and a handle with no host token refuses typed instead of being guessed.
+#[derive(Default)]
+struct HandleTable {
+    tokens: RefCell<HashMap<u64, NonNull<c_void>>>,
+}
+
+impl HandleTable {
+    fn register(&self, handle: &OpaqueHandle, pointer: NonNull<c_void>) {
+        self.tokens.borrow_mut().insert(handle.id(), pointer);
+    }
+
+    fn resolve(&self, handle: &OpaqueHandle) -> Option<NonNull<c_void>> {
+        self.tokens.borrow().get(&handle.id()).copied()
+    }
+
+    fn release(&self, handle: &OpaqueHandle) {
+        self.tokens.borrow_mut().remove(&handle.id());
+    }
+}
+
+/// The installed, callable bridge: exactly one typed wrapper per declared
+/// function, the host grant ceiling fixed by [`CffiRuntime::install`], and
+/// the token table that backs declared opaque handles. Not `Send`: host
+/// wrappers are plain `Fn` values and an engine call happens on the
+/// engine's own thread.
+pub struct CffiRuntime {
+    manifest: CffiManifest,
+    installed: InstalledCffi,
+    grants: CapabilitySet,
+    bindings: BTreeMap<String, Box<NativeInvoke>>,
+    /// Function names that are another declaration's explicit release.
+    releases: BTreeSet<String>,
+    handles: HandleTable,
+}
+
+impl std::fmt::Debug for CffiRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CffiRuntime")
+            .field("library", &self.manifest.library)
+            .field("functions", &self.manifest.functions.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CffiRuntime {
+    /// Validate the manifest, gate every declared capability, and require
+    /// a typed wrapper for every declared function. Any failure installs
+    /// nothing: there is no partially bound runtime value.
+    pub fn install(
+        manifest: CffiManifest,
+        granted: &CapabilitySet,
+        bindings: Vec<CffiBinding>,
+    ) -> Result<Arc<Self>, EvalError> {
+        // Reuse the accepted install gate: validation + fail-closed grants.
+        let installed = manifest.install(granted)?;
+        let mut registered: BTreeMap<String, Box<NativeInvoke>> = BTreeMap::new();
+        for binding in bindings {
+            if !manifest.functions.iter().any(|f| f.name == binding.name) {
+                return Err(registration_error(format!(
+                    "host registered {:?}, which the manifest does not declare",
+                    binding.name
+                )));
+            }
+            if registered
+                .insert(binding.name.clone(), binding.invoke)
+                .is_some()
+            {
+                return Err(registration_error(format!(
+                    "host registered {:?} twice",
+                    binding.name
+                )));
+            }
+        }
+        if let Some(missing) = manifest
+            .functions
+            .iter()
+            .find(|function| !registered.contains_key(&function.name))
+        {
+            return Err(registration_error(format!(
+                "declared function {:?} has no typed host wrapper; refusing partial installation",
+                missing.name
+            )));
+        }
+        let releases = manifest
+            .functions
+            .iter()
+            .filter_map(|function| function.release.clone())
+            .collect();
+        Ok(Arc::new(CffiRuntime {
+            manifest,
+            installed,
+            grants: granted.clone(),
+            bindings: registered,
+            releases,
+            handles: HandleTable::default(),
+        }))
+    }
+
+    /// Install every validated binding as a function-slot native in
+    /// `env`. The runtime is already complete, so this cannot fail
+    /// half-way and cannot leave a partial binding set.
+    pub fn bind_to(self: &Arc<Self>, env: &Gc<Env>) -> InstalledCffi {
+        for function in &self.manifest.functions {
+            let runtime = Arc::clone(self);
+            let name = function.name.clone();
+            let native_name = name.clone();
+            env.set_fn(
+                native_name.clone(),
+                Value::NativeFunction(Arc::new(NativeFn::new(native_name, move |args, engine| {
+                    runtime.call(&name, args, engine)
+                }))),
+            );
+        }
+        self.installed.clone()
+    }
+
+    /// Invoke one declared binding by its Zio-visible name. The host
+    /// wrapper runs only after the declaration's capabilities are checked
+    /// against both the install ceiling and the invoking engine's grants,
+    /// and every argument crossed the boundary.
+    pub fn call(
+        &self,
+        name: &str,
+        args: &[Value],
+        engine: &dyn EvalEngine,
+    ) -> Result<Value, EvalError> {
+        let function = self
+            .manifest
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| registration_error(format!("no declared C binding named {name:?}")))?;
+        self.check_grants(function, engine)?;
+        if args.len() != function.params.len() {
+            return Err(EvalError::wrong_arg_count(
+                function.params.len(),
+                args.len(),
+            ));
+        }
+        let mut values = Vec::with_capacity(args.len());
+        for (param, value) in function.params.iter().zip(args) {
+            let converted = param.ty.from_zio(value)?;
+            if let CValue::Handle(handle) = &converted {
+                if self.handles.resolve(handle).is_none() {
+                    return Err(ownership_error(format!(
+                        "opaque handle {} ({}) has no host allocation token in this runtime",
+                        handle.id(),
+                        handle.kind()
+                    )));
+                }
+            }
+            values.push(converted);
+        }
+        let invoke = self.bindings.get(name).ok_or_else(|| {
+            registration_error(format!(
+                "declared function {name:?} has no typed host wrapper"
+            ))
+        })?;
+        // A release is consumed at invocation entry (ADR-082 decision 4):
+        // the wrapper holds the only pointer and may deallocate before any
+        // result shape is known, so the handle must never read as live once
+        // its release ran — even when the wrapper errors or returns the
+        // wrong shape. Marking it before the call also makes same-thread
+        // re-entry through Zio refuse typed instead of passing a pointer
+        // that is about to be freed. A wrapper that refuses without
+        // deallocating leaks C memory by contract; the runtime never
+        // trades that for a dangling live handle.
+        let releasing = if self.releases.contains(name) {
+            let mut releasing = Vec::new();
+            for value in &values {
+                if let CValue::Handle(handle) = value {
+                    free_handle(handle)?;
+                    releasing.push(handle.clone());
+                }
+            }
+            releasing
+        } else {
+            Vec::new()
+        };
+        let produced = invoke(&CffiCall {
+            function,
+            args: &values,
+            handles: &self.handles,
+        });
+        for handle in &releasing {
+            self.handles.release(handle);
+        }
+        let produced = self.commit_owned_return(function, produced?)?;
+        function.returns.to_zio(produced)
+    }
+
+    /// Turn a wrapper's declared owned allocation into a live handle.
+    /// The token is inserted only here, after every declaration check
+    /// passed, so a failed wrapper never leaves a half-registered token —
+    /// but the wrapper owns that error-path rollback: a pointer it
+    /// allocated and then did not return through `own` is never seen by
+    /// the runtime, so the wrapper must free it itself. An owned
+    /// declaration never accepts a pass-through handle: that would alias
+    /// an existing allocation into a second ownership claim.
+    fn commit_owned_return(
+        &self,
+        function: &CffiFunctionDecl,
+        produced: CValue,
+    ) -> Result<CValue, EvalError> {
+        if function.returns_ownership != CffiOwnership::Owned {
+            return match produced {
+                CValue::OwnedPointer { .. } => Err(ownership_error(format!(
+                    "function {:?} returned an owned pointer without an owned-return \
+                     declaration",
+                    function.name
+                ))),
+                other => Ok(other),
+            };
+        }
+        let CffiType::OpaqueHandle(declared) = &function.returns else {
+            return Err(ownership_error(format!(
+                "function {:?} declares an owned return that is not an opaque handle",
+                function.name
+            )));
+        };
+        match produced {
+            CValue::OwnedPointer { kind, pointer } => {
+                if kind != *declared {
+                    return Err(EvalError::cffi(
+                        "type",
+                        format!("owned pointer kind {kind:?} does not match declared {declared:?}"),
+                    ));
+                }
+                let handle = OpaqueHandle::new(kind);
+                self.handles.register(&handle, pointer);
+                Ok(CValue::Handle(handle))
+            }
+            CValue::Handle(_) => Err(ownership_error(format!(
+                "function {:?} declares an owned return; the host wrapper must mint it \
+                 with CffiCall::own, not pass an existing handle",
+                function.name
+            ))),
+            _ => Err(EvalError::cffi(
+                "type",
+                format!(
+                    "function {:?} returned a value that is not an owned opaque handle",
+                    function.name
+                ),
+            )),
+        }
+    }
+
+    /// The call-site capability gate (ADR-084 decision 3 shape): a
+    /// declared capability that either the install ceiling or the actual
+    /// invoking engine lacks refuses before the wrapper runs.
+    fn check_grants(
+        &self,
+        function: &CffiFunctionDecl,
+        engine: &dyn EvalEngine,
+    ) -> Result<(), EvalError> {
+        for capability in &function.capabilities {
+            if !self.grants.contains(*capability) || !engine.has_capability(*capability) {
+                return Err(EvalError::capability_denied(capability_name(*capability)));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A registered C callback entry. The owner thread is recorded at

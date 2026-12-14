@@ -1,7 +1,7 @@
 // Build-time symbol map export: runs tools/zio/export-symbol-map.zio through
-// a zio-cli binary, parses the JSON line, and writes it where the function-map
+// a zio binary, parses the JSON line, and writes it where the function-map
 // page fetches it from. The zio binary comes from --cli, ZIO_CLI, or a
-// repo-relative target/release/zio-cli.
+// repo-relative target/release/zio.
 //
 // Usage: node scripts/build-symbol-map.mjs [--cli PATH] [--out PATH]
 
@@ -21,9 +21,9 @@ function argValue(name) {
 
 const cli = argValue('--cli')
   ?? process.env.ZIO_CLI
-  ?? join(repoRoot, 'target', 'release', 'zio-cli');
+  ?? join(repoRoot, 'target', 'release', 'zio');
 if (!existsSync(cli)) {
-  console.error(`zio-cli not found at ${cli}; build it first: cargo build -p zio-cli --release`);
+  console.error(`zio not found at ${cli}; build it first: cargo build -p zio-lang --release`);
   process.exit(1);
 }
 

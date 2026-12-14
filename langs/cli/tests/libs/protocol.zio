@@ -7,7 +7,7 @@
 ;; is a first-class object, methods are invoked by explicit
 ;; protocol-dispatch, and satisfies?/is-a stay separate judgments.
 
-(defn check [label actual expected]
+(defun check (label actual expected)
   (if (= actual expected)
     (println "PASS" label)
     (println "FAIL" label "got:" actual "want:" expected)))

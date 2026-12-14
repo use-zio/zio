@@ -17,13 +17,18 @@ pub(crate) mod backend;
 pub mod framing;
 pub mod http;
 pub mod isolation;
+pub mod proc_stream;
 pub mod process;
 pub(crate) mod stdio;
+pub mod tcp;
+pub use proc_stream::{ProcLimits, ProcNet};
+pub use zio_proc::RawRead;
 
 pub use backend::backend;
 pub use http::{HttpConfig, HttpRequest, HttpResponse, Server};
 pub use isolation::ReadOnlyMount;
 pub use process::{Process, ProcessConfig, ProcessExit, ProcessRead};
+pub use tcp::{NetLimits, NetPolicy, NetRule, TcpListener, TcpNet, TcpRead, TcpSocket};
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,13 +37,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value as Json;
+use zio_core::bootstrap::base_env;
 use zio_core::context::{EvalContext, EvalEngine};
 use zio_core::error::EvalError;
 use zio_core::value::{NativeFn, Value};
 
 use crate::{HostPolicy, values};
 
-const PROCESS_HANDLE: &str = "host/process-handle";
 const HTTP_HANDLE: &str = "host/http-handle";
 
 /// Convert an evaluator response map while preserving buffer-valued bodies.
@@ -91,7 +96,7 @@ fn bind(
     name: &'static str,
     function: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
 ) {
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         name.into(),
         Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );
@@ -100,29 +105,12 @@ fn bind(
 fn buffer(bytes: Vec<u8>) -> Value {
     Value::Buffer(std::sync::Arc::new(parking_lot::Mutex::new(bytes)))
 }
-
-fn opt_i64(value: Option<i32>) -> Value {
-    match value {
-        Some(number) => Value::Integer(number as i64),
-        None => Value::Nil,
-    }
-}
-
 fn keyword_map(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     values::map(entries)
 }
 
 fn json_to_value(value: Json) -> Result<Value, EvalError> {
     values::from_json(value)
-}
-
-fn exit_map(exit: &ProcessExit) -> Value {
-    keyword_map([
-        ("success", Value::Boolean(exit.success)),
-        ("code", opt_i64(exit.code)),
-        ("signal", opt_i64(exit.signal)),
-        ("stderr", buffer(exit.stderr.clone())),
-    ])
 }
 
 fn headers_map(headers: &BTreeMap<String, String>) -> Value {
@@ -161,64 +149,6 @@ fn stdio_envelope(frame: stdio::Frame, timeout_label: &str) -> Value {
         stdio::Frame::Timeout => keyword_map([("status", Value::String(timeout_label.into()))]),
         stdio::Frame::Eof => keyword_map([("status", Value::String("eof".into()))]),
     }
-}
-
-fn process_envelope(read: ProcessRead, timeout_label: &str) -> Value {
-    match read {
-        ProcessRead::Frame(json) => {
-            let value = json_to_value(json).unwrap_or(Value::Nil);
-            keyword_map([("status", Value::String("frame".into())), ("frame", value)])
-        }
-        ProcessRead::Timeout => keyword_map([("status", Value::String(timeout_label.into()))]),
-        ProcessRead::Eof => keyword_map([("status", Value::String("eof".into()))]),
-    }
-}
-
-fn process_handle(process: Process) -> Value {
-    let state = Rc::new(RefCell::new(Some(process)));
-    Value::NativeFunction(Arc::new(NativeFn::new(PROCESS_HANDLE, move |args, _| {
-        if args.is_empty() {
-            return Err(invalid("process handle requires operation"));
-        }
-        let op = values::string(&args[0])?;
-        let mut slot = state
-            .try_borrow_mut()
-            .map_err(|_| EvalError::custom("resource-busy: process RPC is already active"))?;
-        let process = slot
-            .as_mut()
-            .ok_or_else(|| EvalError::custom("resource-closed: process"))?;
-        match op {
-            "read" => {
-                values::arity(&args, 2)?;
-                let timeout = Duration::from_millis(non_negative_ms(values::integer(&args[1])?)?);
-                let outcome = process.read(timeout)?;
-                Ok(process_envelope(outcome, "timeout"))
-            }
-            "readable" => {
-                values::arity(&args, 1)?;
-                Ok(Value::Boolean(process.readable()?))
-            }
-            "write" => {
-                values::arity(&args, 2)?;
-                let json = values::to_json(&args[1])?;
-                process.write(&json)?;
-                Ok(Value::Nil)
-            }
-            "wait" => {
-                values::arity(&args, 2)?;
-                let timeout = Duration::from_millis(non_negative_ms(values::integer(&args[1])?)?);
-                Ok(match process.wait(timeout)? {
-                    Some(exit) => exit_map(&exit),
-                    None => Value::Nil,
-                })
-            }
-            "kill" => {
-                values::arity(&args, 1)?;
-                Ok(exit_map(&process.kill()?))
-            }
-            other => Err(invalid(format!("unknown process handle action: {other}"))),
-        }
-    })))
 }
 
 fn http_handle(server: Server) -> Value {
@@ -289,6 +219,9 @@ fn call_handle(
 /// `HostPolicy` at call time, so flipping the private flags after install
 /// changes what the eval side can do without re-binding.
 pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
+    if policy.network {
+        ctx.set_async_net(TcpNet::new(policy.net.clone(), NetLimits::default()));
+    }
     // Shared so every `move` closure can read the same policy without
     // each needing its own copy. `Arc` rather than `Rc` because the
     // transport owns reader and socket threads, and the policy is read
@@ -296,81 +229,12 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     // cross that boundary would be a policy only the main thread saw.
     let policy = Arc::new(policy.clone());
 
-    // Process — gated by policy.process. Always goes through the jail;
-    // start_trusted_backend is pub(crate) and only callable by tensor.
-    {
-        let policy_1 = Arc::clone(&policy);
-        bind(ctx, "host/process-start", move |args, _| {
-            if !policy_1.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 1)?;
-            let json = values::to_json(&args[0])?;
-            let config = ProcessConfig::from_json(json, &policy_1)?;
-            let process = Process::start(&config, &policy_1)?;
-            Ok(process_handle(process))
-        });
-    }
-    // Sidecars — granted executables outside the jail (external agents).
-    // The allowlist check lives in start_sidecar, at spawn time, so a
-    // policy flipped after install cannot widen what already started.
-    {
-        let policy_sidecar = Arc::clone(&policy);
-        bind(ctx, "host/sidecar-start", move |args, _| {
-            if !policy_sidecar.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 1)?;
-            let json = values::to_json(&args[0])?;
-            let config = ProcessConfig::from_json(json, &policy_sidecar)?;
-            let process = Process::start_sidecar(&config, &policy_sidecar)?;
-            Ok(process_handle(process))
-        });
-    }
-    {
-        let policy_2 = Arc::clone(&policy);
-        bind(ctx, "host/process-read", move |args, engine| {
-            if !policy_2.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 2)?;
-            let rest = vec![args[1].clone()];
-            call_handle(&args[0], "read", &rest, engine, PROCESS_HANDLE)
-        });
-        let policy_3 = Arc::clone(&policy);
-        bind(ctx, "host/process-readable", move |args, engine| {
-            if !policy_3.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 1)?;
-            call_handle(&args[0], "readable", &[], engine, PROCESS_HANDLE)
-        });
-        let policy_4 = Arc::clone(&policy);
-        bind(ctx, "host/process-write", move |args, engine| {
-            if !policy_4.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 2)?;
-            let rest = vec![args[1].clone()];
-            call_handle(&args[0], "write", &rest, engine, PROCESS_HANDLE)
-        });
-        let policy_5 = Arc::clone(&policy);
-        bind(ctx, "host/process-wait", move |args, engine| {
-            if !policy_5.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 2)?;
-            let rest = vec![args[1].clone()];
-            call_handle(&args[0], "wait", &rest, engine, PROCESS_HANDLE)
-        });
-        let policy_6 = Arc::clone(&policy);
-        bind(ctx, "host/process-kill", move |args, engine| {
-            if !policy_6.process {
-                return Err(capability("process"));
-            }
-            values::arity(&args, 1)?;
-            call_handle(&args[0], "kill", &[], engine, PROCESS_HANDLE)
-        });
+    // Process — gated by policy.process. The streaming backend owns the
+    // jail spawn and every blocking call's thread, so the frames no
+    // longer exist and a slow child never blocks the VM thread. A config
+    // the launcher did not authorize is refused at submission.
+    if policy.process {
+        ctx.set_async_proc(ProcNet::new(Arc::clone(&policy), ProcLimits::default()));
     }
 
     // HTTP — request is gated by policy_6.network; the listener is a long-lived

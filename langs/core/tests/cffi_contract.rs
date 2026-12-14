@@ -18,13 +18,14 @@
 //!    a cross-thread callback is rejected.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::cffi::{
-    BYTE_ORDER, CffiCallback, CffiCallbackDecl, CffiFunctionDecl, CffiManifest, CffiOwnership,
-    CffiParam, CffiType, FLOAT_FORMAT, OpaqueHandle, decode_c_string, encode_c_string, free_handle,
-    invoke_c_callback,
+    BYTE_ORDER, CValue, CffiBinding, CffiCallback, CffiCallbackDecl, CffiFunctionDecl,
+    CffiManifest, CffiOwnership, CffiParam, CffiRuntime, CffiType, FLOAT_FORMAT, OpaqueHandle,
+    decode_c_string, encode_c_string, free_handle, invoke_c_callback,
 };
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
@@ -470,7 +471,7 @@ fn an_escaping_continuation_in_a_c_callback_hits_the_barrier() {
     let error = bytecode::run_source(
         &ctx,
         "c-callback-barrier",
-        "(do (def k (c-call (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
+        "(do (def k (c-call (fn () (call-cc (fn (c) c))))) (call k :late))",
     )
     .expect_err("the out-of-domain re-entry must be refused");
     let message = format!("{error}");
@@ -501,11 +502,11 @@ fn a_normal_c_callback_succeeds_and_errors_propagate() {
     );
     let ctx = callback_context(callback);
 
-    let value = bytecode::run_source(&ctx, "c-callback-normal", "(c-call (fn [x] (+ x 1)) 41)")
+    let value = bytecode::run_source(&ctx, "c-callback-normal", "(c-call (fn (x) (+ x 1)) 41)")
         .expect("a normal callback must not be refused");
     assert_eq!(value, Value::Integer(42));
 
-    let error = bytecode::run_source(&ctx, "c-callback-error", "(c-call (fn [x] (car x)) 1)")
+    let error = bytecode::run_source(&ctx, "c-callback-error", "(c-call (fn (x) (car x)) 1)")
         .expect_err("the Zio error must propagate through the callback");
     assert!(
         format!("{error}").contains("type error"),
@@ -527,4 +528,443 @@ fn a_cross_thread_c_callback_is_rejected() {
     .join()
     .expect("the probe thread must finish");
     assert_eq!(kind, "cross-thread");
+}
+
+// ── contracts 9–11: the callable typed bridge ──────────────────────
+//
+// The manifest declares the ABI, the host supplies one compiled wrapper
+// per declaration, and the runtime marshals declared Tier1 values only.
+// Pointer <-> handle ownership lives in the runtime's token table; the
+// value layout is unchanged.
+
+#[cfg(not(any(target_os = "espidf", target_arch = "wasm32")))]
+mod native {
+    use super::*;
+    use std::ffi::{c_char, c_void};
+    use std::ptr::NonNull;
+
+    // Concrete libc signatures: each wrapper below calls exactly one of
+    // these, so no function pointer is erased or reinterpreted.
+    unsafe extern "C" {
+        fn strlen(text: *const c_char) -> usize;
+        fn abs(value: i32) -> i32;
+        fn malloc(size: usize) -> *mut c_void;
+        fn free(pointer: *mut c_void);
+    }
+
+    fn manifest() -> CffiManifest {
+        let mut manifest = CffiManifest::new("libc-native");
+        manifest.functions.push(CffiFunctionDecl {
+            name: "strlen".into(),
+            symbol: "strlen".into(),
+            params: vec![param("text", CffiType::CString)],
+            returns: CffiType::U64,
+            returns_ownership: CffiOwnership::Copy,
+            release: None,
+            capabilities: vec![],
+        });
+        manifest.functions.push(CffiFunctionDecl {
+            name: "abs".into(),
+            symbol: "abs".into(),
+            params: vec![param("value", CffiType::I32)],
+            returns: CffiType::I32,
+            returns_ownership: CffiOwnership::Copy,
+            release: None,
+            capabilities: vec![],
+        });
+        manifest.functions.push(CffiFunctionDecl {
+            name: "malloc".into(),
+            symbol: "malloc".into(),
+            params: vec![param("size", CffiType::U64)],
+            returns: CffiType::OpaqueHandle("block".into()),
+            returns_ownership: CffiOwnership::Owned,
+            release: Some("free".into()),
+            capabilities: vec![],
+        });
+        manifest.functions.push(CffiFunctionDecl {
+            name: "free".into(),
+            symbol: "free".into(),
+            params: vec![CffiParam {
+                name: "block".into(),
+                ty: CffiType::OpaqueHandle("block".into()),
+                ownership: CffiOwnership::Borrowed,
+            }],
+            returns: CffiType::Void,
+            returns_ownership: CffiOwnership::Copy,
+            release: None,
+            capabilities: vec![],
+        });
+        manifest
+    }
+
+    fn runtime() -> Arc<CffiRuntime> {
+        CffiRuntime::install(
+            manifest(),
+            &CapabilitySet::empty(),
+            vec![
+                CffiBinding::new("strlen", |call| {
+                    let text = call.c_string(0)?;
+                    let length = unsafe { strlen(text.as_ptr()) };
+                    Ok(CValue::U64(length as u64))
+                }),
+                CffiBinding::new("abs", |call| Ok(CValue::I32(unsafe { abs(call.i32(0)?) }))),
+                malloc_binding(),
+                CffiBinding::new("free", |call| {
+                    unsafe { free(call.handle_ptr(0)?) };
+                    Ok(CValue::Void)
+                }),
+            ],
+        )
+        .expect("the libc manifest installs with complete typed wrappers")
+    }
+
+    /// ⑨ Real C functions run through the production `run_source`, with
+    /// native allocation/free ownership on a declared opaque handle.
+    #[test]
+    fn typed_native_bindings_run_through_the_production_vm() {
+        let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+        runtime().bind_to(&ctx.env);
+
+        assert_eq!(
+            bytecode::run_source(&ctx, "cffi-strlen", "(strlen \"hello\")").expect("strlen"),
+            Value::Integer(5)
+        );
+        assert_eq!(
+            bytecode::run_source(&ctx, "cffi-abs", "(abs -7)").expect("abs"),
+            Value::Integer(7)
+        );
+
+        let value = bytecode::run_source(&ctx, "cffi-malloc", "(malloc 8)").expect("malloc");
+        let Value::OpaqueHandle(handle) = &value else {
+            panic!("malloc must return an opaque handle: {value:?}");
+        };
+        assert_eq!(handle.kind(), "block");
+        assert!(!handle.is_freed());
+
+        // The handle crosses back into the concrete free(void*) wrapper.
+        bytecode::run_source(
+            &ctx,
+            "cffi-free",
+            "(do (def block (malloc 4)) (free block))",
+        )
+        .expect("free");
+
+        // A second release is the typed use-after-free, refused at the
+        // boundary before the wrapper runs again.
+        let error = bytecode::run_source(
+            &ctx,
+            "cffi-free-again",
+            "(do (def block (malloc 4)) (free block) (free block))",
+        )
+        .expect_err("second free");
+        assert_cffi_kind(&error, "use-after-free");
+        assert!(format!("{error}").contains("use-after-free"));
+
+        // ⑩ Cross-boundary value errors are typed at the bridge.
+        let error = bytecode::run_source(&ctx, "cffi-strlen-type", "(strlen 5)").expect_err("type");
+        assert_cffi_kind(&error, "type");
+        assert!(format!("{error}").contains("cannot cross"));
+        let error =
+            bytecode::run_source(&ctx, "cffi-abs-width", "(abs 3000000000)").expect_err("width");
+        assert_cffi_kind(&error, "type");
+        assert!(format!("{error}").contains("outside"));
+        let error =
+            bytecode::run_source(&ctx, "cffi-malloc-type", "(malloc \"eight\")").expect_err("type");
+        assert_cffi_kind(&error, "type");
+    }
+
+    fn malloc_binding() -> CffiBinding {
+        CffiBinding::new("malloc", |call| {
+            let size = usize::try_from(call.u64(0)?)
+                .map_err(|_| EvalError::cffi("type", "size does not fit usize"))?;
+            let pointer = NonNull::new(unsafe { malloc(size) })
+                .ok_or_else(|| EvalError::cffi("allocation", "malloc returned null"))?;
+            call.own(pointer)
+        })
+    }
+
+    fn failing_release_runtime() -> Arc<CffiRuntime> {
+        let mut manifest = CffiManifest::new("libc-release-error");
+        manifest.functions.push(CffiFunctionDecl {
+            name: "malloc".into(),
+            symbol: "malloc".into(),
+            params: vec![param("size", CffiType::U64)],
+            returns: CffiType::OpaqueHandle("block".into()),
+            returns_ownership: CffiOwnership::Owned,
+            release: Some("discard".into()),
+            capabilities: vec![],
+        });
+        manifest.functions.push(CffiFunctionDecl {
+            name: "discard".into(),
+            symbol: "discard".into(),
+            params: vec![CffiParam {
+                name: "block".into(),
+                ty: CffiType::OpaqueHandle("block".into()),
+                ownership: CffiOwnership::Borrowed,
+            }],
+            returns: CffiType::Void,
+            returns_ownership: CffiOwnership::Copy,
+            release: None,
+            capabilities: vec![],
+        });
+        CffiRuntime::install(
+            manifest,
+            &CapabilitySet::empty(),
+            vec![
+                malloc_binding(),
+                CffiBinding::new("discard", |call| {
+                    unsafe { free(call.handle_ptr(0)?) };
+                    Err(EvalError::cffi(
+                        "allocation",
+                        "release failed after freeing",
+                    ))
+                }),
+            ],
+        )
+        .expect("the failing-release manifest installs")
+    }
+
+    /// ⑭ A release consumes its handle at invocation entry: even a release
+    /// wrapper that deallocates and then errors must not leave a live token
+    /// for the freed pointer.
+    #[test]
+    fn a_failed_release_never_leaves_a_live_dangling_handle() {
+        let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+        failing_release_runtime().bind_to(&ctx.env);
+
+        let error = bytecode::run_source(
+            &ctx,
+            "cffi-release-error",
+            "(do (def block (malloc 4)) (try (discard block) (catch any nil)) (discard block))",
+        )
+        .expect_err("the second discard must be refused");
+        assert_cffi_kind(&error, "use-after-free");
+    }
+}
+
+fn gated_manifest() -> CffiManifest {
+    let mut manifest = CffiManifest::new("gated");
+    manifest.functions.push(CffiFunctionDecl {
+        name: "fetch".into(),
+        symbol: "gated_fetch".into(),
+        params: vec![],
+        returns: CffiType::I32,
+        returns_ownership: CffiOwnership::Copy,
+        release: None,
+        capabilities: vec![Capability::Network],
+    });
+    manifest
+}
+
+/// ⑪ The call-site gate reads the actual invoking engine: a zero-grant
+/// context is refused before the C wrapper runs, a context holding the
+/// grant calls through, and install itself stays fail-closed.
+#[test]
+fn an_ungranted_context_refuses_before_the_c_wrapper_runs() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let runtime = CffiRuntime::install(
+        gated_manifest(),
+        &CapabilitySet::with(Capability::Network),
+        vec![CffiBinding::new("fetch", move |_call| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(CValue::I32(200))
+        })],
+    )
+    .expect("the granted manifest installs");
+
+    let denied_ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    runtime.bind_to(&denied_ctx.env);
+    let error = bytecode::run_source(&denied_ctx, "cffi-denied", "(fetch)")
+        .expect_err("an ungranted context must refuse");
+    assert!(
+        matches!(error, EvalError::CapabilityDenied { .. }),
+        "the refusal must be the typed capability variant: {error:?}"
+    );
+    assert!(format!("{error}").contains("capability-denied: Network"));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the C wrapper must not run in a context without the grant"
+    );
+
+    // The same installed runtime serves a context that does hold the bit.
+    let granted_ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    granted_ctx.set_capabilities(CapabilitySet::with(Capability::Network));
+    runtime.bind_to(&granted_ctx.env);
+    assert_eq!(
+        bytecode::run_source(&granted_ctx, "cffi-granted", "(fetch)").expect("granted call"),
+        Value::Integer(200)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let error = CffiRuntime::install(
+        gated_manifest(),
+        &CapabilitySet::empty(),
+        vec![CffiBinding::new("fetch", move |_call| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(CValue::I32(0))
+        })],
+    )
+    .expect_err("an ungranted manifest installs nothing");
+    assert!(matches!(error, EvalError::CapabilityDenied { .. }));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// ⑫ Incomplete registration refuses the whole runtime; a declaration
+/// name that would escape generated source never reaches the generator.
+#[test]
+fn incomplete_registration_and_unsafe_names_install_nothing() {
+    let granted = CapabilitySet::with(Capability::FileRead);
+    let manifest = sample_manifest();
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+
+    let error = CffiRuntime::install(
+        manifest.clone(),
+        &granted,
+        vec![
+            CffiBinding::new("add", |_call| Ok(CValue::I32(0))),
+            CffiBinding::new("greet", |_call| Ok(CValue::I32(0))),
+            CffiBinding::new("open-db", |_call| Ok(CValue::Void)),
+            // close-db is declared but unregistered.
+        ],
+    )
+    .expect_err("a partial registration must refuse the whole install");
+    assert_cffi_kind(&error, "registration");
+    assert!(format!("{error}").contains("no typed host wrapper"));
+    assert!(
+        ctx.env.get_fn("add").is_none(),
+        "a refused install binds nothing"
+    );
+
+    let complete = |extra: bool| {
+        let mut bindings = vec![
+            CffiBinding::new("add", |_call| Ok(CValue::I32(0))),
+            CffiBinding::new("greet", |_call| Ok(CValue::I32(0))),
+            CffiBinding::new("open-db", |_call| Ok(CValue::Void)),
+            CffiBinding::new("close-db", |_call| Ok(CValue::Void)),
+        ];
+        if extra {
+            bindings.push(CffiBinding::new("not-declared", |_call| Ok(CValue::Void)));
+        }
+        bindings
+    };
+    let error = CffiRuntime::install(manifest.clone(), &granted, complete(true))
+        .expect_err("an undeclared registration must refuse");
+    assert_cffi_kind(&error, "registration");
+    assert!(format!("{error}").contains("does not declare"));
+    assert!(ctx.env.get_fn("add").is_none());
+    // Sanity: the same manifest with exactly its declared wrappers installs.
+    CffiRuntime::install(manifest, &granted, complete(false)).expect("complete registration");
+
+    let mut injected = CffiManifest::new("inject");
+    injected.functions.push(CffiFunctionDecl {
+        name: "evil".into(),
+        symbol: "x); system(\"id\"); //".into(),
+        params: vec![],
+        returns: CffiType::Void,
+        returns_ownership: CffiOwnership::Copy,
+        release: None,
+        capabilities: vec![],
+    });
+    let error = injected
+        .generate()
+        .expect_err("a C symbol that closes the statement must be refused");
+    assert_cffi_kind(&error, "manifest");
+    assert!(format!("{error}").contains("identifier"));
+
+    let mut injected = CffiManifest::new("inject");
+    injected.functions.push(CffiFunctionDecl {
+        name: "ok".into(),
+        symbol: "ok".into(),
+        params: vec![param("a) ; system(1", CffiType::I32)],
+        returns: CffiType::Void,
+        returns_ownership: CffiOwnership::Copy,
+        release: None,
+        capabilities: vec![],
+    });
+    let error = injected
+        .generate()
+        .expect_err("a parameter name that closes the statement must be refused");
+    assert_cffi_kind(&error, "manifest");
+
+    let mut injected = CffiManifest::new("inject");
+    injected.callbacks.push(CffiCallbackDecl {
+        name: "tick); /*".into(),
+        params: vec![],
+        returns: CffiType::Void,
+        cross_thread: false,
+    });
+    let error = injected
+        .generate()
+        .expect_err("a callback name that closes the typedef must be refused");
+    assert_cffi_kind(&error, "manifest");
+
+    let injected = CffiManifest::new("lib */ int main(void) { return 0; }");
+    let error = injected
+        .generate()
+        .expect_err("a library name that closes the header comment must be refused");
+    assert_cffi_kind(&error, "manifest");
+}
+
+/// ⑬ A handle kind has exactly one deallocator, and the declared release
+/// must free the kind its owner returns.
+#[test]
+fn a_handle_kind_has_one_deallocator() {
+    let owned = |name: &str, symbol: &str, kind: &str, release: &str| CffiFunctionDecl {
+        name: name.into(),
+        symbol: symbol.into(),
+        params: vec![],
+        returns: CffiType::OpaqueHandle(kind.into()),
+        returns_ownership: CffiOwnership::Owned,
+        release: Some(release.into()),
+        capabilities: vec![],
+    };
+    let free = |name: &str, symbol: &str, kind: &str| CffiFunctionDecl {
+        name: name.into(),
+        symbol: symbol.into(),
+        params: vec![CffiParam {
+            name: "object".into(),
+            ty: CffiType::OpaqueHandle(kind.into()),
+            ownership: CffiOwnership::Borrowed,
+        }],
+        returns: CffiType::Void,
+        returns_ownership: CffiOwnership::Copy,
+        release: None,
+        capabilities: vec![],
+    };
+
+    let mut manifest = CffiManifest::new("pair");
+    manifest
+        .functions
+        .push(owned("open-a", "pair_open_a", "db", "close-a"));
+    manifest
+        .functions
+        .push(owned("open-b", "pair_open_b", "db", "close-b"));
+    manifest
+        .functions
+        .push(free("close-a", "pair_close_a", "db"));
+    manifest
+        .functions
+        .push(free("close-b", "pair_close_b", "db"));
+    let error = manifest
+        .validate()
+        .expect_err("two deallocators for one kind must be refused");
+    assert_cffi_kind(&error, "ownership");
+    assert!(format!("{error}").contains("exactly one deallocator"));
+
+    let mut manifest = CffiManifest::new("pair");
+    manifest
+        .functions
+        .push(owned("open-file", "pair_open_file", "file", "close-db"));
+    manifest
+        .functions
+        .push(free("close-db", "pair_close_db", "db"));
+    let error = manifest
+        .validate()
+        .expect_err("a release that frees another kind must be refused");
+    assert_cffi_kind(&error, "ownership");
+    assert!(format!("{error}").contains("owns kind"));
 }

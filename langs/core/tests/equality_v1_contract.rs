@@ -84,13 +84,13 @@ fn eq_is_reflexive_on_every_identity_bearing_value() {
     // A clone shares the handle: lists, vectors and sets are Arc
     // handles, so the same binding is eq? to itself.
     faces_display("(do (def v [1 2]) (eq? v v))", "true");
-    faces_display("(do (def s #{1 2}) (eq? s s))", "true");
+    faces_display("(do (def s #(1 2)) (eq? s s))", "true");
     // Strings are not interned (R-VAL-07): distinct copies, even of the
     // same text, are never eq?.
     faces_display("(eq? \"ab\" \"ab\")", "false");
     // Independently built collections are distinct values.
     faces_display(
-        "(list (eq? [1 2] [1 2]) (eq? #{1} #{1}) (eq? {:a 1} {:a 1}))",
+        "(list (eq? [1 2] [1 2]) (eq? #(1) #(1)) (eq? {:a 1} {:a 1}))",
         "(false false false)",
     );
 }
@@ -160,12 +160,12 @@ fn map_and_set_keys_obey_the_same_equality() {
     // The signed zeros are one key (the Hash folds the sign away).
     faces_display("(get {0.0 :plus} -0.0)", ":plus");
     faces_display("(count {0.0 :a -0.0 :b})", "1");
-    faces_display("(contains? #{0.0} -0.0)", "true");
-    faces_display("(count (conj #{0.0} -0.0))", "1");
+    faces_display("(contains? #(0.0) -0.0)", "true");
+    faces_display("(count (conj #(0.0) -0.0))", "1");
     // A NaN is its own key: the same bit pattern hits, any other value
     // does not.
     faces_display("(get {#f(nan) :nan} #f(nan))", ":nan");
-    faces_display("(count (conj #{#f(nan)} 1))", "2");
+    faces_display("(count (conj #(#f(nan)) 1))", "2");
     // Exact and float never share a key.
     faces_display(
         "(list (get {1 :int} 1.0 nil) (get {1.0 :float} 1 nil))",

@@ -14,7 +14,7 @@
 //! whole bounded by a deadline.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value as Json;
@@ -97,15 +97,25 @@ pub(crate) struct Sidecar {
 }
 
 impl Sidecar {
-    /// Spawn `python -I -u bridge.py [args...]`. The working directory is
-    /// the bridge script's own directory; the environment is empty except
-    /// for the launcher's grant. `-I` keeps the repository's modules and
-    /// user startup files out of the interpreter; `-u` keeps replies from
-    /// sitting in a stdout buffer. The process-group, rlimit, deadline
-    /// and kill discipline come from `zio-proc`.
+    /// Spawn `python -I -u bridge.py [--site-dir DIR]… [args…]`. The
+    /// working directory is the bridge script's own directory; the
+    /// environment is empty except for the launcher's grant. `-I` keeps the
+    /// repository's modules, `PYTHONPATH` and user startup files out of the
+    /// interpreter; `-u` keeps replies from sitting in a stdout buffer. The
+    /// process-group, rlimit, deadline and kill discipline come from
+    /// `zio-proc`.
+    ///
+    /// A non-empty `site_dirs` is *package mode*: `-S` drops the
+    /// interpreter's own site-packages as well, so the launcher's roots are
+    /// the whole path a third-party package can come from — a pinned
+    /// package resolves to the pinned bytes instead of whatever the host
+    /// happens to have installed. This is reproducibility for a trusted
+    /// package, **not** a sandbox: the interpreter keeps the host's OS
+    /// privileges, and `-S` removes an import source, not a capability.
     pub(crate) fn spawn(
         python: &Path,
         bridge: &Path,
+        site_dirs: &[PathBuf],
         argv: &[String],
         environment: &BTreeMap<String, String>,
         max_frame_bytes: usize,
@@ -128,8 +138,16 @@ impl Sidecar {
                 bridge.display()
             )));
         }
-        let mut arguments = vec!["-I".into(), "-u".into()];
+        let mut arguments: Vec<String> = if site_dirs.is_empty() {
+            vec!["-I".into(), "-u".into()]
+        } else {
+            vec!["-I".into(), "-S".into(), "-u".into()]
+        };
         arguments.push(bridge.to_string_lossy().into_owned());
+        for dir in site_dirs {
+            arguments.push("--site-dir".into());
+            arguments.push(dir.to_string_lossy().into_owned());
+        }
         arguments.extend(argv.iter().cloned());
         let config = BoundedSpawnConfig {
             executable: python.to_path_buf(),

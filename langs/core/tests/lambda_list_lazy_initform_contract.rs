@@ -43,7 +43,7 @@ fn later_initforms_can_read_earlier_parameters() {
 #[test]
 fn initform_lowering_is_hygienic_under_get_and_count_shadowing() {
     assert_both(
-        "(let [get 0 count 1] ((fn (x &optional (y 9) &key (z 12)) (+ x y z)) 2))",
+        "(let ((get 0) (count 1)) ((fn (x &optional (y 9) &key (z 12)) (+ x y z)) 2))",
         "Integer(23)",
     );
 }

@@ -74,19 +74,9 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(def name value) — 在当前作用域定义（或重定义）name 并返回 value。",
     },
     SpecialFormInfo {
-        name: "defn",
-        signature: "name params body...",
-        doc: "(defn name params body...) — 在值命名空间定义函数并返回函数值。params 是向量形状（支持 & rest 与解构）；也支持多 arity 子句 (defn f ([x] …) ([x y] …))。",
-    },
-    SpecialFormInfo {
         name: "defun",
         signature: "name params body...",
-        doc: "(defun name params body...) — 在函数命名空间定义函数（Lisp-2，ADR-044）：头位置调用走函数槽，用 #'name 或 (function name) 读取。params 接受向量形状与 CL 括号 lambda 表（&optional/&rest/&key）。",
-    },
-    SpecialFormInfo {
-        name: "lambda",
-        signature: "params body...",
-        doc: "(lambda params body...) — fn 的 CL 风格永久别名（ADR-044 L1 增补注）：三态参数与 fn 一致（向量、case-lambda 子句、括号 lambda-list），头位调用、#'(lambda ...) 与 (function (lambda ...)) 均可。",
+        doc: "(defun name params body...) — 在函数命名空间定义函数（Lisp-2，ADR-044）：头位置调用走函数槽，用 #'name 或 (function name) 读取。params 是括号参数表（ADR-096 S3）：必需模式、&optional/&rest/&key；也接受多分支形制 (defun f ((x) …) ((x y) …))（ADR-097 A1，分支内禁 &optional/&key）。",
     },
     SpecialFormInfo {
         name: "values",
@@ -116,12 +106,12 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "flet",
         signature: "specs body...",
-        doc: "(flet specs body...) — 先建立函数槽局部绑定再求值 body，specs 形如 ((name params body...)...)；flet 闭包捕获外层作用域，体内对兄弟或自身的头调用不在这里解析。",
+        doc: "(flet specs body...) — 先建立函数槽局部绑定再求值 body，specs 形如 ((name (params) body...)...)（参数表为括号表，也可多分支）；flet 闭包捕获外层作用域，体内对兄弟或自身的头调用不在这里解析。",
     },
     SpecialFormInfo {
         name: "labels",
         signature: "specs body...",
-        doc: "(labels specs body...) — 同 flet，但闭包捕获 labels 作用域本身，自身与互相递归的头调用在调用时经该作用域的函数槽解析。",
+        doc: "(labels specs body...) — 同 flet（参数表与多分支同形），但闭包捕获 labels 作用域本身，自身与互相递归的头调用在调用时经该作用域的函数槽解析。",
     },
     SpecialFormInfo {
         name: "defvar",
@@ -151,7 +141,7 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "function",
         signature: "x",
-        doc: "(function x) — 函数命名空间读取（读作 #'x）：按函数槽链、值槽回退、限定模块、引擎根的顺序解析；x 为 (fn …) 形式时求值该 lambda。所有未命中读作 symbol not found。",
+        doc: "(function x) — 函数命名空间读取（读作 #'x）：按函数槽链、值槽回退、限定模块、引擎根的顺序解析；x 为 (fn …) 形式时求值该函数。所有未命中读作 symbol not found。",
     },
     SpecialFormInfo {
         name: "if",
@@ -166,22 +156,22 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "fn",
         signature: "params body...",
-        doc: "(fn params body...) — 匿名函数：params 是向量形状，支持 & rest 与解构；也接受多 arity 子句 (fn ([x] …) ([x y] …))；空体返回 nil。",
+        doc: "(fn params body...) — 匿名函数：params 是括号参数表（ADR-096 S3，支持 &optional/&rest/&key 与解构）；也接受多分支形制 (fn (() …) ((x) …))（ADR-097 A1）；空体返回 nil。",
     },
     SpecialFormInfo {
         name: "let",
         signature: "bindings body...",
-        doc: "(let bindings body...) — 词法绑定并求值 body：bindings 形如 [name init ...]，按顺序建立，前面的绑定对后面的 init 可见；支持解构模式；body 非空。",
+        doc: "(let bindings body...) — 词法绑定并求值 body：bindings 是成对绑定 ((name init) ...)（ADR-096 S5），所有 init 在外层环境求值、绑定同时建立（并行）；支持解构模式；body 非空。",
     },
     SpecialFormInfo {
         name: "let*",
         signature: "bindings body...",
-        doc: "(let* bindings body...) — let 的显式别名：两种拼法都是顺序绑定语义（Scheme 的并行 let 不是这里的形状）。",
+        doc: "(let* bindings body...) — 同 let 的成对绑定形状，但顺序建立：每个 init 看见在它之前的绑定。",
     },
     SpecialFormInfo {
         name: "loop",
         signature: "bindings body",
-        doc: "(loop bindings body) — 以 bindings 的初值迭代，body 必须是单个表达式；体内 (recur new-args...) 用新值重绑参数继续循环。",
+        doc: "(loop bindings body) — 以成对绑定 ((name init) ...) 的初值迭代，body 必须是单个表达式；体内 (recur new-args...) 用新值重绑参数继续循环。",
     },
     SpecialFormInfo {
         name: "recur",
@@ -216,17 +206,17 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "module",
         signature: "name export-clause? body...",
-        doc: "(module name export-clause? body...) — 定义并注册模块：name 是点分 keyword/symbol；可选 (:export [syms]) 子句，体内 (export ...) 也可声明导出；返回 body 最后的值。定义期间 require 自身是循环错误。",
+        doc: "(module name (require …)? (export …)?) — ADR-098 唯一模块头：可导入源文件的第一形式必须且只能是这一个字面头，其后同级顶层 form 直到 EOF 是模块体；name 是 `/` 路径（`app/server`）；require/export 子句按需出现；包裹式、第二头、嵌套与宏生成头一律拒绝。",
     },
     SpecialFormInfo {
         name: "require",
         signature: "name options...",
-        doc: "(require name options...) — 加载模块并可导入：:as alias 建立前缀别名，:refer [syms] 选择性导入；也接受 '[name :as a :refer [x]] 规格糖；导入与既有 owned 绑定冲突是类型化错误。",
+        doc: "(require name options...) — 只在模块头声明依赖（ADR-098）；脚本/REPL 顶层 require 合法但不构成模块。:as alias 建立前缀别名，:refer [syms] 选择性导入；也接受 '[name :as a :refer [x]] 规格糖；导入与既有 owned 绑定冲突是类型化错误。",
     },
     SpecialFormInfo {
         name: "export",
         signature: "names...",
-        doc: "(export names...) — 在模块体内声明导出符号，追加到当前定义中模块的导出表；也接受列表/向量形状 (export [a b])。",
+        doc: "(export names...) — 只在模块头声明导出面（ADR-098），默认私有，只导出自有绑定；也接受列表/向量形状 (export [a b])。",
     },
     SpecialFormInfo {
         name: "defclass",
@@ -346,7 +336,7 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "handler",
         signature: "clauses...",
-        doc: "(handler clause...) — 构造一等处理器值（ADR-088 §1）：构造时依书写序在构造点词法环境求值各 op-expr 一次，记录子句闭包；结果为单 thunk 闭包，(with-handler h thunk) 或 (funcall h thunk) 安装并调用，可复用。子句形如 (op-expr params body...)，局部函数槽 resume 恢复，#'resume 取一等续体句柄；&result/&else 元子句与 (handle ...) 共用同一子句面与分派语义。仅指令 VM 支持，AST 求值器拒绝。",
+        doc: "(handler clause...) — 构造一等处理器值（ADR-088 §1）：构造时依书写序在构造点词法环境求值各 op-expr 一次，记录子句闭包；结果为单 thunk 闭包，(with-handler h thunk) 或 (call h thunk) 安装并调用，可复用。子句形如 (op-expr params body...)，局部函数槽 resume 恢复，#'resume 取一等续体句柄；&result/&else 元子句与 (handle ...) 共用同一子句面与分派语义。仅指令 VM 支持，AST 求值器拒绝。",
     },
     SpecialFormInfo {
         name: "defassembly",
@@ -547,11 +537,15 @@ fn describe_named(engine: &dyn EvalEngine, name: &str) -> Result<HashMap<Value, 
     Ok(not_found_description(name))
 }
 
+/// R-MOD-13 v1: a `/`-path and a dotted name are the same module
+/// identity, so the query service splits through the module resolver's
+/// own `module_path_segments` — `:loadmod/helper` and `:loadmod.helper`
+/// address the same module.
 fn module_parts_from(name: &str) -> Result<Vec<String>, EvalError> {
     if name.is_empty() {
         return Err(EvalError::invalid_form("module name cannot be empty"));
     }
-    Ok(name.split('.').map(str::to_string).collect())
+    Ok(crate::module::module_path_segments(name))
 }
 
 fn module_parts(arg: &Value) -> Result<Vec<String>, EvalError> {

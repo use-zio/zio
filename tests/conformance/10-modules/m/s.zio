@@ -1,0 +1,6 @@
+(module m/s (export [count]))
+(defun count (x) 7)
+(count '(a b))
+
+;; 夹具直接执行时回显末形式的值；nil 让夹具自身无输出。
+nil

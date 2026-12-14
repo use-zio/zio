@@ -48,7 +48,7 @@ fn assert_text(value: &Value, needle: &str) {
 fn signal_matched_class_clause_delivers_the_instance() {
     let value = vm_value(
         "(do (defclass NetErr (Condition) ()) \
-             (let [c (make-instance 'NetErr)] \
+             (let ((c (make-instance 'NetErr))) \
                (handle (signal c) \
                  (NetErr (e) (eq? e c)))))",
     );
@@ -157,7 +157,7 @@ fn error_matched_clause_cannot_resume_via_funcall() {
         "cond.zio",
         "(do (defclass Boom (Error) ()) \
              (handle (error (make-instance 'Boom)) \
-               (Boom (e) (funcall #'resume :oops))))",
+               (Boom (e) (call #'resume :oops))))",
     )
     .unwrap_err();
     assert!(error.contains("effect-cannot-resume"), "{error}");
@@ -203,7 +203,7 @@ fn error_resume_handle_fetched_but_unused_is_silent() {
 fn error_decline_and_refusal_keep_the_exit_contract() {
     let value = vm_value(
         "(do (defclass Boom (Error) ()) \
-             (let [trace (make-cell [])] \
+             (let ((trace (make-cell []))) \
                [ (unwind-protect \
                     (handle (error (make-instance 'Boom)) \
                       (Boom (e) :declined)) \
@@ -251,7 +251,7 @@ fn error_through_else_is_matched_and_abortive() {
 fn abortive_error_in_an_inner_clause_reaches_the_outer_class_clause() {
     let value = vm_value(
         "(do (defclass WriteDenied (Error) ((path :required true))) \
-             (defun helper [x] (list :helper-ran x)) \
+             (defun helper (x) (list :helper-ran x)) \
              (handle \
                (handle (perform :open) \
                  (:on :open () k \
@@ -281,7 +281,7 @@ fn error_entry_admission_is_the_kernel_error_root() {
     assert!(error.contains("invalid-error-condition"), "{error}");
     let value = vm_value(
         "(do (defclass Boom (Error) ()) \
-             (let [b (make-instance 'Boom)] \
+             (let ((b (make-instance 'Boom))) \
                (handle (error b) (Boom (e) (eq? e b)))))",
     );
     assert!(matches!(value, Value::Boolean(true)), "{value:?}");
@@ -296,7 +296,7 @@ fn error_entry_admission_is_the_kernel_error_root() {
 fn error_unmatched_propagates_the_original_instance() {
     let value = vm_value(
         "(do (defclass Boom (Error) ()) \
-             (let [b (make-instance 'Boom)] \
+             (let ((b (make-instance 'Boom))) \
                (try (error b) \
                  (catch error e (eq? (get e :condition) b)))))",
     );
@@ -358,7 +358,7 @@ fn legacy_symbol_conditions_unchanged() {
     let value = zio_core::bootstrap::eval_source(
         &ctx,
         "cond.zio",
-        "(defn read-failure-source [] (error! 'read-failure \"down\"))\n\
+        "(defun read-failure-source () (error! 'read-failure \"down\"))\n\
          (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))\n\
            (restart-case (read-failure-source) (use-fallback (c) :handled)))",
     )
@@ -367,7 +367,7 @@ fn legacy_symbol_conditions_unchanged() {
     let value = zio_core::bootstrap::eval_source(
         &ctx,
         "cond.zio",
-        "(defn tick-source [] (signal-condition! 'tick :loud))\n\
+        "(defun tick-source () (signal-condition! 'tick :loud))\n\
          (with-handlers ((tick (fn (c) (invoke-restart 'note-tick c))))\n\
            (restart-case (tick-source) (note-tick (c) :ticked)))",
     )
@@ -404,7 +404,7 @@ fn same_family_non_error_class_is_not_an_error_condition() {
 fn public_handles_effect_name_shares_the_native() {
     let value = vm_value(
         "(do (defclass Info (Condition) ()) \
-             (let [c (make-instance 'Info)] \
+             (let ((c (make-instance 'Info))) \
                [(handle (handles-effect? :probe) (:on :probe [] k :unused)) \
                 (handle (handles-effect? c) (Info (e) :unused)) \
                 (handle (%handles-effect? c) (Info (e) :unused))]))",
@@ -426,8 +426,8 @@ fn perform_request_mode_is_carried_not_inferred() {
     // request, it is not inferred from the op's kernel Error ancestry.
     let value = vm_value(
         "(do (defclass Boom (Error) ()) \
-             (let [b (make-instance 'Boom)] \
-               (handle (funcall #'perform b) \
+             (let ((b (make-instance 'Boom))) \
+               (handle (call #'perform b) \
                  (Boom (e) (resume :resumed-from-slot)))))",
     );
     assert_text(&value, "resumed-from-slot");
@@ -508,7 +508,7 @@ fn ast_face_class_catch_binds_the_original_instance() {
         &ctx,
         "cond.zio",
         "(do (defclass Boom (Error) ()) \
-           (let [i (make-instance 'Boom)] \
+           (let ((i (make-instance 'Boom))) \
              (try (error i) (catch Boom e (eq? e i)))))",
     )
     .expect("the AST face must catch the instance by class");

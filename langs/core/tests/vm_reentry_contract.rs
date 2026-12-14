@@ -59,13 +59,13 @@ fn eval_runs_vm_only_handler_and_call_cc() {
     // the Value model carries.
     let value = vm_value(
         "eval-vm-handler",
-        "(with-handler (eval '(handler (:ping [] :pong))) (fn [] (perform :ping)))",
+        "(with-handler (eval '(handler (:ping [] :pong))) (fn () (perform :ping)))",
     );
     assert!(
         matches!(&value, Value::Keyword(k) if k == "pong"),
         "the eval'd handler value must install and serve the perform, got {value}"
     );
-    let value = vm_value("eval-vm-callcc", "(eval '(call-cc (fn [k] 42)))");
+    let value = vm_value("eval-vm-callcc", "(eval '(call-cc (fn (k) 42)))");
     assert_eq!(value.to_string(), "42");
 }
 
@@ -76,7 +76,7 @@ fn eval_defs_land_in_the_ambient_environment() {
     // lexical binding is NOT visible).
     let value = vm_value("eval-def", "(def x 41)\n(eval '(def y (+ x 1)))\ny");
     assert_eq!(value.to_string(), "42");
-    let value = vm_value("eval-global", "(def g 1)\n(let [g 100] (eval 'g))");
+    let value = vm_value("eval-global", "(def g 1)\n(let ((g 100)) (eval 'g))");
     assert_eq!(value.to_string(), "1");
 }
 
@@ -93,7 +93,7 @@ fn nested_load_runs_vm_only_mechanism() {
         .write_file_bytes(
             "/vm_only_unit.zio",
             b"(def h (handler (:ping () :pong)))\n\
-              (with-handler h (fn [] (perform :ping)))\n",
+              (with-handler h (fn () (perform :ping)))\n",
         )
         .expect("seed workspace file");
     let s = Session::new(
@@ -119,7 +119,7 @@ fn quoted_where_predicate_form_evaluates_on_the_vm() {
     // `dynamic-wind` is VM-only; a quoted `Where` predicate form is
     // interpreted structurally and its predicate position evaluates at
     // judgment time — on the compiled reentry, never the AST evaluator.
-    let predicate = "(fn [n] (dynamic-wind (fn [] nil) (fn [] (> n 2)) (fn [] nil)))";
+    let predicate = "(fn (n) (dynamic-wind (fn () nil) (fn () (> n 2)) (fn () nil)))";
     let value = vm_value(
         "where-vm",
         &format!("(type? 3 '(Where Integer {predicate}))"),
@@ -199,7 +199,7 @@ fn load_on_the_bootstrap_face_still_resolves_siblings() {
     std::fs::create_dir_all(&dir).expect("create fixture dir");
     std::fs::write(
         dir.join("outer.zio"),
-        "(load \"inner.zio\")\n(defn tagged [] vector--tag)\n",
+        "(load \"inner.zio\")\n(defun tagged () vector--tag)\n",
     )
     .expect("write outer");
     std::fs::write(dir.join("inner.zio"), "(def vector--tag \"sibling\")\n").expect("write inner");
@@ -267,7 +267,7 @@ fn nested_eval_recursion_charges_the_user_depth_ceiling() {
     let ok = plain
         .eval(
             "plain-depth",
-            "(defn walk [n] (if (= n 0) :ok (walk (- n 1)))) (walk 6)",
+            "(defun walk (n) (if (= n 0) :ok (walk (- n 1)))) (walk 6)",
         )
         .error;
     assert!(ok.is_none(), "plain recursion must fit: {ok:?}");
@@ -276,7 +276,7 @@ fn nested_eval_recursion_charges_the_user_depth_ceiling() {
     let error = nested
         .eval(
             "eval-depth",
-            "(defn nest [n] (if (= n 0) :ok (eval (list 'nest (- n 1))))) (nest 100)",
+            "(defun nest (n) (if (= n 0) :ok (eval (list 'nest (- n 1))))) (nest 100)",
         )
         .error
         .unwrap_or_else(|| panic!("nested eval recursion must charge the user depth ceiling"));
@@ -291,9 +291,9 @@ fn nested_eval_leaves_the_depth_counter_balanced() {
     let s = session_with_depth(10_000);
     let r = s.eval(
         "eval-balance",
-        "(defn nest [n] (if (= n 0) :ok (eval (list 'nest (- n 1)))))\n\
+        "(defun nest (n) (if (= n 0) :ok (eval (list 'nest (- n 1)))))\n\
          (nest 3)\n\
-         (defn spin [n acc] (if (= n 0) acc (spin (- n 1) (+ acc 1))))\n\
+         (defun spin (n acc) (if (= n 0) acc (spin (- n 1) (+ acc 1))))\n\
          (spin 500 0)",
     );
     if let Some(error) = r.error {
@@ -332,7 +332,7 @@ fn nested_load_leaves_the_depth_counter_balanced() {
     let r = s.eval(
         "load-balance",
         "(def total (load \"/outer_unit.zio\"))\n\
-         (defn spin [n acc] (if (= n 0) acc (spin (- n 1) (+ acc 1))))\n\
+         (defun spin (n acc) (if (= n 0) acc (spin (- n 1) (+ acc 1))))\n\
          (spin 500 0)",
     );
     if let Some(error) = r.error {

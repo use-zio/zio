@@ -219,7 +219,7 @@ impl Engine {
                 .ok_or_else(|| BlockFailure::compile("block handle is not a JS function"))?;
             let mut call_args = rquickjs::function::Args::new(ctx.clone(), args.len());
             for arg in args {
-                let value = arg.to_js(ctx).map_err(|error| {
+                let value = arg.to_js_in(ctx, self).map_err(|error| {
                     BlockFailure::compile(format!("js argument refused: {error}"))
                 })?;
                 call_args.push_arg(value).map_err(|error| {

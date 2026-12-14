@@ -60,7 +60,7 @@ fn let_binding_value_with_three_variable_loop_keeps_subsequent_body() {
     let (ctx, _io) = context();
     assert_faces_value(
         &ctx,
-        "(let* [x (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o)))] [x 9])",
+        "(let* ((x (loop ((i 0) (a 0) (o 0)) (if (< i 0) (recur (+ i 1) a o) (+ a o))))) [x 9])",
         "[0 9]",
     );
 }
@@ -71,12 +71,12 @@ fn let_binding_value_with_four_and_five_variable_loop_keeps_subsequent_body() {
     let (ctx, _io) = context();
     assert_faces_value(
         &ctx,
-        "(let* [x (loop [i 0 a 0 o 0 p 0] (if (< i 0) (recur (+ i 1) a o p) (+ a o)))] [x 9])",
+        "(let* ((x (loop ((i 0) (a 0) (o 0) (p 0)) (if (< i 0) (recur (+ i 1) a o p) (+ a o))))) [x 9])",
         "[0 9]",
     );
     assert_faces_value(
         &ctx,
-        "(let* [x (loop [i 0 a 0 o 0 p 0 q 0] (if (< i 0) (recur (+ i 1) a o p q) (+ a o)))] [x 9])",
+        "(let* ((x (loop ((i 0) (a 0) (o 0) (p 0) (q 0)) (if (< i 0) (recur (+ i 1) a o p q) (+ a o))))) [x 9])",
         "[0 9]",
     );
 }
@@ -88,12 +88,12 @@ fn let_binding_value_with_two_variable_loop_and_plain_let_keeps_subsequent_body(
     let (ctx, _io) = context();
     assert_faces_value(
         &ctx,
-        "(let [x (loop [i 0 a 0] (if (< i 0) (recur (+ i 1) a) (+ a)))] [x 9])",
+        "(let ((x (loop ((i 0) (a 0)) (if (< i 0) (recur (+ i 1) a) (+ a))))) [x 9])",
         "[0 9]",
     );
     assert_faces_value(
         &ctx,
-        "(let* [x (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o)))] (list x 9))",
+        "(let* ((x (loop ((i 0) (a 0) (o 0)) (if (< i 0) (recur (+ i 1) a o) (+ a o))))) (list x 9))",
         "(0 9)",
     );
 }
@@ -104,7 +104,7 @@ fn let_binding_value_with_two_variable_loop_and_plain_let_keeps_subsequent_body(
 fn loop_in_non_tail_position_runs_surrounding_forms() {
     let (ctx, io) = context();
     let src = concat!(
-        "(let* [x (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o)))] ",
+        "(let* ((x (loop ((i 0) (a 0) (o 0)) (if (< i 0) (recur (+ i 1) a o) (+ a o))))) ",
         "  (println \"after\") [x 9])"
     );
     for (face, result) in eval_on_faces(&ctx, src) {
@@ -125,7 +125,7 @@ fn loop_exit_in_other_non_tail_positions_keeps_subsequent_code() {
     assert_faces_value(
         &ctx,
         concat!(
-            "(def y (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o)))) ",
+            "(def y (loop ((i 0) (a 0) (o 0)) (if (< i 0) (recur (+ i 1) a o) (+ a o)))) ",
             "[y 9]"
         ),
         "[0 9]",
@@ -133,8 +133,8 @@ fn loop_exit_in_other_non_tail_positions_keeps_subsequent_code() {
     assert_faces_value(
         &ctx,
         concat!(
-            "(def f (fn [v w] [v w])) ",
-            "(funcall f (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o))) 9)"
+            "(def f (fn (v w) [v w])) ",
+            "(call f (loop ((i 0) (a 0) (o 0)) (if (< i 0) (recur (+ i 1) a o) (+ a o))) 9)"
         ),
         "[0 9]",
     );
@@ -147,7 +147,7 @@ fn loop_recur_still_iterates_after_the_fix() {
     let (ctx, _io) = context();
     assert_faces_value(
         &ctx,
-        "(let* [x (loop [i 0 a 0] (if (< i 3) (recur (+ i 1) (+ a i)) a))] [x 9])",
+        "(let* ((x (loop ((i 0) (a 0)) (if (< i 3) (recur (+ i 1) (+ a i)) a)))) [x 9])",
         "[3 9]",
     );
     assert_faces_value(
@@ -171,12 +171,12 @@ fn loop_exit_call_to_interpreted_function_returns_value_in_non_tail_position() {
     let (ctx, _io) = context();
     assert_faces_value(
         &ctx,
-        "(defn g [x] (* x 2)) (let [r (loop [i 0] (if (< i 1) (recur (+ i 1)) (g 21)))] r)",
+        "(defun g (x) (* x 2)) (let ((r (loop ((i 0)) (if (< i 1) (recur (+ i 1)) (g 21))))) r)",
         "42",
     );
     assert_faces_value(
         &ctx,
-        "(let [r (loop [i 0] (if (< i 1) (recur (+ i 1)) ((fn [] 21))))] [r 9])",
+        "(let ((r (loop ((i 0)) (if (< i 1) (recur (+ i 1)) ((fn () 21)))))) [r 9])",
         "[21 9]",
     );
 }

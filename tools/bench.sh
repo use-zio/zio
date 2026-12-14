@@ -40,9 +40,22 @@ if [[ "${1:-}" == "--measure-one" ]]; then
   shift
   MEASURE_CMD=("$@")
 fi
+# Domain mode: the Zio-only seven-domain release baseline defined in
+# docs/plan/benchmarks.md. It runs before --output so `--domains
+# --output PATH` works; the cross-language control group still runs in
+# the default (no-flag) mode.
+if [[ "${1:-}" == "--domains" ]]; then
+  MODE="domains"; shift
+fi
 if [[ "${1:-}" == "--output" ]]; then
   OUTPUT="${2:-}"; shift 2
   [[ -n "$OUTPUT" ]] || { echo "--output requires a path" >&2; exit 2; }
+fi
+# One run per file: truncate at start so a repeated --output path cannot
+# mix this run's samples with an earlier run's (the .tsv is overwritten
+# at the end, the .jsonl would otherwise be appended to).
+if [[ -n "$OUTPUT" ]]; then
+  : > "$OUTPUT"
 fi
 
 SCALE="${ZIO_BENCH_SCALE:-1}"
@@ -148,10 +161,27 @@ classify() {
     emit "$lang" "$workload" "invalid" "-" "-" "$result" "expected $expected"
     return 1
   fi
+  # Domain-specific extra verification on the SAME captured stdout ($out),
+  # BEFORE the run may be called completed: no second process, no second
+  # temporary file, no extra timing. A failing check takes the ordinary
+  # `invalid` path and returns non-zero, exactly like a wrong RESULT.
+  if declare -F classify_extra_check >/dev/null; then
+    local extra_note
+    if ! extra_note="$(classify_extra_check "$out" "$workload")"; then
+      bad_line  "$lang" "$workload: invalid (${extra_note:-captured output mismatch})"
+      emit "$lang" "$workload" "invalid" "-" "-" "$result" "${extra_note:-captured output mismatch}"
+      return 1
+    fi
+  fi
+  # Non-time domain metrics: `METRIC <workload> <key> <value>` lines are
+  # recorded as `key=value` pairs in the note. They never replace the
+  # verified RESULT and are never reported as a time window.
+  local metrics
+  metrics="$(awk -v lbl="$workload" '$1=="METRIC" && $2==lbl {printf "%s%s=%s", (n++?" ":""), $3, $4}' "$out")"
   local self_disp="n/a"
   [[ -n "$self_ms" && "$self_ms" != "-" ]] && self_disp="${self_ms}ms"
-  ok_line "$lang" "$workload: ${ms}ms (self ${self_disp}, result $result)"
-  emit "$lang" "$workload" "completed" "$ms" "${self_ms:--}" "$result" ""
+  ok_line "$lang" "$workload: ${ms}ms (self ${self_disp}, result $result${metrics:+, $metrics})"
+  emit "$lang" "$workload" "completed" "$ms" "${self_ms:--}" "$result" "$metrics"
   return 0
 }
 
@@ -166,6 +196,9 @@ if [[ "$MODE" == "measure-one" ]]; then
 fi
 
 declare -a OVERALL_STATUS
+# The cross-language control group runs in `run` mode only; --domains
+# runs the Zio seven-domain suite and no other language.
+if [[ "$MODE" == "run" ]]; then
 
 # ── 1. Rust ──────────────────────────────────────────────────────────
 if have rustc; then
@@ -344,9 +377,14 @@ fi
 ENGINE="zio-vm-perform"
 header "Zio (production compile→VM, fresh process: bootstrap+compile+execute)"
 ZIO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-ZIO_BIN="$ZIO_DIR/target/release/zio-cli"
+RUN_TARGET="${CARGO_TARGET_DIR:-target}"
+case "$RUN_TARGET" in
+  /*) ;;
+  *) RUN_TARGET="$ZIO_DIR/$RUN_TARGET" ;;
+esac
+ZIO_BIN="$RUN_TARGET/release/zio"
 if [[ ! -x "$ZIO_BIN" ]]; then
-  (cd "$ZIO_DIR" && cargo build --release -p zio-cli >/dev/null 2>&1)
+  (cd "$ZIO_DIR" && cargo build --release -p zio-lang >/dev/null 2>&1)
 fi
 run_zio() {
     local name="$1" code="$2" expected="$3"
@@ -354,18 +392,134 @@ run_zio() {
     classify "Zio" "$name" 120 "$expected" -- "$ZIO_BIN" "$BENCH_DIR/bench_$name.zio"
 }
 if [[ -x "$ZIO_BIN" ]]; then
-  run_zio sum_10M    "(def t0 (monotonic-ms)) (def total (loop [i 0 s 0] (if (< i $N) (recur (+ i 1) (+ s i)) s))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS sum_10M \" dt)) (println (str \"RESULT sum_10M \" total))" "$SUM_EXPECTED"
+  run_zio sum_10M    "(def t0 (monotonic-ms)) (def total (loop ((i 0) (s 0)) (if (< i $N) (recur (+ i 1) (+ s i)) s))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS sum_10M \" dt)) (println (str \"RESULT sum_10M \" total))" "$SUM_EXPECTED"
   OVERALL_STATUS+=($?)
-  run_zio fn_call_10M "(defn a1 [x] (+ x 1)) (def t0 (monotonic-ms)) (def v (loop [i 0 v 0] (if (< i $N) (recur (+ i 1) (a1 v)) v))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS fn_call_10M \" dt)) (println (str \"RESULT fn_call_10M \" v))" "$FNCALL_EXPECTED"
+  run_zio fn_call_10M "(defun a1 (x) (+ x 1)) (def t0 (monotonic-ms)) (def v (loop ((i 0) (v 0)) (if (< i $N) (recur (+ i 1) (a1 v)) v))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS fn_call_10M \" dt)) (println (str \"RESULT fn_call_10M \" v))" "$FNCALL_EXPECTED"
   OVERALL_STATUS+=($?)
-  run_zio "map_${MN}x${MI}" "(def seq (range $MN)) (defn dbl [x] (* x 2)) (def t0 (monotonic-ms)) (def final (loop [i 0 acc 0] (if (< i $MI) (recur (+ i 1) (nth (map #'dbl seq) $(($MN - 1)))) acc))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS map_${MN}x${MI} \" dt)) (println (str \"RESULT map_${MN}x${MI} \" final))" "$MAP_EXPECTED"
+  run_zio "map_${MN}x${MI}" "(def seq (range $MN)) (defun dbl (x) (* x 2)) (def t0 (monotonic-ms)) (def final (loop ((i 0) (acc 0)) (if (< i $MI) (recur (+ i 1) (nth (map #'dbl seq) $(($MN - 1)))) acc))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS map_${MN}x${MI} \" dt)) (println (str \"RESULT map_${MN}x${MI} \" final))" "$MAP_EXPECTED"
   OVERALL_STATUS+=($?)
-  run_zio fib_$FN    "(defn fib [n] (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (def t0 (monotonic-ms)) (def r (fib $FN)) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS fib_$FN \" dt)) (println (str \"RESULT fib_$FN \" r))" "$FIB_EXPECTED"
+  run_zio fib_$FN    "(defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (def t0 (monotonic-ms)) (def r (fib $FN)) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS fib_$FN \" dt)) (println (str \"RESULT fib_$FN \" r))" "$FIB_EXPECTED"
   OVERALL_STATUS+=($?)
 else
-  bad_line "Zio" "failed (release zio-cli not built and cargo build failed)"
+  bad_line "Zio" "failed (release zio not built and cargo build failed)"
   emit "Zio" "all" "failed" "-" "-" "-" "binary missing"
   OVERALL_STATUS+=(1)
+fi
+
+fi # MODE == run
+
+# ── 6. Zio seven-domain release baseline (--domains) ────────────────
+# One verified workload per domain of docs/plan/benchmarks.md, fresh
+# process each: startup, compile, function call, dispatch, allocation,
+# GC, file and stdout I/O. `RESULT` is checked before any number is
+# believed; `METRIC` lines carry the domain's own unit (cells,
+# collections, bytes) and never stand in for a time window.
+if [[ "$MODE" == "domains" ]]; then
+  ZIO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+  # Honor CARGO_TARGET_DIR: the built binary must come from the same target
+  # directory the build used. A relative value resolves against the build's
+  # cwd (the repo root, as the subshell below cd's there), so an artifact
+  # from another target directory can never stand in.
+  DOMAIN_TARGET="${CARGO_TARGET_DIR:-target}"
+  case "$DOMAIN_TARGET" in
+    /*) ;;
+    *) DOMAIN_TARGET="$ZIO_DIR/$DOMAIN_TARGET" ;;
+  esac
+  ZIO_BIN="$DOMAIN_TARGET/release/zio"
+  # Always confirm the binary is the current tree's build: a stale release
+  # binary must never stand in for the tree under test, and a failed build
+  # is a failed run, not a reason to reuse the old artifact.
+  if ! (cd "$ZIO_DIR" && cargo build --locked --release -p zio-lang >/dev/null 2>&1) \
+     || [[ ! -x "$ZIO_BIN" ]]; then
+    bad_line "Zio/domains" "failed (cargo build --locked --release -p zio-lang)"
+    emit "Zio/domains" "all" "failed" "-" "-" "-" "release build failed"
+    OVERALL_STATUS+=(1)
+  else
+  D_CALL=$(scale 300000); D_DISP=$(scale 200000); D_ALLOC=$(scale 5000)
+  D_IO_KIB=$(scale 64); D_COMPILE=$(scale 200)
+  (( D_CALL < 1 )) && D_CALL=1
+  (( D_DISP < 1 )) && D_DISP=1
+  (( D_ALLOC < 1 )) && D_ALLOC=1
+  (( D_IO_KIB < 1 )) && D_IO_KIB=1
+  (( D_COMPILE < 1 )) && D_COMPILE=1
+  D_IO_BYTES=$((D_IO_KIB * 1024)); D_IO_CHUNKS=$((D_IO_KIB * 64))
+  # io_stdout: the payload is stdout line 2 of the same captured run; the
+  # bytes actually written must match length AND pattern, not the length
+  # the program merely reports. Any other workload has no extra check.
+  classify_extra_check() { # <captured-stdout> <workload>
+    [[ "$2" == "io_stdout" ]] || return 0
+    local line
+    line="$(sed -n '2p' "$1")"
+    if [[ ${#line} -ne $D_IO_BYTES || ! "$line" =~ ^(0123456789abcdef)+$ ]]; then
+      printf 'io_stdout wrote %s bytes, expected %s' "${#line}" "$D_IO_BYTES"
+      return 1
+    fi
+    return 0
+  }
+  dwork() { # dwork <domain> <name> <expected> <source>
+    printf '%s\n' "$4" > "$BENCH_DIR/$2.zio"
+    classify "Zio/$1" "$2" 120 "$3" -- "$ZIO_BIN" "$BENCH_DIR/$2.zio"
+    local rc=$?
+    OVERALL_STATUS+=($rc)
+    return $rc
+  }
+  ENGINE="zio-vm-perform"
+  header "Zio domains (release zio, fresh process each)"
+  # 启动: bootstrap+compile+execute of the smallest programs.
+  dwork startup startup_minimal 0 "(def x 0) (println (str \"RESULT startup_minimal \" x))"
+  dwork startup startup_scalar 3 "(println (str \"RESULT startup_scalar \" (+ 1 2)))"
+  printf '(module dep (export [m-f]))\n(defun m-f (x) (+ x 1))\n' > "$BENCH_DIR/dep.zio"
+  dwork startup startup_module 42 "(require [dep :refer [m-f]]) (println (str \"RESULT startup_module \" (m-f 41)))"
+  # 编译: cold `zio compile` of a fixed source. The pre-check (two
+  # byte-identical compiles, each under a timeout, OUTSIDE the timed
+  # window) is the reference; the timed wrapper compares its own artifact
+  # to that reference with cmp and prints RESULT only when they match.
+  { i=0; while (( i < D_COMPILE )); do printf '(defun g%s (x) (+ x %s))\n' "$i" "$i"; i=$((i+1)); done
+    printf '(println (g0 1))\n'; } > "$BENCH_DIR/compile_src.zio"
+  if run_with_timeout 120 "$ZIO_BIN" compile "$BENCH_DIR/compile_src.zio" -o "$BENCH_DIR/compile_a.out" >/dev/null 2>&1 \
+     && run_with_timeout 120 "$ZIO_BIN" compile "$BENCH_DIR/compile_src.zio" -o "$BENCH_DIR/compile_b.out" >/dev/null 2>&1 \
+     && cmp -s "$BENCH_DIR/compile_a.out" "$BENCH_DIR/compile_b.out" \
+     && [[ -s "$BENCH_DIR/compile_a.out" ]]; then
+    ENGINE="zio-compile"
+    classify "Zio/compile" "compile_n${D_COMPILE}" 120 1 -- \
+      bash -c '"$1" compile "$2" -o "$3" >/dev/null 2>&1 && cmp -s "$3" "$4" && echo "RESULT $5 1"' \
+      _ "$ZIO_BIN" "$BENCH_DIR/compile_src.zio" "$BENCH_DIR/compile_t.out" \
+      "$BENCH_DIR/compile_a.out" "compile_n${D_COMPILE}"
+    OVERALL_STATUS+=($?)
+  else
+    bad_line "Zio/compile" "pre-check failed (compile or determinism)"
+    emit "Zio/compile" "compile" "invalid" "-" "-" "-" "pre-check failed"
+    OVERALL_STATUS+=(1)
+  fi
+  # 函数调用: direct 1-arg call, N calls. The in-process window covers the
+  # measured top-level form's OWN compile plus its loop; it is not a pure
+  # per-call cost and is reported only as that window.
+  ENGINE="zio-vm-perform"
+  dwork call call_direct "$D_CALL" \
+    "(defun f (x) (+ x 1)) (def t0 (monotonic-ms)) (def v (loop ((i 0) (v 0)) (if (< i $D_CALL) (recur (+ i 1) (f v)) v))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS call_direct \" dt)) (println (str \"RESULT call_direct \" v))"
+  # 分派: single- and multi-argument generic dispatch. Classes follow
+  # ADR-089 (PascalCase class names, kebab-case slots/generics).
+  dwork dispatch dispatch_single $((D_DISP * 2)) \
+    "(defclass Shape nil ()) (defclass Circle (Shape) ()) (defgeneric draw (x)) (defmethod draw ((x Shape)) 1) (defmethod draw ((x Circle)) 2) (def ci (make-instance Circle)) (def t0 (monotonic-ms)) (def v (loop ((i 0) (acc 0)) (if (< i $D_DISP) (recur (+ i 1) (+ acc (draw ci))) acc))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS dispatch_single \" dt)) (println (str \"RESULT dispatch_single \" v))"
+  dwork dispatch dispatch_multi $((D_DISP * 2)) \
+    "(defclass Vehicle nil ()) (defclass Car (Vehicle) ()) (defclass Truck (Vehicle) ()) (defgeneric collide (a b)) (defmethod collide ((a Vehicle) (b Vehicle)) 1) (defmethod collide ((a Car) (b Truck)) 2) (def ca (make-instance Car)) (def tr (make-instance Truck)) (def t0 (monotonic-ms)) (def v (loop ((i 0) (acc 0)) (if (< i $D_DISP) (recur (+ i 1) (+ acc (collide ca tr))) acc))) (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS dispatch_multi \" dt)) (println (str \"RESULT dispatch_multi \" v))"
+  # 分配: heap cells allocated for N instances (cells, not bytes/ms).
+  dwork alloc alloc_instances "$D_ALLOC" \
+    "(defclass Box nil ((value))) (defun make-box (i) (make-instance Box :value i)) (def a0 (get (gc-collect) :total-allocated)) (def keeps (loop ((i 0) (acc nil)) (if (< i $D_ALLOC) (recur (+ i 1) (cons (make-box i) acc)) acc))) (def a1 (get (gc-collect) :total-allocated)) (println (str \"METRIC alloc_instances cells \" (- a1 a0))) (println (str \"RESULT alloc_instances \" (length keeps)))"
+  # GC: forced collection on a live set (idempotence + pause) and a
+  # churn pass that must not grow live cells. The program fails itself
+  # if either contract breaks, so a broken heap cannot look fast.
+  dwork gc gc_sweep "$D_ALLOC" \
+    "(defclass Box nil ((value))) (defun make-box (i) (make-instance Box :value i)) (def keep (loop ((i 0) (acc nil)) (if (< i $D_ALLOC) (recur (+ i 1) (cons (make-box i) acc)) acc))) (def s1 (gc-collect)) (def t0 (monotonic-ms)) (def s2 (gc-collect)) (def dt (- (monotonic-ms) t0)) (def l1 (get s1 :live-cells)) (def l2 (get s2 :live-cells)) (if (= l1 l2) nil (error (str \"gc not idempotent: \" l1 \" vs \" l2))) (def before (get (gc-collect) :live-cells)) (def churn (loop ((i 0) (acc 0)) (if (< i $D_ALLOC) (recur (+ i 1) (+ acc (let ((b (make-box i))) 1))) acc))) (def s3 (gc-collect)) (def grown (- (get s3 :live-cells) before)) (if (< grown 16) nil (error (str \"churn grew live cells by \" grown))) (println (str \"METRIC gc_sweep live_cells \" l2)) (println (str \"METRIC gc_sweep collections \" (- (get s2 :collections) (get s1 :collections)))) (println (str \"METRIC gc_sweep collected_delta \" (- (get s2 :total-collected) (get s1 :total-collected)))) (println (str \"METRIC gc_sweep pause_ms \" dt)) (println (str \"METRIC gc_sweep steady_grown \" grown)) (println (str \"RESULT gc_sweep \" (length keep)))"
+  # I/O: file write+read roundtrip (bytes and equality) and stdout
+  # throughput. io_stdout's payload is the second line of the SAME
+  # captured stdout, so classify_extra_check verifies the bytes actually
+  # written before the run is called completed.
+  dwork io io_file "${D_IO_BYTES}-true" \
+    "(def payload (apply #'str (map (fn (i) \"0123456789abcdef\") (range $D_IO_CHUNKS)))) (def path \"$BENCH_DIR/bench_io.dat\") (def t0 (monotonic-ms)) (spit path payload) (def back (slurp path)) (def dt (- (monotonic-ms) t0)) (println (str \"METRIC io_file bytes \" (length payload))) (println (str \"SELF_MS io_file \" dt)) (println (str \"RESULT io_file \" (str (length back) \"-\" (= back payload))))"
+  dwork io io_stdout "$D_IO_BYTES" \
+    "(def payload (apply #'str (map (fn (i) \"0123456789abcdef\") (range $D_IO_CHUNKS)))) (def t0 (monotonic-ms)) (println \"\") (write-stdout payload) (println \"\") (def dt (- (monotonic-ms) t0)) (println (str \"SELF_MS io_stdout \" dt)) (println (str \"RESULT io_stdout \" (length payload)))"
+  fi
 fi
 
 # ── Summary ─────────────────────────────────────────────────────────

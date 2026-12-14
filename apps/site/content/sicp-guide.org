@@ -19,9 +19,9 @@ SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手�
 (println (cdr (cons 1 (list 2 3))))
 
 ;; SICP 式 pair 现在就是原生点对:cons 对任意对象成立
-(defun make-pair [a b] (cons a b))
-(defun pair-first [p] (car p))
-(defun pair-second [p] (cdr p))
+(defun make-pair (a b) (cons a b))
+(defun pair-first (p) (car p))
+(defun pair-second (p) (cdr p))
 (def p (make-pair :n 42))
 (println (pair-first p) (pair-second p))
 
@@ -54,34 +54,34 @@ true true true
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 1.3 —— 高阶过程:sum 抽象、一等过程、不动点
-(defun sum [term a next b]
-  (if (> a b) 0 (+ (funcall term a) (sum term (funcall next a) next b))))
-(defun inc [n] (+ n 1))
-(println (sum (fn [x] x) 1 #'inc 10))
+(defun sum (term a next b)
+  (if (> a b) 0 (+ (call term a) (sum term (call next a) next b))))
+(defun inc (n) (+ n 1))
+(println (sum (fn (x) x) 1 #'inc 10))
 
-(defun pi-term [x] (/ 1.0 (* x (+ x 2))))
-(println (* 8.0 (sum #'pi-term 1 (fn [x] (+ x 4)) 10000)))
+(defun pi-term (x) (/ 1.0 (* x (+ x 2))))
+(println (* 8.0 (sum #'pi-term 1 (fn (x) (+ x 4)) 10000)))
 
 ;; 一等过程:compose 与 repeated 返回"过程的过程"
-(defun compose [f g] (fn [x] (funcall f (funcall g x))))
-(println (funcall (compose #'inc (fn [x] (* x x))) 6))
-(defun repeated [f n]
-  (fn [x]
-    (loop [i 0 acc x]
-      (if (= i n) acc (recur (+ i 1) (funcall f acc))))))
-(println (funcall (repeated #'inc 3) 5))
+(defun compose (f g) (fn (x) (call f (call g x))))
+(println (call (compose #'inc (fn (x) (* x x))) 6))
+(defun repeated (f n)
+  (fn (x)
+    (loop ((i 0) (acc x))
+      (if (= i n) acc (recur (+ i 1) (call f acc))))))
+(println (call (repeated #'inc 3) 5))
 
 ;; 1.3.3 不动点:求 x ↦ 1 + 1/x 的不动点(黄金比)
 (def tolerance 0.00001)
-(defun fixed-point [f guess]
-  (let [next (funcall f guess)]
+(defun fixed-point (f guess)
+  (let ((next (call f guess)))
     (if (< (abs (- guess next)) tolerance) next
         (fixed-point f next))))
-(println (fixed-point (fn [x] (+ 1.0 (/ 1.0 x))) 1.0))
+(println (fixed-point (fn (x) (+ 1.0 (/ 1.0 x))) 1.0))
 
 ;; x ↦ 1000/x 直接迭代会震荡,用平均阻尼抑制(1.3.4 的技巧)
-(defun average-damp [f] (fn [x] (/ (+ x (funcall f x)) 2.0)))
-(println (fixed-point (average-damp (fn [x] (/ 1000.0 x))) 10.0))
+(defun average-damp (f) (fn (x) (/ (+ x (call f x)) 2.0)))
+(println (fixed-point (average-damp (fn (x) (/ 1000.0 x))) 10.0))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
@@ -100,48 +100,48 @@ true true true
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 2.1/2.4 —— 有理数数据抽象 + 数据导向操作表
-(defun cadr2 [x] (car (cdr x)))
-(defun gcd [a b] (if (= b 0) a (gcd b (mod a b))))
+(defun cadr2 (x) (car (cdr x)))
+(defun gcd (a b) (if (= b 0) a (gcd b (mod a b))))
 
 ;; 2.1.1 有理数:构造时约分并把符号放进分子
-(defun make-rat [n d]
-  (let [g (gcd (abs n) (abs d))]
+(defun make-rat (n d)
+  (let ((g (gcd (abs n) (abs d))))
     (if (< d 0) (list (- (/ n g)) (- (/ d g))) (list (/ n g) (/ d g)))))
-(defun numer [x] (car x))
-(defun denom [x] (cadr2 x))
-(defun add-rat [x y]
+(defun numer (x) (car x))
+(defun denom (x) (cadr2 x))
+(defun add-rat (x y)
   (make-rat (+ (* (numer x) (denom y)) (* (numer y) (denom x)))
             (* (denom x) (denom y))))
-(defun print-rat [x] (println (numer x) "/" (denom x)))
+(defun print-rat (x) (println (numer x) "/" (denom x)))
 (print-rat (add-rat (make-rat 1 2) (make-rat 1 3)))
 (print-rat (make-rat -1 2))
 (print-rat (add-rat (make-rat 1 2) (make-rat -1 2)))
 
 ;; 2.4.3 数据导向:二维操作表(操作 × 类型),install 包注册方法
 (def *op-table* {})
-(defun put-op [op type item]
+(defun put-op (op type item)
   (set! *op-table* (assoc *op-table* op (assoc (get *op-table* op {}) type item))))
-(defun get-op [op type] (get (get *op-table* op {}) type nil))
-(defun attach-tag [tag c] (cons tag c))
-(defun type-tag [d] (car d))
-(defun contents [d] (cdr d))
-(defun apply-generic [op & args]
-  (let [proc (get-op op (type-tag (first args)))]
+(defun get-op (op type) (get (get *op-table* op {}) type nil))
+(defun attach-tag (tag c) (cons tag c))
+(defun type-tag (d) (car d))
+(defun contents (d) (cdr d))
+(defun apply-generic (op &rest args)
+  (let ((proc (get-op op (type-tag (first args)))))
     (if proc (apply proc args) "no method for this type")))
 
-(defun install-rectangular-package []
-  (put-op 'real-part 'rectangular (fn [z] (car (contents z))))
-  (put-op 'imag-part 'rectangular (fn [z] (cadr2 (contents z))))
+(defun install-rectangular-package ()
+  (put-op 'real-part 'rectangular (fn (z) (car (contents z))))
+  (put-op 'imag-part 'rectangular (fn (z) (cadr2 (contents z))))
   'done)
-(defun install-polar-package []
-  (put-op 'real-part 'polar (fn [z] "m*cos(a)"))
-  (put-op 'magnitude 'polar (fn [z] (car (contents z))))
+(defun install-polar-package ()
+  (put-op 'real-part 'polar (fn (z) "m*cos(a)"))
+  (put-op 'magnitude 'polar (fn (z) (car (contents z))))
   'done)
 (install-rectangular-package)
 (install-polar-package)
 
-(defun make-from-real-imag [r i] (attach-tag 'rectangular (list r i)))
-(defun make-from-mag-ang [m a] (attach-tag 'polar (list m a)))
+(defun make-from-real-imag (r i) (attach-tag 'rectangular (list r i)))
+(defun make-from-mag-ang (m a) (attach-tag 'polar (list m a)))
 (println (apply-generic 'real-part (make-from-real-imag 3 4)))
 (println (apply-generic 'magnitude (make-from-mag-ang 5.0 0.0)))
 (println (apply-generic 'imag-part (make-from-mag-ang 5.0 0.0)))
@@ -164,28 +164,28 @@ zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= �
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 2.3.2 —— 符号数据:对"引用的表达式"求导
-(defun pair? [x] (and (list? x) (not (nil? x)) (not= 0 (count x))))
-(defun variable? [e] (symbol? e))
-(defun same-variable? [v1 v2] (and (symbol? v1) (symbol? v2) (eq? v1 v2)))
-(defun sum? [e] (and (pair? e) (eq? (car e) '+)))
-(defun addend [e] (car (cdr e)))
-(defun augend [e] (car (cdr (cdr e))))
-(defun product? [e] (and (pair? e) (eq? (car e) '*)))
-(defun multiplier [e] (car (cdr e)))
-(defun multiplicand [e] (car (cdr (cdr e))))
+(defun pair? (x) (and (list? x) (not (nil? x)) (not= 0 (count x))))
+(defun variable? (e) (symbol? e))
+(defun same-variable? (v1 v2) (and (symbol? v1) (symbol? v2) (eq? v1 v2)))
+(defun sum? (e) (and (pair? e) (eq? (car e) '+)))
+(defun addend (e) (car (cdr e)))
+(defun augend (e) (car (cdr (cdr e))))
+(defun product? (e) (and (pair? e) (eq? (car e) '*)))
+(defun multiplier (e) (car (cdr e)))
+(defun multiplicand (e) (car (cdr (cdr e))))
 
 ;; 构造函数顺便化简(2.3.2 的 a.~d. 规则)
-(defun make-sum [a1 a2]
+(defun make-sum (a1 a2)
   (cond ((and (number? a1) (= a1 0)) a2)
         ((and (number? a2) (= a2 0)) a1)
         (else (list '+ a1 a2))))
-(defun make-product [m1 m2]
+(defun make-product (m1 m2)
   (cond ((or (and (number? m1) (= m1 0)) (and (number? m2) (= m2 0))) 0)
         ((and (number? m1) (= m1 1)) m2)
         ((and (number? m2) (= m2 1)) m1)
         (else (list '* m1 m2))))
 
-(defun deriv [exp var]
+(defun deriv (exp var)
   (cond ((number? exp) 0)
         ((variable? exp) (if (same-variable? exp var) 1 0))
         ((sum? exp) (make-sum (deriv (addend exp) var) (deriv (augend exp) var)))
@@ -198,53 +198,53 @@ zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= �
 (println (deriv '(* x y) 'x))
 (println (deriv '(* (* x y) (+ x 3)) 'x))
 ;; SICP 3.1/3.3 —— 状态、赋值与环境模型
-(defun make-withdraw [balance]
-  (fn [amount]
+(defun make-withdraw (balance)
+  (fn (amount)
     (if (>= balance amount)
       (do (set! balance (- balance amount)) balance)
       "Insufficient funds")))
 (def w1 (make-withdraw 100))
-(println (funcall w1 30))
-(println (funcall w1 80))
+(println (call w1 30))
+(println (call w1 80))
 (def w2 (make-withdraw 100))
-(println (funcall w2 50))
+(println (call w2 50))
 
 ;; 消息传递:dispatch 按 m 选出内部过程,内部过程共享 balance
-(defun make-account [balance]
-  (let* [withdraw (fn [amount]
+(defun make-account (balance)
+  (let* ((withdraw (fn (amount)
                    (if (>= balance amount)
                      (do (set! balance (- balance amount)) balance)
-                     "Insufficient funds"))
-        deposit (fn [amount]
+                     "Insufficient funds")))
+        (deposit (fn (amount)
                   (set! balance (+ balance amount))
-                  balance)
-        dispatch (fn [m]
+                  balance))
+        (dispatch (fn (m)
                    (cond ((eq? m 'withdraw) withdraw)
                          ((eq? m 'deposit) deposit)
-                         (else "unknown request")))]
+                         (else "unknown request")))))
     dispatch))
 (def acc (make-account 100))
-(println (funcall (funcall acc 'withdraw) 40))
-(println (funcall (funcall acc 'deposit) 25))
-(println (funcall (funcall acc 'withdraw) 100))
+(println (call (call acc 'withdraw) 40))
+(println (call (call acc 'deposit) 25))
+(println (call (call acc 'withdraw) 100))
 
 ;; 3.1.3 闭包共享内部状态:累加器
-(defun make-accumulator [total]
-  (fn [n] (set! total (+ total n)) total))
+(defun make-accumulator (total)
+  (fn (n) (set! total (+ total n)) total))
 (def a1 (make-accumulator 10))
-(println (funcall a1 5) (funcall a1 10))
+(println (call a1 5) (call a1 10))
 
 ;; 3.3.3 局部表:闭包捕获可变映射 = 对象的内部状态
-(defun make-table []
-  (let [local-table {}]
-    (fn [m]
-      (cond ((eq? m 'lookup) (fn [k] (get local-table k nil)))
-            ((eq? m 'insert!) (fn [k v] (set! local-table (assoc local-table k v)) 'ok))
+(defun make-table ()
+  (let ((local-table {}))
+    (fn (m)
+      (cond ((eq? m 'lookup) (fn (k) (get local-table k nil)))
+            ((eq? m 'insert!) (fn (k v) (set! local-table (assoc local-table k v)) 'ok))
             (else "unknown")))))
 (def tbl (make-table))
-(funcall (funcall tbl 'insert!) :key1 42)
-(println (funcall (funcall tbl 'lookup) :key1))
-(println (funcall (funcall tbl 'lookup) :missing))
+(call (call tbl 'insert!) :key1 42)
+(println (call (call tbl 'lookup) :key1))
+(println (call (call tbl 'lookup) :missing))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
@@ -271,43 +271,43 @@ SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语�
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 3.5 —— 在急切求值的 zio 上手写惰性流
-(defun memo-proc [p]
-  (let [ran? false result nil]
-    (fn []
+(defun memo-proc (p)
+  (let ((ran? false) (result nil))
+    (fn ()
       (if ran? result
-        (do (set! result (funcall p)) (set! ran? true) result)))))
-(defmacro delay [expr] (list 'memo-proc (list 'fn '[] expr)))
-(defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '[] b))))
-(defun stream-car [s] (car s))
-(defun stream-cdr [s] (funcall (car (cdr s))))
+        (do (set! result (call p)) (set! ran? true) result)))))
+(defmacro delay [expr] (list 'memo-proc (list 'fn '() expr)))
+(defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '() b))))
+(defun stream-car (s) (car s))
+(defun stream-cdr (s) (call (car (cdr s))))
 
-(defun stream-ref [s n]
+(defun stream-ref (s n)
   (if (= n 0) (stream-car s) (stream-ref (stream-cdr s) (- n 1))))
-(defun stream-map [f s]
+(defun stream-map (f s)
   (if (nil? s) nil
       (cons-stream (f (stream-car s)) (stream-map f (stream-cdr s)))))
-(defun stream-filter [p s]
+(defun stream-filter (p s)
   (cond ((nil? s) nil)
-        ((funcall p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
+        ((call p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
         (else (stream-filter p (stream-cdr s)))))
 
 ;; 3.5.1 正整数流与素数筛(3.5.2)
-(defun int-gen [n] (cons-stream n (int-gen (+ n 1))))
+(defun int-gen (n) (cons-stream n (int-gen (+ n 1))))
 (def integers (int-gen 1))
 (println (stream-ref integers 0) (stream-ref integers 999))
-(defun sieve [s]
+(defun sieve (s)
   (cons-stream (stream-car s)
-               (sieve (stream-filter (fn [x] (not= 0 (mod x (stream-car s)))) (stream-cdr s)))))
+               (sieve (stream-filter (fn (x) (not= 0 (mod x (stream-car s)))) (stream-cdr s)))))
 (def primes (sieve (int-gen 2)))
 (println (stream-ref primes 0) (stream-ref primes 9) (stream-ref primes 99))
 
 ;; 3.5.2 隐式定义的 fibs
-(defun fib-gen [a b] (cons-stream a (fib-gen b (+ a b))))
+(defun fib-gen (a b) (cons-stream a (fib-gen b (+ a b))))
 (def fibs (fib-gen 0 1))
 (println (stream-ref fibs 10))
 
 ;; 逐元素相加:整数流加上自己右移一位 = 2,4,6,...
-(defun add-streams [s1 s2]
+(defun add-streams (s1 s2)
   (cons-stream (+ (stream-car s1) (stream-car s2))
                (add-streams (stream-cdr s1) (stream-cdr s2))))
 (println (stream-ref (add-streams integers (stream-cdr integers)) 5))
@@ -329,50 +329,50 @@ call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; SICP 4.3 —— 非确定性求值:显式 CPS 续体传递(不经 call-cc)
-(defun range-l [a b] (if (> a b) nil (cons a (range-l (+ a 1) b))))
+(defun range-l (a b) (if (> a b) nil (cons a (range-l (+ a 1) b))))
 
 ;; amb:给 succeed 当前候选;若被拒绝,沿 fail 续体回溯到其余候选
-(defun amb-cps [choices succeed fail]
+(defun amb-cps (choices succeed fail)
   (if (nil? choices)
-    (funcall fail)
-    (funcall (funcall succeed (car choices)) (fn [] (amb-cps (cdr choices) succeed fail)))))
-(defun require-cps [p succ fail] (if p (funcall succ) (funcall fail)))
+    (call fail)
+    (call (call succeed (car choices)) (fn () (amb-cps (cdr choices) succeed fail)))))
+(defun require-cps (p succ fail) (if p (call succ) (call fail)))
 
 ;; 第一解:1..20 内的勾股三元组 a² + b² = c²
-(defun solve-c [a b fail-b]
+(defun solve-c (a b fail-b)
   (amb-cps (range-l 1 20)
-           (fn [c]
-             (fn [fail-c]
-               (require-cps (= (+ (* a a) (* b b)) (* c c)) (fn [] [a b c]) fail-c)))
+           (fn (c)
+             (fn (fail-c)
+               (require-cps (= (+ (* a a) (* b b)) (* c c)) (fn () [a b c]) fail-c)))
            fail-b))
-(defun solve-b [a fail-a]
+(defun solve-b (a fail-a)
   (amb-cps (range-l 1 20)
-           (fn [b] (fn [fail-b] (solve-c a b fail-b)))
+           (fn (b) (fn (fail-b) (solve-c a b fail-b)))
            fail-a))
-(defun solve []
+(defun solve ()
   (amb-cps (range-l 1 20)
-           (fn [a] (fn [fail-a] (solve-b a fail-a)))
-           (fn [] "no solution")))
+           (fn (a) (fn (fail-a) (solve-b a fail-a)))
+           (fn () "no solution")))
 (println (solve))
 
 ;; 穷举全部解:成功后不返回,继续调用 fail-c 走完整个搜索树
 (def *solutions* 0)
-(defun all-c [a b fail-b]
+(defun all-c (a b fail-b)
   (amb-cps (range-l 1 20)
-           (fn [c]
-             (fn [fail-c]
+           (fn (c)
+             (fn (fail-c)
                (require-cps (= (+ (* a a) (* b b)) (* c c))
-                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (funcall fail-c)))
+                            (fn () (do (set! *solutions* (+ *solutions* 1)) (call fail-c)))
                             fail-c)))
            fail-b))
-(defun all-b [a fail-a]
+(defun all-b (a fail-a)
   (amb-cps (range-l 1 20)
-           (fn [b] (fn [fail-b] (all-c a b fail-b)))
+           (fn (b) (fn (fail-b) (all-c a b fail-b)))
            fail-a))
-(defun solve-all []
+(defun solve-all ()
   (amb-cps (range-l 1 20)
-           (fn [a] (fn [fail-a] (all-b a fail-a)))
-           (fn [] "counting done")))
+           (fn (a) (fn (fail-a) (all-b a fail-a)))
+           (fn () "counting done")))
 (println (solve-all) "solutions=" *solutions*)
 #+END_SRC
 #+RESULTS:

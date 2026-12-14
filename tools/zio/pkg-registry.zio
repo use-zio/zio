@@ -21,26 +21,26 @@
 (def registry-path "registry/packs.zio")
 
 ;; 一切违规走这里：(error) 中止求值，CLI 以非零码退出。
-(defn fail [msg] (error (str-join " " "pkg-registry:" msg)))
+(defun fail (msg) (error (str-join " " "pkg-registry:" msg)))
 
 ;; 形状守卫：给错就 fail，给对就原样返回（可内联进 let）。
-(defn require-map [v what]
+(defun require-map (v what)
   (if (map? v) v (fail (str-join " " what "must be a map"))))
 
 ;; 单字符 hex 判定：把下标位置切成 1 字符子串查字符表。
-(defn hex? [s]
-  (every? (fn [i] (str-contains? "0123456789abcdef" (subs s i (+ i 1))))
+(defun hex? (s)
+  (every? (fn (i) (str-contains? "0123456789abcdef" (subs s i (+ i 1))))
           (range 64)))
 
 ;; 内容身份的形状合同：64 位小写十六进制。
-(defn sha256? [s]
+(defun sha256? (s)
   (and (string? s) (= 64 (count s)) (hex? s)))
 
 ;; 归档条目：archive 非空字符串 + sha256 内容身份。校验即计数——
 ;; 违规 (error) 中止，通过则贡献 1，reduce 把两件事折成一次遍历。
-(defn check-archive [entry label]
+(defun check-archive (entry label)
   (require-map entry (str-join " " label "archive entry"))
-  (let [archive (get entry :archive nil)]
+  (let ((archive (get entry :archive nil)))
     (unless (string? archive)
       (fail (str-join " " label ": archive must be a string")))
     (when (= 0 (count archive))
@@ -51,10 +51,10 @@
 
 ;; 版本条目：universal（源包）与 targets（按三元组的二进制包）至少
 ;; 一者；返回它贡献的归档条目数。
-(defn check-version [entry label]
+(defun check-version (entry label)
   (require-map entry (str-join " " label "version entry"))
-  (let [universal (get entry :universal nil)
-        targets (get entry :targets nil)]
+  (let ((universal (get entry :universal nil))
+        (targets (get entry :targets nil)))
     (when (and (nil? universal) (nil? targets))
       (fail (str-join " " label ": neither universal nor targets")))
     (+ (if (nil? universal)
@@ -62,23 +62,23 @@
          (check-archive universal (str-join " " label "universal")))
        (if (nil? targets)
          0
-         (let [ts (require-map targets (str-join " " label "targets"))]
+         (let ((ts (require-map targets (str-join " " label "targets"))))
            (when (= 0 (count ts))
              (fail (str-join " " label ": targets is empty")))
-           (reduce (fn [acc name]
+           (reduce (fn (acc name)
                      (+ acc (check-archive (get ts name)
                                            (str-join " " label "target" name))))
                    0
                    (keys ts)))))))
 
 ;; pack 条目：versions 非空；返回归档条目数。
-(defn check-pack [name entry]
+(defun check-pack (name entry)
   (require-map entry (str-join " " "pack" name))
-  (let [versions (require-map (get entry :versions nil)
-                              (str-join " " "pack" name "versions"))]
+  (let ((versions (require-map (get entry :versions nil)
+                               (str-join " " "pack" name "versions"))))
     (when (= 0 (count versions))
       (fail (str-join " " "pack" name ": versions is empty")))
-    (reduce (fn [acc version]
+    (reduce (fn (acc version)
               (+ acc (check-version (get versions version)
                                     (str-join " " "pack" name version))))
             0
@@ -96,15 +96,15 @@
            (not (str-contains? (get registry :source nil) "{archive}")))
   (fail (str-join " " registry-path ": source template lacks {archive}")))
 
-(let* [packs (require-map (get registry :packs nil) "packs")
-      counts (reduce (fn [acc name]
+(let* ((packs (require-map (get registry :packs nil) "packs"))
+       (counts (reduce (fn (acc name)
                        ;; accumulator stays a map: the reduce result is
                        ;; fed straight back into these get calls.
-                       (let [archives (check-pack name (get packs name))]
+                       (let ((archives (check-pack name (get packs name))))
                          (hash-map :packs (inc (get acc :packs))
                                    :archives (+ (get acc :archives) archives))))
                      {:packs 0 :archives 0}
-                     (keys packs))]
+                     (keys packs))))
   ;; C12：官方索引必须至少携带一个 pack——空索引放行会让“校验通过”
   ;; 伪装成“供应链就绪”。仓库内的作者模板用 :template true 明示自己
   ;; 不是发布索引；生成器与发布流程从不写这个键。

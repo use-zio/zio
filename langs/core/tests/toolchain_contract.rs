@@ -75,18 +75,18 @@ fn lexical_bindings_and_captured_mutation() {
     // 41); let* sees the earlier sibling (b = 2). `set! a 3` mutates the
     // inner binding either way; the outer `a` stays 40.
     contract(
-        "(let [a 40] [(let [a 1 b (+ a 1)] (set! a 3) [a b]) a])",
+        "(let ((a 40)) [(let ((a 1) (b (+ a 1))) (set! a 3) [a b]) a])",
         vector([integers(&[3, 41]), Value::Integer(40)]),
         "",
     );
     contract(
-        "(let [a 40] [(let* [a 1 b (+ a 1)] (set! a 3) [a b]) a])",
+        "(let ((a 40)) [(let* ((a 1) (b (+ a 1))) (set! a 3) [a b]) a])",
         vector([integers(&[3, 2]), Value::Integer(40)]),
         "",
     );
     contract(
-        "(let* [n 0 bump (fn [] (set! n (+ n 1))) read (fn [] n)]\n\
-         (funcall bump) (funcall bump) [(funcall read) n])",
+        "(let* ((n 0) (bump (fn () (set! n (+ n 1)))) (read (fn () n)))\n\
+         (call bump) (call bump) [(call read) n])",
         integers(&[2, 2]),
         "",
     );
@@ -95,8 +95,8 @@ fn lexical_bindings_and_captured_mutation() {
 #[test]
 fn call_arguments_are_left_to_right() {
     contract(
-        "(defn mark [x] (println x) x)\n\
-         (defn pack [a b c] [a b c])\n\
+        "(defun mark (x) (println x) x)\n\
+         (defun pack (a b c) [a b c])\n\
          (pack (mark 1) (mark 2) (mark 3))",
         integers(&[1, 2, 3]),
         "1\n2\n3\n",
@@ -136,10 +136,10 @@ fn truthiness_and_short_circuit() {
 #[test]
 fn rest_higher_order_and_closures() {
     contract(
-        "(defn total [first & rest] (+ first (reduce #'+ 0 rest)))\n\
-         (defn adder [n] (fn [x] (+ n x)))\n\
+        "(defun total (first &rest rest) (+ first (reduce #'+ 0 rest)))\n\
+         (defun adder (n) (fn (x) (+ n x)))\n\
          [(total 1 2 3) (total 4) (apply #'total [4 5 6])\n\
-          (reduce #'+ 0 (map (adder 10) [1 2 3])) (funcall (adder 20) 2)]",
+          (reduce #'+ 0 (map (adder 10) [1 2 3])) (call (adder 20) 2)]",
         integers(&[6, 4, 15, 36, 22]),
         "",
     );
@@ -148,18 +148,18 @@ fn rest_higher_order_and_closures() {
 #[test]
 fn loop_recur_and_tail_calls() {
     contract(
-        "(loop [n 0 acc 0] (if (< n 1000) (recur (+ n 1) (+ acc n)) acc))",
+        "(loop ((n 0) (acc 0)) (if (< n 1000) (recur (+ n 1) (+ acc n)) acc))",
         Value::Integer(499500),
         "",
     );
     // Loop initializers currently see the outer scope, unlike sequential let.
     contract(
-        "(let [a 10] (loop [a 1 b a] [a b]))",
+        "(let ((a 10)) (loop ((a 1) (b a)) [a b]))",
         integers(&[1, 10]),
         "",
     );
     contract(
-        "(defn sum-tail [n acc] (if (= n 0) acc (sum-tail (- n 1) (+ acc n))))\n\
+        "(defun sum-tail (n acc) (if (= n 0) acc (sum-tail (- n 1) (+ acc n))))\n\
          (sum-tail 1000 0)",
         Value::Integer(500500),
         "",
@@ -174,7 +174,7 @@ fn loop_body_is_a_single_expression_on_the_compiled_path() {
     // ran differently per entry. All faces now reject with the same
     // typed message.
     error_contract(
-        "(loop [i 0] (println i) i)",
+        "(loop ((i 0)) (println i) i)",
         ErrorPayload::InvalidForm,
         "",
         None,
@@ -182,12 +182,12 @@ fn loop_body_is_a_single_expression_on_the_compiled_path() {
     );
     // Single-expression bodies, the documented form, keep compiling.
     contract(
-        "(loop [i 0] (if (< i 3) (recur (+ i 1)) i))",
+        "(loop ((i 0)) (if (< i 3) (recur (+ i 1)) i))",
         Value::Integer(3),
         "",
     );
     contract(
-        "(loop [i 0] (do (println \"side\") (+ i 1)))",
+        "(loop ((i 0)) (do (println \"side\") (+ i 1)))",
         Value::Integer(1),
         "side\n",
     );
@@ -205,7 +205,7 @@ fn quote_and_nested_quasiquote() {
         "",
     );
     contract(
-        "(let [x 5 xs [6 7]] `(a ,x ,@xs `(b ,unbound)))",
+        "(let ((x 5) (xs [6 7])) `(a ,x ,@xs `(b ,unbound)))",
         Value::from_spine(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
@@ -356,16 +356,16 @@ fn try_catch_and_finally() {
         assert_eq!(io.get_output(), "body\n", "{engine:?}");
     }
     // The cleanup runs exactly once: the trace shows body, the caught
-    // handler, then exactly one cleanup entry. Lisp-2: `defn` writes the
+    // handler, then exactly one cleanup entry. Lisp-2: `defun` writes the
     // FUNCTION slot, so the helper is referenced through `#'note` and
-    // invoked with funcall — a bare `note` would be a VALUE-slot read
+    // invoked with `call` — a bare `note` would be a VALUE-slot read
     // and would fail with the function hint.
     contract(
         "(do (def log [])\n\
-         (defn note [x] (set! log (conj log x)) nil)\n\
-         (try (do (funcall #'note \"body\") (/ 1 0))\n\
-           (catch division-by-zero (funcall #'note \"caught\") :ok)\n\
-           (finally (funcall #'note \"cleanup\")))\n\
+         (defun note (x) (set! log (conj log x)) nil)\n\
+         (try (do (call #'note \"body\") (/ 1 0))\n\
+           (catch division-by-zero (call #'note \"caught\") :ok)\n\
+           (finally (call #'note \"cleanup\")))\n\
          log)",
         vector([
             Value::String("body".into()),
@@ -378,7 +378,7 @@ fn try_catch_and_finally() {
     // cleanup calls a function that delivers a different values vector,
     // and the protected form still returns the body's values.
     contract(
-        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+        "(do (defun noise () (values :cleanup-a :cleanup-b)) \
          (multiple-value-list (try (values 1 2) (finally (noise)))))",
         Value::from_spine(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         "",
@@ -420,19 +420,20 @@ fn try_catch_and_finally() {
 fn modules_export_qualified_refer_and_isolation() {
     let files = [(
         "/contracts/math.zio",
-        "(println \"loaded\")\n(def hidden 40)\n(defn add [x] (+ hidden x))\n(def exposed 7)\n(export add exposed)",
+        "(module math (export [add exposed]))\n\
+         (println \"loaded\")\n(def hidden 40)\n(defun add (x) (+ hidden x))\n(def exposed 7)",
     )];
     contract_with_files(
-        "(def hidden 100)\n(require :math :refer [add])\n\
-         (require :math :refer [])\n[(add 2) (math/add 3) math/exposed hidden]",
+        "(def hidden 100)\n(require [math :refer [add]])\n\
+         (require [math :refer []])\n[(add 2) (math/add 3) math/exposed hidden]",
         integers(&[42, 43, 7, 100]),
         "loaded\n",
         &files,
     );
     for (source, symbol) in [
-        ("(require :math :refer [add])\nexposed", "exposed"),
-        ("(require :math :refer [])\nmath/hidden", "math/hidden"),
-        ("(require :math :refer [])\nhidden", "hidden"),
+        ("(require [math :refer [add]])\nexposed", "exposed"),
+        ("(require [math :refer []])\nmath/hidden", "math/hidden"),
+        ("(require [math :refer []])\nhidden", "hidden"),
     ] {
         error_contract(
             source,
@@ -691,13 +692,13 @@ fn runtime_errors_preserve_payload_and_location() {
     for (expression, expected) in [
         ("missing", ErrorPayload::Symbol("missing".into())),
         ("(/ 1 0)", ErrorPayload::DivisionByZero),
-        ("(funcall 1)", ErrorPayload::NotFunction("integer 1".into())),
+        ("(call 1)", ErrorPayload::NotFunction("integer 1".into())),
         // ADR-087 D1: a compound call head is refused as a typed
         // invalid-form at the head position (before the head even
         // evaluates); NotFunction stays the runtime payload for a
-        // value-slot read like (funcall 1) above.
+        // value-slot read like (call 1) above.
         ("(1 2)", ErrorPayload::InvalidForm),
-        ("((fn [x] x))", ErrorPayload::Arity(1, 0)),
+        ("((fn (x) x))", ErrorPayload::Arity(1, 0)),
         ("(+ 1 \"x\")", ErrorPayload::Type("number", "string".into())),
     ] {
         error_contract(
@@ -734,7 +735,7 @@ fn reader_errors_preserve_category_and_location() {
 fn conditional_and_local_definition_results() {
     contract(
         "(def n 40)\n\
-         [(let [n 1] (def n 2) n) n\n\
+         [(let ((n 1)) (def n 2) n) n\n\
           (cond ((< 1 0) :negative) ((= 1 0) :zero) (else :positive))\n\
           (cond (false 7))]",
         vector([
@@ -751,7 +752,7 @@ fn conditional_and_local_definition_results() {
 
 #[test]
 fn equal_datum_syntax_keys_compile_deterministically() {
-    let source = "(let [n 0]\n\
+    let source = "(let ((n 0))\n\
                     (def result {(do (set! n (+ n 1)) :k) 10\n\
                                  (do (set! n (+ n 1)) :k) 20})\n\
                     [n (get result :k)])";
@@ -772,21 +773,29 @@ fn equal_datum_syntax_keys_compile_deterministically() {
 }
 
 #[test]
-fn inline_module_and_alias_maps_preserve_exports() {
-    contract(
-        "(def hidden 40)\n\
-         (module :local :export [exposed] (def exposed 7) (def hidden 9))\n\
-         (require :local :as local-api :refer [])\n\
-         [local/exposed (get local-api :exposed) hidden]",
-        integers(&[7, 7, 40]),
-        "",
-    );
+fn module_own_path_and_alias_prefixes_preserve_exports() {
+    let files = [(
+        "/contracts/local.zio",
+        "(module local (export [exposed]))\n(def exposed 7)\n(def hidden 9)",
+    )];
+    for engine in ENGINES {
+        let (ctx, io) = context(&files);
+        // ADR-098 决定 5: `:as` is a qualified-access prefix — it lands
+        // no bare name, so the retired `(get alias :x)` map read has no
+        // binding behind it; the alias reads through `alias/name`.
+        let source = "(def hidden 40)\n(require [local :as local-api :refer []])\n\
+             [local/exposed local-api/exposed hidden]";
+        let actual = execute(engine, &ctx, source)
+            .unwrap_or_else(|error| panic!("{engine:?}: {source}\n{error:?}"));
+        assert_eq!(actual, integers(&[7, 7, 40]), "{engine:?}: {source}");
+        assert_eq!(io.get_output(), "", "{engine:?} output: {source}");
+    }
 }
 
 #[test]
 fn errors_inside_functions_keep_definition_locations() {
     error_contract(
-        "(defn broken []\n  (/ 1 0))\n(broken)",
+        "(defun broken ()\n  (/ 1 0))\n(broken)",
         ErrorPayload::DivisionByZero,
         "",
         Some((2, 3)),
@@ -830,9 +839,9 @@ fn macro_effects_obey_entry_phase() {
 #[test]
 fn mutual_tail_calls_and_variadic_rebinding() {
     contract(
-        "(defn even-tail [n] (if (= n 0) true (odd-tail (- n 1))))\n\
-         (defn odd-tail [n] (if (= n 0) false (even-tail (- n 1))))\n\
-         (defn rest-tail [n & xs] (if (= n 0) xs (rest-tail (- n 1) 1 2)))\n\
+        "(defun even-tail (n) (if (= n 0) true (odd-tail (- n 1))))\n\
+         (defun odd-tail (n) (if (= n 0) false (even-tail (- n 1))))\n\
+         (defun rest-tail (n &rest xs) (if (= n 0) xs (rest-tail (- n 1) 1 2)))\n\
          [(even-tail 1000) (odd-tail 1000) (rest-tail 1000 8)]",
         vector([
             Value::Boolean(true),
@@ -846,34 +855,34 @@ fn mutual_tail_calls_and_variadic_rebinding() {
 #[test]
 fn local_definitions_shadow_outer_bindings() {
     for source in [
-        "(let [x 1] ((fn [] (defn x [] 2))) x)",
-        "(let [x 1] ((fn [] (def x 2))) x)",
-        "(let [x 1] (let [] (def x 2)) x)",
+        "(let ((x 1)) ((fn () (defun x () 2))) x)",
+        "(let ((x 1)) ((fn () (def x 2))) x)",
+        "(let ((x 1)) (let () (def x 2)) x)",
     ] {
         contract(source, Value::Integer(1), "");
     }
     contract(
-        "(let [x 1] (defn x [] 2) (funcall #'x))",
+        "(let ((x 1)) (defun x () 2) (call #'x))",
         Value::Integer(2),
         "",
     );
-    contract("(defn f [x] (def x 2) x) (f 1)", Value::Integer(2), "");
-    uninitialized_contract("(let [x 1] (let [] (def x (+ x 1)) x))", "x");
+    contract("(defun f (x) (def x 2) x) (f 1)", Value::Integer(2), "");
+    uninitialized_contract("(let ((x 1)) (let () (def x (+ x 1)) x))", "x");
     uninitialized_contract(
-        "(let [x 1] (let [] (defn f [] x) (def before (funcall #'f)) (def x 2) [before (funcall #'f)]))",
+        "(let ((x 1)) (let () (defun f () x) (def before (call #'f)) (def x 2) [before (call #'f)]))",
         "x",
     );
     uninitialized_contract(
-        "(def g 1) (let [] (defn f [] g) (def before (funcall #'f)) (def g 2) [before (funcall #'f)])",
+        "(def g 1) (let () (defun f () g) (def before (call #'f)) (def g 2) [before (call #'f)])",
         "g",
     );
     contract(
-        "(let [x 1] (let [] (if false (def x 2) nil) (set! x 3)) x)",
+        "(let ((x 1)) (let () (if false (def x 2) nil) (set! x 3)) x)",
         Value::Integer(1),
         "",
     );
     contract(
-        "(let [x 1] (let [] (if true (def x 2) nil) (set! x 3)) x)",
+        "(let ((x 1)) (let () (if true (def x 2) nil) (set! x 3)) x)",
         Value::Integer(1),
         "",
     );
@@ -882,34 +891,34 @@ fn local_definitions_shadow_outer_bindings() {
 #[test]
 fn local_forward_definitions_share_bindings() {
     contract(
-        "(let [] (defn f [] (funcall #'g)) (defn g [] 7) (funcall #'f))",
+        "(let () (defun f () (call #'g)) (defun g () 7) (call #'f))",
         Value::Integer(7),
         "",
     );
     contract(
-        "(let [] (defn f [] g) (def g 7) (funcall #'f))",
+        "(let () (defun f () g) (def g 7) (call #'f))",
         Value::Integer(7),
         "",
     );
     contract(
-        "(let []\n\
-           (defn even-local [n] (if (= n 0) true (funcall #'odd-local (- n 1))))\n\
-           (defn odd-local [n] (if (= n 0) false (funcall #'even-local (- n 1))))\n\
-           (funcall #'even-local 1000))",
+        "(let ()\n\
+           (defun even-local (n) (if (= n 0) true (call #'odd-local (- n 1))))\n\
+           (defun odd-local (n) (if (= n 0) false (call #'even-local (- n 1))))\n\
+           (call #'even-local 1000))",
         Value::Boolean(true),
         "",
     );
     for source in [
-        "(let [] (defn f [] g) (if true (def g 7) nil) (funcall #'f))",
-        "(let [] (defn f [] g) (do (def g 7)) (funcall #'f))",
-        "(let [] (defn f [] g) `(,(def g 7)) (funcall #'f))",
-        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (funcall #'f))",
-        "(let [] (defn f [] g) `(,`(,(def g 7))) (funcall #'f))",
+        "(let () (defun f () g) (if true (def g 7) nil) (call #'f))",
+        "(let () (defun f () g) (do (def g 7)) (call #'f))",
+        "(let () (defun f () g) `(,(def g 7)) (call #'f))",
+        "(let () (defun f () g) `(,@(do (def g 7) [1])) (call #'f))",
+        "(let () (defun f () g) `(,`(,(def g 7))) (call #'f))",
     ] {
         contract(source, Value::Integer(7), "");
     }
     contract(
-        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (funcall #'f))",
+        "(def g 1) (let () (defun f () g) `(`(,(def g 7))) (call #'f))",
         Value::Integer(1),
         "",
     );
@@ -918,8 +927,8 @@ fn local_forward_definitions_share_bindings() {
 #[test]
 fn vm_non_tail_calls_return_and_unwind_without_rust_recursion() {
     let (ctx, _) = context(&[]);
-    let source = "(defn descend [n] (if (= n 0) 0 (+ 1 (descend (- n 1)))))\n\
-                  (defn fail-deep [n] (if (= n 0) (/ 1 0) (+ 1 (fail-deep (- n 1)))))\n\
+    let source = "(defun descend (n) (if (= n 0) 0 (+ 1 (descend (- n 1)))))\n\
+                  (defun fail-deep (n) (if (= n 0) (/ 1 0) (+ 1 (fail-deep (- n 1)))))\n\
                   [(descend 1000) (try (fail-deep 1000) (catch division-by-zero 42))]";
     assert_eq!(
         execute(Engine::Vm, &ctx, source).unwrap(),
@@ -930,8 +939,8 @@ fn vm_non_tail_calls_return_and_unwind_without_rust_recursion() {
 #[test]
 fn forward_bindings_are_present_but_uninitialized_until_definition() {
     for source in [
-        "(let [] g (def g 7))",
-        "(let [] (defn f [] (funcall #'g)) (funcall #'f) (defn g [] 7))",
+        "(let () g (def g 7))",
+        "(let () (defun f () (call #'g)) (call #'f) (defun g () 7))",
     ] {
         uninitialized_contract(source, "g");
     }

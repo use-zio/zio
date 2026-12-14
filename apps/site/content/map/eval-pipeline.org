@@ -12,7 +12,7 @@
 #+BEGIN_SRC zio
 ;; 同一份源码，三条执行路径：
 ;; 1) Rust 解释器  2) 字节码 VM  3) Zio 元循环解释器
-(map (fn [x] (* x x)) [1 2 3])
+(map (fn (x) (* x x)) [1 2 3])
 ;; 三者必须给出同一结果——合同测试钉死
 #+END_SRC
 #+RESULTS:

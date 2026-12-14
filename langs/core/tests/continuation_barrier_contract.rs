@@ -70,7 +70,7 @@ fn out_of_domain_error(native: Value) -> EvalError {
     bytecode::run_source(
         &ctx,
         "barrier",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
+        "(do (def k (host-capture (fn () (call-cc (fn (c) c))))) (call k :late))",
     )
     .expect_err("the out-of-domain re-entry must be refused")
 }
@@ -86,12 +86,12 @@ fn effect_resume_captured_in_host_callback_is_marked_and_refused_after_exit() {
     let error = bytecode::run_source(
         &ctx,
         "effect-barrier",
-        "(let [saved (make-cell nil)]
+        "(let ((saved (make-cell nil)))
            (host-capture
-             (fn []
+             (fn ()
                (handle (perform :inside-host)
                  (:on :inside-host [] k (do (cell-set! saved k) :handled)))))
-           (funcall (cell-get saved) :late))",
+           (call (cell-get saved) :late))",
     )
     .expect_err("effect continuation must retain the host capture boundary");
     assert!(matches!(error, EvalError::ContinuationBarrier { .. }));
@@ -105,12 +105,12 @@ fn effect_resume_escape_override_lifts_only_gate_two_in_same_run() {
     let result = bytecode::run_source(
         &ctx,
         "effect-barrier-escape",
-        "(let [saved (make-cell nil)]
+        "(let ((saved (make-cell nil)))
            (host-capture
-             (fn []
+             (fn ()
                (handle (do (perform :inside-host) :body-end)
                  (:on :inside-host [] k (do (cell-set! saved k) :handled)))))
-           (funcall (cell-get saved) :late))",
+           (call (cell-get saved) :late))",
     );
     barrier::set_escape_allowed(previous);
     let value = result.expect("the exception should lift effect Gate 2 in the same run");
@@ -140,12 +140,8 @@ fn effect_resume_keeps_owner_and_mirror_gates() {
             .expect_err("an effect continuation must not be image encoded");
     assert!(format!("{encode_error}").contains("cannot be encoded"));
 
-    let error = bytecode::run_source(
-        &ctx,
-        "effect-owner-later-run",
-        "(funcall saved-effect :late)",
-    )
-    .expect_err("an effect continuation cannot cross runs");
+    let error = bytecode::run_source(&ctx, "effect-owner-later-run", "(call saved-effect :late)")
+        .expect_err("an effect continuation cannot cross runs");
     assert!(format!("{error}").contains("continuation escaped its run"));
     assert!(!format!("{error}").contains("continuation barrier"));
 
@@ -153,7 +149,7 @@ fn effect_resume_keeps_owner_and_mirror_gates() {
     let escaped = bytecode::run_source(
         &ctx,
         "effect-owner-later-run-with-exception",
-        "(funcall saved-effect :late)",
+        "(call saved-effect :late)",
     )
     .expect_err("ContinuationEscape must not lift effect Gate 3");
     barrier::set_escape_allowed(previous);
@@ -246,7 +242,7 @@ fn a_capture_inside_the_domain_is_legal() {
     let value = bytecode::run_source(
         &ctx,
         "barrier-capture",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) :captured)",
+        "(do (def k (host-capture (fn () (call-cc (fn (c) c))))) :captured)",
     )
     .expect("the capture itself must be legal");
     assert_eq!(value, Value::Keyword("captured".into()));
@@ -272,7 +268,7 @@ fn an_in_domain_transfer_still_works() {
     let result = bytecode::run_source(
         &ctx,
         "barrier-in-domain",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] (funcall c :in-domain)))))) :done)",
+        "(do (def k (host-capture (fn () (call-cc (fn (c) (call c :in-domain)))))) :done)",
     );
     assert!(
         result.is_ok(),
@@ -297,7 +293,7 @@ fn the_native_callback_face_is_an_invoke_point() {
     let error = bytecode::run_source(
         &ctx,
         "barrier-call-value",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
+        "(do (def k (host-capture (fn () (call-cc (fn (c) c))))) (call k :late))",
     )
     .expect_err("the native/HOF callback face must refuse the re-entry");
     assert!(format!("{error}").contains("continuation barrier"));
@@ -310,7 +306,7 @@ fn the_funcall_builtin_is_an_invoke_point() {
     let error = bytecode::run_source(
         &ctx,
         "barrier-funcall",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
+        "(do (def k (host-capture (fn () (call-cc (fn (c) c))))) (call k :late))",
     )
     .expect_err("`funcall` must refuse the out-of-domain re-entry");
     let message = format!("{error}");
@@ -331,7 +327,7 @@ fn the_apply_builtin_is_an_invoke_point() {
     let error = bytecode::run_source(
         &ctx,
         "barrier-apply",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) (apply k (list :late)))",
+        "(do (def k (host-capture (fn () (call-cc (fn (c) c))))) (apply k (list :late)))",
     )
     .expect_err("`apply` must refuse the out-of-domain re-entry");
     let message = format!("{error}");
@@ -369,16 +365,16 @@ fn grant_escape() -> bool {
 /// in a cell, then invoke it from a LATER top-level form — a cross-run,
 /// out-of-domain re-entry.
 const LATER_RUN_IN_HOST_FACE: &str = r#"(def k (make-cell nil))
-   (host-capture (fn [] (cell-set! k (call-cc (fn [c] c)))))
-   (funcall (cell-get k) :late)"#;
+   (host-capture (fn () (cell-set! k (call-cc (fn (c) c)))))
+   (call (cell-get k) :late)"#;
 
 /// Same discrimination, but the invoke is in the SAME top-level form: the
 /// ownership check must pass, leaving only gate 2. Resuming the captured
 /// frame re-enters the callback body, so the form's value is the delivered
 /// `:late` — observable evidence that the transfer actually happened.
 const SAME_RUN_IN_HOST_FACE: &str = r#"(do (def k (make-cell nil))
-     (host-capture (fn [] (call-cc (fn [c] (cell-set! k c)))))
-     (funcall (cell-get k) :late))"#;
+     (host-capture (fn () (call-cc (fn (c) (cell-set! k c)))))
+     (call (cell-get k) :late))"#;
 
 /// Without the exception, a continuation captured inside a barrier
 /// domain and invoked from a LATER run is refused by the barrier (gate
@@ -448,7 +444,7 @@ fn the_capability_exception_allows_the_out_of_domain_reentry() {
 #[test]
 fn a_continuation_has_no_mirror_form() {
     let ctx = context();
-    let continuation = bytecode::run_source(&ctx, "barrier-mirror", "(call-cc (fn [c] c))")
+    let continuation = bytecode::run_source(&ctx, "barrier-mirror", "(call-cc (fn (c) c))")
         .expect("the capture must succeed");
     assert!(
         matches!(continuation, Value::Continuation(_)),

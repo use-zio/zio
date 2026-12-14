@@ -15,6 +15,26 @@
 | *能力包（pack）* | 分发层：版本化归档 + 内容身份 | **是** |
 | 发行包 | 发布产物（安装归档、release assets） | 交叉 |
 
+* 模块路径与包身份
+
+*目标示例*（示意设计形态，非现状实现）：一个包提供模块 =zio/rill/cli=，一个应用模块消费它。下面两条路径与两行模块头把包、模块、别名、导出、锁身份与权限边界串起来：
+
+#+BEGIN_SRC text
+<包根>/zio/rill/cli.zio                              ← 包内模块文件；<包根> 是该包在授权根下的位置
+(module zio/rill/cli (export [run]))                 ← 库模块的第一形式：唯一字面模块头
+
+<应用根>/app/main.zio                                ← 消费者模块文件
+(module app/main (require [zio/rill/cli :as cli]))   ← 消费者模块头：显式依赖 + 别名
+(cli/run)                                            ← 限定引用：走别名，不落裸名
+#+END_SRC
+
+- *包 → 模块*：模块路径 =/= 与包内文件路径零映射——=zio/rill/cli= 就是 =<包根>/zio/rill/cli.zio=。模块头是文件的*第一形式*，唯一字面、不由宏生成；同文件不得有第二个头或包裹式头（见 [[adrs.org::#adr-098][ADR-098]]）。
+- *依赖方向*：库模块不反向依赖应用；依赖由消费者单向声明 =(require [zio/rill/cli :as cli])=，未 =require= 的完整限定名不可解析。
+- *别名*：=:as cli= 只在消费者模块内登记短名，=cli/run= 是限定访问，不导入裸名；=:refer= 须显式（=:refer :all= 也须显式声明）。
+- *导出*：=(export [run])= 只导出本模块自有绑定；未导出名模块外不可见，=:refer= 不绕过导出面。
+- *锁身份*：模块身份 =(包名, 主版本, sha256, 模块路径)=；=zio.lock= 的 =:sha256= 与 =:deps= 边就是这个身份的锚——模块路径必须与锁定身份吻合。
+- *权限边界*：安装 ≠ 授权——pack 只把包目录变成普通 =ModuleRoots= 授权根，包内 =host/*= 仍需启动器逐面授予；装包不扩权。
+
 * 数据格式：zio data，单一语法
 
 =zio.pkg=、锁文件、registry 索引和归档内的 =PACK.zio= 使用 *zio data 字面量*，由 =zio_core::reader= 读取。

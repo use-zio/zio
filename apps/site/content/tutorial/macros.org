@@ -42,7 +42,7 @@
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defmacro swap! (syntax-rules ()
-  ((swap! a b) (let [tmp a] (set! a b) (set! b tmp)))))
+  ((swap! a b) (let ((tmp a)) (set! a b) (set! b tmp)))))
 (def p 1) (def q 2)
 (swap! p q)
 (list p q)

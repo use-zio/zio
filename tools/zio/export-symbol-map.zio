@@ -11,10 +11,10 @@
 ;;   (count (get (apropos "" 0 100) :items))
 
 ;; keyword → 字符串；nil 原样（可选字段与 JSON null 对应）。
-(defn kw->str [v] (if (nil? v) nil (name v)))
+(defun kw->str (v) (if (nil? v) nil (name v)))
 
 ;; 单个符号 → 站点 schema 记录：字段全为字符串/向量，无 keyword。
-(defn sym->entry [s]
+(defun sym->entry (s)
   {:name (get s :name)
    :kind (kw->str (get s :kind))
    :origin (kw->str (get s :origin))
@@ -24,17 +24,17 @@
    :params (get s :params)
    :rest (get s :rest)
    :examples (get s :examples)
-   :source (let [src (get s :source)]
+   :source (let ((src (get s :source)))
              (if (nil? src)
                nil
                {:name (get src :name) :line (get src :line)}))})
 
 ;; 分页拉全 (apropos "")：next-offset 为 nil 即最后一页。
-(defn fetch-all [offset acc]
-  (let [r (apropos "" offset 100)]
-    (let* [items (get r :items)
-          next (get r :next-offset)
-          all (concat acc items)]
+(defun fetch-all (offset acc)
+  (let ((r (apropos "" offset 100)))
+    (let* ((items (get r :items))
+           (next (get r :next-offset))
+           (all (concat acc items)))
       (if (nil? next)
         all
         (fetch-all next all)))))

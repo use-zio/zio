@@ -15,7 +15,7 @@ fn workspace_root() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf();
     root.join("tests")
         .join("conformance")
@@ -72,7 +72,7 @@ fn case_files(root: &Path, dir: &Path, into: &mut Vec<String>) {
 }
 
 fn run_case(root: &Path, file: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    Command::new(env!("CARGO_BIN_EXE_zio"))
         .arg(root.join("tests").join("conformance").join(file))
         .current_dir(root)
         .env("RUST_MIN_STACK", "134217728")

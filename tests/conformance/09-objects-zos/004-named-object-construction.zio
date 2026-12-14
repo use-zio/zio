@@ -1,0 +1,4 @@
+;; ADR-097 决定 8/10：#{Class :k v} 是具名对象构造读法；reader 零类查找、
+;; 零装载、零执行，求值时与 (make-instance Class :k v) 等义。
+(defclass Point () ((x)))
+(slot-value #{Point :x 1} :x)

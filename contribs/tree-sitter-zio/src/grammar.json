@@ -22,11 +22,11 @@
         },
         {
           "type": "SYMBOL",
-          "name": "dispatch_vector"
+          "name": "set"
         },
         {
           "type": "SYMBOL",
-          "name": "set"
+          "name": "object"
         },
         {
           "type": "SYMBOL",
@@ -106,7 +106,7 @@
         }
       ]
     },
-    "dispatch_vector": {
+    "set": {
       "type": "SEQ",
       "members": [
         {
@@ -127,30 +127,6 @@
         {
           "type": "STRING",
           "value": ")"
-        }
-      ]
-    },
-    "set": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "#"
-        },
-        {
-          "type": "STRING",
-          "value": "{"
-        },
-        {
-          "type": "REPEAT",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_form"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "}"
         }
       ]
     },
@@ -400,6 +376,30 @@
           }
         ]
       }
+    },
+    "object": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "#"
+        },
+        {
+          "type": "STRING",
+          "value": "{"
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_form"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "}"
+        }
+      ]
     }
   },
   "extras": [

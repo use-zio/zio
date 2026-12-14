@@ -241,7 +241,7 @@ fn fuel_exhaustion_does_not_poison_session() {
     let s = Session::new(CapabilitySet::empty(), defaults);
     let bad = s.eval(
         "recurse",
-        "(defn loop-forever () (loop-forever)) (loop-forever)",
+        "(defun loop-forever () (loop-forever)) (loop-forever)",
     );
     assert!(bad.error.is_some(), "low fuel should error");
     assert!(!s.is_poisoned(), "fuel exhaustion is not a poison event");
@@ -265,7 +265,7 @@ fn max_duration_triggers_timed_out() {
     let s = Session::new(CapabilitySet::empty(), defaults);
     let result = s.eval(
         "burn",
-        "(defn loop-forever () (loop-forever)) (loop-forever)",
+        "(defun loop-forever () (loop-forever)) (loop-forever)",
     );
     // With fuel unbounded, only the mid-run deadline can stop the
     // recursion, and the run boundary converts that abort into the
@@ -303,7 +303,7 @@ fn max_duration_retains_output_and_truncation_event() {
     let result = s.eval(
         "burn-keep",
         &format!(
-            r#"(println "keep") (print "{payload}") (defn loop-forever () (loop-forever)) (loop-forever)"#
+            r#"(println "keep") (print "{payload}") (defun loop-forever () (loop-forever)) (loop-forever)"#
         ),
     );
     match &result.error {
@@ -362,7 +362,7 @@ fn cancel_interrupts_a_running_eval() {
     let started = Instant::now();
     let result = s.eval(
         "cancel-mid-run",
-        "(defn loop-forever () (loop-forever)) (loop-forever)",
+        "(defun loop-forever () (loop-forever)) (loop-forever)",
     );
     canceller.join().expect("canceller thread");
 

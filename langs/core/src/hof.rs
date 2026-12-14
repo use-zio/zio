@@ -21,7 +21,14 @@ use crate::context::EvalContext;
 /// later higher-order call a guess.
 pub fn install(ctx: &EvalContext) -> Result<(), EvalError> {
     let base = crate::bootstrap::base_env(ctx);
-    let module = crate::vm::loader::deserialize_module(crate::hof_artifact_wire())?;
+    let module =
+        crate::vm::loader::deserialize_module(crate::hof_artifact_wire()).map_err(|error| {
+            EvalError::custom(format!(
+                "hof artifact (assets/std/hof.wire.json): {error}. Regenerate it from the \
+                 embedded source: `cd langs/core/assets/std && \
+                 cargo run -p zio-lang -- compile hof.zio -o hof.wire.json`"
+            ))
+        })?;
     let mut artifact = crate::vm::value_to_artifact(&module)?;
     // The execution clone strips `source`: the VM binds provenance
     // eagerly on every entry of a module that carries one (engine.rs),

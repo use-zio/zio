@@ -444,10 +444,21 @@ impl ModuleArtifact {
         const MAX_FUNCTIONS: usize = 1 << 16;
         const MAX_CODE_PER_FN: usize = 1 << 20;
         if w.version != MODULE_VERSION {
-            return Err(EvalError::custom(format!(
-                "unsupported module version {}, expected {MODULE_VERSION}",
-                w.version
-            )));
+            return Err(EvalError::custom(if w.version < MODULE_VERSION {
+                format!(
+                    "artifact wire format version {} predates the v0.1 syntax switch \
+                     (ADR-096/097/098); this runtime reads version {MODULE_VERSION} only. \
+                     Recompile the source with the current compiler — an old artifact is \
+                     never reinterpreted",
+                    w.version
+                )
+            } else {
+                format!(
+                    "artifact wire format version {} was written by a newer compiler than \
+                     this runtime, which reads version {MODULE_VERSION}; upgrade the runtime",
+                    w.version
+                )
+            }));
         }
         if w.functions.len() > MAX_FUNCTIONS {
             return Err(EvalError::custom(format!(

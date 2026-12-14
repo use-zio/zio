@@ -14,7 +14,7 @@
 ;;
 ;;   (double 3)
 ;;   ; 预期 6
-(defun double [x] (* x 2))
+(defun double (x) (* x 2))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE

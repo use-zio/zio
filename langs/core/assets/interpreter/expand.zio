@@ -2,22 +2,22 @@
 ;; Source syntax retains its spans; code manufactured from plain data has none.
 (def zi--hygiene-counter 0)
 
-(defun zi--expand-error [message span]
+(defun zi--expand-error (message span)
   (interpreter/error :macro message span))
 
 ;; Typed expansion-time failure: kind routes through interpreter/error's
 ;; typed table (:missing-required-arg / :arity take [min got] payloads),
 ;; so the hygienic layer raises the same structured errors the procedural
 ;; macro param binding raises.
-(defun zi--hyg-typed-error [kind payload span]
+(defun zi--hyg-typed-error (kind payload span)
   (interpreter/error kind payload span))
 
-(defun zi--expand-node [kind value children origin]
+(defun zi--expand-node (kind value children origin)
   {:kind kind :value value :children children :span nil :origin origin})
 
-(defun zi--expand-data-node [data by call-span]
-  (let* [kind (type data)
-         origin {:kind :generated :by by :call-site nil}]
+(defun zi--expand-data-node (data by call-span)
+  (let* ((kind (type data))
+         (origin {:kind :generated :by by :call-site nil}))
     (cond
       ((nil? data) (zi--expand-node :nil nil [] origin))
       ((list? data)
@@ -25,13 +25,13 @@
       ((vector? data)
         (zi--expand-node :vector nil (zi--expand-data-items data by call-span) origin))
       ((map? data)
-        (let [children
-               (loop [ks (keys data) i 0 out []]
+        (let ((children
+               (loop ((ks (keys data)) (i 0) (out []))
                  (if (= i (count ks)) out
-                   (let* [key (get ks i)
-                          k (zi--expand-data-node key by call-span)
-                          v (zi--expand-data-node (get data key) by call-span)]
-                     (recur ks (+ i 1) (vector-conj (vector-conj out k) v)))))]
+                   (let* ((key (get ks i))
+                          (k (zi--expand-data-node key by call-span))
+                          (v (zi--expand-data-node (get data key) by call-span)))
+                     (recur ks (+ i 1) (vector-conj (vector-conj out k) v)))))))
           (zi--expand-node :map nil children origin)))
       ((keyword? data) (zi--expand-node :keyword (name data) [] origin))
       ((symbol? data) (zi--expand-node :symbol (name data) [] origin))
@@ -53,59 +53,59 @@
                   (else (name kind)))
             " value") call-span)))))
 
-(defun zi--expand-data-items [items by call-span]
-  (loop [i 0 out []]
+(defun zi--expand-data-items (items by call-span)
+  (loop ((i 0) (out []))
     (if (= i (count items)) out
       (recur (+ i 1)
         (vector-conj out (zi--expand-data-node (get items i) by call-span))))))
 
 ;; Convert data-only values to validated syntax, without fabricating spans.
 ;; call-span locates conversion errors, never the generated node itself.
-(defun zi-expand-data [data by call-span]
-  (let [node (zi--expand-data-node data by call-span)]
+(defun zi-expand-data (data by call-span)
+  (let ((node (zi--expand-data-node data by call-span)))
     (syntax->data node)
     node))
 
-(defun zi--expand-origin [node origin]
-  (let [children (get node :children)]
+(defun zi--expand-origin (node origin)
+  (let ((children (get node :children)))
     (put (put node :origin origin) :children
-      (loop [i 0 out []]
+      (loop ((i 0) (out []))
         (if (= i (count children)) out
           (recur (+ i 1)
             (vector-conj out (zi--expand-origin (get children i) origin))))))))
 
-(defun zi--expand-symbol? [node text]
+(defun zi--expand-symbol? (node text)
   (if (nil? node) false
     (if (= (get node :kind) :symbol) (= (get node :value) text) false)))
 
-(defun zi--expand-member? [items value]
-  (loop [i 0]
+(defun zi--expand-member? (items value)
+  (loop ((i 0))
     (if (= i (count items)) false
       (if (= (get items i) value) true (recur (+ i 1))))))
 
-(defun zi--expand-binding [bindings text last?]
-  (loop [i 0 found nil]
+(defun zi--expand-binding (bindings text last?)
+  (loop ((i 0) (found nil))
     (if (= i (count bindings)) found
-      (let [pair (get bindings i)]
+      (let ((pair (get bindings i)))
         (if (= (get pair 0) text)
           (if last? (recur (+ i 1) pair) pair)
           (recur (+ i 1) found))))))
 
 ;; Bindings stay ordered: repeated variables constrain outside ellipsis and
 ;; accumulate inside it, just as the current Rust syntax-rules subset does.
-(defun zi--expand-match-items [patterns args literals bindings root? repeat? prefix]
-  (loop [i 0 state bindings]
+(defun zi--expand-match-items (patterns args literals bindings root? repeat? prefix)
+  (loop ((i 0) (state bindings))
     (if (= i (count args)) state
-      (let* [repeated (if repeat? (>= i prefix) false)
-             pattern (if repeated (get patterns prefix) (get patterns i))
-             head (if repeated false (if root? (= i 0) false))
-             next (zi--expand-match pattern (get args i) literals state head repeated)]
+      (let* ((repeated (if repeat? (>= i prefix) false))
+             (pattern (if repeated (get patterns prefix) (get patterns i)))
+             (head (if repeated false (if root? (= i 0) false)))
+             (next (zi--expand-match pattern (get args i) literals state head repeated)))
         (if (nil? next) nil (recur (+ i 1) next))))))
 
-(defun zi--expand-match [pattern arg literals bindings root? repeated?]
-  (let* [kind (get pattern :kind)
-         arg-kind (get arg :kind)
-         text (get pattern :value)]
+(defun zi--expand-match (pattern arg literals bindings root? repeated?)
+  (let* ((kind (get pattern :kind))
+         (arg-kind (get arg :kind))
+         (text (get pattern :value)))
     (cond
       ((= kind :symbol)
         (cond
@@ -117,79 +117,102 @@
             (if (= (syntax->data pattern) (syntax->data arg)) bindings nil))
           (repeated? (vector-conj bindings [text arg]))
           (else
-            (let [existing (zi--expand-binding bindings text false)]
+            (let ((existing (zi--expand-binding bindings text false)))
               (if existing
                 (if (= (syntax->data (get existing 1)) (syntax->data arg)) bindings nil)
                 (vector-conj bindings [text arg]))))))
       ((and (= kind :list) (= arg-kind :list))
-        (let* [ps (get pattern :children)
-               xs (get arg :children)
-               repeat (if (>= (count ps) 2)
-                        (zi--expand-symbol? (get ps (- (count ps) 1)) "...") false)
-               prefix (if repeat (- (count ps) 2) (count ps))]
+        (let* ((ps (get pattern :children))
+               (xs (get arg :children))
+               (repeat (if (>= (count ps) 2)
+                        (zi--expand-symbol? (get ps (- (count ps) 1)) "...") false))
+               (prefix (if repeat (- (count ps) 2) (count ps))))
           (if (if repeat (>= (count xs) prefix) (= (count xs) (count ps)))
             (zi--expand-match-items ps xs literals bindings root? repeat prefix)
             nil)))
       ((and (= kind :vector) (= arg-kind :vector))
-        (let [ps (get pattern :children) xs (get arg :children)]
+        (let ((ps (get pattern :children)) (xs (get arg :children)))
           (if (= (count ps) (count xs))
             (zi--expand-match-items ps xs literals bindings false false (count ps)) nil)))
       (else (if (= (syntax->data pattern) (syntax->data arg)) bindings nil)))))
 
-(defun zi--expand-rename [node renames]
-  (let* [text (get node :value)
-         existing (get renames text nil)]
+(defun zi--expand-rename (node renames)
+  (let* ((text (get node :value))
+         (existing (get renames text nil)))
     (if existing [(put node :value existing) renames]
       (do
         (set! zi--hygiene-counter (+ zi--hygiene-counter 1))
-        (let [renamed (str text "__hyg_" zi--hygiene-counter)]
+        (let ((renamed (str text "__hyg_" zi--hygiene-counter)))
           [(put node :value renamed) (put renames text renamed)])))))
 
-(defun zi--expand-binder [node bindings literals renames scope]
-  (let* [text (get node :value)
-         variable (if (= text "_") false
+(defun zi--expand-binder (node bindings literals renames scope)
+  (let* ((text (get node :value))
+         (variable (if (= text "_") false
                     (if (zi--expand-member? literals text) false
-                      (zi--expand-binding bindings text false)))]
+                      (zi--expand-binding bindings text false)))))
     (if (and (= (get node :kind) :symbol) (not variable) (not (= text "_")))
-      (let [result (zi--expand-rename node renames)]
+      (let ((result (zi--expand-rename node renames)))
         [(get result 0) (get result 1) (vector-conj scope text)])
-      (let [result (zi--expand-template node bindings literals renames scope)]
+      (let ((result (zi--expand-template node bindings literals renames scope)))
         [(get result 0) (get result 1) scope]))))
 
-(defun zi--expand-template-items [items start bindings literals renames scope]
-  (loop [i start names renames out []]
+(defun zi--expand-template-items (items start bindings literals renames scope)
+  (loop ((i start) (names renames) (out []))
     (if (= i (count items)) [out names]
-      (let [result (zi--expand-template (get items i) bindings literals names scope)]
+      (let ((result (zi--expand-template (get items i) bindings literals names scope)))
         (recur (+ i 1) (get result 1) (vector-conj out (get result 0)))))))
 
-(defun zi--expand-binders [items pairs? bindings literals renames scope]
-  (loop [i 0 names renames inner scope out []]
+(defun zi--expand-binders (items pairs? bindings literals renames scope)
+  (loop ((i 0) (names renames) (inner scope) (out []))
     (if (= i (count items)) [out names inner]
       (if (if pairs? (= (mod i 2) 0) true)
-        (let [result (zi--expand-binder (get items i) bindings literals names inner)]
+        (let ((result (zi--expand-binder (get items i) bindings literals names inner)))
           (recur (+ i 1) (get result 1) (get result 2) (vector-conj out (get result 0))))
-        (let [result (zi--expand-template (get items i) bindings literals names inner)]
+        (let ((result (zi--expand-template (get items i) bindings literals names inner)))
           (recur (+ i 1) (get result 1) inner (vector-conj out (get result 0))))))))
 
-(defun zi--expand-binding-form [node index pairs? bindings literals renames scope leading]
-  (let* [items (get node :children)
-         binder (get items index)
-         result
-           (if (= (get binder :kind) :vector)
-             (let [r (zi--expand-binders (get binder :children) pairs? bindings literals renames scope)]
-               [(put binder :children (get r 0)) (get r 1) (get r 2)])
-             (let [r (zi--expand-template binder bindings literals renames scope)]
-               [(get r 0) (get r 1) scope]))
-         body (zi--expand-template-items items (+ index 1) bindings literals (get result 1) (get result 2))]
+(defun zi--expand-paired? (node)
+  (and (= (get node :kind) :list)
+       (> (count (get node :children)) 0)
+       (= (get (get (get node :children) 0) :kind) :list)))
+;; The paired binding section `((name init) …)` (ADR-096 S5): the first
+;; slot of each pair is the binder, the second its init expression.
+(defun zi--expand-pair-binders (items bindings literals renames scope)
+  (loop ((i 0) (names renames) (inner scope) (out []))
+    (if (= i (count items)) [out names inner]
+      (let* ((pair (get items i))
+             (xs (get pair :children)))
+        (if (and (= (get pair :kind) :list) (= (count xs) 2))
+          (let* ((b (zi--expand-binder (get xs 0) bindings literals names inner))
+                 (v (zi--expand-template (get xs 1) bindings literals (get b 1) (get b 2))))
+            (recur (+ i 1) (get v 1) (get b 2)
+              (vector-conj out (put pair :children [(get b 0) (get v 0)]))))
+          (let ((r (zi--expand-template pair bindings literals names inner)))
+            (recur (+ i 1) (get r 1) inner (vector-conj out (get r 0)))))))))
+(defun zi--expand-binding-form (node index pairs? bindings literals renames scope leading)
+  (let* ((items (get node :children))
+         (binder (get items index))
+         (result
+           (cond
+             ((and pairs? (zi--expand-paired? binder))
+               (let ((r (zi--expand-pair-binders (get binder :children) bindings literals renames scope)))
+                 [(put binder :children (get r 0)) (get r 1) (get r 2)]))
+             ((or (= (get binder :kind) :vector) (= (get binder :kind) :list))
+               (let ((r (zi--expand-binders (get binder :children) pairs? bindings literals renames scope)))
+                 [(put binder :children (get r 0)) (get r 1) (get r 2)]))
+             (else
+               (let ((r (zi--expand-template binder bindings literals renames scope)))
+                 [(get r 0) (get r 1) scope]))))
+         (body (zi--expand-template-items items (+ index 1) bindings literals (get result 1) (get result 2))))
     [(put node :children
        (reduce #'vector-conj (vector-conj leading (get result 0)) (get body 0)))
      (get body 1)]))
 
-(defun zi--expand-template-repeat [pattern bindings literals renames]
+(defun zi--expand-template-repeat (pattern bindings literals renames)
   (if (= (get pattern :kind) :symbol)
-    (loop [i 0 out []]
+    (loop ((i 0) (out []))
       (if (= i (count bindings)) [out renames]
-        (let [pair (get bindings i)]
+        (let ((pair (get bindings i)))
           (if (= (get pair 0) (get pattern :value))
             ;; Matched caller data: splice verbatim, the same reading
             ;; the Rust hygiene layer's Caller capture has. Caller input
@@ -202,50 +225,50 @@
             (recur (+ i 1) out)))))
     [[] renames]))
 
-(defun zi--expand-template-list [node bindings literals renames scope]
-  (let* [items (get node :children)
-         head (get items 0 nil)
-         op (if (nil? head) nil
-              (if (= (get head :kind) :symbol) (get head :value) nil))]
+(defun zi--expand-template-list (node bindings literals renames scope)
+  (let* ((items (get node :children))
+         (head (get items 0 nil))
+         (op (if (nil? head) nil
+              (if (= (get head :kind) :symbol) (get head :value) nil))))
     (cond
       ((and (>= (count items) 2) (zi--expand-member? ["let" "let*" "loop"] op))
         (zi--expand-binding-form node 1 true bindings literals renames scope [head]))
       ((and (>= (count items) 2) (zi--expand-member? ["def" "defmacro"] op))
-        (let* [r (zi--expand-binder (get items 1) bindings literals renames scope)
-               body (zi--expand-template-items items 2 bindings literals (get r 1) scope)]
+        (let* ((r (zi--expand-binder (get items 1) bindings literals renames scope))
+               (body (zi--expand-template-items items 2 bindings literals (get r 1) scope)))
           [(put node :children (reduce #'vector-conj [head (get r 0)] (get body 0))) (get body 1)]))
-      ((and (>= (count items) 3) (= op "defn"))
-        (let [r (zi--expand-binder (get items 1) bindings literals renames scope)]
+      ((and (>= (count items) 3) (= op "defun"))
+        (let ((r (zi--expand-binder (get items 1) bindings literals renames scope)))
           (zi--expand-binding-form node 2 false bindings literals (get r 1) (get r 2) [head (get r 0)])))
       ((and (>= (count items) 2) (= op "fn"))
         (zi--expand-binding-form node 1 false bindings literals renames scope [head]))
       (else
-        (loop [i 0 names renames out []]
+        (loop ((i 0) (names renames) (out []))
           (if (>= i (count items)) [(put node :children out) names]
             (if (if (< (+ i 1) (count items))
                   (zi--expand-symbol? (get items (+ i 1)) "...") false)
-              (let [r (zi--expand-template-repeat (get items i) bindings literals names)]
+              (let ((r (zi--expand-template-repeat (get items i) bindings literals names)))
                 (recur (+ i 2) (get r 1) (reduce #'vector-conj out (get r 0))))
-              (let [r (zi--expand-template (get items i) bindings literals names scope)]
+              (let ((r (zi--expand-template (get items i) bindings literals names scope)))
                 (recur (+ i 1) (get r 1) (vector-conj out (get r 0)))))))))))
 
 ;; Sexp identity excludes provenance, and nil/boolean have no span slot.
 ;; Other variants retain their spans, including nested map keys.
-(defun zi--expand-key [node]
-  (let* [kind (get node :kind)
-         span (get node :span)
-         children (get node :children)]
+(defun zi--expand-key (node)
+  (let* ((kind (get node :kind))
+         (span (get node :span))
+         (children (get node :children)))
     (cond
       ((= kind :nil) [:nil])
       ((= kind :boolean) [:boolean (syntax->data node)])
       ((or (= kind :list) (= kind :vector))
         [kind span
-          (loop [i 0 out []]
+          (loop ((i 0) (out []))
             (if (= i (count children)) out
               (recur (+ i 1) (vector-conj out (zi--expand-key (get children i))))))])
       ((= kind :map)
         [kind span
-          (loop [i 0 out {}]
+          (loop ((i 0) (out {}))
             (if (= i (count children)) out
               (recur (+ i 2)
                 (put out (zi--expand-key (get children i))
@@ -254,68 +277,68 @@
 
 ;; Map substitution can turn two keys into the same syntax key. Like the
 ;; Rust template map insertion, the later entry replaces the earlier one.
-(defun zi--expand-map-items [items]
-  (loop [i 0 out []]
+(defun zi--expand-map-items (items)
+  (loop ((i 0) (out []))
     (if (= i (count items)) out
-      (let* [key (get items i)
-             identity (zi--expand-key key)
-             replaced
-               (loop [j (+ i 2)]
+      (let* ((key (get items i))
+             (identity (zi--expand-key key))
+             (replaced
+               (loop ((j (+ i 2)))
                  (if (= j (count items)) false
-                   (if (= identity (zi--expand-key (get items j))) true (recur (+ j 2)))))]
+                   (if (= identity (zi--expand-key (get items j))) true (recur (+ j 2)))))))
         (recur (+ i 2)
           (if replaced out
             (vector-conj (vector-conj out key) (get items (+ i 1)))))))))
 
-(defun zi--expand-template [node bindings literals renames scope]
-  (let* [kind (get node :kind) text (get node :value)]
+(defun zi--expand-template (node bindings literals renames scope)
+  (let* ((kind (get node :kind)) (text (get node :value)))
     (cond
       ((= kind :symbol)
         (if (or (= text "_") (= text "...") (zi--expand-member? literals text))
           [node renames]
-          (let [bound (zi--expand-binding bindings text true)]
+          (let ((bound (zi--expand-binding bindings text true)))
             (if bound [(get bound 1) renames]
               (if (or (zi--expand-member? scope text) (get renames text nil))
                 (zi--expand-rename node renames) [node renames])))))
       ((= kind :list) (zi--expand-template-list node bindings literals renames scope))
       ((or (= kind :vector) (= kind :map))
-        (let [r (zi--expand-template-items (get node :children) 0 bindings literals renames scope)]
+        (let ((r (zi--expand-template-items (get node :children) 0 bindings literals renames scope)))
           [(put node :children
              (if (= kind :map) (zi--expand-map-items (get r 0)) (get r 0)))
            (get r 1)]))
       (else [node renames]))))
 
-(defun zi--expand-rules [rules args]
-  (let* [items (get rules :children)
-         span (get rules :span)]
+(defun zi--expand-rules (rules args)
+  (let* ((items (get rules :children))
+         (span (get rules :span)))
     (if (< (count items) 3)
       (zi--expand-error "syntax-rules requires (literal ...) and at least one clause" span)
-      (let* [literal-node (get items 1)
-             literal-kind (get literal-node :kind)]
+      (let* ((literal-node (get items 1))
+             (literal-kind (get literal-node :kind)))
         ;; ADR-053: nil IS the empty list — `nil` is an empty literals
         ;; list, the same reading `()` has.
         (if (not (or (= literal-kind :list) (= literal-kind :vector) (= literal-kind :nil)))
           (zi--expand-error "syntax-rules literals must be a list" span)
-          (let* [literals
-                   (reduce (fn [out item]
+          (let* ((literals
+                   (reduce (fn (out item)
                              (if (= (get item :kind) :symbol)
                                (vector-conj out (get item :value)) out))
-                     [] (get literal-node :children))
-                 dummy (zi--expand-node :symbol "_" [] {:kind :generated :by "syntax-rules" :call-site nil})
-                 adjusted (zi--expand-node :list nil (reduce #'vector-conj [dummy] args)
-                            {:kind :generated :by "syntax-rules" :call-site nil})]
-            (loop [i 2]
+                     [] (get literal-node :children)))
+                 (dummy (zi--expand-node :symbol "_" [] {:kind :generated :by "syntax-rules" :call-site nil}))
+                 (adjusted (zi--expand-node :list nil (reduce #'vector-conj [dummy] args)
+                            {:kind :generated :by "syntax-rules" :call-site nil})))
+            (loop ((i 2))
               (if (= i (count items))
                 (zi--expand-error "no matching syntax-rules clause" span)
-                (let* [clause (get items i)
-                       children (get clause :children)
-                       pair (if (and (= (get clause :kind) :list) (= (count children) 1))
-                              (let [inner (get children 0)]
+                (let* ((clause (get items i))
+                       (children (get clause :children))
+                       (pair (if (and (= (get clause :kind) :list) (= (count children) 1))
+                              (let ((inner (get children 0)))
                                 (if (and (= (get inner :kind) :list) (= (count (get inner :children)) 2))
-                                  (get inner :children) children)) children)]
+                                  (get inner :children) children)) children)))
                   (if (not (and (= (get clause :kind) :list) (= (count pair) 2)))
                     (zi--expand-error "syntax-rules clause must have (pattern template)" (get clause :span))
-                    (let [bindings (zi--expand-match (get pair 0) adjusted literals [] true false)]
+                    (let ((bindings (zi--expand-match (get pair 0) adjusted literals [] true false)))
                       (if (nil? bindings) (recur (+ i 1))
                         (get (zi--expand-template (get pair 1) bindings literals {} []) 0)))))))))))))
 
@@ -339,8 +362,8 @@
 ;; Binder-introducing heads the binding analysis understands. Kept in
 ;; step with hygiene.rs — the faces must resolve the same binder shapes.
 (def zi--hyg-binding-heads
-  '{"let" true "let*" true "loop" true "fn" true "lambda" true
-    "def" true "defn" true "defun" true "defmacro" true
+  '{"let" true "let*" true "loop" true "fn" true
+    "def" true "defun" true "defmacro" true
     "defsyntax" true "multiple-value-bind" true})
 
 ;; Per-expansion generation: :hyg 0 marks template literals/wildcards
@@ -348,10 +371,10 @@
 ;; caller-substituted subtrees carry no :hyg at all (opaque).
 (def zi--hyg-generation 0)
 
-(defun zi--hyg-tail [xs n] (slice xs n (count xs)))
+(defun zi--hyg-tail (xs n) (slice xs n (count xs)))
 
-(defun zi--hyg-bindings-for [text bindings]
-  (loop [i 0 out []]
+(defun zi--hyg-bindings-for (text bindings)
+  (loop ((i 0) (out []))
     (if (= i (count bindings)) out
       (recur (+ i 1)
         (if (= (get (get bindings i) 0) text)
@@ -369,31 +392,31 @@
 ;; caller symbol sharing a pattern-variable name (e.g. the x of
 ;; (->> xs (map #'inc) (map (fn [x] …)))) was substituted with the
 ;; bound value instead of kept.
-(defun zi--hyg-build-items [items bindings literals gen]
-  (loop [i 0 out []]
+(defun zi--hyg-build-items (items bindings literals gen)
+  (loop ((i 0) (out []))
     (if (>= i (count items)) out
       (if (and (< (+ i 1) (count items))
                (zi--expand-symbol? (get items (+ i 1)) "..."))
         (if (= (get (get items i) :kind) :symbol)
-          (let [vals (zi--hyg-bindings-for (get (get items i) :value) bindings)]
+          (let ((vals (zi--hyg-bindings-for (get (get items i) :value) bindings)))
             (recur (+ i 2)
-              (loop [j 0 acc out]
+              (loop ((j 0) (acc out))
                 (if (= j (count vals)) acc
                   (recur (+ j 1) (vector-conj acc (get vals j)))))))
           (recur (+ i 2) out))
         (recur (+ i 1)
           (vector-conj out (zi--hyg-build (get items i) bindings literals gen)))))))
 
-(defun zi--hyg-build [node bindings literals gen]
-  (let [kind (get node :kind)]
+(defun zi--hyg-build (node bindings literals gen)
+  (let ((kind (get node :kind)))
     (cond
       ((= kind :symbol)
-        (let [text (get node :value)]
+        (let ((text (get node :value)))
           (cond
             ((or (= text "_") (= text "...") (zi--expand-member? literals text))
               (put node :hyg 0))
             (else
-              (let [bound (zi--expand-binding bindings text true)]
+              (let ((bound (zi--expand-binding bindings text true)))
                 (if bound (get bound 1)
                   (put node :hyg gen)))))))
       ((or (= kind :list) (= kind :vector) (= kind :map))
@@ -402,14 +425,14 @@
       (else (put node :hyg gen)))))
 
 ;; Scope = vector of maps (layers). Lookup walks innermost-first.
-(defun zi--hyg-scope-lookup [scope text]
-  (loop [i (- (count scope) 1)]
+(defun zi--hyg-scope-lookup (scope text)
+  (loop ((i (- (count scope) 1)))
     (if (< i 0) nil
-      (let [hit (get (get scope i) text nil)]
+      (let ((hit (get (get scope i) text nil)))
         (if hit hit (recur (- i 1)))))))
 
-(defun zi--hyg-mint [text renames]
-  (let [existing (get renames text nil)]
+(defun zi--hyg-mint (text renames)
+  (let ((existing (get renames text nil)))
     (if existing existing
       (do
         (set! zi--hygiene-counter (+ zi--hygiene-counter 1))
@@ -418,111 +441,138 @@
 ;; A binder position: a generation-stamped symbol mints its operational
 ;; name and joins the top scope layer; caller data (a substituted
 ;; gensym, the wildcard) stays verbatim and only resolves inside.
-(defun zi--hyg-introduce [node renames scope]
-  (let [hyg (get node :hyg nil)]
+(defun zi--hyg-introduce (node renames scope)
+  (let ((hyg (get node :hyg nil)))
     (if (and hyg (> hyg 0))
-      (let* [text (get node :value)
-             existing (zi--hyg-scope-lookup scope text)]
+      (let* ((text (get node :value))
+             (existing (zi--hyg-scope-lookup scope text)))
         (if existing
           [(put node :value existing) renames scope]
-          (let [renamed (zi--hyg-mint text renames)]
+          (let ((renamed (zi--hyg-mint text renames)))
             [(put node :value renamed)
              (put renames text renamed)
              (put (get scope (- (count scope) 1)) text renamed)])))
       ;; Caller data or the wildcard: resolve contents, rename nothing.
-      (let [r (zi--hyg-resolve node renames scope)]
+      (let ((r (zi--hyg-resolve node renames scope)))
         [(get r 0) (get r 1) scope]))))
 
 ;; Resolve a vector of binder slots. pairs? = binder at even indices
 ;; (let-style), else every slot is a binder (fn params, mv-bind names).
 ;; The returned scope carries the pushed layer for the form body.
-(defun zi--hyg-resolve-binder-vector [vec-node renames scope pairs?]
-  (let* [children (get vec-node :children)
-         inner (vector-conj scope {})
-         step (loop [i 0 out [] rens renames]
+(defun zi--hyg-resolve-binder-vector (vec-node renames scope pairs?)
+  (let* ((children (get vec-node :children))
+         (inner (vector-conj scope {}))
+         (step (loop ((i 0) (out []) (rens renames))
                (if (>= i (count children)) [out rens]
-                 (let [slot (get children i)]
+                 (let ((slot (get children i)))
                    (if (and pairs? (= (mod i 2) 1))
-                     (let [r (zi--hyg-resolve slot rens inner)]
+                     (let ((r (zi--hyg-resolve slot rens inner)))
                        (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))
-                     (let [r (zi--hyg-introduce slot rens inner)]
-                       (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))]
+                     (let ((r (zi--hyg-introduce slot rens inner)))
+                       (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))))
     [(put vec-node :children (get step 0)) (get step 1) inner]))
+;; The paired binding section of a template let/loop: each pair's first
+;; slot is a binder (ADR-096 S5).
+(defun zi--hyg-paired? (node)
+  (and (= (get node :kind) :list)
+       (> (count (get node :children)) 0)
+       (= (get (get (get node :children) 0) :kind) :list)))
+(defun zi--hyg-resolve-pair-binders (pairs-node renames scope)
+  (let* ((children (get pairs-node :children))
+         (inner (vector-conj scope {}))
+         (step (loop ((i 0) (out []) (rens renames))
+                 (if (>= i (count children)) [out rens]
+                   (let* ((pair (get children i))
+                          (xs (get pair :children)))
+                     (if (and (= (get pair :kind) :list) (= (count xs) 2))
+                       (let* ((b (zi--hyg-introduce (get xs 0) rens inner))
+                              (v (zi--hyg-resolve (get xs 1) (get b 1) inner)))
+                         (recur (+ i 1)
+                           (vector-conj out (put pair :children [(get b 0) (get v 0)]))
+                           (get v 1)))
+                       (let ((r (zi--hyg-resolve pair rens inner)))
+                         (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))))
+    [(put pairs-node :children (get step 0)) (get step 1) inner]))
 
 ;; Resolve a sequence of sibling nodes; returns [nodes renames].
-(defun zi--hyg-resolve-items [items renames scope]
-  (loop [i 0 out [] rens renames]
+(defun zi--hyg-resolve-items (items renames scope)
+  (loop ((i 0) (out []) (rens renames))
     (if (>= i (count items)) [out rens]
-      (let [r (zi--hyg-resolve (get items i) rens scope)]
+      (let ((r (zi--hyg-resolve (get items i) rens scope)))
         (recur (+ i 1) (vector-conj out (get r 0)) (get r 1))))))
 
 ;; Resolve one node: opaque caller subtrees pass untouched; stamped
 ;; template syntax resolves. Binder-introducing heads open a scope layer
 ;; around their binder positions. Mirrors resolve_form in hygiene.rs.
-(defun zi--hyg-resolve [node renames scope]
+(defun zi--hyg-resolve (node renames scope)
   (if (nil? (get node :hyg nil))
     ;; Caller subtree — opaque, verbatim.
     [node renames]
-    (let* [kind (get node :kind)
-           children (get node :children)]
+    (let* ((kind (get node :kind))
+           (children (get node :children)))
       (cond
         ((= kind :symbol)
-          (let [hyg (get node :hyg)]
+          (let ((hyg (get node :hyg)))
             (if (> hyg 0)
-              (let* [text (get node :value)
-                     hit (zi--hyg-scope-lookup scope text)]
+              (let* ((text (get node :value))
+                     (hit (zi--hyg-scope-lookup scope text)))
                 (if hit
                   [(put node :value hit) renames]
-                  (let [registered (get renames text nil)]
+                  (let ((registered (get renames text nil)))
                     (if registered
                       [(put node :value registered) renames]
                       [node renames]))))
               [node renames])))
         ((or (= kind :list) (= kind :vector) (= kind :map))
-          (let* [head (if (and (> (count children) 0)
+          (let* ((head (if (and (> (count children) 0)
                                (= (get (get children 0) :kind) :symbol)
                                (> (get (get children 0) :hyg 0) 0))
                         (get (get children 0) :value)
-                        nil)
-                 op (if (get zi--hyg-binding-heads head nil) head nil)]
+                        nil))
+                 (op (if (get zi--hyg-binding-heads head nil) head nil)))
             (cond
-              ;; (let/let*/loop [n1 v1 n2 v2 ...] body...) — binder at
-              ;; even indices; inits see the binders beside them.
+              ;; (let/let*/loop ((n1 v1) …) body…) — the paired section;
+              ;; each pair's first slot is the binder.
               ((and op (or (= op "let") (= op "let*") (= op "loop")) (>= (count children) 2))
-                (let* [r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope true)
-                       body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2))
-                       new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))]
+                (if (zi--hyg-paired? (get children 1))
+                  (let* ((r1 (zi--hyg-resolve-pair-binders (get children 1) renames scope))
+                         (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
+                         (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
+                    [(put node :children new-children) (get body 1)])
+                  (let* ((r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope true))
+                         (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
+                         (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
+                    [(put node :children new-children) (get body 1)])))
+              ;; (fn (p1 p2 …) body…) — params bind for the form.
+              ((and op (= op "fn") (>= (count children) 2))
+                (let* ((r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope false))
+                       (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
+                       (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
                   [(put node :children new-children) (get body 1)]))
-              ;; (fn/lambda [p1 p2 ...] body...) — params bind for the form.
-              ((and op (or (= op "fn") (= op "lambda")) (>= (count children) 2))
-                (let* [r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope false)
-                       body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2))
-                       new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))]
-                  [(put node :children new-children) (get body 1)]))
-              ;; (defn/defun name [params] body...) — name and params
-              ;; bind for the form.
-              ((and op (or (= op "defn") (= op "defun")) (>= (count children) 3))
-                (let* [r0 (zi--hyg-introduce (get children 1) renames (vector-conj scope {}))
-                       r1 (zi--hyg-resolve-binder-vector (get children 2) (get r0 1) (get r0 2) false)
-                       body (zi--hyg-resolve-items (zi--hyg-tail children 3) (get r1 1) (get r0 2))
-                       new-children (reduce #'vector-conj [(get children 0) (get r0 0) (get r1 0)] (get body 0))]
+              ;; (defun name (params…) body…) — name and params bind for
+              ;; the form.
+              ((and op (= op "defun") (>= (count children) 3))
+                (let* ((r0 (zi--hyg-introduce (get children 1) renames (vector-conj scope {})))
+                       (r1 (zi--hyg-resolve-binder-vector (get children 2) (get r0 1) (get r0 2) false))
+                       (body (zi--hyg-resolve-items (zi--hyg-tail children 3) (get r1 1) (get r0 2)))
+                       (new-children (reduce #'vector-conj [(get children 0) (get r0 0) (get r1 0)] (get body 0))))
                   [(put node :children new-children) (get body 1)]))
               ;; (def/defmacro/defsyntax name value...) — the defined
               ;; name is NOT visible to its own value expression.
               ((and op (or (= op "def") (= op "defmacro") (= op "defsyntax")) (>= (count children) 2))
-                (let* [scratch (vector-conj scope {})
-                       r0 (zi--hyg-introduce (get children 1) renames scratch)
-                       rest (zi--hyg-resolve-items (zi--hyg-tail children 2) renames scope)
-                       new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))]
+                (let* ((scratch (vector-conj scope {}))
+                       (r0 (zi--hyg-introduce (get children 1) renames scratch))
+                       (rest (zi--hyg-resolve-items (zi--hyg-tail children 2) renames scope))
+                       (new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))))
                   [(put node :children new-children) (get rest 1)]))
               ;; (multiple-value-bind (n1 n2 ...) value body...)
               ((and (= op "multiple-value-bind") (>= (count children) 2))
-                (let* [r0 (zi--hyg-resolve-binder-vector (get children 1) renames scope false)
-                       rest (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r0 1) (get r0 2))
-                       new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))]
+                (let* ((r0 (zi--hyg-resolve-binder-vector (get children 1) renames scope false))
+                       (rest (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r0 1) (get r0 2)))
+                       (new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))))
                   [(put node :children new-children) (get rest 1)]))
               (else
-                (let [r (zi--hyg-resolve-items children renames scope)]
+                (let ((r (zi--hyg-resolve-items children renames scope)))
                   [(put node :children (get r 0)) (get r 1)])))))
         (else [node renames])))))
 
@@ -531,13 +581,13 @@
 ;; substituted caller code point at the caller while errors in
 ;; template-fabricated code fall back to the call site — the same
 ;; attribution the procedural defmacro path gives.
-(defun zi--hyg-strip [node]
-  (let* [stamped (get node :hyg nil)
-         clean (if stamped (dissoc (put node :span nil) :hyg) node)
-         kind (get node :kind)]
+(defun zi--hyg-strip (node)
+  (let* ((stamped (get node :hyg nil))
+         (clean (if stamped (dissoc (put node :span nil) :hyg) node))
+         (kind (get node :kind)))
     (if (or (= kind :list) (= kind :vector) (= kind :map))
       (put clean :children
-        (loop [i 0 out []]
+        (loop ((i 0) (out []))
           (if (>= i (count (get node :children))) out
             (recur (+ i 1)
               (vector-conj out (zi--hyg-strip (get (get node :children) i)))))))
@@ -550,93 +600,93 @@
 ;; root ellipsis raises :missing-required-arg below the floor. Genuine
 ;; non-matching shapes stay a clause-match failure. Mirrors
 ;; arity_or_no_clause in hygiene.rs.
-(defun zi--hyg-root-arity [pattern]
+(defun zi--hyg-root-arity (pattern)
   (if (= (get pattern :kind) :list)
-    (let [children (get pattern :children)]
+    (let ((children (get pattern :children)))
       (if (> (count children) 0)
         ;; Head consumed; a variadic tail consumes both its variable and
         ;; the ellipsis marker — `(_ rest ...)` fixes nothing.
-        (let [variadic (zi--expand-symbol? (get children (- (count children) 1)) "...")]
+        (let ((variadic (zi--expand-symbol? (get children (- (count children) 1)) "...")))
           [(- (count children) 1 (if variadic 2 0)) variadic])
         nil))
     nil))
 
-(defun zi--hyg-arity-or-no-clause [items args def-site]
-  (loop [i 2 min-fixed nil max-fixed 0 any-variadic false]
+(defun zi--hyg-arity-or-no-clause (items args def-site)
+  (loop ((i 2) (min-fixed nil) (max-fixed 0) (any-variadic false))
     (if (= i (count items))
       ;; Every clause examined. An arg count outside every clause's
       ;; window is the typed ARITY refusal; anything else stays a
       ;; clause-match failure.
       (if (nil? min-fixed)
         (zi--expand-error "no matching defsyntax clause" def-site)
-        (let [got (count args)]
+        (let ((got (count args)))
           (if (< got min-fixed)
             (zi--hyg-typed-error
               (if any-variadic :missing-required-arg :arity) [min-fixed got] def-site)
             (if (and (not any-variadic) (> got max-fixed))
               (zi--hyg-typed-error :arity [max-fixed got] def-site)
               (zi--expand-error "no matching defsyntax clause" def-site)))))
-      (let* [clause (get items i)
-             children (get clause :children)
-             pair (if (and (= (get clause :kind) :list) (= (count children) 1))
-                    (let [inner (get children 0)]
+      (let* ((clause (get items i))
+             (children (get clause :children))
+             (pair (if (and (= (get clause :kind) :list) (= (count children) 1))
+                    (let ((inner (get children 0)))
                       (if (and (= (get inner :kind) :list)
                                (= (count (get inner :children)) 2))
                         (get inner :children)
                         children))
-                    children)
-             root (if (and (= (get clause :kind) :list) (= (count pair) 2))
+                    children))
+             (root (if (and (= (get clause :kind) :list) (= (count pair) 2))
                     (zi--hyg-root-arity (get pair 0))
-                    nil)]
+                    nil)))
         (if (nil? root)
           (recur (+ i 1) min-fixed max-fixed any-variadic)
           ;; let* : floor/ceil inits see fixed/variadic (ADR-051 — plain
           ;; let binds in parallel).
-          (let* [fixed (get root 0)
-                 variadic (get root 1)
-                 floor (if (or (nil? min-fixed) (< fixed min-fixed)) fixed min-fixed)
-                 ceil (if (> fixed max-fixed) fixed max-fixed)]
+          (let* ((fixed (get root 0))
+                 (variadic (get root 1))
+                 (floor (if (or (nil? min-fixed) (< fixed min-fixed)) fixed min-fixed))
+                 (ceil (if (> fixed max-fixed) fixed max-fixed)))
             (recur (+ i 1) floor ceil (or any-variadic variadic))))))))
 
 ;; The hygienic rules expander. `rules` is the
 ;; (defsyntax-rules <literals> <clause>+) node; its head span is the
 ;; definition site every expansion-time failure attributes to.
-(defun zi--expand-hyg-rules [rules args-nodes defsite-env]
-  (let* [items (get rules :children)
-         def-site (get (get items 0 nil) :span nil)]
+(defun zi--expand-hyg-rules (rules args-nodes defsite-env)
+  (let* ((items (get rules :children))
+         (def-site (get (get items 0 nil) :span nil)))
     (if (< (count items) 3)
       (zi--expand-error "defsyntax requires (literals ...) and at least one clause" def-site)
-      (let* [literal-node (get items 1)
-             literal-kind (get literal-node :kind)]
+      (let* ((literal-node (get items 1))
+             (literal-kind (get literal-node :kind)))
         (if (not (or (= literal-kind :list) (= literal-kind :vector) (= literal-kind :nil)))
           (zi--expand-error "defsyntax literals must be a list" def-site)
-          (let* [literals
-                   (reduce (fn [out item]
+          (let* ((literals
+                   (reduce (fn (out item)
                              (if (= (get item :kind) :symbol)
                                (vector-conj out (get item :value)) out))
-                     [] (get literal-node :children))
-                 dummy (zi--expand-node :symbol "_" [] {:kind :generated :by "defsyntax" :call-site nil})
-                 adjusted (zi--expand-node :list nil (reduce #'vector-conj [dummy] args-nodes)
-                            {:kind :generated :by "defsyntax" :call-site nil})]
+                     [] (get literal-node :children)))
+                 (dummy (zi--expand-node :symbol "_" [] {:kind :generated :by "defsyntax" :call-site nil}))
+                 (adjusted (zi--expand-node :list nil (reduce #'vector-conj [dummy] args-nodes)
+                            {:kind :generated :by "defsyntax" :call-site nil})))
             ;; One fresh generation per expansion.
             (set! zi--hyg-generation (+ zi--hyg-generation 1))
-            (let [gen zi--hyg-generation]
-              (loop [i 2]
+            (let ((gen zi--hyg-generation))
+              (loop ((i 2))
                 (if (= i (count items))
                   (zi--hyg-arity-or-no-clause items args-nodes def-site)
-                  (let* [clause (get items i)
-                         children (get clause :children)
-                         pair (if (and (= (get clause :kind) :list) (= (count children) 1))
-                                (let [inner (get children 0)]
+                  (let* ((clause (get items i))
+                         (children (get clause :children))
+                         (pair (if (and (= (get clause :kind) :list) (= (count children) 1))
+                                (let ((inner (get children 0)))
                                   (if (and (= (get inner :kind) :list) (= (count (get inner :children)) 2))
-                                    (get inner :children) children)) children)]
+                                    (get inner :children) children)) children)))
                     (if (not (and (= (get clause :kind) :list) (= (count pair) 2)))
                       (zi--expand-error "defsyntax clause must have (pattern template)"
                         (get clause :span def-site))
-                      (let [bindings (zi--expand-match (get pair 0) adjusted literals [] true false)]
+                      (let ((bindings (zi--expand-match (get pair 0) adjusted literals [] true false)))
                         (if (nil? bindings) (recur (+ i 1))
-                          (let* [built (zi--hyg-build (get pair 1) bindings literals gen)
-                                 resolved (zi--hyg-resolve built {} [])]
+                          (let* ((built (zi--hyg-build (get pair 1) bindings literals gen))
+                                 (resolved (zi--hyg-resolve built {} [])))
                             (zi--hyg-strip
                               (zi--hyg-defsite (get resolved 0) defsite-env (get resolved 1) literals))))))))))))))))
 
@@ -659,8 +709,8 @@
 ;; look owned, renaming them to name__ds<root-id> mirrors nothing ever
 ;; installed. The mirrored value is the same Gc value the definition
 ;; env answers with — one ABI, never a copy.
-(defun zi--hyg-defsite-fn-owned [env text]
-  (let [here (zio--env :fn-owned env text)]
+(defun zi--hyg-defsite-fn-owned (env text)
+  (let ((here (zio--env :fn-owned env text)))
     (if (get here 0) (get here 1) nil)))
 
 ;; Probe + lane install. Returns the lane key when the definition env
@@ -672,8 +722,8 @@
 ;; per private binding — never two alias sets, and never a public slot.
 ;; The binding lands in the env's PRIVATE lane table (plain symbol
 ;; resolution never consults it), never in data/fns.
-(defun zi--hyg-defsite-bind [env text]
-  (let [key (str text ",ds-" (zio--env :identity env))]
+(defun zi--hyg-defsite-bind (env text)
+  (let ((key (str text ",ds-" (zio--env :identity env))))
     (cond
       ((zi--hyg-defsite-fn-owned env text)
         (do
@@ -689,8 +739,8 @@
 
 ;; Whether text is an operational spelling this expansion's binding
 ;; analysis already produced (scope-paired references carry it).
-(defun zi--hyg-defsite-renamed? [renames text]
-  (loop [ks (keys renames) i 0]
+(defun zi--hyg-defsite-renamed? (renames text)
+  (loop ((ks (keys renames)) (i 0))
     (if (>= i (count ks)) false
       (if (= (get renames (get ks i)) text) true (recur ks (+ i 1))))))
 
@@ -704,7 +754,7 @@
 ;; further unquote under an inactive one re-activates); a nested
 ;; quasiquote bumps depth; quote is opaque at every depth. Caller
 ;; subtrees are unstamped and never enter here.
-(defun zi--hyg-defsite [node env renames literals]
+(defun zi--hyg-defsite (node env renames literals)
   (zi--hyg-defsite-at node env renames literals nil))
 
 ;; How a form splits under the depth walker: :opaque for `quote` (head
@@ -713,7 +763,7 @@
 ;; stays verbatim, the remaining children walk at inner-depth); nil for
 ;; an ordinary form (every child walks at the same depth). Mirrors
 ;; quasi_split in hygiene.rs / wrapping_form in data.rs.
-(defun zi--hyg-defsite-split [text depth]
+(defun zi--hyg-defsite-split (text depth)
   (cond
     ((= text "quote") :opaque)
     ((= text "quasiquote")
@@ -724,18 +774,18 @@
        (else [1 (- depth 1)])))
     (else nil)))
 
-(defun zi--hyg-defsite-at [node env renames literals depth]
+(defun zi--hyg-defsite-at (node env renames literals depth)
   (if (nil? env) node
-    (let [kind (get node :kind)]
+    (let ((kind (get node :kind)))
       (cond
         ((= kind :symbol)
-          (let [hyg (get node :hyg 0)]
+          (let ((hyg (get node :hyg 0)))
             (if (and (nil? depth) (> hyg 0))
-              (let [text (get node :value)]
+              (let ((text (get node :value)))
                 (if (and (not (= text "_"))
                          (not (zi--expand-member? literals text))
                          (not (zi--hyg-defsite-renamed? renames text)))
-                  (let [key (zi--hyg-defsite-bind env text)]
+                  (let ((key (zi--hyg-defsite-bind env text)))
                     (if key
                       ;; The scoped route: the node becomes a dsref — a
                       ;; distinct kind the evaluator/compiler resolve
@@ -747,18 +797,18 @@
         ((not (or (= kind :list) (= kind :vector) (= kind :map))) node)
         ((<= (count (get node :children)) 0) node)
         (else
-          (let* [children (get node :children)
-                 first (get children 0)
-                 head (if (= (get first :kind) :symbol) (get first :value) nil)
-                 split (if head (zi--hyg-defsite-split head depth) nil)
-                 opaque (= split :opaque)
-                 skip (if opaque nil (get split 0 nil))
-                 inner (if opaque nil (get split 1 nil))]
+          (let* ((children (get node :children))
+                 (first (get children 0))
+                 (head (if (= (get first :kind) :symbol) (get first :value) nil))
+                 (split (if head (zi--hyg-defsite-split head depth) nil))
+                 (opaque (= split :opaque))
+                 (skip (if opaque nil (get split 0 nil)))
+                 (inner (if opaque nil (get split 1 nil))))
             (cond
               (opaque node)
               (else
                 (put node :children
-                  (loop [i 0 out []]
+                  (loop ((i 0) (out []))
                     (if (>= i (count children)) out
                       (recur (+ i 1)
                         (cond
@@ -773,25 +823,25 @@
 ;; The returned tree records the macro call-site without replacing definition spans.
 ;; Pattern-macro bodies route by head: `syntax-rules` keeps the frozen legacy
 ;; contract, `defsyntax-rules` (ADR-061) expands through the hygiene layer.
-(defun zi-expand [descriptor args-nodes call-node]
-  (let* [body (get descriptor :body)
-         first-body (get body 0 nil)
-         rules-head? (if (and (= (count body) 1) (= (get first-body :kind nil) :list))
-                 (zi--expand-symbol? (get (get first-body :children) 0 nil) "syntax-rules") false)
-         hyg-rule? (if rules-head? false
+(defun zi-expand (descriptor args-nodes call-node)
+  (let* ((body (get descriptor :body))
+         (first-body (get body 0 nil))
+         (rules-head? (if (and (= (count body) 1) (= (get first-body :kind nil) :list))
+                 (zi--expand-symbol? (get (get first-body :children) 0 nil) "syntax-rules") false))
+         (hyg-rule? (if rules-head? false
                  (if (and (= (count body) 1) (= (get first-body :kind nil) :list))
-                   (zi--expand-symbol? (get (get first-body :children) 0 nil) "defsyntax-rules") false))
-         by (get descriptor :name)
-         call-span (get call-node :span)
-         node (cond
+                   (zi--expand-symbol? (get (get first-body :children) 0 nil) "defsyntax-rules") false)))
+         (by (get descriptor :name))
+         (call-span (get call-node :span))
+         (node (cond
                 (rules-head? (zi--expand-rules first-body args-nodes))
                 (hyg-rule? (zi--expand-hyg-rules first-body args-nodes
                              (get descriptor :env nil)))
                 (else (zi-expand-data
                   (zi-apply descriptor
-                    (loop [i 0 args []]
+                    (loop ((i 0) (args []))
                       (if (= i (count args-nodes)) args
                         (recur (+ i 1) (vector-conj args (syntax->data (get args-nodes i)))))))
-                  by call-span)))
-         result (zi--expand-origin node {:kind :macro-call :by by :call-site call-span})]
+                  by call-span))))
+         (result (zi--expand-origin node {:kind :macro-call :by by :call-site call-span})))
     result))

@@ -4,12 +4,12 @@
 
 * 本章范围
 
-本章规定 ZOS（统一对象与行为协议）的现行公开面：类定义、实例、槽
+本章规定 ZOS（统一对象与行为协议）的公开语义面：类定义、实例、槽
 访问、泛型函数与方法组合、反射入口。总体设计见
-[[../zos-spec.org]]；本规范只冻结*已实现且实测可观察*的部分，MOP
-完整协议族是设计目标不是现行合同。类重定义迁移机制已裁决
-（[[../adrs.org][ADR-068]] 收编 OPEN-8：=update-class= 事务化提交 +
-实例惰性迁移，落地中）。
+[[../zos-spec.org]]；条款按 [[00-conventions.org][00 章]] 的稳定性与 Edition 规则记载，
+实现与验证状态只在 plan。MOP 完整协议族是设计目标不是现行合同；类重定义
+迁移机制已裁决（[[../adrs.org][ADR-068]] 收编 OPEN-8：=update-class= 事务化提交 +
+实例惰性迁移）。
 
 * 类与实例
 
@@ -42,11 +42,17 @@
   号，与值交替出现。=(slot-value instance slot)= 读槽，slot 用
   keyword 或符号。实测 =(defclass Point () ((x) (y)))= →
   =(make-instance Point :x 1 :y 2)= → =(slot-value p :x)= → =1=。
-- 适用：core，全版本
+  *具名对象构造读法*（[[../adrs.org::#adr-097][ADR-097]] 目标合同）：
+  =#{Class :k v}= 与 =(make-instance Class :k v …)= 等义（实参从左至右各
+  求值一次），并遵守类的初始化与权限协议（未绑定槽、只读槽、类级权限与
+  普通构造一致）；但*只在构造语法检查阶段*拒绝重复键、空对象、奇数个元素与
+  非 keyword 键；**普通 =make-instance= 调用不受此约束**——同一 initarg
+  重复出现仍是后者覆盖前者（R-ZOS-08）。
+- 适用：core（ADR-097 目标合同；切换前为现行合同）
 - 实现锚点：langs/core/src/builtins/zos_access.rs（make_instance_fn、slot_value_fn：138-160 区段；注册 :377-441）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../zos-spec.org]]
+- 相关决定：[[../zos-spec.org]]；[[../adrs.org::#adr-097][ADR-097]]
 
 * 泛型函数与方法
 
@@ -191,7 +197,7 @@
   [[../adrs.org][ADR-062]] 同族形态——未绑定不是一个值，故不给 nil）；
   nil → 正常读出；只读 → 读正常、写报类型化错误（=set-slot!= 已随 R-ZOS-10 落地兑现）；被拒 → 读报类型化错误（载体未达，随槽级授权设施兑现）。
   *initform / :init 与 initarg / :arg*：实例槽默认式在**实例创建时**求值（不在定义
-  时），求值失败 → 构造原子失败，不留半初始化实例；同一 initarg 重复出现 → 后者覆盖前者；initarg 指向不存在的槽 → 类型化错误。按 R-ZOS-10（ADR-089），显式传入匹配 =:arg= 时跳过 =:init= 不求值（消除无谓副作用），=:scope :class= 类共享槽的 =:init= 在类完成时仅求值一次且失败原子回滚。
+  时），求值失败 → 构造原子失败，不留半初始化实例；同一 initarg 重复出现 → 后者覆盖前者；initarg 指向不存在的槽 → 类型化错误。按 R-ZOS-10（ADR-089），显式传入匹配 =:arg= 时跳过 =:init= 不求值（消除无谓副作用），=:scope :class= 类共享槽的 =:init= 在类完成时仅求值一次且失败原子回滚。*「重复键拒绝」不改变本规则*：它只在 =#{Class :k v}= 构造语法的检查阶段适用（R-ZOS-02、ADR-097），普通 =make-instance= 调用仍是后者覆盖前者。
 - 适用：core 0.8.x
 - 实现锚点：langs/core/src/zos/object.rs（SlotDefinition 的未绑定表示与契约注释）；langs/core/src/builtins/zos_access.rs（slot_value_fn 的未绑定读法）；langs/core/src/special/zos_forms.rs（do_defclass 解析 initform、make_instance 求值与覆盖次序）
 - 合同测试：待补合同（新建 type_hierarchy_contract.rs 七条）
@@ -279,7 +285,9 @@
   fill 同思路），因此 =zioge= 承诺的「对象身份、共享、循环保持」在镜像边界
   成立。
   *命名规范*：类型/类/协议/效应/错误/层/装配名遵守缩写全大写 PascalCase
-  （如 =IOStream=、=TCPSocket=、=HTTPRequest=，见 [[file:00-conventions.org][00-conventions]]）。
+  （如 =IOStream=、=TCPSocket=、=HTTPRequest=）；书写细则见
+  [[01-notation.org::*书写风格约定][01 章「书写风格约定」]]（R-NOTA-16），
+  决定依据见 [[../adrs.org::#adr-089][ADR-089]] 决定 4。
 - 适用：core（ADR-089 目标合同）
 - 实现锚点：精简槽语法与 =set-slot!= 基线已落地（langs/core/src/zos/object.rs 的 SlotScope／Class::shared／ObjectHeader.identity+persistent_id、langs/core/src/zos/class.rs 的 read/write_instance_slot、seed_shared_slots、diff_slots 的 Rescoped 守门与 bind_slot_accessors、langs/core/src/value.rs 的 O(1) 共享克隆与唯一身份、langs/core/src/image/{mod,restore}.rs 的身份 intern 与有效视图编码、langs/core/src/special/zos_forms.rs 的槽选项解析、langs/core/src/builtins/zos_access.rs 的 make_instance_fn／set_slot_fn、langs/core/assets/interpreter/evaluator.zio 的 zi-e-slot）；AMOP 协议族、元类与 Layer 装配仍待落地（langs/core/assets/compiler/compiler.zio 无需改动——类指令直接携带定义 form）
 - 合同测试：langs/core/tests/zos_contract.rs（精简槽语法、五态、共享槽、readonly/required）；langs/core/tests/update_class_contract.rs（共享槽迁移与三面一致性）；langs/core/tests/image_contract.rs（实例身份、别名与还原）；langs/core/tests/face_support.rs（三面对象按可观测状态比对）；AMOP/Layer 合同待补（zos_amop_layer_contract.rs）

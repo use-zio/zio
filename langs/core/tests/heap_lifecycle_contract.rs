@@ -87,7 +87,7 @@ fn thread_exit_reclaims_cycles_unrooted_during_sweep() {
         let outer = Gc::new(Env::new(None));
         for env in [&inner, &outer] {
             let ctx = zio_core::context::EvalContext::new(env.clone());
-            zio_core::bootstrap::eval_source(&ctx, "cycle", "(defn cycle [] (cycle))").unwrap();
+            zio_core::bootstrap::eval_source(&ctx, "cycle", "(defun cycle () (cycle))").unwrap();
         }
         outer.set_fn(
             "hold".into(),
@@ -110,7 +110,7 @@ fn recursive_closure_cycle_is_collected() {
     let before = gc::thread_heap_stats();
     let result = s.eval(
         "self-cycle",
-        r#"(do (defn make [] (do (defn next [] (next)) #'next)) (make))"#,
+        r#"(do (defun make () (do (defun next () (next)) #'next)) (make))"#,
     );
     assert!(result.error.is_none(), "eval failed: {:?}", result.error);
     drop(result);
@@ -131,7 +131,7 @@ fn recursive_closure_cycle_is_collected() {
 #[test]
 fn rooted_cycles_survive_collection_until_the_root_goes() {
     let s = session();
-    let result = s.eval("cycle-root", r#"(do (defn next [] (next)) #'next)"#);
+    let result = s.eval("cycle-root", r#"(do (defun next () (next)) #'next)"#);
     assert!(result.error.is_none(), "eval failed: {:?}", result.error);
     let rooted = result.value.unwrap();
     assert!(matches!(rooted, Value::Function(_)));
@@ -258,7 +258,7 @@ fn shared_value_is_kept_while_any_root_holds_it() {
     // local alias. Both are roots while the run result is held.
     let run = s.eval(
         "shared",
-        r#"(do (defn shared [x] x) [#'shared (fn [y] (shared y))])"#,
+        r#"(do (defun shared (x) x) [#'shared (fn (y) (shared y))])"#,
     );
     assert!(run.error.is_none(), "{:?}", run.error);
     let pair = run.value.unwrap();
@@ -327,7 +327,7 @@ fn long_session_live_cells_reach_steady_state() {
     let s = session();
     // Warm-up: module-level definitions allocate once and stay.
     assert!(s.eval("warmup", "(def acc nil)").error.is_none());
-    let cycle_src = r#"(do (defn throwaway [] (throwaway)) nil)"#;
+    let cycle_src = r#"(do (defun throwaway () (throwaway)) nil)"#;
     let mut samples: Vec<usize> = Vec::new();
     for i in 0..12 {
         let result = s.eval("cycle-garbage", cycle_src);
@@ -394,7 +394,7 @@ fn image_roots_survive_forced_collection() {
         inner
     })
     .unwrap();
-    let source = r#"(defn greeting [] "hello from image")"#;
+    let source = r#"(defun greeting () "hello from image")"#;
     let greeting = zio_core::bytecode::run_source(&ctx, "build.zio", source).unwrap();
     // The entry root calls the restored sibling root after forcing a
     // collection mid-run: restored roots are real roots.
@@ -452,11 +452,11 @@ fn a_parked_task_root_releases_when_its_scope_is_cancelled() {
              (def scope1 (scope-new sched 0))
              (def stats0 (gc-collect))
              ;; control: spawn → park → harvest, no cycle in the fiber env
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (scope-enter! sched scope1)
                (perform 'sleep 60000)
                nil))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (perform 'sleep 20)
                (scope-cancel! sched scope1)
                nil))
@@ -465,12 +465,12 @@ fn a_parked_task_root_releases_when_its_scope_is_cancelled() {
              ;; treatment: the same shape plus a self-cycle (env → fn → env)
              ;; built in the fiber's own local env
              (def scope2 (scope-new sched 0))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (scope-enter! sched scope2)
-               (defn next [] (next))
+               (defun next () (next))
                (perform 'sleep 60000)
                nil))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (perform 'sleep 20)
                (scope-cancel! sched scope2)
                nil))
@@ -532,13 +532,13 @@ fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
     // over `next`'s env (the cycle member), so a live bump call proves
     // the whole env graph is still rooted.
     let program = r#"(do (def calls (make-cell 0))
-                         (let ((bump (do (defn next [] (next))
-                                         (defn bump []
+                         (let ((bump (do (defun next () (next))
+                                         (defun bump ()
                                            (cell-set! calls (+ (cell-get calls) 1)))
                                          #'bump)))
-                           (funcall bump)
-                           (loop [n 0] (if (< n 20000000) (recur (+ n 1)) n))
-                           (funcall bump)
+                           (call bump)
+                           (loop ((n 0)) (if (< n 20000000) (recur (+ n 1)) n))
+                           (call bump)
                            (cell-get calls)))"#;
     let r = s.eval("paused-root", program);
     let info = r.paused.expect("the long loop must pause mid-run");

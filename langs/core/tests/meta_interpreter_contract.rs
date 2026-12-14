@@ -27,7 +27,7 @@ fn meta_execution_preserves_captured_binding_and_output() {
     let result = invoke(
         &ctx,
         "zio-meta-eval",
-        "(let* [n 40 bump (fn [] (set! n (+ n 1))) read (fn [] n)] (funcall bump) (println (funcall read)) (funcall bump))",
+        "(let* ((n 40) (bump (fn () (set! n (+ n 1)))) (read (fn () n))) (call bump) (println (call read)) (call bump))",
     );
     assert_eq!(result, Value::Integer(42));
     assert_eq!(io.get_output(), "41\n");
@@ -57,7 +57,7 @@ fn meta_reader_reconstructs_current_literals_without_execution() {
     let (ctx, io) = context();
     let source = r#"; comment
 nil true false -42 1.5 1e3 :ready "中\n\t\\\q"
-'x `(a ,b ,@c) #(1 2) #{:x :y}
+'x `(a ,b ,@c) [1 2] #(:x :y)
 #\界 #\space #\newline #\( {:a [1 2] :b '(x)}"#;
     let Value::Vector(nodes) = invoke(&ctx, "zio-meta-read", source) else {
         panic!("syntax vector expected");
@@ -123,9 +123,9 @@ fn meta_tail_and_non_tail_calls_preserve_return_and_handler_state() {
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "deep-meta.zio",
-        "(defn tail [n sum] (if (= n 0) sum (tail (- n 1) (+ sum n))))
-         (defn descend [n] (if (= n 0) 0 (+ 1 (descend (- n 1)))))
-         (defn fail-deep [n] (if (= n 0) (/ 1 0) (+ 1 (fail-deep (- n 1)))))
+        "(defun tail (n sum) (if (= n 0) sum (tail (- n 1) (+ sum n))))
+         (defun descend (n) (if (= n 0) 0 (+ 1 (descend (- n 1)))))
+         (defun fail-deep (n) (if (= n 0) (/ 1 0) (+ 1 (fail-deep (- n 1)))))
          [(tail 10000 0) (descend 1000)
           (try (fail-deep 1000) (catch division-by-zero 42))]",
     )
@@ -143,7 +143,7 @@ fn meta_tail_and_non_tail_calls_preserve_return_and_handler_state() {
 #[test]
 fn meta_source_revisions_survive_redefinition_and_macro_calls() {
     let (ctx, _) = context();
-    for definition in ["(defn broken [] (/ 1 0))", "(defmacro broken [] (/ 1 0))"] {
+    for definition in ["(defun broken () (/ 1 0))", "(defmacro broken [] (/ 1 0))"] {
         zio_core::interpreter::eval_source(&ctx, "definition.zio", definition).unwrap();
         zio_core::interpreter::eval_source(&ctx, "definition.zio", "42").unwrap();
         let error = zio_core::interpreter::eval_source(&ctx, "caller.zio", "(broken)").unwrap_err();
@@ -162,7 +162,7 @@ fn meta_reader_and_eval_aliases_keep_third_surface_through_higher_order_calls() 
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "aliases.zio",
-        "(defn through [f x] (funcall f x))
+        "(defun through (f x) (call f x))
          [(through #'eval '(+ 1 2)) (apply #'eval ['(+ 2 3)])
           (first (map #'eval ['(+ 3 4)]))
           (eval (apply #'read-string [\"(+ 4 5)\"])) (read-string \"\")]",
@@ -208,8 +208,8 @@ fn meta_synchronous_future_promise_and_channel_semantics_are_preserved() {
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "sync.zio",
-        "(let* [n 0 f (future-call (fn [] (set! n 1) 42))
-               p (promise) c (chan 1)]
+        "(let* ((n 0) (f (future-call (fn () (set! n 1) 42)))
+               (p (promise)) (c (chan 1)))
            (deliver p 7) (deliver p 9) (send! c 8)
            [n (deref f) (deref p) (recv! c)])",
     )
@@ -314,14 +314,17 @@ impl zio_core::observer::Observer for RejectTargetAstEvents {
 fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
     let io = Arc::new(BufferIoHost::with_files(vec![(
         "/modules/guarded.zio".into(),
-        "(def answer (probe-stage)) (export answer)".into(),
+        "(module guarded (export [answer]))\n(def answer (probe-stage))".into(),
     )]));
     let roots = bootstrap::ModuleRoots::new_with_io(vec!["/modules".into()], io.as_ref()).unwrap();
     let ctx = bootstrap::language_context_with_io(roots, io).unwrap();
     let Value::NativeFunction(eval) = ctx.env.get_fn("eval").unwrap() else {
         panic!("native eval expected");
     };
-    ctx.env.set_fn(
+    // The probe must live on the PRELUDE tier: a module env hangs under
+    // the prelude root (ADR-098 决定 3), never under the requiring
+    // script's private bindings.
+    zio_core::bootstrap::base_env(&ctx).set_fn(
         "probe-stage".into(),
         Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new(
             "probe-stage",
@@ -347,12 +350,12 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "guarded-meta.zio",
-        "(defn target [x] (if (> x 0) (probe-stage) 0))
+        "(defun target (x) (if (> x 0) (probe-stage) 0))
          (defmacro target-m [] (probe-stage))
          (defclass Guarded nil ())
          (defgeneric identify [x])
          (defmethod identify ((x Guarded)) (probe-stage))
-         (require :guarded)
+         (require [guarded])
          [(target 1) (first (map #'target [1])) (target-m)
           (identify (make-instance Guarded)) guarded/answer]",
     )
@@ -374,21 +377,24 @@ fn failed_meta_module_loads_clean_cache_and_keep_root_authorization() {
     use zio_core::io::IoHost;
     let io = Arc::new(BufferIoHost::with_files(vec![
         ("/modules/bad.zio".into(), "(missing)".into()),
-        ("/modules/a.zio".into(), "(require :b)".into()),
-        ("/modules/b.zio".into(), "(require :a)".into()),
-        ("/modules/inherited.zio".into(), "(export inc)".into()),
+        ("/modules/a.zio".into(), "(module a (require [b]))".into()),
+        ("/modules/b.zio".into(), "(module b (require [a]))".into()),
+        (
+            "/modules/inherited.zio".into(),
+            "(module inherited (export [inc]))".into(),
+        ),
         (
             "/outside.zio".into(),
-            "(def secret 99) (export secret)".into(),
+            "(module outside/secret (export [secret]))\n(def secret 99)".into(),
         ),
     ]));
     let roots = bootstrap::ModuleRoots::new_with_io(vec!["/modules".into()], io.as_ref()).unwrap();
     let ctx = bootstrap::language_context_with_io(roots, io.clone()).unwrap();
     for source in [
-        "(require :bad)",
-        "(require :a)",
-        "(require :inherited)",
-        "(require :../outside)",
+        "(require [bad])",
+        "(require [a])",
+        "(require [inherited])",
+        "(require [../outside])",
         "(load \"relative.zio\")",
     ] {
         assert!(
@@ -398,10 +404,13 @@ fn failed_meta_module_loads_clean_cache_and_keep_root_authorization() {
         assert!(ctx.modules.borrow().loading_stack.is_empty(), "{source}");
     }
     assert!(ctx.env.get("secret").is_none());
-    io.write_file("/modules/bad.zio", "(def fixed 9) (export fixed)")
-        .unwrap();
+    io.write_file(
+        "/modules/bad.zio",
+        "(module bad (export [fixed]))\n(def fixed 9)",
+    )
+    .unwrap();
     assert_eq!(
-        zio_core::interpreter::eval_source(&ctx, "fixed.zio", "(require :bad) bad/fixed").unwrap(),
+        zio_core::interpreter::eval_source(&ctx, "fixed.zio", "(require [bad]) bad/fixed").unwrap(),
         Value::Integer(9)
     );
 }
@@ -410,7 +419,7 @@ fn failed_meta_module_loads_clean_cache_and_keep_root_authorization() {
 fn remaining_public_forms_keep_ast_values_and_effects() {
     for (source, expected) in [
         (
-            "[(do) ((fn [])) (count #{1 1 2})]",
+            "[(do) ((fn ())) (count #(1 1 2))]",
             Value::Vector(Arc::new(im::vector![
                 Value::Nil,
                 Value::Nil,
@@ -418,8 +427,8 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
             ])),
         ),
         (
-            "(defmacro with-tmp (syntax-rules () ((_ x) (let [tmp 7] (+ tmp x)))))
-          (let [tmp 1] (with-tmp tmp))",
+            "(defmacro with-tmp (syntax-rules () ((_ x) (let ((tmp 7)) (+ tmp x)))))
+          (let ((tmp 1)) (with-tmp tmp))",
             Value::Integer(8),
         ),
         (
@@ -450,7 +459,7 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
             // ("cannot set! undefined variable"), pinned in
             // semantic_contract.rs on both faces; the old define-as-set
             // row here manufactured a binding silently.
-            "(do (def missing nil) (let [x 1] (let [] (set! missing 42) missing)))",
+            "(do (def missing nil) (let ((x 1)) (let () (set! missing 42) missing)))",
             Value::Integer(42),
         ),
     ] {
@@ -506,10 +515,10 @@ fn meta_method_combination_keeps_captured_side_effect_order() {
 #[test]
 fn vm_only_control_forms_reject_with_identical_typed_errors_on_both_faces() {
     for (name, source) in [
-        ("call-cc", "(call-cc (fn [k] 5))"),
+        ("call-cc", "(call-cc (fn (k) 5))"),
         (
             "dynamic-wind",
-            "(dynamic-wind (fn [] nil) (fn [] 1) (fn [] nil))",
+            "(dynamic-wind (fn () nil) (fn () 1) (fn () nil))",
         ),
     ] {
         let message = format!(
@@ -569,12 +578,12 @@ fn recursive_higher_order_calls_share_the_explicit_control_stack() {
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "deep-hof.zio",
-        "(defn map-hop [n]
+        "(defun map-hop (n)
            (if (= n 0) 0 (+ 1 (first (map #'map-hop [(- n 1)])))))
-         (defn reduce-hop [n]
+         (defun reduce-hop (n)
            (if (= n 0) 0
-             (+ 1 (reduce (fn [acc x] (reduce-hop (- x 1))) 0 [n]))))
-         (defn apply-tail [n sum]
+             (+ 1 (reduce (fn (acc x) (reduce-hop (- x 1))) 0 [n]))))
+         (defun apply-tail (n sum)
            (if (= n 0) sum (apply #'apply-tail [(- n 1) (+ sum n)])))
          [(map-hop 1000) (reduce-hop 1000) (apply-tail 3000 0)]",
     )

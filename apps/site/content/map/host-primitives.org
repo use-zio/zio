@@ -14,8 +14,11 @@
 (host/http-request {:method "GET" :url "https://example.com" :headers {}})
 ;; => {:status 200, :body <buffer>, ...}
 
-;; :process-spawn 授权后
-(host/process-spawn {:cmd ["python" "-I" "-u"] ...})
+;; :process-spawn 授权后（子进程走 zio.proc 的流式表面）
+(require [zio/proc :refer [spawn-process process-read-chunk close]])
+(let ((p (spawn-process {:executable "/usr/bin/python3" :argv ["-I" "-u" "-c" "..."]})))
+  (process-read-chunk p 65536)
+  (close p))
 #+END_SRC
 
 * 设计思路
@@ -24,4 +27,4 @@
 
 * 延伸知识
 
-"标准库要不要带 HTTP"是语言设计的经典辩论（Go 带了、C 不带、Rust 社区让 crate 竞争）。Zio 的三层答案：语言核心零网络；可信宿主层（contribs/native/host）带实现但必须授权；包层（plugins）组合原语成领域 API（gh-issues）。这样"能力缺失"与"库缺失"是两种明确不同的错误。学习价值：能力面 API 的形状决定了"授权错误"的用户体验——好的设计让 denied 消息自己说明需要什么。
+语言核心定义授权边界，可信宿主层（=contribs/native/host=）实现 HTTP，应用的 Zio 包可以组合原语形成领域 API。缺少库与缺少能力是两种错误，授权拒绝应说明缺少的能力。

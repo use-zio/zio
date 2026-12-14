@@ -1,8 +1,7 @@
-;; R-MOD-09 load 与 require 的分工：load 求值进当前 env、不注册模块
-;; （module-exports 仍 :unloaded）；require 注册进模块表（:found）。
-[(get (module-exports :loadmod.helper) :status)
- (do (load "loadmod/helper.zio") n)
- (get (module-exports :loadmod.helper) :status)
- (do (require :loadmod.helper) (get (module-exports :loadmod.helper) :status))]
-;; 期望: [:not-loaded 7 :not-loaded :found]
-
+;; R-MOD-09 / ADR-098 决定 2：load 是文本拼接，求值进当前 env、不建立模块
+;; 身份；require 是脚本顶层声明，注册模块（module-exports 由 :not-loaded 变 :found）。
+(require [loadmod/helper])
+[(get (module-exports :loadmod/plain) :status)
+ (do (load "loadmod/plain.zio") n)
+ (get (module-exports :loadmod/plain) :status)
+ (get (module-exports :loadmod/helper) :status)]

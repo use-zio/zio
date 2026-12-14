@@ -94,9 +94,9 @@ fn defn_defun_defmacro_and_defvar_lift_their_attached_doc() {
 (def seed 0)
 ;; Adds one to x.
 ;; The second line belongs to the body.
-(defn add-one [x] (+ x 1))
+(defun add-one (x) (+ x 1))
 ;; Subtracts one from x.
-(defun sub-one [x] (- x 1))
+(defun sub-one (x) (- x 1))
 ;; Expands to its argument.
 (defmacro twice [x] x)
 ;; Expands via syntax-rules.
@@ -306,8 +306,8 @@ fn module_doc_is_the_file_header_block() {
             r#"
 ;; The demo module.
 ;; It exists to be documented.
-(module :demo-module
-  (def demo-value 1))
+(module demo-module)
+(def demo-value 1)
 "#,
         );
         assert_eq!(
@@ -323,7 +323,7 @@ fn module_doc_is_the_file_header_block() {
             face,
             &ctx2,
             "doc-module-header.zio",
-            ";; Header module doc.\n\n(module :header-module\n  (def v 1))\n",
+            ";; Header module doc.\n\n(module header-module)\n(def v 1)\n",
         );
         assert_eq!(
             doc_of(face, &ctx2, "header-module").as_deref(),
@@ -399,7 +399,7 @@ fn the_accessor_reads_and_the_setter_writes() {
             r#"
 (def seed 0)
 ;; The original text.
-(defn documented [x] x)
+(defun documented (x) x)
 "#,
         );
         assert_eq!(
@@ -474,7 +474,7 @@ fn the_accessor_reads_and_the_setter_writes() {
             "doc-redefine.zio",
             r#"
 ;; The fresh text.
-(defn documented [x] x)
+(defun documented (x) x)
 "#,
         );
         assert_eq!(
@@ -490,13 +490,13 @@ fn the_accessor_reads_and_the_setter_writes() {
             "doc-macro-gen.zio",
             r#"
 (defmacro make-fn [name]
-  `(defn ,name [x] x))
+  `(defun ,name (x) x))
 ;; Call-site comment that must not leak.
 (make-fn macro-no-doc)
 ;; Another call-site comment that must not leak.
 (defmacro make-fn-doc [name doc]
   `(do
-     (defn ,name [x] x)
+     (defun ,name (x) x)
      (set-documentation ,name ,doc)))
 ;; Call-site comment ignored.
 (make-fn-doc macro-with-doc "Explicit macro doc.")
@@ -569,7 +569,7 @@ fn the_first_line_is_the_summary() {
 (def seed 0)
 ;; The summary line.
 ;; The body continues here.
-(defn summarized [x] x)
+(defun summarized (x) x)
 "#,
         );
         let description = run_on(
@@ -600,7 +600,7 @@ fn a_non_def_form_keeps_its_doc_in_the_syntax_layer_and_never_lifts_it() {
 (def seed 0)
 (def made
   ;; An anonymous function's documentation.
-  (fn [x] x))
+  (fn (x) x))
 "#,
         );
         // The value carries no doc: a non-def form never lifts one.
@@ -611,7 +611,7 @@ fn a_non_def_form_keeps_its_doc_in_the_syntax_layer_and_never_lifts_it() {
     let nodes = zio_core::syntax::inspect_source(
         ctx.source_map(),
         "doc-nondef-syntax.zio",
-        "(def seed 0)\n;; An anonymous function's documentation.\n(fn [x] x)\n",
+        "(def seed 0)\n;; An anonymous function's documentation.\n(fn (x) x)\n",
     )
     .expect("read syntax");
     let node_value = nodes[1].to_value();
@@ -651,7 +651,7 @@ fn the_printed_value_carries_no_doc_and_the_formatted_source_keeps_its_attachmen
     let source = r#"
 (def seed 0)
 ;; The documented function.
-(defn documented [x] x)
+(defun documented (x) x)
 "#;
     let formatted = zio_core::fmt::format_source(source).expect("format");
     assert!(
@@ -686,9 +686,9 @@ fn the_wire_carries_the_doc_of_a_compiled_definition() {
     let source = r#"
 (def seed 0)
 ;; The compiled defn.
-(defn compiled-fn [x] x)
+(defun compiled-fn (x) x)
 ;; The compiled defun.
-(defun compiled-documented [x] x)
+(defun compiled-documented (x) x)
 ;; The compiled macro.
 (defmacro compiled-macro [x] x)
 ;; The compiled def.
@@ -704,12 +704,14 @@ fn the_wire_carries_the_doc_of_a_compiled_definition() {
 (defgeneric compiled-gf (thing))
 ;; The compiled method.
 (defmethod compiled-gf ((n Integer)) n)
-;; The compiled module.
-(module :compiled-mod
-  (def inner 1))
 "#;
-    let module = bytecode::compile_source(&ctx, "doc-wire.zio", source).expect("compile");
-    let wire = bytecode::serialize_module(&module).expect("serialize");
+    // ADR-098: a module header is the FIRST form of its source unit, so
+    // the module artifact compiles from its own unit.
+    let module_source = ";; The compiled module.\n(module compiled-mod)\n(def inner 1)\n";
+    let program = bytecode::compile_source(&ctx, "doc-wire.zio", source).expect("compile");
+    let module = bytecode::compile_source(&ctx, "doc-wire-module.zio", module_source)
+        .expect("module compile");
+    let wire = bytecode::serialize_module(&program).expect("serialize");
     assert!(
         wire.contains("The compiled defun."),
         "the wire carries the documentation: {wire}"
@@ -724,6 +726,15 @@ fn the_wire_carries_the_doc_of_a_compiled_definition() {
     // Executing the wire-restored module in a fresh context preserves every doc.
     let runtime_ctx = context();
     bytecode::execute_module(&runtime_ctx, &restored).expect("execute restored");
+    // Execute the module unit too: its header registers the module with
+    // the doc attached to that header block.
+    let module_wire = bytecode::serialize_module(&module).expect("module wire");
+    assert!(
+        module_wire.contains("The compiled module."),
+        "the module wire carries the module doc: {module_wire}"
+    );
+    let module_restored = bytecode::deserialize_module(&module_wire).expect("module restore");
+    bytecode::execute_module(&runtime_ctx, &module_restored).expect("execute module restored");
     for (name, expected) in [
         ("compiled-fn", "The compiled defn."),
         ("compiled-documented", "The compiled defun."),
@@ -743,7 +754,7 @@ fn the_wire_carries_the_doc_of_a_compiled_definition() {
 
     // `--strip-doc` drops the documentation text while keeping the slots so
     // restored definitions report `:missing`, never `:unknown`.
-    let stripped_wire = bytecode::serialize_module_with_strip_doc(&module).expect("strip wire");
+    let stripped_wire = bytecode::serialize_module_with_strip_doc(&program).expect("strip wire");
     let stripped_restored =
         bytecode::deserialize_module(&stripped_wire).expect("deserialize strip");
     let stripped_ctx = context();
@@ -784,7 +795,7 @@ fn the_image_carries_the_doc_and_a_stripped_image_reports_missing() {
         r#"
 (def seed 0)
 ;; The documented function.
-(defn documented [x] x)
+(defun documented (x) x)
 "#,
     );
     let value = ctx.env.get_fn("documented").expect("bound");

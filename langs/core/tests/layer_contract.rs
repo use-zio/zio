@@ -320,9 +320,9 @@ fn a_continuation_captured_in_a_layer_folds_onto_the_target_chain() {
 (def resumed nil)\n\
 (def outer nil)\n\
 (with-layers [A]\n\
-  (call-cc (fn (return) (set! k return) (funcall return nil)))\n\
+  (call-cc (fn (return) (set! k return) (call return nil)))\n\
   (set! visited (+ visited 1))\n\
-  (if (= visited 1) (funcall k \"resume\") nil)\n\
+  (if (= visited 1) (call k \"resume\") nil)\n\
   (set! resumed (describe 1)))\n\
 (set! outer (describe 1))\n\
 [visited resumed outer]");
@@ -360,9 +360,9 @@ fn a_barrier_rides_a_continuation_as_a_real_mask() {
 (def resumed nil)\n\
 (with-layers [A]\n\
   (without-layers :all\n\
-    (call-cc (fn (return) (set! k return) (funcall return nil)))\n\
+    (call-cc (fn (return) (set! k return) (call return nil)))\n\
     (set! visited (+ visited 1))\n\
-    (if (= visited 1) (funcall k \"resume\") nil)\n\
+    (if (= visited 1) (call k \"resume\") nil)\n\
     (set! resumed (describe 1))))\n\
 [visited resumed]");
     let Value::Vector(items) = &v else {
@@ -407,7 +407,7 @@ fn explain_dispatch_runs_no_method_body() {
 #[test]
 fn active_layers_is_an_ordinary_function_reachable_through_funcall() {
     let v = run("(deflayer A ())\n\
-[(active-layers) (funcall (function active-layers))]");
+[(active-layers) (call (function active-layers))]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -454,7 +454,7 @@ fn a_slice_resumed_under_b_sees_b_plus_c() {
             ('tick (n) (do (set! saved #'resume) :handled)))))
 (def resumed\n\
   (with-layers [B]\n\
-    (let [value (funcall saved 42)]\n\
+    (let ((value (call saved 42)))\n\
       [value (active-layers)])))\n\
 [handled seen resumed])");
     let Value::Vector(items) = &v else {
@@ -507,7 +507,7 @@ fn a_barrier_in_the_slice_masks_the_target_chain_and_restores_it() {
           ('tick (n) (do (set! saved #'resume) :handled))))\n\
 (def resumed\n\
   (with-layers [B]\n\
-    (let [value (funcall saved 42)]\n\
+    (let ((value (call saved 42)))\n\
       [value (active-layers)])))\n\
 [masked restored-in-slice resumed])");
     let Value::Vector(items) = &v else {
@@ -551,9 +551,9 @@ fn a_spawned_fiber_keeps_the_creation_time_layer_set() {
 (def driven-outside nil)\n\
 (def driven-under-b nil)\n\
 (with-layers [A]\n\
-  (scheduler-spawn! outside-sched (fn [] (set! driven-outside (describe 1)))))\n\
+  (scheduler-spawn! outside-sched (fn () (set! driven-outside (describe 1)))))\n\
 (with-layers [A]\n\
-  (scheduler-spawn! under-b-sched (fn [] (set! driven-under-b (describe 1)))))\n\
+  (scheduler-spawn! under-b-sched (fn () (set! driven-under-b (describe 1)))))\n\
 (scheduler-run! outside-sched)\n\
 (with-layers [B]\n\
   (scheduler-run! under-b-sched))\n\
@@ -591,7 +591,7 @@ fn a_fiber_own_increment_stacks_above_its_frozen_base() {
 (def sched (scheduler-new))\n\
 (def seen nil)\n\
 (with-layers [A]\n\
-  (scheduler-spawn! sched (fn []\n\
+  (scheduler-spawn! sched (fn ()\n\
     (with-layers [C]\n\
       (perform 'sleep 5)\n\
       (set! seen (active-layers))))))\n\

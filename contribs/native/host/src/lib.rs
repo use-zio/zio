@@ -5,10 +5,12 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use zio_core::bootstrap::base_env;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::value::{NativeFn, Value};
 
+pub mod disk;
 pub mod execution;
 pub mod experiments;
 pub mod providers;
@@ -20,6 +22,8 @@ pub mod transport;
 pub mod values;
 
 // P2-b（ADR-046 外部挂载）：授权目录 → VFS 外部挂载的适配入口。
+pub use disk::DiskConfig;
+pub use disk::DiskQueue;
 pub use storage::authority_file_host;
 pub use storage::external_mounts;
 
@@ -30,6 +34,11 @@ pub struct HostPolicy {
     pub environment: BTreeSet<String>,
     pub argv: Vec<String>,
     pub network: bool,
+    /// ADR-091 §3.2: the endpoint allowlist the launcher wrote for the
+    /// native socket substrate. `network` opens the socket door; this
+    /// says which doors. Default is deny-all, so the capability bit
+    /// alone authorizes NO endpoint — a program can never widen this.
+    pub net: crate::transport::NetPolicy,
     pub process: bool,
     /// P7-a 受限实验会话面（host/experiment-*，ADR-048 决定 5）。缺省
     /// false（fail-closed）：用户代码只在 runner 子进程求值，未授予即
@@ -195,7 +204,7 @@ pub fn install_image_resources(
         .map(|entry| entry.path.clone())
         .collect();
     let reader = Arc::new(Mutex::new(reader.archive));
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/resource-names".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/resource-names", {
             let names = names.clone();
@@ -207,7 +216,7 @@ pub fn install_image_resources(
             }
         }))),
     );
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/resource-read".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/resource-read", {
             let reader = Arc::clone(&reader);
@@ -224,7 +233,7 @@ pub fn install_image_resources(
             }
         }))),
     );
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/resource-bytes".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/resource-bytes", {
             let reader = Arc::clone(&reader);
@@ -289,8 +298,8 @@ fn install_rs_aliases(ctx: &EvalContext) {
         ("rs/tensor-call", "host/tensor-call"),
         ("rs/tensor-close", "host/tensor-close"),
     ] {
-        if let Some(native) = ctx.env.get_fn(target) {
-            ctx.env.set_fn(alias.into(), native);
+        if let Some(native) = base_env(ctx).get_fn(target) {
+            base_env(ctx).set_fn(alias.into(), native);
         }
     }
 }

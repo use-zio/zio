@@ -64,7 +64,7 @@ fn repl_shaped_form_stream_shares_one_context() {
         run_unit(&ctx, "r", "(def acc 10)").unwrap(),
         Value::Integer(10)
     );
-    run_unit(&ctx, "r", "(defn bump [] (set! acc (+ acc 1)) acc)").unwrap();
+    run_unit(&ctx, "r", "(defun bump () (set! acc (+ acc 1)) acc)").unwrap();
     assert_eq!(run_unit(&ctx, "r", "(bump)").unwrap(), Value::Integer(11));
     assert_eq!(run_unit(&ctx, "r", "(bump)").unwrap(), Value::Integer(12));
     assert_eq!(run_unit(&ctx, "r", "acc").unwrap(), Value::Integer(12));
@@ -87,10 +87,10 @@ fn function_values_cross_units_stay_callable() {
     run_unit(
         &ctx,
         "a",
-        "(defn mk [k] (fn [x] (+ x k))) (def add10 (mk 10))",
+        "(defun mk (k) (fn (x) (+ x k))) (def add10 (mk 10))",
     )
     .unwrap();
-    let v = run_unit(&ctx, "b", "(funcall add10 5)").unwrap();
+    let v = run_unit(&ctx, "b", "(call add10 5)").unwrap();
     assert_eq!(v, Value::Integer(15));
 }
 
@@ -110,7 +110,7 @@ fn condition_restart_survives_compiled_execution() {
     let result = run_unit(
         &ctx,
         "cond",
-        "(with-handlers ((oops (fn [c] (error! 'recovered))))\n\
+        "(with-handlers ((oops (fn (c) (error! 'recovered))))\n\
           (error! 'oops)\n\
           :unreachable)",
     );
@@ -131,13 +131,13 @@ fn condition_restart_survives_compiled_execution() {
 fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     let io = Arc::new(BufferIoHost::with_files(vec![(
         "/contracts/shadowing.zio".into(),
-        "(defn get [k m] (str \"user-get:\" k \":\" m)) (export get)".into(),
+        "(module shadowing (export [get]))\n(defun get (k m) (str \"user-get:\" k \":\" m))".into(),
     )]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
     let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
     let module =
-        bytecode::compile_source(&ctx, "load-shadowing", "(require :shadowing :refer [get])")
+        bytecode::compile_source(&ctx, "load-shadowing", "(require [shadowing :refer [get]])")
             .and_then(|m| bytecode::execute_module(&ctx, &m))
             .unwrap_or_else(|e| panic!("require with shadowing refer refused: {e:?}"));
     let _ = module;
@@ -151,7 +151,7 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     let later = bytecode::compile_source(
         &ctx,
         "later-unit",
-        "(defn later [] (map (fn [x] (* x 2)) [1 2 3])) (later)",
+        "(defun later () (map (fn (x) (* x 2)) [1 2 3])) (later)",
     )
     .and_then(|m| bytecode::execute_module(&ctx, &m))
     .unwrap_or_else(|e| panic!("compilation after shadowing broke: {e:?}"));
@@ -165,22 +165,21 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     );
 }
 
-// ── FIX-MOD-1: 文件模块的 :export 包裹形态与内联一致 ─────────────────
-// 缺陷回顾：文件顶层 `(module :name :export [...] …)` 在文件求值期间已
-// 注册了真模块（自有子 env + 导出面），但装载器随后用「只含顶层
-// (export …) 调用」的空导出合成模块同名覆盖了它，require 后引用报
-// does not export owned binding。修复后装载器复用文件自身注册的模块。
+// ── ADR-098: 文件模块的唯一头形态 ──────────────────────────────────
+// 一个可导入文件的第一形式是唯一字面模块头；其后同级顶层 form 是模块
+// 体。无头文件只是脚本，不是可导入模块（旧的包裹式与无头 `(export …)`
+// 约定同批清退）。
 
 #[test]
-fn file_module_wrapped_export_form_exports_like_inline() {
+fn file_module_header_exports_through_every_require_shape() {
     let io = Arc::new(BufferIoHost::with_files(vec![
         (
             "/contracts/wrapped.zio".into(),
-            "(module :wrapped :export [double]\n  (defn double [x] (* 2 x)))".into(),
+            "(module wrapped (export [double]))\n(defun double (x) (* 2 x))".into(),
         ),
         (
             "/contracts/export-call.zio".into(),
-            "(module :export-call\n  (defn triple [x] (* 3 x))\n  (export triple))".into(),
+            "(module export-call (export [triple]))\n(defun triple (x) (* 3 x))".into(),
         ),
     ]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
@@ -193,65 +192,69 @@ fn file_module_wrapped_export_form_exports_like_inline() {
             .unwrap_or_else(|e| panic!("{unit}: {e:?}"))
     };
 
-    // :refer 路径（缺陷报错形态是 does not export owned binding double）。
+    // :refer 路径。
     let value = run(
         "use-wrapped-refer",
-        "(require :wrapped :refer [double]) (double 21)",
+        "(require [wrapped :refer [double]]) (double 21)",
     );
     assert_eq!(value, Value::Integer(42));
     // 限定名路径。
     let value = run(
         "use-wrapped-qualified",
-        "(require :wrapped) (wrapped/double 21)",
+        "(require [wrapped]) (wrapped/double 21)",
     );
     assert_eq!(value, Value::Integer(42));
-    // 包裹体内 (export …) 调用收集的导出同样有效（R-MOD-02 并集）。
+    // 头部 export 的第二个模块照常导出。
     let value = run(
         "use-export-call",
-        "(require :export-call :refer [triple]) (triple 7)",
+        "(require [export-call :refer [triple]]) (triple 7)",
     );
     assert_eq!(value, Value::Integer(21));
-    // :as 别名 map 路径。
-    let value = run(
-        "use-wrapped-as",
-        "(require :wrapped :as w) (funcall (get w :double) 21)",
-    );
+    // :as 别名是 scope 前缀，不落裸名。
+    let value = run("use-wrapped-as", "(require [wrapped :as w]) (w/double 21)");
     assert_eq!(value, Value::Integer(42));
     // 重复 require 幂等，仍取缓存模块。
     let value = run(
         "require-twice",
-        "(require :wrapped) (require :wrapped :refer [double]) (double 10)",
+        "(require [wrapped]) (require [wrapped :refer [double]]) (double 10)",
     );
     assert_eq!(value, Value::Integer(20));
 }
 
 #[test]
-fn plain_file_top_level_export_convention_still_works() {
-    // 无包裹形态的普通文件（顶层定义 + (export …)）走装载器合成路径，
-    // 修复不得影响这条既有约定（宏经文件模块共享依赖它）。
+fn headerless_file_is_a_script_not_an_importable_module() {
+    // ADR-098: 无头文件只是脚本；顶层 `(export …)` 属声明，脚本不得有，
+    // `require` 装载它之前就被类型化拒绝。
     let io = Arc::new(BufferIoHost::with_files(vec![(
         "/contracts/plain.zio".into(),
-        "(defn quad [x] (* 4 x)) (export quad)".into(),
+        "(defun quad (x) (* 4 x)) (export quad)".into(),
     )]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
     let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
-    let value =
-        bytecode::compile_source(&ctx, "use-plain", "(require :plain :refer [quad]) (quad 3)")
-            .and_then(|m| bytecode::execute_module(&ctx, &m))
-            .unwrap_or_else(|e| panic!("plain file export refused: {e:?}"));
-    assert_eq!(value, Value::Integer(12));
+    let error = bytecode::compile_source(
+        &ctx,
+        "use-plain",
+        "(require [plain :refer [quad]]) (quad 3)",
+    )
+    .and_then(|m| bytecode::execute_module(&ctx, &m))
+    .expect_err("a headerless file must not load as a module");
+    let message = error.to_string();
+    assert!(
+        message.contains("not an importable module") || message.contains("module header"),
+        "the refusal must name the missing header: {message}"
+    );
 }
 
 #[test]
 fn top_level_def_of_a_frontend_global_keeps_later_units_compiling() {
     let (ctx, _io) = context();
-    let first = run_unit(&ctx, "def-get", "(defn get [a] a) (get :kept)")
+    let first = run_unit(&ctx, "def-get", "(defun get (a) a) (get :kept)")
         .unwrap_or_else(|e| panic!("defining get refused: {e:?}"));
     assert_eq!(first.to_string(), ":kept");
     // The next unit compiles through the frontend whose internal `(get …)`
     // calls still resolve the native binding.
-    let second = run_unit(&ctx, "after-def", "(defn pair [] [(get 1) (mod 7 2)])").unwrap();
+    let second = run_unit(&ctx, "after-def", "(defun pair () [(get 1) (mod 7 2)])").unwrap();
     let _ = second;
     let third = run_unit(&ctx, "call-pair", "(pair)").unwrap();
     assert_eq!(
@@ -284,7 +287,7 @@ fn user_macros_stay_visible_to_the_compiler_across_shadowing() {
     let value = run_unit(
         &ctx,
         "macro-under-shadow",
-        "(defn count [x] :user-count)\n\
+        "(defun count (x) :user-count)\n\
          (defmacro twice [x] (list 'do x x))\n\
          (def n 0)\n\
          (twice (set! n (+ n 1)))\n\

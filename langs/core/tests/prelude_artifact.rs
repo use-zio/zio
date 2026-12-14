@@ -42,7 +42,7 @@ fn vm_eval(name: &str, src: &str) -> Value {
 ///    (~3 min debug); run explicitly:
 ///    `cargo test --release -p zio-core --test prelude_artifact -- \
 ///     --include-ignored` (or regenerate with
-///    `cd langs/core/assets/std && cargo run -p zio-cli -- compile core.zio -o core.wire.json`).
+///    `cd langs/core/assets/std && cargo run -p zio-lang -- compile core.zio -o core.wire.json`).
 #[test]
 #[ignore = "slow full-prelude stage-0 compile gate; run explicitly via `--include-ignored`"]
 fn the_embedded_core_artifact_is_the_canonical_compile_of_the_embedded_source() {
@@ -54,7 +54,7 @@ fn the_embedded_core_artifact_is_the_canonical_compile_of_the_embedded_source() 
         canonical,
         zio_core::core_artifact_wire(),
         "embedded core prelude artifact drifted from its source; regenerate with \
-         `cd langs/core/assets/std && cargo run -p zio-cli -- compile core.zio -o core.wire.json`"
+         `cd langs/core/assets/std && cargo run -p zio-lang -- compile core.zio -o core.wire.json`"
     );
 }
 
@@ -102,7 +102,7 @@ fn stdlib_frames_stay_hidden_and_errors_surface_at_the_real_caller() {
             Session::new(CapabilitySet::empty(), SessionDefaults::default())
                 .eval(
                     "caller",
-                    "(filter (fn [x] (if (pos? x) (error \"boom\") x)) (list 1 2 3))",
+                    "(filter (fn (x) (if (pos? x) (error \"boom\") x)) (list 1 2 3))",
                 )
                 .error
                 .expect("vm face must error"),
@@ -124,7 +124,7 @@ fn stdlib_frames_stay_hidden_and_errors_surface_at_the_real_caller() {
         Session::new(CapabilitySet::empty(), SessionDefaults::default())
             .eval(
                 "caller",
-                "(filter (fn [x] (if (pos? x) (error \"boom\") x)) (list 1 2 3))"
+                "(filter (fn (x) (if (pos? x) (error \"boom\") x)) (list 1 2 3))"
             )
             .error
             .expect("callback error")
@@ -140,7 +140,7 @@ fn stdlib_frames_stay_hidden_and_errors_surface_at_the_real_caller() {
 fn a_prelude_callback_performing_an_effect_traverses_the_vm_frame_chain() {
     let value = vm_eval(
         "effect-prelude",
-        "(handle (filter (fn [x] (if (= 1 (mod x 2)) (perform :emit x) x)) (list 1 2 3 4 5))\
+        "(handle (filter (fn (x) (if (= 1 (mod x 2)) (perform :emit x) x)) (list 1 2 3 4 5))\
          \n  (:on :emit (v) k (resume k (* v 10))))",
     );
     assert_eq!(
@@ -165,15 +165,18 @@ fn a_prelude_callback_performing_an_effect_traverses_the_vm_frame_chain() {
 ///    validates inside the assembly.
 #[test]
 fn prelude_inheritance_and_macro_lanes_work_on_the_module_surface() {
-    let src = "\
-(module m/t (export [f])
-  (defn f [] (case (->> (filter (fn [x] (pos? x)) (list -1 2 -3 4)) (reduce #'+ 0))
-    6 :six
-    (else :other))))
-(m/t/f)";
-    assert_eq!(vm_eval("module-face", src), Value::Keyword("six".into()));
+    let module = "(module m/t (export [f]))\n(defun f () (case (->> (filter (fn (x) (pos? x)) (list -1 2 -3 4)) (reduce #'+ 0))\n    6 :six\n    (else :other)))";
+    let use_site = "(require [m/t])\n(m/t/f)";
+    let vm_ctx = context();
+    bytecode::run_source(&vm_ctx, "module-face", module).expect("vm module unit");
     assert_eq!(
-        bootstrap::eval_source(&context(), "ast-face", src).expect("ast face"),
+        bytecode::run_source(&vm_ctx, "module-face-use", use_site).expect("vm face"),
+        Value::Keyword("six".into())
+    );
+    let ast_ctx = context();
+    bootstrap::eval_source(&ast_ctx, "ast-module-face", module).expect("ast module unit");
+    assert_eq!(
+        bootstrap::eval_source(&ast_ctx, "ast-face", use_site).expect("ast face"),
         Value::Keyword("six".into())
     );
 }

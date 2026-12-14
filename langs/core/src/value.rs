@@ -658,7 +658,7 @@ pub enum Value {
     /// Boxed (ADR-040), same contract as `List`.
     Vector(Arc<Vector<Value>>),
     Map(HashMap<Value, Value>),
-    /// A persistent set (ADR-069): the value type the `#{…}` literal
+    /// A persistent set (ADR-069): the value type the `#(…)` literal
     /// reads. Boxed behind an `Arc` handle like `List`/`Vector`, so
     /// the enum keeps its 32-byte budget; the handle is immutable
     /// shared structure (ADR-077's 不可变结构共享 class), never a
@@ -806,7 +806,7 @@ impl Value {
         }
     }
 
-    /// A set holding `values` (ADR-069): the value type the `#{…}`
+    /// A set holding `values` (ADR-069): the value type the `#(…)`
     /// literal reads and the value `conj`/`into` keep when the
     /// collection is a set.
     pub fn set(values: impl IntoIterator<Item = Value>) -> Value {
@@ -1403,23 +1403,23 @@ impl std::fmt::Display for Value {
                 write!(f, "}}")
             }
             Value::Set(s) => {
-                // ADR-069: the printed form is the reading form —
-                // `#{…}` — so a set reads back as the set it came
-                // from. The members print in the order they were
-                // added, which is the order the literal had.
-                write!(f, "#{{")?;
+                // ADR-097 决定 7/11: the printed form is the one Set
+                // reading, `#(…)`, so a set reads back as the set it came
+                // from. The members print in the order they were added,
+                // which is the order the literal had.
+                write!(f, "#(")?;
                 for (i, val) in s.items().iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
                     }
                     write!(f, "{val}")?;
                 }
-                write!(f, "}}")
+                write!(f, ")")
             }
             Value::Function(fun) => {
                 let mut parts: Vec<&str> = fun.params.iter().map(|p| p.as_str()).collect();
                 if let Some(ref rest) = fun.rest_param {
-                    parts.push("&");
+                    parts.push("&rest");
                     parts.push(rest);
                 }
                 write!(f, "#<function ({})>", parts.join(" "))
@@ -1429,7 +1429,7 @@ impl std::fmt::Display for Value {
             Value::Macro(m) => {
                 let mut parts: Vec<&str> = m.params.iter().map(|p| p.as_str()).collect();
                 if let Some(ref rest) = m.rest_param {
-                    parts.push("&");
+                    parts.push("&rest");
                     parts.push(rest);
                 }
                 write!(f, "#<macro {} ({})>", m.name, parts.join(" "))

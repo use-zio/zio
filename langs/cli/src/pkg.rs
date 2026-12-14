@@ -2994,9 +2994,37 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             distribution.insert("version".to_string(), Data::Str(source.version.clone()));
             let mut text = render_pretty(&Data::Map(distribution), 0);
             text.push('\n');
-            append_bytes(&mut builder, text.as_bytes(), Path::new(PACK_MANIFEST))?;
+            append_bytes(
+                &mut builder,
+                text.as_bytes(),
+                Path::new(PACK_MANIFEST),
+                0o644,
+            )?;
             for file in &source.files {
-                append_declared(&mut builder, &dir.join(&file.source), &file.archive)?;
+                let full = dir.join(&file.source);
+                match &file.header {
+                    None => append_declared(&mut builder, &full, &file.archive)?,
+                    // ADR-098: the archived copy names the installed
+                    // module path; the declared source stays untouched.
+                    Some(rewrite) => {
+                        let text = fs::read_to_string(&full)
+                            .map_err(|error| format!("cannot read {}: {error}", full.display()))?;
+                        let rewritten = rewrite
+                            .apply(&text)
+                            .map_err(|error| format!("{}: {error}", full.display()))?;
+                        // The rewrite changes bytes, not the file's
+                        // functional mode: an executable module source
+                        // still packs as one.
+                        let metadata = fs::metadata(&full)
+                            .map_err(|error| format!("cannot read {}: {error}", full.display()))?;
+                        append_bytes(
+                            &mut builder,
+                            rewritten.as_bytes(),
+                            &file.archive,
+                            functional_mode(&metadata),
+                        )?;
+                    }
+                }
             }
         }
         None => {
@@ -3367,10 +3395,11 @@ fn append_bytes(
     builder: &mut tar::Builder<flate2::write::GzEncoder<File>>,
     bytes: &[u8],
     rel: &Path,
+    mode: u32,
 ) -> Result<(), String> {
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Regular);
-    header.set_mode(0o644);
+    header.set_mode(mode);
     header.set_uid(0);
     header.set_gid(0);
     header.set_mtime(0);

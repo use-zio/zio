@@ -1,17 +1,14 @@
 //! ADR-091 纯 Zio IOStream 组合合同（真实原生 CLI 面）。
 //!
 //! `libs/zio/io.zio` 的纯 Zio 部分——IOStream 泛型表与 MemoryStream /
-//! BufferedStream / UTF8Stream——经真实 `zio-cli`（编译 VM 面）逐项验收：
+//! BufferedStream / UTF8Stream——经真实 `zio`（编译 VM 面）逐项验收：
 //! 字节与 EOF、写读/关闭、缓冲 I/O 次数、UTF-8 边界与错误、with-open
 //! 资源宏（正常/抛错/外层中止关闭一次、默认禁止重入、内存重入策略、
 //! 独占资源拒绝 :allow、options 文法）与命名面（模块局部 read-line 与
 //! stdin 原生 read-line 共存）。
 //! 错误恢复走条件系统的已验收形状：`restart-case` + handler 内
 //! `invoke-restart`（handler 正常返回是 decline，不是恢复）。
-//! IOEffect/with-file 的实例分派机制归 ADR-088 效应内核（EffectIdentityJoin）：
-//! 纯 Zio 库面（op 类、with-file、read-text/write-text 族）在本合同验收——
-//! 扩展期形状当场验收，运行期端到端用例是 `#[ignore]` 门控的真 CLI 集成
-//! 合同（命令与期望结果逐条写在用例注释里），分派落地后去 ignore 即跑。
+//! 运行期合同覆盖实例效应分派、根级回退、真实文件和资源清理。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -28,7 +25,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
@@ -54,12 +51,12 @@ impl Cli {
     fn run(&self, script: &str) -> (bool, String, String) {
         let path = self.dir.join("script.zio");
         std::fs::write(&path, script).expect("write script");
-        let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zio"))
             .arg("--lib-dir")
             .arg(&self.libs)
             .arg(&path)
             .output()
-            .expect("run zio-cli");
+            .expect("run zio");
         (
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -73,7 +70,7 @@ impl Cli {
         use std::process::Stdio;
         let path = self.dir.join("script.zio");
         std::fs::write(&path, script).expect("write script");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zio"))
             .arg("--lib-dir")
             .arg(&self.libs)
             .arg(&path)
@@ -81,14 +78,14 @@ impl Cli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn zio-cli");
+            .expect("spawn zio");
         child
             .stdin
             .as_mut()
             .expect("stdin pipe")
             .write_all(input.as_bytes())
             .expect("write stdin");
-        let output = child.wait_with_output().expect("run zio-cli");
+        let output = child.wait_with_output().expect("run zio");
         (
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -123,7 +120,7 @@ fn expect_lines(name: &str, out: &str, expected: &[&str]) {
 fn memory_stream_bytes_eof_write_read_close() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [IOStream MemoryStream read-chunk write-all seek close])
+        r#"(require [zio/io :refer [IOStream MemoryStream read-chunk write-all seek close]])
 (def s (make-instance 'MemoryStream))
 (println (write-all s (bytes "hello")))
 (println (write-all s (bytes " world")))
@@ -132,14 +129,14 @@ fn memory_stream_bytes_eof_write_read_close() {
 (println (= 0 (buffer-length (read-chunk s 10))))
 (println (seek s 0 :start))
 (println (buffer->string (read-chunk s 5)))
-(println (restart-case (with-handlers ((StreamArgument (fn [c] (invoke-restart 'rc :arg-error)))) (seek s -1 :start)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :arg-error)))) (seek s -1 :start)) (rc [v] v)))
 (println (seek s -6 :end))
 (println (buffer->string (read-chunk s 6)))
 (println (is-a s IOStream))
 (close s)
-(println (restart-case (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :stream-closed)))) (write-all s (bytes "x"))) (rc [v] v)))
-(println (restart-case (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :stream-closed)))) (read-chunk s 1)) (rc [v] v)))
-(println (restart-case (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :stream-closed)))) (seek s 0 :start)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (write-all s (bytes "x"))) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (read-chunk s 1)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (seek s 0 :start)) (rc [v] v)))
 (println (close s))
 "#,
     );
@@ -171,7 +168,7 @@ fn memory_stream_bytes_eof_write_read_close() {
 fn memory_stream_write_after_read_appends_and_seek_current() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [MemoryStream read-chunk write-all seek])
+        r#"(require [zio/io :refer [MemoryStream read-chunk write-all seek]])
 (def s (make-instance 'MemoryStream))
 (write-all s (bytes "ab"))
 (def a (read-chunk s 1))
@@ -193,7 +190,7 @@ fn memory_stream_write_after_read_appends_and_seek_current() {
 fn buffered_stream_hits_buffer_without_inner_io() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [IOStream MemoryStream BufferedStream read-chunk write-all flush close])
+        r#"(require [zio/io :refer [IOStream MemoryStream BufferedStream read-chunk write-all flush close]])
 (defclass CountingStream IOStream
   ((inner :required true)
    (reads :init 0)
@@ -225,7 +222,7 @@ fn buffered_stream_hits_buffer_without_inner_io() {
 (close bs)
 (println (slot-value cs :writes))
 (println (buffer->string (read-chunk ms 100)))
-(println (restart-case (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :stream-closed)))) (write-all bs (bytes "z"))) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (write-all bs (bytes "z"))) (rc [v] v)))
 (println (close bs))
 "#,
     );
@@ -255,7 +252,7 @@ fn buffered_stream_hits_buffer_without_inner_io() {
 fn utf8_stream_decodes_multibyte_across_chunk_boundaries() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [IOStream MemoryStream UTF8Stream BufferedStream read-chunk write-all read-line each-line])
+        r#"(require [zio/io :refer [IOStream MemoryStream UTF8Stream BufferedStream read-chunk write-all read-line each-line]])
 (defclass OneByteStream IOStream ((inner :required true)))
 (defmethod read-chunk ((b OneByteStream) n)
   (read-chunk (slot-value b :inner) 1))
@@ -274,7 +271,7 @@ fn utf8_stream_decodes_multibyte_across_chunk_boundaries() {
 (def ms3 (make-instance 'MemoryStream))
 (write-all ms3 (bytes "alpha\nbeta\ngamma\n"))
 (def us3 (make-instance 'UTF8Stream :inner (make-instance 'BufferedStream :inner ms3 :size 4)))
-(each-line us3 (fn [l] (println (str "L:" l))))
+(each-line us3 (fn (l) (println (str "L:" l))))
 "#,
     );
     assert!(ok, "utf8 boundary script failed: {out}{err}");
@@ -308,11 +305,11 @@ fn utf8_stream_rejects_invalid_sequences_with_encoding_error() {
     ];
     for (name, payload) in cases {
         let script = format!(
-            r#"(require :zio.io :refer [MemoryStream UTF8Stream write-all read-line])
+            r#"(require [zio/io :refer [MemoryStream UTF8Stream write-all read-line]])
 (def bad (make-instance 'MemoryStream))
 (write-all bad {payload})
 (def us (make-instance 'UTF8Stream :inner bad))
-        (println (restart-case (with-handlers ((EncodingError (fn [c] (invoke-restart 'rc (if (condition? c) :encoding-error :untyped))))) (read-line us)) (rc [v] v)))
+        (println (restart-case (with-handlers ((EncodingError (fn (c) (invoke-restart 'rc (if (condition? c) :encoding-error :untyped))))) (read-line us)) (rc [v] v)))
 "#
         );
         let (ok, out, err) = cli.run(&script);
@@ -325,7 +322,7 @@ fn utf8_stream_rejects_invalid_sequences_with_encoding_error() {
 fn utf8_stream_write_encodes_and_round_trips() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [MemoryStream UTF8Stream read-chunk write-all read-line seek])
+        r#"(require [zio/io :refer [MemoryStream UTF8Stream read-chunk write-all read-line seek]])
 (def ms (make-instance 'MemoryStream))
 (def uw (make-instance 'UTF8Stream :inner ms))
 (println (write-all uw "文本"))
@@ -333,7 +330,7 @@ fn utf8_stream_write_encodes_and_round_trips() {
 (def back (make-instance 'UTF8Stream :inner ms))
 (seek ms 0 :start)
 (println (read-line back))
-(println (restart-case (with-handlers ((StreamArgument (fn [c] (invoke-restart 'rc :arg-error)))) (write-all uw 42)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :arg-error)))) (write-all uw 42)) (rc [v] v)))
 "#,
     );
     assert!(ok, "utf8 write script failed: {out}{err}");
@@ -346,12 +343,12 @@ fn utf8_stream_write_encodes_and_round_trips() {
 fn copy_stream_composes_across_stream_kinds() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [MemoryStream BufferedStream UTF8Stream read-chunk write-all copy-stream close read-line each-line seek flush])
+        r#"(require [zio/io :refer [MemoryStream BufferedStream UTF8Stream read-chunk write-all copy-stream close read-line each-line seek flush]])
 (def src (make-instance 'MemoryStream))
 (write-all src (bytes "alpha\nbeta\n"))
 (def dst (make-instance 'MemoryStream))
 (println (copy-stream src dst))
-(each-line (make-instance 'UTF8Stream :inner dst) (fn [l] (println l)))
+(each-line (make-instance 'UTF8Stream :inner dst) (fn (l) (println l)))
 (def dst2 (make-instance 'MemoryStream))
 (def b2 (make-instance 'BufferedStream :inner dst2 :size 4))
 (seek src 0 :start)
@@ -359,7 +356,7 @@ fn copy_stream_composes_across_stream_kinds() {
 (flush b2)
 (println (= (buffer->string (read-chunk dst2 64)) "alpha\nbeta\n"))
 (close b2)
-(println (restart-case (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :stream-closed)))) (read-chunk dst2 1)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (read-chunk dst2 1)) (rc [v] v)))
 "#,
     );
     assert!(ok, "copy-stream script failed: {out}{err}");
@@ -378,7 +375,7 @@ fn copy_stream_composes_across_stream_kinds() {
 fn module_read_line_qualified_and_stdin_native_coexist() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run_with_stdin(
-        r#"(require :zio.io :refer [IOStream MemoryStream UTF8Stream write-all])
+        r#"(require [zio/io :refer [IOStream MemoryStream UTF8Stream write-all]])
 (def ms (make-instance 'MemoryStream))
 (write-all ms (bytes "line1\nline2\n"))
 (def us (make-instance 'UTF8Stream :inner ms))
@@ -402,7 +399,7 @@ fn module_read_line_qualified_and_stdin_native_coexist() {
 /// 构造带幂等关闭计数的流子类与 with-open 序幕。
 fn counting_stream_prelude() -> String {
     String::from(
-        "(require :zio.io :refer [IOStream MemoryStream read-chunk write-all close with-open])\n\
+        "(require [zio/io :refer [IOStream MemoryStream read-chunk write-all close with-open]])\n\
          (defclass CountingStream MemoryStream ((closes :arg nil :init 0)))\n\
          (defmethod close ((s CountingStream))\n\
          \x20 (if (slot-value s :closed)\n\
@@ -424,7 +421,7 @@ fn with_open_closes_once_on_normal_exit_error_and_outer_abort() {
 (println (slot-value s1 :closes))
 ;; 体内抛错：仍关闭一次，错误继续传播
 (def s2 (make-instance 'CountingStream))
-(println (restart-case (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :caught))))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :caught))))
                           (with-open [r s2] (do (close r) (error! 'StreamClosed "boom"))))
            (rc [v] v)))
 (println (slot-value s2 :closes))
@@ -435,9 +432,9 @@ fn with_open_closes_once_on_normal_exit_error_and_outer_abort() {
 (def escape nil)
 (def aborted nil)
 (do
-  (set! aborted (call-cc (fn [c] (do (set! escape c) :no-escape))))
+  (set! aborted (call-cc (fn (c) (do (set! escape c) :no-escape))))
   (if (eq aborted :no-escape)
-    (with-open [r s3] (funcall escape :escaped))
+    (with-open [r s3] (call escape :escaped))
     (println aborted)))
 (println (slot-value s3 :closes))
 "#,
@@ -455,13 +452,13 @@ fn with_open_closes_once_on_normal_exit_error_and_outer_abort() {
 fn with_open_denies_reentry_after_release_by_default() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [MemoryStream with-open])
+        r#"(require [zio/io :refer [MemoryStream with-open]])
 (def esc nil)
 (def r1 (with-open [rr (make-instance 'MemoryStream)]
-             (call-cc (fn [c] (do (set! esc c) :inside)))))
+             (call-cc (fn (c) (do (set! esc c) :inside)))))
 (println r1)
 ;; extent 已释放：默认 :reentry :deny 在重入入口拒绝
-(funcall esc :again)
+(call esc :again)
 "#,
     );
     assert!(!ok, "deny reentry must fail: {out}");
@@ -485,15 +482,15 @@ fn with_open_allows_memory_reentry_but_closed_stream_refuses_use() {
   (set! first-pass
     (with-open [r (make-instance 'CountingStream) (:options :reentry :allow)]
       (do (set! saved r)
-          (call-cc (fn [c] (do (set! esc c) :first))))))
+          (call-cc (fn (c) (do (set! esc c) :first))))))
   (if (eq first-pass :first)
-    (do (println first-pass) (funcall esc :second))
+    (do (println first-pass) (call esc :second))
     (do (println first-pass)
         ;; 重入放行且 :after 至多执行一次：内存资源关闭计数仍为 1
         (println (slot-value saved :closes))
         ;; 内存重入策略：extent 放行，已关闭的流自己拒绝使用
         (println (restart-case
-                    (with-handlers ((StreamClosed (fn [c] (invoke-restart 'rc :stream-closed))))
+                    (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed))))
                       (read-chunk saved 1))
                     (rc [v] v))))))
 "#,
@@ -511,7 +508,7 @@ fn with_open_allows_memory_reentry_but_closed_stream_refuses_use() {
 fn with_open_refuses_allow_on_exclusive_resource() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [IOStream BufferedStream ExclusiveResource close with-open exclusive-resource?])
+        r#"(require [zio/io :refer [IOStream BufferedStream ExclusiveResource close with-open exclusive-resource?]])
 (defclass CountingExclusive ExclusiveResource ((closes :init 0)))
 (defmethod close ((s CountingExclusive))
   (if (slot-value s :closed)
@@ -524,7 +521,7 @@ fn with_open_refuses_allow_on_exclusive_resource() {
 ;; 派生它），:reentry :allow 不得绕过。拒绝发生在 extent 内、body 之前：
 ;; 已打开的资源由 cleanup 恰好关闭一次（同流构造计数），无泄漏。
 (println (restart-case
-            (with-handlers ((InvalidResourceOption (fn [c] (invoke-restart 'rc :exclusive-refused))))
+            (with-handlers ((InvalidResourceOption (fn (c) (invoke-restart 'rc :exclusive-refused))))
               (with-open [r s (:options :reentry :allow)] :opened))
             (rc [v] v)))
 (println (slot-value s :closes))
@@ -536,7 +533,7 @@ fn with_open_refuses_allow_on_exclusive_resource() {
 (def wrapped (make-instance 'BufferedStream :inner (make-instance 'CountingExclusive)))
 (println (exclusive-resource? wrapped))
 (println (restart-case
-            (with-handlers ((InvalidResourceOption (fn [c] (invoke-restart 'rc :wrapped-refused))))
+            (with-handlers ((InvalidResourceOption (fn (c) (invoke-restart 'rc :wrapped-refused))))
               (with-open [r wrapped (:options :reentry :allow)] :opened))
             (rc [v] v)))
 (println (slot-value (slot-value wrapped :inner) :closes))
@@ -548,7 +545,7 @@ fn with_open_refuses_allow_on_exclusive_resource() {
 (def fancy (make-instance 'FancyBuffered :inner (make-instance 'CountingExclusive)))
 (println (exclusive-resource? fancy))
 (println (restart-case
-            (with-handlers ((InvalidResourceOption (fn [c] (invoke-restart 'rc :inherited-refused))))
+            (with-handlers ((InvalidResourceOption (fn (c) (invoke-restart 'rc :inherited-refused))))
               (with-open [r fancy (:options :reentry :allow)] :opened))
             (rc [v] v)))
 (println (slot-value (slot-value fancy :inner) :closes))
@@ -578,7 +575,7 @@ fn with_open_refuses_invalid_options_at_expansion() {
     let cli = Cli::new();
     // 固定资源宏只接受 :cleanup :once（手册 §3.3.2）
     let (ok, _, err) = cli.run(
-        r#"(require :zio.io :refer [MemoryStream with-open])
+        r#"(require [zio/io :refer [MemoryStream with-open]])
 (with-open [r (make-instance 'MemoryStream) (:options :cleanup :each-exit)] :x)
 "#,
     );
@@ -589,7 +586,7 @@ fn with_open_refuses_invalid_options_at_expansion() {
     );
     // :reentry 只接受 :deny / :allow
     let (ok, _, err) = cli.run(
-        r#"(require :zio.io :refer [MemoryStream with-open])
+        r#"(require [zio/io :refer [MemoryStream with-open]])
 (with-open [r (make-instance 'MemoryStream) (:options :reentry :sometimes)] :x)
 "#,
     );
@@ -606,7 +603,7 @@ fn with_open_refuses_invalid_options_at_expansion() {
 fn limit_stream_views_end_at_limit_and_inner_stays_usable() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [IOStream MemoryStream UTF8Stream LimitStream read-chunk write-all read-line close])
+        r#"(require [zio/io :refer [IOStream MemoryStream UTF8Stream LimitStream read-chunk write-all read-line close]])
 (def ms (make-instance 'MemoryStream))
 (write-all ms (bytes "0123456789"))
 (def ls (make-instance 'LimitStream :inner ms :limit 4))
@@ -619,7 +616,7 @@ fn limit_stream_views_end_at_limit_and_inner_stays_usable() {
 (println (buffer-length (read-chunk z 4)))
 ;; 只读
 (def w (make-instance 'LimitStream :inner (make-instance 'MemoryStream) :limit 4))
-(println (restart-case (with-handlers ((StreamArgument (fn [c] (invoke-restart 'rc :read-only)))) (write-all w (bytes "x"))) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :read-only)))) (write-all w (bytes "x"))) (rc [v] v)))
 ;; 组合：UTF8Stream 只见限额前缀
 (def ms2 (make-instance 'MemoryStream))
 (write-all ms2 (bytes "abcdef\nrest\n"))
@@ -650,27 +647,27 @@ fn with_file_validates_shape_and_options_at_expansion() {
     let cli = Cli::new();
     for (script, needle) in [
         (
-            r#"(require :zio.io :refer [with-file])
+            r#"(require [zio/io :refer [with-file]])
 (with-file [f "x.txt" :read (:options :reentry :sometimes)] (println f))"#,
             "invalid-resource-option",
         ),
         (
-            r#"(require :zio.io :refer [with-file])
+            r#"(require [zio/io :refer [with-file]])
 (with-file [f "x.txt" :read (:options :cleanup :each-exit)] (println f))"#,
             "invalid-resource-option",
         ),
         (
-            r#"(require :zio.io :refer [with-file])
+            r#"(require [zio/io :refer [with-file]])
 (with-file [f "x.txt" :read (:options :bogus 1)] (println f))"#,
             "invalid-resource-option",
         ),
         (
-            r#"(require :zio.io :refer [with-file])
+            r#"(require [zio/io :refer [with-file]])
 (with-file ["f" "x.txt" :read] (println f))"#,
             "must be a symbol",
         ),
         (
-            r#"(require :zio.io :refer [with-file])
+            r#"(require [zio/io :refer [with-file]])
 (with-file [f "x.txt" :read])"#,
             "non-empty body",
         ),
@@ -685,16 +682,16 @@ fn with_file_validates_shape_and_options_at_expansion() {
 /// 宿主后端缺席即拒（验收项「reject if backend unavailable」的最小
 /// 真 CLI 形状）：没有 --lib-dir（也没有 ZIO_PATH）时，效应面的库
 /// 前提 zio.io 解析失败，运行以非零退出具名拒绝，绝不静默假装有
-/// 后端。命令：`zio-cli script.zio`（无 --lib-dir）。
+/// 后端。命令：`zio script.zio`（无 --lib-dir）。
 #[test]
 fn io_face_rejects_when_library_backend_is_absent() {
     let cli = Cli::new();
     let path = cli.dir.join("script.zio");
-    std::fs::write(&path, "(require :zio.io :refer [with-file])").expect("write script");
-    let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    std::fs::write(&path, "(require [zio/io :refer [with-file]])").expect("write script");
+    let output = Command::new(env!("CARGO_BIN_EXE_zio"))
         .arg(&path)
         .output()
-        .expect("run zio-cli");
+        .expect("run zio");
     assert!(
         !output.status.success(),
         "io face without its library root must reject the run"
@@ -706,43 +703,40 @@ fn io_face_rejects_when_library_backend_is_absent() {
     );
 }
 
-// ── 运行期端到端（门控）：根级回退 consult 落地后去 ignore ──────────
-//
-// 每例的命令都是真 CLI：`zio-cli --lib-dir <workspace>/libs <script>`，
-// 脚本落在各自临时目录（脚本目录即授权根）。前提接线：
-// 1. dispatch_perform 的实例 op 分派（已落地）；
-// 2. CLI 脚本 run（main.rs script_ctx）组装
-//    ScopedFsHost(StdIoHost, zio_host::authority_file_host(script_dir))
-//    并安装 install_root_io_handler 的 handler 值到上下文根级槽——
-//    脚本面按约 capability-free（--grant 只有 argv/exit），效应面的
-//    拒绝类别由授权宿主自身的根检查给出（capability-denied），
-//    故此处不叠 CapabilityEnforcingIoHost 位门；
-// 3. dispatch 的 no-clause 兜底 consult 该槽（engine 侧）。
+// ── 运行期端到端 ──────────────────────────────────────────────────
+// 脚本目录是授权根。CLI 经 ScopedFsHost 执行，根级 Handler 按需装配。
 
-/// 验收 1（基线读写）：with-file 写 → with-file 读回 + read-text
-/// 整文件往返。期望退出码 0，stdout 恰为 alpha/beta/gamma/text-ok。
+/// 授权根内递归建目录，流式和整文件往返，再递归删除该目录。
 #[test]
-#[ignore = "blocked in engine.rs root-consult resume: a defmethod perform point inside a %with-extent :deny body fails the resumed Return owner-depth pairing (m6 repro: \"return with an unclosed dynamic scope\" at the perform site; defun performs and top-level defmethods pass)"]
 fn native_cli_with_file_write_read_round_trip() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [with-file UTF8Stream write-all read-line read-text])
-(with-file [out "demo.txt" :write]
-  (let [u (make-instance UTF8Stream :inner out)]
+        r#"(require [zio/io :refer [with-file UTF8Stream write-all read-line read-chunk read-text mkdir remove]])
+(mkdir "nested/leaf" :recursive true)
+(with-file [out "nested/leaf/demo.txt" :write]
+  (let ((u (make-instance UTF8Stream :inner out)))
     (write-all u "alpha\nbeta\ngamma\n")))
-(with-file [in "demo.txt" :read]
-  (let [u (make-instance UTF8Stream :inner in)]
+(with-file [in "nested/leaf/demo.txt" :read]
+  (let ((u (make-instance UTF8Stream :inner in)))
     (println (read-line u))
     (println (read-line u))
     (println (read-line u))))
-(println (if (= (read-text "demo.txt") "alpha\nbeta\ngamma\n") "text-ok" "text-mismatch"))
+(with-file [in "nested/leaf/demo.txt" :read]
+  (println (buffer-length (read-chunk in 9223372036854775807)))
+  (println (buffer-length (read-chunk in 9223372036854775807))))
+(println (if (= (read-text "nested/leaf/demo.txt") "alpha\nbeta\ngamma\n") "text-ok" "text-mismatch"))
+(remove "nested" :recursive true)
 "#,
     );
     assert!(ok, "native round trip failed: {out}{err}");
     expect_lines(
         "native_round_trip",
         &out,
-        &["alpha", "beta", "gamma", "text-ok"],
+        &["alpha", "beta", "gamma", "17", "0", "text-ok"],
+    );
+    assert!(
+        !cli.dir.join("nested").exists(),
+        "recursive remove left files"
     );
 }
 
@@ -753,13 +747,13 @@ fn native_cli_with_file_write_read_round_trip() {
 fn native_cli_handler_intercepts_fsopen_with_memory_stream() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [with-file MemoryStream UTF8Stream write-all read-line seek FSOpen])
+        r#"(require [zio/io :refer [with-file MemoryStream UTF8Stream write-all read-line seek FSOpen]])
 (def backing (make-instance MemoryStream))
 (write-all backing (bytes "virtual line\n"))
 (seek backing 0 :start)
 (println (handle
            (with-file [f "virtual.txt" :read]
-             (let [u (make-instance UTF8Stream :inner f)]
+             (let ((u (make-instance UTF8Stream :inner f)))
                (read-line u)))
            (FSOpen (ev) (resume backing))))
 "#,
@@ -778,13 +772,12 @@ fn native_cli_handler_intercepts_fsopen_with_memory_stream() {
 /// 整个 handle 值丢弃原续体）。写模式在本 handler 虚拟化、读模式
 /// 转发。期望 stdout 恰为 "forwarded"。
 #[test]
-#[ignore = "same engine.rs root-consult resume blocker as the round-trip test: the with-file write body is a defmethod perform inside the extent (m6 repro)"]
 fn native_cli_handler_forwards_to_root_fallback() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [with-file UTF8Stream write-all read-line close FSOpen MemoryStream])
+        r#"(require [zio/io :refer [with-file UTF8Stream write-all read-line close FSOpen MemoryStream]])
 (with-file [w "real.txt" :write]
-  (let [u (make-instance UTF8Stream :inner w)]
+  (let ((u (make-instance UTF8Stream :inner w)))
     (write-all u "forwarded\n")
     (close u)))
 (handle
@@ -800,29 +793,64 @@ fn native_cli_handler_forwards_to_root_fallback() {
     expect_lines("forward", &out, &["forwarded"]);
 }
 
+#[test]
+fn native_cli_default_handler_closes_on_error_and_normal_exit() {
+    let cli = Cli::new();
+    let (ok, out, err) = cli.run(
+        r#"(require [zio/io :refer [with-file write-all close]])
+(def held nil)
+(defun use-file (path fail?)
+  (try
+    (with-file [f path :write]
+      (set! held f)
+      (write-all f (bytes "x"))
+      (if fail? (error! 'StreamClosed "body failed") :done))
+    (catch any e
+      (if (str-contains? (get e :message) "body failed") :caught :wrong-error))))
+(defun retained-stream-status ()
+  (try (do (write-all held (bytes "y")) :open)
+       (catch any e
+         (if (str-contains? (get e :message) "stream is closed") :closed :wrong-error))))
+(println (use-file "normal.txt" false))
+(println (retained-stream-status))
+(close held)
+(println (use-file "error.txt" true))
+(println (retained-stream-status))
+(close held)
+"#,
+    );
+    assert!(ok, "default cleanup failed: {out}{err}");
+    expect_lines(
+        "default_cleanup",
+        &out,
+        &[":done", ":closed", ":caught", ":closed"],
+    );
+    assert_eq!(std::fs::read(cli.dir.join("normal.txt")).unwrap(), b"x");
+    assert_eq!(std::fs::read(cli.dir.join("error.txt")).unwrap(), b"x");
+}
+
 /// 验收 4（精确一次清理）：体内抛错与正常退出两条路径都恰好一次
 /// StreamClose。内层 handler 对 StreamClose 计数后转发给根级——
 /// 转发本身也是再入 perform，因此计数覆盖整条链路。期望 stdout
 /// 恰为 1 / 1。
 #[test]
-#[ignore = "two engine.rs blockers: (1) same root-consult resume pairing failure as the round-trip test (write-all defmethod inside the extent); (2) on the error path the extent cleanup's StreamClose consult resume carries the already-released :deny extent and is refused (released_resource_reentered) before the catch sees it"]
 fn native_cli_closes_exactly_once_on_error_and_normal_exit() {
     let cli = Cli::new();
     let (ok, out, err) = cli.run(
-        r#"(require :zio.io :refer [with-file write-all close StreamClose FSOpen])
+        r#"(require [zio/io :refer [with-file write-all close StreamClose FSOpen]])
 (def closes 0)
-(defn count-close [body]
+(defun count-close (body)
   (set! closes 0)
   (try
-    (handle (funcall body) (StreamClose (ev)
+    (handle (call body) (StreamClose (ev)
       (set! closes (+ closes 1))
       (resume (perform (make-instance StreamClose :stream (slot-value ev :stream))))))
-    (catch any e 'caught)
-    closes))
-(println (count-close (fn []
+    (catch any e 'caught))
+  closes)
+(println (count-close (fn ()
   (with-file [f "boom.txt" :write]
     (do (write-all f (bytes "x")) (error! 'StreamClosed "boom"))))))
-(println (count-close (fn []
+(println (count-close (fn ()
   (with-file [f "calm.txt" :write]
     (write-all f (bytes "y"))))))
 "#,
@@ -843,14 +871,21 @@ fn native_cli_denies_path_outside_granted_root() {
         std::process::id()
     ));
     let (ok, out, err) = cli.run(&format!(
-        r#"(require :zio.io :refer [with-file])
+        r#"(require [zio/io :refer [with-file file-exists?]])
+(println (file-exists? "script.zio"))
+(println (file-exists? "missing.txt"))
 (println
   (try
-    (do (with-file [f "{}" :read] 'opened) 'no-refusal)
+    (do (with-file [f "{outside}" :read] 'opened) 'no-refusal)
+    (catch any e
+      (if (str-contains? (get e :message) "capability-denied") "denied" "wrong-category"))))
+(println
+  (try
+    (file-exists? "{outside}")
     (catch any e
       (if (str-contains? (get e :message) "capability-denied") "denied" "wrong-category"))))"#,
-        outside.display()
+        outside = outside.display()
     ));
     assert!(ok, "denial contract failed: {out}{err}");
-    expect_lines("denied", &out, &["denied"]);
+    expect_lines("denied", &out, &["true", "false", "denied", "denied"]);
 }

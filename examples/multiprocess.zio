@@ -1,20 +1,23 @@
 ;; examples/multiprocess.zio —— 多进程 map-reduce 示例（--app 模式）
 ;;
-;; 这个示例演示：用 host/process-start 起多个被隔离（Linux user-namespace
-;; jail）的子进程 worker，各自算一个平方，经 NDJSON 帧协议回传，主程序做
-;; reduce。它是 --app 模式示例：普通脚本模式（zio examples/multiprocess.zio）
-;; 没有安装 host 能力面，任何 host/* 调用都会报 symbol not found。
+;; 这个示例演示：用 spawn-process 起多个被隔离（Linux user-namespace
+;; jail）的子进程 worker，各自算一个平方并打印一行 JSON，主程序按字节流
+;; 读回、解析、reduce。它是 --app 模式示例：普通脚本模式
+;; （zio examples/multiprocess.zio）没有安装流式进程后端，任何
+;; perform 都报 capability-denied: process。
 ;;
 ;; 完整运行命令（先建目录）：
 ;;   mkdir -p /tmp/zio-proc-demo/data /tmp/zio-proc-demo/work
-;;   ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;   ZIO_APP_ENTRY=main ./target/debug/zio \
+;;     --lib-dir libs \
 ;;     --app examples/multiprocess.zio \
 ;;     --app-root /tmp/zio-proc-demo \
 ;;     --app-root-dir /tmp/zio-proc-demo/data \
 ;;     --app-share /tmp/zio-proc-demo/work
 ;; 若报 "unshare: fork failed: Resource temporarily unavailable"（见坑 5），
 ;; 用 root 跑（root 的任务数远低于 4096）：
-;;   sudo -n env ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;   sudo -n env ZIO_APP_ENTRY=main ./target/debug/zio \
+;;     --lib-dir libs \
 ;;     --app examples/multiprocess.zio \
 ;;     --app-root /tmp/zio-proc-demo \
 ;;     --app-root-dir /tmp/zio-proc-demo/data \
@@ -37,19 +40,32 @@
 ;;    环境条件，不是本示例的 bug。
 ;; 6. 进程隔离仅 Linux（unshare user namespaces）；其他平台报
 ;;    capability-denied: process isolation requires Linux namespaces。
+;; 7. zio.proc 随 --lib-dir libs 装载；旧 host/process-* 的 NDJSON 帧
+;;    面已删除，读写都是原始字节（读 0 长度 = EOF）。
 
-(defn main [argv config]
+(require [zio/io :refer [close]])
+(require [zio/proc :refer [spawn-process process-read-chunk process-wait]])
+
+(defun drain (p)
+  (loop ((acc ""))
+    (let ((chunk (process-read-chunk p 65536)))
+      (if (= 0 (buffer-length chunk))
+        acc
+        (recur (str acc (buffer->string chunk)))))))
+
+(defun main (argv config)
   (def scratch (get config :root))
-  (defn worker [i]
-    (host/process-start {"executable" "/usr/bin/sh"
-                         "argv" ["-c" (str "printf '{\"n\":" (* i i) "}\\n'")]
-                         "scratch" scratch
-                         "max-address-space" 1099511627776
-                         "max-processes" 4096
-                         "read-only-mounts" [{"source" "/usr" "target" "/usr"}]}))
+  (defun worker (i)
+    (spawn-process {"executable" "/usr/bin/sh"
+                    "argv" ["-c" (str "printf '{\"n\":" (* i i) "}\\n'")]
+                    "scratch" scratch
+                    "max-address-space" 1099511627776
+                    "max-processes" 4096
+                    "read-only-mounts" [{"source" "/usr" "target" "/usr"}]}))
   (def ps (map #'worker [2 3 4 5]))
-  (def frames (map (fn [p] (get (host/process-read p 5000) :frame)) ps))
+  (def frames (map (fn (p) (json-parse (drain p))) ps))
   (println "=== frames:" frames)
-  (println "=== total:" (apply #'+ (map (fn [f] (get f "n")) frames)))
-  (def exits (map (fn [p] (get (host/process-wait p 5000) :code)) ps))
-  (println "=== exits:" exits))
+  (println "=== total:" (apply #'+ (map (fn (f) (get f "n")) frames)))
+  (def exits (map (fn (p) (get (process-wait p) :code)) ps))
+  (println "=== exits:" exits)
+  (map close ps))

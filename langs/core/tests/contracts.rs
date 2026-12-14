@@ -43,6 +43,8 @@ mod bindings_semantics_contract;
 mod bounded_execution;
 #[path = "build_contract.rs"]
 mod build_contract;
+#[path = "call_surface_contract.rs"]
+mod call_surface_contract;
 #[path = "capability_contract.rs"]
 mod capability_contract;
 #[path = "cffi_contract.rs"]
@@ -125,6 +127,8 @@ mod lisp2_contract;
 mod lisp2_pure_contract;
 #[path = "lisp2_strict_head_contract.rs"]
 mod lisp2_strict_head_contract;
+#[path = "literal_surface_contract.rs"]
+mod literal_surface_contract;
 #[path = "local_syntax_contract.rs"]
 mod local_syntax_contract;
 #[path = "macro_hygiene_contract.rs"]

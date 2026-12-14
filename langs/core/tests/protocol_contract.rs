@@ -285,3 +285,80 @@ fn satisfies_q_follows_the_cpl_through_inheritance() {
     );
     assert_eq!(v, booleans(&[true, true]));
 }
+
+// ── 7. image 往返：继承扩展、捕获闭包与负判定 ─────────────────────────
+
+#[test]
+fn registered_protocol_extensions_survive_a_real_image_roundtrip() {
+    // The extension is registered on the PARENT class and its closures
+    // capture a `let` binding at the extension site. After a real image
+    // roundtrip the restored protocol must keep the kernel `Protocol`
+    // class (the PROTOCOL_OBJECT rebind), the pinned class identity must
+    // still match the restored descendant, the captured binding must
+    // still be in scope, and the negative judgments stay negative.
+    let ctx1 = context();
+    let root = bootstrap::eval_source(
+        &ctx1,
+        "protocol_image.zio",
+        "(defprotocol Named (label [this]) (tag [this]))\
+        \n(defclass animal nil ())\
+        \n(defclass dog animal ())\
+        \n(defclass rock nil ())\
+        \n{:proto (let ((mark \"species: \"))\
+        \n          (do (extend-protocol Named animal\
+        \n                (label [this] (str mark \"animal\"))\
+        \n                (tag [this] (str mark \"tag\")))\
+        \n              Named))\
+        \n :animal animal :dog dog :rock rock}",
+    )
+    .expect("build protocol extensions");
+
+    let image =
+        zio_core::image::save::save_image(&ctx1, &[root], &zio_core::image::ImageLimits::default())
+            .expect("save image");
+
+    let ctx2 = context();
+    let restored = zio_core::image::restore::restore_image(
+        &ctx2,
+        &image,
+        &zio_core::image::ImageLimits::default(),
+    )
+    .expect("restore image");
+    let Value::Map(entries) = &restored[0] else {
+        panic!("expected the root map");
+    };
+    for (name, key) in [
+        ("Named", "proto"),
+        ("animal", "animal"),
+        ("dog", "dog"),
+        ("rock", "rock"),
+    ] {
+        let value = entries
+            .get(&Value::Keyword(key.into()))
+            .cloned()
+            .unwrap_or_else(|| panic!("missing root :{key}"));
+        ctx2.env.set(name.into(), value);
+    }
+
+    let v = bootstrap::eval_source(
+        &ctx2,
+        "after_protocol_image.zio",
+        "(vector (class-of Named)\
+        \n        (satisfies? (make-instance dog) Named)\
+        \n        (protocol-dispatch Named 'label (make-instance dog))\
+        \n        (protocol-dispatch Named 'tag (make-instance dog))\
+        \n        (satisfies? (make-instance rock) Named)\
+        \n        (try (protocol-dispatch Named 'label (make-instance rock))\
+        \n             (catch type-error e (get e :type))))",
+    )
+    .expect("post-restore protocol judgment");
+    let Value::Vector(parts) = &v else {
+        panic!("expected a vector, got {v:?}");
+    };
+    assert_eq!(parts[0], Value::Symbol("Protocol".into()));
+    assert_eq!(parts[1], Value::Boolean(true));
+    assert_eq!(parts[2], Value::String("species: animal".into()));
+    assert_eq!(parts[3], Value::String("species: tag".into()));
+    assert_eq!(parts[4], Value::Boolean(false));
+    assert_eq!(parts[5], Value::String("type-error".into()));
+}

@@ -65,8 +65,8 @@ fn vector(items: &[i64]) -> Value {
     Value::Vector(Arc::new(items.iter().map(|i| Value::Integer(*i)).collect()))
 }
 
-const TWICE_HYG: &str = "(defsyntax twice-hyg () ((_ e) (let [tmp e] (+ tmp tmp))))";
-const TWICE_FIXED: &str = "(defmacro twice-fixed [expr] `(let [tmp ,expr] (+ tmp tmp)))";
+const TWICE_HYG: &str = "(defsyntax twice-hyg () ((_ e) (let ((tmp e)) (+ tmp tmp))))";
+const TWICE_FIXED: &str = "(defmacro twice-fixed [expr] `(let ((tmp ,expr)) (+ tmp tmp)))";
 
 // ── 1. the capture counterexample, per face ────────────────────────
 
@@ -84,7 +84,7 @@ fn hygienic_temp_is_not_captured_at_the_call_site() {
                  (def tmp 100)\n\
                  (def first-check [(twice-hyg (+ 1 2)) tmp])\n\
                  (def outer-seed 10)\n\
-                 (defsyntax reads-outer () ((_ e) (let [t e] (+ t outer-seed))))\n\
+                 (defsyntax reads-outer () ((_ e) (let ((t e)) (+ t outer-seed))))\n\
                  [first-check (reads-outer 5)]"
             ),
         );
@@ -114,7 +114,7 @@ fn defmacro_control_group_keeps_the_frozen_shadowing_contract() {
                  (def tmp 100)\n\
                  (def first-check [(twice-fixed (+ 1 2)) tmp])\n\
                  (def outer-seed 10)\n\
-                 (defmacro reads-outer [e] `(let [t ,e] (+ t outer-seed)))\n\
+                 (defmacro reads-outer [e] `(let ((t ,e)) (+ t outer-seed)))\n\
                  [first-check (reads-outer 5)]"
             ),
         );
@@ -139,7 +139,7 @@ fn caller_data_colliding_with_the_template_binder_is_not_renamed() {
         let value = run(
             face,
             "(def tmp 100)\n\
-             (defsyntax wrap-in-let () ((_ arg) (let [tmp 1] (+ tmp arg))))\n\
+             (defsyntax wrap-in-let () ((_ arg) (let ((tmp 1)) (+ tmp arg))))\n\
              (wrap-in-let tmp)",
         );
         assert_eq!(
@@ -162,8 +162,8 @@ fn gensym_escape_keeps_its_semantics_under_hygienic_macros() {
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(
             face,
-            "(defsyntax bind-once () ((_ name expr body) (let [name expr] body)))\n\
-             (defmacro gs-bind [expr body] (let [g (gensym \"q\")] (list 'bind-once g expr body)))\n\
+            "(defsyntax bind-once () ((_ name expr body) (let ((name expr)) body)))\n\
+             (defmacro gs-bind [expr body] (let ((g (gensym \"q\"))) (list 'bind-once g expr body)))\n\
              (def q 7)\n\
              (def calls 0)\n\
              [(gs-bind (* q 2) 99) (gs-bind (+ q 1) 33) q calls]",
@@ -192,7 +192,7 @@ fn hygienic_and_legacy_macros_interoperate() {
             face,
             "(defmacro legacy-double [x] `(* 2 ,x))\n\
              (defsyntax uses-legacy () ((_ a) (legacy-double a)))\n\
-             (defsyntax hyg-add () ((_ a b) (let [s a] (+ s b))))\n\
+             (defsyntax hyg-add () ((_ a b) (let ((s a)) (+ s b))))\n\
              (defmacro wraps-hyg [x] `(hyg-add ,x 1))\n\
              (def s 1000)\n\
              [(uses-legacy 21) (wraps-hyg 41) (uses-legacy (wraps-hyg 10)) s]",
@@ -220,8 +220,8 @@ fn nested_expansions_never_share_an_operational_name() {
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(
             face,
-            "(defsyntax inner () ((_ x) (let [tmp x] (* tmp 2))))\n\
-             (defsyntax outer () ((_ x) (let [tmp x] (+ (inner tmp) tmp))))\n\
+            "(defsyntax inner () ((_ x) (let ((tmp x)) (* tmp 2))))\n\
+             (defsyntax outer () ((_ x) (let ((tmp x)) (+ (inner tmp) tmp))))\n\
              (outer 5)",
         );
         assert_eq!(
@@ -295,7 +295,7 @@ fn runtime_errors_in_hygienic_expansions_carry_the_call_site() {
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let error = run_err(
             face,
-            "(defsyntax div-m () ((_ a b) (let [t b] (/ a t))))\n(div-m 1 0)",
+            "(defsyntax div-m () ((_ a b) (let ((t b)) (/ a t))))\n(div-m 1 0)",
         );
         assert!(
             error.contains("division by zero") && error.contains("at line 2, col 1"),
@@ -315,7 +315,7 @@ fn defsyntax_free_references_resolve_at_the_call_site() {
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(
             face,
-            "(defn helper [v] (* v 2))\n\
+            "(defun helper (v) (* v 2))\n\
              (defsyntax pair-with () ((_ x) (list (helper x) x)))\n\
              (pair-with 21)",
         );
@@ -376,7 +376,7 @@ fn read_syntax_stamps_identifier_contexts() {
     use zio_core::context::EvalRuntime;
     let ctx = fresh_ctx();
     let nodes =
-        zio_core::syntax::inspect_source(ctx.source_map(), "idents.zio", "(let [x 1] (+ x 2))")
+        zio_core::syntax::inspect_source(ctx.source_map(), "idents.zio", "(let ((x 1)) (+ x 2))")
             .expect("read syntax");
     let value = nodes[0].to_value();
     // The node map: {:kind :list :value :children :span :origin}.

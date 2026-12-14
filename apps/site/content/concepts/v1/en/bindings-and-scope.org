@@ -33,8 +33,8 @@ Expected stdout:
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def who "top")
-(defun greet [] (str "hello " who))
-(println (let [who "inner"] who))
+(defun greet () (str "hello " who))
+(println (let ((who "inner")) who))
 (println (greet))
 #+END_SRC
 #+RESULTS:
@@ -47,7 +47,7 @@ hello top
 
 * Design notes
 
-Lexical scope is "text as contract" made concrete: a name's meaning is fixed by the static structure of the text it sits in, so a reader can determine it without running the program. Dynamic scope (names following the call chain) turns every function call into an implicit parameter channel and was abandoned by the Lisp mainstream long ago; Zio keeps the lexical rule and hands explicit cross-layer passing to parameters, bindings and environments (see [[modules-and-capabilities.org][Modules and Capability Boundaries]]). Both =let= and =let*= currently bind in sequence — each initializer sees the earlier names. That is the implemented behavior; do not write it up as parallel binding.
+Lexical scope is "text as contract" made concrete: a name's meaning is fixed by the static structure of the text it sits in, so a reader can determine it without running the program. Dynamic scope (names following the call chain) turns every function call into an implicit parameter channel and was abandoned by the Lisp mainstream long ago; Zio keeps the lexical rule and hands explicit cross-layer passing to parameters, bindings and environments (see [[modules-and-capabilities.org][Modules and Capability Boundaries]]). =let= binds in parallel — every initializer sees the outer binding (ADR-051) — while =let*= binds in sequence so a later initializer sees the earlier names.
 
 * Going further
 

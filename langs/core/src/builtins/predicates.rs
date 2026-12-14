@@ -671,7 +671,7 @@ const FUNCTION_Q_META: NativeMetadata = NativeMetadata {
     category: "predicates",
     doc: "(function? x) — x 是函数值（源函数或 native 函数）时为 true。
 宏不是函数值——CL functionp 语义去掉宏情形（ADR-044）。
-  (function? (fn [x] x))
+  (function? (fn (x) x))
   ;; => true",
 };
 

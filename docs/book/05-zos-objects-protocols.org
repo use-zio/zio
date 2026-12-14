@@ -1,5 +1,5 @@
 #+TITLE: 第 5 章：ZOS 对象系统、协议与三相等谓词
-#+DESCRIPTION: 系统介绍 Zio 对象系统（ZOS）的类定义与 C3 多重继承、槽五态与反射、多参数泛型函数与 :before/:after/:around 方法组合、事务式 update-class 热演进、协议模式，以及 v0.1 三相等谓词收敛与对象共享身份修复。
+#+DESCRIPTION: 系统介绍 Zio 对象系统（ZOS）的类定义与 C3 多重继承、槽五态与反射、多参数泛型函数与 :before/:after/:around 方法组合、事务式 update-class 热演进、协议模式，以及已落地的三相等谓词收敛与对象共享身份修复（旧拼写收编仍待 Shape 切片）。
 #+ORDER: 6
 
 #+BEGIN_QUOTE
@@ -10,18 +10,18 @@
 
 | 主题 | 状态 | 要点说明 |
 |---|---|---|
-| =defclass=（=:initarg=/=:initform=/=:accessor=/=:type=，及 ADR-089 精简槽选项 =:init=/=:arg=/=:scope=/=:required=/=:readonly=/=:reader=/=:writer=）与 C3 线性化 | *当前已实测可用* | 多继承冲突在定义期拒绝；=:initform=/=:init= 在实例化时惰性求值，显式 =:arg= 时完全跳过 |
-| =make-instance=、=slot-value=、=is-a= 与 11 个反射原语 | *当前已实测可用* | 槽未绑定报 =UninitializedBinding=，绝不静默返回 =nil= |
-| =defgeneric= / =defmethod= 多参数分派、=:before=/=:after=/=:around=、=call-next-method= | *当前已实测可用* | 可见即可扩展；在途调用固定方法表快照；歧义类型化拒绝 |
-| 事务式类演进 =(update-class ...)= 与旧实例首次触达惰性迁移 | *当前已实测可用* | 缺迁移函数的不兼容变更自动事务回滚 |
-| =Value::Object= O(1) 共享句柄 + 单调 ID 与 =eq?= 身份相等 | *当前已实测可用* | ADR-087 决定 3 已落地：克隆是 O(1) 共享句柄，实例带唯一运行 ID，=(eq? p1 p1)= 实跑为 =true= |
-| =eq?= === ==== 三谓词收敛（== 结构值相等 / == 跨类型数值相等） | *v0.1 目标预期设计* | 已落地：三原语均在 core（=(= 1 1.0)= 为 =false=，=(== 1 1.0)= 为 =true=）；旧拼写待 Shape 模块切片移出 |
+| =defclass=（=:initarg=/=:initform=/=:accessor=/=:type=，及 ADR-089 精简槽选项 =:init=/=:arg=/=:scope=/=:required=/=:readonly=/=:reader=/=:writer=）与 C3 线性化 | *当前基线* | 多继承冲突在定义期拒绝；=:initform=/=:init= 在实例化时惰性求值，显式 =:arg= 时完全跳过 |
+| =make-instance=、=slot-value=、=is-a= 与 11 个反射原语 | *当前基线* | 槽未绑定报 =UninitializedBinding=，绝不静默返回 =nil= |
+| =defgeneric= / =defmethod= 多参数分派、=:before=/=:after=/=:around=、=call-next-method= | *当前基线* | 可见即可扩展；在途调用固定方法表快照；歧义类型化拒绝 |
+| 事务式类演进 =(update-class ...)= 与旧实例首次触达惰性迁移 | *当前基线* | 缺迁移函数的不兼容变更自动事务回滚 |
+| =Value::Object= O(1) 共享句柄 + 单调 ID 与 =eq?= 身份相等 | *当前基线* | ADR-087 决定 3 已落地：克隆是 O(1) 共享句柄，实例带唯一运行 ID，=(eq? p1 p1)= 实跑为 =true= |
+| =eq?= === ==== 三谓词收敛（== 结构值相等 / == 跨类型数值相等） | *当前基线*（ADR-087 决定 3 已落地） | 三原语均在 core（=(= 1 1.0)= 为 =false=，=(== 1 1.0)= 为 =true=）；旧拼写仍注册、待 Shape 模块切片移出 |
 | 槽写入原语 =set-slot!=（返回被写入的实例）与 =:reader=/=:writer= 保留面 | *基线已落地（ADR-089）* | 实例槽写本实例，=:scope :class= 共享槽写类版本共享存储；共享句柄下写入对所有别名立即可见，无需重新绑定；显式 =:reader=/=:writer=/=:accessor= 名可调用（函数槽绑定）；=setf= 泛化位置留作后续扩展点 |
 | 完整 AMOP 五大协议族、双轨局部装配（=Layer= / =Assembly=）、精简槽语法与缩写全大写命名 | *已采纳目标设计（ADR-089）* | 裸槽默认 =:arg=、=:init=、=:scope :class=、保留 =:reader=/=:writer=/=:accessor=；词法 =with-syntax= + 动态 =with-layers= |
 
 * 5.1 类定义、C3 线性化与槽协议
 
-** 5.1.1 =defclass= 与实例化（当前已实测可用）
+** 5.1.1 =defclass= 与实例化（当前基线）
 
 #+BEGIN_SRC text
 (defclass Name (Super1 Super2 ...)
@@ -45,7 +45,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】defclass 多重继承 C3 线性化、:initform 惰性求值与反射
+;; 【当前基线】defclass 多重继承 C3 线性化、:initform 惰性求值与反射
 (defclass Named ()
   ((name :initarg :name :initform "anonymous")))
 
@@ -53,8 +53,8 @@
   ((x :initarg :x :initform 0)
    (y :initarg :y :initform 0)))
 
-(let [p1 (make-instance Point :x 3 :y 4)
-      p2 (make-instance Point :name "origin")]
+(let ((p1 (make-instance Point :x 3 :y 4))
+      (p2 (make-instance Point :name "origin")))
   (println
     [(slot-value p1 :name)
      (slot-value p1 :x)
@@ -74,13 +74,27 @@
 ["anonymous" 3 "origin" 0 true true Point Point 2]
 #+END_EXAMPLE
 
-** 5.1.2 ADR-089 精简槽基线（当前已实测可用）
+具名对象还有 reader 级构造语法（ADR-097 B8）：=#{ClassName :key expr …}= 只生成构造，reader 不查类、不加载模块、不执行；求值时与 =(make-instance ClassName :key expr …)= 等义，=quote= 不构造。类名必填，键必须是 keyword，奇数项／重复键在读取期拒绝：
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defclass Point () ((x :initarg :x) (y :initarg :y)))
+(let ((p #{Point :x 3 :y 4}))
+  (println [(slot-value p :x) (slot-value p :y) (is-a p Point)]))
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[3 4 true]
+#+END_EXAMPLE
+
+** 5.1.2 ADR-089 精简槽基线（当前基线）
 
 ADR-089 精简槽选项与槽写入原语 =set-slot!= 已在基线落地：裸槽自动推断构造参数、=:init= 惰性默认值、=:scope :class= 类共享存储、=:required= / =:readonly= 约束与显式 =:reader= / =:writer= 命名函数（函数槽绑定）：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】精简槽：裸槽自动 :arg、:scope :class 共享、:required/:readonly、显式 :reader/:writer 与 set-slot!
+;; 【当前基线】精简槽：裸槽自动 :arg、:scope :class 共享、:required/:readonly、显式 :reader/:writer 与 set-slot!
 (defclass Counter ()
   ((count   :init 0 :scope :class)      ;; 类共享槽：所有实例写同一类版本存储
    (ro      :init 1 :readonly true)
@@ -132,7 +146,7 @@ Error: type error: expected required constructor argument, got missing required 
 
 * 5.2 多参数泛型函数与方法组合
 
-** 5.2.1 =defgeneric=、=defmethod= 与四段组合（当前已实测可用）
+** 5.2.1 =defgeneric=、=defmethod= 与四段组合（当前基线）
 
 与单分派面向对象语言不同，ZOS 的泛型函数是独立于类的第一等分派单元，可同时按*多个位置实参的运行时类*联合选择最匹配的方法：
 
@@ -141,13 +155,14 @@ Error: type error: expected required constructor argument, got missing required 
   - =(defmethod name ((p1 ClassA) (p2 ClassB)) body...)=（主方法）
   - =(defmethod name :before|:after|:around ((p1 ClassA) ...) body...)=（辅助方法）
   - =(call-next-method)=（在 =:around= 或主方法中调用下一顺位适用方法）
+  - *边界*：=defmethod= 的 specializer 与 qualifier 独立于参数表两形态（ADR-097 决定 2）——每个 =(name Class)= 是一个特化项，不按多分支的参数表开头规则解读。
 - *标准方法组合执行次序*：
   1. *=:around=*：从最具体到最不具体依次包住其余部分，须显式调用 =(call-next-method)= 进入内层；
   2. *=:before=*：主体前按最具体 → 最不具体依次运行，返回值被忽略；
   3. *=primary=*：仅运行最具体的主方法，可按需通过 =(call-next-method)= 链式进入父类主方法；
   4. *=:after=*：主体正常返回后按最不具体 → 最具体依次运行，返回值不替代主体结果（非局部逃逸时不保证运行，请勿拿 =:after= 做资源释放）。
 
-** 5.2.2 AMOP 开放扩展边界（ADR-081，当前已实测可用）
+** 5.2.2 AMOP 开放扩展边界（ADR-081，当前基线）
 
 - *可见即可扩展*：任何模块只要可见该泛型函数，即可用 =defmethod= 追加方法，无需修改原类文件。方法集全局共享，追加后立即清空分派缓存。
 - *在途调用快照固定*：某次泛型调用一旦开始，其方法表快照即固定，执行中途动态追加的方法不会干扰本次调用。
@@ -155,7 +170,7 @@ Error: type error: expected required constructor argument, got missing required 
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】多参数分派 + :before/:after/:around 组合与 call-next-method
+;; 【当前基线】多参数分派 + :before/:after/:around 组合与 call-next-method
 (defclass Shape () ())
 (defclass Circle (Shape) ((r :initarg :r)))
 (defclass Rect (Shape) ((w :initarg :w) (h :initarg :h)))
@@ -166,12 +181,12 @@ Error: type error: expected required constructor argument, got missing required 
 (defmethod describe-pair ((a Shape) (b Shape))
   [:generic-shapes])
 
-(let [trace (make-cell [])]
-  (defun emit! [tag] (cell-set! trace (conj (cell-get trace) tag)))
+(let ((trace (make-cell [])))
+  (defun emit! (tag) (cell-set! trace (conj (cell-get trace) tag)))
   (defgeneric render (s))
   (defmethod render :around ((s Shape))
     (emit! :around-in)
-    (let [res (call-next-method)]
+    (let ((res (call-next-method)))
       (emit! :around-out)
       res))
   (defmethod render :before ((s Circle)) (emit! :before-circle))
@@ -179,8 +194,8 @@ Error: type error: expected required constructor argument, got missing required 
   (defmethod render ((s Circle))         (emit! :primary-circle) [(call-next-method) (slot-value s :r)])
   (defmethod render :after ((s Circle))  (emit! :after-circle))
 
-  (let [c (make-instance Circle :r 5)
-        r (make-instance Rect :w 3 :h 4)]
+  (let ((c (make-instance Circle :r 5))
+        (r (make-instance Rect :w 3 :h 4)))
     (println
       [(describe-pair c r)
        (describe-pair r c)
@@ -197,27 +212,27 @@ Error: type error: expected required constructor argument, got missing required 
 
 * 5.3 事务式类演进（=update-class=）
 
-** 5.3.1 原子重定义与惰性实例迁移（当前已实测可用）
+** 5.3.1 原子重定义与惰性实例迁移（当前基线）
 
 长期运行的 REPL、知识库或服务端程序常需在线演化数据结构。ZOS 提供事务式类重定义（ADR-068）：
 
-- 语法：=(update-class Name supers slots migrations)=，其中 =migrations= 是从*新增/变更/删除槽名*映射到迁移函数 =(fn [old-map] new-val)= 的映射（=old-map= 是旧实例所有槽位构成的 keyword Map）。
+- 语法：=(update-class Name supers slots migrations)=，其中 =migrations= 是从*新增/变更/删除槽名*映射到迁移函数 =(fn (old-map) new-val)= 的映射（=old-map= 是旧实例所有槽位构成的 keyword Map）。
 - *事务原子性*：系统自动比对新旧类定义的槽差异（新增、删除、=:type= 改变）。若存在不兼容变更且未提供对应迁移函数，整个更新*事务回滚*，旧类定义丝毫不受影响。
 - *惰性迁移*：提交成功后，新创建的实例直接使用新版本；既有旧实例在*首次被触达*（读槽、泛型分派或反射读取）时自动运行迁移函数升级。在途方法调用保持进入时的旧类版本视图。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】update-class 原子升级类结构并惰性迁移旧实例
+;; 【当前基线】update-class 原子升级类结构并惰性迁移旧实例
 (defclass User ()
   ((first :initarg :first)
    (last  :initarg :last)))
 
-(let [u (make-instance User :first "Ada" :last "Lovelace")]
+(let ((u (make-instance User :first "Ada" :last "Lovelace")))
   (update-class User ()
     ((full-name :initarg :full-name))
-    {:full-name (fn [old] (str (get old :first) " " (get old :last)))
-     :first     (fn [old] nil)
-     :last      (fn [old] nil)})
+    {:full-name (fn (old) (str (get old :first) " " (get old :last)))
+     :first     (fn (old) nil)
+     :last      (fn (old) nil)})
   (println (slot-value u :full-name)))
 ;; 预期 stdout:
 ;; Ada Lovelace
@@ -230,15 +245,15 @@ Ada Lovelace
 
 * 5.4 协议与三相等谓词收敛
 
-** 5.4.1 协议模式（当前实验库 vs v0.1 边界）
+** 5.4.1 协议模式（当前实验库与后续边界）
 
 在 Zio 中，*协议*并不是另一套与 ZOS 割裂的底层机制，而是建构在泛型函数之上的接口分组习惯：
 - 当前 =libs/std/protocol.zio= 提供实验性宏 =(defprotocol Name (method [args]) ...)=（展开为一组 =defgeneric=）与 =(extend-type Type Protocol (method [this & args] ...))=（展开为首参特化 =defmethod=）。
-- 在 M1 Phase 5 中，将清理 =libs/std/= 与内核冲突的旧覆盖文件，保留纯正的 ZOS 泛型/协议分层；结构类型鸭子判别不进 =v0.1.0= 核心。
+- 后续会清理 =libs/std/= 与内核冲突的旧覆盖文件，保留纯正的 ZOS 泛型/协议分层；结构类型鸭子判别不进入 ADR-087 的核心语义面。
 
 ** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份（ADR-087 决定 3 已落地）
 
-=v0.1.0= 将彻底消除探索期的 8 个重叠相等谓词，并修复 =Value::Object= 身份语义：
+ADR-087 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并修复 =Value::Object= 身份语义；探索期其余 5 个重叠谓词的拼写仍注册在核心，待 =(shape cl)= 切片移出：
 
 1. *=Value::Object= 共享句柄 + 单调唯一 ID*（已落地）：
    - =Value::Object= 的克隆是 O(1) 共享 =Gc= 句柄（ADR-087 决定 3，ADR-031 决定 5 的「匿名深拷贝」克隆规则退役），每个实例在构造时铸一个唯一运行 ID。
@@ -246,7 +261,7 @@ Ada Lovelace
    - 镜像按运行身份 intern（一活实例一节点，图内别名共用一节点）；镜像记录的身份号是该对象的*持久标签*（跨运行的名称），还原时运行身份总是新铸——同一镜像还原两次是两个不同的活对象。
 2. *三个正交核心相等谓词*（旧 =eqv?=/=eql=/=equal?=/=equal=/=equalp=/=identical?= 移出核心，按需经 =(shape cl)= 引入）：
 
-| 谓词 | 语义 | 冻结契约 | 示例（v0.1 目标） |
+| 谓词 | 语义 | 合同要点 | 示例 |
 |---|---|---|---|
 | =(eq? a b)= | *身份相等* | 全值域自反（含 =Object= 与 =Continuation=）；符号/关键字按 intern 身份 | =(eq? p1 p1) => true=；=(eq? p1 p2) => false= |
 | =(= a b ...)= | *结构值相等* | 与 Map/Set =Hash= 100% 绑定；精确整数跨位宽相等；精确数与浮点不等；=0.0= 与 =-0.0= 相等 | =(= 1 1.0) => false=；=(= 0.0 -0.0) => true=；=(= [1 2] [1 2]) => true= |
@@ -256,8 +271,8 @@ Ada Lovelace
 #+BEGIN_SRC zio
 ;; 共享身份与三相等谓词（ADR-087 决定 3 已落地）
 (defclass Point () ((x :initarg :x) (y :initarg :y)))
-(let [p1 (make-instance Point :x 0 :y 0)
-      p2 (make-instance Point :x 0 :y 0)]
+(let ((p1 (make-instance Point :x 0 :y 0))
+      (p2 (make-instance Point :x 0 :y 0)))
   [(eq? p1 p1)      ;; => true（共享句柄与唯一运行 ID）
    (eq? p1 p2)      ;; => false
    (= 1 1.0)        ;; => false（结构值相等：精确与非精确分侧）
@@ -288,7 +303,7 @@ Ada Lovelace
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】deflayer + defmethod :in + with-layers 动态激活与观测
+;; 【当前基线】deflayer + defmethod :in + with-layers 动态激活与观测
 (defclass Counter () (value))
 (defgeneric describe (x))
 (defmethod describe ((x Counter)) (list :base (slot-value x :value)))
@@ -317,7 +332,7 @@ Ada Lovelace
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】精简槽语法：:type / :init / :arg nil / :arg [:k1 :k2] / :required / :readonly / :reader
+;; 【当前基线】精简槽语法：:type / :init / :arg nil / :arg [:k1 :k2] / :required / :readonly / :reader
 (defclass IOStream ()
   ((closed :type Boolean :init false :arg nil)))
 
@@ -341,7 +356,7 @@ Ada Lovelace
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】精简槽语法：:scope :class 类级共享槽与裸槽 :arg 自动推断
+;; 【当前基线】精简槽语法：:scope :class 类级共享槽与裸槽 :arg 自动推断
 (defclass HTTPRequest ()
   (method
    (url     :type String  :required true :readonly true)
@@ -364,8 +379,8 @@ Ada Lovelace
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】defassembly 三轨组合：:syntax 命名 tag 适配器 + :layers 动态层 + :handlers 一等 handler
-(defun mock-adapter [tag params body spans]
+;; 【当前基线】defassembly 三轨组合：:syntax 命名 tag 适配器 + :layers 动态层 + :handlers 一等 handler
+(defun mock-adapter (tag params body spans)
   (list 'fn params (list 'quote (list :assembled tag body))))
 
 (defgeneric describe (x))
@@ -383,7 +398,7 @@ Ada Lovelace
 ;; 装配内：层方法覆盖基础方法、tag 适配器在编译期装配块、handler 捕获效应
 (println (with-assembly [MockNet]
            [(describe 1)
-            (funcall #mock(s n)< hello ># 1 2)
+            (call #mock(s n)< hello ># 1 2)
             (perform :ping 7)]))
 (println (with-assembly [MockNet] (active-layers)))
 
@@ -405,10 +420,10 @@ unhandled-effect
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
 ;; 【稳定负例】with-assembly 离开后 tag 通道还原：装配外的裸 #mock 块报 tag-not-assembled
-(defun mock-adapter [tag params body spans]
+(defun mock-adapter (tag params body spans)
   (list 'fn params (list 'quote (list :assembled tag body))))
 (defassembly MockNet (:syntax [(mock mock-adapter)]))
-(with-assembly [MockNet] (println (funcall #mock(s n)< inside ># 1 2)))
+(with-assembly [MockNet] (println (call #mock(s n)< inside ># 1 2)))
 #mock< outside >#
 #+END_SRC
 

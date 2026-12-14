@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use im::{Vector, vector};
 use num_traits::ToPrimitive;
 
@@ -189,6 +191,44 @@ fn push_form(frame: &mut ListFrame, val: Sexp) -> Result<(), ReaderError> {
     Ok(())
 }
 
+/// Read the forms of a `#(…)` / `#{…}` dispatch body up to `closer`.
+/// Returns the forms and the byte end of the closing delimiter.
+fn read_dispatch_items(
+    tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>,
+    opener_end: BytePos,
+    closer: &str,
+    eof_span: Span,
+    source_id: SourceId,
+    input: &str,
+    line_starts: &[BytePos],
+    depth: usize,
+    package_refs: bool,
+) -> Result<(Vector<Sexp>, BytePos), ReaderError> {
+    let mut items = Vector::new();
+    let mut last_end = opener_end;
+    loop {
+        match tokens.peek().map(|t| t.text.as_str()) {
+            Some(text) if text == closer => {
+                last_end = tokens.next().unwrap().end();
+                return Ok((items, last_end));
+            }
+            None => return Err(ReaderError::UnexpectedEOF.at(eof_span)),
+            _ => {
+                let (inner, _) = read_from_tokens_inner(
+                    tokens,
+                    source_id,
+                    input,
+                    line_starts,
+                    depth + 1,
+                    package_refs,
+                )?;
+                last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
+                items.push_back(inner);
+            }
+        }
+    }
+}
+
 fn read_from_tokens(
     tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>,
     source_id: SourceId,
@@ -292,79 +332,81 @@ fn read_from_tokens_inner(
                 }
             }
             "#" => {
-                // Dispatch reader macro: #( → vector, #{ → set, #' →
-                // quote sugar, #\ → character. ADR-034: `#` introduces
-                // only the known dispatch forms — `#"` keeps its string
-                // rejection, everything else refuses as an unknown
-                // dispatch.
+                // Dispatch reader macro: #( → set, #{ → named object
+                // construction, #' → function sugar, #\ → character.
+                // ADR-034: `#` introduces only the known dispatch forms —
+                // `#"` keeps its string rejection, everything else refuses
+                // as an unknown dispatch. ADR-097: the retired `#(…)`
+                // vector and `#{…}` set spellings have no alias and no
+                // fallback here.
                 match tokens.next() {
                     Some(tok) if tok.text == "(" => {
-                        // #(1 2 3) → vector [1 2 3]
-                        let list_start = start;
-                        let mut items = Vector::new();
-                        let mut last_end = tok.end();
-                        loop {
-                            match tokens.peek().map(|t| t.text.as_str()) {
-                                Some(")") => {
-                                    last_end = tokens.next().unwrap().end();
-                                    break;
-                                }
-                                None => {
-                                    return Err(ReaderError::UnexpectedEOF
-                                        .at(span_of(start, BytePos(input.len()))));
-                                }
-                                _ => {
-                                    let (inner, _) = read_from_tokens_inner(
-                                        tokens,
-                                        source_id,
-                                        input,
-                                        line_starts,
-                                        depth + 1,
-                                        package_refs,
-                                    )?;
-                                    last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
-                                    items.push_back(inner);
-                                }
-                            }
-                        }
-                        let vec = Sexp::Vector(items, Some(span_of(list_start, last_end)));
+                        // ADR-097 决定 7: `#(a b c)` is the one Set
+                        // reading — the `(set a b c)` constructor call.
+                        let (mut items, last_end) = read_dispatch_items(
+                            tokens,
+                            tok.end(),
+                            ")",
+                            span_of(start, BytePos(input.len())),
+                            source_id,
+                            input,
+                            line_starts,
+                            depth,
+                            package_refs,
+                        )?;
+                        items.push_front(Sexp::Symbol("set".into(), None));
+                        let sexp = Sexp::List(items, Some(span_of(start, last_end)));
                         if let Some(parent) = stack.last_mut() {
-                            push_form(parent, vec)?;
+                            push_form(parent, sexp)?;
                         } else {
-                            return Ok((vec, tokens.peek().is_some()));
+                            return Ok((sexp, tokens.peek().is_some()));
                         }
                     }
                     Some(tok) if tok.text == "{" => {
-                        // #{a b c} → (set a b c)
-                        let set_start = start;
-                        let mut items = Vector::new();
-                        items.push_back(Sexp::Symbol("set".into(), None));
-                        let mut last_end = tok.end();
-                        loop {
-                            match tokens.peek().map(|t| t.text.as_str()) {
-                                Some("}") => {
-                                    last_end = tokens.next().unwrap().end();
-                                    break;
-                                }
-                                None => {
-                                    return Err(ReaderError::UnexpectedEOF
-                                        .at(span_of(start, BytePos(input.len()))));
-                                }
-                                _ => {
-                                    let (inner, _) = read_from_tokens_inner(
-                                        tokens,
-                                        source_id,
-                                        input,
-                                        line_starts,
-                                        depth + 1,
-                                        package_refs,
-                                    )?;
-                                    last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
-                                    items.push_back(inner);
-                                }
+                        // ADR-097 决定 8–10: `#{Class :k v …}` is the named
+                        // object construction reading: static shape checks
+                        // only — no class lookup, no load, no construction.
+                        let (mut items, last_end) = read_dispatch_items(
+                            tokens,
+                            tok.end(),
+                            "}",
+                            span_of(start, BytePos(input.len())),
+                            source_id,
+                            input,
+                            line_starts,
+                            depth,
+                            package_refs,
+                        )?;
+                        let span = span_of(start, last_end);
+                        if items.is_empty() || !matches!(items.front(), Some(Sexp::Symbol(..))) {
+                            return Err(ReaderError::UnexpectedToken(
+                                "object construction needs a class name".into(),
+                            )
+                            .at(span));
+                        }
+                        if (items.len() - 1) % 2 != 0 {
+                            return Err(ReaderError::UnexpectedToken(
+                                "object construction needs :keyword value pairs".into(),
+                            )
+                            .at(span));
+                        }
+                        let mut seen: HashSet<&str> = HashSet::new();
+                        for key in items.iter().skip(1).step_by(2) {
+                            let Sexp::Keyword(name, _) = key else {
+                                return Err(ReaderError::UnexpectedToken(
+                                    "object construction key must be a keyword".into(),
+                                )
+                                .at(span));
+                            };
+                            if !seen.insert(name.as_str()) {
+                                return Err(ReaderError::UnexpectedToken(format!(
+                                    "object construction repeats key :{name}"
+                                ))
+                                .at(span));
                             }
                         }
-                        let sexp = Sexp::List(items, Some(span_of(set_start, last_end)));
+                        items.push_front(Sexp::Symbol("make-instance".into(), None));
+                        let sexp = Sexp::List(items, Some(span));
                         if let Some(parent) = stack.last_mut() {
                             push_form(parent, sexp)?;
                         } else {
@@ -1423,9 +1465,12 @@ mod tests {
     }
 
     #[test]
-    fn test_hash_brace_set() {
+    fn test_set_literal_is_the_hash_paren_reading() {
+        // ADR-097 决定 7: `#(…)` is the one Set reading; the reader
+        // expands it to the `(set …)` constructor call, the form the set
+        // value type is built from.
         assert_eq!(
-            parse_for_test("#{a b c}"),
+            parse_for_test("#(a b c)"),
             Ok(Sexp::List(
                 vector![
                     Sexp::Symbol("set".into(), None),
@@ -1436,5 +1481,118 @@ mod tests {
                 None
             ))
         );
+    }
+
+    #[test]
+    fn test_object_construction_reading() {
+        // ADR-097 决定 8: `#{Class :k v}` reads as the construction
+        // syntax `(make-instance Class :k v)`; no class is looked up and
+        // nothing is constructed at read time.
+        assert_eq!(
+            parse_for_test("#{Point :x 1 :y 2}"),
+            Ok(Sexp::List(
+                vector![
+                    Sexp::Symbol("make-instance".into(), None),
+                    Sexp::Symbol("Point".into(), None),
+                    Sexp::Keyword("x".into(), None),
+                    Sexp::Integer(1, None),
+                    Sexp::Keyword("y".into(), None),
+                    Sexp::Integer(2, None),
+                ],
+                None
+            ))
+        );
+        // A class name alone is legal (zero initargs).
+        assert_eq!(
+            parse_for_test("#{Point}"),
+            Ok(Sexp::List(
+                vector![
+                    Sexp::Symbol("make-instance".into(), None),
+                    Sexp::Symbol("Point".into(), None),
+                ],
+                None
+            ))
+        );
+        // A `/`-qualified class path stays a symbol.
+        assert_eq!(
+            parse_for_test("#{app/geometry/Point :x 1}"),
+            Ok(Sexp::List(
+                vector![
+                    Sexp::Symbol("make-instance".into(), None),
+                    Sexp::Symbol("app/geometry/Point".into(), None),
+                    Sexp::Keyword("x".into(), None),
+                    Sexp::Integer(1, None),
+                ],
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn test_object_construction_shape_checks() {
+        // ADR-097 决定 9: a missing class name, an odd number of forms, a
+        // non-keyword key and a repeated key are reader-level refusals.
+        // The retired `#{a b c}` set spelling lands here too: its first
+        // element is a class name and `b` is not a keyword.
+        for source in [
+            "#{}",
+            "#{:x 1}",
+            "#{1 :x}",
+            "#{a b c}",
+            "#{Point :x}",
+            "#{Point \"x\" 1}",
+            "#{Point :x 1 :x 2}",
+        ] {
+            let error = parse_for_test(source).expect_err(source);
+            assert!(
+                error.to_string().contains("object construction"),
+                "{source}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_quote_keeps_construction_syntax() {
+        // ADR-097 决定 10: quote yields the construction syntax itself,
+        // never an instance.
+        assert_eq!(
+            parse_for_test("'#{Point :x 1}"),
+            Ok(Sexp::List(
+                vector![
+                    Sexp::Symbol("quote".into(), None),
+                    Sexp::List(
+                        vector![
+                            Sexp::Symbol("make-instance".into(), None),
+                            Sexp::Symbol("Point".into(), None),
+                            Sexp::Keyword("x".into(), None),
+                            Sexp::Integer(1, None),
+                        ],
+                        None
+                    ),
+                ],
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn test_set_and_construction_spans() {
+        // The Set/construction node covers the whole dispatch lexeme, and
+        // the class name keeps its own source span.
+        let set = read_with_source("#(a b)", SourceId(1)).expect("set literal");
+        let span = set.span().expect("set literal should carry a span");
+        assert_eq!((span.start.0, span.end.0), (0, 6));
+
+        let construct = read_with_source("#{Point :x 1}", SourceId(1)).expect("construction");
+        let span = construct.span().expect("construction should carry a span");
+        assert_eq!((span.start.0, span.end.0), (0, 13));
+        let Sexp::List(items, _) = construct else {
+            panic!("construction reads as a list");
+        };
+        let class_span = items
+            .get(1)
+            .and_then(Sexp::span)
+            .expect("class name should carry its span");
+        assert_eq!((class_span.start.0, class_span.end.0), (2, 7));
     }
 }

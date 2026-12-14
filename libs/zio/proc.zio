@@ -1,0 +1,136 @@
+;; ── zio.proc — 授权子进程的流式表面（ADR-091 §3.3 / ADR-092 L0）──────
+;;
+;; 一个 Process 是 ExclusiveResource：close = kill + reap，恰好一次；
+;; with-open 的 :reentry :allow 对它拒绝（沿 zio.io 的独占性判定）。
+;;
+;; 装载：(require [zio/proc :refer [spawn-process process-read-chunk ...]])，
+;; 经 --lib-dir libs（或模块根指向 libs/）解析到 zio/proc.zio。宿主必须
+;; 安装流式进程后端（--app 模式在授予 process 能力时安装）；脚本模式没有
+;; 该后端，任何 perform 都在根条款处得到 typed `capability-denied: process`，
+;; 绝不降级成同步吞并。
+;;
+;; spawn-process 的配置键与旧的 host/process-start 面完全一致：
+;; :executable :argv :cwd :environment :scratch :read-only-mounts
+;; :timeout-ms :write-timeout-ms :max-address-space :max-cpu-seconds
+;; :max-processes :max-output-bytes :max-stderr-bytes。隔离（Linux user
+;; namespace jail）、路径授权、环境白名单仍由宿主在提交点判定：未授权的
+;; executable/config 在 perform 处直接拒绝，纤程不 park。
+;;
+;; 流语义（字节，无帧协议）：
+;; - process-read-chunk 返回 Buffer；长度 0 即 EOF；读超时发出 timeout 类
+;;   错误，绝不把慢子进程伪装成已结束；
+;; - :stream :stderr 读 stderr（默认 :stdout）。stderr 不是数据流：传输层
+;;   的监控线程持续把它排空进一条**封顶的尾部缓冲**（max-stderr-bytes，
+;;   缺省 64KiB），读侧只是取这条尾部的增量；超过上限的字节**丢失**，
+;;   监控线程记录 stderr-cap 失败并杀掉子进程（后续操作报错）。需要完整
+;;   诊断时调大 max-stderr-bytes，或让子进程把日志写进 scratch；
+;; - process-write-chunk 返回实际写入字节数；process-close-stdin 给出
+;;   EOF（幂等）。取消或超时**不回滚**写入：字节可能已经进了子进程的
+;;   stdin，被放弃的只是“完成通知”——绝不能把取消当成“没写过”；
+;; - process-wait 返回退出 map（:success :code :signal :stderr），超时 nil；
+;; - process-kill 杀进程组并回收，返回退出 map；
+;; - close 幂等，第一次执行 kill + reap。
+
+(module zio/proc
+  (require [zio/io :refer [IOEffect ExclusiveResource close]])
+  (export [ProcEffect ProcSpawn ProcRead ProcWrite ProcCloseInput ProcWait ProcKill
+           Process
+           spawn-process process-read-chunk process-write-chunk
+           process-close-stdin process-wait process-kill]))
+
+(defclass ProcEffect IOEffect ())
+
+(defclass ProcSpawn ProcEffect
+  ((config :required true)))
+
+(defclass ProcRead ProcEffect
+  ((process :required true)
+   (max-bytes :required true)
+   (stream :init :stdout)
+   (timeout-ms :init nil)))
+
+(defclass ProcWrite ProcEffect
+  ((process :required true)
+   (bytes :required true)
+   (timeout-ms :init nil)))
+
+(defclass ProcCloseInput ProcEffect
+  ((process :required true)))
+
+(defclass ProcWait ProcEffect
+  ((process :required true)
+   (timeout-ms :init nil)))
+
+(defclass ProcKill ProcEffect
+  ((process :required true)))
+
+(defclass Process ExclusiveResource
+  ((handle :required true :readonly true)
+   (pid :init nil)))
+
+(defun spawn-process (config)
+  (perform (make-instance ProcSpawn :config config)))
+
+(defun proc--require (p what)
+  (if (is-a p Process)
+    p
+    (error! 'StreamArgument (str what " needs a Process"))))
+
+(defun proc--ensure-open (p)
+  (if (slot-value p :closed)
+    (error! 'StreamClosed "process is closed")
+    nil))
+
+(defun proc--count (n what)
+  (if (and (= (type n) :integer) (not (< n 0)))
+    n
+    (error! 'StreamArgument (str what " requires a non-negative integer byte count"))))
+
+(defun process-read-chunk (p max-bytes &key (stream :stdout) (timeout-ms 30000))
+  (proc--require p "process-read-chunk")
+  (proc--ensure-open p)
+  (proc--count max-bytes "process-read-chunk")
+  (if (or (= stream :stdout) (= stream :stderr))
+    (perform (make-instance ProcRead
+              :process p
+              :max-bytes max-bytes
+              :stream stream
+              :timeout-ms timeout-ms))
+    (error! 'StreamArgument "process-read-chunk stream must be :stdout or :stderr")))
+
+(defun process-write-chunk (p bytes &key (timeout-ms 30000))
+  (proc--require p "process-write-chunk")
+  (proc--ensure-open p)
+  (if (not (= (type bytes) :buffer))
+    (error! 'StreamArgument "process-write-chunk requires a Buffer")
+    (perform (make-instance ProcWrite
+              :process p
+              :bytes bytes
+              :timeout-ms timeout-ms))))
+
+(defun process-close-stdin (p)
+  (proc--require p "process-close-stdin")
+  (proc--ensure-open p)
+  (perform (make-instance ProcCloseInput :process p)))
+
+(defun process-wait (p &key (timeout-ms 30000))
+  (proc--require p "process-wait")
+  (proc--ensure-open p)
+  (perform (make-instance ProcWait :process p :timeout-ms timeout-ms)))
+
+(defun process-kill (p)
+  (proc--require p "process-kill")
+  (perform (make-instance ProcKill :process p)))
+
+;; 资源关闭：kill + reap 恰好一次。已关闭的 Process 再 close 是 nil；
+;; 关后任何流操作由 proc--ensure-open 以 StreamClosed 拒绝。
+;; 取消是 unwind 而不是异常：纤程在读上被取消时 catch 不会运行，所有权
+;; 必须交给 with-open（其 :after 在取消 unwind 中关闭恰好一次；unwind 期间
+;; 宿主车道不再 park，close 走同步后端路径）。
+(defmethod close ((p Process))
+  (if (slot-value p :closed)
+    nil
+    (do (perform (make-instance ProcKill :process p))
+        (set-slot! p :closed true)
+        nil)))
+

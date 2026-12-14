@@ -31,7 +31,7 @@ await init({ module_or_path: readFileSync(
   require.resolve('@lszio/zio-core/zio_core.wasm')) });
 
 const session = new ZioSession();
-session.eval('(defn sq [x] (* x x)) (sq 7)'); // => "49"
+session.eval('(defun sq (x) (* x x)) (sq 7)'); // => "49"
 ```
 
 ## Browser

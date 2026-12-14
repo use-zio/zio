@@ -35,9 +35,9 @@ fn a_continuation_has_no_js_argument_form() {
         ctx.as_ref(),
         "js-barrier.zio",
         r#"
-        (let* [e (js/new 0)
-               fn (js/eval e "(function (x) { return x })")]
-          (js/call e fn [(call-cc (fn [c] c))]))
+        (let* ((e (js/new 0))
+               (fn (js/eval e "(function (x) { return x })")))
+          (js/call e fn [(call-cc (fn (c) c))]))
         "#,
     )
     .expect_err("a continuation must not cross into JS");
@@ -60,9 +60,9 @@ fn a_continuation_captured_in_a_registered_callback_is_refused_out_of_domain() {
         r#"
         (def captured nil)
         (def e (js/new 0))
-        (js/on e "hostCallback" (fn [x] (call-cc (fn [c] (do (set! captured c) x)))))
+        (js/on e "hostCallback" (fn (x) (call-cc (fn (c) (do (set! captured c) x)))))
         (js/eval e "hostCallback(7)")
-        (funcall captured :late)
+        (call captured :late)
         "#,
     )
     .expect_err("the out-of-domain re-entry must be refused");
@@ -86,8 +86,8 @@ fn a_normal_registered_callback_is_not_harmed() {
         ctx.as_ref(),
         "js-barrier.zio",
         r#"
-        (let* [e (js/new 0)]
-          (js/on e "hostCallback" (fn [x] (* x 2)))
+        (let* ((e (js/new 0)))
+          (js/on e "hostCallback" (fn (x) (* x 2)))
           (js/eval e "hostCallback(21)"))
         "#,
     )

@@ -220,12 +220,82 @@ fn wait_reports_the_exit_status() {
 fn an_unsuccessful_exit_at_eof_is_an_error_not_clean_eof() {
     let mut process =
         BoundedProcess::spawn(&config(&["-c", "exit 7"], Duration::from_secs(30))).expect("spawn");
-    std::thread::sleep(Duration::from_millis(100));
+    // Deterministic synchronization: the child is reaped before the
+    // read, so the exit status is known — no sleep, no retry to
+    // observe the EOF itself.
+    let exit = process
+        .wait(Duration::from_secs(5))
+        .expect("wait")
+        .expect("exit");
+    assert_eq!(exit.code, Some(7));
     let error = error_until(&mut process, Duration::from_secs(5));
     match error {
         ProcError::ExitFailure(exit) => assert_eq!(exit.code, Some(7)),
         other => panic!("expected the exit failure, got {other:?}"),
     }
+}
+
+#[test]
+fn a_closed_pipe_is_eof_at_a_zero_timeout() {
+    let mut process =
+        BoundedProcess::spawn(&config(&["-c", "exit 0"], Duration::from_secs(30))).expect("spawn");
+    // The child is reaped first, so the pipe is certainly closed: the
+    // read classifies the result before it consults the clock, and a
+    // zero timeout still sees the end of the stream.
+    let exit = process
+        .wait(Duration::from_secs(5))
+        .expect("wait")
+        .expect("exit");
+    assert!(exit.success, "clean child must exit cleanly: {exit:?}");
+    match process.read_stream(Duration::ZERO) {
+        Ok(RawRead::Eof) => (),
+        other => panic!("expected EOF, got {other:?}"),
+    }
+    // The framed face reads the same closed pipe as EOF.
+    match process.read_raw(Duration::ZERO) {
+        Ok(RawRead::Eof) => (),
+        other => panic!("expected EOF, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_exit_at_eof_is_an_error_on_the_framed_face_and_eof_on_the_stream_face() {
+    let mut process =
+        BoundedProcess::spawn(&config(&["-c", "exit 7"], Duration::from_secs(30))).expect("spawn");
+    let exit = process
+        .wait(Duration::from_secs(5))
+        .expect("wait")
+        .expect("exit");
+    assert_eq!(exit.code, Some(7));
+    // The framed face refuses to call a failed child a clean EOF.
+    match process.read(Duration::ZERO) {
+        Err(ProcError::ExitFailure(exit)) => assert_eq!(exit.code, Some(7)),
+        other => panic!("expected the exit failure, got {other:?}"),
+    }
+    // The stream face keeps the raw EOF: the status is collected with
+    // `wait`, never folded into the stream.
+    match process.read_stream(Duration::ZERO) {
+        Ok(RawRead::Eof) => (),
+        other => panic!("expected EOF, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_live_child_at_a_zero_timeout_is_a_timeout_not_eof() {
+    let mut process = BoundedProcess::spawn(&config(&["-c", "sleep 30"], Duration::from_secs(30)))
+        .expect("spawn");
+    // The child is alive and its pipe is open: the zero timeout is a
+    // timeout on both faces, and the read returns at once — an open
+    // pipe is never mistaken for a closed one.
+    match process.read_stream(Duration::ZERO) {
+        Ok(RawRead::Timeout) => (),
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+    match process.read(Duration::ZERO) {
+        Ok(ProcessRead::Timeout) => (),
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+    let _ = process.kill();
 }
 
 #[test]

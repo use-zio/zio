@@ -14,8 +14,8 @@ fail() {
   exit 1
 }
 
-cargo build -q -p zio-cli
-bin="$root/target/debug/zio-cli"
+cargo build -q -p zio-lang
+bin="$root/target/debug/zio"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -53,7 +53,7 @@ printf 'inspect ok\n'
 
 # ── Process B: run outside the source tree, empty module roots ────
 run_out="$(cd "$work" && "$bin" image run "$work/session.zioge" \
-  --eval '(do ((get root-0 :bump)) ((get root-0 :get)))')" \
+  --eval '(do (call (get root-0 :bump)) (call (get root-0 :get)))')" \
   || fail 'image run failed'
 [ "$run_out" = "1" ] || fail "restored shared binding did not carry: $run_out"
 
@@ -88,7 +88,7 @@ esac
 "$bin" image convert "$work/legacy.zio-image" -o "$work/converted.zioge" \
   || fail 'legacy convert failed'
 converted_out="$(cd "$work" && "$bin" image run "$work/converted.zioge" \
-  --eval '(do ((get root-0 :bump)) ((get root-0 :get)))')" \
+  --eval '(do (call (get root-0 :bump)) (call (get root-0 :get)))')" \
   || fail 'converted image run failed'
 [ "$converted_out" = "1" ] || fail "converted image returned: $converted_out"
 

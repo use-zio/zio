@@ -115,12 +115,15 @@ fn expansion_let_parts(value: &Value) -> (Value, Value, Value) {
     };
     let items: Vec<Value> = items.iter().cloned().collect();
     assert_eq!(items[0], Value::Symbol("let".into()), "{items:?}");
-    let Value::Vector(bindings) = &items[1] else {
-        panic!("the let binds a vector, got {items:?}")
+    let Value::List(bindings, None) = &items[1] else {
+        panic!("the let binds a list of pairs, got {items:?}")
     };
-    assert_eq!(bindings.len(), 2, "{items:?}");
-    let bindings: Vec<Value> = bindings.iter().cloned().collect();
-    (bindings[0].clone(), bindings[1].clone(), items[2].clone())
+    assert_eq!(bindings.len(), 1, "{items:?}");
+    let Value::List(pair, None) = &bindings[0] else {
+        panic!("the let binding is a pair, got {items:?}")
+    };
+    assert_eq!(pair.len(), 2, "{items:?}");
+    (pair[0].clone(), pair[1].clone(), items[2].clone())
 }
 
 #[test]
@@ -297,7 +300,7 @@ fn a_non_function_member_and_a_foreign_handle_are_refused_by_name() {
         }
     };
     drop(other);
-    let source = format!("(let [x (str \"#js\" {engine_id} \":\" {slot})] (. x k))");
+    let source = format!("(let ((x (str \"#js\" {engine_id} \":\" {slot}))) (. x k))");
     let error = run(&ctx, &source)
         .err()
         .expect("the foreign handle refuses");
@@ -339,7 +342,7 @@ fn the_head_sugar_runs_in_call_position_and_quote_keeps_the_source() {
     let error = run(&ctx, "(.push)").err().expect("refused");
     assert!(error.to_string().contains("needs a target"), "{error}");
     // An explicit function binding shadows the sugar.
-    expects(&ctx, "(defn .push [x] :shadowed)");
+    expects(&ctx, "(defun .push (x) :shadowed)");
     assert_eq!(
         expects(&ctx, "(.push arr)"),
         Value::Keyword("shadowed".into())
@@ -352,25 +355,22 @@ fn the_unbound_selector_reads_the_member_on_whatever_target_it_is_given() {
     expects(&ctx, "(def e (js/new 0))");
     // #'.trim is the unbound method selector: the member is read on the
     // target the selector is called with, at call time. The selector is
-    // a function VALUE: it reaches the call through funcall — a
+    // a function VALUE: it reaches the call through call — a
     // compound call head ((function .trim) …) stays a typed refusal
     // (ADR-087 D1).
-    let trimmed = expects(
-        &ctx,
-        "(funcall #'.trim (js/eval e \"new String('  ab  ')\"))",
-    );
+    let trimmed = expects(&ctx, "(call #'.trim (js/eval e \"new String('  ab  ')\"))");
     assert_eq!(trimmed, Value::String("ab".into()));
     // The member name and the arguments are spliced at the call.
     let joined = expects(
         &ctx,
-        "(funcall #'.concat (js/eval e \"new String('ab')\") \"cd\")",
+        "(call #'.concat (js/eval e \"new String('ab')\") \"cd\")",
     );
     assert_eq!(joined, Value::String("abcd".into()));
     // A bare .trim in value position is refused: Lisp-2 reads only the
     // value slot there — the selector exists only behind #'.
     assert!(run(&ctx, ".trim").is_err());
     // A dot-initial symbol that names a function binding is not sugar.
-    expects(&ctx, "(defn .trim [x] :shadowed)");
+    expects(&ctx, "(defun .trim (x) :shadowed)");
     assert_eq!(
         expects(&ctx, "(.trim :anything)"),
         Value::Keyword("shadowed".into())
@@ -398,20 +398,20 @@ fn the_bound_reference_resolves_once_and_survives_property_replacement() {
     assert_eq!(seq, Value::String("r".into()));
     // The method is bound to the receiver it was read from. The bound
     // callable is a function VALUE: it reaches the call through
-    // funcall — a bare head (bound) is the D1 refusal.
-    assert_eq!(expects(&ctx, "(funcall bound)"), Value::Integer(5));
+    // call — a bare head (bound) is the D1 refusal.
+    assert_eq!(expects(&ctx, "(call bound)"), Value::Integer(5));
     // #'obj.fn is the same bound face spelled on the dotted symbol:
     // the receiver and the method value resolve once, at reference
     // time, and the reference stays bound to obj.
     expects(&ctx, "(def bound2 #'obj.getN)");
-    assert_eq!(expects(&ctx, "(funcall bound2)"), Value::Integer(5));
+    assert_eq!(expects(&ctx, "(call bound2)"), Value::Integer(5));
     // A later property write never rebinds: the captured method value
     // is the one the reference resolved.
     expects(
         &ctx,
         "(js/set e obj \"getN\" (js/eval e \"(function () { return 9; })\"))",
     );
-    assert_eq!(expects(&ctx, "(funcall bound)"), Value::Integer(5));
+    assert_eq!(expects(&ctx, "(call bound)"), Value::Integer(5));
     // The refusals are typed: a method-call member is not a reference,
     // and a receiver-less chain has no method to bind.
     let error = run(&ctx, "(function (. obj (m 1)))")
@@ -448,7 +448,7 @@ fn the_new_faces_fail_closed_without_the_grant_and_on_revocation() {
     let ctx = bare_context();
     for form in [
         "(.push (js/eval (js/new 0) \"[1]\") 2)".to_string(),
-        "(funcall #'.trim (js/eval (js/new 0) \"'x'\"))".to_string(),
+        "(call #'.trim (js/eval (js/new 0) \"'x'\"))".to_string(),
         "(ffi/bind (js/eval (js/new 0) \"({m: function () { return 1; }})\") \"m\")".to_string(),
         "(ffi/new (js/eval (js/new 0) \"Date\"))".to_string(),
     ] {
@@ -465,9 +465,9 @@ fn the_new_faces_fail_closed_without_the_grant_and_on_revocation() {
              (def obj (js/eval e \"({n: 1, getN: function () { return this.n; }})\")))",
     );
     expects(&ctx, "(def bound #'(. obj getN))");
-    assert_eq!(expects(&ctx, "(funcall bound)"), Value::Integer(1));
+    assert_eq!(expects(&ctx, "(call bound)"), Value::Integer(1));
     ctx.set_capabilities(CapabilitySet::empty());
-    let error = run(&ctx, "(funcall bound)").err().expect("denied");
+    let error = run(&ctx, "(call bound)").err().expect("denied");
     assert!(denied(&error), "{error}");
 }
 
@@ -565,7 +565,7 @@ fn the_head_chain_calls_the_final_member_with_its_this_binding() {
         "{quoted:?}"
     );
     // An explicit function binding of the dotted name shadows the chain.
-    expects(&ctx, "(defn obj.helper.add [x] :fn)");
+    expects(&ctx, "(defun obj.helper.add (x) :fn)");
     assert_eq!(
         expects(&ctx, "(obj.helper.add 3)"),
         Value::Keyword("fn".into())

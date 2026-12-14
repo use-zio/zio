@@ -9,11 +9,11 @@ import { createZioEditor } from './scripts/zio-editor';
 
 let engine = null;
 
-const INITIAL_SOURCE = '(defun square [x] (* x x))\n(square 7)';
+const INITIAL_SOURCE = '(defun square (x) (* x x))\n(square 7)';
 
 const presets = {
   basics: {
-    lines: ['(defun square [x] (* x x))', '(square 7)'],
+    lines: ['(defun square (x) (* x x))', '(square 7)'],
   },
   jseval: {
     lines: [
@@ -26,7 +26,7 @@ const presets = {
     lines: [
       '(def x 1)',
       '(def y 2)',
-      '(defmacro swap! (syntax-rules () (((swap! a b) (let [tmp a] (set! a b) (set! b tmp))))))',
+      '(defmacro swap! (syntax-rules () (((swap! a b) (let ((tmp a)) (set! a b) (set! b tmp))))))',
       '(swap! x y)',
       '(list x y)',
     ],

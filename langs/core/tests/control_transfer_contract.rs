@@ -85,12 +85,12 @@ fn log_of(value: &Value) -> Vec<String> {
 /// caller-supplied body. Every variant below drives the SAME shape.
 const SKELETON: &str = "\
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(defn probe-with [body]
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(defun probe-with (body)
   (dynamic-wind
-    (fn [] (note :enter))
-    (fn [] (note :body) (funcall body))
-    (fn [] (note :exit))))
+    (fn () (note :enter))
+    (fn () (note :body) (call body))
+    (fn () (note :exit))))
 ";
 
 // ── 1. normal return ─────────────────────────────────────────────
@@ -99,7 +99,7 @@ const SKELETON: &str = "\
 fn normal_return_runs_enter_body_exit_once() {
     let value = run(&format!(
         "{SKELETON}\
-         (do (def r (probe-with (fn [] (note :work) :ok))) [r (cell-get log)])"
+         (do (def r (probe-with (fn () (note :work) :ok))) [r (cell-get log)])"
     ));
     let Value::Vector(items) = &value else {
         panic!("expected [result log], got {value:?}");
@@ -122,9 +122,9 @@ fn normal_return_runs_enter_body_exit_once() {
 fn a_restart_delivers_back_inside_the_extent_and_cleanup_runs_once() {
     let value = run(&format!(
         "{SKELETON}\
-         (defn transfer-by-restart [] (invoke-restart 'use-default 42))
-         (do (def r (with-handlers ((boom (fn [c] (transfer-by-restart))))
-                      (probe-with (fn []
+         (defun transfer-by-restart () (invoke-restart 'use-default 42))
+         (do (def r (with-handlers ((boom (fn (c) (transfer-by-restart))))
+                      (probe-with (fn ()
                         (note :signaling)
                         (restart-case (error! 'boom \"payload\")
                           (use-default [v] (note :restarted) v))))))
@@ -158,17 +158,17 @@ fn a_continuation_reentry_reruns_the_extent_hooks_of_an_exited_extent() {
     let value = run("(do (def visits (make-cell 0))
              (def saved nil)
              (def log3 (make-cell []))
-             (defn note3 [x] (cell-set! log3 (vector-conj (cell-get log3) x)))
-             (defn probe3 []
+             (defun note3 (x) (cell-set! log3 (vector-conj (cell-get log3) x)))
+             (defun probe3 ()
                (dynamic-wind
-                 (fn [] (note3 :enter))
-                 (fn [] (note3 :body)
-                        (call-cc (fn [k] (set! saved k) :first))
+                 (fn () (note3 :enter))
+                 (fn () (note3 :body)
+                        (call-cc (fn (k) (set! saved k) :first))
                         (cell-set! visits (+ (cell-get visits) 1))
                         (note3 :body-end)
                         :body-value)
-                 (fn [] (note3 :exit))))
-             (defn re-enter-by-continuation [] (funcall k3 nil))
+                 (fn () (note3 :exit))))
+             (defun re-enter-by-continuation () (call k3 nil))
              (def r3 (probe3))
              (if saved
                (do (def k3 saved) (set! saved nil) (re-enter-by-continuation))
@@ -212,8 +212,8 @@ fn an_effect_resume_continues_from_the_perform_point_without_rerunning_the_exten
     // says: live at both capture and invoke → no hooks re-run.
     let value = run(&format!(
         "{SKELETON}\
-         (defn resume-effect [r] (funcall r [:resumed :x]))
-         (do (def r (probe-with (fn []
+         (defun resume-effect (r) (call r [:resumed :x]))
+         (do (def r (probe-with (fn ()
                       (note :performing)
                       (handle (perform 'query :x)
                               ('query (what) (note :handling) (resume-effect #'resume))))))
@@ -239,18 +239,18 @@ fn an_effect_resume_continues_from_the_perform_point_without_rerunning_the_exten
 #[test]
 fn nested_extents_exit_inner_first_and_re_run_nothing_on_resume() {
     let value = run("(do (def log4 (make-cell []))
-             (defn note4 [x] (cell-set! log4 (vector-conj (cell-get log4) x)))
-             (defn resume-effect [r] (funcall r [:resumed :x]))
+             (defun note4 (x) (cell-set! log4 (vector-conj (cell-get log4) x)))
+             (defun resume-effect (r) (call r [:resumed :x]))
              (dynamic-wind
-               (fn [] (note4 :outer-enter))
-               (fn []
+               (fn () (note4 :outer-enter))
+               (fn ()
                  (dynamic-wind
-                   (fn [] (note4 :inner-enter))
-                   (fn [] (note4 :body)
+                   (fn () (note4 :inner-enter))
+                   (fn () (note4 :body)
                           (handle (perform 'query :x)
                                   ('query (what) (note4 :handling) (resume-effect #'resume))))
-                   (fn [] (note4 :inner-exit))))
-               (fn [] (note4 :outer-exit)))
+                   (fn () (note4 :inner-exit))))
+               (fn () (note4 :outer-exit)))
              (cell-get log4))");
     assert_eq!(
         log_of(&value),
@@ -301,16 +301,16 @@ fn cancellation_unwinds_a_parked_fibers_extent_exactly_once() {
     let value = run("(do (def sched (scheduler-new))
              (def scope (scope-new sched 0))
              (def log5 (make-cell []))
-             (defn note5 [x] (cell-set! log5 (vector-conj (cell-get log5) x)))
-             (defn cancel-scope [] (scope-cancel! sched scope))
-             (scheduler-spawn! sched (fn []
+             (defun note5 (x) (cell-set! log5 (vector-conj (cell-get log5) x)))
+             (defun cancel-scope () (scope-cancel! sched scope))
+             (scheduler-spawn! sched (fn ()
                (scope-enter! sched scope)
                (dynamic-wind
-                 (fn [] (note5 :enter))
-                 (fn [] (perform 'sleep 60000) nil)
-                 (fn [] (note5 :exit)))
+                 (fn () (note5 :enter))
+                 (fn () (perform 'sleep 60000) nil)
+                 (fn () (note5 :exit)))
                nil))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (perform 'sleep 20)
                (note5 :canceler-wakes)
                (cancel-scope)
@@ -337,14 +337,14 @@ fn a_parked_extent_does_not_block_other_fibers() {
     // every other fiber's return a scope-discarding error.
     let value = run("(do (def sched (scheduler-new))
              (def log6 (make-cell []))
-             (defn note6 [x] (cell-set! log6 (vector-conj (cell-get log6) x)))
-             (scheduler-spawn! sched (fn []
+             (defun note6 (x) (cell-set! log6 (vector-conj (cell-get log6) x)))
+             (scheduler-spawn! sched (fn ()
                (dynamic-wind
-                 (fn [] (note6 :enter))
-                 (fn [] (perform 'sleep 100) (note6 :victim-wakes) nil)
-                 (fn [] (note6 :exit)))
+                 (fn () (note6 :enter))
+                 (fn () (perform 'sleep 100) (note6 :victim-wakes) nil)
+                 (fn () (note6 :exit)))
                nil))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (perform 'sleep 20)
                (note6 :second-done)
                nil))
@@ -377,45 +377,45 @@ fn events_name_the_mechanism_for_each_transfer_and_stats_record_the_run() {
         &ctx,
         "control-events.zio",
         "(do (def log7 (make-cell []))
-             (defn note7 [x] (cell-set! log7 (vector-conj (cell-get log7) x)))
-             (defn probe7 [body]
+             (defun note7 (x) (cell-set! log7 (vector-conj (cell-get log7) x)))
+             (defun probe7 (body)
                (dynamic-wind
-                 (fn [] (note7 :enter))
-                 (fn [] (note7 :body) (funcall body) nil)
-                 (fn [] (note7 :exit)))
+                 (fn () (note7 :enter))
+                 (fn () (note7 :body) (call body) nil)
+                 (fn () (note7 :exit)))
                nil)
-             (defn transfer-by-restart [] (invoke-restart 'use-default 42))
-             (defn resume-effect [r] (funcall r [:resumed :x]))
-             (defn re-enter-by-continuation [] (funcall k3 nil))
-             (defn cancel-scope [] (scope-cancel! sched7 scope7))
+             (defun transfer-by-restart () (invoke-restart 'use-default 42))
+             (defun resume-effect (r) (call r [:resumed :x]))
+             (defun re-enter-by-continuation () (call k3 nil))
+             (defun cancel-scope () (scope-cancel! sched7 scope7))
              ;; 1. normal return
-             (probe7 (fn [] :ok))
+             (probe7 (fn () :ok))
              ;; 2. restart
-             (with-handlers ((boom (fn [c] (transfer-by-restart))))
-               (probe7 (fn []
+             (with-handlers ((boom (fn (c) (transfer-by-restart))))
+               (probe7 (fn ()
                  (restart-case (error! 'boom \"payload\")
                    (use-default [v] (note7 :restarted) v)))))
              ;; 3. continuation re-entry (one-shot)
              (def saved nil)
              (def r3 (dynamic-wind
-                       (fn [] (note7 :enter))
-                       (fn [] (call-cc (fn [k] (set! saved k) :first)) nil)
-                       (fn [] (note7 :exit))))
+                       (fn () (note7 :enter))
+                       (fn () (call-cc (fn (k) (set! saved k) :first)) nil)
+                       (fn () (note7 :exit))))
              (if saved
                (do (def k3 saved) (set! saved nil) (re-enter-by-continuation))
                nil)
              ;; 4. effect resume
-             (probe7 (fn []
+             (probe7 (fn ()
                (handle (perform 'query :x)
                        ('query (what) (resume-effect #'resume)))))
              ;; 5. cancellation
              (def sched7 (scheduler-new))
              (def scope7 (scope-new sched7 0))
-             (scheduler-spawn! sched7 (fn []
+             (scheduler-spawn! sched7 (fn ()
                (scope-enter! sched7 scope7)
                (perform 'sleep 60000)
                nil))
-             (scheduler-spawn! sched7 (fn []
+             (scheduler-spawn! sched7 (fn ()
                (perform 'sleep 20)
                (cancel-scope)
                nil))

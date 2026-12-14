@@ -134,11 +134,15 @@ fn too_many_args_is_a_typed_condition_on_every_face() {
 
 #[test]
 fn missing_required_arg_is_a_typed_rejection_on_every_face() {
-    // ADR-044 §5 promised the name; L1 lands it at the bind entry on every
-    // face (the generic min-arity message keeps serving native/macro
-    // arity checks). Catchable by name — with-handlers recovers and the
-    // handler declines, so the call fails with the uncaught surface.
-    faces_error("(do (defun g (x y) (+ x y)) (g 1))", "missing-required-arg");
+    // ADR-044 §5 promised the name at the bind entry on every face. The
+    // CL lambda-list channel (a table carrying &optional) is where the
+    // typed `missing-required-arg` fires; a plain fixed table keeps the
+    // generic `wrong argument count` on the AST face (Main ruling) — so
+    // the typed name is pinned through the variadic table.
+    faces_error(
+        "(do (defun g (x &optional (y 2)) (+ x y)) (g))",
+        "missing-required-arg",
+    );
 }
 
 #[test]
@@ -190,12 +194,14 @@ fn duplicate_rest_is_a_typed_rejection() {
 }
 
 #[test]
-fn paren_form_rejects_destructuring() {
-    // A list whose first element is SEQUENTIAL routes to the case-lambda
-    // dispatcher (the三态判别) — the lambda-list rejection is for paren
-    // forms carrying a destructuring pattern as a parameter.
+fn paren_form_accepts_required_patterns_and_refuses_vector_tables() {
+    // ADR-097 A2: a paren parameter table's REQUIRED slots accept a
+    // `[…]`/`{…}` binding pattern — `(a [b])` is two parameters, the
+    // second destructured.
+    faces_value("(do (defun f (a [b]) (list a b)) (f 1 [2 3]))", "(1 2)");
+    // The retired vector PARAMETER TABLE is refused by name.
     faces_error(
-        "(do (defun f (a [b]) a) (f 1 2))",
-        "lambda-list parameter must be a symbol",
+        "(do (defun f [a] a) (f 1))",
+        "a parameter table must be a parenthesized list",
     );
 }

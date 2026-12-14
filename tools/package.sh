@@ -8,6 +8,7 @@
 #   tools/package.sh core -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
 #   tools/package.sh lsp  -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
 #   tools/package.sh mcp  -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
+#   tools/package.sh c-embed -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
 #
 # DIR is replaced wholesale; it is not merged into an existing tree.
 # Layout for core:
@@ -39,7 +40,7 @@ die() {
 }
 
 usage() {
-  sed -n '6,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '7,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 PROFILE="debug"
@@ -64,8 +65,9 @@ case "$COMPONENT" in
   core) BINARY="zio" ;;
   mcp)  BINARY="zio-mcp" ;;
   lsp)  BINARY="zio-lsp" ;;
+  c-embed) BINARY="zio-c-embed" ;;
   *)
-    die "unknown component '$COMPONENT' (expected core, lsp or mcp)"
+    die "unknown component '$COMPONENT' (expected core, lsp, mcp or c-embed)"
     ;;
 esac
 
@@ -127,8 +129,8 @@ case "$OUT" in
 esac
 
 case "$TRIPLE" in
-  *windows*) EXE=".exe"; IS_WINDOWS=1 ;;
-  *) EXE=""; IS_WINDOWS=0 ;;
+  *windows*) EXE=".exe"; IS_WINDOWS=1; STATICLIB="zio_embed.lib" ;;
+  *) EXE=""; IS_WINDOWS=0; STATICLIB="libzio_embed.a" ;;
 esac
 
 # sha256 of a file, by whichever tool this platform has. An archive
@@ -194,6 +196,23 @@ write_manifest() {
 
 # ── Build the binary ──────────────────────────────────────────────
 rm -rf "$OUT"
+
+# The C embedding SDK stages a header, one library and the manifest — no
+# binary and no share tree (ADR-094).
+if [ "$COMPONENT" = "c-embed" ]; then
+  mkdir -p "$OUT/include" "$OUT/lib"
+  build_args=("c-embed" -o "$OUT/lib/$STATICLIB" "--profile" "$PROFILE")
+  if [ -n "$TRIPLE" ]; then
+    build_args+=("--target" "$TRIPLE")
+  fi
+  bash "$ROOT/tools/build.sh" "${build_args[@]}"
+  cp "$ROOT/contribs/native/c-embed/include/zio.h" "$OUT/include/zio.h"
+  write_manifest
+  echo
+  echo "packaged zio-c-embed to $OUT"
+  exit 0
+fi
+
 mkdir -p "$OUT/bin"
 
 build_args=("$COMPONENT" -o "$OUT/bin/$BINARY$EXE" "--profile" "$PROFILE")
@@ -214,10 +233,10 @@ fi
 # ── Stage the share tree ──────────────────────────────────────────
 mkdir -p "$OUT/share/zio" "$OUT/share/tensor"
 
-# The share tree mirrors the repository layout, because module paths are
-# dotted names resolved against a root — `require :libs.rill.cli` becomes
-# `libs/rill/cli.zio` under a granted root. Preserving the layout is what
-# keeps those names meaningful outside the checkout. This tree carries the
+# The share tree mirrors the repository layout; the libraries tree is
+# granted as its own root, so a local module name (`rill/cli`, `zio/io`)
+# resolves to `libs/<name>.zio`. Preserving the layout is what keeps those
+# names meaningful outside the checkout. This tree carries the
 # language's built-in packages only (std/numa/rill plus the interop
 # wrapper); the loom packages live in their own repository and grant a
 # second `--app-share` root.
@@ -296,13 +315,19 @@ find "$OUT/share" -type d -name 'tests' -empty -delete 2>/dev/null || true
 
 # Environment helpers: an installed tree needs its own ZIO_PATH, since
 # the binary resolves module roots relative to whatever root it is
-# granted and the share tree sits beside it.
+# granted and the share tree sits beside it. The libraries tree is
+# granted as its own root: ADR-098 module names are relative to the root
+# that serves them (`rill/cli`, `zio/io`, …), and a header must match its
+# path under that root.
 cat > "$OUT/bin/zio-env.sh" <<'ENVSH'
 # Source this to get a Zio that can load the installed libraries.
 # bash keeps the sourced file in BASH_SOURCE; zsh and the POSIX shells
 # put it in $0 when sourced, so the default covers every one of them.
 _zio_self="${BASH_SOURCE[0]:-$0}"
-export ZIO_PATH="$(cd "$(dirname "$_zio_self")/../share/zio" && pwd)"
+_zio_share="$(cd "$(dirname "$_zio_self")/../share/zio" && pwd)"
+export ZIO_PATH="$_zio_share"
+# The libraries tree serves the local module names (rill/cli, zio/io…).
+if [ -d "$_zio_share/libs" ]; then export ZIO_PATH="$_zio_share:$_zio_share/libs"; fi
 export PATH="$(cd "$(dirname "$_zio_self")" && pwd):$PATH"
 ENVSH
 chmod 0644 "$OUT/bin/zio-env.sh"
@@ -311,7 +336,9 @@ if [ "$IS_WINDOWS" = "1" ]; then
   cat > "$OUT/bin/zio-env.ps1" <<'ENVPS1'
 # Dot-source this to get a Zio that can load the installed libraries.
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$env:ZIO_PATH = (Resolve-Path "$here\..\share\zio").Path
+$share = (Resolve-Path "$here\..\share\zio").Path
+$env:ZIO_PATH = $share
+if (Test-Path "$share\libs") { $env:ZIO_PATH = "$share;$share\libs" }
 $env:PATH = "$here;$env:PATH"
 ENVPS1
 fi

@@ -31,13 +31,13 @@
 ;; 读索引字节（候选顺序：容器资源区 → app-root）。返回 {:ok true :bytes …}
 ;; / {:ok false}。资源区探针直接取字节：读不到（源码启动或未放置）即
 ;; nil，再试 app-root；读失败（目录/越权）一律落 {:ok false}，不区分回显。
-(defn registry--load-bytes [ctx]
-  (let* [app-root (get ctx :app-root "")
-        from-image (try (host/resource-bytes registry--index-rel) (catch any nil))
-        from-app (if (or (= app-root "") (not (nil? from-image)))
+(defun registry--load-bytes (ctx)
+  (let* ((app-root (get ctx :app-root ""))
+        (from-image (try (host/resource-bytes registry--index-rel) (catch any nil)))
+        (from-app (if (or (= app-root "") (not (nil? from-image)))
                    nil
                    (try (host/read-bytes (str app-root "/" registry--index-rel))
-                        (catch any nil)))]
+                        (catch any nil)))))
     (cond
       ((not (nil? from-image)) {:ok true :bytes from-image})
       ((not (nil? from-app)) {:ok true :bytes from-app})
@@ -45,13 +45,13 @@
 
 ;; 解析 + 最小形状检查：一个数据映射，:packs 也是映射。返回 {:ok index}
 ;; / {:fail 原因}。解析错误用 errors--clean 剥掉 *error* 的引号与位置后缀。
-(defn registry--parse [bytes]
-  (let [text (try (host/bytes-utf8 bytes) (catch any nil))]
+(defun registry--parse (bytes)
+  (let ((text (try (host/bytes-utf8 bytes) (catch any nil))))
     (if (nil? text)
       {:fail "索引不是合法 UTF-8"}
-      (let [attempt (try
+      (let ((attempt (try
                       {:ok (read-string text)}
-                      (catch any {:fail (errors--clean (str *error*))}))]
+                      (catch any {:fail (errors--clean (str *error*))}))))
         (cond
           ((not (nil? (get attempt :fail nil))) attempt)
           ((not (map? (get attempt :ok nil))) {:fail "索引不是一个数据映射（map）"})
@@ -62,18 +62,18 @@
 
 ;; 字符串的 UTF-8 字节向量。UTF-8 字节序即码点序，逐字节比较就是确定
 ;; 的全序；包名是 ASCII 时与字典序一致。
-(defn registry--str-bytes [s]
-  (let [buf (host/bytes s)]
-    (loop [i 0 acc []]
+(defun registry--str-bytes (s)
+  (let ((buf (host/bytes s)))
+    (loop ((i 0) (acc []))
       (if (= i (host/byte-length buf))
         acc
         (recur (+ i 1) (conj acc (host/binary-decode :u8 buf i)))))))
 
 ;; 通用「小于」：a 排在 b 前 = true。逐字节；等长前缀的短串在前。
-(defn registry--name< [a b]
-  (let [a (registry--str-bytes (str-lower a))
-        b (registry--str-bytes (str-lower b))]
-    (loop [i 0]
+(defun registry--name< (a b)
+  (let ((a (registry--str-bytes (str-lower a)))
+        (b (registry--str-bytes (str-lower b))))
+    (loop ((i 0))
       (cond
         ((= i (count a)) (< i (count b)))
         ((= i (count b)) false)
@@ -84,34 +84,34 @@
 
 ;; 一个版本条目 → 归档行 [{:target … :archive … :sha256 …}]。版本条目
 ;; 二选一：universal（源包）或 targets（按三元组），行内按目标名排序。
-(defn registry--version-rows [entry]
-  (let* [universal (get entry :universal nil)
-        targets (get entry :targets nil)
-        rows (concat
+(defun registry--version-rows (entry)
+  (let* ((universal (get entry :universal nil))
+        (targets (get entry :targets nil))
+        (rows (concat
                (if (nil? universal)
                  []
                  [{:target "universal"
                    :archive (get (or universal {}) :archive "")
                    :sha256 (get (or universal {}) :sha256 "")}])
-               (map (fn [t]
-                      (let [e (or (get targets t nil) {})]
+               (map (fn (t)
+                      (let ((e (or (get targets t nil) {})))
                         {:target t
                          :archive (get e :archive "")
                          :sha256 (get e :sha256 "")}))
-                    (if (nil? targets) [] (keys targets))))]
-    (sort (fn [a b] (registry--name< (get a :target "") (get b :target ""))) rows)))
+                    (if (nil? targets) [] (keys targets))))))
+    (sort (fn (a b) (registry--name< (get a :target "") (get b :target ""))) rows)))
 
 ;; 全索引 → 按 name 排序的行 [{:name :version :target :archive :sha256}]。
 ;; 版本字符串按字典序（"0.10.0" 排在 "0.5.0" 前——本版不做 semver 数值
 ;; 序，见设计文档）。
-(defn registry--all-rows [packs]
-  (reduce (fn [acc name]
-            (let* [entry (or (get packs name nil) {})
-                  versions (or (get entry :versions nil) {})
-                  vnames (sort #'registry--name< (keys versions))]
-              (reduce (fn [acc2 v]
-                        (let [rows (registry--version-rows (or (get versions v nil) {}))]
-                          (reduce (fn [acc3 row]
+(defun registry--all-rows (packs)
+  (reduce (fn (acc name)
+            (let* ((entry (or (get packs name nil) {}))
+                  (versions (or (get entry :versions nil) {}))
+                  (vnames (sort #'registry--name< (keys versions))))
+              (reduce (fn (acc2 v)
+                        (let ((rows (registry--version-rows (or (get versions v nil) {}))))
+                          (reduce (fn (acc3 row)
                                     (conj acc3 {:name name
                                                 :version v
                                                 :target (get row :target "")
@@ -125,8 +125,8 @@
 ;; ── 页面 ──────────────────────────────────────────────────────────
 
 ;; 共用壳：面包屑 + 标题 + 说明 + URL 布局，再接调用方的正文节。
-(defn registry--page-shell [ctx section-html]
-  (let [body (str "<div class=\"container\">\n"
+(defun registry--page-shell (ctx section-html)
+  (let ((body (str "<div class=\"container\">\n"
                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>Registry</b></nav>\n"
                   "<header class=\"roadmap-head\"><h1>Zio Registry</h1>"
                   "<p class=\"doc-lead\">包索引（只读第一版）：托管同一个 packs.zio 文件——不是中央服务。</p></header>\n"
@@ -146,7 +146,7 @@
                   "</ul>\n"
                   "</section>\n"
                   section-html
-                  "</div>\n")]
+                  "</div>\n")))
     (html--site-page "/registry" (get ctx :build-info {}) "zh"
                      "Registry — Zio"
                      "Zio 包索引（只读）：托管同一个 packs.zio 文件，不是中央服务。"
@@ -155,9 +155,9 @@
 
 ;; 索引列表：统计行 + 来源模板说明 + 按 name 排序的归档表。sha256 只显
 ;; 前 12 位，完整值在 title 属性里（与下载页同形）。
-(defn registry--listing [index]
-  (let* [packs (get index :packs {})
-        rows (registry--all-rows packs)]
+(defun registry--listing (index)
+  (let* ((packs (get index :packs {}))
+        (rows (registry--all-rows packs)))
     (str "<section class=\"section-tight\">\n"
          "<h2>索引内容</h2>\n"
          "<p class=\"doc-lead\">共 " (count (keys packs)) " 个包、" (count rows) " 个归档条目。"
@@ -175,8 +175,8 @@
                 "<thead><tr><th>包</th><th>版本</th><th>目标</th><th>归档</th><th>sha256</th><th>下载</th></tr></thead>"
                 "<tbody>"
                 (str-join "\n"
-                  (map (fn [r]
-                         (let [archive (get r :archive "")]
+                  (map (fn (r)
+                         (let ((archive (get r :archive "")))
                            (str "<tr><td><code>" (html--escape (get r :name "")) "</code></td>"
                                 "<td>" (html--escape (get r :version "")) "</td>"
                                 "<td><code>" (html--escape (get r :target "")) "</code></td>"
@@ -189,7 +189,7 @@
          "</section>\n")))
 
 ;; 索引页正文：字节缺失 → 空态页；解析/形状失败 → 如实报错页；否则列表。
-(defn registry--page [ctx bytes]
+(defun registry--page (ctx bytes)
   (if (nil? bytes)
     (registry--page-shell ctx
       (str "<section class=\"section-tight\">\n"
@@ -198,7 +198,7 @@
            "<code>&lt;app-root&gt;/registry/index/packs.zio</code>）都没有索引文件——"
            "部署侧生成并放置索引后此页即有内容；不预置示例包。</p>\n"
            "</section>\n"))
-    (let [parsed (registry--parse bytes)]
+    (let ((parsed (registry--parse bytes)))
       (if (not (nil? (get parsed :fail nil)))
         (registry--page-shell ctx
           (str "<section class=\"section-tight\">\n"
@@ -211,20 +211,20 @@
 
 ;; /registry：先读字节定缓存键（键含索引 SHA-256——文件一换立即换页），
 ;; 再走公共渲染缓存。空态（文件缺失）用 "missing" 作摘要位，同样可缓存。
-(defn registry--page-response [ctx cache]
-  (let* [loaded (registry--load-bytes ctx)
-        bytes (if (get loaded :ok false) (get loaded :bytes nil) nil)
-        digest (str (site--page-digest ctx)
+(defun registry--page-response (ctx cache)
+  (let* ((loaded (registry--load-bytes ctx))
+        (bytes (if (get loaded :ok false) (get loaded :bytes nil) nil))
+        (digest (str (site--page-digest ctx)
                     "+registry-index-"
-                    (if (nil? bytes) "missing" (host/sha256 bytes)))]
+                    (if (nil? bytes) "missing" (host/sha256 bytes)))))
     (site--cached ctx cache digest "registry" "page"
-                  (fn [] (registry--page ctx bytes)))))
+                  (fn () (registry--page ctx bytes)))))
 
 ;; /registry/index/packs.zio：字节原样回传（application/zio），CLI 的
 ;; parse 侧要求「恰一个数据字面量」，本端不做任何改写。文件缺失 → 404
 ;; 类型化页（不伪造索引内容）。
-(defn registry--index-response [ctx request]
-  (let [loaded (registry--load-bytes ctx)]
+(defun registry--index-response (ctx request)
+  (let ((loaded (registry--load-bytes ctx)))
     (if (get loaded :ok false)
       {:status 200
        :headers {"content-type" "application/zio"
@@ -236,8 +236,8 @@
 ;; ── 分发（site--dispatch 的 "registry" 前缀分支调用）────────────────
 ;; segments[0] = "registry"；GET/HEAD 已由 site--dispatch 的页面方法检查
 ;; 拦下。返回应答映射或 nil（nil = 本模块不接，落静态资源 404）。
-(defn registry--dispatch [ctx request segments cache]
-  (let [n (count segments)]
+(defun registry--dispatch (ctx request segments cache)
+  (let ((n (count segments)))
     (cond
       ((= n 1) (registry--page-response ctx cache))
       ((and (= n 3)

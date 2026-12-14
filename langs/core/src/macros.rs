@@ -532,11 +532,14 @@ fn expand_binder(
 /// Expand a template by substituting pattern bindings and applying hygiene.
 ///
 /// Hygiene semantics: only identifiers *introduced* by the template as
-/// bindings (let/let*/loop binding pairs, fn params, def/defn/defn names) are
-/// renamed, together with references to them. Free references — builtins,
-/// definition-site helpers, special forms — are preserved verbatim so they
-/// resolve in the caller's environment. `scope` carries the
-/// template-introduced binders visible at the current position.
+/// bindings are renamed, together with references to them — the paired
+/// `let`/`let*`/`loop` bindings `((name init) ...)`, the `defun`/`fn`/
+/// `flet`/`labels` parameter tables `(x &rest r)` and their multi-branch
+/// form (ADR-096 S3/S5, ADR-097 A1), and `def`/`defmacro` names. Free
+/// references — builtins, definition-site helpers, special forms — are
+/// preserved verbatim so they resolve in the caller's environment.
+/// `scope` carries the template-introduced binders visible at the
+/// current position.
 fn expand_template_scoped(
     template: &Sexp,
     bindings: &[(String, Sexp)],
@@ -570,41 +573,18 @@ fn expand_template_scoped(
                 _ => None,
             });
             match head {
+                // ADR-096 S5: paired bindings ((name init) ...).
                 Some("let") | Some("let*") | Some("loop") if items.len() >= 2 => {
                     let mut inner = scope.clone();
                     let mut new_items = Vector::new();
                     new_items.push_back(items[0].clone());
-                    if let Sexp::Vector(pairs, _) = &items[1] {
-                        let mut new_pairs = Vector::new();
-                        for (p, pair) in pairs.iter().enumerate() {
-                            if p % 2 == 0 {
-                                new_pairs.push_back(expand_binder(
-                                    pair,
-                                    bindings,
-                                    literals,
-                                    hygiene_map,
-                                    &mut inner,
-                                ));
-                            } else {
-                                new_pairs.push_back(expand_template_scoped(
-                                    pair,
-                                    bindings,
-                                    literals,
-                                    hygiene_map,
-                                    &mut inner,
-                                ));
-                            }
-                        }
-                        new_items.push_back(Sexp::Vector(new_pairs, None));
-                    } else {
-                        new_items.push_back(expand_template_scoped(
-                            &items[1],
-                            bindings,
-                            literals,
-                            hygiene_map,
-                            scope,
-                        ));
-                    }
+                    new_items.push_back(expand_paired_bindings(
+                        &items[1],
+                        bindings,
+                        literals,
+                        hygiene_map,
+                        &mut inner,
+                    ));
                     for item in items.iter().skip(2) {
                         new_items.push_back(expand_template_scoped(
                             item,
@@ -639,7 +619,9 @@ fn expand_template_scoped(
                     }
                     return Sexp::List(new_items, None);
                 }
-                Some("defn") if items.len() >= 3 => {
+                // ADR-096 S1/S3 + ADR-097 A1: the only named definition
+                // form is `defun`, with a paren param table or branches.
+                Some("defun") if items.len() >= 3 => {
                     let mut inner = scope.clone();
                     let mut new_items = Vector::new();
                     new_items.push_back(items[0].clone());
@@ -650,35 +632,33 @@ fn expand_template_scoped(
                         hygiene_map,
                         &mut inner,
                     ));
-                    if let Sexp::Vector(params, _) = &items[2] {
-                        let mut new_params = Vector::new();
-                        for param in params.iter() {
-                            new_params.push_back(expand_binder(
-                                param,
+                    if is_branch_template(&items[2]) {
+                        for branch in items.iter().skip(2) {
+                            new_items.push_back(expand_branch(
+                                branch,
+                                bindings,
+                                literals,
+                                hygiene_map,
+                                &inner,
+                            ));
+                        }
+                    } else {
+                        new_items.push_back(expand_param_table(
+                            &items[2],
+                            bindings,
+                            literals,
+                            hygiene_map,
+                            &mut inner,
+                        ));
+                        for item in items.iter().skip(3) {
+                            new_items.push_back(expand_template_scoped(
+                                item,
                                 bindings,
                                 literals,
                                 hygiene_map,
                                 &mut inner,
                             ));
                         }
-                        new_items.push_back(Sexp::Vector(new_params, None));
-                    } else {
-                        new_items.push_back(expand_template_scoped(
-                            &items[2],
-                            bindings,
-                            literals,
-                            hygiene_map,
-                            scope,
-                        ));
-                    }
-                    for item in items.iter().skip(3) {
-                        new_items.push_back(expand_template_scoped(
-                            item,
-                            bindings,
-                            literals,
-                            hygiene_map,
-                            &mut inner,
-                        ));
                     }
                     return Sexp::List(new_items, None);
                 }
@@ -686,27 +666,82 @@ fn expand_template_scoped(
                     let mut inner = scope.clone();
                     let mut new_items = Vector::new();
                     new_items.push_back(items[0].clone());
-                    if let Sexp::Vector(params, _) = &items[1] {
-                        let mut new_params = Vector::new();
-                        for param in params.iter() {
-                            new_params.push_back(expand_binder(
-                                param,
+                    if is_branch_template(&items[1]) {
+                        for branch in items.iter().skip(1) {
+                            new_items.push_back(expand_branch(
+                                branch,
+                                bindings,
+                                literals,
+                                hygiene_map,
+                                &inner,
+                            ));
+                        }
+                    } else {
+                        new_items.push_back(expand_param_table(
+                            &items[1],
+                            bindings,
+                            literals,
+                            hygiene_map,
+                            &mut inner,
+                        ));
+                        for item in items.iter().skip(2) {
+                            new_items.push_back(expand_template_scoped(
+                                item,
                                 bindings,
                                 literals,
                                 hygiene_map,
                                 &mut inner,
                             ));
                         }
-                        new_items.push_back(Sexp::Vector(new_params, None));
-                    } else {
-                        new_items.push_back(expand_template_scoped(
+                    }
+                    return Sexp::List(new_items, None);
+                }
+                // ADR-097 A3: flet/labels specs ((name params body…) …).
+                // labels names are visible in every spec body; flet names
+                // are not (CL isolation).
+                Some(h) if (h == "flet" || h == "labels") && items.len() >= 2 => {
+                    let mut inner = scope.clone();
+                    if h == "labels" {
+                        introduce_spec_names(
                             &items[1],
                             bindings,
                             literals,
                             hygiene_map,
-                            scope,
+                            &mut inner,
+                        );
+                    }
+                    let mut new_specs = Vector::new();
+                    if let Sexp::List(specs, _) = &items[1] {
+                        for spec in specs.iter() {
+                            new_specs.push_back(expand_local_fn_spec(
+                                spec,
+                                bindings,
+                                literals,
+                                hygiene_map,
+                                &inner,
+                            ));
+                        }
+                    } else {
+                        new_specs.push_back(expand_template_scoped(
+                            &items[1],
+                            bindings,
+                            literals,
+                            hygiene_map,
+                            &mut inner,
                         ));
                     }
+                    if h == "flet" {
+                        introduce_spec_names(
+                            &items[1],
+                            bindings,
+                            literals,
+                            hygiene_map,
+                            &mut inner,
+                        );
+                    }
+                    let mut new_items = Vector::new();
+                    new_items.push_back(items[0].clone());
+                    new_items.push_back(Sexp::List(new_specs, None));
                     for item in items.iter().skip(2) {
                         new_items.push_back(expand_template_scoped(
                             item,
@@ -743,7 +778,7 @@ fn expand_template_scoped(
                                     // re-expanding it here would only
                                     // corrupt it — a caller symbol sharing a
                                     // pattern-variable name (e.g. the x of
-                                    // (->> xs (map #'inc) (map (fn [x] …))))
+                                    // (->> xs (map #'inc) (map (fn (x) …))))
                                     // was substituted with the bound value,
                                     // and caller binders were renamed.
                                     result.push_back(val.clone());
@@ -790,6 +825,228 @@ fn expand_template_scoped(
         // Other literals: keep as-is
         other => other.clone(),
     }
+}
+
+/// ADR-097 A1: a multi-branch parameter slot is a list whose first member
+/// is itself a paren list (the empty table `()` included).
+fn is_branch_template(slot: &Sexp) -> bool {
+    matches!(slot, Sexp::List(items, _) if matches!(items.front(), Some(Sexp::List(..))))
+}
+
+/// Expand one parameter table: names/`_`/patterns rename as binders, an
+/// `&`-prefixed marker stays, and a `(name initform)` pair renames the
+/// name while the initform expands as code.
+fn expand_param_table(
+    table: &Sexp,
+    bindings: &[(String, Sexp)],
+    literals: &[String],
+    hygiene_map: &mut std::collections::HashMap<String, String>,
+    scope: &mut Vec<String>,
+) -> Sexp {
+    let (items, is_vector) = match table {
+        Sexp::List(items, _) => (items, false),
+        Sexp::Vector(items, _) => (items, true),
+        other => return expand_template_scoped(other, bindings, literals, hygiene_map, scope),
+    };
+    let mut out = Vector::new();
+    for item in items.iter() {
+        match item {
+            Sexp::Symbol(s, _) if s.starts_with('&') => out.push_back(item.clone()),
+            Sexp::List(pair, _) if pair.len() == 2 => {
+                let mut expanded = Vector::new();
+                expanded.push_back(expand_binder(
+                    &pair[0],
+                    bindings,
+                    literals,
+                    hygiene_map,
+                    scope,
+                ));
+                expanded.push_back(expand_template_scoped(
+                    &pair[1],
+                    bindings,
+                    literals,
+                    hygiene_map,
+                    scope,
+                ));
+                out.push_back(Sexp::List(expanded, None));
+            }
+            other => out.push_back(expand_binder(other, bindings, literals, hygiene_map, scope)),
+        }
+    }
+    if is_vector {
+        Sexp::Vector(out, None)
+    } else {
+        Sexp::List(out, None)
+    }
+}
+
+/// One `(params body…)` branch: the table binds inside the branch only.
+fn expand_branch(
+    branch: &Sexp,
+    bindings: &[(String, Sexp)],
+    literals: &[String],
+    hygiene_map: &mut std::collections::HashMap<String, String>,
+    outer: &[String],
+) -> Sexp {
+    let Sexp::List(parts, _) = branch else {
+        return expand_template_scoped(
+            branch,
+            bindings,
+            literals,
+            hygiene_map,
+            &mut outer.to_vec(),
+        );
+    };
+    if parts.is_empty() {
+        return branch.clone();
+    }
+    let mut inner = outer.to_vec();
+    let mut out = Vector::new();
+    out.push_back(expand_param_table(
+        &parts[0],
+        bindings,
+        literals,
+        hygiene_map,
+        &mut inner,
+    ));
+    for item in parts.iter().skip(1) {
+        out.push_back(expand_template_scoped(
+            item,
+            bindings,
+            literals,
+            hygiene_map,
+            &mut inner,
+        ));
+    }
+    Sexp::List(out, None)
+}
+
+/// ADR-096 S5: a paired binding section `((name init) …)` — the name is a
+/// binder, the init is code. Any other shape expands as plain data.
+fn expand_paired_bindings(
+    section: &Sexp,
+    bindings: &[(String, Sexp)],
+    literals: &[String],
+    hygiene_map: &mut std::collections::HashMap<String, String>,
+    scope: &mut Vec<String>,
+) -> Sexp {
+    let Sexp::List(pairs, _) = section else {
+        return expand_template_scoped(section, bindings, literals, hygiene_map, scope);
+    };
+    let mut out = Vector::new();
+    for pair in pairs.iter() {
+        let Sexp::List(members, _) = pair else {
+            out.push_back(expand_template_scoped(
+                pair,
+                bindings,
+                literals,
+                hygiene_map,
+                scope,
+            ));
+            continue;
+        };
+        if members.len() != 2 {
+            out.push_back(expand_template_scoped(
+                pair,
+                bindings,
+                literals,
+                hygiene_map,
+                scope,
+            ));
+            continue;
+        }
+        let mut expanded = Vector::new();
+        expanded.push_back(expand_binder(
+            &members[0],
+            bindings,
+            literals,
+            hygiene_map,
+            scope,
+        ));
+        expanded.push_back(expand_template_scoped(
+            &members[1],
+            bindings,
+            literals,
+            hygiene_map,
+            scope,
+        ));
+        out.push_back(Sexp::List(expanded, None));
+    }
+    Sexp::List(out, None)
+}
+
+/// Introduce the flet/labels spec names into `scope` (no body expansion).
+fn introduce_spec_names(
+    specs: &Sexp,
+    bindings: &[(String, Sexp)],
+    literals: &[String],
+    hygiene_map: &mut std::collections::HashMap<String, String>,
+    scope: &mut Vec<String>,
+) {
+    let Sexp::List(items, _) = specs else {
+        return;
+    };
+    for spec in items.iter() {
+        if let Sexp::List(parts, _) = spec {
+            if let Some(name) = parts.front() {
+                expand_binder(name, bindings, literals, hygiene_map, scope);
+            }
+        }
+    }
+}
+
+/// One `(name params-or-branches body…)` flet/labels spec.
+fn expand_local_fn_spec(
+    spec: &Sexp,
+    bindings: &[(String, Sexp)],
+    literals: &[String],
+    hygiene_map: &mut std::collections::HashMap<String, String>,
+    outer: &[String],
+) -> Sexp {
+    let Sexp::List(parts, _) = spec else {
+        return expand_template_scoped(spec, bindings, literals, hygiene_map, &mut outer.to_vec());
+    };
+    if parts.len() < 2 {
+        return spec.clone();
+    }
+    let mut inner = outer.to_vec();
+    let mut out = Vector::new();
+    out.push_back(expand_binder(
+        &parts[0],
+        bindings,
+        literals,
+        hygiene_map,
+        &mut inner,
+    ));
+    if is_branch_template(&parts[1]) {
+        for branch in parts.iter().skip(1) {
+            out.push_back(expand_branch(
+                branch,
+                bindings,
+                literals,
+                hygiene_map,
+                &inner,
+            ));
+        }
+    } else {
+        out.push_back(expand_param_table(
+            &parts[1],
+            bindings,
+            literals,
+            hygiene_map,
+            &mut inner,
+        ));
+        for item in parts.iter().skip(2) {
+            out.push_back(expand_template_scoped(
+                item,
+                bindings,
+                literals,
+                hygiene_map,
+                &mut inner,
+            ));
+        }
+    }
+    Sexp::List(out, None)
 }
 #[cfg(test)]
 mod tests {
@@ -858,86 +1115,36 @@ mod tests {
     }
     #[test]
     fn test_syntax_rules_swap() {
-        // (syntax-rules () ((swap! a b) (let [tmp a] (do (set! a b) (set! b tmp)))))
-        let rules = Sexp::List(
-            im::vector![
-                Sexp::Symbol("syntax-rules".into(), None),
-                Sexp::List(im::vector![], None),
-                Sexp::List(
-                    im::vector![
-                        Sexp::List(
-                            im::vector![
-                                Sexp::Symbol("swap!".into(), None),
-                                Sexp::Symbol("a".into(), None),
-                                Sexp::Symbol("b".into(), None),
-                            ],
-                            None
-                        ),
-                        Sexp::List(
-                            im::vector![
-                                Sexp::Symbol("let".into(), None),
-                                Sexp::Vector(
-                                    im::vector![
-                                        Sexp::Symbol("tmp".into(), None),
-                                        Sexp::Symbol("a".into(), None),
-                                    ],
-                                    None
-                                ),
-                                Sexp::List(
-                                    im::vector![
-                                        Sexp::Symbol("set!".into(), None),
-                                        Sexp::Symbol("a".into(), None),
-                                        Sexp::Symbol("b".into(), None),
-                                    ],
-                                    None
-                                ),
-                                Sexp::List(
-                                    im::vector![
-                                        Sexp::Symbol("set!".into(), None),
-                                        Sexp::Symbol("b".into(), None),
-                                        Sexp::Symbol("tmp".into(), None),
-                                    ],
-                                    None
-                                ),
-                            ],
-                            None
-                        ),
-                    ],
-                    None
-                ),
-            ],
-            None,
-        );
-
-        let args = [
-            Sexp::Symbol("x".into(), None),
-            Sexp::Symbol("y".into(), None),
-        ];
-        let expanded = expand_syntax_rules(&rules, &args).unwrap();
-        if let Sexp::List(items, _) = &expanded {
-            assert_eq!(items[0], Sexp::Symbol("let".into(), None));
-            if let Sexp::Vector(bindings, _) = &items[1] {
-                assert_eq!(bindings[1], Sexp::Symbol("x".into(), None));
-                // Local variable tmp is hygienically renamed
-                let renamed_tmp = bindings[0].to_string();
-                assert!(renamed_tmp.starts_with("tmp__hyg_"));
-            } else {
-                panic!("expected bindings vector");
-            }
-            // Body reference to the introduced binder renames consistently,
-            // while free references (set!) stay untouched.
-            let renamed_tmp = items[1].to_string();
-            let body = items[3].to_string();
-            let binder = &renamed_tmp[renamed_tmp.find("tmp__hyg_").unwrap()..]
-                .split(&[' ', ']'][..])
-                .next()
-                .unwrap()
-                .to_string();
-            assert!(body.starts_with("(set! y "), "body was {body:?}");
-            assert!(body.ends_with(&format!("{binder})")), "body was {body:?}");
-        } else {
-            panic!("expected expanded list");
-        }
+        let rules =
+            read("(syntax-rules () ((swap! a b) (let ((tmp a)) (do (set! a b) (set! b tmp)))))");
+        let args = read("x y");
+        let expanded = expand_syntax_rules(&rules[0], &args).unwrap();
+        let Sexp::List(items, _) = &expanded else {
+            panic!("expected expanded list, got {expanded}");
+        };
+        assert_eq!(items[0], Sexp::Symbol("let".into(), None));
+        let Sexp::List(pairs, _) = &items[1] else {
+            panic!("expected paired bindings, got {}", items[1]);
+        };
+        let Sexp::List(pair, _) = &pairs[0] else {
+            panic!("expected a binding pair, got {}", pairs[0]);
+        };
+        assert_eq!(pair[1], Sexp::Symbol("x".into(), None));
+        // Local variable tmp is hygienically renamed.
+        let renamed_tmp = pair[0].to_string();
+        assert!(renamed_tmp.starts_with("tmp__hyg_"), "got {renamed_tmp}");
+        // Body reference to the introduced binder renames consistently,
+        // while free references (set!) stay untouched. The body rides a
+        // `do` form, so the second set! is the renamed-binder use.
+        let Sexp::List(do_forms, _) = &items[2] else {
+            panic!("expected the body form, got {}", items[2]);
+        };
+        let body = do_forms[2].to_string();
+        let binder = renamed_tmp
+            .trim_matches(|c| c == '(' || c == ')')
+            .to_string();
+        assert!(body.starts_with("(set! y "), "body was {body:?}");
+        assert!(body.ends_with(&format!("{binder})")), "body was {body:?}");
     }
 
     fn read(src: &str) -> Vec<Sexp> {
@@ -969,7 +1176,7 @@ mod tests {
         let ctx = make_ctx();
         let val = eval_all(
             &ctx,
-            "(defn helper [v] (* v 2))
+            "(defun helper (v) (* v 2))
              (defmacro pair-with (syntax-rules () ((pair-with x) (list (helper x) x))))
              (pair-with 21)",
         );
@@ -1028,8 +1235,8 @@ mod tests {
         // name. Re-walking it with the bindings in scope substituted the
         // caller's x with the bound value.
         let rules = read("(syntax-rules () ((m x rest ...) (list x rest ...)))");
-        let args = read("1 (fn [x] (* x x))");
+        let args = read("1 (fn (x) (* x x))");
         let expanded = expand_syntax_rules(&rules[0], &args).unwrap();
-        assert_eq!(expanded.to_string(), "(list 1 (fn [x] (* x x)))");
+        assert_eq!(expanded.to_string(), "(list 1 (fn (x) (* x x)))");
     }
 }

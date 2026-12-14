@@ -22,7 +22,7 @@ fn session_with(budgets: Budgets) -> Session {
     )
 }
 
-const DEEP: &str = "(defn deep [n] (if (zero? n) 0 (+ 1 (deep (- n 1))))) (deep 500)";
+const DEEP: &str = "(defun deep (n) (if (zero? n) 0 (+ 1 (deep (- n 1))))) (deep 500)";
 
 #[test]
 fn runaway_recursion_is_a_structured_error_not_an_abort() {
@@ -48,7 +48,7 @@ fn runaway_recursion_is_a_structured_error_not_an_abort() {
 fn default_run_depth_is_armed_without_an_explicit_budget() {
     // No `depth` named: the harness default (100_000) is the ceiling.
     let s = session_with(Budgets::default());
-    let result = s.eval("wild", "(defn spin [n] (+ 1 (spin n))) (spin 0)");
+    let result = s.eval("wild", "(defun spin (n) (+ 1 (spin n))) (spin 0)");
     let error = result.error.expect("unbounded recursion must be refused");
     assert!(
         error.to_string().contains("depth ceiling"),
@@ -64,7 +64,7 @@ fn deep_legitimate_recursion_completes_on_grown_segments() {
     let s = session_with(Budgets::default());
     let result = s.eval(
         "deep-5k",
-        "(defn deep [n] (if (zero? n) 0 (+ 1 (deep (- n 1))))) (deep 5000)",
+        "(defun deep (n) (if (zero? n) 0 (+ 1 (deep (- n 1))))) (deep 5000)",
     );
     assert!(
         result.error.is_none(),
@@ -82,7 +82,7 @@ fn tail_loop_consumes_no_depth() {
         depth: Some(10),
         ..Default::default()
     });
-    let result = s.eval("loop", "(loop [i 0] (if (< i 200000) (recur (+ i 1)) i))");
+    let result = s.eval("loop", "(loop ((i 0)) (if (< i 200000) (recur (+ i 1)) i))");
     assert!(
         result.error.is_none(),
         "tail loop must not consume depth: {:?}",
@@ -102,7 +102,7 @@ fn explicit_zero_depth_lifts_the_ceiling_only_on_purpose() {
         depth: Some(0),
         ..Default::default()
     });
-    let result = s.eval("wild", "(defn spin [n] (+ 1 (spin n))) (spin 0)");
+    let result = s.eval("wild", "(defun spin (n) (+ 1 (spin n))) (spin 0)");
     let error = result.error.expect("fuel must stop the spin");
     assert!(
         !error.to_string().contains("depth ceiling"),
@@ -130,7 +130,7 @@ fn debug_of_cyclic_scope_does_not_recurse_unbounded() {
     // stack died, so a panic message on a cyclic scope aborted the host.
     let ctx =
         language_context(zio_core::bootstrap::ModuleRoots::empty()).expect("language context");
-    zio_core::bootstrap::bootstrap_source(&ctx, "cyclic.zio", "(defn f [x] (f x))")
+    zio_core::bootstrap::bootstrap_source(&ctx, "cyclic.zio", "(defun f (x) (f x))")
         .expect("definition evaluates");
     let rendered = format!("{:?}", ctx.env);
     assert!(

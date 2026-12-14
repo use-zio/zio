@@ -347,12 +347,12 @@ mod imp {
             let mut random = [0u8; 16];
             random_fill(&mut random)?;
             let name = CString::new(format!(".zio-atomic-{}", hex(&random))).unwrap();
+            let mut file = open_at(
+                &entry.directory,
+                &name,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            )?;
             let result = (|| {
-                let mut file = open_at(
-                    &entry.directory,
-                    &name,
-                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-                )?;
                 file.write_all(bytes)
                     .map_err(|e| io_error("write temporary bytes", e))?;
                 file.sync_all()
@@ -368,17 +368,18 @@ mod imp {
                 {
                     return Err(os_error("commit atomic bytes"));
                 }
-                entry
-                    .directory
-                    .sync_all()
-                    .map_err(|e| io_error("fsync atomic directory", e))
+                Ok(())
             })();
             if result.is_err() {
                 unsafe {
                     libc::unlinkat(entry.directory.as_raw_fd(), name.as_ptr(), 0);
                 }
             }
-            result
+            result?;
+            entry
+                .directory
+                .sync_all()
+                .map_err(|e| io_error("fsync atomic directory", e))
         }
 
         pub fn mkdir(&self, path: &Path) -> Result<(), EvalError> {
@@ -798,12 +799,12 @@ mod imp {
             let mut random = [0u8; 16];
             random_fill(&mut random)?;
             let temp = parent.join(format!(".zio-atomic-{}", hex(&random)));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(|e| io_error("open temporary bytes", e))?;
             let result = (|| {
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temp)
-                    .map_err(|e| io_error("open temporary bytes", e))?;
                 file.write_all(bytes)
                     .map_err(|e| io_error("write temporary bytes", e))?;
                 file.sync_all()

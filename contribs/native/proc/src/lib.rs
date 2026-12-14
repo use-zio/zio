@@ -71,6 +71,82 @@ use serde_json::Value as Json;
 const REAP_DEADLINE: Duration = Duration::from_secs(2);
 const READ_CHUNK: usize = 8192;
 const STDERR_CHUNK: usize = 4096;
+
+/// Extra tasks the RLIMIT must leave above the live count: the jail
+/// bootstrap (`unshare --fork`, the shell, `setpriv`, `env`) forks a
+/// few times before the child runs, and the uid's task count moves while
+/// the spawn starts (parallel spawns, desktop churn). The snapshot is
+/// taken before the fork, so this slack is what keeps an unrelated
+/// thread from refusing the bootstrap; it is NOT part of the child's
+/// configured budget.
+const NPROC_HEADROOM: u64 = 256;
+
+/// The effective RLIMIT_NPROC for one spawn.
+///
+/// RLIMIT_NPROC counts EVERY task of the process's REAL UID, not the
+/// jail's: a literal configured value below the desktop's live task
+/// count refuses even the bootstrap's first fork (`Resource temporarily
+/// unavailable`). The configured value therefore stays the child's own
+/// fork budget, added on top of the live count plus [`NPROC_HEADROOM`].
+///
+/// Residual risk: the bound is uid-wide, not per jail. Unrelated
+/// activity consumes the headroom, so a spawn can still race a uid that
+/// is already at its limit at the instant of the fork; and the child's
+/// budget is `configured` tasks ABOVE the snapshot, not an exact quota —
+/// a per-jail quota would need a cgroup, not an rlimit.
+pub fn effective_nproc(configured: u64, live_tasks: u64) -> u64 {
+    configured
+        .saturating_add(live_tasks)
+        .saturating_add(NPROC_HEADROOM)
+}
+
+/// Live threads/processes of the real uid, counted from `/proc`.
+///
+/// `None` when the platform has no `/proc`; the bound then falls back to
+/// the configured value plus headroom (the pre-fix behavior, which a
+/// busy macOS user can still hit: RLIMIT_NPROC is uid-wide there too).
+#[cfg(target_os = "linux")]
+fn current_uid_tasks() -> Option<u64> {
+    let uid = unsafe { libc::getuid() };
+    let mut total = 0u64;
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        let mut real_uid = None;
+        let mut threads = None;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                real_uid = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|value| value.parse::<u32>().ok());
+            } else if let Some(rest) = line.strip_prefix("Threads:") {
+                threads = rest.trim().parse::<u64>().ok();
+            }
+        }
+        if real_uid == Some(uid) {
+            total = total.saturating_add(threads.unwrap_or(1));
+        }
+    }
+    Some(total)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn current_uid_tasks() -> Option<u64> {
+    None
+}
+
+/// The RLIMIT_NPROC armed for a spawn: the configured budget on top of
+/// the uid's current task count.
+pub fn nproc_limit(configured: u64) -> u64 {
+    effective_nproc(configured, current_uid_tasks().unwrap_or(0))
+}
 /// Open-file ceiling every child gets. Both consumers agreed on 256 at
 /// extraction time, so it is part of the discipline, not a config knob.
 #[cfg(unix)]
@@ -218,6 +294,10 @@ struct Life {
     failure: Option<Failure>,
     cancelled: bool,
     stderr: Vec<u8>,
+    /// When the monitor kills the child if it is still running. Settable
+    /// through [`BoundedProcess::restart_lifetime`] so host setup (the
+    /// jail bootstrap) is not charged to the child's life.
+    deadline: Instant,
 }
 
 fn lock(life: &Mutex<Life>) -> MutexGuard<'_, Life> {
@@ -306,6 +386,18 @@ impl BoundedProcess {
         }
     }
 
+    /// Re-arm the whole-process lifetime from NOW. A jailed child's
+    /// bootstrap (user namespace, mounts, pivot_root) is host setup, not
+    /// the child's life: the host spawns with a bootstrap window and
+    /// arms the caller's lifetime once the ready marker arrives.
+    pub fn restart_lifetime(&self, lifetime: Duration) -> Result<(), ProcError> {
+        let mut life = lock(&self.life);
+        if life.exit.is_none() && !life.cancelled {
+            life.deadline = Instant::now() + lifetime;
+        }
+        Ok(())
+    }
+
     /// Surface a monitor failure (stderr cap, lifetime, reap) recorded
     /// since the last lifecycle check.
     pub fn check(&self) -> Result<(), ProcError> {
@@ -383,6 +475,18 @@ impl BoundedProcess {
         }
         Ok(())
     }
+
+    /// The end-of-stream outcome for the raw faces: the stream face
+    /// reports EOF as EOF — the exit status is collected separately —
+    /// while the raw frame face folds an unsuccessful exit into the
+    /// error.
+    fn raw_eof(&self, exit_at_eof: bool) -> Result<RawRead, ProcError> {
+        if exit_at_eof {
+            self.at_eof().map(|()| RawRead::Eof)
+        } else {
+            Ok(RawRead::Eof)
+        }
+    }
 }
 
 /// The Unix session: its own process group, rlimits, nonblocking pipes,
@@ -459,6 +563,16 @@ fn poll_fd(fd: RawFd, events: i16, timeout: Duration) -> std::io::Result<bool> {
     }
 }
 
+/// One nonblocking stdout read, classified before any clock wait:
+/// `Bytes` — data arrived; `Eof` — the pipe closed; `Pending` — the
+/// pipe is dry and the caller should poll.
+#[cfg(unix)]
+enum StdoutRead {
+    Bytes(Vec<u8>),
+    Eof,
+    Pending,
+}
+
 #[cfg(unix)]
 impl BoundedProcess {
     /// Spawn the standard command shape for `config`: `executable` with
@@ -482,7 +596,10 @@ impl BoundedProcess {
             .stderr(Stdio::piped());
         let address = config.max_address_space;
         let cpu = config.max_cpu_seconds;
-        let processes = config.max_processes;
+        // The configured value is the child's own fork budget; the uid's
+        // live task count is added so unrelated desktop load cannot
+        // refuse the jail bootstrap (see `effective_nproc`).
+        let processes = nproc_limit(config.max_processes);
         let close_inherited = config.close_inherited_fds;
         unsafe {
             command.pre_exec(move || {
@@ -583,9 +700,9 @@ impl BoundedProcess {
             failure: None,
             cancelled: false,
             stderr: Vec::new(),
+            deadline: Instant::now() + config.lifetime,
         }));
         let monitor_life = life.clone();
-        let deadline = Instant::now() + config.lifetime;
         let cap = config.max_stderr_bytes;
         let monitor = thread::spawn(move || {
             let mut chunk = [0u8; STDERR_CHUNK];
@@ -619,7 +736,7 @@ impl BoundedProcess {
                 if life.cancelled {
                     signal(&mut life);
                 }
-                if Instant::now() >= deadline && life.failure.is_none() && !life.cancelled {
+                if Instant::now() >= life.deadline && life.failure.is_none() && !life.cancelled {
                     life.failure = Some(Failure::Lifetime);
                     signal(&mut life);
                 }
@@ -698,9 +815,16 @@ impl BoundedProcess {
             if self.eof {
                 return self.at_eof().map(|()| ProcessRead::Eof);
             }
-            if let Some(bytes) = self.read_stdout_chunk()? {
-                self.buffered.extend_from_slice(&bytes);
-                continue;
+            match self.read_stdout_chunk()? {
+                StdoutRead::Bytes(bytes) => {
+                    self.buffered.extend_from_slice(&bytes);
+                    continue;
+                }
+                // The pipe closed: the read itself says so, so the end
+                // of the stream is reported before the clock is
+                // consulted — a zero timeout still sees the EOF.
+                StdoutRead::Eof => return self.at_eof().map(|()| ProcessRead::Eof),
+                StdoutRead::Pending => (),
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -713,22 +837,39 @@ impl BoundedProcess {
     /// Read raw stdout bytes bounded by `timeout`, for consumers with
     /// their own framing on top of the same bounded pipes.
     pub fn read_raw(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
-        let result = self.read_bytes(timeout);
+        let result = self.read_bytes(timeout, true);
         if result.is_err() {
             let _ = self.kill();
         }
         result
     }
 
-    fn read_bytes(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
+    /// Raw stdout bytes where end of stream is always `Eof`. The exit
+    /// status is collected with [`BoundedProcess::wait`], never folded
+    /// into the stream, so a caller's EOF handling cannot race the
+    /// monitor's exit record.
+    pub fn read_stream(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
+        let result = self.read_bytes(timeout, false);
+        if result.is_err() {
+            let _ = self.kill();
+        }
+        result
+    }
+
+    fn read_bytes(&mut self, timeout: Duration, exit_at_eof: bool) -> Result<RawRead, ProcError> {
         let deadline = Instant::now() + timeout;
         loop {
             self.failure()?;
             if self.eof {
-                return self.at_eof().map(|()| RawRead::Eof);
+                return self.raw_eof(exit_at_eof);
             }
-            if let Some(bytes) = self.read_stdout_chunk()? {
-                return Ok(RawRead::Bytes(bytes));
+            match self.read_stdout_chunk()? {
+                StdoutRead::Bytes(bytes) => return Ok(RawRead::Bytes(bytes)),
+                // The pipe closed: the read itself says so, so the end
+                // of the stream is reported before the clock is
+                // consulted — a zero timeout still sees the EOF.
+                StdoutRead::Eof => return self.raw_eof(exit_at_eof),
+                StdoutRead::Pending => (),
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -738,9 +879,10 @@ impl BoundedProcess {
         }
     }
 
-    /// One nonblocking stdout read. `Ok(Some(bytes))` — data arrived;
-    /// `Ok(None)` — the pipe is dry and the caller should poll.
-    fn read_stdout_chunk(&mut self) -> Result<Option<Vec<u8>>, ProcError> {
+    /// One nonblocking stdout read, classified before the clock is
+    /// consulted: `Bytes` — data arrived; `Eof` — the pipe closed;
+    /// `Pending` — the pipe is dry and the caller should poll.
+    fn read_stdout_chunk(&mut self) -> Result<StdoutRead, ProcError> {
         let cap = self.config.max_output_bytes;
         let stdout = self
             .stdout
@@ -750,7 +892,7 @@ impl BoundedProcess {
         match stdout.read(&mut chunk) {
             Ok(0) => {
                 self.eof = true;
-                Ok(None)
+                Ok(StdoutRead::Eof)
             }
             Ok(n) => {
                 self.output_bytes = self.output_bytes.saturating_add(n);
@@ -759,10 +901,13 @@ impl BoundedProcess {
                 {
                     return Err(ProcError::OutputCapExceeded);
                 }
-                Ok(Some(chunk[..n].to_vec()))
+                Ok(StdoutRead::Bytes(chunk[..n].to_vec()))
             }
-            Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+            // An interrupted read consumed nothing, so the pipe is
+            // still dry: poll and read again rather than mistake it
+            // for data.
+            Err(error) if error.kind() == ErrorKind::Interrupted => Ok(StdoutRead::Pending),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(StdoutRead::Pending),
             Err(error) => Err(ProcError::Backend(ProcBackend::Io(error))),
         }
     }
@@ -1121,6 +1266,7 @@ impl BoundedProcess {
             failure: None,
             cancelled: false,
             stderr: Vec::new(),
+            deadline: Instant::now() + config.lifetime,
         }));
 
         // The stderr reader: stderr is a diagnostic channel, never a
@@ -1161,7 +1307,6 @@ impl BoundedProcess {
         // exit status, so a caller that only waits still learns the
         // child's fate.
         let monitor_life = life.clone();
-        let deadline = Instant::now() + config.lifetime;
         let monitor = thread::spawn(move || {
             loop {
                 {
@@ -1169,7 +1314,8 @@ impl BoundedProcess {
                     if life.cancelled {
                         signal(&mut life);
                     }
-                    if Instant::now() >= deadline && life.failure.is_none() && !life.cancelled {
+                    if Instant::now() >= life.deadline && life.failure.is_none() && !life.cancelled
+                    {
                         life.failure = Some(Failure::Lifetime);
                         signal(&mut life);
                     }
@@ -1238,14 +1384,26 @@ impl BoundedProcess {
     /// Read raw stdout bytes bounded by `timeout`, for consumers with
     /// their own framing on top of the same bounded pipes.
     pub fn read_raw(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
-        let result = self.read_bytes(timeout);
+        let result = self.read_bytes(timeout, true);
         if result.is_err() {
             let _ = self.kill();
         }
         result
     }
 
-    fn read_bytes(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
+    /// Raw stdout bytes where end of stream is always `Eof`. The exit
+    /// status is collected with [`BoundedProcess::wait`], never folded
+    /// into the stream, so a caller's EOF handling cannot race the
+    /// monitor's exit record.
+    pub fn read_stream(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
+        let result = self.read_bytes(timeout, false);
+        if result.is_err() {
+            let _ = self.kill();
+        }
+        result
+    }
+
+    fn read_bytes(&mut self, timeout: Duration, exit_at_eof: bool) -> Result<RawRead, ProcError> {
         let deadline = Instant::now() + timeout;
         loop {
             self.failure()?;
@@ -1254,7 +1412,7 @@ impl BoundedProcess {
                     self.count_output(bytes.len())?;
                     return Ok(RawRead::Bytes(bytes));
                 }
-                Chunk::Eof => return self.at_eof().map(|()| RawRead::Eof),
+                Chunk::Eof => return self.raw_eof(exit_at_eof),
                 Chunk::Timeout => return Ok(RawRead::Timeout),
             }
         }
@@ -1348,5 +1506,40 @@ impl Drop for BoundedProcess {
     /// the child running: kill it and reap, best effort.
     fn drop(&mut self) {
         let _ = self.kill();
+    }
+}
+
+#[cfg(test)]
+mod nproc_tests {
+    use super::*;
+
+    /// The bound keeps the configured budget as the CHILD's fork budget,
+    /// above the uid's live tasks: a busy desktop (13k tasks) with the
+    /// example's 4096 must not arm 4096 as the literal rlimit.
+    #[test]
+    fn the_bound_adds_the_live_uid_task_count() {
+        assert_eq!(
+            effective_nproc(4096, 13_001),
+            13_001 + 4096 + NPROC_HEADROOM
+        );
+        assert_eq!(effective_nproc(2, 0), 2 + NPROC_HEADROOM);
+        assert_eq!(effective_nproc(u64::MAX, 7), u64::MAX, "saturating");
+    }
+
+    /// `/proc` counting is the live half of the bound on Linux; this
+    /// host has thousands of tasks, and at least this test's own process
+    /// must be counted.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_live_count_is_available_and_positive() {
+        let count = current_uid_tasks().expect("/proc is mounted on Linux");
+        assert!(count >= 1, "the test process itself is counted");
+        // The exact count moves while the test runs (other processes
+        // fork); the deterministic property is that the live half is
+        // INCLUDED, not merely the configured budget plus headroom.
+        assert!(
+            nproc_limit(4) > effective_nproc(4, 0),
+            "the spawn bound includes the live uid task count"
+        );
     }
 }

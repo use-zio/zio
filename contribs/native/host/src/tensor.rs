@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Map, Value as Json, json};
+use zio_core::bootstrap::base_env;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::value::{NativeFn, Value};
@@ -253,7 +254,7 @@ fn resource(backend: Backend) -> Value {
 
 pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     let policy = policy.clone();
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/tensor-start".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/tensor-start",
@@ -269,7 +270,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             },
         ))),
     );
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/tensor-call".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/tensor-call",
@@ -284,7 +285,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             },
         ))),
     );
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/tensor-close".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/tensor-close",

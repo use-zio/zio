@@ -38,7 +38,7 @@ fn run_err(source: &str) -> String {
 
 #[test]
 fn a_fixed_temp_in_the_expansion_shadows_without_colliding() {
-    // The macro expands `(let [tmp expr] (+ tmp tmp))` at a call site
+    // The macro expands `(let ((tmp expr)) (+ tmp tmp))` at a call site
     // that itself defines `tmp`. The expansion's `let` is a fresh
     // lexical scope at the call site: it shadows, never clobbers —
     // the call-site binding keeps its value, and the expansion reads
@@ -46,7 +46,7 @@ fn a_fixed_temp_in_the_expansion_shadows_without_colliding() {
     // names inside a macro body evaluate in the DEFINITION
     // environment, so anything meant for the expansion is quoted.
     let value = run(
-        "(defmacro twice-fixed [expr] `(let [tmp ,expr] (+ tmp tmp)))\n\
+        "(defmacro twice-fixed [expr] `(let ((tmp ,expr)) (+ tmp tmp)))\n\
          (def tmp 100)\n\
          [(twice-fixed (+ 1 2)) tmp]",
     );
@@ -62,7 +62,7 @@ fn a_fixed_temp_in_the_expansion_shadows_without_colliding() {
     // And a call-site name INSIDE the expansion's body resolves at the
     // call site — the names live in one lexical world.
     let value = run("(def outer-seed 10)\n\
-         (defmacro reads-outer [expr] `(let [tmp ,expr] (+ tmp outer-seed)))\n\
+         (defmacro reads-outer [expr] `(let ((tmp ,expr)) (+ tmp outer-seed)))\n\
          (reads-outer 5)");
     assert_eq!(
         value,
@@ -76,7 +76,7 @@ fn gensym_temps_avoid_the_shadow_entirely() {
     // gensym produces a name the call site cannot have written, so
     // even a call-site `t` cannot collide with the expansion's temp.
     let value = run(
-        "(defmacro twice-safe [expr] (let [g (gensym \"t\")] `(let [,g ,expr] (+ ,g ,g))))\n\
+        "(defmacro twice-safe [expr] (let ((g (gensym \"t\"))) `(let ((,g ,expr)) (+ ,g ,g))))\n\
          (def t 7)\n\
          [(twice-safe (* t 2)) t]",
     );
@@ -142,18 +142,19 @@ fn expansion_and_runtime_errors_carry_the_call_site_span() {
 
 #[test]
 fn an_exported_macro_expands_at_its_import_site() {
-    // File-module loader convention: top-level definitions plus
-    // `(export ...)`. The macro is compiled once with its module;
-    // expansion happens at the import site, where the expanded names
-    // (here `*`) resolve against the importer's environment.
+    // ADR-098: the file's first form is the unique module header; the
+    // definitions follow as sibling top-level forms. The macro is
+    // compiled once with its module; expansion happens at the import
+    // site, where the expanded names (here `*`) resolve against the
+    // importer's environment.
     let dir = std::env::temp_dir().join(format!("macro-module-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp root");
     std::fs::write(
         dir.join("mhelp.zio"),
         ";; Module helpers.\n\
+         (module mhelp (export [double-m base]))\n\
          (defmacro double-m [x] `(* 2 ,x))\n\
-         (defun base [x] (+ x 1))\n\
-         (export double-m base)\n",
+         (defun base (x) (+ x 1))\n",
     )
     .expect("write module");
 
@@ -162,7 +163,7 @@ fn an_exported_macro_expands_at_its_import_site() {
     let value = bytecode::run_source(
         &ctx,
         "use.zio",
-        "(require :mhelp)\n[(mhelp/double-m 21) (mhelp/base 41)]",
+        "(require [mhelp])\n[(mhelp/double-m 21) (mhelp/base 41)]",
     )
     .expect("run");
 

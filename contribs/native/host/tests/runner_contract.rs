@@ -122,7 +122,7 @@ fn spawn_run_roundtrip_records_identity() {
 fn steps_share_one_runner_process() {
     let runner = spawn_runner(
         "share",
-        "(def cell (make-cell 10)) (defn bump [] (cell-set! cell (+ (cell-get cell) 1)))",
+        "(def cell (make-cell 10)) (defun bump () (cell-set! cell (+ (cell-get cell) 1)))",
         budgets_none(),
         caps_empty(),
         fast_limits(),
@@ -353,7 +353,7 @@ fn fault_lifetime_timeout_without_any_cooperative_budget() {
     };
     let runner = spawn_runner("timeout", "(def x 1)", budgets_none(), caps_empty(), limits);
     let started = std::time::Instant::now();
-    let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
+    let outcome = runner.run("spin", "(defun spin () (spin)) (spin)");
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(15),
@@ -380,7 +380,7 @@ fn fault_cpu_rlimit_kills_runaway() {
         ..fast_limits()
     };
     let runner = spawn_runner("cpu", "(def x 1)", budgets_none(), caps_empty(), limits);
-    let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
+    let outcome = runner.run("spin", "(defun spin () (spin)) (spin)");
     assert!(
         matches!(
             outcome.record.exit_class,
@@ -418,7 +418,7 @@ fn fault_host_cancel_kills_process_group() {
             cancel.cancel();
         }
     });
-    let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
+    let outcome = runner.run("spin", "(defun spin () (spin)) (spin)");
     assert_eq!(outcome.record.exit_class, ExitClass::Cancelled);
     #[cfg(unix)]
     assert_eq!(

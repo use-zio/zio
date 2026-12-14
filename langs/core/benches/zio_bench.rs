@@ -118,9 +118,9 @@ fn make_ast_hof_ctx() -> EvalContext {
 }
 
 fn define_helpers(ctx: &EvalContext) {
-    eval_str(ctx, "(defn zero? [n] (= n 0))");
-    eval_str(ctx, "(defn dec [n] (- n 1))");
-    eval_str(ctx, "(defn inc [n] (+ n 1))");
+    eval_str(ctx, "(defun zero? (n) (= n 0))");
+    eval_str(ctx, "(defun dec (n) (- n 1))");
+    eval_str(ctx, "(defun inc (n) (+ n 1))");
 }
 
 // ── Arithmetic ───────────────────────────────────────────────────────
@@ -135,7 +135,7 @@ fn bench_arithmetic(c: &mut Criterion) {
     define_helpers(&ctx);
     eval_str(
         &ctx,
-        "(defn countdown [n] (if (zero? n) n (countdown (dec n))))",
+        "(defun countdown (n) (if (zero? n) n (countdown (dec n))))",
     );
 
     // Recursive countdown exercises the AST evaluator's function-call
@@ -154,7 +154,7 @@ fn bench_arithmetic(c: &mut Criterion) {
         b.iter(|| {
             black_box(eval_str(
                 &ctx,
-                "(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total i)) total))",
+                "(loop ((i 0) (total 0)) (if (< i 1000) (recur (inc i) (+ total i)) total))",
             ))
         })
     });
@@ -163,7 +163,7 @@ fn bench_arithmetic(c: &mut Criterion) {
         b.iter(|| {
             black_box(eval_str(
                 &ctx,
-                "(loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))",
+                "(loop ((i 0) (total 0)) (if (< i 10000) (recur (inc i) (+ total i)) total))",
             ))
         })
     });
@@ -173,13 +173,13 @@ fn bench_arithmetic(c: &mut Criterion) {
 
 fn bench_function_call(c: &mut Criterion) {
     let ctx = make_ctx();
-    eval_str(&ctx, "(defn add [a b] (+ a b))");
+    eval_str(&ctx, "(defun add (a b) (+ a b))");
 
     c.bench_function("stage0_ast/fn_call", |b| {
         b.iter(|| black_box(eval_str(&ctx, "(add 1 2)")))
     });
 
-    eval_str(&ctx, "(defn make-add [x] (fn [y] (+ x y)))");
+    eval_str(&ctx, "(defun make-add (x) (fn (y) (+ x y)))");
     // `def` binds the VALUE slot, and ADR-087 made a head-position call
     // resolve the FUNCTION slot: `(add5 3)` is refused with "names no
     // function". The value is called explicitly with `funcall`, which
@@ -187,7 +187,7 @@ fn bench_function_call(c: &mut Criterion) {
     eval_str(&ctx, "(def add5 (make-add 5))");
 
     c.bench_function("stage0_ast/closure_call", |b| {
-        b.iter(|| black_box(eval_str(&ctx, "(funcall add5 3)")))
+        b.iter(|| black_box(eval_str(&ctx, "(call add5 3)")))
     });
 }
 
@@ -203,14 +203,14 @@ fn bench_list_ops(c: &mut Criterion) {
     // function-slot name in VALUE position a reference error ("use
     // #'double to reference it"), so the callback is passed as the
     // function reference `#'double`.
-    eval_str(&ctx, "(defn double [x] (* x 2))");
+    eval_str(&ctx, "(defun double (x) (* x 2))");
 
     c.bench_function("stage0_ast/map_over_15", |b| {
         b.iter(|| black_box(eval_str(&ctx, "(map #'double lst)")))
     });
 
     c.bench_function("stage0_ast/filter_over_15", |b| {
-        eval_str(&ctx, "(defn even-check [x] (= (mod x 2) 0))");
+        eval_str(&ctx, "(defun even-check (x) (= (mod x 2) 0))");
         b.iter(|| black_box(eval_str(&ctx, "(filter #'even-check lst)")))
     });
 
@@ -316,8 +316,8 @@ fn bench_error_handling(c: &mut Criterion) {
 // `recur` arm must sit in the true branch: with it in the false branch
 // the loop body never runs and the benchmark measures an empty program
 // (the AR-01 P2 defect this source replaced).
-const VM_SOURCE_SUM: &str = "(def total (loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))) (println total)";
-const VM_SOURCE_CALLS: &str = "(defn add [a b] (+ a b)) (defn drive [n] (if (zero? n) 0 (add (drive (- n 1)) 1))) (drive 500)";
+const VM_SOURCE_SUM: &str = "(def total (loop ((i 0) (total 0)) (if (< i 10000) (recur (inc i) (+ total i)) total))) (println total)";
+const VM_SOURCE_CALLS: &str = "(defun add (a b) (+ a b)) (defun drive (n) (if (zero? n) 0 (add (drive (- n 1)) 1))) (drive 500)";
 const VM_SOURCE_MACRO: &str =
     "(defmacro unless [test body] (list 'if test nil body)) (unless false 42)";
 
@@ -374,11 +374,11 @@ fn bench_vm_execute_precompiled(c: &mut Criterion) {
 /// into the body. The totals pin both paths (Σi = 499500,
 /// Σ(2i+1) = 1000000) before any timing is believed.
 const VM_SOURCE_EFFECT_DECLINE: &str = "\
-(defn decline-once [x] (handle (perform 'tick x) ('tick (y) y))) \
-(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total (decline-once i))) total))";
+(defun decline-once (x) (handle (perform 'tick x) ('tick (y) y))) \
+(loop ((i 0) (total 0)) (if (< i 1000) (recur (inc i) (+ total (decline-once i))) total))";
 const VM_SOURCE_EFFECT_RESUME: &str = "\
-(defn resume-once [x] (handle (+ 1 (perform 'tick x)) ('tick (y) (resume (* y 2))))) \
-(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total (resume-once i))) total))";
+(defun resume-once (x) (handle (+ 1 (perform 'tick x)) ('tick (y) (resume (* y 2))))) \
+(loop ((i 0) (total 0)) (if (< i 1000) (recur (inc i) (+ total (resume-once i))) total))";
 
 fn bench_vm_effect_stateless(c: &mut Criterion) {
     let ctx = make_language_ctx();
@@ -413,9 +413,9 @@ fn bench_vm_effect_stateless(c: &mut Criterion) {
 /// group function, so their samples run adjacently in the same process
 /// — an interleaved pair, not a cold-process comparison. Totals are
 /// pinned (Σ = 100000) before any timing is believed.
-const VM_SOURCE_TAIL_LOOP: &str = "(defn spin [i] (if (< i 100000) (spin (inc i)) i)) (spin 0)";
-const VM_SOURCE_PLAIN_LOOP: &str = "(defn chunk [i] (if (< i 1000) (chunk (inc i)) i)) \
- (loop [i 0 acc 0] (if (< i 100) (recur (inc i) (+ acc (chunk 0))) acc))";
+const VM_SOURCE_TAIL_LOOP: &str = "(defun spin (i) (if (< i 100000) (spin (inc i)) i)) (spin 0)";
+const VM_SOURCE_PLAIN_LOOP: &str = "(defun chunk (i) (if (< i 1000) (chunk (inc i)) i)) \
+ (loop ((i 0) (acc 0)) (if (< i 100) (recur (inc i) (+ acc (chunk 0))) acc))";
 
 fn bench_vm_tail_loop(c: &mut Criterion) {
     let ctx = make_language_ctx();

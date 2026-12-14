@@ -1,0 +1,6 @@
+(module m/h (export [shown]))
+(def hidden 9)
+(def shown 1)
+
+;; 夹具直接执行时回显末形式的值；nil 让夹具自身无输出。
+nil

@@ -54,6 +54,27 @@ fn value(source: &str) -> Value {
     result.expect("at least one face")
 }
 
+/// Evaluate a module source unit and then a consumer script in the SAME
+/// context per face (ADR-098: a unit whose first form is the module
+/// header registers the module; the consumer requires it explicitly).
+fn value_with_module(module_src: &str, script: &str) -> Value {
+    let mut result: Option<Value> = None;
+    for face in FACES {
+        let ctx = context();
+        run(face, &ctx, module_src)
+            .unwrap_or_else(|error| panic!("{face:?}: module unit failed: {error}"));
+        let value = run(face, &ctx, script)
+            .unwrap_or_else(|error| panic!("{face:?}: {script} failed: {error}"));
+        match &result {
+            None => result = Some(value),
+            Some(first) => {
+                face_support::assert_same_observation(first, &value, &format!("{face:?}: {script}"))
+            }
+        }
+    }
+    result.expect("at least one face")
+}
+
 fn error(source: &str) -> String {
     let mut message = String::new();
     for (index, face) in FACES.iter().enumerate() {
@@ -107,14 +128,14 @@ fn a_method_added_in_one_module_is_visible_to_every_user_of_that_generic_functio
     // AST and instruction faces do not — see the plan's cross-face
     // divergence list). The extension point itself is what this
     // contract pins.
-    let v = value(
-        "(module :amop-provider :export [render probe]\n\
-           (defgeneric render (x))\n\
-           (defmethod render ((x Integer)) :int)\n\
-           (def probe (fn [] (funcall #'render \"s\"))))\n\
-         (require :amop-provider :refer [render probe])\n\
+    let v = value_with_module(
+        "(module amop/provider (export [render probe]))\n\
+         (defgeneric render (x))\n\
+         (defmethod render ((x Integer)) :int)\n\
+         (def probe (fn () (call #'render \"s\")))",
+        "(require [amop/provider :refer [render probe]])\n\
          (defmethod render ((x String)) :str)\n\
-         [(funcall probe) (funcall #'render 1) (funcall #'render \"s\")]",
+         [(call probe) (call #'render 1) (call #'render \"s\")]",
     );
     let Value::Vector(items) = &v else {
         panic!("expected the observation vector, got {v:?}");
@@ -292,7 +313,7 @@ fn generic_dispatch_on_a_class_object_goes_through_its_metaclass() {
     assert_eq!(
         items.iter().next(),
         Some(&kw("custom")),
-        "the class defined with (:metaclass MC) dispatches to the MC method"
+        "the class defined with (get MC :metaclass) dispatches to the MC method"
     );
     assert_eq!(
         items.iter().nth(1),

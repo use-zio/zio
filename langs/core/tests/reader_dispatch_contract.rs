@@ -1,10 +1,11 @@
 //! ADR-034 dispatch contract: a `#`-initial token accepts only the known
-//! dispatch sequences — `#\` (character), `#(` (vector), `#{` (set),
-//! `#'` (quote sugar) — while `#"` keeps its existing typed rejection.
-//! Any other `#`-initial token is a typed reader error carrying a span,
-//! and a `#` past the first character of a symbol stays legal. The same
-//! probes run through the self-hosted reader (`zio-meta-read`) so both
-//! faces agree.
+//! dispatch sequences — `#\` (character), `#(` (set), `#{` (named object
+//! construction), `#'` (quote sugar) — while `#"` keeps its existing typed
+//! rejection. Per ADR-097 `[…]` is the only Vector reading, so the retired
+//! `#(…)` vector spelling reads as a Set now. Any other `#`-initial token is
+//! a typed reader error carrying a span, and a `#` past the first character
+//! of a symbol stays legal. The same probes run through the self-hosted
+//! reader (`zio-meta-read`) so both faces agree.
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::{EvalError, ReaderError};
 use zio_core::im::vector;
@@ -104,14 +105,14 @@ fn known_dispatch_still_reads() {
     assert_eq!(read("#\\space").unwrap(), Sexp::Char(' ', None));
     assert_eq!(read("#\\newline").unwrap(), Sexp::Char('\n', None));
     assert_eq!(
-        read("#(1 2)").unwrap(),
+        read("[1 2]").unwrap(),
         Sexp::Vector(
             vector![Sexp::Integer(1, None), Sexp::Integer(2, None)],
             None
         )
     );
     assert_eq!(
-        read("#{1 2}").unwrap(),
+        read("#(1 2)").unwrap(),
         Sexp::List(
             vector![
                 Sexp::Symbol("set".into(), None),
@@ -210,8 +211,8 @@ fn meta_reader_agrees_with_native_reader_on_dispatch_forms() {
     for source in [
         "#\\a",
         "#\\space",
+        "[1 2]",
         "#(1 2)",
-        "#{1 2}",
         "#'x",
         "a#b",
         "foo#",

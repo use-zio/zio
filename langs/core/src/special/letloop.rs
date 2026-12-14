@@ -4,7 +4,9 @@ use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::patterns;
-use crate::special::{TailResult, binding_pairs, eval_last_body, parse_bindings};
+use crate::special::{
+    TailResult, binding_pairs, eval_last_body, parse_bindings, parse_loop_bindings,
+};
 use crate::value::Value;
 
 // ── let / let* ────────────────────────────────────────────────────
@@ -31,7 +33,7 @@ pub fn do_let(
     }
 
     // Form errors before evaluation: every name slot must be a symbol or
-    // a destructuring pattern, so `(let [5 x] x)` rejects the shape even
+    // a destructuring pattern, so `(let ((5 x)) x)` rejects the shape even
     // though the init itself would fail first under parallel binding.
     for (slot, _) in &groups {
         match slot {
@@ -154,7 +156,7 @@ pub fn do_loop(
         return Err(EvalError::invalid_form("loop requires bindings"));
     }
 
-    let (names, inits) = parse_bindings(&args[0])?;
+    let (names, inits) = parse_loop_bindings(&args[0])?;
     let body_exprs = &args[1..];
     if body_exprs.is_empty() {
         return Err(EvalError::invalid_form("loop requires a body"));
@@ -266,14 +268,14 @@ mod tests {
     #[test]
     fn test_let() {
         let ctx = make_ctx();
-        let expr = parse("(let [x 10 y 20] (+ x y))");
+        let expr = parse("(let ((x 10) (y 20)) (+ x y))");
         assert_eq!(eval::eval(&expr, &ctx).unwrap(), Value::Integer(30));
     }
 
     #[test]
     fn test_let_star() {
         let ctx = make_ctx();
-        let expr = parse("(let* [x 1 y (+ x 1)] y)");
+        let expr = parse("(let* ((x 1) (y (+ x 1))) y)");
         assert_eq!(eval::eval(&expr, &ctx).unwrap(), Value::Integer(2));
     }
 

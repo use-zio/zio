@@ -1,19 +1,19 @@
 #+TITLE: 绑定与函数
-#+DESCRIPTION: def、let、defun 与 fn；函数是一等值，另有可变参数、多 arity 子句与解构绑定。
+#+DESCRIPTION: def、let、defun 与 fn；函数是一等值，另有可变参数、多分支参数表与解构绑定。
 #+ORDER: 2
 #+PREREQUISITE: tutorial/values
 #+RELATED: syntax/bindings concept/bindings-and-scope concept/functions concept/closures
 #+FUNCTIONS: def let defun fn map filter reduce cons
 
 
-=def= 定义顶层名字；=let= 建立局部绑定；=defun= 定义函数（参数用向量）。
+=def= 定义顶层名字；=let= 建立局部绑定；=defun= 定义函数（参数表用圆括号）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def greeting "hello")
-(let [a 2 b 3] (* a b))
+(let ((a 2) (b 3)) (* a b))
 
-(defun square [x] (* x x))
+(defun square (x) (* x x))
 (square 12)
 #+END_SRC
 #+RESULTS:
@@ -25,9 +25,9 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defn square [x] (* x x))
-(def twice (fn [f] (fn [x] (funcall f (funcall f x)))))
-(println (funcall (funcall twice #'square) 3))
+(defun square (x) (* x x))
+(def twice (fn (f) (fn (x) (call f (call f x)))))
+(println (call (call twice #'square) 3))
 
 (println (map #'square [1 2 3 4]))
 (println (filter #'odd? [1 2 3 4 5]))
@@ -41,11 +41,11 @@
 15
 #+END_EXAMPLE
 
-可变参数用 =& rest= 收集。
+可变参数用 =&rest= 收集。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun my-list [first & rest] (cons first rest))
+(defun my-list (first &rest rest) (cons first rest))
 (my-list 1 2 3)
 #+END_SRC
 #+RESULTS:
@@ -53,15 +53,15 @@
 (1 2 3)
 #+END_EXAMPLE
 
-* 多 arity
+* 多分支参数表
 
-=defun= 与 =fn= 接受多个子句：按实参数从上到下首匹配（精确子句匹配 =argc=n=，=& rest= 子句匹配 =argc>=n=）；零匹配报条件 =no-matching-arity=。
+=defun= 与 =fn= 的参数位可以写多个分支：分支形制下每个同级 form 是一个分支，以圆括号参数表开头，函数体写在分支内。分派先按实参个数、再按解构形状；固定数分支优先且与书写顺序无关，=&rest= 分支匹配 =argc>=n=；零匹配报条件 =no-matching-arity=。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun abs2
-  ([x] (if (< x 0) (- x) x))
-  ([x y] (max (abs2 x) (abs2 y))))
+  ((x) (if (< x 0) (- x) x))
+  ((x y) (max (abs2 x) (abs2 y))))
 [(abs2 -5) (abs2 3 9)]
 #+END_SRC
 #+RESULTS:
@@ -72,8 +72,8 @@
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (defun greet
-  ([name] (str "hi " name))
-  ([name & titles] (str "hi " name " " (count titles))))
+  ((name) (str "hi " name))
+  ((name &rest titles) (str "hi " name " " (count titles))))
 [(greet "Ada") (greet "Ada" :dr :prof)]
 #+END_SRC
 #+RESULTS:
@@ -87,7 +87,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let [[a b & rest :as all] [1 2 3 4]]
+(let (([a b & rest :as all] [1 2 3 4]))
   [a b rest all])
 #+END_SRC
 #+RESULTS:
@@ -97,9 +97,9 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let [{:keys [name] :as u} {:name "zio"}]
+(let (({:keys [name] :as u} {:name "zio"}))
   [name u])
-(let [[[a b] c] [[1 2] 3]]
+(let (([[a b] c] [[1 2] 3]))
   (+ a b c))
 #+END_SRC
 #+RESULTS:

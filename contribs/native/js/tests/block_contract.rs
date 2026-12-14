@@ -261,12 +261,12 @@ fn granted_blocks_compile_once_and_call_through_the_bridge() {
         &ctx,
         "test.zio",
         "(do (def b (js/block-compile (list \"s\" \"n\") \"return s.length + n;\")) \
-         (funcall b \"zio\" 4))",
+         (call b \"zio\" 4))",
     )
     .expect("runs");
     assert_eq!(value, Value::Integer(7));
     // The compiled block is reused across evaluations of the session.
-    let value = eval_source(&ctx, "test.zio", "(funcall b \"ab\" 10)").expect("runs");
+    let value = eval_source(&ctx, "test.zio", "(call b \"ab\" 10)").expect("runs");
     assert_eq!(value, Value::Integer(12));
 }
 
@@ -368,7 +368,7 @@ fn a_block_relocates_between_real_sessions_through_a_host_vouched_digest() {
         &ctx_a,
         "a.zio",
         "(do (def b (js/block-compile (list \"s\" \"n\") \"return s.length + n;\")) \
-         (funcall b \"zio\" 4))",
+         (call b \"zio\" 4))",
     )
     .expect("session A compiles and runs");
     assert_eq!(value, Value::Integer(7));
@@ -397,7 +397,7 @@ fn a_block_relocates_between_real_sessions_through_a_host_vouched_digest() {
     let value = eval_source(
         &ctx_b,
         "b.zio",
-        &format!("(funcall (js/block-load \"{digest}\") \"zio\" 4)"),
+        &format!("(call (js/block-load \"{digest}\") \"zio\" 4)"),
     )
     .expect("the vouched artifact loads and runs");
     assert_eq!(value, Value::Integer(7));

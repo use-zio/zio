@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use zio_core::bundle::{Bundle, EntrySpec, browser_html};
 use zio_core::error::EvalError;
+use zio_core::module::module_path_segments;
 
 /// Startup hook: when this binary carries a bundle, run it. A plain
 /// runtime returns None and the normal argument handling continues.
@@ -32,7 +33,7 @@ pub fn maybe_run_bundled() -> Option<Result<(), EvalError>> {
     }
 }
 
-pub const BUILD_USAGE: &str = "Usage: zio build INPUT --target {native|browser|wasm-wasi} -o APP [--entry NAME] [--module NAME=PATH]... [--glue URL] [--strip-doc]\n";
+pub const BUILD_USAGE: &str = "Usage: zio build INPUT --target {native|browser|wasm-wasi} -o APP [--entry NAME] [--module PATH=PATH]... [--glue URL] [--strip-doc]\n       (a bundled module is named by its /-path: --module app/util=app/util.zio)\n";
 
 struct BuildArgs {
     input: PathBuf,
@@ -123,49 +124,19 @@ fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
     })
 }
 
-/// Module names a source program requires and defines inline, read
-/// through the real reader so the manifest check matches the language,
-/// not a text scan. A require satisfied by an inline `(module :name …)`
-/// form needs no bundle entry.
-fn module_names(source: &str, name: &str) -> Result<(Vec<String>, BTreeSet<String>), EvalError> {
-    let forms = zio_core::reader::reader::read_program(source)
-        .map_err(|error| EvalError::custom(format!("cannot read {name}: {error}")))?;
-    let mut required = BTreeSet::new();
-    let mut inline = BTreeSet::new();
-    for form in &forms {
-        let zio_core::sexp::Sexp::List(items, _) = form else {
-            continue;
-        };
-        let Some(zio_core::sexp::Sexp::Symbol(head, _)) = items.iter().next() else {
-            continue;
-        };
-        let module = match items.iter().nth(1) {
-            Some(zio_core::sexp::Sexp::Keyword(module, _)) => module,
-            Some(zio_core::sexp::Sexp::Symbol(module, _)) => module,
-            _ => continue,
-        };
-        match head.as_str() {
-            "require" => {
-                required.insert(module.clone());
-            }
-            "module" => {
-                inline.insert(module.clone());
-            }
-            _ => {}
-        }
-    }
-    Ok((required.into_iter().collect(), inline))
-}
-
-/// Scan every bundled module source so a missing dependency refuses the
-/// build rather than the first run.
-fn declared_closure(modules: &BTreeMap<String, String>) -> Result<(), EvalError> {
-    for (name, text) in modules {
-        let (required, inline) = module_names(text, &format!("module {name}"))?;
-        for required in required {
-            if !modules.contains_key(&required) && !inline.contains(&required) {
+/// Refuse a dependency a bundled module names but the bundle does not
+/// declare: the build fails here instead of at the first run.
+fn check_dependencies(
+    files: &[(String, crate::source_unit::SourceFile)],
+    declared: &BTreeSet<Vec<String>>,
+) -> Result<(), EvalError> {
+    for (name, file) in files {
+        for path in file.dependencies(&format!("module {name}"))? {
+            if !declared.contains(&path) {
+                let spelling = path.join("/");
                 return Err(EvalError::invalid_form(format!(
-                    "module {name:?} requires :{required}, which the bundle does not declare; add --module {required}=PATH"
+                    "module {name:?} requires {spelling}, which the bundle does not declare; \
+                     add --module {spelling}=PATH"
                 )));
             }
         }
@@ -202,21 +173,58 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
     };
 
     let mut modules = BTreeMap::new();
+    let mut declared = BTreeSet::new();
+    let mut bundled: Vec<(String, crate::source_unit::SourceFile)> = Vec::new();
     for (name, path) in &args.modules {
+        if name.contains(':') || name.contains('.') {
+            return Err(EvalError::invalid_form(format!(
+                "build: --module name {name:?} is not a /-path; \
+                 the keyword and dotted spellings are retired — write it as app/util"
+            )));
+        }
+        let segments = module_path_segments(name);
+        if !declared.insert(segments.clone()) {
+            return Err(EvalError::invalid_form(format!(
+                "build: duplicate bundled module {name:?}"
+            )));
+        }
         let text = std::fs::read_to_string(path).map_err(|error| {
             EvalError::custom(format!("cannot read {}: {error}", path.display()))
         })?;
+        // A bundled module is an importable module: its file opens with
+        // the unique literal header, and that header names the path the
+        // bundle ships it under. A headerless file is a script.
+        let file = crate::source_unit::read(&text, &format!("module {name}"))?;
+        match file.module() {
+            Some(decl) if decl.segments == segments => {}
+            Some(decl) => {
+                return Err(EvalError::invalid_form(format!(
+                    "build: module {name:?} declares {:?}; \
+                     a module file's header must name the path it is bundled under",
+                    decl.path
+                )));
+            }
+            None => {
+                return Err(EvalError::invalid_form(format!(
+                    "build: module {name:?} has no module header; \
+                     a headerless file is a script, not an importable module"
+                )));
+            }
+        }
+        bundled.push((name.clone(), file));
         modules.insert(name.clone(), text);
     }
 
     let entry = match args.input.extension().and_then(|e| e.to_str()) {
         Some("zio") => {
             let text = input_text()?;
-            let (required, inline) = module_names(&text, &input_name)?;
-            for required in required {
-                if !modules.contains_key(&required) && !inline.contains(&required) {
+            let file = crate::source_unit::read(&text, &input_name)?;
+            for path in file.dependencies(&input_name)? {
+                if !declared.contains(&path) {
+                    let spelling = path.join("/");
                     return Err(EvalError::invalid_form(format!(
-                        "{input_name:?} requires :{required}, which the bundle does not declare; add --module {required}=PATH"
+                        "{input_name:?} requires {spelling}, which the bundle does not declare; \
+                         add --module {spelling}=PATH"
                     )));
                 }
             }
@@ -278,7 +286,7 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
             )));
         }
     };
-    declared_closure(&modules)?;
+    check_dependencies(&bundled, &declared)?;
 
     // The payload carries the provenance of the build that produced it:
     // version, source ref and build time. The compile-time stamp wins
@@ -291,8 +299,8 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
     ));
 
     let payload = Bundle {
-        format: "zio-bundle".to_string(),
-        version: 1,
+        format: zio_core::bundle::BUNDLE_FORMAT.to_string(),
+        version: zio_core::bundle::BUNDLE_VERSION,
         entry,
         modules,
         build,
@@ -396,7 +404,7 @@ fn write_wasi_app(payload: &str, input_name: &str, output: &Path) -> Result<(), 
     }
     let exe = std::env::current_exe()
         .map_err(|error| EvalError::custom(format!("cannot locate the runtime: {error}")))?;
-    // target/debug/zio-cli -> the workspace root, without a checkout
+    // target/debug/zio -> the workspace root, without a checkout
     // path baked into the command.
     let root = exe
         .parent()

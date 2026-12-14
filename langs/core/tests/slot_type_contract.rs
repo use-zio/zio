@@ -116,7 +116,7 @@ fn the_evaluated_init_default_is_judged() {
 fn a_refusal_is_catchable_as_type_error_and_keeps_the_old_value() {
     let v = value(
         "(defclass Port () ((n :type Integer :initarg :n)))\n\
-         (let [p (make-instance 'Port :n 80)]\n\
+         (let ((p (make-instance 'Port :n 80)))\n\
            [(try (set-slot! p :n \"x\") (catch type-error e :rejected))\n\
             (slot-value p :n)])",
     );
@@ -134,7 +134,7 @@ fn a_module_private_leaf_type_is_not_shadowed_at_the_write_site() {
     // same-name binding visible at the write site must not replace it.
     let v = value(
         "(def Item \"not-a-class\")\n\
-         (let []\n\
+         (let ()\n\
            (defclass Item () ())\n\
            (def box (defclass Box () ((i :type Item))))\n\
            [(if (slot-value (make-instance box :i (make-instance Item)) :i)\n\
@@ -167,7 +167,7 @@ fn a_where_predicate_is_captured_at_the_definition_site() {
          (def die (defclass Dice ()\n\
            ((face :type (Where Integer (fn (n) (and (>= n lo) (<= n 6))))))))\n\
          (def d (make-instance die :face 3))\n\
-         (let [lo 1]\n\
+         (let ((lo 1))\n\
            [(slot-value d :face)\n\
             (try (make-instance die :face 1) (catch type-error e :rejected))\n\
             (try (set-slot! d :face 7) (catch type-error e :rejected))])",
@@ -192,12 +192,12 @@ fn a_where_predicate_captures_a_let_local_register() {
     // `lo = 2` — the write-site shadow (`lo = 1`) must not retune it,
     // and no unbound-`lo` failure may surface on any face.
     let v = value(
-        "(let [lo 2]\n\
+        "(let ((lo 2))\n\
          \x20 (def die (defclass Die ()\n\
          \x20   ((face :type (Where Integer (fn (n) (and (>= n lo) (<= n 6))))\n\
          \x20          :initarg :face))))\n\
          \x20 (def d (make-instance die :face 3))\n\
-         \x20 (let [lo 1]\n\
+         \x20 (let ((lo 1))\n\
          \x20   [(slot-value d :face)\n\
          \x20    (try (make-instance die :face 1) (catch type-error e :rejected))\n\
          \x20    (try (set-slot! d :face 7) (catch type-error e :rejected))]))",
@@ -217,12 +217,12 @@ fn a_let_bound_callable_predicate_rides_the_function_slot() {
     // `#'p` (the function slot), and the captured callable still judges
     // with the definition site's `lo = 2` after the write-site shadow.
     let v = value(
-        "(let [lo 2]\n\
+        "(let ((lo 2))\n\
          \x20 (flet ((p (n) (and (>= n lo) (<= n 6))))\n\
          \x20   (def die (defclass Die ()\n\
          \x20     ((face :type (Where Integer #'p) :initarg :face))))\n\
          \x20   (def d (make-instance die :face 5))\n\
-         \x20   (let [lo 1]\n\
+         \x20   (let ((lo 1))\n\
          \x20     [(slot-value d :face)\n\
          \x20      (try (make-instance die :face 1) (catch type-error e :rejected))\n\
          \x20      (try (set-slot! d :face 7) (catch type-error e :rejected))])))",
@@ -243,12 +243,12 @@ fn a_let_captured_where_inside_a_mapshape_keeps_its_factory_aligned() {
     // same position-aware extraction (an `OneOf` literal or a literal
     // map KEY must never be mistaken for a predicate).
     let v = value(
-        "(let [lo 2]\n\
+        "(let ((lo 2))\n\
          \x20 (def c (defclass C ()\n\
          \x20   ((m :type (MapShape {:n Integer\n\
          \x20                        :face (Where Integer (fn (v) (and (>= v lo) (<= v 6))))})))));\n\
          \x20 (def i (make-instance c :m {:n 1 :face 3}))\n\
-         \x20 (let [lo 1]\n\
+         \x20 (let ((lo 1))\n\
          \x20   [(if (slot-value i :m) :accepted :unreachable)\n\
          \x20    (try (make-instance c :m {:n 1 :face 1}) (catch type-error e :rejected))\n\
          \x20    (try (set-slot! i :m {:n 1 :face 7}) (catch type-error e :rejected))]))",
@@ -268,13 +268,13 @@ fn an_update_class_let_captured_predicate_judges_the_new_revision() {
     // the let-captured predicate judges both the carried-over value and
     // every later write, with the NEW definition site's `lo = 2`.
     let v = value(
-        "(let [lo 2]\n\
+        "(let ((lo 2))\n\
          \x20 (def die (defclass Die () ((face :type Integer :initarg :face))))\n\
          \x20 (def d (make-instance die :face 3))\n\
          \x20 (update-class Die ()
          \x20   ((face :type (Where Integer (fn (n) (and (>= n lo) (<= n 6)))) :initarg :face))\n\
          \x20  {:face (fn (old) (get old :face))})\n\
-         \x20 (let [lo 1]\n\
+         \x20 (let ((lo 1))\n\
          \x20   [(slot-value d :face)\n\
          \x20    (try (make-instance die :face 1) (catch type-error e :rejected))\n\
          \x20    (try (set-slot! d :face 7) (catch type-error e :rejected))]))",
@@ -302,7 +302,7 @@ fn a_let_captured_where_predicate_survives_a_real_image_round_trip() {
     let instance = bootstrap::eval_source(
         &ctx1,
         "slot_type_image.zio",
-        "(let [lo 2]\n\
+        "(let ((lo 2))\n\
          \x20 (def die (defclass Die ()\n\
          \x20   ((face :type (Where Integer (fn (n) (>= n lo))) :initarg :face))))\n\
          \x20 (make-instance die :face 3))",
@@ -388,7 +388,7 @@ fn the_class_shared_seed_is_judged_inside_the_transaction() {
 fn a_failed_shared_migration_rolls_back_to_the_old_revision() {
     let v = value(
         "(defclass Reg () ((count :type Integer :scope :class :init 0)))\n\
-         (let [r1 (make-instance 'Reg)]\n\
+         (let ((r1 (make-instance 'Reg)))\n\
            [(try (update-class Reg () ((count :type Integer :scope :class :init 0))\n\
                     {'count (fn (old) \"bad\")})\n\
               (catch type-error e :rolled-back))\n\
@@ -489,7 +489,7 @@ fn a_valid_migration_result_migrates_and_then_judges_writes() {
 fn a_named_writer_shares_the_write_gate() {
     let message = error(
         "(defclass Port () ((n :type Integer :initarg :n :writer set-n)))\n\
-         (let [p (make-instance 'Port :n 1)] (set-n p \"x\"))",
+         (let ((p (make-instance 'Port :n 1))) (set-n p \"x\"))",
     );
     assert!(
         message.contains("declared type"),
@@ -609,7 +609,7 @@ fn a_restored_slot_still_resolves_its_private_leaf_type() {
         &ctx1,
         "slot_type_image.zio",
         "(def Item \"imposter-global\")\n\
-         (let []\n\
+         (let ()\n\
            (defclass Item () ())\n\
            (def box (defclass Box () ((i :type Item))))\n\
            (make-instance box :i (make-instance Item)))",

@@ -14,12 +14,16 @@
 const LISP_LANGS = new Set(['zio', 'lisp', 'clojure']);
 
 // Special forms and core macros a reader should recognize at a glance.
+// ADR-096 retires defn/lambda from the core surface: defun/fn are the
+// definitions, call is the higher-order call entry, and get is the main
+// keyword read. flet/labels stay; letfn is gone.
 const KEYWORDS = new Set([
-  'def', 'defun', 'defn', 'defmacro', 'defstruct', 'defprotocol', 'defentity',
+  'def', 'defun', 'defmacro', 'defstruct', 'defprotocol', 'defentity',
   'defclass', 'defgeneric', 'defmethod', 'defpackage', 'defmulti',
   'fn', 'let', 'let*', 'loop', 'recur', 'if', 'cond', 'do', 'try',
   'quote', 'quasiquote', 'unquote', 'unquote-splicing', 'set!',
-  'module', 'require', 'export', 'and', 'or', 'not', 'else',
+  'module', 'require', 'export', 'reexport', 'flet', 'labels',
+  'call', 'get', 'apply', 'and', 'or', 'not', 'else',
   'nil', 'true', 'false',
 ]);
 
@@ -56,7 +60,8 @@ function highlightLine(line, state) {
       continue;
     }
     if (/\s/.test(ch)) { out += escapeHtml(ch); i++; continue; }
-    // One atom: symbol, number, :keyword, #(...) dispatch, ~@ punct group.
+    // One atom: symbol, number, :keyword, #( set / #{ object dispatch,
+    // ~@ punct group.
     let j = i;
     while (j < line.length && !/[\s()"[\]{}]/.test(line[j])) j++;
     const atom = line.slice(i, j);

@@ -40,6 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 use serde_json::Value as Json;
 
+use zio_core::bootstrap::base_env;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::gc::Gc;
@@ -360,7 +361,7 @@ fn bind(
     function: impl Fn(&[Value], &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError>
     + 'static,
 ) {
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         name.into(),
         Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );

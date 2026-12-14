@@ -34,33 +34,27 @@ impl Root {
         fs::create_dir_all(dir.join("pkg")).expect("root dir");
         fs::write(
             dir.join("app/http/server.zio"),
-            "(module app/http/server (edition 1) (export [kw tag-map quoted head])\n\
-             (def kw ::ready)\n\
-             (def tag-map {::ready 41})\n\
-             (def quoted [(quote ::ready) (quote {::ready 7}) (quote [::ready])])\n\
-             (defn head [m] (::ready m))\n)",
+            "(module app/http/server (edition 1) (export [kw tag-map quoted head]))\n(def kw ::ready)\n(def tag-map {::ready 41})\n(def quoted [(quote ::ready) (quote {::ready 7}) (quote [::ready])])\n(defun head (m) (get m ::ready))",
         )
         .expect("write app/http/server.zio");
         fs::write(
             dir.join("app/user.zio"),
-            "(module app/user (edition 1) (require [zio/json :as json]) (export [alias-kw])\n\
-             (def alias-kw ::json/ok)\n)",
+            "(module app/user (edition 1) (require [zio/json :as json]) (export [alias-kw]))\n(def alias-kw ::json/ok)",
         )
         .expect("write app/user.zio");
         fs::write(
             dir.join("app/missing.zio"),
-            "(module app/missing (edition 1) (require [zio/json :as json]) (export [bad])\n\
-             (def bad ::nope/x)\n)",
+            "(module app/missing (edition 1) (require [zio/json :as json]) (export [bad]))\n(def bad ::nope/x)",
         )
         .expect("write app/missing.zio");
         fs::write(
             dir.join("zio/json.zio"),
-            "(module zio/json (edition 1) (export [tag]) (def tag \"json-v1\")\n)",
+            "(module zio/json (edition 1) (export [tag]))\n(def tag \"json-v1\")",
         )
         .expect("write zio/json.zio");
         fs::write(
             dir.join("pkg/base.zio"),
-            "(module pkg/base (edition 1) (export [run]) (defn run [x] (+ x 1))\n)",
+            "(module pkg/base (edition 1) (export [run]))\n(defun run (x) (+ x 1))",
         )
         .expect("write pkg/base.zio");
         let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");

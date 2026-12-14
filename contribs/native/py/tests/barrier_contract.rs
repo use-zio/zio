@@ -37,7 +37,7 @@ fn a_continuation_has_no_py_sidecar_form() {
     let error = bytecode::run_source(
         &ctx,
         "py-barrier.zio",
-        r#"(py/call "math" "sqrt" [(call-cc (fn [c] c))])"#,
+        r#"(py/call "math" "sqrt" [(call-cc (fn (c) c))])"#,
     )
     .expect_err("a continuation must not cross into the python sidecar");
     let message = format!("{error}");

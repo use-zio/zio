@@ -108,7 +108,8 @@
 
 *** R-FFI-06 跨界值语义与能力拒绝
 
-- 级别：必须（拒绝形态）/ 未定义（完整映射，挂账）
+- 级别：必须（拒绝形态）/ 必须·落地中（外语复合值显式转换，
+  [[../adrs.org][ADR-087]] 决定 6）/ 未定义（完整映射，挂账）
 - 正文：*现状*：host/native 内建消费的 Value 集合 =String=、
   =Integer=、=Map=（键 keyword 或 string）、=Buffer=/bytes 变体、
   原语直映射；type 不符报类型化错误（=type error: expected string=
@@ -119,11 +120,28 @@
   is outside every granted root=。*完整值/错误双向映射细则*
   （WP-09）与统一嵌入合同（ZIO-030）是挂账，Function/Future/Channel
   等宿主不透明类型的跨界语义未定。
-- 适用：全部 FFI 面
-- 实现锚点：langs/core/src/error.rs（CapabilityDenied Display）；contribs/native/host/src/storage.rs:619（capability-denied: environment 文案）；contribs/native/host/src/values.rs:8-36（arity/string/integer/get 助手）；langs/wasi/src/main.rs:47-53（check 拒绝文案）
-- 合同测试：contribs/native/host/tests/ffi_contract.rs::cross_boundary_refusals_keep_the_frozen_shapes（环境白名单外 capability-denied: environment {name}、白名单内可读、type 不符类型化拒绝）；根外读拒绝同形态见 ::rs_alias_adds_no_capability
+- *外语复合值（ADR-087 决定 6）*：外语模块边界的规范是*标量自动转换、
+  复合值为不透明句柄*；复合值的自动深转与复制归各宿主 profile 的局部
+  条款，不是跨宿主规范。身份与复制由显式转换划定——句柄交接保持引用
+  身份，显式转换才产出对侧值。ADR 点名的转换入口 =js->zio= / =zio->js=；
+  各族既有值面按各自条款（如 py/ 的严格 JSON profile，R-FFI-03）。
+  现有显式访问入口是 R-FFI-11 的 =ffi/get=/=ffi/set!=/=ffi/invoke=/
+  =ffi/new= 与 =js/*= 句柄面；转换名字与细则属挂账（WP-09/ZIO-030），
+  本条不冻结。
+- *宿主 profile：native QuickJS*（=contribs/native/js=；该 profile 内的
+  值边界，不是语言规范）：入参方向正规列表/向量递归成*新* JS 数组，
+  字符串键或 keyword 键的 Map 递归成*新* JS 对象（复制，不共享身份）；
+  归一后键冲突（=:a= 与 ="a"=）与超过该 profile 嵌套深度上限的输入按
+  类型化错误拒绝。返回方向的复合值一律发 =#js<engine>:<slot>= 句柄
+  （Zio 面即该形状的字符串，见 R-FFI-04；每次交接新铸槽位，两个句柄不
+  因指向同一对象而相等）；同引擎句柄回传解析为原对象（身份保持），
+  他引擎句柄按名拒绝。
+- 适用：全部 FFI 面（拒绝形态）；外语模块边界（ADR-087 决定 6）；
+  native QuickJS 宿主 profile（局部值边界，见 [[14-profiles.org][R-PROF-04]]）
+- 实现锚点：langs/core/src/error.rs（CapabilityDenied Display）；contribs/native/host/src/storage.rs:619（capability-denied: environment 文案）；contribs/native/host/src/values.rs:8-36（arity/string/integer/get 助手）；langs/wasi/src/main.rs:47-53（check 拒绝文案）；contribs/native/js/src/interop.rs:796-898（js_arg/js_arg_at：同引擎句柄保身份、键归一冲突、深度拒绝）；contribs/native/js/src/lib.rs:119（该 profile 的嵌套上限常量）、:327-337（每次交接新铸槽位）、:414-475（复合值发句柄）
+- 合同测试：contribs/native/host/tests/ffi_contract.rs::cross_boundary_refusals_keep_the_frozen_shapes（环境白名单外 capability-denied: environment {name}、白名单内可读、type 不符类型化拒绝）；根外读拒绝同形态见 ::rs_alias_adds_no_capability；contribs/native/js/tests/collection_interop_contract.rs（标量形态、list/vector→数组、map→对象、逐层同规则、键归一冲突、危险键为数据、深度拒绝；=js/set= 共用同一映射）
 - 验证用例：同上合同测试
-- 相关决定：[[../ffi.org]]（WP-09 挂账）
+- 相关决定：[[../ffi.org]]（WP-09 挂账）；[[../adrs.org][ADR-087]]（决定 6）
 
 *** R-FFI-07 续体跨宿主 barrier（已裁决·落地中）
 
@@ -135,7 +153,7 @@
   标记。*被拒绝的唯一动作 = 用 barrier 域内捕获的续体在该域已退出后
   调用*——域内捕获合法、域内同步续体转移（=call_value= 通道）合法、
   回调的正常返回与错误传播不变。invoke 点清单覆盖全部调用与恢复通道：
-  =exec_call= 编译调用面、=call_value= native/HOF 回调面、=funcall=/=apply=
+  =exec_call= 编译调用面、=call_value= native/HOF 回调面、=call=/=apply=
   路由，以及 [[../adrs.org::#adr-088][ADR-088]] 引入的局部 =resume= / =#'resume= /
   =resume-with= / =throw-to= / 触发挂起清理的 =discard=；
   新增可调用或恢复通道必须进清单。越界调用统一类型化拒绝

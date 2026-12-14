@@ -40,17 +40,21 @@
 - 级别：必须
 - 正文：=(list …)= 构造 list；=(vector …)= 构造 vector；=(hash-map k v …)=
   构造 map，奇数个参数是类型化错误（文案 =hash-map requires an even
-  number of key-value arguments=），同键后对胜；=#{…}= 读法展开为
-  =(set …)=，但运行时是独立 Set 值类型，不是 map（[[../adrs.org][ADR-069]]）。Set
-  相等按成员且与迭代序无关；相等 Set 作 map 键可互换；打印保留 #{…}
-  读法。=(range end)= 与 =(range start end)= 返回 vector，元素数超过
+  number of key-value arguments=），同键后对胜；=set= 构造 Set——运行时是
+  独立 Set 值类型，不是 map（[[../adrs.org][ADR-069]]）。Set
+  相等按成员且与迭代序无关；相等 Set 作 map 键可互换。
+  *Set 的读取与打印读法*：ADR-097 目标合同下 set 的读法与打印读法都是
+  =#(...)=（唯一 set 读法）；*切换前*现行读法与打印读法都是 =#{...}=——
+  该拼法在目标合同里让位给具名对象构造读法（[[01-notation.org][R-NOTA-04]]）。
+  目标合同不保留旧拼法别名，也不做兼容猜测。
+  =(range end)= 与 =(range start end)= 返回 vector，元素数超过
   10,000,000 截断到该上限。=(slice coll start end)= 索引夹取到
   [0, count]，nil 输入 → nil，返回类型与输入相同。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/builtins/collections.rs（set/hash-map/range/slice）；langs/core/src/value.rs（Set 相等与哈希）；langs/core/src/reader/mod.rs（Set 字面量）
+- 适用：core（[[../adrs.org::#adr-097][ADR-097]]）
+- 实现锚点：langs/core/src/builtins/collections.rs（set/hash-map/range/slice）；langs/core/src/value.rs（Set 相等与哈希）；langs/core/src/reader/mod.rs（Set 字面量）；langs/core/src/value.rs:1405-1418（Set 打印，切换前为 =#{...}=）
 - 合同测试：collections_set_contract.rs（Set 读写、类型、相等/哈希、image 往返）；collection_keys_contract.rs
 - 验证用例：Set 读写往返；无序相等和哈希键命中；image 往返
-- 相关决定：[[../adrs.org][ADR-058]]（集合字面量）、[[../adrs.org][ADR-069]]（Set 值类型）
+- 相关决定：[[../adrs.org][ADR-058]]（集合字面量）、[[../adrs.org][ADR-069]]（Set 值类型）；[[../adrs.org::#adr-097][ADR-097]]
 
 *** R-LIB-03 map 遍历顺序未定义
 
@@ -167,7 +171,10 @@
 - 正文：=(slurp path)= 读 UTF-8 文本，=(slurp-bytes path)= 读字节
   （→ buffer），=(spit path s)= *覆盖*写文本，=(spit-bytes path buf)=
   覆盖写字节——**追加写目前不存在**（spit 无 append 参数），目录遍历
-  目前不存在（无目录列举原语）。=(file-exists? path)= 返回布尔，不抛
+  目前不存在（无目录列举原语）。*目标合同*：主名是 =read-text=／
+  =read-bytes=／=write-text=／=write-bytes=，=slurp= 族保留为兼容别名，
+  见 [[12-stdlib.org][R-LIB-15]]；本段实现锚点对应切换前的拼写。
+  =(file-exists? path)= 返回布尔，不抛
   IO 错误。类型化 IO 信号（CapabilityDenied/ReadOnlyPath/QuotaExceeded，
   slurp 另含 EncodingError）按原错误类型透传；其余文件错误包装为
   =slurp error: …=／=spit error: …=。镜像资源 =(resource-slurp name)=
@@ -286,7 +293,9 @@
 - *VERIFY-LIB-1（conj 对 map/set 返回 pair vector）→ 已裁决
   FIX-LIB-1（ADR-069，2026-11-28）*：实测 =(conj {:a 1} [:b 2])= →
   =[[:a 1] [:b 2]]=、=(conj #{1 2} 3)= → =[[1 true] [2 true] 3]]=——
-  返回 pair 向量而非 map/set，与读法 #{…} 的 set 语义不连贯。*判词*：
+  返回 pair 向量而非 map/set，与读法 #{…} 的 set 语义不连贯（记录中的
+  =#{…}= 是切换前的 set 拼法；ADR-097 目标合同下 set 读法为 =#()=，
+  =#{…}= 让位给具名对象构造）。*判词*：
   采纳独立 Set 值类型（ADR-058 L05 收编）+ =conj=/=into= 类型保持 +
   补 =disj=/=set?= + 默认 =sort= 同质全序（数值/字符串/关键字各自内部
   可排、混合类型化拒绝）；落地前现行合同（降级 pair vector）继续有效

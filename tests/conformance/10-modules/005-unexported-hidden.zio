@@ -1,3 +1,3 @@
-(module :m.h (def hidden 9) (def shown 1) (export shown))
-(require :m.h)
+;; R-MOD-02：未导出名从模块外不可见（:refer 只取显式导出的自有绑定）。
+(require [m/h :refer [shown]])
 hidden

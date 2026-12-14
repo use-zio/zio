@@ -10,14 +10,14 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun classify [n]
+(defun classify (n)
   (cond
     ((< n 0) :negative)
     ((= n 0) :zero)
     (else :positive)))
 (classify -5)
 
-(defun size-name [n]
+(defun size-name (n)
   (case n 1 :small 2 :medium (else :large)))
 (size-name 2)
 #+END_SRC
@@ -30,7 +30,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(loop [i 0 acc 1]
+(loop ((i 0) (acc 1))
   (if (= i 5)
     acc
     (recur (+ i 1) (* acc 2))))
@@ -44,7 +44,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun count-down [n]
+(defun count-down (n)
   (if (= n 0)
     :done
     (count-down (- n 1))))

@@ -28,7 +28,7 @@ fn run(ctx: &zio_core::context::EvalContext, name: &str, source: &str) -> Result
 const HANDLER: &str = r#"
 (defvar zjs-runs 0)
 (defvar body-runs 0)
-(defun zjs-handler [tag params body spans]
+(defun zjs-handler (tag params body spans)
   (do (set! zjs-runs (+ zjs-runs 1))
       (list 'fn params
         (list 'do
@@ -42,7 +42,7 @@ fn with_syntax_assembles_at_compile_time_and_never_runs_the_body() {
         "{HANDLER}
 (def probe
   (with-syntax [(js zjs-handler)]
-    (list zjs-runs body-runs (funcall #js(s n)< raw text ># \"zio\" 4))))
+    (list zjs-runs body-runs (call #js(s n)< raw text ># \"zio\" 4))))
 (list probe body-runs)
 "
     );
@@ -70,13 +70,13 @@ fn the_handler_sees_the_blocks_own_data_and_provenance() {
     // recorded data, not the assembled body.
     let source = r#"
 (defvar seen nil)
-(defun zjs-handler [tag params body spans]
-  (let [datum (list :tag tag
+(defun zjs-handler (tag params body spans)
+  (let ((datum (list :tag tag
                     :params params
                     :body body
                     :body-width (- (get (get spans :body) :end)
                                    (get (get spans :body) :start))
-                    :block (if (get spans :block) :present :absent))]
+                    :block (if (get spans :block) :present :absent))))
     (do (set! seen datum)
         (list 'quote datum))))
 (with-syntax [(js zjs-handler)] #js(s n)< raw text >#)
@@ -119,8 +119,8 @@ fn unassembled_tag_is_a_typed_compile_error_pointing_at_the_block() {
 #[test]
 fn the_assembly_is_lexical_nesting_shadows_and_exit_restores() {
     let source = r#"
-(defun outer-handler [tag params body spans] (list 'quote :outer))
-(defun inner-handler [tag params body spans] (list 'quote :inner))
+(defun outer-handler (tag params body spans) (list 'quote :outer))
+(defun inner-handler (tag params body spans) (list 'quote :inner))
 (list
   (with-syntax [(js outer-handler)]
     (list
@@ -144,7 +144,7 @@ fn a_block_outside_every_frame_is_refused_on_the_same_context() {
     run(
         &context,
         "ok",
-        "(defun h [tag params body spans] (list 'quote :ok)) (with-syntax [(js h)] #js< a >#)",
+        "(defun h (tag params body spans) (list 'quote :ok)) (with-syntax [(js h)] #js< a >#)",
     )
     .expect("the assembled form must compile");
     let error = run(&context, "outside", "#js< b >#")
@@ -161,7 +161,7 @@ fn a_compile_error_inside_the_frame_does_not_leak_it() {
     run(
         &context,
         "ok",
-        "(defun h [tag params body spans] (list 'quote :ok))",
+        "(defun h (tag params body spans) (list 'quote :ok))",
     )
     .expect("the handler must compile");
     // The body's compile error aborts between frame open and close; the
@@ -183,8 +183,8 @@ fn a_compile_error_inside_the_frame_does_not_leak_it() {
 #[test]
 fn several_tags_assemble_in_one_form() {
     let source = r#"
-(defun zjs-handler [tag params body spans] (list 'quote :js-ok))
-(defun zpy-handler [tag params body spans] (list 'quote :py-ok))
+(defun zjs-handler (tag params body spans) (list 'quote :js-ok))
+(defun zpy-handler (tag params body spans) (list 'quote :py-ok))
 (with-syntax [(js zjs-handler) (py zpy-handler)]
   (list #js< a ># #py< b >#))
 "#;
@@ -197,12 +197,12 @@ fn the_expansion_is_baked_into_compiled_functions() {
     // A raw block inside a fn body expands while the fn compiles; the
     // assembled code runs later with no handler involvement at all.
     let source = r#"
-(defun zjs-handler [tag params body spans]
+(defun zjs-handler (tag params body spans)
   (list 'fn params (list 'quote (list :made tag))))
 (def maker
   (with-syntax [(js zjs-handler)]
-    (fn [n] #js(x)< uses x >#)))
-(funcall (funcall maker 1) 1)
+    (fn (n) #js(x)< uses x >#)))
+(call (call maker 1) 1)
 "#;
     let value = run(&ctx(), "baked", source).expect("the fn body must compile under the frame");
     assert_eq!(format!("{value}"), "(:made :js)", "{value}");
@@ -281,7 +281,7 @@ fn the_reserved_heads_cannot_be_shadowed_by_user_macros() {
     let source = r#"
 (defmacro zio--syntax-frame [specs & body] (list 'quote :hijacked-frame))
 (defmacro %raw-block [& args] (list 'quote :hijacked-block))
-(defun h [tag params body spans] (list 'quote :ok))
+(defun h (tag params body spans) (list 'quote :ok))
 (with-syntax [(js h)] :ok)
 "#;
     let value = run(&ctx(), "reserved", source).expect("reserved heads stay reserved");

@@ -41,38 +41,38 @@ function buildProg(q, c, epsMilli, episodes, seed) {
 (def initq ${nestPut(q, (k) => `:${k}`)})   ; Q 状态(宿主回注,跨批持久)
 (def initc ${nestPut(c, (k) => `"${k}"`)})   ; 各臂拉动计数
 
-(defun lcg [s] (mod (+ (* s 1103515245) 12345) 2147483648))
+(defun lcg (s) (mod (+ (* s 1103515245) 12345) 2147483648))
 
 ;; ε-greedy 决策:贪婪臂 = Q 值 argmax
-(defun argmax [q i besti bestv s]
+(defun argmax (q i besti bestv s)
   (if (= i K)
     besti
-    (let* [v (get q (keyword (str "q" i)))
-           nb (if (> v bestv) i besti)
-           nv (if (> v bestv) v bestv)]
+    (let* ((v (get q (keyword (str "q" i))))
+           (nb (if (> v bestv) i besti))
+           (nv (if (> v bestv) v bestv)))
       (argmax q (+ i 1) nb nv (lcg s)))))
 
 ;; 单步:选臂 → 环境给奖励 → Q 增量更新
-(defun step [q c s n rewards]
+(defun step (q c s n rewards)
   (if (= n STEPS)
     {:q q :c c :r rewards}
-    (let* [s1 (lcg s)
-           s2 (lcg s1)
-           arm (if (< (mod s1 1000) EPS-MILLI) (mod s2 K) (argmax q 0 0 -1 s2))
-           qkey (keyword (str "q" arm))
-           mean (get arms qkey)
-           s3 (lcg s2)
-           reward (if (< (mod s3 1000) mean) 1 0)
-           n-i (get c (str "c" arm))
-           oldq (get q qkey)
-           newq (+ oldq (/ (- (* reward 1000) oldq) (+ n-i 1)))]
+    (let* ((s1 (lcg s))
+           (s2 (lcg s1))
+           (arm (if (< (mod s1 1000) EPS-MILLI) (mod s2 K) (argmax q 0 0 -1 s2)))
+           (qkey (keyword (str "q" arm)))
+           (mean (get arms qkey))
+           (s3 (lcg s2))
+           (reward (if (< (mod s3 1000) mean) 1 0))
+           (n-i (get c (str "c" arm)))
+           (oldq (get q qkey))
+           (newq (+ oldq (/ (- (* reward 1000) oldq) (+ n-i 1)))))
       (step (put q qkey newq) (put c (str "c" arm) (+ n-i 1)) (lcg s3) (+ n 1) (cons reward rewards)))))
 
 ;; 回合循环:Q/C 跨回合持续演化
-(defun run-ep [q c ep s acc]
+(defun run-ep (q c ep s acc)
   (if (= ep EPISODES)
     {:q q :c c :runs acc}
-    (let* [res (step q c (lcg (+ s ep)) 0 (list))]
+    (let* ((res (step q c (lcg (+ s ep)) 0 (list))))
       (run-ep (get res :q) (get res :c) (+ ep 1) (lcg s) (cons (get res :r) acc)))))
 
 (json-stringify (run-ep initq initc 0 ${seed} (list)))`;

@@ -47,12 +47,12 @@ fn sandbox_root() -> (PathBuf, PathBuf) {
 }
 
 fn run_cli(args: &[&str], cwd: &Path, home: &Path) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zio"));
     command.args(args).current_dir(cwd);
     command.env_remove("ZIO_PATH");
     command.env("ZIO_HOME", home);
     command.env("RUST_MIN_STACK", "134217728");
-    command.output().expect("run zio-cli")
+    command.output().expect("run zio")
 }
 
 fn run_ok(args: &[&str], cwd: &Path, home: &Path) -> String {
@@ -85,11 +85,11 @@ fn run_err(args: &[&str], cwd: &Path, home: &Path) -> String {
 /// The release source both rebuilds use: closures sharing one cell —
 /// the graph shape the runner must reproduce byte for byte.
 const RELEASE_SOURCE: &str = "\
-(defn make-counter [start]
+(defun make-counter (start)
   (let ((count (make-cell start)))
-    (fn [step] (cell-set! count (+ (cell-get count) step)) (cell-get count))))
+    (fn (step) (cell-set! count (+ (cell-get count) step)) (cell-get count))))
 (def shared (make-counter 40))
-(def root [shared (fn [] (funcall shared 2))])
+(def root [shared (fn () (call shared 2))])
 ";
 
 fn context() -> zio_core::context::EvalContext {
@@ -241,7 +241,7 @@ fn a_compatible_runner_restores_and_an_incompatible_one_refuses() {
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &ImageLimits::default()).expect("restore");
     ctx2.env.set("root".to_string(), roots[0].clone());
-    let out = zio_core::bootstrap::eval_source(&ctx2, "use.zio", "(funcall (get root 1))")
+    let out = zio_core::bootstrap::eval_source(&ctx2, "use.zio", "(call (get root 1))")
         .expect("call restored closure");
     assert_eq!(
         out,

@@ -4,7 +4,7 @@
 //! default; `values` is the sole explicit multiple-value producer —
 //! zero values / one value / many values are distinct, single-value
 //! contexts take the primary, `multiple-value-*` forms are the multiple
-//! contexts. Pinned on the three authoritative faces WITHOUT std.cl.
+//! contexts. Pinned on the AST, meta and VM faces.
 //!
 //! ABI notes (ADR-050 §2–§4): the value register is set by `values`
 //! delivery, cleared at function-call entry, consumed (and cleared) by
@@ -100,7 +100,7 @@ fn defun_can_return_multiple_values() {
 #[test]
 fn ordinary_functions_return_exactly_one_value() {
     faces_value(
-        "(do (defun f [x] x) (multiple-value-list (f :one)))",
+        "(do (defun f (x) x) (multiple-value-list (f :one)))",
         "(:one)",
     );
 }
@@ -155,7 +155,7 @@ fn multiple_value_call_passes_every_value_as_arguments() {
     );
     // The callee may itself return multiple values (concatenated).
     faces_value(
-        "(do (defun two [a b] (values a b)) (multiple-value-bind (x y) (multiple-value-call #'two (values 7 8)) (list x y)))",
+        "(do (defun two (a b) (values a b)) (multiple-value-bind (x y) (multiple-value-call #'two (values 7 8)) (list x y)))",
         "(7 8)",
     );
 }
@@ -199,12 +199,12 @@ fn conditional_tests_do_not_leak_values_into_the_selected_branch() {
 #[test]
 fn tail_calls_preserve_multiple_values() {
     faces_value(
-        "(do (defun inner [] (values :a :b)) (defun outer [] (inner)) (multiple-value-bind (x y) (outer) (list x y)))",
+        "(do (defun inner () (values :a :b)) (defun outer () (inner)) (multiple-value-bind (x y) (outer) (list x y)))",
         "(:a :b)",
     );
     // Deep tail chain: values survive the TCO handoff.
     faces_value(
-        "(do (defun hop [n] (if (= n 0) (values :end nil) (hop (- n 1)))) (multiple-value-bind (x y) (hop 1000) (list x y)))",
+        "(do (defun hop (n) (if (= n 0) (values :end nil) (hop (- n 1)))) (multiple-value-bind (x y) (hop 1000) (list x y)))",
         "(:end nil)",
     );
 }
@@ -215,7 +215,7 @@ fn dynamic_wind_cleanup_does_not_distort_values() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
         "mv-wind",
-        "(do (def log (make-cell [])) (multiple-value-bind (a b) (dynamic-wind (fn [] (cell-set! log (vector-conj (cell-get log) :before))) (fn [] (values 1 2)) (fn [] (cell-set! log (vector-conj (cell-get log) :after)))) (list a b (cell-get log))))",
+        "(do (def log (make-cell [])) (multiple-value-bind (a b) (dynamic-wind (fn () (cell-set! log (vector-conj (cell-get log) :before))) (fn () (values 1 2)) (fn () (cell-set! log (vector-conj (cell-get log) :after)))) (list a b (cell-get log))))",
     );
     assert!(r.error.is_none(), "vm wind×values failed: {:?}", r.error);
     assert!(
@@ -236,21 +236,21 @@ fn try_finally_cleanup_does_not_distort_values() {
     // window. The cleanup's OWN delivery (a different values vector)
     // must not overwrite the body's.
     faces_value(
-        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+        "(do (defun noise () (values :cleanup-a :cleanup-b)) \
          (multiple-value-list (try (values 1 2) (finally (noise)))))",
         "(1 2)",
     );
     // Zero values is a real delivery too: the empty vector must
     // survive the cleanup and stay distinct from one nil.
     faces_value(
-        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+        "(do (defun noise () (values :cleanup-a :cleanup-b)) \
          (multiple-value-list (try (values) (finally (noise)))))",
         "nil",
     );
     // The caught handler's value rides the cleanup frame as the pending
     // value — the body's values are gone by design once caught.
     faces_value(
-        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+        "(do (defun noise () (values :cleanup-a :cleanup-b)) \
          (multiple-value-list (try (error \"boom\") \
            (catch any (values :caught-a :caught-b)) \
            (finally (noise)))))",
@@ -259,7 +259,7 @@ fn try_finally_cleanup_does_not_distort_values() {
     // A cleanup that delivers values must not overwrite the body's
     // delivery — the body keeps its own vector.
     faces_value(
-        "(do (defn noise [] (values :cleanup-a :cleanup-b)) \
+        "(do (defun noise () (values :cleanup-a :cleanup-b)) \
          (multiple-value-list (try (values :body-a :body-b) (finally (noise)))))",
         "(:body-a :body-b)",
     );
@@ -274,9 +274,9 @@ fn funcall_and_apply_preserve_values_of_the_callee() {
     // meta_direct_calls_preserve_values below for what the meta face
     // pins instead.
     let probe_fn =
-        "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (funcall #'two) (list a b)))";
+        "(do (defun two () (values 1 2)) (multiple-value-bind (a b) (call #'two) (list a b)))";
     let probe_apply =
-        "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (apply #'two []) (list a b)))";
+        "(do (defun two () (values 1 2)) (multiple-value-bind (a b) (apply #'two []) (list a b)))";
     for (face, result) in faces(probe_fn).into_iter().filter(|(f, _)| *f != "meta") {
         let value = result.unwrap_or_else(|e| panic!("{face}: {probe_fn} failed: {e}"));
         assert!(format!("{value}").contains("(1 2)"), "{face}: {value}");
@@ -295,7 +295,7 @@ fn meta_direct_calls_preserve_values() {
     let r = interpreter::eval_source(
         &ctx,
         "mv-meta-direct",
-        "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (two) (list a b)))",
+        "(do (defun two () (values 1 2)) (multiple-value-bind (a b) (two) (list a b)))",
     );
     let value = r.unwrap_or_else(|e| panic!("meta direct call failed: {e}"));
     assert!(format!("{value}").contains("(1 2)"), "meta direct: {value}");
@@ -309,8 +309,8 @@ fn tail_position_funcall_and_apply_forward_the_register() {
     // TAIL position intact — the register is transparently forwarded,
     // on every face. The tail property is what the wrapper proves: the
     // wrapper body's last act IS the funcall/apply.
-    let probe_fn = "(do (defun two [] (values 1 2)) (defun tail-funcall [] (funcall #'two)) (multiple-value-bind (a b) (tail-funcall) (list a b)))";
-    let probe_apply = "(do (defun two [] (values 1 2)) (defun tail-apply [] (apply #'two [])) (multiple-value-bind (a b) (tail-apply) (list a b)))";
+    let probe_fn = "(do (defun two () (values 1 2)) (defun tail-funcall () (call #'two)) (multiple-value-bind (a b) (tail-funcall) (list a b)))";
+    let probe_apply = "(do (defun two () (values 1 2)) (defun tail-apply () (apply #'two [])) (multiple-value-bind (a b) (tail-apply) (list a b)))";
     for (probe, name) in [(probe_fn, "funcall"), (probe_apply, "apply")] {
         for (face, result) in faces(probe) {
             let value = result.unwrap_or_else(|e| panic!("{face}: {name} tail failed: {e}"));
@@ -327,7 +327,7 @@ fn non_tail_consumption_truncates_to_the_primary() {
     // ADR-066 decision 2: the truncation is an explicit clause. Operand
     // position and def value position take the primary; the secondary
     // values end there.
-    let probe_list = "(do (defun two [] (values 1 2)) (list (funcall #'two)))";
+    let probe_list = "(do (defun two () (values 1 2)) (list (call #'two)))";
     for (face, result) in faces(probe_list) {
         let value = result.unwrap_or_else(|e| panic!("{face}: operand truncation failed: {e}"));
         assert!(
@@ -335,7 +335,7 @@ fn non_tail_consumption_truncates_to_the_primary() {
             "{face}: non-tail operand must truncate to (1), got {value}"
         );
     }
-    let probe_def = "(do (defun two [] (values 1 2)) (def a (funcall #'two)) (+ 10 a))";
+    let probe_def = "(do (defun two () (values 1 2)) (def a (call #'two)) (+ 10 a))";
     for (face, result) in faces(probe_def) {
         let value = result.unwrap_or_else(|e| panic!("{face}: def truncation failed: {e}"));
         assert!(
@@ -357,7 +357,7 @@ fn non_tail_consumption_seals_the_register_for_exit_display() {
     // each face runs in its own eval→display sequence — no other face's
     // evaluation may intervene on the same thread.
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
-    let seal_probe = "(do (defun two [] (values 1 2)) (def a (funcall #'two)) a)";
+    let seal_probe = "(do (defun two () (values 1 2)) (def a (call #'two)) a)";
     let tail_probe = "(values 1 2)";
     // VM face: the compiler seals every non-mv consumption (MvSeal).
     {
@@ -416,7 +416,7 @@ fn non_tail_consumption_seals_the_register_for_exit_display() {
 fn head_position_operand_truncates_to_the_primary() {
     // ADR-066 decision 2: a multi-value delivery in OPERAND position of
     // the head is a single-value position — funcall sees the primary.
-    let probe = "(do (defun id [] 42) (funcall (values #'id :junk)))";
+    let probe = "(do (defun id () 42) (call (values #'id :junk)))";
     for (face, result) in faces(probe) {
         let value = result.unwrap_or_else(|e| panic!("{face}: head truncation failed: {e}"));
         assert!(
@@ -430,7 +430,7 @@ fn head_position_operand_truncates_to_the_primary() {
 fn values_survive_a_tail_combinator() {
     // ADR-066 contract list: a higher-order combinator whose final act
     // is a tail call keeps the producer's values end to end.
-    let probe = "(do (defn run-it [f] (funcall f)) (multiple-value-bind (a b) (run-it (fn [] (values 1 2))) (list a b)))";
+    let probe = "(do (defun run-it (f) (call f)) (multiple-value-bind (a b) (run-it (fn () (values 1 2))) (list a b)))";
     for (face, result) in faces(probe) {
         let value = result.unwrap_or_else(|e| panic!("{face}: combinator failed: {e}"));
         assert!(
@@ -467,7 +467,7 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
         // strict Lisp-2): `(resume v)` resumes in head position, and
         // taking the continuation as a first-class value — the only way
         // to hand it to `funcall` — goes through `#'resume`.
-        "(multiple-value-bind (a b) (handle (perform 'fetch) ('fetch () (funcall #'resume (values 1 2)))) (list a b))",
+        "(multiple-value-bind (a b) (handle (perform 'fetch) ('fetch () (call #'resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
     assert_eq!(
@@ -487,7 +487,7 @@ fn non_local_exits_do_not_preserve_values_typed_contract() {
     // one value, so the second binding is nil.
     let r = session.eval(
         "mv-cc",
-        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) (values 1 2))) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (funcall (cell-get k) :resumed)) (list (cell-get pass) a b))))",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (multiple-value-bind (a b) (call-cc (fn (cc) (cell-set! k cc) (values 1 2))) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (call (cell-get k) :resumed)) (list (cell-get pass) a b))))",
     );
     assert!(r.error.is_none(), "vm call-cc×values failed: {:?}", r.error);
     assert_eq!(
@@ -507,7 +507,7 @@ fn multi_value_reentry_via_multiple_value_call_delivers_the_full_set() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
         "mv-cc-mv",
-        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (multiple-value-call (cell-get k) (values 8 9))) nil)) (cell-get out))",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn (cc) (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (multiple-value-call (cell-get k) (values 8 9))) nil)) (cell-get out))",
     );
     assert!(
         r.error.is_none(),
@@ -529,7 +529,7 @@ fn plain_invoke_argument_position_truncates_per_adr066() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
         "mv-cc-trunc",
-        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (funcall (cell-get k) (values 8 9))) nil)) (cell-get out))",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn (cc) (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (call (cell-get k) (values 8 9))) nil)) (cell-get out))",
     );
     assert!(
         r.error.is_none(),
@@ -550,7 +550,7 @@ fn plain_invoke_argument_position_truncates_per_adr066() {
 #[test]
 fn values_head_call_works_everywhere() {
     faces_value(
-        "(defn three [] (values 1 2 3)) (multiple-value-list (three))",
+        "(defun three () (values 1 2 3)) (multiple-value-list (three))",
         "(1 2 3)",
     );
     faces_value(
@@ -562,7 +562,7 @@ fn values_head_call_works_everywhere() {
 #[test]
 fn multiple_value_bind_of_a_plain_call_takes_primary() {
     faces_value(
-        "(do (defun f [] 42) (multiple-value-bind (a b) (f) (list a b)))",
+        "(do (defun f () 42) (multiple-value-bind (a b) (f) (list a b)))",
         "(42 nil)",
     );
 }
@@ -604,11 +604,11 @@ fn a_barrier_refusal_leaves_no_dirty_values_register() {
     for (name, program) in [
         (
             "mv-barrier-plain",
-            "(do (def k (make-cell nil)) (sort (fn [a b] (cell-set! k (call-cc (fn [c] c))) true) [2 1]) (defn f [] (values 1 2)) (f) (funcall (cell-get k) :late))",
+            "(do (def k (make-cell nil)) (sort (fn (a b) (cell-set! k (call-cc (fn (c) c))) true) [2 1]) (defun f () (values 1 2)) (f) (call (cell-get k) :late))",
         ),
         (
             "mv-barrier-mv",
-            "(do (def k (make-cell nil)) (sort (fn [a b] (cell-set! k (call-cc (fn [c] c))) true) [2 1]) (multiple-value-call (cell-get k) (values 8 9)))",
+            "(do (def k (make-cell nil)) (sort (fn (a b) (cell-set! k (call-cc (fn (c) c))) true) [2 1]) (multiple-value-call (cell-get k) (values 8 9)))",
         ),
     ] {
         let r = session.eval(name, program);

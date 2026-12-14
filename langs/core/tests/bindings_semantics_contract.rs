@@ -9,10 +9,10 @@
 //!   sibling sees the outer binding or is a typed unbound error;
 //! - `let*` binds sequentially: each initializer sees the bindings
 //!   before it;
-//! - grouped sections `(let ((x 1) (y 2)) …)` are the primary shape; the
-//!   flat `[x 1 y 2]` vector and `(x 1 y 2)` list sections remain
-//!   permanent aliases;
-//! - destructuring patterns work in both shapes; pattern groups stay
+//! - paired sections `(let ((x 1) (y 2)) …)` are the ONLY `let`/`let*`
+//!   shape (ADR-096 S5); the flat `[x 1 y 2]` vector and `(x 1 y 2)`
+//!   list sections are retired and refused, never re-interpreted;
+//! - destructuring patterns ride the paired name slot; pattern groups stay
 //!   independent (a pattern's extraction cannot see another group's
 //!   bindings), while a pattern's own extraction chain is sequential;
 //! - closures created by an initializer capture the OUTER environment, so
@@ -73,12 +73,16 @@ fn assert_faces_error(ctx: &EvalContext, src: &str, needle: &str) {
 fn let_binds_in_parallel_seeing_the_outer_binding() {
     let (ctx, _io) = context();
     bootstrap::eval_source(&ctx, "probe", "(def x 99)").unwrap();
-    // The primary grouped shape; `y`'s initializer sees the OUTER x.
-    // (Intentional sibling references — the codemod must not touch these.)
+    // The paired section is the only shape; `y`'s initializer sees the
+    // OUTER x (intentional sibling reference — do not "fix" it).
     assert_faces_value(&ctx, "(let ((x 1) (y x)) y)", "99");
-    // Flat aliases agree.
-    assert_faces_value(&ctx, "(let [x 1 y x] y)", "99");
-    assert_faces_value(&ctx, "(let (x 1 y x) y)", "99");
+    // The retired flat sections are typed refusals, not aliases.
+    assert_faces_error(
+        &ctx,
+        "(let [x 1 y x] y)",
+        "bindings must be a list of (name init) pairs",
+    );
+    assert_faces_error(&ctx, "(let (x 1 y x) y)", "binding pairs must be lists");
     // A sibling reference with no outer binding is a typed miss.
     assert_faces_error(
         &ctx,
@@ -92,7 +96,7 @@ fn let_star_binds_sequentially() {
     let (ctx, _io) = context();
     bootstrap::eval_source(&ctx, "probe", "(def x 99)").unwrap();
     assert_faces_value(&ctx, "(let* ((x 1) (y x)) y)", "1");
-    assert_faces_value(&ctx, "(let* [x 1 y x] y)", "1");
+    assert_faces_value(&ctx, "(let* ((x 1) (y x)) y)", "1");
     assert_faces_value(&ctx, "(let* ((y x)) y)", "99");
 }
 
@@ -102,36 +106,46 @@ fn grouped_shape_is_the_primary_surface() {
     assert_faces_value(&ctx, "(let ((x 1) (y 2)) (+ x y))", "3");
     // Multi-form body: implicit progn.
     assert_faces_value(&ctx, "(let ((a 1)) 8 (+ a 1))", "2");
-    // Empty grouped and flat sections bind nothing.
+    // An empty paired section binds nothing; the empty flat vector is the
+    // retired shape and stays a typed refusal.
     assert_faces_value(&ctx, "(let () 7)", "7");
-    assert_faces_value(&ctx, "(let [] 7)", "7");
     assert_faces_value(&ctx, "(let* () 7)", "7");
+    assert_faces_error(
+        &ctx,
+        "(let [] 7)",
+        "bindings must be a list of (name init) pairs",
+    );
 }
 
 #[test]
 fn grouped_sections_validate_their_members() {
     let (ctx, _io) = context();
-    // A grouped pair must be a two-element list.
+    // A paired-section member must be a two-element list.
     assert_faces_error(
         &ctx,
         "(let ((x 1) (y)) y)",
-        "grouped binding pair must be (name init)",
+        "binding pair must be (name init)",
     );
+    assert_faces_error(&ctx, "(let ((x 1) [y 2]) y)", "binding pairs must be lists");
+    // A non-symbol, non-pattern name slot is rejected before evaluation.
+    assert_faces_error(&ctx, "(let ((5 x)) x)", "binding name must be a symbol");
+    // The retired flat vector is refused as a section shape, never read.
     assert_faces_error(
         &ctx,
-        "(let ((x 1) [y 2]) y)",
-        "grouped binding pairs must be lists",
+        "(let [5 x] x)",
+        "bindings must be a list of (name init) pairs",
     );
-    // A non-symbol, non-pattern name slot is rejected before evaluation.
-    assert_faces_error(&ctx, "(let [5 x] x)", "binding name must be a symbol");
-    assert_faces_error(&ctx, "(let ((5 x)) x)", "binding name must be a symbol");
 }
 
 #[test]
-fn destructuring_patterns_work_in_both_shapes() {
+fn destructuring_patterns_ride_the_paired_section() {
     let (ctx, _io) = context();
     assert_faces_value(&ctx, "(let (([a b] [1 2])) (+ a b))", "3");
-    assert_faces_value(&ctx, "(let [[a b] [1 2]] (+ a b))", "3");
+    assert_faces_error(
+        &ctx,
+        "(let [[a b] [1 2]] (+ a b))",
+        "bindings must be a list of (name init) pairs",
+    );
     assert_faces_value(&ctx, "(let ((n 2) ([a b] [1 2])) (+ n a b))", "5");
     assert_faces_value(&ctx, "(let (({:keys [k]} {:k 7})) k)", "7");
     // Pattern groups are independent: group 2 cannot see group 1's names.
@@ -153,25 +167,25 @@ fn initializer_closures_capture_the_outer_environment() {
     // value-slot function value never feeds a bare head call.
     assert_faces_error(
         &ctx,
-        "(let ((n 1) (f (fn [] n))) (funcall f))",
+        "(let ((n 1) (f (fn () n))) (call f))",
         "symbol not found: n",
     );
     // let* gives the closure the sequential binding.
-    assert_faces_value(&ctx, "(let* ((n 1) (f (fn [] n))) (funcall f))", "1");
+    assert_faces_value(&ctx, "(let* ((n 1) (f (fn () n))) (call f))", "1");
     // A closure created in the BODY captures the let binding; closures
     // in an initializer cannot share a sibling (parallel scope) — that
     // pattern is let*'s.
     assert_faces_value(
         &ctx,
-        "(let* ((c 0) (bump (fn [] (set! c (+ c 1)) c))) [(funcall bump) (funcall bump) (funcall bump)])",
+        "(let* ((c 0) (bump (fn () (set! c (+ c 1)) c))) [(call bump) (call bump) (call bump)])",
         "[1 2 3]",
     );
     // Two derivations make independent bindings.
     assert_faces_value(
         &ctx,
-        "(def mk (fn [] (let ((c 0)) (fn [] (set! c (+ c 1)) c)))) \
-         (def f1 (funcall mk)) (def f2 (funcall mk)) \
-         [(funcall f1) (funcall f2) (funcall f1) (funcall f2)]",
+        "(def mk (fn () (let ((c 0)) (fn () (set! c (+ c 1)) c)))) \
+         (def f1 (call mk)) (def f2 (call mk)) \
+         [(call f1) (call f2) (call f1) (call f2)]",
         "[1 1 2 2]",
     );
 }
@@ -219,5 +233,5 @@ fn sibling_dependency_requires_let_star_in_the_generated_wraps() {
         "(1 (2 3))",
     );
     // Pattern-param wraps chain temps the same way.
-    assert_faces_value(&ctx, "((fn [[a b] r] (list a b r)) [1 2] 9)", "(1 2 9)");
+    assert_faces_value(&ctx, "((fn ([a b] r) (list a b r)) [1 2] 9)", "(1 2 9)");
 }

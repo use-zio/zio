@@ -6,11 +6,15 @@
 #   tools/build.sh core [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #   tools/build.sh mcp  [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #   tools/build.sh lsp  -o OUTPUT  [--profile debug|release] [--target TRIPLE]
+#   tools/build.sh c-embed [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #
 # core is the language CLI (`zio`), mcp the Rust MCP server. lsp is the
-# language server: the bootstrap CLI (zio-cli) compiles apps/lsp/main.zio
+# language server: the bootstrap CLI (zio) compiles apps/lsp/main.zio
 # to .zioc and bundles the payload into a copy of itself. No Rust
 # zio-lsp crate is built or shipped here.
+#
+# c-embed builds the versioned C embedding SDK library only (ADR-094); its
+# header and manifest are staged by tools/package.sh.
 #
 # OUTPUT is the file the built artifact is written to; a directory, or a
 # path ending in `/`, receives the installed name instead. Without -o the
@@ -30,7 +34,7 @@ die() {
 }
 
 usage() {
-  sed -n '4,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '5,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 PROFILE="debug"
@@ -51,11 +55,12 @@ esac
 shift
 
 case "$COMPONENT" in
-  core) PACKAGE="zio-cli"; BINARY="zio" ;;
+  core) PACKAGE="zio-lang"; BINARY="zio" ;;
   mcp)  PACKAGE="zio-mcp"; BINARY="zio-mcp" ;;
-  lsp)  PACKAGE="zio-cli"; BINARY="zio-lsp" ;;
+  lsp)  PACKAGE="zio-lang"; BINARY="zio-lsp" ;;
+  c-embed) PACKAGE="zio-c-embed"; BINARY="libzio_embed.a" ;;
   *)
-    die "unknown component '$COMPONENT' (expected core, lsp or mcp)"
+    die "unknown component '$COMPONENT' (expected core, lsp, mcp or c-embed)"
     ;;
 esac
 
@@ -104,8 +109,8 @@ case "$PROFILE" in
 esac
 
 case "$TRIPLE" in
-  *windows*) EXE=".exe" ;;
-  *) EXE="" ;;
+  *windows*) EXE=".exe"; STATICLIB="zio_embed.lib" ;;
+  *) EXE=""; STATICLIB="libzio_embed.a" ;;
 esac
 
 # Resolve -o to the file to write: a directory (or a trailing slash)
@@ -148,7 +153,7 @@ if [ "$COMPONENT" = "lsp" ]; then
   if [ -z "$OUTPUT" ]; then
     die "lsp requires -o OUTPUT"
   fi
-  bootstrap="$BIN/zio-cli$EXE"
+  bootstrap="$BIN/zio$EXE"
   if [ ! -f "$bootstrap" ]; then
     die "missing bootstrap binary $bootstrap"
   fi
@@ -164,15 +169,32 @@ if [ "$COMPONENT" = "lsp" ]; then
   "$bootstrap" compile "$source_file" -o "$zioc"
   "$bootstrap" build "$zioc" --target native -o "$dest"
   echo "==> $dest"
+elif [ "$COMPONENT" = "c-embed" ]; then
+  src="$BIN/$STATICLIB"
+  if [ -n "$OUTPUT" ]; then
+    if [ ! -f "$src" ]; then
+      die "missing library $src"
+    fi
+    dest="$(resolve_output "$STATICLIB")"
+    mkdir -p "$(dirname "$dest")"
+    install -m 0644 "$src" "$dest"
+    echo "==> $dest"
+  else
+    echo "==> $src"
+  fi
 else
-  src="$BIN/$PACKAGE$EXE"
+  # cargo names the artifact after the bin target, not the package: the
+  # core package's bin is `zio`.
+  src="$BIN/$BINARY$EXE"
   if [ -n "$OUTPUT" ]; then
     if [ ! -f "$src" ]; then
       die "missing binary $src"
     fi
     dest="$(resolve_output "$BINARY$EXE")"
     mkdir -p "$(dirname "$dest")"
-    install -m 0755 "$src" "$dest"
+    # core's cargo artifact and its installed name are both `zio`: a
+    # copy onto itself would make `install` fail on the same-file check.
+    [ "$src" -ef "$dest" ] || install -m 0755 "$src" "$dest"
     echo "==> $dest"
   else
     echo "==> $src"

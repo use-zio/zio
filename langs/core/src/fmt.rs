@@ -225,8 +225,8 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
                 }
             }
             '#' => match chars.get(index + 1) {
-                // `#{` opens a set literal, `#(` a vector literal; both
-                // are printed as written (ADR-034 dispatch whitelist).
+                // `#{` opens an object construction and `#(` a set
+                // literal (ADR-097); both print as written.
                 Some('{') => ("#{".to_string(), index + 2),
                 Some('(') => ("#(".to_string(), index + 2),
                 // `#\c` is a char literal: one token, so the printer
@@ -620,26 +620,30 @@ impl Printer {
     /// The broken layout: the opener is followed by its children in
     /// fill order — each child is appended to the current line while it
     /// fits, and the line wraps at the child indent when it does not.
-    /// That keeps a signature on the opener line (`(defn name [args]`
+    /// That keeps a signature on the opener line (`(defun name (args)`
     /// …) and gives every wrapped line the same indentation, instead of
     /// a ragged one-form-per-line column.
     fn compound(&mut self, open: &str, close: &str, children: &[Node], indent: usize) {
         self.push(open);
         let child_indent = indent + INDENT;
-        // Map entries print as `:key value` on one line, so a key and
-        // its value are placed together.
-        let paired = open == "{";
+        // Map and object-construction entries print as `:key value` on
+        // one line, so a key and its value are placed together. `#{…}`'s
+        // first child is the class name and stands on its own; its
+        // key/value pairs start after it.
+        let pair_start = paired_from(open);
         let mut force_wrap = false;
         let mut index = 0usize;
         let mut first = true;
         while index < children.len() {
             let child = &children[index];
-            // A map's key and its value are placed together even when
-            // the value carries a trailing comment: splitting the pair
+            // A key and its value are placed together even when the
+            // value carries a trailing comment: splitting the pair
             // across a line break separates a key from its value, which
             // reads as two unrelated values.
+            let is_key =
+                pair_start.is_some_and(|start| index >= start && (index - start).is_multiple_of(2));
             let mut value: Option<&Node> = None;
-            if paired
+            if is_key
                 && index + 1 < children.len()
                 && !matches!(children[index + 1].kind, Kind::Comment { .. })
             {
@@ -674,7 +678,7 @@ impl Printer {
             index += 1;
         }
         // A compound that closes a form stays on that form's last line
-        // — `(defn f [x]\n  (body)\n)` would read as two forms — but a
+        // — `(defun f (x)\n  (body)\n)` would read as two forms — but a
         // plain atom's closer takes a line of its own, and a trailing
         // comment always owns the end of its line.
         let hug = children.last().is_some_and(|last| {
@@ -718,10 +722,20 @@ fn forbids_inline(node: &Node) -> bool {
     }
 }
 
+/// Where a compound's `:key value` pairing starts: map entries pair from
+/// the first child, object-construction entries after the class name.
+fn paired_from(open: &str) -> Option<usize> {
+    match open {
+        "{" => Some(0),
+        "#{" => Some(1),
+        _ => None,
+    }
+}
+
 /// Render a form with no comments of its own on one line.
 fn inline_render(open: &str, children: &[Node], close: &str) -> Option<String> {
     let mut text = String::from(open);
-    let paired = open == "{";
+    let pair_start = paired_from(open);
     let mut index = 0usize;
     let mut wrote = false;
     while index < children.len() {
@@ -734,8 +748,10 @@ fn inline_render(open: &str, children: &[Node], close: &str) -> Option<String> {
         }
         text.push_str(&inline_node(child));
         wrote = true;
+        let is_key =
+            pair_start.is_some_and(|start| index >= start && (index - start).is_multiple_of(2));
         index += 1;
-        if paired {
+        if is_key {
             if let Some(value) = children.get(index) {
                 if !matches!(value.kind, Kind::Comment { .. }) {
                     text.push(' ');
@@ -962,11 +978,11 @@ mod tests {
 
     #[test]
     fn long_forms_break_one_child_per_line() {
-        let source = "(defn long-name [argument-one argument-two argument-three] (+ argument-one argument-two argument-three))";
+        let source = "(defun long-name (argument-one argument-two argument-three) (+ argument-one argument-two argument-three))";
         let formatted = format_source(source).unwrap();
         assert_eq!(
             formatted,
-            "(defn long-name [argument-one argument-two argument-three]\n  (+ argument-one argument-two argument-three))\n"
+            "(defun long-name (argument-one argument-two argument-three)\n  (+ argument-one argument-two argument-three))\n"
         );
         // Idempotent: a second pass changes nothing.
         assert_eq!(format_source(&formatted).unwrap(), formatted);
@@ -1024,10 +1040,25 @@ mod tests {
     }
 
     #[test]
-    fn sets_and_chars_are_printed_as_written() {
-        assert_eq!(format_source("#{a b c}").unwrap(), "#{a b c}\n");
+    fn sets_constructions_and_chars_are_printed_as_written() {
+        assert_eq!(format_source("#(a b c)").unwrap(), "#(a b c)\n");
+        assert_eq!(
+            format_source("#{Point :x 1 :y 2}").unwrap(),
+            "#{Point :x 1 :y 2}\n"
+        );
         assert_eq!(format_source(r#""a string""#).unwrap(), "\"a string\"\n");
         assert_eq!(format_source(r#""tab\there""#).unwrap(), "\"tab\\there\"\n");
+    }
+
+    #[test]
+    fn construction_entries_keep_their_pairs_when_broken() {
+        // The class name leads the construction; every `:key value` pair
+        // after it stays on one line, exactly like a map entry.
+        let source = "#{Point :alpha-one 11 :bravo-two 22 :charlie-three 33 :delta-four 44 :echo-five 55 :foxtrot-six 66}";
+        let formatted = format_source(source).unwrap();
+        assert!(formatted.starts_with("#{Point "), "{formatted}");
+        assert!(formatted.contains(":foxtrot-six 66"), "{formatted}");
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
     }
 
     #[test]

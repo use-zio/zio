@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn zio() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    Command::new(env!("CARGO_BIN_EXE_zio"))
 }
 
 fn run(args: &[&str], input: Option<&str>) -> Output {
@@ -44,11 +44,11 @@ fn scratch(name: &str) -> PathBuf {
 
 #[test]
 fn fmt_on_stdin_formats_and_is_idempotent() {
-    let source = "(defn   add [a b]\n   (+ a b))\n";
+    let source = "(defun   add (a b)\n   (+ a b))\n";
     let once = run(&["fmt"], Some(source));
     assert!(once.status.success(), "{:?}", once.status);
     let formatted = stdout(&once);
-    assert_eq!(formatted, "(defn add [a b] (+ a b))\n");
+    assert_eq!(formatted, "(defun add (a b) (+ a b))\n");
 
     // A second pass over the formatted source is a no-op: the layout is
     // a fixed point, which is what makes `--check` trustworthy.
@@ -59,7 +59,7 @@ fn fmt_on_stdin_formats_and_is_idempotent() {
 
 #[test]
 fn fmt_check_reports_unformatted_and_exits_nonzero() {
-    let source = "(defn   add [a b]\n   (+ a b))\n";
+    let source = "(defun   add (a b)\n   (+ a b))\n";
     let unformatted = run(&["fmt", "--check"], Some(source));
     assert!(
         !unformatted.status.success(),
@@ -71,7 +71,7 @@ fn fmt_check_reports_unformatted_and_exits_nonzero() {
         stdout(&unformatted)
     );
 
-    let formatted = "(defn add [a b] (+ a b))\n";
+    let formatted = "(defun add (a b) (+ a b))\n";
     let clean = run(&["fmt", "--check"], Some(formatted));
     assert!(
         clean.status.success(),
@@ -83,12 +83,12 @@ fn fmt_check_reports_unformatted_and_exits_nonzero() {
 #[test]
 fn fmt_write_rewrites_only_files_that_change() {
     let path = scratch("write.zio");
-    std::fs::write(&path, "(defn   add [a b]\n   (+ a b))\n").expect("write fixture");
+    std::fs::write(&path, "(defun   add (a b)\n   (+ a b))\n").expect("write fixture");
     let written = run(&["fmt", "--write", path.to_str().unwrap()], None);
     assert!(written.status.success(), "{:?}", written.status);
     assert_eq!(
         std::fs::read_to_string(&path).expect("read back"),
-        "(defn add [a b] (+ a b))\n"
+        "(defun add (a b) (+ a b))\n"
     );
 
     // A file already formatted is not rewritten, and says nothing.

@@ -95,7 +95,9 @@ pub trait IoHost: Send + Sync {
 
     /// Metadata for `path` (ADR-091 `FSStat`).
     fn stat_path(&self, _path: &str) -> Result<EntryMeta, EvalError> {
-        Err(EvalError::custom("host does not grant file metadata"))
+        Err(EvalError::custom(
+            "capability-denied: host does not grant file metadata",
+        ))
     }
 
     /// Direct child entry names of the directory `path`, sorted
@@ -126,6 +128,334 @@ pub trait IoHost: Send + Sync {
     fn write_file_bytes_atomic(&self, _path: &str, _data: &[u8]) -> Result<(), EvalError> {
         Err(EvalError::custom("host does not grant atomic file write"))
     }
+}
+
+// ── ADR-091 §3.3 / ADR-092 L1: the asynchronous FS backend ──────────
+//
+// A host that can offload `FSOpen` to its own bounded blocking pool
+// installs one of these on the evaluation context. The VM thread alone
+// decides an outcome: it submits under a VM-minted request identity
+// BEFORE the perform point parks, wakes on the backend's signaled
+// completion, and either delivers the raw result at the suspension
+// point or explicitly disposes it (an opened stream is closed) when no
+// live wait can receive it. Nothing here carries a Zio value, a GC
+// handle or a continuation across threads: `HostStream` is `Send +
+// Sync`, and a failure is a typed class plus a message — `EvalError`
+// is not `Send`.
+
+/// One finished asynchronous open — pure host data.
+pub enum HostOpenOutcome {
+    /// The authority-checked stream, ready to be bound to a handle, with
+    /// the exact path the request named — the public `FileStream` records
+    /// it, so no VM-side request registry is needed to reconstruct it.
+    Opened {
+        path: String,
+        stream: Arc<dyn HostStream>,
+    },
+    /// A typed refusal. `class` is the error-class prefix the substrate
+    /// already emits (`artifact-unavailable`, `already-exists`,
+    /// `capability-denied`, `invalid-input`, `backend-failed`, …); the
+    /// VM thread rebuilds the typed error from it.
+    Failed {
+        class: &'static str,
+        message: String,
+    },
+}
+
+/// The host's asynchronous FS backend (ADR-091 §3.3, ADR-092 L1).
+///
+/// Implementations own their worker threads and their completion
+/// channel. The VM thread calls [`AsyncFsHost::submit_open`] at the
+/// perform point (a refusal there must not park), then waits on
+/// [`AsyncFsHost::wait`] — a signaled wait, never a busy poll — and
+/// drains [`AsyncFsHost::poll`].
+pub trait AsyncFsHost: Send + Sync {
+    /// Submit one open for `owner` (the scheduling instance the request
+    /// belongs to). `request` is the VM-minted identity the completion
+    /// must carry back. A refusal is synchronous and is reported at the
+    /// suspension point: the fiber does NOT park.
+    fn submit_open(
+        &self,
+        owner: u64,
+        request: u64,
+        path: &str,
+        mode: OpenMode,
+    ) -> Result<(), EvalError>;
+
+    /// Take every finished request of `owner`, oldest first.
+    fn poll(&self, owner: u64) -> Vec<(u64, HostOpenOutcome)>;
+
+    /// Whether `owner` still owns unfinished work.
+    fn has_pending(&self, owner: u64) -> bool;
+
+    /// Block until a completion for `owner` arrives or `timeout`
+    /// elapses. Signaled by the backend's completion, so the timeout is
+    /// a deadline bound, not a poll interval.
+    fn wait(&self, owner: u64, timeout: std::time::Duration);
+
+    /// Request identities of `owner` whose deadline passed. The VM
+    /// thread cancels those waits; a kernel operation already running is
+    /// not interruptible, so its late result is disposed instead.
+    fn poll_expired(&self, _owner: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Drop every pending request of `owner` that is NOT in `live` — the
+    /// VM thread reconciling after a cancellation that never reached the
+    /// backend (a scope cancel harvesting a parked fiber). The worker
+    /// still publishes the late result; the VM thread disposes it.
+    fn reconcile(&self, _owner: u64, _live: &[u64]) {}
+
+    fn set_wake(&self, _wake: Arc<IoWake>) -> bool {
+        false
+    }
+}
+
+/// A scheduler can sleep on one signal when it has work in multiple backends.
+#[derive(Default)]
+pub struct IoWake {
+    generation: parking_lot::Mutex<u64>,
+    changed: parking_lot::Condvar,
+}
+
+impl IoWake {
+    pub fn notify(&self) {
+        let mut generation = self.generation.lock();
+        *generation = generation.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn checkpoint(&self) -> u64 {
+        *self.generation.lock()
+    }
+
+    pub(crate) fn wait(&self, checkpoint: u64, timeout: std::time::Duration) {
+        let mut generation = self.generation.lock();
+        if *generation == checkpoint {
+            self.changed.wait_for(&mut generation, timeout);
+        }
+    }
+}
+
+/// How a [`NetRequest::TlsUpgrade`] is performed.
+///
+/// `roots`, `certificate` and `private_key` are PEM bytes. `roots:
+/// None` selects the compiled-in Mozilla trust anchors
+/// (`webpki-roots`); a `Some` value is the ONLY trust the handshake
+/// accepts — there is no insecure switch.
+#[derive(Debug)]
+pub enum TlsMode {
+    /// Verify the peer's chain and host name. The name is a DNS name or
+    /// an IP literal, checked exactly as written.
+    Client {
+        server_name: String,
+        roots: Option<Vec<u8>>,
+    },
+    /// Present `certificate` (a PEM chain) with `private_key` (PEM,
+    /// PKCS#8 / PKCS#1 / SEC1).
+    Server {
+        certificate: Vec<u8>,
+        private_key: Vec<u8>,
+    },
+}
+
+/// TCP requests carry host data only. Authentication of opaque stream
+/// handles and reconstruction of language values stay on the VM thread.
+#[derive(Debug)]
+pub enum NetRequest {
+    Connect {
+        target: std::net::SocketAddr,
+    },
+    /// Dial a NAMED endpoint. The host resolves the name once and
+    /// checks every resolved candidate against the same endpoint
+    /// policy on its own, then dials one granted candidate by its
+    /// exact address.
+    ConnectHost {
+        host: String,
+        port: u16,
+    },
+    Listen {
+        bind: std::net::SocketAddr,
+    },
+    Accept {
+        listener: u64,
+    },
+    Read {
+        socket: u64,
+        max: usize,
+    },
+    Write {
+        socket: u64,
+        bytes: Vec<u8>,
+    },
+    /// Upgrade an already-authorized TCP socket IN PLACE (ADR-091
+    /// `upgrade-tls`). The socket keeps its id; every later read and
+    /// write on that id speaks TLS. A refused or cancelled handshake
+    /// leaves the id gone — every later operation is `stream-closed`.
+    TlsUpgrade {
+        socket: u64,
+        mode: TlsMode,
+    },
+    CloseSocket {
+        socket: u64,
+    },
+    CloseListener {
+        listener: u64,
+    },
+}
+
+#[derive(Debug)]
+pub enum NetOutcome {
+    Connected {
+        socket: u64,
+        peer: std::net::SocketAddr,
+    },
+    Listening {
+        listener: u64,
+        bound: std::net::SocketAddr,
+    },
+    Accepted {
+        socket: u64,
+        peer: std::net::SocketAddr,
+    },
+    /// The same socket id, now TLS.
+    Upgraded {
+        socket: u64,
+        peer: std::net::SocketAddr,
+    },
+    Read(TcpRead),
+    Written(usize),
+    Closed,
+    Failed(HostFailure),
+}
+
+#[derive(Debug)]
+pub enum TcpRead {
+    Bytes(Vec<u8>),
+    Eof,
+    Timeout,
+}
+
+#[derive(Debug)]
+pub struct HostFailure {
+    pub class: &'static str,
+    pub message: String,
+}
+
+/// The launcher's TCP reactor. Request IDs and scheduler owner IDs are
+/// minted by the VM. The reactor owns address authority and descriptors.
+pub trait AsyncNetHost: Send + Sync {
+    fn submit(
+        &self,
+        owner: u64,
+        request: u64,
+        operation: NetRequest,
+        deadline: std::time::Instant,
+    ) -> Result<(), EvalError>;
+    fn poll(&self, owner: u64) -> Vec<(u64, NetOutcome)>;
+    fn has_pending(&self, owner: u64) -> bool;
+    fn wait(&self, owner: u64, timeout: std::time::Duration);
+    fn poll_expired(&self, owner: u64) -> Vec<u64>;
+    fn reconcile(&self, owner: u64, live: &[u64]);
+    fn set_wake(&self, _wake: Arc<IoWake>) -> bool {
+        false
+    }
+    /// Release a descriptor even when the submission queue is full.
+    fn close_socket(&self, socket: u64);
+    fn close_listener(&self, listener: u64);
+}
+
+#[derive(Clone, Copy)]
+pub enum TcpHandle {
+    Socket(u64),
+    Listener(u64),
+}
+
+// ── ADR-091 §3.3 / ADR-092 L0: the asynchronous process lane ───────
+//
+// The same shape as the TCP reactor, for authorized children: the VM
+// thread submits under a VM-minted request identity before the perform
+// point parks, the host's process thread does the blocking call, and
+// the completion comes back as pure data. No Zio value, GC handle or
+// continuation crosses threads.
+
+/// One request of the process lane. `Spawn` carries the launcher's
+/// config map exactly as the old `host/process-start` face did; the
+/// backend owns authorization and the jail discipline.
+#[derive(Debug)]
+pub enum ProcRequest {
+    Spawn { config: serde_json::Value },
+    ReadStdout { process: u64, max: usize },
+    ReadStderr { process: u64, max: usize },
+    WriteStdin { process: u64, bytes: Vec<u8> },
+    CloseStdin { process: u64 },
+    Wait { process: u64 },
+    Kill { process: u64 },
+}
+
+/// The grace between a `ProcWait`'s own nil completion and the VM's
+/// expiry check. RLIMIT-style deadlines are compared on both sides, so
+/// the request is booked this much later than the wait it carries: the
+/// backend's `WaitTimedOut` publishes first and becomes nil, instead of
+/// racing the VM's expiry into a typed timeout error.
+pub const PROC_WAIT_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[derive(Debug)]
+pub enum ProcRead {
+    Bytes(Vec<u8>),
+    Eof,
+    Timeout,
+}
+
+#[derive(Debug)]
+pub enum ProcOutcome {
+    Spawned {
+        process: u64,
+        pid: u32,
+    },
+    Read(ProcRead),
+    Written(usize),
+    StdinClosed,
+    Exited {
+        success: bool,
+        code: Option<i32>,
+        signal: Option<i32>,
+        stderr_tail: Vec<u8>,
+    },
+    Killed {
+        success: bool,
+        code: Option<i32>,
+        signal: Option<i32>,
+        stderr_tail: Vec<u8>,
+    },
+    /// The `process-wait` deadline passed with the child still running:
+    /// the language-level wait returns nil, distinct from an exit.
+    WaitTimedOut,
+    Closed,
+    Failed(HostFailure),
+}
+
+/// The launcher's process backend. Request and scheduler owner IDs are
+/// minted by the VM; the backend owns process authority and reaping.
+pub trait AsyncProcHost: Send + Sync {
+    fn submit(
+        &self,
+        owner: u64,
+        request: u64,
+        operation: ProcRequest,
+        deadline: std::time::Instant,
+    ) -> Result<(), EvalError>;
+    fn poll(&self, owner: u64) -> Vec<(u64, ProcOutcome)>;
+    fn has_pending(&self, owner: u64) -> bool;
+    fn wait(&self, owner: u64, timeout: std::time::Duration);
+    fn poll_expired(&self, owner: u64) -> Vec<u64>;
+    fn reconcile(&self, owner: u64, live: &[u64]);
+    fn set_wake(&self, _wake: Arc<IoWake>) -> bool {
+        false
+    }
+    /// Kill and reap one process even when its command queue is busy.
+    /// Idempotent; an unknown id is a no-op.
+    fn close_process(&self, process: u64);
 }
 
 /// Standard I/O host using std::io stdout/stdin and the real filesystem.
@@ -932,12 +1262,34 @@ pub trait HostStream: Send + Sync {
     fn write(&self, bytes: &[u8]) -> Result<u64, EvalError>;
     /// ADR-091 `StreamFlush`.
     fn flush(&self) -> Result<(), EvalError>;
+    /// Read under a caller deadline where the stream has one (the TCP
+    /// reactor); every other stream ignores it (ADR-091 `StreamRead`).
+    fn read_within(
+        &self,
+        max_bytes: usize,
+        _timeout: Option<std::time::Duration>,
+    ) -> Result<Vec<u8>, EvalError> {
+        self.read(max_bytes)
+    }
+    /// Write under a caller deadline where the stream has one (the TCP
+    /// reactor); every other stream ignores it (ADR-091 `StreamWrite`).
+    fn write_within(
+        &self,
+        bytes: &[u8],
+        _timeout: Option<std::time::Duration>,
+    ) -> Result<u64, EvalError> {
+        self.write(bytes)
+    }
     /// Reposition; returns the new absolute offset (ADR-091
     /// `StreamSeek`).
     fn seek(&self, pos: StreamPos) -> Result<u64, EvalError>;
     /// Close exactly once; idempotent (ADR-091 `StreamClose`).
     fn close(&self) -> Result<(), EvalError>;
     fn is_closed(&self) -> bool;
+    /// The reactor token of a TCP resource already authorized by this stream.
+    fn tcp_handle(&self) -> Option<(TcpHandle, &Arc<dyn AsyncNetHost>)> {
+        None
+    }
 }
 
 // ── BufferStream: the FS face of the in-memory table ────────────────

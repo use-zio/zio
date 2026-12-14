@@ -1,6 +1,7 @@
 //! Phase 1 pure Lisp-2 contracts (ADR-087).
 
 use zio_core::bootstrap::{self, ModuleRoots};
+use zio_core::bytecode;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
 
@@ -28,7 +29,7 @@ fn assert_both(src: &str, expected: &str) {
 #[test]
 fn lexical_values_do_not_shadow_function_heads() {
     assert_both(
-        "(let [list 42] (list 1 2))",
+        "(let ((list 42)) (list 1 2))",
         "List([Integer(1), Integer(2)], None)",
     );
 }
@@ -51,7 +52,7 @@ fn higher_order_arguments_require_function_values() {
 #[test]
 fn defn_and_defgeneric_install_function_slot_bindings() {
     assert_both(
-        "(defn inc-one [x] (+ x 1)) (funcall #'inc-one 4)",
+        "(defun inc-one (x) (+ x 1)) (call #'inc-one 4)",
         "Integer(5)",
     );
     assert_both(
@@ -62,7 +63,7 @@ fn defn_and_defgeneric_install_function_slot_bindings() {
 
 #[test]
 fn thread_call_step_invokes_a_function_value() {
-    assert_both("(let [f #'+] (-> 3 (call f 4)))", "Integer(7)");
+    assert_both("(let ((f #'+)) (-> 3 (call f 4)))", "Integer(7)");
 }
 
 #[test]
@@ -76,71 +77,79 @@ fn duplicate_core_implementations_are_removed() {
 #[test]
 fn flet_and_labels_shadow_parameter_values_without_leaking_ownership() {
     assert_both(
-        "(defun outer-f [list] (flet ((list [x] (+ x 1))) (list 4))) (outer-f 99)",
+        "(defun outer-f (list) (flet ((list (x) (+ x 1))) (list 4))) (outer-f 99)",
         "Integer(5)",
     );
     assert_both(
-        "(labels ((even-local [n] (if (= n 0) true (odd-local (- n 1)))) (odd-local [n] (if (= n 0) false (even-local (- n 1))))) (even-local 8))",
+        "(labels ((even-local (n) (if (= n 0) true (odd-local (- n 1)))) (odd-local (n) (if (= n 0) false (even-local (- n 1))))) (even-local 8))",
         "Boolean(true)",
     );
 }
 
+/// Run one module unit, then a second unit that requires it, on ONE
+/// context per face: a header opens its own source unit (ADR-098), and a
+/// fully qualified name resolves only after a require (决定 5).
+fn two_units(module: &str, check: &str) -> [(&'static str, Result<Value, String>); 2] {
+    let ast = {
+        let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+        bootstrap::eval_source(&ctx, "module.zio", module)
+            .map_err(|error| format!("{error}"))
+            .and_then(|_| {
+                bootstrap::eval_source(&ctx, "use.zio", check).map_err(|error| format!("{error}"))
+            })
+    };
+    let vm = {
+        let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+        bytecode::run_source(&ctx, "module.zio", module)
+            .map_err(|error| format!("{error}"))
+            .and_then(|_| {
+                bytecode::run_source(&ctx, "use.zio", check).map_err(|error| format!("{error}"))
+            })
+    };
+    [("bootstrap", ast), ("vm", vm)]
+}
+
 #[test]
 fn qualified_module_names_preserve_function_and_value_slots() {
-    assert_both(
-        "(module :module-function :export [f] (defn f [] 42)) (module-function/f)",
-        "Integer(42)",
-    );
-    assert_both(
-        "(module :module-function-value :export [f] (defn f [] 42)) (funcall #'module-function-value/f)",
-        "Integer(42)",
-    );
-    for (face, result) in [
-        (
-            "bootstrap",
-            bootstrap_eval(
-                "(module :module-function-read :export [f] (defn f [] 42)) module-function-read/f",
-            ),
-        ),
-        (
-            "vm",
-            vm_eval(
-                "(module :module-function-read :export [f] (defn f [] 42)) module-function-read/f",
-            ),
-        ),
-    ] {
+    // A `defun` export occupies the FUNCTION slot only; a `def` export
+    // holds the VALUE slot. The qualified path keeps that split, and a
+    // value-only export is invoked through `call`.
+    let function_export = "(module module/function (export [f]))\n(defun f () 42)\n";
+    for (face, result) in two_units(
+        function_export,
+        "(require [module/function])\n(module/function/f)",
+    ) {
+        let value = result.unwrap_or_else(|error| panic!("{face}: {error}"));
+        assert_eq!(format!("{value:?}"), "Integer(42)", "{face}");
+    }
+    for (face, result) in two_units(
+        function_export,
+        "(require [module/function])\nmodule/function/f",
+    ) {
+        let error = result.expect_err(face);
         assert!(
-            result.is_err(),
-            "{face}: a function export must not enter the value slot"
+            error.contains("not found") || error.contains("call"),
+            "{face}: a function export must not enter the value slot: {error}"
         );
     }
-    for (face, result) in [
-        (
-            "bootstrap",
-            bootstrap_eval(
-                "(module :module-value-head :export [f] (def f (fn [] 42))) (module-value-head/f)",
-            ),
-        ),
-        (
-            "vm",
-            vm_eval(
-                "(module :module-value-head :export [f] (def f (fn [] 42))) (module-value-head/f)",
-            ),
-        ),
-    ] {
-        let error = result.expect_err(face);
-        assert!(error.contains("funcall"), "{face}: {error}");
+    let value_export = "(module module/value (export [f]))\n(def f (fn () 42))\n";
+    for (face, result) in two_units(
+        value_export,
+        "(require [module/value])\n(call module/value/f)",
+    ) {
+        let value = result.unwrap_or_else(|error| panic!("{face}: {error}"));
+        assert_eq!(format!("{value:?}"), "Integer(42)", "{face}");
     }
-    assert_both(
-        "(module :module-value-call :export [f] (def f (fn [] 42))) (funcall module-value-call/f)",
-        "Integer(42)",
-    );
+    for (face, result) in two_units(value_export, "(require [module/value])\n(module/value/f)") {
+        let error = result.expect_err(face);
+        assert!(error.contains("call"), "{face}: {error}");
+    }
 }
 
 #[test]
 fn warmed_function_reference_observes_outer_redefinition() {
     assert_both(
-        "(let [] (defn changing [x] (+ x 1)) (defn call-changing [x] (changing x)) (call-changing 4) (defn changing [x] (+ x 2)) (call-changing 4))",
+        "(let () (defun changing (x) (+ x 1)) (defun call-changing (x) (changing x)) (call-changing 4) (defun changing (x) (+ x 2)) (call-changing 4))",
         "Integer(6)",
     );
 }
@@ -150,12 +159,9 @@ fn function_reference_to_a_pending_local_definition_is_typed() {
     for (face, result) in [
         (
             "bootstrap",
-            bootstrap_eval("(let [] (funcall #'later) (defn later [] 42))"),
+            bootstrap_eval("(let () (call #'later) (defun later () 42))"),
         ),
-        (
-            "vm",
-            vm_eval("(let [] (funcall #'later) (defn later [] 42))"),
-        ),
+        ("vm", vm_eval("(let () (call #'later) (defun later () 42))")),
     ] {
         let error = result.expect_err(face);
         assert!(error.contains("uninitialized"), "{face}: {error}");
@@ -165,8 +171,8 @@ fn function_reference_to_a_pending_local_definition_is_typed() {
 #[test]
 fn flet_function_binding_cannot_be_mutated_as_a_value() {
     for (face, result) in [
-        ("bootstrap", bootstrap_eval("(flet ((f [x] x)) (set! f 1))")),
-        ("vm", vm_eval("(flet ((f [x] x)) (set! f 1))")),
+        ("bootstrap", bootstrap_eval("(flet ((f (x) x)) (set! f 1))")),
+        ("vm", vm_eval("(flet ((f (x) x)) (set! f 1))")),
     ] {
         assert!(
             result.is_err(),
@@ -179,22 +185,22 @@ fn flet_function_binding_cannot_be_mutated_as_a_value() {
 
 #[test]
 fn fn_and_lambda_heads_stay_direct_calls() {
-    assert_both("((fn [x] (* x x)) 5)", "Integer(25)");
-    assert_both("((lambda [x] (+ x 1)) 4)", "Integer(5)");
+    assert_both("((fn (x) (* x x)) 5)", "Integer(25)");
+    assert_both("((fn (x) (+ x 1)) 4)", "Integer(5)");
 }
 
 #[test]
 fn keyword_head_is_a_get_call() {
-    assert_both("(:a {:a 42})", "Integer(42)");
+    assert_both("(get {:a 42} :a)", "Integer(42)");
     // The map form evaluates exactly once — as get's first argument.
     assert_both(
-        "(def kw-hits 0) [(:a (do (set! kw-hits (+ kw-hits 1)) {:a 9})) kw-hits]",
+        "(def kw-hits 0) [(get (do (set! kw-hits (+ kw-hits 1)) {:a 9}) :a) kw-hits]",
         "Vector([Integer(9), Integer(1)])",
     );
     // A missing key is get's typed refusal, not a nil read.
     for (face, result) in [
-        ("bootstrap", bootstrap_eval("(:missing {:a 1})")),
-        ("vm", vm_eval("(:missing {:a 1})")),
+        ("bootstrap", bootstrap_eval("(get {:a 1} :missing)")),
+        ("vm", vm_eval("(get {:a 1} :missing)")),
     ] {
         let error = result.expect_err(face);
         assert!(error.contains("key not found"), "{face}: {error}");
@@ -202,13 +208,10 @@ fn keyword_head_is_a_get_call() {
 }
 
 #[test]
-fn keyword_head_takes_exactly_one_argument() {
-    for (face, source) in [
-        ("bootstrap", "(:a)"),
-        ("bootstrap", "(:a {:a 1} 2)"),
-        ("vm", "(:a)"),
-        ("vm", "(:a {:a 1} 2)"),
-    ] {
+fn keyword_head_is_not_a_call_head() {
+    // ADR-096 S6: a keyword is not a call head; `get` is the one reading
+    // (a missing key is get's typed refusal above).
+    for (face, source) in [("bootstrap", "(:a)"), ("vm", "(:a)")] {
         let result = if face == "bootstrap" {
             bootstrap_eval(source)
         } else {
@@ -216,21 +219,22 @@ fn keyword_head_takes_exactly_one_argument() {
         };
         let error = result.expect_err(&format!("{face}: {source}"));
         assert!(
-            error.contains("exactly one argument"),
+            error.contains("a keyword is not a call head"),
             "{face}: {source} -> {error}"
         );
     }
+    assert_both("(get {:a 1} :a)", "Integer(1)");
 }
 
 #[test]
-fn compound_value_heads_are_typed_rejections_with_funcall_hint() {
+fn compound_value_heads_are_typed_rejections_with_call_hint() {
     for (face, source) in [
-        ("bootstrap", "(defn ten [x] x) ((identity #'ten) 3)"),
+        ("bootstrap", "(defun ten (x) x) ((identity #'ten) 3)"),
         ("bootstrap", "([1 2 3] 0)"),
-        ("bootstrap", "(defn mk [k] (fn [x] (+ x k))) ((mk 10) 5)"),
-        ("vm", "(defn ten [x] x) ((identity #'ten) 3)"),
+        ("bootstrap", "(defun mk (k) (fn (x) (+ x k))) ((mk 10) 5)"),
+        ("vm", "(defun ten (x) x) ((identity #'ten) 3)"),
         ("vm", "([1 2 3] 0)"),
-        ("vm", "(defn mk [k] (fn [x] (+ x k))) ((mk 10) 5)"),
+        ("vm", "(defun mk (k) (fn (x) (+ x k))) ((mk 10) 5)"),
     ] {
         let result = if face == "bootstrap" {
             bootstrap_eval(source)
@@ -239,8 +243,8 @@ fn compound_value_heads_are_typed_rejections_with_funcall_hint() {
         };
         let error = result.expect_err(&format!("{face}: {source}"));
         assert!(
-            error.contains("funcall"),
-            "{face}: {source} must carry the funcall hint: {error}"
+            error.contains("call function values with (call f ...)"),
+            "{face}: {source} must carry the call hint: {error}"
         );
     }
 }

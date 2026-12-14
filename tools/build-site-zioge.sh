@@ -12,7 +12,7 @@ set -euo pipefail
 #     --app-bind 127.0.0.1:8099 --app-root /tmp/app-root
 #
 # The runner binary must sit beside the runtime (or ZIO_EXPERIMENT_RUNNER
-# must name it): `cargo build --release -p zio-cli -p zio-host`.
+# must name it): `cargo build --release -p zio-lang -p zio-host`.
 #
 # Resource names are the dist-zio relative paths, verbatim: data/ holds the
 # content JSONs (site-content/star-graph/symbols/concepts-graph/map-graph/
@@ -26,7 +26,7 @@ output="/tmp/zio-site.zioge"
 site_dist="$root/apps/site/dist-zio"
 # ZIO_CLI overrides the runtime binary — the Docker pack stage has zio on
 # PATH instead of a repo-local target/release.
-zio_bin="${ZIO_CLI:-$root/target/release/zio-cli}"
+zio_bin="${ZIO_CLI:-$root/target/release/zio}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

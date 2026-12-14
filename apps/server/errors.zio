@@ -43,29 +43,29 @@
 
 ;; *error* 的字符串化会把消息用一对引号包起来（Debug 格式化），还可能
 ;; 尾随 ` at line N, col M` 的位置后缀；剥掉外层引号让 detail 可读。
-(defn errors--clean [message]
-  (let* [located (str-split " at line " (str message))
-         message (if (and (= (count located) 2)
+(defun errors--clean (message)
+  (let* ((located (str-split " at line " (str message)))
+         (message (if (and (= (count located) 2)
                           (str-contains? (get located 1 "") ", col "))
                    (get located 0 "")
-                   (str message))
-         n (count message)]
+                   (str message)))
+         (n (count message)))
     (if (and (>= n 2)
              (str-starts-with? message "\"")
              (str-ends-with? message "\""))
       (subs message 1 (- n 1))
       message)))
 
-(defn respond--html [status body]
+(defun respond--html (status body)
   {:status status
    :headers {"content-type" "text/html; charset=utf-8"}
    :body body})
 
-(defn respond--json [status value]
+(defun respond--json (status value)
   ;; json-stringify 失败（值不可表示）时退回最小错误体，而不是把异常
   ;; 顶回 pump 循环——应答必须恰好发生一次。
-  (let [body (try (json-stringify value)
-                  (catch any "{\"error\":\"backend-failed\",\"detail\":\"result not representable as JSON\"}"))]
+  (let ((body (try (json-stringify value)
+                  (catch any "{\"error\":\"backend-failed\",\"detail\":\"result not representable as JSON\"}"))))
     {:status status
      :headers {"content-type" "application/json"}
      :body body}))
@@ -76,17 +76,17 @@
 ;; detail    人类可读的一句话说明（可空）
 ;; hints     补充提示列表（可空）
 ;; extra     额外响应头（如 405 的 allow），可空映射
-(defn errors--respond [request code detail hints extra]
-  (let* [def (get errors--defs code (get errors--defs "backend-failed"))
-        status (get def :status 500)
-        title (get def :title "")
-        hint (get def :hint "")
-        path (get request :path "/")
-        clean-detail (errors--clean (if (= detail "") hint detail))
-        hints (if (empty? hints) [hint] hints)
+(defun errors--respond (request code detail hints extra)
+  (let* ((def (get errors--defs code (get errors--defs "backend-failed")))
+        (status (get def :status 500))
+        (title (get def :title ""))
+        (hint (get def :hint ""))
+        (path (get request :path "/"))
+        (clean-detail (errors--clean (if (= detail "") hint detail)))
+        (hints (if (empty? hints) [hint] hints))
         ;; 错误页可回显请求细节（路径/detail）——个性化内容不进共享缓存
         ;;（P7-d §8.3）：一律 no-store。
-        outcome (if (str-starts-with? path "/api/")
+        (outcome (if (str-starts-with? path "/api/")
                   ;; JSON 形态：结构化字段平铺，错误码与状态码分离。
                   (respond--json status
                     (merge {"error" code "status" status "path" path "detail" clean-detail}
@@ -110,10 +110,10 @@
                            "<dt>说明</dt><dd>" (html--escape clean-detail) "</dd>\n"
                            "</dl>\n"
                            "<ul class=\"hints\">\n"
-                           (str-join "\n" (map (fn [h] (str "<li>" (html--escape h) "</li>")) hints))
+                           (str-join "\n" (map (fn (h) (str "<li>" (html--escape h) "</li>")) hints))
                            "\n</ul>\n"
                            "<p><a href=\"/\">返回星图总览</a> · <a href=\"/search\">搜索</a></p>\n"
                            "</article>\n</main>\n")
-                      [] [] {:modules (get request :nav-modules [])})))]
+                      [] [] {:modules (get request :nav-modules [])})))))
     (assoc outcome
            :headers (put (get outcome :headers {}) "cache-control" "no-store"))))

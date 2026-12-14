@@ -52,6 +52,8 @@ fn expect_rejection(src: &str, needle: &str) {
 fn every_new_surface_name_resolves() {
     // `(fn? name)` covers functions, natives and macros alike: a name
     // outside the surface never resolves and fails the probe instead.
+    // A special form is not a function value, so `labels` goes through
+    // the query surface instead of `fn?`.
     let names = [
         "abs",
         "min",
@@ -111,13 +113,23 @@ fn every_new_surface_name_resolves() {
         "char>?",
         "char>=?",
         "case",
-        "letfn",
+        "labels",
         "as->",
         "cond->",
         "cond->>",
         "dotimes",
     ];
     for name in names {
+        if name == "labels" {
+            // ADR-096 S5: `labels` is a special form; `(fn? #'labels)` is
+            // a typed refusal, not an existence probe.
+            assert_eq!(
+                run("(get (describe-symbol 'labels) :status)").unwrap(),
+                Value::Keyword("found".into()),
+                "labels must resolve"
+            );
+            continue;
+        }
         let src = format!("(fn? #'{name})");
         let value = run(&src).unwrap_or_else(|e| panic!("{name} must resolve: {e}"));
         assert_eq!(value, Value::Boolean(true), "{name} must be callable");
@@ -213,7 +225,7 @@ fn gensym_produces_unique_usable_symbol_names() {
         // The whole point (defmacro without hygiene): the generated name
         // can carry a binding through a macro expansion.
         (
-            "(defmacro seven [] (let [g (gensym)] `(let [,g 42] ,g))) (seven)",
+            "(defmacro seven [] (let ((g (gensym))) `(let ((,g 42)) ,g))) (seven)",
             "42",
         ),
     ]);
@@ -325,7 +337,7 @@ fn every_q_and_some_walk_the_collection() {
         ("(every? #'pos? [1 2 3] )", "true"),
         // some returns the first truthy result of f, not the element.
         ("(some #'even? [1 2 3])", "true"),
-        ("(some (fn [x] (if (even? x) (* 10 x))) [1 2 3])", "20"),
+        ("(some (fn (x) (if (even? x) (* 10 x))) [1 2 3])", "20"),
         ("(some #'nil? [nil])", "true"),
         ("(some #'nil? [1 2])", "nil"),
         ("(some #'pos? [])", "nil"),
@@ -346,7 +358,7 @@ fn reverse_returns_a_new_vector_from_any_sequence() {
         ("(reverse [])", "[]"),
         ("(reverse nil)", "[]"),
         // A new value: the input is left untouched.
-        ("(let [v [1 2]] (reverse v) v)", "[1 2]"),
+        ("(let ((v [1 2])) (reverse v) v)", "[1 2]"),
     ]);
     expect_rejection("(reverse \"abc\")", "type error");
     expect_rejection("(reverse 5)", "type error");
@@ -427,8 +439,8 @@ fn contains_q_has_one_meaning_per_collection_kind() {
         ("(contains? [10 20] 2)", "false"),
         ("(contains? [10 20] -1)", "false"),
         // set (map-backed): member
-        ("(contains? #{:a} :a)", "true"),
-        ("(contains? #{:a} :b)", "false"),
+        ("(contains? #(:a) :a)", "true"),
+        ("(contains? #(:a) :b)", "false"),
     ]);
     // Any other collection kind is refused rather than answered.
     expect_rejection("(contains? \"abc\" 0)", "contains?");
@@ -528,7 +540,7 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
         ("(sort [:b :a])", "[:a :b]"),
         // Stable: equal keys keep their input order.
         (
-            "(sort (fn [a b] (< (mod a 3) (mod b 3))) [3 6 1 4])",
+            "(sort (fn (a b) (< (mod a 3) (mod b 3))) [3 6 1 4])",
             "[3 6 1 4]",
         ),
     ]);
@@ -710,14 +722,14 @@ fn group_by_buckets_by_f_result() {
         // Keywords are not callable in zio, so key extraction goes
         // through a function.
         (
-            "(= (group-by (fn [m] (get m :k)) [{:k :a} {:k :b} {:k :a}]) {:a [{:k :a} {:k :a}] :b [{:k :b}]})",
+            "(= (group-by (fn (m) (get m :k)) [{:k :a} {:k :b} {:k :a}]) {:a [{:k :a} {:k :a}] :b [{:k :b}]})",
             "true",
         ),
         ("(= (group-by #'inc []) {})", "true"),
         ("(= (group-by #'inc nil) {})", "true"),
         // Bucket order follows the collection's order.
         (
-            "(= (group-by (fn [x] (mod x 2)) [1 2 3]) {1 [1 3] 0 [2]})",
+            "(= (group-by (fn (x) (mod x 2)) [1 2 3]) {1 [1 3] 0 [2]})",
             "true",
         ),
     ]);
@@ -817,28 +829,28 @@ fn case_compares_test_values_with_equals_and_else_is_default() {
     )]);
 }
 
-// ── letfn ─────────────────────────────────────────────────────────
+// ── labels ─────────────────────────────────────────────────────────
 
 #[test]
-fn letfn_binds_functions_in_the_function_namespace() {
-    // ADR-086: letfn is CL's letfn — it binds FUNCTIONS. The names it binds
+fn labels_binds_functions_in_the_function_namespace() {
+    // ADR-086/ADR-096: letfn retired into labels — it binds FUNCTIONS. The names it binds
     // live in the function namespace, so head calls resolve through the
     // function slot (the rule flet/labels already follow, ADR-044 B3.2).
     assert_values(&[
-        ("(letfn [(f [x] (* 2 x)) (g [y] (+ y 1))] (g (f 5)))", "11"),
+        ("(labels [(f (x) (* 2 x)) (g (y) (+ y 1))] (g (f 5)))", "11"),
         // Multi-form bodies, last value returned.
-        ("(letfn [(f [x] x)] (f 1) (f 2))", "2"),
-        ("(letfn [] 42)", "42"),
+        ("(labels [(f (x) x)] (f 1) (f 2))", "2"),
+        ("(labels [] 42)", "42"),
         // Mutual recursion: every name is bound as a function before any
         // body runs, so a spec body may call a sibling (CL letfn).
-        ("(letfn [(f [x] (* x 3)) (g [y] (f y))] (g 2))", "6"),
+        ("(labels [(f (x) (* x 3)) (g (y) (f y))] (g 2))", "6"),
         // The binding is a function: reading it needs #' (ADR-044).
-        ("(letfn [(f [x] (* x 2))] (funcall (function f) 21))", "42"),
+        ("(labels [(f (x) (* x 2))] (call (function f) 21))", "42"),
     ]);
     // A letfn name is not a value — the value read points at #'f.
-    expect_rejection("(letfn [(f [x] x)] f)", "use #'f");
+    expect_rejection("(labels [(f (x) x)] f)", "use #'f");
     // A malformed spec container is a typed refusal naming letfn.
-    expect_rejection("(letfn \"x\" 1)", "letfn specs must be a list or vector");
+    expect_rejection("(labels \"x\" 1)", "flet/labels specs must be a list");
 }
 
 // ── as-> ──────────────────────────────────────────────────────────
@@ -973,38 +985,35 @@ fn range_list_is_the_list_counterpart_of_range() {
 #[test]
 fn cells_read_write_and_isolate_a_private_slot() {
     assert_values(&[
-        ("(let [c (make-cell 42)] (cell-get c))", "42"),
+        ("(let ((c (make-cell 42))) (cell-get c))", "42"),
         ("(cell-get (make-cell \"s\"))", "\"s\""),
         ("(cell-get (make-cell nil))", "nil"),
         ("(cell-get (make-cell [1 2]))", "[1 2]"),
         // A write is visible to the next read.
         (
-            "(let [c (make-cell 1)] (cell-set! c 99) (cell-get c))",
+            "(let ((c (make-cell 1))) (cell-set! c 99) (cell-get c))",
             "99",
         ),
         // cell-set! returns the written value, the same value set! yields.
-        ("(let [c (make-cell 1)] (cell-set! c 9))", "9"),
+        ("(let ((c (make-cell 1))) (cell-set! c 9))", "9"),
         // Read-modify-write through the same cell.
         (
-            "(let [c (make-cell 0)] (cell-set! c (inc (cell-get c))) (cell-get c))",
+            "(let ((c (make-cell 0))) (cell-set! c (inc (cell-get c))) (cell-get c))",
             "1",
         ),
         // Two cells are independent, even with equal contents.
         (
-            "(let [a (make-cell 1) b (make-cell 1)] (cell-set! a 5) (cell-get b))",
+            "(let ((a (make-cell 1)) (b (make-cell 1))) (cell-set! a 5) (cell-get b))",
             "1",
         ),
         (
-            "(let [a (make-cell 1) b (make-cell 1)] (cell-set! b 5) (cell-get a))",
+            "(let ((a (make-cell 1)) (b (make-cell 1))) (cell-set! b 5) (cell-get a))",
             "1",
         ),
         // The cell survives the scope that made it.
-        ("(cell-get ((fn [] (make-cell 7))))", "7"),
+        ("(cell-get ((fn () (make-cell 7))))", "7"),
         // Any value fits the box, functions included.
-        (
-            "(let [c (make-cell #'inc)] (funcall (cell-get c) 41))",
-            "42",
-        ),
+        ("(let ((c (make-cell #'inc))) (call (cell-get c) 41))", "42"),
     ]);
 }
 
@@ -1012,13 +1021,16 @@ fn cells_read_write_and_isolate_a_private_slot() {
 fn cells_are_identities_like_packages() {
     assert_values(&[
         // Same cell: identical under eqv? and =.
-        ("(let [c (make-cell 1)] (eqv? c c))", "true"),
-        ("(let [c (make-cell 1)] (= c c))", "true"),
+        ("(let ((c (make-cell 1))) (eqv? c c))", "true"),
+        ("(let ((c (make-cell 1))) (= c c))", "true"),
         // Distinct cells never compare the same, even with equal contents.
         ("(eqv? (make-cell 1) (make-cell 1))", "false"),
         ("(= (make-cell 1) (make-cell 1))", "false"),
         // Identity is the box, not the contents.
-        ("(let [c (make-cell 1)] (cell-set! c 2) (eqv? c c))", "true"),
+        (
+            "(let ((c (make-cell 1))) (cell-set! c 2) (eqv? c c))",
+            "true",
+        ),
     ]);
     // Non-function arguments are refused by name (ADR-041's strict
     // rejection for everything that is not a function value).
@@ -1039,13 +1051,13 @@ fn delay_forces_exactly_once() {
         ("(force (delay nil))", "nil"),
         // Memoization: three forces, one evaluation.
         (
-            "(def delay-hits 0) (let [p (delay (do (set! delay-hits (+ delay-hits 1)) 42))] (force p) (force p) (force p) delay-hits)",
+            "(def delay-hits 0) (let ((p (delay (do (set! delay-hits (+ delay-hits 1)) 42)))) (force p) (force p) (force p) delay-hits)",
             "1",
         ),
         // Repeated forces return the first evaluation's value, even when
         // that value came from reading a mutable binding.
         (
-            "(def dm-hits 0) (let [p (delay (do (set! dm-hits (+ dm-hits 1)) dm-hits))] (force p) (force p))",
+            "(def dm-hits 0) (let ((p (delay (do (set! dm-hits (+ dm-hits 1)) dm-hits)))) (force p) (force p))",
             "1",
         ),
     ]);
@@ -1107,17 +1119,17 @@ fn stream_accessors_refuse_non_streams() {
 fn the_sieve_and_fibs_run_on_the_stream_primitives() {
     // The audit's S5 load rebuilt on the core.zio primitives only.
     let program = concat!(
-        "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) ",
-        "(defn int-gen [n] (cons-stream n (int-gen (+ n 1)))) ",
-        "(defn stream-filter [p s] ",
+        "(defun sref (s n) (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) ",
+        "(defun int-gen (n) (cons-stream n (int-gen (+ n 1)))) ",
+        "(defun stream-filter (p s) ",
         "  (if (nil? s) nil ",
-        "    (if (funcall p (stream-car s)) ",
+        "    (if (call p (stream-car s)) ",
         "      (cons-stream (stream-car s) (stream-filter p (stream-cdr s))) ",
         "      (stream-filter p (stream-cdr s))))) ",
-        "(defn sieve [s] ",
+        "(defun sieve (s) ",
         "  (cons-stream (stream-car s) ",
-        "    (sieve (stream-filter (fn [x] (not= 0 (mod x (stream-car s)))) (stream-cdr s))))) ",
-        "(defn fib-gen [a b] (cons-stream a (fib-gen b (+ a b)))) ",
+        "    (sieve (stream-filter (fn (x) (not= 0 (mod x (stream-car s)))) (stream-cdr s))))) ",
+        "(defun fib-gen (a b) (cons-stream a (fib-gen b (+ a b)))) ",
         "(def fibs (fib-gen 0 1)) ",
         "(def primes (sieve (int-gen 2))) ",
     );
@@ -1157,13 +1169,13 @@ fn sicp_slice_runs_on_the_compiled_vm_path() {
         ("(car (range-list 3))", Value::Integer(0)),
         ("(count (range-list 2 6))", Value::Integer(4)),
         (
-            "(let [c (make-cell 1)] (cell-set! c 41) (inc (cell-get c)))",
+            "(let ((c (make-cell 1))) (cell-set! c 41) (inc (cell-get c)))",
             Value::Integer(42),
         ),
         ("(eqv? (make-cell 1) (make-cell 1))", Value::Boolean(false)),
         (
-            "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) \
-             (defn fib-gen [a b] (cons-stream a (fib-gen b (+ a b)))) \
+            "(defun sref (s n) (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) \
+             (defun fib-gen (a b) (cons-stream a (fib-gen b (+ a b)))) \
              (sref (fib-gen 0 1) 10)",
             Value::Integer(55),
         ),
@@ -1174,16 +1186,16 @@ fn sicp_slice_runs_on_the_compiled_vm_path() {
     }
     // The full sieve on the compiler path, prime 100 included.
     let sieve = concat!(
-        "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) ",
-        "(defn int-gen [n] (cons-stream n (int-gen (+ n 1)))) ",
-        "(defn stream-filter [p s] ",
+        "(defun sref (s n) (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) ",
+        "(defun int-gen (n) (cons-stream n (int-gen (+ n 1)))) ",
+        "(defun stream-filter (p s) ",
         "  (if (nil? s) nil ",
-        "    (if (funcall p (stream-car s)) ",
+        "    (if (call p (stream-car s)) ",
         "      (cons-stream (stream-car s) (stream-filter p (stream-cdr s))) ",
         "      (stream-filter p (stream-cdr s))))) ",
-        "(defn sieve [s] ",
+        "(defun sieve (s) ",
         "  (cons-stream (stream-car s) ",
-        "    (sieve (stream-filter (fn [x] (not= 0 (mod x (stream-car s)))) (stream-cdr s))))) ",
+        "    (sieve (stream-filter (fn (x) (not= 0 (mod x (stream-car s)))) (stream-cdr s))))) ",
         "(sref (sieve (int-gen 2)) 99)",
     );
     let value = run_compiled(sieve).unwrap_or_else(|e| panic!("sieve failed: {e}"));
@@ -1212,7 +1224,7 @@ fn adr036_macros_expand_and_execute_on_the_compiled_vm_path() {
             "(case 9 1 :one (else :default))",
             Value::Keyword("default".into()),
         ),
-        ("(letfn [(f [x] (* 2 x))] (f 21))", Value::Integer(42)),
+        ("(labels [(f (x) (* 2 x))] (f 21))", Value::Integer(42)),
         ("(as-> 5 x (+ x 1) (* x 2))", Value::Integer(12)),
         ("(cond-> 5 true inc false (* 10))", Value::Integer(6)),
         (

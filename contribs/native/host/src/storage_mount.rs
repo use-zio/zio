@@ -436,17 +436,26 @@ impl IoHost for AuthorityIoHost {
 pub fn external_mounts(policy: &HostPolicy) -> Result<Vec<ExternalMount>, EvalError> {
     let policy = policy.clone().canonicalized()?;
     let authority = Arc::new(Authority::capture(&policy)?);
+    // Collect every granted root once, shortest spelling first, then keep
+    // only the outermost one: a root nested inside an already chosen root
+    // is covered by that mount (the shared Authority still enforces the
+    // read/write distinction per call), and keeping both would make the
+    // VFS reject the set as overlapping. The order matters: the write
+    // roots used to be visited before the read roots, so a read root that
+    // CONTAINED a write root (the CLI's --app-root over --app-root-dir)
+    // produced two mounts and an error.
+    let mut roots: Vec<&Path> = policy
+        .write_roots
+        .iter()
+        .chain(policy.read_roots.iter())
+        .map(PathBuf::as_path)
+        .collect();
+    roots.sort_by_key(|root| root.as_os_str().len());
     let mut chosen: Vec<PathBuf> = Vec::new();
-    let consider = |root: &Path, chosen: &mut Vec<PathBuf>| {
+    for root in roots {
         if !chosen.iter().any(|prior| root.starts_with(prior)) {
             chosen.push(root.to_path_buf());
         }
-    };
-    for root in &policy.write_roots {
-        consider(root, &mut chosen);
-    }
-    for root in &policy.read_roots {
-        consider(root, &mut chosen);
     }
     Ok(chosen
         .into_iter()

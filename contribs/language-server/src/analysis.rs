@@ -46,7 +46,13 @@ pub struct Scope {
 pub struct Import {
     pub module: String,
     pub alias: Option<String>,
+    /// The `:refer` selection. `None` lands no bare name — only the
+    /// qualified prefixes resolve; `Some` lands the named selection.
     pub names: Option<Vec<String>>,
+    /// `:refer :all` — every export lands as a bare name.
+    pub refer_all: bool,
+    pub exclude: Vec<String>,
+    pub rename: Vec<(String, String)>,
     pub scope: usize,
     pub start: usize,
 }
@@ -54,7 +60,6 @@ pub struct Analysis {
     pub bindings: Vec<Binding>,
     pub references: Vec<Reference>,
     pub scopes: Vec<Scope>,
-    pub exports: BTreeMap<String, Target>,
     pub modules: BTreeMap<String, BTreeMap<String, Target>>,
     pub imports: Vec<Import>,
     pub diagnostics: Vec<Value>,
@@ -167,7 +172,7 @@ impl Analysis {
                 start: 0,
                 end: source.len(),
             }],
-            exports: BTreeMap::new(),
+
             modules: BTreeMap::new(),
             imports: Vec::new(),
             diagnostics: Vec::new(),
@@ -230,12 +235,64 @@ impl Analysis {
                 break;
             }
         }
-        a.predeclare(uri, &nodes, 0);
-        for n in &nodes {
-            a.walk(uri, n, 0);
+        // ADR-098: the first literal form of an importable file is the module
+        // header — `(module M (require [path :as a :refer [x]]) (export [...]))`.
+        // Its clauses declare imports and the export surface; the body is the
+        // sibling top-level forms that follow it. A headerless file is a
+        // script: it declares no module and exports nothing.
+        let mut module_scope = 0;
+        let mut body: &[Node] = &nodes;
+        let mut header_exports = BTreeSet::new();
+        let mut module_name = None;
+        if let Some(header) = nodes
+            .first()
+            .filter(|n| n.text == "(" && n.children.first().is_some_and(|h| h.text == "module"))
+        {
+            let c = &header.children;
+            // The raw spelling, not the keyword-stripped one: the `:name`
+            // spelling is retired and must not register a module.
+            module_name = c.get(1).map(|n| n.text.clone());
+            module_scope = a.scope(0, header);
+            body = &nodes[1..];
+            for clause in c.iter().skip(2) {
+                if clause.text != "(" {
+                    continue;
+                }
+                let head = clause
+                    .children
+                    .first()
+                    .map(|n| n.text.as_str())
+                    .unwrap_or("");
+                match head {
+                    "export" => {
+                        if let Some(payload) = clause.children.get(1) {
+                            for x in &payload.children {
+                                header_exports.insert(name(x));
+                            }
+                        }
+                    }
+                    "require" => {
+                        for spec in clause.children.iter().skip(1) {
+                            if spec.text == "[" || spec.text == "(" {
+                                a.import_spec(spec, module_scope, header.start);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
-        let names = export_names(&nodes);
-        a.exports = a.exported(0, &names);
+        a.predeclare(uri, body, module_scope);
+        for n in body {
+            a.walk(uri, n, module_scope);
+        }
+        // Only a legal ADR-098 `/`-path registers a module: a dotted or
+        // otherwise malformed name is refused by the runtime, so it must
+        // not answer another file's import either.
+        if let Some(module) = module_name.filter(|m| is_module_path(m)) {
+            let exports = a.exported(module_scope, &header_exports);
+            a.modules.insert(module, exports);
+        }
         a.resolve();
         a
     }
@@ -289,10 +346,10 @@ impl Analysis {
             let head = c.first().map(|n| n.text.as_str()).unwrap_or("");
             if matches!(
                 head,
-                "def" | "defn" | "defmacro" | "defclass" | "defgeneric"
+                "def" | "defun" | "defmacro" | "defclass" | "defgeneric"
             ) {
                 if let Some(name) = c.get(1) {
-                    let kind = if matches!(head, "defn" | "defmacro" | "defgeneric") {
+                    let kind = if matches!(head, "defun" | "defmacro" | "defgeneric") {
                         12
                     } else if head == "defclass" {
                         5
@@ -323,6 +380,60 @@ impl Analysis {
             }
         }
     }
+    /// Record one `[path :as a :refer [x]]` require spec (ADR-098 header
+    /// clause or a script's top-level require) as an import for resolution.
+    /// A path that is not a legal ADR-098 `/`-path is refused by the
+    /// runtime, so it resolves to nothing here either.
+    fn import_spec(&mut self, spec: &Node, scope: usize, start: usize) {
+        let c = &spec.children;
+        let Some(path) = c.first() else {
+            return;
+        };
+        // The raw spelling: the `:name` and dotted forms are retired and
+        // resolve to nothing.
+        let module = path.text.clone();
+        if !is_module_path(&module) {
+            return;
+        }
+        let mut import = Import {
+            module,
+            alias: None,
+            names: None,
+            refer_all: false,
+            exclude: Vec::new(),
+            rename: Vec::new(),
+            scope,
+            start,
+        };
+        let mut i = 1;
+        while i + 1 < c.len() {
+            match c[i].text.as_str() {
+                ":as" => import.alias = Some(c[i + 1].text.clone()),
+                ":refer" => {
+                    if c[i + 1].text == ":all" {
+                        import.refer_all = true;
+                    } else {
+                        import.names = Some(c[i + 1].children.iter().map(name).collect());
+                    }
+                }
+                ":exclude" => {
+                    import.exclude = c[i + 1].children.iter().map(name).collect();
+                }
+                ":rename" => {
+                    for pair in &c[i + 1].children {
+                        if pair.text == "(" && pair.children.len() == 2 {
+                            import
+                                .rename
+                                .push((name(&pair.children[0]), name(&pair.children[1])));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 2;
+        }
+        self.imports.push(import);
+    }
     fn walk(&mut self, uri: &str, n: &Node, scope: usize) {
         if n.text == "'" {
             return;
@@ -341,52 +452,18 @@ impl Analysis {
             match head {
                 "quote" | "syntax-rules" => return,
                 "module" => {
-                    let inner = self.scope(scope, n);
-                    let mut body = 2;
-                    if c.get(2).is_some_and(|n| n.text == ":export") {
-                        body = 4;
-                    }
-                    if body <= c.len() {
-                        self.predeclare(uri, &c[body..], inner);
-                        for x in &c[body..] {
-                            self.walk(uri, x, inner);
-                        }
-                        let mut names = export_names(&c[body..]);
-                        if body == 4 {
-                            if let Some(ns) = c.get(3) {
-                                names.extend(ns.children.iter().map(name));
-                            }
-                        }
-                        if let Some(module) = c.get(1) {
-                            let exports = self.exported(inner, &names);
-                            self.modules.insert(name(module), exports.clone());
-                            self.exports.extend(exports);
-                        }
-                    }
+                    // ADR-098: the module header is the file's first literal
+                    // form and carries no body; the body is the sibling top
+                    // level forms after it. A module form reached here is not
+                    // a header — the runtime rejects it; analysis ignores it.
                     return;
                 }
                 "require" => {
-                    if let Some(module) = c.get(1) {
-                        let mut import = Import {
-                            module: name(module),
-                            alias: None,
-                            names: None,
-                            scope,
-                            start: n.start,
-                        };
-                        let mut i = 2;
-                        while i + 1 < c.len() {
-                            match c[i].text.as_str() {
-                                ":as" => import.alias = Some(c[i + 1].text.clone()),
-                                ":refer" => {
-                                    import.names =
-                                        Some(c[i + 1].children.iter().map(name).collect())
-                                }
-                                _ => {}
-                            }
-                            i += 2;
+                    // Script top level: `(require [path :as a :refer [x]])`.
+                    for spec in c.iter().skip(1) {
+                        if spec.text == "[" || spec.text == "(" {
+                            self.import_spec(spec, scope, n.start);
                         }
-                        self.imports.push(import);
                     }
                     return;
                 }
@@ -397,13 +474,31 @@ impl Analysis {
                     }
                     return;
                 }
-                "fn" | "lambda" | "defn" | "defmacro" => {
-                    let parameter = if matches!(head, "fn" | "lambda") {
-                        1
-                    } else {
-                        2
-                    };
+                "fn" | "defun" | "defmacro" => {
+                    let parameter = if head == "fn" { 1 } else { 2 };
                     let inner = self.scope(scope, n);
+                    let branches = c.get(parameter).is_some_and(|p| {
+                        p.text == "(" && p.children.first().is_some_and(|b| b.text == "(")
+                    });
+                    if branches {
+                        for branch in c.iter().skip(parameter) {
+                            if branch.text != "(" {
+                                continue;
+                            }
+                            if let Some(params) = branch.children.first() {
+                                for p in &params.children {
+                                    self.bind(uri, p, inner, 0, 13, "parameter".into());
+                                }
+                            }
+                            if branch.children.len() > 1 {
+                                self.predeclare(uri, &branch.children[1..], inner);
+                                for body in branch.children.iter().skip(1) {
+                                    self.walk(uri, body, inner);
+                                }
+                            }
+                        }
+                        return;
+                    }
                     if let Some(params) = c.get(parameter) {
                         for p in &params.children {
                             self.bind(uri, p, inner, 0, 13, "parameter".into());
@@ -504,25 +599,53 @@ impl Analysis {
             }
         }
     }
+
+    /// Install one require spec's bindings (R-MOD-13): the `:refer`
+    /// selection (names, or `:refer :all`) minus `:exclude`, each mapped
+    /// through `:rename`, lands as a bare name; the module's own path and
+    /// the `:as` alias register qualified prefixes for EVERY export, so
+    /// `app/util/helper` resolves whether or not `:refer` named it.
     pub fn import(&mut self, import: &Import, exports: &BTreeMap<String, Target>) {
-        for (name, target) in exports {
-            if import
-                .names
-                .as_ref()
-                .is_none_or(|names| names.contains(name))
-            {
-                self.bindings.push(Binding {
-                    name: name.clone(),
-                    target: target.clone(),
-                    scope: import.scope,
-                    visible: import.start,
-                    kind: 12,
-                    detail: format!("export from {}", import.module),
-                });
+        let selected: Vec<String> = if import.refer_all {
+            exports
+                .keys()
+                .filter(|name| !import.exclude.contains(name))
+                .cloned()
+                .collect()
+        } else {
+            match &import.names {
+                Some(names) => names
+                    .iter()
+                    .filter(|name| !import.exclude.contains(name))
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
             }
-            if let Some(alias) = &import.alias {
+        };
+        for source in selected {
+            let Some(target) = exports.get(&source) else {
+                continue;
+            };
+            let landing = import
+                .rename
+                .iter()
+                .find(|(from, _)| from == &source)
+                .map(|(_, to)| to.clone())
+                .unwrap_or_else(|| source.clone());
+            self.bindings.push(Binding {
+                name: landing,
+                target: target.clone(),
+                scope: import.scope,
+                visible: import.start,
+                kind: 12,
+                detail: format!("export from {}", import.module),
+            });
+        }
+        for (name, target) in exports {
+            for prefix in [Some(&import.module), import.alias.as_ref()] {
+                let Some(prefix) = prefix else { continue };
                 self.bindings.push(Binding {
-                    name: format!("{}/{}", alias, name),
+                    name: format!("{}/{}", prefix, name),
                     target: target.clone(),
                     scope: import.scope,
                     visible: import.start,
@@ -550,18 +673,18 @@ fn display(n: &Node) -> String {
         )
     }
 }
-fn export_names(nodes: &[Node]) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for n in nodes {
-        if n.text == "(" && n.children.first().is_some_and(|n| n.text == "export") {
-            for x in n.children.iter().skip(1) {
-                if x.children.is_empty() {
-                    names.insert(name(x));
-                } else {
-                    names.extend(x.children.iter().map(name));
-                }
-            }
-        }
-    }
-    names
+/// Whether `name` is a legal ADR-098 module path: a `/`-separated path
+/// whose segments are plain names. The dotted spelling, the keyword
+/// spelling, an empty segment and any other retired shape are refused,
+/// so a malformed or retired name never reaches another file.
+pub fn is_module_path(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        })
 }

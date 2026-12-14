@@ -53,22 +53,22 @@ fn run(
 fn recovery_and_dynamic_handler_selection_match_all_executors() {
     let cases = [
         (
-            "(defn read-input [] (error! 'oops)) (restart-case (with-handlers ((oops (fn [c] (if (condition? c) (invoke-restart 'fallback 42) nil)))) (unwind-protect (read-input) (println \"cleanup\"))) (fallback [v] v))",
+            "(defun read-input () (error! 'oops)) (restart-case (with-handlers ((oops (fn (c) (if (condition? c) (invoke-restart 'fallback 42) nil)))) (unwind-protect (read-input) (println \"cleanup\"))) (fallback [v] v))",
             42,
             "cleanup\n",
         ),
         (
-            "(with-handlers ((oops (fn [c] (invoke-restart 'r 42)))) (restart-case (with-handlers ((oops (fn [c] nil))) (signal-condition! 'oops)) (r [v] v)))",
+            "(with-handlers ((oops (fn (c) (invoke-restart 'r 42)))) (restart-case (with-handlers ((oops (fn (c) nil))) (signal-condition! 'oops)) (r [v] v)))",
             42,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'r 1)))) (with-handlers ((oops (fn [c] (invoke-restart 'r 2)))) (error! 'oops))) (r [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r 1)))) (with-handlers ((oops (fn (c) (invoke-restart 'r 2)))) (error! 'oops))) (r [v] v))",
             2,
             "",
         ),
         (
-            "(let [offset 40] (restart-case (invoke-restart 'r 2) (r [v] (+ offset v))))",
+            "(let ((offset 40)) (restart-case (invoke-restart 'r 2) (r [v] (+ offset v))))",
             42,
             "",
         ),
@@ -86,22 +86,22 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             // ADR-072: the restart procedure is a protocol-provided value —
             // it lives in the value namespace, so it is invoked with
             // funcall, never in head position.
-            "(restart-case (let [r (find-restart 'fallback)] (funcall r 42)) (fallback [v] v))",
+            "(restart-case (let ((r (find-restart 'fallback))) (call r 42)) (fallback [v] v))",
             42,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'abandon)))) (error! 'oops)) (abandon [] 0))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'abandon)))) (error! 'oops)) (abandon [] 0))",
             0,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'fallback 42)))) (map (fn [v] (error! 'oops v)) [1 2])) (fallback [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (map (fn (v) (error! 'oops v)) [1 2])) (fallback [v] v))",
             42,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'r 42)))) (signal-condition! (do (println \"name\") 'oops) (do (println \"payload\") 7))) (r [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r 42)))) (signal-condition! (do (println \"name\") 'oops) (do (println \"payload\") 7))) (r [v] v))",
             42,
             "name\npayload\n",
         ),
@@ -111,7 +111,7 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "cleanup\n",
         ),
         (
-            "(let [n 0] (restart-case (with-handlers ((oops (fn [c] (invoke-restart 'r n)))) (unwind-protect (error! 'oops) (set! n 1))) (r [v] v)))",
+            "(let ((n 0)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r n)))) (unwind-protect (error! 'oops) (set! n 1))) (r [v] v)))",
             0,
             "",
         ),
@@ -125,14 +125,14 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             42,
             "",
         ),
-        ("(let [] (restart-case (def x 42)) x)", 42, ""),
+        ("(let () (restart-case (def x 42)) x)", 42, ""),
         (
-            "(let [] (restart-case (do (def x 40) (invoke-restart 'r 2)) (r [v] (+ x v))))",
+            "(let () (restart-case (do (def x 40) (invoke-restart 'r 2)) (r [v] (+ x v))))",
             42,
             "",
         ),
         (
-            "(let [n 0] (with-handlers ((oops (fn [c] (invoke-restart 'again)))) (loop [i 0] (if (= i 2) n (do (restart-case (error! 'oops) (again [] (set! n (+ n 1)))) (recur (+ i 1)))))))",
+            "(let ((n 0)) (with-handlers ((oops (fn (c) (invoke-restart 'again)))) (loop ((i 0)) (if (= i 2) n (do (restart-case (error! 'oops) (again [] (set! n (+ n 1)))) (recur (+ i 1)))))))",
             2,
             "",
         ),
@@ -146,21 +146,21 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             42,
             "",
         ),
-        ("(let [] (unwind-protect 0 (def x 42)) x)", 42, ""),
+        ("(let () (unwind-protect 0 (def x 42)) x)", 42, ""),
         (
-            "(let [x 1] (let [] (unwind-protect 0 (def x 42))) x)",
+            "(let ((x 1)) (let () (unwind-protect 0 (def x 42))) x)",
             1,
             "",
         ),
         (
-            "(let [] (unwind-protect (def x 40) (set! x (+ x 2))) x)",
+            "(let () (unwind-protect (def x 40) (set! x (+ x 2))) x)",
             42,
             "",
         ),
         (
             // ADR-087 Phase 1: `defn` binds the function slot, so its
             // lexical references are quoted with #' and invoked by funcall.
-            "(let [] (unwind-protect 0 (defn f [] (funcall #'g)) (defn g [] 42)) (funcall #'f))",
+            "(let () (unwind-protect 0 (defun f () (call #'g)) (defun g () 42)) (call #'f))",
             42,
             "",
         ),
@@ -192,17 +192,17 @@ fn cleanup_runs_once_in_order_on_value_transfer_and_recur() {
             "inner\nouter\n",
         ),
         (
-            "(loop [i 0] (unwind-protect (if (= i 2) i (recur (+ i 1))) (println i)))",
+            "(loop ((i 0)) (unwind-protect (if (= i 2) i (recur (+ i 1))) (println i)))",
             2,
             "0\n1\n2\n",
         ),
         (
-            "(let [n 0] (loop [i 0] (if (= i 2) n (do (restart-case (with-handlers ((oops (fn [c] (invoke-restart 'retry)))) (unwind-protect (error! 'oops) (set! n (+ n 1)))) (retry [] nil)) (recur (+ i 1))))))",
+            "(let ((n 0)) (loop ((i 0)) (if (= i 2) n (do (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'retry)))) (unwind-protect (error! 'oops) (set! n (+ n 1)))) (retry [] nil)) (recur (+ i 1))))))",
             2,
             "",
         ),
         (
-            "(loop [i 0] (restart-case (if (= i 2) i (invoke-restart 'again)) (again [] (recur (+ i 1)))))",
+            "(loop ((i 0)) (restart-case (if (= i 2) i (invoke-restart 'again)) (again [] (recur (+ i 1)))))",
             2,
             "",
         ),
@@ -275,7 +275,7 @@ fn dynamic_scopes_and_restart_callable_expire_after_exit() {
         );
         assert_eq!(actual.0, Ok(Value::Integer(0)), "{engine:?}");
         let stale = run(
-            "(let [saved nil] (restart-case (set! saved (find-restart 'gone)) (gone [] 42)) (funcall saved))",
+            "(let ((saved nil)) (restart-case (set! saved (find-restart 'gone)) (gone [] 42)) (call saved))",
             engine,
         );
         assert!(
@@ -318,7 +318,7 @@ fn malformed_recovery_instructions_are_refused_at_artifact_boundary() {
         serde_json::json!({"op": "restart-case", "arg": [["r", u64::MAX, 0]]}),
     ] {
         let wire = serde_json::json!({
-            "version": 1, "name": "invalid-recovery", "entry": 0, "entry-name": null,
+            "version": 2, "name": "invalid-recovery", "entry": 0, "entry-name": null,
             "constants": [],
             "functions": [{
                 "name": null, "params": [], "rest": null, "locals": 0, "captures": [],
@@ -340,7 +340,7 @@ fn native_callback_into_another_context_does_not_inherit_dynamic_frames() {
     let outer = bytecode::compile_source(
         &compiler,
         "outer.zio",
-        "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'r)))) (isolated)) (r [] 42))",
+        "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r)))) (isolated)) (r [] 42))",
     )
     .unwrap();
     let ctx = bootstrap::language_context(bootstrap::ModuleRoots::empty()).unwrap();
@@ -364,7 +364,7 @@ fn native_callback_into_another_context_does_not_inherit_dynamic_frames() {
 #[test]
 fn compiled_protected_calls_keep_control_frames_on_the_vm_stack() {
     let actual = run(
-        "(def cleaned 0) (defn descend [n] (unwind-protect (if (= n 0) 0 (+ 1 (descend (- n 1)))) (set! cleaned (+ cleaned 1)))) [(descend 1000) cleaned]",
+        "(def cleaned 0) (defun descend (n) (unwind-protect (if (= n 0) 0 (+ 1 (descend (- n 1)))) (set! cleaned (+ cleaned 1)))) [(descend 1000) cleaned]",
         Engine::Vm,
     );
     assert_eq!(
@@ -387,7 +387,7 @@ fn unbalanced_dynamic_scopes_fail_without_leaking_into_the_next_run() {
         serde_json::json!([{"op": "with-handlers", "arg": 0}, {"op": "return"}]),
     ] {
         let wire = serde_json::json!({
-            "version": 1, "name": "unbalanced-recovery", "entry": 0, "entry-name": null,
+            "version": 2, "name": "unbalanced-recovery", "entry": 0, "entry-name": null,
             "constants": [],
             "functions": [{
                 "name": null, "params": [], "rest": null, "locals": 0, "captures": [],

@@ -39,13 +39,13 @@ impl ScriptFixture {
     }
 
     fn run(&self, extra_args: &[&str]) -> (bool, i32, String, String) {
-        let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zio"))
             .arg(&self.script)
             .args(extra_args)
             .env_remove("ZIO_PATH")
             .env_remove("ZIO_HOME")
             .output()
-            .expect("run zio-cli");
+            .expect("run zio");
         (
             output.status.success(),
             output.status.code().unwrap_or(-1),

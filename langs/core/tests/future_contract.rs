@@ -62,8 +62,8 @@ fn log_of(value: &Value) -> Vec<String> {
 fn a_deref_in_a_scheduler_fiber_delivers_the_thunk_value() {
     let value = run(r#"(def sched (scheduler-new))
 (def out (make-cell nil))
-(scheduler-spawn! sched (fn []
-  (cell-set! out (deref (future-call (fn [] 42))))))
+(scheduler-spawn! sched (fn ()
+  (cell-set! out (deref (future-call (fn () 42))))))
 (scheduler-run! sched)
 (cell-get out)"#)
     .expect("the fiber must complete");
@@ -79,7 +79,7 @@ fn a_deref_in_a_scheduler_fiber_delivers_the_thunk_value() {
 /// *when* the computation runs differs.
 #[test]
 fn the_degraded_face_delivers_the_same_value() {
-    let value = run("(deref (future-call (fn [] 42)))").expect("the degraded face must deliver");
+    let value = run("(deref (future-call (fn () 42)))").expect("the degraded face must deliver");
     assert_eq!(value, Value::Integer(42));
 }
 
@@ -96,12 +96,12 @@ fn the_degraded_face_delivers_the_same_value() {
 fn the_deref_parks_the_calling_fiber_while_the_thunk_runs() {
     let value = run(r#"(def sched (scheduler-new))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(scheduler-spawn! sched (fn []
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(scheduler-spawn! sched (fn ()
   (note :before-deref)
-  (let [f (future-call (fn [] (note :thunk-ran) 7))]
+  (let ((f (future-call (fn () (note :thunk-ran) 7))))
     (note :after-future-call)
-    (let [v (deref f)]
+    (let ((v (deref f)))
       (note v)))))
 (scheduler-run! sched)
 (cell-get log)"#)
@@ -121,13 +121,13 @@ fn the_deref_parks_the_calling_fiber_while_the_thunk_runs() {
 fn the_deref_park_does_not_unwind_the_fiber_extent() {
     let value = run(r#"(def sched (scheduler-new))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(scheduler-spawn! sched (fn []
-  (let [f (future-call (fn [] (note :thunk-ran) 1))]
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(scheduler-spawn! sched (fn ()
+  (let ((f (future-call (fn () (note :thunk-ran) 1))))
     (dynamic-wind
-      (fn [] (note :enter))
-      (fn [] (let [v (deref f)] (note v)))
-      (fn [] (note :exit))))))
+      (fn () (note :enter))
+      (fn () (let ((v (deref f))) (note v)))
+      (fn () (note :exit))))))
 (scheduler-run! sched)
 (cell-get log)"#)
     .expect("the fiber must complete");
@@ -150,8 +150,8 @@ fn a_failing_thunk_rethrows_its_error_at_the_deref() {
     let value = run(r#"(def sched (scheduler-new))
 (def out (make-cell :none))
 (def err (make-cell :none))
-(scheduler-spawn! sched (fn []
-  (let [f (future-call (fn [] (error "boom")))]
+(scheduler-spawn! sched (fn ()
+  (let ((f (future-call (fn () (error "boom")))))
     (cell-set! out :future-call-returned)
     (cell-set! out (deref f)))))
 (try (scheduler-run! sched) (catch error (cell-set! err *error*)))
@@ -190,16 +190,16 @@ fn cancelling_the_thunk_scope_cancels_the_future_and_wakes_the_waiter() {
 (def waiter-scope (scope-new sched 0))
 (def box (make-cell nil))
 (def err (make-cell :none))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched thunk-scope)
-  (cell-set! box (future-call (fn []
+  (cell-set! box (future-call (fn ()
     (scope-enter! sched thunk-scope)
     (perform 'sleep 30000)
     :never-delivered)))))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched waiter-scope)
   (deref (cell-get box))))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (perform 'sleep 30)
   (scope-cancel! sched thunk-scope)))
 (try (scheduler-run! sched) (catch error (cell-set! err *error*)))
@@ -223,8 +223,8 @@ fn a_self_deref_is_a_typed_deadlock_not_a_hang() {
     let value = run(r#"(def sched (scheduler-new))
 (def box (make-cell nil))
 (def out (make-cell :none))
-(scheduler-spawn! sched (fn []
-  (let [f (future-call (fn [] (deref (cell-get box))))]
+(scheduler-spawn! sched (fn ()
+  (let ((f (future-call (fn () (deref (cell-get box))))))
     (cell-set! box f)
     (cell-set! out (try (deref f) (catch error e e))))))
 (scheduler-run! sched)
@@ -256,8 +256,8 @@ fn a_self_deref_is_a_typed_deadlock_not_a_hang() {
 fn a_deref_of_another_fiber_future_is_not_a_deadlock() {
     let value = run(r#"(def sched (scheduler-new))
 (def out (make-cell nil))
-(scheduler-spawn! sched (fn []
-  (cell-set! out (deref (future-call (fn [] 5))))))
+(scheduler-spawn! sched (fn ()
+  (cell-set! out (deref (future-call (fn () 5))))))
 (scheduler-run! sched)
 (cell-get out)"#)
     .expect("the fiber must complete");
@@ -282,13 +282,13 @@ fn a_future_of_another_scheduler_is_never_parked_on() {
 (def other (scheduler-new))
 (def b1 (make-cell nil))
 (def b2 (make-cell nil))
-(scheduler-spawn! owner (fn []
-  (cell-set! b1 (future-call (fn [] (deref (cell-get b2)))))))
-(scheduler-spawn! owner (fn []
-  (cell-set! b2 (future-call (fn [] (deref (cell-get b1)))))))
+(scheduler-spawn! owner (fn ()
+  (cell-set! b1 (future-call (fn () (deref (cell-get b2)))))))
+(scheduler-spawn! owner (fn ()
+  (cell-set! b2 (future-call (fn () (deref (cell-get b1)))))))
 (scheduler-run! owner)
 (def out (make-cell :none))
-(scheduler-spawn! other (fn []
+(scheduler-spawn! other (fn ()
   (cell-set! out (try (deref (cell-get b1)) (catch error *error*)))))
 (scheduler-run! other)
 (cell-get out)"#)
@@ -314,8 +314,8 @@ fn a_future_of_another_scheduler_is_never_parked_on() {
 #[test]
 fn the_degraded_face_computes_eagerly() {
     let value = run(r#"(def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(def f (future-call (fn [] (note :computed) 42)))
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(def f (future-call (fn () (note :computed) 42)))
 (note :after-future-call)
 [(cell-get log) (deref f)]"#)
     .expect("the degraded face must deliver");
@@ -339,7 +339,7 @@ fn the_degraded_face_computes_eagerly() {
 /// itself). The message is the thunk's error, unchanged.
 #[test]
 fn the_degraded_face_rethrows_the_same_error() {
-    let message = run_err("(future-call (fn [] (error \"boom\")))");
+    let message = run_err("(future-call (fn () (error \"boom\")))");
     assert!(
         message.contains("boom"),
         "the thunk's error surfaces unchanged, got: {message}"

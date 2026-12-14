@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, language_context};
+use zio_core::bootstrap::{ModuleRoots, base_env, language_context};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
@@ -37,7 +37,7 @@ fn context_with(capabilities: CapabilitySet) -> EvalContext {
 /// call-site check is the only gate.
 fn install_host_argv(ctx: &EvalContext) {
     let granted = ctx.has_capability(Capability::Argv);
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/argv".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
             if !granted {
@@ -160,14 +160,16 @@ fn require_does_not_grant_capabilities() {
     let ctx = context_with(CapabilitySet::empty());
     install_host_argv(&ctx);
 
-    let denied = bytecode::run_source(
+    // ADR-098: the module is a header-first unit of its own; the consumer
+    // requires it in a separate unit against the same context.
+    bytecode::run_source(
         &ctx,
-        "probe",
-        "(module :capmod :export [run] (defn run [] (host/argv)))\n\
-         (require :capmod :refer [run])\n\
-         (run)",
+        "capmod.zio",
+        "(module app/capmod (export [run]))\n(defun run () (host/argv))",
     )
-    .expect_err("the module's call is still ungranted");
+    .expect("the module unit registers");
+    let denied = bytecode::run_source(&ctx, "probe", "(require [app/capmod :refer [run]])\n(run)")
+        .expect_err("the module's call is still ungranted");
     assert!(
         matches!(denied, EvalError::CapabilityDenied { .. }),
         "expected CapabilityDenied, got {denied:?}"

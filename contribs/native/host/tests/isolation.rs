@@ -80,7 +80,7 @@ fn a_candidate_cannot_re_enter_the_runner() {
 #[test]
 fn a_step_ceiling_stops_a_loop() {
     // The claim is that the loop stops, not that it is slow.
-    let envelope = run("(loop [n 0] (recur (+ n 1)))");
+    let envelope = run("(loop ((n 0)) (recur (+ n 1)))");
     let status = field(&envelope, "status");
     assert_eq!(
         status, "failed",
@@ -100,17 +100,17 @@ fn a_frozen_module_loads_and_a_non_frozen_one_does_not() {
     zio_host::install(&ctx, zio_host::HostPolicy::default()).expect("host install");
 
     let mut modules = FrozenModules::new();
-    // A module owns its exports: a bare `defun`/`defn` is private to the module,
-    // so the declaration has to say what leaves. That is the same rule
-    // the real loader applies, and skipping it here would test a
-    // different language than the one the program runs.
+    // A module owns its exports: the file header says what leaves and the
+    // body follows as sibling top-level forms. That is the same rule the
+    // real loader applies, and skipping it here would test a different
+    // language than the one the program runs.
     modules.insert(
         "helper".to_string(),
-        b"(defun twice [x] (* 2 x))\n(export twice)".to_vec(),
+        b"(module helper (export [twice]))\n(defun twice (x) (* 2 x))".to_vec(),
     );
 
     let loaded = zio_host::execution::evaluate(
-        "(require :helper :refer [twice]) (twice 21)",
+        "(require [helper :refer [twice]]) (twice 21)",
         "candidate.zio",
         None,
         None,
@@ -126,7 +126,7 @@ fn a_frozen_module_loads_and_a_non_frozen_one_does_not() {
     );
 
     let refused = zio_host::execution::evaluate(
-        "(require :notgranted)",
+        "(require [notgranted])",
         "candidate.zio",
         None,
         None,

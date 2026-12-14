@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 /// Feed `inputs` to one REPL process, then read every output line.
 fn repl_lines(inputs: &[&str]) -> Vec<String> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zio"))
         .env_remove("ZIO_PATH")
         .env_remove("ZIO_HOME")
         .env("RUST_MIN_STACK", "134217728")
@@ -22,7 +22,7 @@ fn repl_lines(inputs: &[&str]) -> Vec<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn zio-cli");
+        .expect("spawn zio");
     {
         let stdin = child.stdin.as_mut().expect("piped stdin");
         for input in inputs {

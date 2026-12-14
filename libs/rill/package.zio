@@ -3,7 +3,7 @@
 ;; `zio pkg check libs/rill/package.zio` validates this file without
 ;; evaluating anything; `zio pkg pack libs/rill -o OUT` derives the
 ;; archive from it: the module lands at zio/rill/cli.zio, the namespace
-;; path its declared name implies, so `(require :zio.rill.cli)` resolves
+;; path its declared name implies, so `(require [rill/cli])` resolves
 ;; after install. The distribution manifest PACK.zio is generated, not
 ;; hand-written.
 (package zio/rill

@@ -59,11 +59,11 @@ fn normal_path_runs_hooks_around_the_body() {
         &s,
         "normal",
         r#"(def trace [])
-           (def note (fn [x] (set! trace (conj trace x)) nil))
+           (def note (fn (x) (set! trace (conj trace x)) nil))
            (def r (dynamic-wind
-                    (fn [] (funcall note :before))
-                    (fn [] (funcall note :body) :value)
-                    (fn [] (funcall note :after))))
+                    (fn () (call note :before))
+                    (fn () (call note :body) :value)
+                    (fn () (call note :after))))
            [trace r]"#,
     );
     let v = items(&out);
@@ -88,17 +88,17 @@ fn error_escape_runs_exit_hooks_innermost_first() {
         &s,
         "error-escape",
         r#"(def trace [])
-           (def note (fn [x] (set! trace (conj trace x)) nil))
+           (def note (fn (x) (set! trace (conj trace x)) nil))
            (def r (restart-case
-                    (with-handlers ((boom (fn [c] (invoke-restart 'recover 42))))
+                    (with-handlers ((boom (fn (c) (invoke-restart 'recover 42))))
                       (dynamic-wind
-                        (fn [] (funcall note :in1))
-                        (fn []
+                        (fn () (call note :in1))
+                        (fn ()
                           (dynamic-wind
-                            (fn [] (funcall note :in2))
-                            (fn [] (error! 'boom))
-                            (fn [] (funcall note :out2))))
-                        (fn [] (funcall note :out1))))
+                            (fn () (call note :in2))
+                            (fn () (error! 'boom))
+                            (fn () (call note :out2))))
+                        (fn () (call note :out1))))
                     (recover [v] [v :recovered])))
            [trace r]"#,
     );
@@ -139,13 +139,13 @@ fn continuation_escape_and_reentry() {
         "reentry",
         r#"(do
              (def trace [])
-             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def note (fn (x) (set! trace (conj trace x)) nil))
              (def saved nil)
              (def r (dynamic-wind
-                      (fn [] (funcall note :before))
-                      (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
-                      (fn [] (funcall note :after))))
-             (if (= r :body) (funcall saved :resumed) nil)
+                      (fn () (call note :before))
+                      (fn () (call-cc (fn (c) (do (set! saved c) :body))))
+                      (fn () (call note :after))))
+             (if (= r :body) (call saved :resumed) nil)
              trace)"#,
     );
     assert_eq!(
@@ -174,18 +174,18 @@ fn nested_reentry_runs_entry_hooks_outermost_first() {
         "nested-reentry",
         r#"(do
              (def trace [])
-             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def note (fn (x) (set! trace (conj trace x)) nil))
              (def saved nil)
              (def resumed? false)
              (dynamic-wind
-               (fn [] (funcall note :in-outer))
-               (fn []
+               (fn () (call note :in-outer))
+               (fn ()
                  (dynamic-wind
-                   (fn [] (funcall note :in-inner))
-                   (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
-                   (fn [] (funcall note :out-inner))))
-               (fn [] (funcall note :out-outer)))
-             (if (not resumed?) (do (set! resumed? true) (funcall saved :resumed)) nil)
+                   (fn () (call note :in-inner))
+                   (fn () (call-cc (fn (c) (do (set! saved c) :body))))
+                   (fn () (call note :out-inner))))
+               (fn () (call note :out-outer)))
+             (if (not resumed?) (do (set! resumed? true) (call saved :resumed)) nil)
              trace)"#,
     );
     assert_eq!(
@@ -213,11 +213,11 @@ fn same_extent_invocation_re_runs_neither_hook() {
         &s,
         "common-prefix",
         r#"(def trace [])
-           (def note (fn [x] (set! trace (conj trace x)) nil))
+           (def note (fn (x) (set! trace (conj trace x)) nil))
            (def r (dynamic-wind
-                    (fn [] (funcall note :before))
-                    (fn [] (call-cc (fn [c] (funcall c :delivered))))
-                    (fn [] (funcall note :after))))
+                    (fn () (call note :before))
+                    (fn () (call-cc (fn (c) (call c :delivered))))
+                    (fn () (call note :after))))
            [trace r]"#,
     );
     let v = items(&out);
@@ -246,14 +246,14 @@ fn multi_shot_reentry_re_establishes_the_extent_each_time() {
         "multi-shot",
         r#"(do
              (def trace [])
-             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def note (fn (x) (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage (dynamic-wind
-                          (fn [] (funcall note :in))
-                          (fn [] (call-cc (fn [c] (do (set! k c) :first))))
-                          (fn [] (funcall note :out))))
-             (if (= stage :first) (funcall k :second) nil)
-             (if (= stage :second) (funcall k :third) nil)
+                          (fn () (call note :in))
+                          (fn () (call-cc (fn (c) (do (set! k c) :first))))
+                          (fn () (call note :out))))
+             (if (= stage :first) (call k :second) nil)
+             (if (= stage :second) (call k :third) nil)
              [stage (count trace)])"#,
     );
     let v = items(&out);
@@ -276,16 +276,16 @@ fn unwind_protect_and_wind_re_establish_together() {
         "interplay",
         r#"(do
              (def trace [])
-             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def note (fn (x) (set! trace (conj trace x)) nil))
              (def k nil)
              (def resumed? false)
              (def r (unwind-protect
                       (dynamic-wind
-                        (fn [] (funcall note :wind-in))
-                        (fn [] (call-cc (fn [c] (do (set! k c) :body))))
-                        (fn [] (funcall note :wind-out)))
-                      (funcall note :cleanup)))
-             (if (not resumed?) (do (set! resumed? true) (funcall k :resumed)) nil)
+                        (fn () (call note :wind-in))
+                        (fn () (call-cc (fn (c) (do (set! k c) :body))))
+                        (fn () (call note :wind-out)))
+                      (call note :cleanup)))
+             (if (not resumed?) (do (set! resumed? true) (call k :resumed)) nil)
              trace)"#,
     );
     // ADR-063: the wind hooks replay on re-entry (replayable extents),
@@ -317,14 +317,14 @@ fn escaped_extent_reenters_with_its_cleanup_already_discharged() {
         "escape-once",
         r#"(do
              (def trace [])
-             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def note (fn (x) (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage 0)
              (def r (unwind-protect
-                      (do (call-cc (fn [c] (set! k c))) (funcall note :body-end))
-                      (funcall note :cleanup)))
+                      (do (call-cc (fn (c) (set! k c))) (call note :body-end))
+                      (call note :cleanup)))
              (set! stage (+ stage 1))
-             (if (= stage 1) (funcall k :reentry) nil)
+             (if (= stage 1) (call k :reentry) nil)
              trace)"#,
     );
     // First pass: body ends (:body-end), extent exits normally, cleanup
@@ -355,14 +355,14 @@ fn rooted_extent_survives_collection_and_re_enters() {
         "gc-roots",
         r#"(do
              (def trace [])
-             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def note (fn (x) (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage (dynamic-wind
-                          (fn [] (funcall note :in))
-                          (fn [] (call-cc (fn [c] (do (set! k c) :first))))
-                          (fn [] (funcall note :out))))
+                          (fn () (call note :in))
+                          (fn () (call-cc (fn (c) (do (set! k c) :first))))
+                          (fn () (call note :out))))
              (if (= stage :first)
-               (do (gc-collect) (funcall k :second))
+               (do (gc-collect) (call k :second))
                nil)
              stage)"#,
     );
@@ -384,13 +384,13 @@ fn before_hook_error_opens_no_extent() {
         &s,
         "before-error",
         r#"(def trace [])
-           (def note (fn [x] (set! trace (conj trace x)) nil))
+           (def note (fn (x) (set! trace (conj trace x)) nil))
            (def r (restart-case
-                    (with-handlers ((early (fn [c] (invoke-restart 'skip))))
+                    (with-handlers ((early (fn (c) (invoke-restart 'skip))))
                       (dynamic-wind
-                        (fn [] (error! 'early))
-                        (fn [] (funcall note :body) :value)
-                        (fn [] (funcall note :after-ran))))
+                        (fn () (error! 'early))
+                        (fn () (call note :body) :value)
+                        (fn () (call note :after-ran))))
                     (skip [] :skipped)))
            [trace r]"#,
     );
@@ -413,7 +413,7 @@ fn ast_surface_rejects_dynamic_wind_with_a_typed_error() {
     let r = zio_core::interpreter::eval_source(
         &ctx,
         "ast.zio",
-        "(dynamic-wind (fn [] nil) (fn [] :b) (fn [] nil))",
+        "(dynamic-wind (fn () nil) (fn () :b) (fn () nil))",
     );
     assert!(
         r.is_err(),
@@ -426,7 +426,7 @@ fn ast_surface_rejects_dynamic_wind_with_a_typed_error() {
 #[test]
 fn arity_is_enforced() {
     let s = session();
-    let r = s.eval("arity", "(dynamic-wind (fn [] 1))");
+    let r = s.eval("arity", "(dynamic-wind (fn () 1))");
     assert!(
         r.error.is_some(),
         "dynamic-wind requires exactly three arguments"
@@ -440,11 +440,11 @@ fn wire_roundtrip_preserves_winds() {
     use zio_core::{bootstrap, bytecode};
 
     let src = r#"(def trace [])
-                  (def note (fn [x] (set! trace (conj trace x)) nil))
+                  (def note (fn (x) (set! trace (conj trace x)) nil))
                   (def r (dynamic-wind
-                           (fn [] (funcall note :before))
-                           (fn [] :body)
-                           (fn [] (funcall note :after))))
+                           (fn () (call note :before))
+                           (fn () :body)
+                           (fn () (call note :after))))
                   [trace r]"#;
     let io = std::sync::Arc::new(zio_core::io::BufferIoHost::default());
     let ctx = bootstrap::language_context_with_io(bootstrap::ModuleRoots::empty(), io)
@@ -519,13 +519,13 @@ fn uncaught_escape_runs_every_live_extent_after_innermost_first() {
     let r = s.eval(
         "g1-uncaught",
         r#"(dynamic-wind
-             (fn [] nil)
-             (fn []
+             (fn () nil)
+             (fn ()
                (dynamic-wind
-                 (fn [] nil)
-                 (fn [] (error! 'boom))
-                 (fn [] (println "after-inner"))))
-             (fn [] (println "after-outer")))"#,
+                 (fn () nil)
+                 (fn () (error! 'boom))
+                 (fn () (println "after-inner"))))
+             (fn () (println "after-outer")))"#,
     );
     assert!(r.error.is_some(), "the condition must escape uncaught");
     assert_eq!(
@@ -543,15 +543,15 @@ fn rethrow_escape_runs_the_crossed_extent_afters() {
     let s = session();
     let r = s.eval(
         "g1-rethrow",
-        r#"(with-handlers ((boom (fn [c] (error! 'rethrown "second-failure"))))
+        r#"(with-handlers ((boom (fn (c) (error! 'rethrown "second-failure"))))
              (dynamic-wind
-               (fn [] nil)
-               (fn []
+               (fn () nil)
+               (fn ()
                  (dynamic-wind
-                   (fn [] nil)
-                   (fn [] (error! 'boom))
-                   (fn [] (println "after-inner"))))
-               (fn [] (println "after-outer"))))"#,
+                   (fn () nil)
+                   (fn () (error! 'boom))
+                   (fn () (println "after-inner"))))
+               (fn () (println "after-outer"))))"#,
     );
     let error = r
         .error
@@ -576,13 +576,13 @@ fn zos_try_capture_runs_the_crossed_extent_afters_before_the_catch() {
         "g1-try",
         r#"(try
              (dynamic-wind
-               (fn [] (println "in-outer"))
-               (fn []
+               (fn () (println "in-outer"))
+               (fn ()
                  (dynamic-wind
-                   (fn [] (println "in-inner"))
-                   (fn [] (error! 'boom))
-                   (fn [] (println "after-inner"))))
-               (fn [] (println "after-outer")))
+                   (fn () (println "in-inner"))
+                   (fn () (error! 'boom))
+                   (fn () (println "after-inner"))))
+               (fn () (println "after-outer")))
              (catch any (do (println "caught") :caught)))"#,
     );
     assert!(
@@ -606,7 +606,7 @@ fn zos_try_capture_runs_the_crossed_extent_afters_before_the_catch() {
 }
 
 const ESCAPE_BUDGET: u64 = 200_000;
-const ESCAPE_SPIN: &str = "(loop [n 10000000] (if (= n 0) :done (recur (- n 1))))";
+const ESCAPE_SPIN: &str = "(loop ((n 10000000)) (if (= n 0) :done (recur (- n 1))))";
 
 /// G1 row 4 — budget exhaustion inside after follows ADR-064's single
 /// double-report shape and consumes only the remaining budget.
@@ -620,9 +620,9 @@ fn budget_exhausted_inside_after_folds_once_under_the_original_error() {
     let r = run_budgeted(
         &format!(
             r#"(dynamic-wind
-                 (fn [] nil)
-                 (fn [] (error! 'boom "original-failure"))
-                 (fn [] {ESCAPE_SPIN}))"#
+                 (fn () nil)
+                 (fn () (error! 'boom "original-failure"))
+                 (fn () {ESCAPE_SPIN}))"#
         ),
         ESCAPE_BUDGET,
     );
@@ -653,11 +653,11 @@ fn restart_shape_double_report_matches_unwind_protect() {
     let restart = run_budgeted(
         &format!(
             r#"(restart-case
-                 (with-handlers ((boom (fn [c] (invoke-restart 'rec 42))))
+                 (with-handlers ((boom (fn (c) (invoke-restart 'rec 42))))
                    (dynamic-wind
-                     (fn [] nil)
-                     (fn [] (error! 'boom "original-failure"))
-                     (fn [] {ESCAPE_SPIN})))
+                     (fn () nil)
+                     (fn () (error! 'boom "original-failure"))
+                     (fn () {ESCAPE_SPIN})))
                  (rec [v] [v :recovered]))"#
         ),
         RUN_BUDGET,

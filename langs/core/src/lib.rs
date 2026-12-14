@@ -39,6 +39,8 @@ pub mod gc;
 pub mod harness;
 pub mod hof;
 pub mod hostio;
+mod hostnet;
+mod hostproc;
 pub mod hygiene;
 pub mod image;
 pub mod interpreter;

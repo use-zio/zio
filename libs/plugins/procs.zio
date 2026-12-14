@@ -1,64 +1,85 @@
-;; 协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`
-;; 才获得这一面。host 的进程传输是严格 NDJSON 帧协议（非 JSON 输出是
-;; protocol-violation），本插件把"启动 → 可选输入帧 → 收帧到 EOF → 收割
-;; 退出码"折叠成一次 proc-run，对齐 loom 外部适配器的 :subprocess 模式
-;; 与 groiz 的 worker jail 模式。
+;; 协议 worker 编排插件 —— capability pack：`(require [plugins/procs ...])`（授权根 `--lib-dir libs`）
+;; 才获得这一面。进程传输是原始字节流（zio.proc 的流式表面）；本插件在
+;; 字节流之上提供行分隔 JSON（NDJSON）帧的启动 → 可选输入帧 → 收帧到
+;; EOF → 收割退出码的一次性编排，对齐 loom 外部适配器的 :subprocess
+;; 模式与 groiz 的 worker jail 模式。
 ;;
 ;; 授权契约（launcher-owned）：ProcessSpawn 位 + executable 绝对路径授权
-;; （sidecar allowlist / jail 形状由 HostPolicy 决定）。环境变量名必须
-;; 在 policy.environment 白名单里，否则 capability-denied。
+;; （jail 形状由 HostPolicy 决定）。环境变量名必须在 policy.environment
+;; 白名单里，否则 capability-denied。宿主必须安装流式进程后端（--app
+;; 模式在授予 process 能力时安装）。
 ;;
-;; config 形状（host/process-start 的 JSON 面）：
+;; config 形状（spawn-process 的 JSON 面，与 zio.proc 一致）：
 ;;   {:executable "/abs/path" :argv ["a" "b"] :cwd "/abs/dir"? :environment {NAME val}?}
-;; 收帧信封：{:status "frame"|"timeout"|"eof" :frame ...}。
+;; 帧 = 一行 JSON（子进程写 `{"..."}\n`；本插件写入时同形）。
 
-(export plugin-manifest proc-start proc-write proc-read proc-run proc-wait)
+(module plugins/procs
+  (require [zio/io :refer [close]]
+           [zio/proc :refer [spawn-process process-read-chunk process-write-chunk
+                             process-close-stdin process-wait process-kill]])
+  (export [plugin-manifest proc-start proc-write proc-read proc-run proc-wait proc-kill]))
 
-(defn plugin-manifest []
+
+(defun plugin-manifest ()
   {:name :procs
    :capabilities [:process-spawn]
-   :description "NDJSON 协议 worker 的启动/收帧/收割——loom :subprocess 模式"
-   :host-natives ["host/process-start" "host/process-write" "host/process-read"
-                   "host/process-wait" "host/process-kill"]
+   :description "行分隔 JSON（NDJSON）worker 的启动/收帧/收割——loom :subprocess 模式"
+   :host-natives []
    :functions {:proc-run "spawn→write→read-until-eof→wait 的一次性编排"}})
 
-(defn proc-start [config]
-  (host/process-start config))
+(defun proc-start (config)
+  (spawn-process config))
 
-(defn proc-write [handle frame]
-  (host/process-write handle frame))
+;; 写一帧：json-stringify 后追加 LF，一次 write-chunk。返回写入字节数。
+(defun proc-write (handle frame)
+  (process-write-chunk handle (bytes (str (json-stringify frame) "\n"))))
 
-;; 读一帧。timeout-ms 缺省 5000；信封的 :status 见文件头。
-(defn proc-read
-  ([handle] (proc-read handle 5000))
-  ([handle timeout-ms]
-    (host/process-read handle timeout-ms)))
+;; 读一块字节（Buffer；0 长度 = EOF）；timeout-ms 缺省 5000。
+(defun proc-read
+  ((handle) (proc-read handle 5000))
+  ((handle timeout-ms)
+    (process-read-chunk handle 65536 :timeout-ms timeout-ms)))
 
-;; 等待进程退出，返回退出码。
-(defn proc-wait [handle]
-  (host/process-wait handle))
+(defun proc-wait (handle)
+  (process-wait handle))
 
-;; 一次性编排：spawn →（可选 :input 写一帧）→ 循环收帧到 EOF → wait。
-;; options：:input（帧值，写出前 json-stringify）、:timeout-ms（单帧读超时）。
-;; 返回 {:exit <退出码> :frames <帧值向量>}；读帧出错（协议违规/超时）
-;; 先收割退出码再抛出，现场不丢。
-(defn proc-run [config options]
-  (let [handle (host/process-start config)
-        timeout (get options :timeout-ms 5000)
-        input (get options :input nil)]
-    (when input
-      ;; 子进程在输入帧前退出时，写侧失败要让退出码说话。
-      (try (host/process-write handle input)
-        (catch any (do (host/process-kill handle)
-                        (error (str "procs: worker closed stdin before input: " *error*))))))
-    (let [frames (procs--drain handle timeout)
-          exit (host/process-wait handle)]
-      {:exit exit :frames frames})))
+(defun proc-kill (handle)
+  (process-kill handle))
 
-;; 收帧循环：EOF/timeout 信封收敛即停，帧值进向量。
-(defn procs--drain [handle timeout]
-  (loop [acc (vector)]
-    (let [envelope (host/process-read handle timeout)]
-      (if (= (get envelope :status) "frame")
-        (recur (conj acc (get envelope :frame)))
-        acc))))
+;; 收帧循环：读到 EOF 为止，把字节拼成文本。
+(defun procs--drain (handle timeout)
+  (loop ((acc ""))
+    (let ((chunk (proc-read handle timeout)))
+      (if (= 0 (buffer-length chunk))
+        acc
+        (recur (str acc (buffer->string chunk)))))))
+
+;; 文本 → 非空行的 json-parse 向量。
+(defun procs--frames (text)
+  (loop ((parts (str-split "\n" text)) (acc []))
+    (if (= 0 (count parts))
+      acc
+      (recur (rest parts)
+             (if (= 0 (count (first parts)))
+               acc
+               (conj acc (json-parse (first parts))))))))
+
+;; 一次性编排：spawn →（可选 :input 写一帧）→ close-stdin → 读到 EOF →
+;; wait。options：:input（帧值，写出前 json-stringify）、:timeout-ms
+;; （单块读超时）。返回 {:exit <退出 map 或 nil> :frames <帧值向量>}；
+;; 读写出错时先 close（kill+reap），现场不丢。
+(defun proc-run (config options)
+  (let ((handle (spawn-process config))
+        (timeout (get options :timeout-ms 5000))
+        (input (get options :input nil)))
+    (try
+      (do
+        (when input (proc-write handle input))
+        (process-close-stdin handle)
+        (let ((frames (procs--frames (procs--drain handle timeout)))
+              (exit (process-wait handle :timeout-ms timeout)))
+          (close handle)
+          {:exit exit :frames frames}))
+      (catch any
+        (do (close handle)
+            (error (str "procs: worker failed: " *error*)))))))

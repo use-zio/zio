@@ -729,6 +729,24 @@ impl Env {
             .is_some_and(|outer| outer.prelude_hides_from(key))
     }
 
+    /// ADR-098 决定 3: whether this lexical chain runs inside a MODULE
+    /// body — a module scope that NAMES a module (a script's require
+    /// scope names none, so a script keeps the plain fallback). Gates
+    /// the engine-root fallback walks: inside a module the requiring
+    /// scope's private bindings are not an intervening tier the module
+    /// may see.
+    pub(crate) fn in_module_scope(&self) -> bool {
+        let own = self
+            .scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|scope| scope.module.is_some());
+        own || self
+            .outer
+            .as_ref()
+            .is_some_and(|outer| outer.in_module_scope())
+    }
+
     /// Snapshot of this env's module scope, when one is attached — the
     /// image encoder's read side (plain data, so a plain clone).
     pub(crate) fn owned_scope(&self) -> Option<crate::module::ModuleScope> {

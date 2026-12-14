@@ -16,8 +16,8 @@ syn match zioStringEscape "\\\(space\|newline\|tab\|.\)" contained
 syn match zioCharacter "#\\\(\<space\>\|\<newline\>\|\<tab\>\|.\)"
 
 syn match zioKeyword ":\w*"
-syn match zioDispatchVector "#("
-syn match zioSetLiteral "#{"
+syn match zioSetLiteral "#("
+syn match zioObjectConstruction "#{"
 syn match zioQuote "'"
 
 syn match zioBracket "[(){}\[\]]"
@@ -32,8 +32,8 @@ hi def link zioString String
 hi def link zioStringEscape SpecialChar
 hi def link zioCharacter Character
 hi def link zioKeyword Keyword
-hi def link zioDispatchVector Special
 hi def link zioSetLiteral Special
+hi def link zioObjectConstruction Type
 hi def link zioQuote Special
 hi def link zioBracket Delimiter
 hi def link zioForm Identifier

@@ -79,8 +79,8 @@ pub fn defsite_capture_conflict(name: &str) -> EvalError {
     ))
 }
 
-/// The typed refusal at binder seams (AST `def`/`defn`/`defun`/
-/// `flet`/`labels`/`let` binders, the meta env's `:set`/`:set-fn`
+/// The typed refusal at binder seams (AST `def`/`defun`/`flet`/`labels`/
+/// `let` binders, the meta env's `:set`/`:set-fn`
 /// writes, the meta `:begin-define` through `Env::begin_definition`):
 /// a lane key can never be BOUND by a user form. The key appears in
 /// published expansions as honest display data; binding it would be a
@@ -515,7 +515,7 @@ fn build_items(
             // capture branch. Re-walking the data with the bindings in
             // scope would corrupt it — a caller symbol sharing a
             // pattern-variable name (e.g. the x of
-            // (->> xs (map #'inc) (map (fn [x] …)))) was substituted
+            // (->> xs (map #'inc) (map (fn (x) …)))) was substituted
             // with the bound value instead of kept.
             if let Sexp::Symbol(var, _) = &items[i] {
                 // Ellipsis repetition walks bindings in match order —
@@ -604,6 +604,12 @@ fn resolve_scoped(tree: &mut HNode, session: &mut Session, scope: &mut Scope) {
 
 /// Resolve a form: binder-introducing heads open scopes around their
 /// binder positions; everything else resolves in the enclosing scope.
+///
+/// Shapes are the ADR-096/ADR-097 surface: `let`/`let*`/`loop` take
+/// paired bindings `((name init) ...)`, `defun`/`fn`/`flet`/`labels`
+/// take a paren parameter table `(x &rest r)` or the multi-branch list
+/// `((x) body…) ((x y) body…)` (ADR-097 A1). `defn`/`lambda`/`letfn`
+/// are retired and no longer have a binder shape.
 fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
     let head = match items.first() {
         Some(HNode::Ident { name, ctx, .. }) if ctx.role != IdentRole::Read => Some(name.clone()),
@@ -612,37 +618,21 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
     match head.as_deref() {
         Some(h) if h == "let" || h == "let*" || h == "loop" => {
             if items.len() >= 2 {
-                // Bindings vector: binder at even indices, init beside it.
-                let bindings_vector = &mut items[1];
-                if let HNode::Vector(pairs) | HNode::List(pairs) = bindings_vector {
-                    scope.push();
-                    for (i, pair) in pairs.iter_mut().enumerate() {
-                        if i % 2 == 0 {
-                            introduce_binder(pair, session, scope);
+                // ADR-096 S5: paired bindings — each member is
+                // (name init): the name is a binder, the init is code.
+                scope.push();
+                if let HNode::List(pairs) = &mut items[1] {
+                    for pair in pairs.iter_mut() {
+                        if let HNode::List(members) = pair {
+                            if members.len() == 2 {
+                                introduce_binder(&mut members[0], session, scope);
+                                resolve_scoped(&mut members[1], session, scope);
+                            } else {
+                                resolve_scoped(pair, session, scope);
+                            }
                         } else {
                             resolve_scoped(pair, session, scope);
                         }
-                    }
-                } else {
-                    resolve_scoped(bindings_vector, session, scope);
-                }
-                for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, session, scope);
-                }
-                scope.pop();
-            } else {
-                for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
-                }
-            }
-        }
-        Some(h) if h == "fn" || h == "lambda" => {
-            if items.len() >= 2 {
-                // Params vector binds for the whole form.
-                scope.push();
-                if let HNode::Vector(params) | HNode::List(params) = &mut items[1] {
-                    for param in params.iter_mut() {
-                        introduce_binder(param, session, scope);
                     }
                 } else {
                     resolve_scoped(&mut items[1], session, scope);
@@ -657,18 +647,74 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
                 }
             }
         }
-        Some(h) if h == "defn" || h == "defun" => {
+        Some("fn") => {
+            if items.len() >= 2 {
+                scope.push();
+                resolve_param_slot(&mut items[1], session, scope);
+                for item in items.iter_mut().skip(2) {
+                    resolve_scoped(item, session, scope);
+                }
+                scope.pop();
+            } else {
+                for item in items.iter_mut() {
+                    resolve_scoped(item, session, scope);
+                }
+            }
+        }
+        Some("defun") => {
             if items.len() >= 3 {
                 scope.push();
                 introduce_binder(&mut items[1], session, scope);
-                if let HNode::Vector(params) | HNode::List(params) = &mut items[2] {
-                    for param in params.iter_mut() {
-                        introduce_binder(param, session, scope);
+                if is_branch_list(&items[2]) {
+                    // ADR-097 A1: the first branch rides the params slot;
+                    // every sibling is another branch.
+                    for branch in items.iter_mut().skip(2) {
+                        resolve_branch(branch, session, scope);
                     }
                 } else {
-                    resolve_scoped(&mut items[2], session, scope);
+                    resolve_param_slot(&mut items[2], session, scope);
+                    for item in items.iter_mut().skip(3) {
+                        resolve_scoped(item, session, scope);
+                    }
                 }
-                for item in items.iter_mut().skip(3) {
+                scope.pop();
+            } else {
+                for item in items.iter_mut() {
+                    resolve_scoped(item, session, scope);
+                }
+            }
+        }
+        Some(h) if h == "flet" || h == "labels" => {
+            if items.len() >= 2 {
+                scope.push();
+                if let HNode::List(specs) = &mut items[1] {
+                    // ADR-097 A3: labels binders are visible in every
+                    // spec body; flet binders are not (CL isolation).
+                    if h == "labels" {
+                        for spec in specs.iter_mut() {
+                            if let HNode::List(parts) = spec {
+                                if !parts.is_empty() {
+                                    introduce_binder(&mut parts[0], session, scope);
+                                }
+                            }
+                        }
+                    }
+                    for spec in specs.iter_mut() {
+                        resolve_local_fn_spec(spec, session, scope);
+                    }
+                    if h == "flet" {
+                        for spec in specs.iter_mut() {
+                            if let HNode::List(parts) = spec {
+                                if !parts.is_empty() {
+                                    introduce_binder(&mut parts[0], session, scope);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    resolve_scoped(&mut items[1], session, scope);
+                }
+                for item in items.iter_mut().skip(2) {
                     resolve_scoped(item, session, scope);
                 }
                 scope.pop();
@@ -719,6 +765,81 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
                 resolve_scoped(item, session, scope);
             }
         }
+    }
+}
+
+/// ADR-097 A1: a multi-branch parameter slot is a list whose first member
+/// is itself a paren list (the empty table `()` included).
+fn is_branch_list(slot: &HNode) -> bool {
+    matches!(slot, HNode::List(items) if matches!(items.first(), Some(HNode::List(_))))
+}
+
+/// Introduce the binders of one parameter slot: a single paren table, or
+/// the multi-branch list (each branch scopes its own table over its body).
+fn resolve_param_slot(slot: &mut HNode, session: &mut Session, scope: &mut Scope) {
+    if is_branch_list(slot) {
+        if let HNode::List(branches) = slot {
+            for branch in branches.iter_mut() {
+                resolve_branch(branch, session, scope);
+            }
+        }
+        return;
+    }
+    introduce_param_table(slot, session, scope);
+}
+
+/// One `(params body…)` branch: the table binds inside the branch only.
+fn resolve_branch(branch: &mut HNode, session: &mut Session, scope: &mut Scope) {
+    match branch {
+        HNode::List(parts) if !parts.is_empty() => {
+            scope.push();
+            introduce_param_table(&mut parts[0], session, scope);
+            for item in parts.iter_mut().skip(1) {
+                resolve_scoped(item, session, scope);
+            }
+            scope.pop();
+        }
+        other => resolve_scoped(other, session, scope),
+    }
+}
+
+/// Introduce the binders of one parameter table: names, `_`, destructuring
+/// patterns, and `&rest`/`&optional`/`&key` markers with their
+/// `(name initform)` pairs. Marker symbols starting with `&` are never
+/// binders; an initform is code.
+fn introduce_param_table(table: &mut HNode, session: &mut Session, scope: &mut Scope) {
+    match table {
+        HNode::List(params) | HNode::Vector(params) => {
+            for param in params.iter_mut() {
+                match param {
+                    HNode::Ident { name, .. } if name.starts_with('&') => {}
+                    HNode::List(pair) if pair.len() == 2 => {
+                        // (name initform) under &optional / &key.
+                        introduce_binder(&mut pair[0], session, scope);
+                        resolve_scoped(&mut pair[1], session, scope);
+                    }
+                    other => introduce_binder(other, session, scope),
+                }
+            }
+        }
+        other => resolve_scoped(other, session, scope),
+    }
+}
+
+/// One `(name params-or-branches body…)` flet/labels spec: the body sees
+/// its own parameters; the spec name itself was introduced by the caller
+/// (before the bodies for labels, after them for flet).
+fn resolve_local_fn_spec(spec: &mut HNode, session: &mut Session, scope: &mut Scope) {
+    match spec {
+        HNode::List(parts) if parts.len() >= 2 => {
+            scope.push();
+            resolve_param_slot(&mut parts[1], session, scope);
+            for item in parts.iter_mut().skip(2) {
+                resolve_scoped(item, session, scope);
+            }
+            scope.pop();
+        }
+        other => resolve_scoped(other, session, scope),
     }
 }
 
@@ -1123,18 +1244,18 @@ mod tests {
     }
 
     const SWAP: &str =
-        "(defsyntax-rules () ((swap! a b) (let [tmp a] (do (set! a b) (set! b tmp)))))";
+        "(defsyntax-rules () ((swap! a b) (let ((tmp a)) (do (set! a b) (set! b tmp)))))";
 
     #[test]
     fn template_binders_rename_consistently_and_caller_data_stays() {
         let out = expand(SWAP, &["x", "y"]);
         // The template's tmp binder renames; its use pairs with it.
         // set! stays verbatim; x/y lower verbatim.
-        assert!(out.starts_with("(let [tmp__hyg_"), "got {out}");
+        assert!(out.starts_with("(let ((tmp__hyg_"), "got {out}");
         assert!(out.contains("(set! y tmp__hyg_"), "got {out}");
         assert!(out.contains("(set! x y)"), "got {out}");
         let binder = out
-            .split('[')
+            .split("((")
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .unwrap()
@@ -1150,7 +1271,7 @@ mod tests {
         // untouched while the template binder renames.
         let out = expand(SWAP, &["tmp", "b"]);
         assert!(out.contains("(set! tmp b)"), "got {out}");
-        assert!(out.starts_with("(let [tmp__hyg_"), "got {out}");
+        assert!(out.starts_with("(let ((tmp__hyg_"), "got {out}");
     }
 
     #[test]
@@ -1188,12 +1309,12 @@ mod tests {
         // never mint the same operational name for two different
         // binders. Same spelling, different binders, no capture.
         let legacy = crate::macros::expand_syntax_rules(
-            &one("(syntax-rules () ((sw a b) (let [tmp a] (do (set! a b) (set! b tmp)))))"),
+            &one("(syntax-rules () ((sw a b) (let ((tmp a)) (do (set! a b) (set! b tmp)))))"),
             &[one("x"), one("y")],
         )
         .unwrap();
         let hyg = expand(
-            "(defsyntax-rules () ((_ a b) (let [tmp a] (+ tmp b))))",
+            "(defsyntax-rules () ((_ a b) (let ((tmp a)) (+ tmp b))))",
             &["x", "y"],
         );
         let legacy_temp = legacy.to_string();
@@ -1215,7 +1336,7 @@ mod tests {
         );
         // Two expansions of the same hygienic macro mint different names.
         let second = expand(
-            "(defsyntax-rules () ((_ a b) (let [tmp a] (+ tmp b))))",
+            "(defsyntax-rules () ((_ a b) (let ((tmp a)) (+ tmp b))))",
             &["x", "y"],
         );
         let second_name = second
@@ -1235,10 +1356,10 @@ mod tests {
         // A gensym'd symbol substituted into a binder position keeps its
         // fresh name; references substituted beside it pair by spelling.
         let out = expand(
-            "(defsyntax-rules () ((bind name expr body) (let [name expr] body)))",
+            "(defsyntax-rules () ((bind name expr body) (let ((name expr)) body)))",
             &["t-9", "5", "(+ t-9 t-9)"],
         );
-        assert_eq!(out, "(let [t-9 5] (+ t-9 t-9))");
+        assert_eq!(out, "(let ((t-9 5)) (+ t-9 t-9))");
     }
 
     #[test]
@@ -1249,9 +1370,9 @@ mod tests {
         // caller's x with the bound value.
         let out = expand(
             "(defsyntax-rules () ((_ x rest ...) (list x rest ...)))",
-            &["1", "(fn [x] (* x x))"],
+            &["1", "(fn (x) (* x x))"],
         );
-        assert_eq!(out, "(list 1 (fn [x] (* x x)))");
+        assert_eq!(out, "(list 1 (fn (x) (* x x)))");
     }
 
     // ── definition-site resolution (ADR-087 定义处卫生) ────────────
@@ -1318,10 +1439,10 @@ mod tests {
         let env = def_env_with(&[("helper", Value::Integer(1))]);
         let out = expand_in(
             Some(&env),
-            "(defsyntax-rules () ((call x) (let [local 1] (helper local))))",
+            "(defsyntax-rules () ((call x) (let ((local 1)) (helper local))))",
             &["2"],
         );
-        assert!(out.starts_with("(let [local__hyg_"), "got {out}");
+        assert!(out.starts_with("(let ((local__hyg_"), "got {out}");
         assert!(
             out.contains(&format!("({} local__hyg_", ds_key(&env, "helper"))),
             "got {out}"
@@ -1349,14 +1470,13 @@ mod tests {
         let out = expand_in(
             Some(&env),
             "(defsyntax-rules () ((call f x) (helper (f x))))",
-            &["(fn [v] v)", "helper"],
+            &["(fn (v) v)", "helper"],
         );
         assert_eq!(
             out,
-            format!("({} ((fn [v] v) helper))", ds_key(&env, "helper"))
+            format!("({} ((fn (v) v) helper))", ds_key(&env, "helper"))
         );
     }
-
     #[test]
     fn defsite_deps_reports_owned_bindings_for_the_require_install() {
         let env = Gc::new(Env::new(None));

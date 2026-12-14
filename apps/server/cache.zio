@@ -11,14 +11,14 @@
 (def cache--cap 64)
 (def cache--renderer-rev "1")
 
-(defn cache--key [digest ver lang kind id]
+(defun cache--key (digest ver lang kind id)
   ;; kind = "concept" | "list" | "experiment"；id 对 list 为 "-"。
   (str digest "|" ver "|" lang "|" kind "|" id "|" cache--renderer-rev))
 
-(defn cache--get [cache k]
+(defun cache--get (cache k)
   (get cache k nil))
 
-(defn cache--put [cache k body]
+(defun cache--put (cache k body)
   (if (< (count (keys cache)) cache--cap)
     (put cache k body)
     ;; 满时丢一个既有键再放（ victim 选取不承诺顺序）。

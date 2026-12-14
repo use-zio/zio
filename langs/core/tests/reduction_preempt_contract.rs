@@ -39,7 +39,7 @@ fn vm_value(src: &str) -> Value {
 }
 
 const PRELUDE: &str = r#"(def trace [])
-   (defn note [x] (set! trace (conj trace x)) nil)"#;
+   (defun note (x) (set! trace (conj trace x)) nil)"#;
 
 /// The trace vector a test program builds with `(note :keyword)`.
 fn trace(out: &Value) -> Vec<String> {
@@ -58,7 +58,7 @@ fn trace(out: &Value) -> Vec<String> {
 /// The reduction points ADR-092 names: a call-heavy `loop` whose back
 /// edge is the compiler's only backward jump. Long enough to cross many
 /// slices (the default slice is ~4000 reductions).
-const LOOP_BODY: &str = "(loop [i 0 acc 0] (if (< i 20000) (recur (+ i 1) (+ acc i)) acc))";
+const LOOP_BODY: &str = "(loop ((i 0) (acc 0)) (if (< i 20000) (recur (+ i 1) (+ acc i)) acc))";
 
 // ── 1. a pure computation loop lets a ready fiber actually run ──────────
 
@@ -67,8 +67,8 @@ fn pure_computation_loop_yields_the_cpu_to_a_ready_fiber() {
     let out = vm_value(&format!(
         r#"(do {PRELUDE}
              (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] {LOOP_BODY} (note :a-done)))
-             (scheduler-spawn! sched (fn [] (note :b-ran)))
+             (scheduler-spawn! sched (fn () {LOOP_BODY} (note :a-done)))
+             (scheduler-spawn! sched (fn () (note :b-ran)))
              (scheduler-run! sched)
              trace)"#
     ));
@@ -81,18 +81,31 @@ fn pure_computation_loop_yields_the_cpu_to_a_ready_fiber() {
     );
 }
 
+#[test]
+fn due_timer_gets_a_turn_while_a_computation_fiber_is_still_runnable() {
+    let out = vm_value(&format!(
+        r#"(do {PRELUDE}
+             (def sched (scheduler-new))
+             (scheduler-spawn! sched (fn () (perform 'sleep 0) (note :timer-woke)))
+             (scheduler-spawn! sched (fn () {LOOP_BODY} (note :compute-done)))
+             (scheduler-run! sched)
+             trace)"#
+    ));
+    assert_eq!(trace(&out), [":timer-woke", ":compute-done"]);
+}
+
 // ── 2. the soft yield is not a catchable error ──────────────────────────
 
 #[test]
 fn the_soft_yield_is_never_a_catchable_error() {
     let out = vm_value(
         r#"(do (def trace [])
-             (defn note [x] (set! trace (conj trace x)) nil)
+             (defun note (x) (set! trace (conj trace x)) nil)
              (def result nil)
              (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (set! result
-                 (try (loop [i 0] (if (< i 20000) (recur (+ i 1)) :loop-done))
+                 (try (loop ((i 0)) (if (< i 20000) (recur (+ i 1)) :loop-done))
                       (catch any e (note :caught) :caught)))
                (note :fiber-done)))
              (scheduler-run! sched)
@@ -122,12 +135,12 @@ fn cancellation_after_a_preemption_closes_the_extent_exactly_once() {
         r#"(do {PRELUDE}
              (def sched (scheduler-new))
              (def scope (scope-new sched 0))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (scope-enter! sched scope)
                (%with-extent {{:cleanup :once :reentry :allow
-                               :after (fn [] (note :exit))}}
-                 (loop [i 0] (if (< i 200000) (recur (+ i 1)) nil)))))
-             (scheduler-spawn! sched (fn []
+                               :after (fn () (note :exit))}}
+                 (loop ((i 0)) (if (< i 200000) (recur (+ i 1)) nil)))))
+             (scheduler-spawn! sched (fn ()
                (note :cancel)
                (scope-cancel! sched scope)))
              (scheduler-run! sched)
@@ -153,7 +166,7 @@ fn ordinary_synchronous_script_entry_is_never_preempted() {
     let out = vm_value(&format!(
         r#"(do {PRELUDE}
              (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] (note :fiber)))
+             (scheduler-spawn! sched (fn () (note :fiber)))
              (def sum {LOOP_BODY})
              (note :driver-done)
              (scheduler-run! sched)
@@ -203,14 +216,14 @@ fn a_soft_yield_neither_double_spends_nor_loses_the_hard_fuel() {
     let fiber_loop = fuel_of(&format!(
         r#"(do (def acc nil)
              (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] (set! acc {LOOP_BODY})))
+             (scheduler-spawn! sched (fn () (set! acc {LOOP_BODY})))
              (scheduler-run! sched)
              acc)"#
     ));
     let fiber_empty = fuel_of(
         r#"(do (def acc nil)
              (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] (set! acc nil)))
+             (scheduler-spawn! sched (fn () (set! acc nil)))
              (scheduler-run! sched)
              acc)"#,
     );
@@ -237,7 +250,7 @@ fn over_budget_terminates_instead_of_yielding() {
     let r = vm_eval(
         budgets,
         r#"(do (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] (loop [i 0] (if (< i 1000000) (recur (+ i 1)) nil)))))
+             (scheduler-spawn! sched (fn () (loop ((i 0)) (if (< i 1000000) (recur (+ i 1)) nil)))))
              (scheduler-run! sched))"#,
     );
     let error = r.error.expect("the hard budget must stop the loop");
@@ -260,7 +273,7 @@ fn a_user_park_label_spelling_the_internal_op_name_is_still_a_true_park() {
     let out = vm_value(
         r#"(do (def sched (scheduler-new))
              (def woken nil)
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (perform 'park "reduction-yield")
                (set! woken :resolved)))
              (scheduler-run! sched)
@@ -298,9 +311,9 @@ fn preempted_and_cooperative_fibers_interleave_in_spawn_order() {
     let out = vm_value(&format!(
         r#"(do {PRELUDE}
              (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn []
-               (loop [i 0] (if (< i 40000) (recur (+ i 1)) (note :loop-done)))))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
+               (loop ((i 0)) (if (< i 40000) (recur (+ i 1)) (note :loop-done)))))
+             (scheduler-spawn! sched (fn ()
                (note :c1)
                (perform 'yield)
                (note :c2)))
@@ -338,7 +351,7 @@ fn phase_loop(pad: usize) -> String {
     for _ in 0..pad {
         term = format!("(if (= acc -1) 0 {term})");
     }
-    format!("(loop [i 0 acc 0] (if (< i {PHASE_TRIP}) (recur (+ i 1) {term}) acc))")
+    format!("(loop ((i 0) (acc 0)) (if (< i {PHASE_TRIP}) (recur (+ i 1) {term}) acc))")
 }
 
 /// Execute a compiled module on a FRESH context and read the exact VM
@@ -365,7 +378,7 @@ fn the_freeze_boundary_charges_the_same_at_every_block_phase() {
             &format!(
                 r#"(do (def acc nil)
                      (def sched (scheduler-new))
-                     (scheduler-spawn! sched (fn [] (set! acc {loop_body})))
+                     (scheduler-spawn! sched (fn () (set! acc {loop_body})))
                      (scheduler-run! sched)
                      acc)"#
             ),

@@ -40,7 +40,7 @@ static SCHEDULER_SPAWN_META: NativeMetadata = NativeMetadata {
 返回该纤程的整数 token；f 必须是函数或 continuation。
 f 在 run! 驱动时才会执行。
 
-  (scheduler-spawn! sched (fn [] ...))
+  (scheduler-spawn! sched (fn () ...))
   ;; => token",
     category: "scheduler",
 };
@@ -269,6 +269,8 @@ fn scheduler_spawn(
             waiting: None,
             wait_request: None,
             deliver: None,
+            deliver_error: None,
+            deliver_host_open: None,
             cancelled: false,
             cancel_reason: None,
             preempted: false,

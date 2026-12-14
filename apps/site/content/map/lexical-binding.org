@@ -10,14 +10,14 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun make-counter []
-  (let [n 0]
-    (fn [] (set! n (+ n 1)) n)))
+(defun make-counter ()
+  (let ((n 0))
+    (fn () (set! n (+ n 1)) n)))
 (def c1 (make-counter))
 (def c2 (make-counter))
-(println (funcall c1))
-(println (funcall c1))
-(println (funcall c2))
+(println (call c1))
+(println (call c1))
+(println (call c2))
 ;; 两个计数器各自独立——闭包捕获的是环境，不是变量名
 #+END_SRC
 #+RESULTS:
@@ -29,7 +29,7 @@
 
 * 设计思路
 
-Zio 是 Lisp-2，并保留 Lisp-1 式的便利面：变量与函数各有命名空间（值槽 + 函数槽），=defun= 在函数槽放置定义（主面，CL 形状入口，ADR-044），=defn= 与它同义、同样写函数槽；存于值槽的函数值用 =funcall= 调用。双命名空间解决了 Lisp-1 的经典痛点——局部变量遮蔽全局函数（​=(def map ...)= 之后还能调用 =map= 吗）——代价是宏展开与函数引用需要明确"取哪个槽"。这个取舍的完整讨论见 ADR-044。
+Zio 是 Lisp-2，并保留 Lisp-1 式的便利面：变量与函数各有命名空间（值槽 + 函数槽），=defun= 在函数槽放置定义（主形，CL 形状入口，ADR-044；=defn=／=lambda= 已退出核心表面）；存于值槽的函数值用 =call= 调用。双命名空间解决了 Lisp-1 的经典痛点——局部变量遮蔽全局函数（​=(def map ...)= 之后还能调用 =map= 吗）——代价是宏展开与函数引用需要明确"取哪个槽"。这个取舍的完整讨论见 ADR-044。
 
 * 延伸知识
 

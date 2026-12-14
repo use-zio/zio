@@ -1,0 +1,20 @@
+[package]
+name = "zio-c-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Versioned C embedding SDK for the Zio runtime (ADR-094)"
+readme = "../../../README.md"
+keywords = ["language", "runtime", "embedding", "ffi"]
+
+[lib]
+name = "zio_embed"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+zio-core = { workspace = true }
+libc = "0.2"
+num-bigint = "0.4"
+parking_lot = "0.12"

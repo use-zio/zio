@@ -1,2 +1,6 @@
-;; R-MOD-09 的 load 臂夹具：load 把本文件求值进当前 env，不注册模块。
+;; 009 的 require 臂夹具：文件头模块（无头文件不是可导入模块）。
+(module loadmod/helper (export [n]))
 (def n 7)
+
+;; 夹具直接执行时回显末形式的值；nil 让夹具自身无输出。
+nil

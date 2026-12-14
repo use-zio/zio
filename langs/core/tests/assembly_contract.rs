@@ -74,7 +74,7 @@ fn assert_unhandled_effect(err: &EvalError) {
 /// body echoing the block's own data.
 const HANDLER: &str = r#"
 (defvar zjs-runs 0)
-(defun zjs-handler [tag params body spans]
+(defun zjs-handler (tag params body spans)
   (do (set! zjs-runs (+ zjs-runs 1))
       (list 'fn params (list 'quote (list :assembled tag body)))))
 "#;
@@ -96,7 +96,7 @@ fn one_assembly_composes_all_three_lanes_and_restores_them() {
 (def probe\n\
   (with-assembly [MockNet]\n\
     [(describe 1)\n\
-     (funcall #js(s n)< hello ># 1 2)\n\
+     (call #js(s n)< hello ># 1 2)\n\
      (perform :ping 7)]))\n\
 (list probe zjs-runs (describe 1))\n"
     );
@@ -123,7 +123,7 @@ fn the_tag_lane_restores_after_the_form() {
     let source = format!(
         "{HANDLER}\n\
 (defassembly OnlyTag (:syntax [(js zjs-handler)]))\n\
-(with-assembly [OnlyTag] (funcall #js(s n)< x ># 1 2))\n"
+(with-assembly [OnlyTag] (call #js(s n)< x ># 1 2))\n"
     );
     let context = run_setup(&source);
     let err = run(&context, "after", "#js(s n)< y >#")
@@ -139,15 +139,15 @@ fn the_tag_lane_restores_after_the_form() {
 #[test]
 fn the_tag_lane_pins_the_handler_value_captured_at_definition() {
     let source = r#"
-(defun js-v1 [tag params body spans]
+(defun js-v1 (tag params body spans)
   (list 'fn params (list 'quote :v1)))
 (defassembly PinA (:syntax [(js js-v1)]))
 ;; A caller-side (or later) redefinition of the same name must not
 ;; re-bind the exported assembly: with-assembly installs the function
 ;; VALUE captured when the defassembly form ran.
-(defun js-v1 [tag params body spans]
+(defun js-v1 (tag params body spans)
   (list 'fn params (list 'quote :v2)))
-(def probe (with-assembly [PinA] (funcall #js(s n)< x ># 1 2)))
+(def probe (with-assembly [PinA] (call #js(s n)< x ># 1 2)))
 probe
 "#;
     let value = run_ok(source);
@@ -167,7 +167,7 @@ fn a_same_named_user_function_cannot_shadow_the_lane_route() {
     // with-assembly compiles — must never receive the call, and the
     // real lanes must still assemble.
     let source = r#"
-(defun compiler/assembly-lane [name key index] (error! 'hijacked))
+(defun compiler/assembly-lane (name key index) (error! 'hijacked))
 (def pong-handler (handler (:ping (n) (list :pong n))))
 (defassembly Net (:handlers [pong-handler]))
 (def probe (with-assembly [Net] (perform :ping 7)))
@@ -191,14 +191,14 @@ fn several_assemblies_precede_in_order_and_restore() {
 (deflayer A ()) (deflayer B ())
 (defmethod describe (x) :in A "a")
 (defmethod describe (x) :in B "b")
-(defun js-a [tag params body spans] (list 'fn params (list 'quote :from-a)))
-(defun js-b [tag params body spans] (list 'fn params (list 'quote :from-b)))
+(defun js-a (tag params body spans) (list 'fn params (list 'quote :from-a)))
+(defun js-b (tag params body spans) (list 'fn params (list 'quote :from-b)))
 (defassembly NetA (:syntax [(js js-a)]) (:layers [A]))
 (defassembly NetB (:syntax [(js js-b)]) (:layers [B]))
 (def probe
-  [(with-assembly [NetA] [(describe 1) (funcall #js(s n)< x ># 1 2)])
-   (with-assembly [NetA NetB] [(describe 1) (funcall #js(s n)< x ># 1 2)])
-   (with-assembly [NetB NetA] [(describe 1) (funcall #js(s n)< x ># 1 2)])
+  [(with-assembly [NetA] [(describe 1) (call #js(s n)< x ># 1 2)])
+   (with-assembly [NetA NetB] [(describe 1) (call #js(s n)< x ># 1 2)])
+   (with-assembly [NetB NetA] [(describe 1) (call #js(s n)< x ># 1 2)])
    (describe 1)])
 probe
 "#;
@@ -219,12 +219,12 @@ probe
 fn the_tag_lane_sees_the_blocks_own_span() {
     let source = r#"
 (defvar seen nil)
-(defun zjs-handler [tag params body spans]
-  (let [datum (list :tag tag
+(defun zjs-handler (tag params body spans)
+  (let ((datum (list :tag tag
                     :body body
                     :body-width (- (get (get spans :body) :end)
                                    (get (get spans :body) :start))
-                    :block (if (get spans :block) :present :absent))]
+                    :block (if (get spans :block) :present :absent))))
     (do (set! seen datum)
         (list 'quote datum))))
 (defassembly SpanNet (:syntax [(js zjs-handler)]))
@@ -280,7 +280,7 @@ fn an_unbound_tag_handler_is_refused_at_the_definition() {
 #[test]
 fn a_non_spec_tag_entry_is_refused_not_swallowed() {
     let err = run_err(
-        "(defun h [tag params body spans] nil)\n\
+        "(defun h (tag params body spans) nil)\n\
          (defassembly Bad (:syntax [(js h extra)]))",
     );
     assert!(
@@ -291,7 +291,7 @@ fn a_non_spec_tag_entry_is_refused_not_swallowed() {
 
 #[test]
 fn a_nested_defassembly_is_refused() {
-    let err = run_err("(defn f [] (defassembly Inner (:layers [])))");
+    let err = run_err("(defun f () (defassembly Inner (:layers [])))");
     assert!(
         err.contains("top-level definition"),
         "the assembly value must be reachable at with-assembly compile time: {err}"
@@ -394,7 +394,7 @@ const PROBE_COMMON: &str = r#"
 "#;
 
 const PROBE_DEF_A: &str = r#"
-(defun tag-a [tag params body spans]
+(defun tag-a (tag params body spans)
   (list 'fn params (list 'quote (list :assembled :a tag body))))
 (def pong-a (handler (:ping (n) (resume (list :pong :a n)))))
 (defmethod describe (x) :in L "a")
@@ -402,7 +402,7 @@ const PROBE_DEF_A: &str = r#"
 "#;
 
 const PROBE_DEF_B: &str = r#"
-(defun tag-b [tag params body spans]
+(defun tag-b (tag params body spans)
   (list 'fn params (list 'quote (list :assembled :b tag body))))
 (def pong-b (handler (:ping (n) (resume (list :pong :b n)))))
 (deflayer L2 ())
@@ -413,7 +413,7 @@ const PROBE_DEF_B: &str = r#"
 const PROBE_CONSUMER: &str = r#"
 (def probe
   (with-assembly [Net]
-    [(funcall #js(s n)< x ># 1 2)
+    [(call #js(s n)< x ># 1 2)
      (describe 1)
      (perform :ping 7)]))
 probe
@@ -507,7 +507,7 @@ fn a_mid_frame_rebind_cannot_mix_into_the_open_frame() {
     [(do (set! Net {:zio--assembly true :name 'Net
                     :syntax [] :tags [] :layers [] :handlers []})
          :rebound)
-     (funcall #js(s n)< x ># 1 2)
+     (call #js(s n)< x ># 1 2)
      (describe 1)
      (perform :ping 7)]))
 probe

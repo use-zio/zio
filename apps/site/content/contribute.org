@@ -16,8 +16,8 @@
 #+BEGIN_SRC sh
 git clone https://github.com/use-zio/zio.git
 cd zio
-cargo build -p zio-cli
-cargo run -p zio-cli
+cargo build -p zio-lang
+cargo run -p zio-lang
 #+END_SRC
 
 REPL 中输入 =(+ 1 2 3)=，或用 =(load "examples/basics.zio")= 加载示例。源码示例目录与 =examples/manifest.tsv= 是寻找现有用法的入口。
@@ -43,7 +43,7 @@ cd apps/site
 bun run build
 #+END_SRC
 
-交互式文档的符号地图来自构建期导出：=node apps/site/scripts/build-symbol-map.mjs=（需先构建 zio-cli）重新生成 =public/data/symbols.json=。
+交互式文档的符号地图来自构建期导出：=node apps/site/scripts/build-symbol-map.mjs=（需先构建 zio）重新生成 =public/data/symbols.json=。
 
 * 按改动范围运行检查
 
@@ -51,7 +51,7 @@ bun run build
 
 #+BEGIN_SRC sh
 cargo build --workspace --all-targets
-cargo test -p zio-cli --test lib_contract
+cargo test -p zio-lang --test lib_contract
 cargo test -p zio-core --test self_hosting
 cargo fmt --all -- --check
 #+END_SRC
@@ -89,7 +89,7 @@ RUST_MIN_STACK=134217728 cargo test --workspace --all-features
 ;;
 ;;   (double 3)
 ;;   ; 预期 6
-(defun double [x] (* x 2))
+(defun double (x) (* x 2))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE

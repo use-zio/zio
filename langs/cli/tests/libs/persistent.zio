@@ -1,7 +1,7 @@
 ;; libs/std/persistent.zio contract — every function must behave.
-(load "libs/std/persistent.zio")
+(require [std/persistent :refer [conj pop peek merge contains? disj]])
 
-(defn check [label actual expected]
+(defun check (label actual expected)
   (if (= actual expected)
     (println "PASS" label)
     (println "FAIL" label "got:" actual "want:" expected)))

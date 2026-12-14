@@ -118,7 +118,7 @@ fn type_q_leaf_matrix_follows_actual_value_variants() {
         \n         (type? [1 2] 'Vector)\
         \n         (type? (list 1 2) 'List)\
         \n         (type? {:a 1} 'Map)\
-        \n         (type? #{1 2} 'Set)\
+        \n         (type? #(1 2) 'Set)\
         \n         (type? true 'Boolean)\
         \n         (type? (fn (x) x) 'Function))",
     );
@@ -234,7 +234,7 @@ fn parameterized_container_combinators() {
         \n         (type? [] (Vector Integer))\
         \n         (type? (list 1 2) (List Integer))\
         \n         (type? (list 1 \"a\") (List Integer))\
-        \n         (type? #{1 2} (Set Integer))\
+        \n         (type? #(1 2) (Set Integer))\
         \n         (type? {:a 1 :b 2} (Map Keyword Integer))\
         \n         (type? {:a 1 :b \"x\"} (Map Keyword Integer)))",
     );
@@ -484,8 +484,7 @@ fn fn_signature_reflects_the_canonical_shape() {
     // The L2 checker's input surface: positional args, the return type,
     // the &key table, and the declared (closed) or absent (open) effects.
     let v = value(
-        "(let [sig (fn-signature (Fn (String Port &key (:timeout-ms (? Integer))) String :effects (NetEffect StreamEffect)))]\
-        \n  (vector (count (get sig :args))\
+        "(let ((sig (fn-signature (Fn (String Port &key (:timeout-ms (? Integer))) String :effects (NetEffect StreamEffect)))))\n  (vector (count (get sig :args))\
         \n          (get sig :ret)\
         \n          (get sig :closed)\
         \n          (count (get sig :keys))\
@@ -505,8 +504,7 @@ fn fn_signature_reflects_the_canonical_shape() {
     // An open signature: no :effects clause, empty effect vector, and
     // the quoted form reflects like the descriptor object.
     let v = value(
-        "(let [sig (fn-signature '(Fn (Integer) Boolean))]\
-        \n  (vector (count (get sig :args)) (get sig :closed) (count (get sig :effects))))",
+        "(let ((sig (fn-signature '(Fn (Integer) Boolean))))\n  (vector (count (get sig :args)) (get sig :closed) (count (get sig :effects))))",
     );
     assert_eq!(
         v,

@@ -11,7 +11,7 @@ fn workspace_root() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf();
     root.join("examples")
         .join("manifest.tsv")
@@ -27,12 +27,14 @@ const MANIFEST_DIRS: &[(&str, &str)] =
     &[("examples", "manifest.tsv"), ("tools/zio", "manifest.tsv")];
 
 fn run_example(root: &PathBuf, dir: &str, file: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    Command::new(env!("CARGO_BIN_EXE_zio"))
+        .arg("--lib-dir")
+        .arg(root.join("libs"))
         .arg(root.join(dir).join(file))
-        .current_dir(root)
         .env("RUST_MIN_STACK", "134217728")
+        .current_dir(root)
         .output()
-        .expect("run zio-cli example")
+        .expect("run zio example")
 }
 
 fn parse_manifest(manifest: &str) -> Vec<[&str; 3]> {

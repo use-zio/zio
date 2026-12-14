@@ -40,7 +40,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
@@ -72,7 +72,7 @@ impl Sandbox {
     /// Run the real CLI and also report the child's pid, so residue
     /// assertions can scope temp-dir staging to exactly this invocation.
     fn run_tracked(&self, args: &[&str], envs: &[(&str, &str)]) -> (Output, u32) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zio"));
         command.args(args).current_dir(&self.root);
         command.env_remove("ZIO_PATH");
         command.env_remove("ZIO_HOME");
@@ -87,9 +87,9 @@ impl Sandbox {
         // the contract would compare against nothing.
         command.stdout(std::process::Stdio::piped());
         command.stderr(std::process::Stdio::piped());
-        let child = command.spawn().expect("run zio-cli");
+        let child = command.spawn().expect("run zio");
         let pid = child.id();
-        let output = child.wait_with_output().expect("zio-cli exits");
+        let output = child.wait_with_output().expect("zio exits");
         (output, pid)
     }
 
@@ -1037,7 +1037,7 @@ fn run_hook_budget_is_enforced() {
         &[],
         &[HookSpec {
             path: "hooks/spin.zio",
-            source: "(loop [] (recur))",
+            source: "(loop () (recur))",
             order: 1,
             depends: &[],
         }],
@@ -1096,14 +1096,17 @@ fn save_produces_zioge_by_default_and_legacy_only_as_conversion_boundary() {
             "run",
             &image.display().to_string(),
             "--eval",
-            "(do (funcall (get root-0 :bump)) (funcall (get root-0 :get)))",
+            "(do (call (get root-0 :bump)) (call (get root-0 :get)))",
         ],
         &[],
     );
     assert_eq!(run_out.trim(), "1", "{run_out}");
 
     // The legacy extension remains writable only as the conversion
-    // boundary: save → convert → zioge.
+    // boundary: save → convert → zioge. The *container* is legacy — the
+    // bare JSON text — but the graph inside it keeps the current graph
+    // version, so a converted product is a repack of a current graph and
+    // never a reinterpretation of an older one.
     let legacy = work.path("session.zio-image");
     work.run_ok(
         &[
@@ -1118,7 +1121,15 @@ fn save_produces_zioge_by_default_and_legacy_only_as_conversion_boundary() {
     let legacy_bytes = fs::read(&legacy).expect("legacy bytes");
     assert!(
         legacy_bytes.starts_with(b"{"),
-        "legacy write must stay the legacy JSON graph"
+        "legacy write must stay the legacy JSON container"
+    );
+    let legacy_text = String::from_utf8(legacy_bytes.clone()).expect("legacy text");
+    let legacy_graph = zio_core::image::wire::Image::parse(&legacy_text)
+        .expect("the legacy container carries a current graph");
+    assert_eq!(
+        legacy_graph.header.format_version,
+        zio_core::image::wire::FORMAT_VERSION,
+        "the legacy container must not claim an old graph version"
     );
     let converted = work.path("converted.zioge");
     work.run_ok(
@@ -1137,7 +1148,7 @@ fn save_produces_zioge_by_default_and_legacy_only_as_conversion_boundary() {
             "run",
             &converted.display().to_string(),
             "--eval",
-            "(do (funcall (get root-0 :bump)) (funcall (get root-0 :get)))",
+            "(do (call (get root-0 :bump)) (call (get root-0 :get)))",
         ],
         &[],
     );
@@ -1179,6 +1190,45 @@ fn legacy_images_are_refused_with_a_convert_pointer() {
 }
 
 #[test]
+fn a_pre_switch_graph_is_refused_by_the_conversion_boundary() {
+    // A graph from before the ADR-096/097/098 switch is never repacked:
+    // the boundary would be reading old semantics under the current
+    // reader. It is refused by version, and the refusal names the
+    // version — it is never silently rewritten to the current one.
+    let work = Sandbox::fresh("pre-switch-graph");
+    let legacy = work.path("old.zio-image");
+    work.run_ok(
+        &[
+            "image",
+            "save",
+            &example("image-session.zio"),
+            "-o",
+            &legacy.display().to_string(),
+        ],
+        &[],
+    );
+    let text = fs::read_to_string(&legacy).expect("legacy text");
+    let mut graph = zio_core::image::wire::Image::parse(&text).expect("current graph");
+    graph.header.format_version = zio_core::image::wire::LEGACY_FORMAT_VERSION;
+    fs::write(&legacy, graph.canonical().expect("canonical")).expect("write v1 graph");
+
+    let text = work.run_err(
+        &[
+            "image",
+            "convert",
+            &legacy.display().to_string(),
+            "-o",
+            &work.path("converted.zioge").display().to_string(),
+        ],
+        &[],
+    );
+    assert!(
+        text.contains("format version 1") && text.contains("not readable"),
+        "a pre-switch graph must be refused by version: {text}"
+    );
+}
+
+#[test]
 fn build_consumes_zioge_containers_for_native_apps() {
     let work = Sandbox::fresh("build-zioge");
     let image = work.path("session.zioge");
@@ -1202,7 +1252,7 @@ fn build_consumes_zioge_containers_for_native_apps() {
             "-o",
             &app.display().to_string(),
             "--entry",
-            "(funcall (get root-0 :bump))",
+            "(call (get root-0 :bump))",
         ],
         &[],
     );

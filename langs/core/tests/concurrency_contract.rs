@@ -48,7 +48,7 @@ fn assert_faces_value(ctx: &EvalContext, src: &str, expected: &str) {
 #[test]
 fn deref_future_call_returns_the_thunk_value_on_every_face() {
     let (ctx, _io) = context();
-    assert_faces_value(&ctx, "(deref (future-call (fn [] 42)))", "42");
+    assert_faces_value(&ctx, "(deref (future-call (fn () 42)))", "42");
 }
 
 /// 编译面触发形态：thunk 先经顶层 def 落成（编译面为编译函数对象），
@@ -58,7 +58,7 @@ fn deref_future_call_of_a_defined_thunk_keeps_the_value() {
     let (ctx, _io) = context();
     assert_faces_value(
         &ctx,
-        "(def thunk (fn [] 42)) (deref (future-call thunk))",
+        "(def thunk (fn () 42)) (deref (future-call thunk))",
         "42",
     );
 }
@@ -68,7 +68,7 @@ fn deref_future_call_of_a_defined_thunk_keeps_the_value() {
 #[test]
 fn future_call_error_is_the_call_error_on_every_face() {
     let (ctx, _io) = context();
-    for (face, result) in eval_on_faces(&ctx, "(future-call (fn [] (error \"boom\")))") {
+    for (face, result) in eval_on_faces(&ctx, "(future-call (fn () (error \"boom\")))") {
         let error = result.unwrap_err().to_string();
         assert!(
             error.contains("boom"),
@@ -85,7 +85,7 @@ fn future_call_error_is_the_call_error_on_every_face() {
 #[test]
 fn future_call_of_parameterized_thunk_reports_arity() {
     let (ctx, _io) = context();
-    for (face, result) in eval_on_faces(&ctx, "(future-call (fn [x] x))") {
+    for (face, result) in eval_on_faces(&ctx, "(future-call (fn (x) x))") {
         let error = result.unwrap_err().to_string();
         assert!(
             error.contains("argument"),

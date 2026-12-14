@@ -58,6 +58,21 @@ impl EvalRuntime for EvalContext {
         &*self.io
     }
 
+    fn async_fs(&self) -> Option<Arc<dyn crate::io::AsyncFsHost>> {
+        EvalContext::async_fs_backend(self)
+    }
+
+    fn async_net(&self) -> Option<Arc<dyn crate::io::AsyncNetHost>> {
+        EvalContext::async_net_backend(self)
+    }
+    fn async_proc(&self) -> Option<Arc<dyn crate::io::AsyncProcHost>> {
+        EvalContext::async_proc_backend(self)
+    }
+
+    fn io_wake(&self) -> Option<Arc<crate::io::IoWake>> {
+        self.io_wake.borrow().clone()
+    }
+
     fn observation(&self) -> &crate::observer::Observation {
         &self.observation
     }
@@ -103,7 +118,7 @@ impl ModuleRegistry for EvalContext {
         query: &crate::context::ForeignRequireQuery,
     ) -> Option<Result<crate::module::Module, EvalError>> {
         let guard = self.foreign_loader.borrow();
-        guard.as_ref().map(|loader| loader(query))
+        guard.as_ref().map(|loader| loader.as_ref()(query))
     }
 
     fn is_module_file(&self) -> bool {
@@ -210,6 +225,22 @@ impl EvalEngine for EvalContext {
 
     fn host_stream_take(&self, identity: u64) -> Option<Arc<dyn crate::io::HostStream>> {
         EvalContext::host_stream_take(self, identity)
+    }
+
+    fn ensure_host_stream_class(&self) -> Result<Option<Value>, EvalError> {
+        EvalContext::ensure_host_stream_class(self)
+    }
+
+    fn has_capability(&self, capability: crate::harness::Capability) -> bool {
+        EvalContext::has_capability(self, capability)
+    }
+
+    fn root_io_handler_trusted(&self) -> bool {
+        EvalContext::root_io_handler_trusted(self)
+    }
+
+    fn root_io_assembly_failed(&self) -> bool {
+        EvalContext::root_io_assembly_failed(self)
     }
 
     fn pause_due(&self) -> bool {
@@ -373,6 +404,51 @@ pub fn eval_bare(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
     eval(expr, &ctx)
 }
 
+/// ADR-098: evaluate one source unit — a file's or a host-submitted
+/// unit's top-level forms — under the file contract.
+///
+/// A unit whose first form is the literal module header runs as a
+/// module: the header's requires, reexports and prelude mask install
+/// into a fresh module env before the body runs, the sibling top-level
+/// forms are the module body, and the module registers under its
+/// declared name with the header's export surface. A headerless unit
+/// runs as a script in `env`, where a top-level `require` is legal.
+/// Shape errors (a second header, a nested header, a declaration in the
+/// body, the retired wrapped form) are refused before the body runs.
+pub fn eval_source_unit(
+    ctx: &dyn EvalEngine,
+    name: &str,
+    forms: &[Sexp],
+    env: &Gc<Env>,
+) -> Result<Value, EvalError> {
+    let unit = crate::module::scan_source_unit(forms)?;
+    match &unit.module {
+        Some(declaration) => {
+            let doc = forms
+                .first()
+                .and_then(|form| crate::reader::doc::attached_module(ctx, form.span()));
+            // The module record keeps the SourceId THIS context already
+            // registered for the unit — the original text a frozen image
+            // needs for doc queries. No re-read, no fresh registration.
+            let source = ctx.source_map().get_latest_id(name);
+            crate::special::module_forms::run_module_unit(
+                ctx,
+                declaration,
+                &forms[unit.body_start..],
+                doc,
+                source,
+            )
+        }
+        None => {
+            let mut last = Value::Nil;
+            for form in forms {
+                last = eval_in_env(form, ctx, env)?;
+            }
+            Ok(last)
+        }
+    }
+}
+
 /// Internal evaluator with tail-position tracking.
 ///
 /// Errors are reported here rather than at each raising form: a raise is
@@ -459,10 +535,9 @@ fn eval_inner_observed(
         // ADR-087 §4.3 (R-MOD-13): `::foo` / `::alias/foo` arrive with
         // their leading colon preserved in the keyword text. Resolve at
         // this value-production seam under the defining module's lexical
-        // scope — spans intact — so evaluation positions, map keys,
-        // vector elements and the keyword call head (which re-enters
-        // here as `get`'s key argument) share one normalization. Plain
-        // `:foo` never enters this branch.
+        // scope — spans intact — so every evaluation position (operands,
+        // map keys, vector elements, `get`'s key argument) shares one
+        // normalization. Plain `:foo` never enters this branch.
         Sexp::Keyword(k, span) if k.starts_with(':') => {
             let expanded = crate::special::module_forms::expand_ns_keyword_in_env(k, env)
                 .map_err(|error| error.with_opt_span(*span))?;
@@ -530,12 +605,17 @@ fn eval_inner_observed(
             // says what Lisp-2 knows — use #'name. A special-form name is
             // not a value at all: the message teaches the introspection
             // path instead.
+            // ADR-098 决定 3: inside a module body the requiring scope's
+            // private bindings are NOT an intervening tier the module may
+            // see — the engine-root fallback stays off there, so the name
+            // reports a typed miss instead of the script's own binding.
             let hinted = !s.contains('/')
                 && (env.get_fn(s).is_some()
-                    || engine
-                        .env()
-                        .get_fn_gated(s, env.prelude_hides_from(s))
-                        .is_some());
+                    || (!env.in_module_scope()
+                        && engine
+                            .env()
+                            .get_fn_gated(s, env.prelude_hides_from(s))
+                            .is_some()));
             Err(if hinted {
                 EvalError::function_hint(s.clone()).with_opt_span(*span)
             } else if crate::special::is_special_form_name(s) {
@@ -564,10 +644,10 @@ fn eval_inner_observed(
 /// head position on every face — the compiled face emits
 /// `[:head-not-callable]` and the meta face fails with the same text, so
 /// unreachable branches and try bodies behave identically.
-pub(crate) const COMPOUND_HEAD_MSG: &str = "compound call head: a call head must be a symbol, (fn …), (lambda …) or a keyword — call function values with (funcall f ...)";
+pub(crate) const COMPOUND_HEAD_MSG: &str = "compound call head: a call head must be a symbol or a (fn …) expression — call function values with (call f ...)";
 /// ADR-087 strict Lisp-2 head resolution: function slots across the entire
 /// lexical chain, followed by qualified module functions. Value slots never
-/// supply a call head; function-valued variables must use `funcall`.
+/// supply a call head; function-valued variables must use `call`.
 fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     // ADR-087 定义处卫生 scoped route: the head position reads the lane's
     // FUNCTION slot only — strict Lisp-2, like a symbol head.
@@ -585,11 +665,15 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
         if let Some(value) = env.get_fn_checked(name)? {
             return Ok(value);
         }
-        if let Some(value) = engine
-            .env()
-            .get_fn_gated(name, env.prelude_hides_from(name))
-        {
-            return Ok(value);
+        // ADR-098 决定 3: a module body never reaches the requiring
+        // scope's private bindings through the engine root.
+        if !env.in_module_scope() {
+            if let Some(value) = engine
+                .env()
+                .get_fn_gated(name, env.prelude_hides_from(name))
+            {
+                return Ok(value);
+            }
         }
         if let Some(value) =
             crate::special::module_forms::resolve_qualified_fn_in(engine, env, name)
@@ -601,10 +685,11 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
             return Ok(value);
         }
         if env.get_checked(name)?.is_some()
-            || engine
-                .env()
-                .get_checked_gated(name, env.prelude_hides_from(name))?
-                .is_some()
+            || (!env.in_module_scope()
+                && engine
+                    .env()
+                    .get_checked_gated(name, env.prelude_hides_from(name))?
+                    .is_some())
             || crate::special::module_forms::resolve_qualified_in(engine, env, name).is_some()
         {
             Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span))
@@ -615,9 +700,9 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
         }
     } else if let Sexp::List(items, span) = first {
         if let Some(Sexp::Symbol(name, _)) = items.front() {
-            if name == "fn" || name == "lambda" {
-                // The one syntactic non-symbol head: the lambda itself
-                // evaluates, the call applies its value.
+            if name == "fn" {
+                // The one syntactic non-symbol head: the anonymous function
+                // itself evaluates, the call applies its value.
                 return eval_inner(first, env, false, engine).map(|r| r.into_value());
             }
         }
@@ -642,23 +727,13 @@ fn eval_list(
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let first = &list[0];
-    // ADR-087 D1: a keyword call head is exactly (:k m) — the whole form
-    // reads as (get m :k): `get` resolves through the strict head
-    // namespace, the map form evaluates exactly once, a missing key is
-    // get's own typed refusal, and a wrong arity is refused here before
-    // anything evaluates.
+    // ADR-096 决定 6: a keyword is not a call head. `(:k m)` is retired;
+    // the main spelling is `(get m :k)`.
     if let Sexp::Keyword(_, _) = first {
-        if list.len() != 2 {
-            return Err(
-                EvalError::invalid_form("keyword call head requires exactly one argument")
-                    .with_opt_span(span),
-            );
-        }
-        let mut get_call: Vector<Sexp> = Vector::new();
-        get_call.push_back(Sexp::Symbol("get".to_string(), span));
-        get_call.push_back(list[1].clone());
-        get_call.push_back(list[0].clone());
-        return eval_inner(&Sexp::List(get_call, span), env, false, engine);
+        return Err(EvalError::invalid_form(
+            "a keyword is not a call head (ADR-096 S6): write (get m :k)",
+        )
+        .with_opt_span(span));
     }
     // Materialized argument forms are needed only by special forms and
     // macros (`&[Sexp]` contracts). A plain call — the common case —
@@ -683,6 +758,12 @@ fn eval_list(
             let bound = env
                 .get_fn_checked(name)?
                 .or_else(|| {
+                    // ADR-098 决定 3: a module body never reaches the
+                    // requiring scope's private bindings through the
+                    // engine root.
+                    if env.in_module_scope() {
+                        return None;
+                    }
                     engine
                         .env()
                         .get_fn_checked_gated(name, env.prelude_hides_from(name))
@@ -710,6 +791,12 @@ fn eval_list(
             let bound = env
                 .get_fn_checked(name)?
                 .or_else(|| {
+                    // ADR-098 决定 3: a module body never reaches the
+                    // requiring scope's private bindings through the
+                    // engine root.
+                    if env.in_module_scope() {
+                        return None;
+                    }
                     engine
                         .env()
                         .get_fn_checked_gated(name, env.prelude_hides_from(name))
@@ -719,7 +806,7 @@ fn eval_list(
                 .is_some();
             if !bound {
                 let valued = env.get_checked(name)?.is_some()
-                    || engine.env().get_checked(name)?.is_some()
+                    || (!env.in_module_scope() && engine.env().get_checked(name)?.is_some())
                     || crate::special::module_forms::resolve_qualified_in(engine, env, name)
                         .is_some();
                 if !valued {
@@ -956,7 +1043,7 @@ pub fn apply(
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     // ADR-050 §3: call entry clears the values register (the callee's own
-    // `values` delivery re-sets it; funcall/apply callers read after).
+    // `values` delivery re-sets it; call/apply callers read after).
     crate::mvalues::clear();
     match func {
         Value::Function(f) => {
@@ -1023,7 +1110,7 @@ pub fn apply(
                     // ONE place that consumes the trusted bit and marks
                     // the freshly installed consult prompt. Refusing here
                     // with the S1 boundary loses that mark on the
-                    // `(funcall thunk)` route and the real bridge fails.
+                    // `(call thunk)` route and the real bridge fails.
                     return Err(EvalError::PerformRequest(request));
                 }
                 Err(EvalError::PerformRequest(request)) => {
@@ -1187,17 +1274,17 @@ mod tests {
 
     #[test]
     fn test_fn_apply() {
-        assert_eq!(run("((fn [x] (+ x 1)) 41)").unwrap(), Value::Integer(42));
+        assert_eq!(run("((fn (x) (+ x 1)) 41)").unwrap(), Value::Integer(42));
     }
 
     #[test]
     fn test_closure() {
         let ctx = make_ctx();
-        let s = test_read("(defn make-adder [x] (fn [y] (+ x y)))").unwrap();
+        let s = test_read("(defun make-adder (x) (fn (y) (+ x y)))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(def add10 (funcall (function make-adder) 10))").unwrap();
+        let s = test_read("(def add10 (call (function make-adder) 10))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(funcall add10 5)").unwrap();
+        let s = test_read("(call add10 5)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(15));
     }
 
@@ -1205,7 +1292,7 @@ mod tests {
     fn test_recursion() {
         let ctx = make_ctx();
         let program = r#"
-            (defn fib [n]
+            (defun fib (n)
                 (if (< n 2)
                     n
                     (+ (fib (- n 1)) (fib (- n 2)))))
@@ -1217,9 +1304,9 @@ mod tests {
     }
 
     #[test]
-    fn test_defn() {
+    fn test_defun() {
         let ctx = make_ctx();
-        let s = test_read("(defn add [a b] (+ a b))").unwrap();
+        let s = test_read("(defun add (a b) (+ a b))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(add 3 4)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(7));
@@ -1228,14 +1315,17 @@ mod tests {
     #[test]
     fn test_let() {
         assert_eq!(
-            run("(let [x 10 y 20] (+ x y))").unwrap(),
+            run("(let ((x 10) (y 20)) (+ x y))").unwrap(),
             Value::Integer(30)
         );
     }
 
     #[test]
     fn test_let_star() {
-        assert_eq!(run("(let* [x 1 y (+ x 1)] y)").unwrap(), Value::Integer(2));
+        assert_eq!(
+            run("(let* ((x 1) (y (+ x 1))) y)").unwrap(),
+            Value::Integer(2)
+        );
     }
 
     #[test]
@@ -1298,7 +1388,7 @@ mod tests {
         // `reduce` is the compiled higher-order artifact installed by the
         // language bootstrap, not a builtin `make_ctx` carries.
         let ctx = language_ctx();
-        let s = test_read("(defn sum [& nums] (reduce (function +) 0 nums))").unwrap();
+        let s = test_read("(defun sum (&rest nums) (reduce (function +) 0 nums))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(sum 1 2 3 4)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(10));
@@ -1320,7 +1410,7 @@ mod tests {
         // compiled artifact) live in the language bootstrap's base env.
         let ctx = language_ctx();
         assert_eq!(
-            eval_in_context(&test_read("(map (fn [x] (* x 2)) [1 2 3])").unwrap(), &ctx).unwrap(),
+            eval_in_context(&test_read("(map (fn (x) (* x 2)) [1 2 3])").unwrap(), &ctx).unwrap(),
             Value::from_spine(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(4),
@@ -1329,7 +1419,7 @@ mod tests {
         );
         assert_eq!(
             eval_in_context(
-                &test_read("(filter (fn [x] (< x 3)) [1 2 3 4])").unwrap(),
+                &test_read("(filter (fn (x) (< x 3)) [1 2 3 4])").unwrap(),
                 &ctx
             )
             .unwrap(),
@@ -1413,7 +1503,7 @@ mod tests {
             Value::Keyword("nil".to_string())
         );
         assert_eq!(
-            run("(type (fn [x] x))").unwrap(),
+            run("(type (fn (x) x))").unwrap(),
             Value::Keyword("fn".to_string())
         );
 
@@ -1525,13 +1615,13 @@ mod tests {
         // Without TCO, (even? 100000) overflows the Rust stack.
         let ctx = make_ctx();
         // Builtins don't include zero?/dec, so define them inline.
-        let s = test_read("(defn zero? [n] (= n 0))").unwrap();
+        let s = test_read("(defun zero? (n) (= n 0))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(defn dec [n] (- n 1))").unwrap();
+        let s = test_read("(defun dec (n) (- n 1))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(defn even? [n] (if (zero? n) true (odd? (dec n))))").unwrap();
+        let s = test_read("(defun even? (n) (if (zero? n) true (odd? (dec n))))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(defn odd? [n] (if (zero? n) false (even? (dec n))))").unwrap();
+        let s = test_read("(defun odd? (n) (if (zero? n) false (even? (dec n))))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(even? 100000)").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
@@ -1873,7 +1963,7 @@ mod tests {
         eval_in_context(&s, &ctx).unwrap();
 
         // Test dispatch
-        let s = test_read("(funcall (function collide) (make-instance car) (make-instance truck))")
+        let s = test_read("(call (function collide) (make-instance car) (make-instance truck))")
             .unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
         assert_eq!(
@@ -2057,7 +2147,7 @@ mod tests {
 
         // reduce-kv
         assert_eq!(
-            run_std("(reduce-kv (fn [acc k v] (+ acc v)) 0 {:a 1 :b 2})").unwrap(),
+            run_std("(reduce-kv (fn (acc k v) (+ acc v)) 0 {:a 1 :b 2})").unwrap(),
             Value::Integer(3)
         );
     }
@@ -2108,8 +2198,8 @@ mod tests {
         // operand, panicking on TailCall.
         let ctx = make_ctx();
         for def in [
-            "(defn f-or [] (or nil (= 1 1)))",
-            "(defn f-and [] (and true (= 1 1)))",
+            "(defun f-or () (or nil (= 1 1)))",
+            "(defun f-and () (and true (= 1 1)))",
         ] {
             let s = test_read(def).unwrap();
             eval_in_context(&s, &ctx).unwrap();
@@ -2135,21 +2225,28 @@ mod tests {
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(42));
     }
 
+    /// ADR-098: a module header opens its own source unit, so a module
+    /// and the `require` that consumes it are two submissions on one
+    /// context. The reference AST face classifies each unit the same way
+    /// the production faces do.
+    fn run_unit(ctx: &EvalContext, program: &str) -> Result<Value, EvalError> {
+        crate::bootstrap::eval_source(ctx, "unit", program)
+    }
+
     #[test]
     fn test_module_export_and_require() {
         let ctx = make_ctx();
-        let program = r#"
-            (do
-              (module :demo
-                (defn greet [x] (+ 1 x))
-                (defn hidden [x] x)
-                (def private-val 99)
-                (export greet))
-              (require :demo))"#;
-        let s = test_read(program).unwrap();
-        eval_in_context(&s, &ctx).unwrap();
+        run_unit(
+            &ctx,
+            "(module app/demo (export [greet]))\n\
+             (defun greet (x) (+ 1 x))\n\
+             (defun hidden (x) x)\n\
+             (def private-val 99)\n",
+        )
+        .unwrap();
+        run_unit(&ctx, "(require [app/demo :refer [greet]])").unwrap();
 
-        // exported (via clause and via (export ...)) names are imported
+        // the header's export lands bare through :refer
         let s = test_read("(greet 41)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(42));
 
@@ -2164,14 +2261,15 @@ mod tests {
     #[test]
     fn test_require_refer_enforces_exports() {
         let ctx = make_ctx();
-        let program = r#"
-            (do
-              (module :strict (export [public-fn])
-                (defn public-fn [] 1)
-                (defn secret [] 2))
-              (require :strict :refer [secret]))"#;
-        let s = test_read(program).unwrap();
-        let err = eval_in_context(&s, &ctx).expect_err("refer of non-exported symbol must fail");
+        run_unit(
+            &ctx,
+            "(module app/strict (export [public-fn]))\n\
+             (defun public-fn () 1)\n\
+             (defun secret () 2)\n",
+        )
+        .unwrap();
+        let err = run_unit(&ctx, "(require [app/strict :refer [secret]])")
+            .expect_err("refer of non-exported symbol must fail");
         assert!(
             err.to_string().contains("does not export"),
             "unexpected error: {err}"
@@ -2181,31 +2279,27 @@ mod tests {
     #[test]
     fn test_require_alias_and_qualified_access() {
         let ctx = make_ctx();
-        let program = r#"
-            (do
-              (module :math-utils (export [double])
-                (defn double [x] (* 2 x))
-                (defn triple [x] (* 3 x)))
-              (require :math-utils)
-              (require :math-utils :as mu))"#;
-        let s = test_read(program).unwrap();
-        eval_in_context(&s, &ctx).unwrap();
+        run_unit(
+            &ctx,
+            "(module app/math-utils (export [double]))\n\
+             (defun double (x) (* 2 x))\n\
+             (defun triple (x) (* 3 x))\n",
+        )
+        .unwrap();
+        run_unit(&ctx, "(require [app/math-utils])").unwrap();
+        run_unit(&ctx, "(require [app/math-utils :as mu])").unwrap();
 
-        // qualified access: exported symbol via ns/name
-        let s = test_read("(math-utils/double 21)").unwrap();
+        // qualified access through the require path
+        let s = test_read("(app/math-utils/double 21)").unwrap();
+        assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(42));
+
+        // ... and through the :as alias: a prefix, never a bare name
+        let s = test_read("(mu/double 21)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(42));
 
         // non-exported symbol is invisible even qualified
-        let s = test_read("(math-utils/triple 1)").unwrap();
+        let s = test_read("(app/math-utils/triple 1)").unwrap();
         assert!(eval_in_context(&s, &ctx).is_err());
-
-        // alias map exposes exports by keyword
-        let s = test_read("(get mu :double)").unwrap();
-        let v = eval_in_context(&s, &ctx).unwrap();
-        assert!(
-            matches!(v, Value::Function(_)),
-            "alias map should hold the function, got {v}"
-        );
     }
 
     #[test]
@@ -2216,7 +2310,7 @@ mod tests {
         // the collector reclaims it — the assertion flipped from the
         // ADR-015 leak audit exactly as that audit anticipated.
         let ctx = make_ctx();
-        let s = test_read("(def f (fn [] f))").unwrap();
+        let s = test_read("(def f (fn () f))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         drop(ctx);
         crate::gc::force_collect();
@@ -2232,7 +2326,7 @@ mod tests {
         // The homoiconicity primitive: data becomes running code.
         assert_eq!(run_std("(eval (list '+ 1 2))").unwrap(), Value::Integer(3));
         assert_eq!(
-            run_std("(eval (list 'let (list 'x 5) (list '* 'x 'x)))").unwrap(),
+            run_std("(eval (list 'let (list (list 'x 5)) (list '* 'x 'x)))").unwrap(),
             Value::Integer(25)
         );
         // round trip: code -> data -> code
@@ -2240,15 +2334,15 @@ mod tests {
             run_std("(eval (car (list '(+ 40 2))))").unwrap(),
             Value::Integer(42)
         );
-        // runtime-constructed function is callable — through `funcall`:
-        // after ADR-087 a call head must be a symbol, `(fn …)`, `(lambda …)`
-        // or a keyword, never an arbitrary expression.
+        // runtime-constructed function is callable — through `call`:
+        // after ADR-087 a call head must be a symbol or `(fn …)`, never an
+        // arbitrary expression.
         assert_eq!(
-            run_std("(funcall (eval (list 'fn '[x] (list '* 2 'x))) 21)").unwrap(),
+            run_std("(call (eval (list 'fn '(x) (list '* 2 'x))) 21)").unwrap(),
             Value::Integer(42)
         );
         // eval runs in the global env: caller locals are not visible
-        assert!(run_std("(let [x 5] (eval 'x))").is_err());
+        assert!(run_std("(let ((x 5)) (eval 'x))").is_err());
     }
 
     #[test]

@@ -1,0 +1,4 @@
+;; ADR-098 决定 5：导出面只收头部显式 export 的自有绑定；限定调用与
+;; module-exports 的导出表一致（同一模块身份）。
+(require [eq/m])
+[(eq/m/sq 6) (count (get (module-exports :eq/m) :exports))]

@@ -86,7 +86,7 @@ fn active_futures_and_channels_are_rejected_by_name() {
 fn one_environment_referenced_twice_is_one_node() {
     // (fn (make-adder 10)) evaluated twice shares the adder environment.
     let ctx = context();
-    let adder = bootstrap::eval_source(&ctx, "adder.zio", "((fn [k] (fn [x] (+ x k))) 10)")
+    let adder = bootstrap::eval_source(&ctx, "adder.zio", "((fn (k) (fn (x) (+ x k))) 10)")
         .expect("adder closure");
     let Value::Function(inner) = adder else {
         panic!("expected closure");
@@ -123,8 +123,8 @@ fn one_environment_referenced_twice_is_one_node() {
 #[test]
 fn distinct_environments_with_equal_contents_are_not_merged() {
     let ctx = context();
-    let first = bootstrap::eval_source(&ctx, "a.zio", "((fn [k] (fn [x] (+ x k))) 10)").unwrap();
-    let second = bootstrap::eval_source(&ctx, "b.zio", "((fn [k] (fn [x] (+ x k))) 10)").unwrap();
+    let first = bootstrap::eval_source(&ctx, "a.zio", "((fn (k) (fn (x) (+ x k))) 10)").unwrap();
+    let second = bootstrap::eval_source(&ctx, "b.zio", "((fn (k) (fn (x) (+ x k))) 10)").unwrap();
     let image = encode(&[first, second]);
     assert_eq!(
         image.nodes.iter().filter(|n| n.kind == "env").count(),
@@ -149,7 +149,7 @@ fn cyclic_environment_terminates_with_mutual_refs() {
     let cyclic = bootstrap::eval_source(
         &ctx,
         "cycle.zio",
-        "((fn [] (let [f nil] (do (set! f (fn [] f)) f))))",
+        "((fn () (let ((f nil)) (do (set! f (fn () f)) f))))",
     )
     .expect("cyclic closure");
     let image = encode(&[cyclic]);
@@ -453,7 +453,7 @@ fn restored_generic_functions_keep_their_distinct_identities() {
 #[test]
 fn compiled_functions_reference_their_module_once() {
     let ctx = context();
-    let module = bytecode::compile_source(&ctx, "mod.zio", "(defn f [x] (* x x)) (f 3)").unwrap();
+    let module = bytecode::compile_source(&ctx, "mod.zio", "(defun f (x) (* x x)) (f 3)").unwrap();
     let result = bytecode::execute_module(&ctx, &module).expect("run");
     let _ = result;
     // Take the compiled function value out of the module's global install.
@@ -488,7 +488,7 @@ fn encoding_is_deterministic_across_runs() {
     let value = bootstrap::eval_source(
         &ctx,
         "det.zio",
-        "{:b [1 \"x\" {:z true}] :a (list 2 1) :c ((fn [k] (fn [x] (+ x k))) 4)}",
+        "{:b [1 \"x\" {:z true}] :a (list 2 1) :c ((fn (k) (fn (x) (+ x k))) 4)}",
     )
     .unwrap();
     let first = encode(std::slice::from_ref(&value)).canonical().unwrap();
@@ -562,8 +562,38 @@ fn wire_rejects_wrong_format_and_version() {
     let valid = encode(&[Value::Nil]).canonical().unwrap();
     let wrong = valid.replace("\"format\":\"zio-image\"", "\"format\":\"zio-blob\"");
     assert!(image::wire::Image::parse(&wrong).is_err());
-    let old = valid.replace("\"format_version\":1", "\"format_version\":99");
-    assert!(image::wire::Image::parse(&old).is_err());
+
+    // The image FORMAT version is its own axis (WireGate), separate from
+    // the product version in `runtime`: the current format is 2, and an
+    // old version-1 image is refused by name instead of being silently
+    // re-read under the post-switch interpretation (ADR-096/098 旧制品).
+    let current = format!("\"format_version\":{}", image::wire::FORMAT_VERSION);
+    assert_eq!(
+        image::wire::FORMAT_VERSION,
+        2,
+        "the switch's image format is version 2"
+    );
+    let old = valid.replacen(&current, "\"format_version\":1", 1);
+    let error = image::wire::Image::parse(&old).unwrap_err().to_string();
+    assert!(
+        error.contains("format version 1") && error.contains("not readable"),
+        "old image must be refused by version: {error}"
+    );
+    let future = valid.replacen(&current, "\"format_version\":99", 1);
+    assert!(image::wire::Image::parse(&future).is_err());
+
+    // The two axes are independent: the structural parse never judges the
+    // product version (restore does that), so a foreign `runtime` string
+    // still parses while a wrong format version never does.
+    let product_axis = valid.replacen(
+        &format!("\"runtime\":\"{}\"", env!("CARGO_PKG_VERSION")),
+        "\"runtime\":\"9.9.9\"",
+        1,
+    );
+    assert!(
+        image::wire::Image::parse(&product_axis).is_ok(),
+        "the format gate must not decide the product version axis"
+    );
 }
 
 #[test]
@@ -632,7 +662,7 @@ fn save_restore_round_trips_shared_mutable_binding() {
     let roots = bootstrap::eval_source(
         &ctx1,
         "shared.zio",
-        "(let [n 0] {:get (fn [] n) :bump (fn [] (set! n (+ n 1)) n)})",
+        "(let ((n 0)) {:get (fn () n) :bump (fn () (set! n (+ n 1)) n)})",
     )
     .expect("closures");
     let image = save::save_image(&ctx1, &[roots], &ImageLimits::default()).expect("save");
@@ -646,11 +676,11 @@ fn save_restore_round_trips_shared_mutable_binding() {
     bind(&ctx2, "get", get);
     bind(&ctx2, "bump", bump);
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "bump.zio", "(funcall bump)").unwrap(),
+        bootstrap::eval_source(&ctx2, "bump.zio", "(call bump)").unwrap(),
         Value::Integer(1)
     );
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "get.zio", "(funcall get)").unwrap(),
+        bootstrap::eval_source(&ctx2, "get.zio", "(call get)").unwrap(),
         Value::Integer(1),
         "setter and getter must share the restored binding cell"
     );
@@ -662,7 +692,7 @@ fn self_referential_environment_survives_the_round_trip() {
     let spin = bootstrap::eval_source(
         &ctx1,
         "spin.zio",
-        "((fn [] (let [f nil] (do (set! f (fn [] f)) f))))",
+        "((fn () (let ((f nil)) (do (set! f (fn () f)) f))))",
     )
     .expect("cyclic closure");
     let image = save::save_image(&ctx1, &[spin], &ImageLimits::default()).expect("save");
@@ -675,7 +705,7 @@ fn self_referential_environment_survives_the_round_trip() {
     assert_eq!(function.env.get("f"), Some(restored[0].clone()));
     bind(&ctx2, "spin", restored[0].clone());
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "call-spin.zio", "(funcall spin)").unwrap(),
+        bootstrap::eval_source(&ctx2, "call-spin.zio", "(call spin)").unwrap(),
         restored[0],
         "calling the restored closure returns the same object"
     );
@@ -711,7 +741,7 @@ fn module_exports_survive_the_round_trip() {
     bootstrap::eval_source(
         &ctx1,
         "mod.zio",
-        "(module session :export [answer] (def answer 42))",
+        "(module session (export [answer]))\n(def answer 42)",
     )
     .expect("module");
     let image = save::save_image(&ctx1, &[], &ImageLimits::default()).expect("save");
@@ -762,7 +792,7 @@ fn class_dispatch_works_after_restore() {
         "describe-widget",
         map_entry(&restored[0], "describe"),
     );
-    let dispatched = bootstrap::eval_source(&ctx2, "dispatch.zio", "(funcall describe-widget box)")
+    let dispatched = bootstrap::eval_source(&ctx2, "dispatch.zio", "(call describe-widget box)")
         .expect("dispatch");
     assert_eq!(dispatched, Value::String("kept".into()));
 }
@@ -848,16 +878,11 @@ fn image_session_example_round_trips_end_to_end() {
     bind(&ctx2, "two", map_entry(&restored[0], "two"));
 
     assert_eq!(
-        bootstrap::eval_source(
-            &ctx2,
-            "s1.zio",
-            "(do (funcall bump) (funcall bump) (funcall get))"
-        )
-        .unwrap(),
+        bootstrap::eval_source(&ctx2, "s1.zio", "(do (call bump) (call bump) (call get))").unwrap(),
         Value::Integer(2)
     );
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "s2.zio", "(funcall spin)").unwrap(),
+        bootstrap::eval_source(&ctx2, "s2.zio", "(call spin)").unwrap(),
         map_entry(&restored[0], "spin")
     );
     assert_eq!(
@@ -872,7 +897,7 @@ fn image_session_example_round_trips_end_to_end() {
         ))
     );
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "s4.zio", "(funcall describe box)").unwrap(),
+        bootstrap::eval_source(&ctx2, "s4.zio", "(call describe box)").unwrap(),
         Value::String("kept".into())
     );
     let Value::Buffer(cell) = map_entry(&restored[0], "one") else {
@@ -891,7 +916,7 @@ fn save_is_deterministic_across_runs() {
     let roots = bootstrap::eval_source(
         &ctx1,
         "det.zio",
-        "{:b ((fn [k] (fn [x] (+ x k))) 4) :a (list 2 1)}",
+        "{:b ((fn (k) (fn (x) (+ x k))) 4) :a (list 2 1)}",
     )
     .expect("roots");
     let first = save::save_image(&ctx1, std::slice::from_ref(&roots), &ImageLimits::default())

@@ -19,7 +19,7 @@
 | 成员面 | js/prop、js/set、js/call、js/console-log、js/dom-set-text、点分 =js/<global.path>= 符号 | js/call、js/call-this、js/get、js/set、js/on、js/eval-property |
 | JS 对象 | opaque =#<js-object>= | 句柄 =#js<engine>:<slot>= |
 | 整数 | Zio Integer 进 JS 走 double | i32 内 int、出界 BigInt 进；返回侧安全整数内 Integer、>2^53 经 BigInt 精确 |
-| 复合值 | 双向 JSON 深转（数据形） | 入参拒绝（无 JS 参数形式） |
+| 复合值 | 双向 JSON 深转（数据形） | 正规列表与向量入参转为数组，字符串键或关键字键的 Map 入参转为对象，复合返回值为引擎句柄 |
 
 三处硬伤由此而来：
 
@@ -63,7 +63,7 @@ js/eval with one argument requires a global session; create one with (js/new {:g
 | 跨界 | 全局会话形态 | 引擎会话形态 |
 |---+---+---|
 | Zio → JS 整数 | double（>2^53 失真，见下） | i32 内 int，出界 BigInt，精确 |
-| Zio → JS 复合值 | JSON 深转（数据形） | 拒绝 |
+| Zio → JS 复合值 | JSON 深转（数据形） | 正规列表、向量与字符串键或关键字键的 Map 按数据形转换 |
 | Zio → JS 对象 | opaque 值原样回传；ZOS 对象拒绝 | 拒绝 |
 | JS → Zio 整数 | 整值 double → Integer | 安全整数内 Integer，>2^53 经 BigInt 精确 |
 | JS → Zio 复合值 | opaque =#<js-object>= | =#js<engine>:<slot>= 句柄 |

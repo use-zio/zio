@@ -4,11 +4,12 @@
 ;; declared module, the reader/compiler (for the dynamic eval) and the
 ;; runtime itself.
 
-(module tools :export [square] (defun square [x] (* x x)))
-(require :tools :refer [square])
+(module app (export [square]))
+
+(defun square (x) (* x x))
 
 ;; 49 — plain top-level execution.
 (println (square 7))
 
 ;; 50 — explicit dynamic eval; requires the compiler in the bundle.
-(println (eval '((fn [x] (+ x 1)) 49)))
+(println (eval '((fn (x) (+ x 1)) 49)))

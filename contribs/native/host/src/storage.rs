@@ -19,6 +19,7 @@ use std::ffi::CStr;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::ThreadId;
+use zio_core::bootstrap::base_env;
 use zio_core::context::{EvalContext, EvalEngine};
 use zio_core::error::EvalError;
 use zio_core::im::{HashMap, Vector};
@@ -30,7 +31,7 @@ pub(super) fn bind(
     name: &str,
     function: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
 ) {
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         name.into(),
         Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );

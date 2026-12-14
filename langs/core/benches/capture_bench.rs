@@ -61,19 +61,19 @@ fn language_ctx() -> EvalContext {
 /// frame deep, which would make the scan meaningless.
 fn callcc_source(depth: usize) -> String {
     format!(
-        "(defn deep [n] (if (= n 0) (call-cc (fn [k] (funcall k 0))) (+ 0 (deep (- n 1)))))\n(deep {depth})"
+        "(defun deep (n) (if (= n 0) (call-cc (fn (k) (call k 0))) (+ 0 (deep (- n 1)))))\n(deep {depth})"
     )
 }
 
 /// The same recursion with no capture — the baseline curve.
 fn baseline_source(depth: usize) -> String {
-    format!("(defn deep [n] (if (= n 0) 0 (+ 0 (deep (- n 1)))))\n(deep {depth})")
+    format!("(defun deep (n) (if (= n 0) 0 (+ 0 (deep (- n 1)))))\n(deep {depth})")
 }
 
 /// The same recursion, bottoming out in the pause arm instead. The run
 /// ends with the pause capture, so the measured window is the capture.
 fn pause_source(depth: usize) -> String {
-    format!("(defn deep [n] (if (= n 0) ({ARM}) (+ 0 (deep (- n 1)))))\n(deep {depth})")
+    format!("(defun deep (n) (if (= n 0) ({ARM}) (+ 0 (deep (- n 1)))))\n(deep {depth})")
 }
 
 /// A context whose pause request is armed by a flag the measured program

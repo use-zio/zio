@@ -6,20 +6,20 @@ export const scenarios = {
 (def env {:weather {:city "Hangzhou" :temp-c 24 :cond "sunny"}
           :calc    {:expr "40 + 2" :value 42}})
 
-(defun route [msg]
+(defun route (msg)
   (cond
     ((str-contains? msg "天气") :weather)
     ((str-contains? msg "计算") :calc)
     (else :none)))
 
-(defun agent [msg]
-  (let* [tool (route msg)]
+(defun agent (msg)
+  (let* ((tool (route msg)))
     (cond
       ((= tool :weather)
-       (let* [r (get env :weather)]
+       (let* ((r (get env :weather)))
          (str "Tool[weather] → " (get r :city) " " (get r :temp-c) "°C " (get r :cond))))
       ((= tool :calc)
-       (let* [r (get env :calc)]
+       (let* ((r (get env :calc)))
          (str "Tool[calc] → " (get r :expr) " = " (get r :value))))
       (else (str "LLM → " msg " | 无可用工具，直接回答")))))
 
@@ -31,7 +31,7 @@ export const scenarios = {
   cspAgents: `;; ── 多 Agent CSP 通道协作 ──
 (def bus (chan 8))
 
-(defun worker [name payload]
+(defun worker (name payload)
   (do
     (send! bus {:from name :msg payload})
     (str name " 已投递: " payload)))
@@ -40,7 +40,7 @@ export const scenarios = {
 (def b (worker "executor" "执行: 抓取数据"))
 
 (def inbox (list (recv! bus) (recv! bus)))
-(defun summarize [acc m]
+(defun summarize (acc m)
   (str acc (get m :from) " → " (get m :msg) "；"))
 (str "协调者收到 ⇒ " (reduce #'summarize "" inbox))`,
 
@@ -48,8 +48,8 @@ export const scenarios = {
 (def mock-llm {:summary {:tldr "Zio 是通用 Lisp" :tokens 12}
                :extract {:entity "Zio" :score 95}})
 
-(defun run-pipeline [kind text]
-  (let* [c (get mock-llm kind)]
+(defun run-pipeline (kind text)
+  (let* ((c (get mock-llm kind)))
     (cond
       ((= kind :summary)
        (json-stringify {:kind "summary" :input text :tldr (get c :tldr) :tokens (get c :tokens)}))

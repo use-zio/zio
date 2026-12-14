@@ -79,7 +79,7 @@ fn set_inner_scope_mutates_nearest_binding() {
     // a let mutates the let binding, not the global.
     let value = bootstrap_eval(
         "set-lexical",
-        r#"(do (def x 1) (let [x 10] (set! x 20) x))"#,
+        r#"(do (def x 1) (let ((x 10)) (set! x 20) x))"#,
     )
     .expect("lexical set! must target the nearest binding");
     assert_eq!(value, Value::Integer(20));

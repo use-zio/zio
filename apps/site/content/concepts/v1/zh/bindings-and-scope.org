@@ -33,8 +33,8 @@ hello
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def who "top")
-(defun greet [] (str "hello " who))
-(println (let [who "inner"] who))
+(defun greet () (str "hello " who))
+(println (let ((who "inner")) who))
 (println (greet))
 #+END_SRC
 #+RESULTS:
@@ -47,7 +47,7 @@ hello top
 
 * 设计思路
 
-词法作用域是「文本即合同」的落实：一个名字的含义由它所在文本的静态结构决定，读者不执行程序也能确定它。动态作用域（名字跟调用链走）让每个函数调用都变成隐式参数通道，早已被 Lisp 主流放弃；Zio 沿用词法规则，把跨调用层的显式传值交给参数、绑定与环境（见 [[modules-and-capabilities.org][模块与能力边界]]）。=let= 与 =let*= 当前都按顺序绑定，initializer 能看到前面的名字——这是实现现状，不要写成并行语义。
+词法作用域是「文本即合同」的落实：一个名字的含义由它所在文本的静态结构决定，读者不执行程序也能确定它。动态作用域（名字跟调用链走）让每个函数调用都变成隐式参数通道，早已被 Lisp 主流放弃；Zio 沿用词法规则，把跨调用层的显式传值交给参数、绑定与环境（见 [[modules-and-capabilities.org][模块与能力边界]]）。=let= 并行绑定——每个 initializer 只看到外层绑定（ADR-051）；=let*= 顺序绑定，后一个 initializer 能看到前面的名字。
 
 * 延伸知识
 

@@ -1,0 +1,153 @@
+;; examples/acceptance/service — M1.8 native acceptance, `--app` mode.
+;;
+;; One VM, one process: a Zio HTTP server (an accept loop) and its
+;; clients run together over loopback.
+;;
+;;   (a) a buffer echo: the server answers with the bytes it received;
+;;   (b) a slow streamed client while a second request completes first;
+;;   (c) an https round trip against a TLS server built from the test
+;;       CA/leaf, verified with `:roots`;
+;;   (d) the cancellation of a parked read: the fiber is cancelled, its
+;;       socket is closed exactly once, and a later use of that socket
+;;       is refused.
+;;
+;; The server answers /echo with the request body and status 201. The
+;; TLS material is staged inside the granted data root.
+(require [svc/server :refer [listen port-of respond]])
+(require [svc/client :refer [post-text slow-post]])
+(require [zio/io :refer [tcp-listen tcp-accept tcp-connect tcp-read-chunk
+                         tcp-write-chunk tls-accept close read-bytes with-open]])
+(require [zio/http :refer [http-serve http-request http-read-chunk]])
+
+;; The echo handler: the whole body is drained (a streamed body arrives
+;; in pieces), then it comes back unchanged, under status 201.
+(defun echo-handler (pair)
+  (let* ((req (get pair :request))
+         (conn (get pair :connection))
+         (body (get req :body))
+         (text (loop ((acc ""))
+                (let ((chunk (http-read-chunk body 65536)))
+                  (if (= 0 (buffer-length chunk))
+                    acc
+                    (recur (str acc (buffer->string chunk))))))))
+    (respond conn 201 {"x-echo" "yes"} text)))
+
+;; (run-http-round-trip) — (a) the buffer echo.
+(defun run-http-round-trip ()
+  (def s (scheduler-new))
+  (def listener (listen "127.0.0.1:0"))
+  (def addr (str "127.0.0.1:" (port-of listener)))
+  (scheduler-spawn! s (fn ()
+    (http-serve listener #'echo-handler)))
+  (scheduler-spawn! s (fn ()
+    (def r (post-text (str "http://" addr "/echo") (bytes "hello http")))
+    (println "echo-status:" (get r :status))
+    (println "echo-body:" (get r :body))
+    ;; Closing the listener ends the accept loop, so the scheduler
+    ;; reaches quiescence.
+    (close listener)))
+  (scheduler-run! s))
+
+;; (run-slow-client) — (b) the slow streamed client does not hold up a
+;; second request: the fast answer arrives first.
+(defun run-slow-client ()
+  (def s (scheduler-new))
+  (def listener (listen "127.0.0.1:0"))
+  (def addr (str "127.0.0.1:" (port-of listener)))
+  (def order [])
+  (def slow-done false)
+  (def fast-done false)
+  (scheduler-spawn! s (fn ()
+    (http-serve listener #'echo-handler)))
+  (scheduler-spawn! s (fn ()
+    (def resp (slow-post addr "/echo" 8 40))
+    (set! order (vector-conj order "slow"))
+    (set! slow-done true)
+    (println "slow-answered:" (str-contains? resp "HTTP/1.1 201"))))
+  (scheduler-spawn! s (fn ()
+    (perform 'sleep 120)
+    (def r (post-text (str "http://" addr "/echo") (bytes "quick")))
+    (set! order (vector-conj order "fast"))
+    (set! fast-done true)
+    (println "fast-status:" (get r :status))
+    (println "fast-body:" (get r :body))))
+  (scheduler-spawn! s (fn ()
+    (loop ()
+      (if (and slow-done fast-done) nil (do (perform 'yield) (recur))))
+    (close listener)))
+  (scheduler-run! s)
+  (println "fast-first:" (= (get order 0) "fast")))
+
+;; (run-tls-round-trip roots cert key) — (c) the https round trip. The
+;; TLS server is hand-rolled: accept, upgrade, read the request head,
+;; answer once.
+(defun run-tls-round-trip (roots cert key)
+  (def s (scheduler-new))
+  (def listener (tcp-listen "127.0.0.1:0" :timeout-ms 5000))
+  (def addr (str "127.0.0.1:" (last (str-split ":" (slot-value listener :bound)))))
+  (scheduler-spawn! s (fn ()
+    (try
+      (let* ((sock (tcp-accept listener :timeout-ms 5000))
+             (tls (tls-accept sock cert key :timeout-ms 5000)))
+        (loop ((acc ""))
+          (if (str-contains? acc "\r\n\r\n")
+            nil
+            (recur (str acc (buffer->string (tcp-read-chunk tls 4096))))))
+        (tcp-write-chunk tls (bytes (str "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                                         "Connection: close\r\n\r\nhello")))
+        (close tls))
+      (catch any e nil))))
+  (scheduler-spawn! s (fn ()
+    (let* ((r (http-request "GET" (str "https://" addr "/tls") :roots roots))
+           (b (get r :body))
+           (text (buffer->string (http-read-chunk b 1024))))
+      (println "tls-status:" (get r :status))
+      (println "tls-body:" text)
+      (close b))))
+  (scheduler-run! s)
+  (close listener))
+
+;; (run-cancel) — (d) the cancellation of a parked read. The client
+;; connects and sends nothing, so the server's read parks; cancelling
+;; that wait unwinds the fiber, whose with-open extent closes the
+;; socket exactly once. A later read on that socket is refused.
+(defun run-cancel ()
+  (def s (scheduler-new))
+  (def listener (tcp-listen "127.0.0.1:0" :timeout-ms 5000))
+  (def addr (slot-value listener :bound))
+  (def sock nil)
+  (def reading false)
+  (def connected false)
+  (scheduler-spawn! s (fn ()
+    (with-open [c (tcp-accept listener :timeout-ms 5000)]
+      (set! sock c)
+      (set! reading true)
+      (tcp-read-chunk c 16))))
+  (scheduler-spawn! s (fn ()
+    (def c (tcp-connect addr :timeout-ms 5000))
+    (set! connected true)
+    (perform 'sleep 2000)
+    (close c)))
+  (scheduler-spawn! s (fn ()
+    (loop ()
+      (if (and reading connected) nil (do (perform 'yield) (recur))))
+    (scheduler-wait-cancel! s (first (scheduler-wait-requests s)))))
+  (scheduler-run! s)
+  (println "cancel-parked:" reading)
+  (println "closed-once:" (slot-value sock :closed))
+  (println "reuse-refused:"
+           (try (do (tcp-read-chunk sock 1) false)
+                (catch any e (str-contains? (get e :message) "closed"))))
+  (close listener))
+
+(defun main (argv config)
+  ;; The TLS material is staged inside the granted data root, which the
+  ;; launcher granted for reading and writing.
+  (def root (get config :root))
+  (run-http-round-trip)
+  (run-slow-client)
+  (run-tls-round-trip (read-bytes (str root "/tls/ca-cert.pem"))
+                      (read-bytes (str root "/tls/leaf-cert.pem"))
+                      (read-bytes (str root "/tls/leaf-key.pem")))
+  (run-cancel)
+  (println "service: done"))

@@ -423,6 +423,33 @@ fn external_mount_delegates_within_its_scope() {
 }
 
 #[test]
+fn mount_only_refuses_everything_outside_the_mounts() {
+    let backing = BufferIoHost::with_files(vec![("data.txt".to_string(), "host data".to_string())]);
+    let external = ExternalMount {
+        mount_point: "/host".to_string(),
+        host: Arc::new(backing),
+    };
+    let vfs = VfsHost::new_mount_only(vec![external]).unwrap();
+    assert!(vfs.is_mount_only());
+    assert_eq!(vfs.read_file("/host/data.txt").unwrap(), "host data");
+    // Nothing falls back to the in-memory workspace: an absolute path under
+    // no mount point and every relative path are typed refusals, so an app
+    // cannot make a write outside its grants look successful.
+    let outside = vfs.read_file("/etc/passwd").unwrap_err();
+    assert!(
+        format!("{outside}").contains("capability-denied"),
+        "{outside}"
+    );
+    let relative = vfs.read_file("data.txt").unwrap_err();
+    assert!(
+        format!("{relative}").contains("capability-denied"),
+        "{relative}"
+    );
+    let write = vfs.write_file("/local.txt", "x").unwrap_err();
+    assert!(format!("{write}").contains("capability-denied"), "{write}");
+}
+
+#[test]
 fn mount_points_match_at_segment_boundaries() {
     let mirror = Arc::new(test_mirror("/mirror"));
     let external = ExternalMount {
@@ -499,7 +526,7 @@ fn require_never_loads_code_from_the_mirror() {
     let s = Session::new(caps, SessionDefaults::default())
         .with_mounts(Some(mirror), Vec::new())
         .expect("mounts attach");
-    let err = expect_error(s.eval("require-it", "(require :res.evil)"));
+    let err = expect_error(s.eval("require-it", "(require [res/evil])"));
     assert!(format!("{err}").contains("module not found"), "{err}");
     assert!(format!("{err}").contains("granted roots"), "{err}");
     // 数据面可见，代码面不可加载：缺的是模块根，不是文件。

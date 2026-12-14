@@ -10,17 +10,17 @@
   (error (str "missing data file: " data-path)))
 
 (def raw (slurp data-path))
-(def lines (filter (fn [l] (not (= "" (str-trim l)))) (str-split "\n" raw)))
+(def lines (filter (fn (l) (not (= "" (str-trim l)))) (str-split "\n" raw)))
 
 (def readings
-  (map (fn [line]
-         (let* [parts (str-split "," line)]
+  (map (fn (line)
+         (let* ((parts (str-split "," line)))
            {:name (get parts 0) :value (read-string (get parts 1))}))
        (rest lines)))
 
-(def values (map (fn [r] (get r :value)) readings))
+(def values (map (fn (r) (get r :value)) readings))
 (def total (reduce #'+ 0 values))
-(def max-v (reduce (fn [a b] (if (> b a) b a)) 0 values))
+(def max-v (reduce (fn (a b) (if (> b a) b a)) 0 values))
 
 (def report {:source data-path :count (count readings) :total total :max max-v})
 ;; Scratch output lives outside the repo so test runs never dirty
@@ -30,7 +30,7 @@
 
 (def back (json-parse (slurp out-path)))
 
-(defun check [label actual expected]
+(defun check (label actual expected)
   (if (= actual expected)
     (println "PASS" label)
     (println "FAIL" label "got:" actual "want:" expected)))

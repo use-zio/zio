@@ -1,3 +1,7 @@
-;; R-MOD-08 路径与根序：多段模块名沿授权根按 a/b/c.zio 解析。
-(defn triple [x] (* 3 x))
-(export triple)
+;; 008 的夹具：路径即路径，头部名字与文件路径吻合。
+(module modroot/inner/calc (export [triple]))
+(defun triple (x) (* 3 x))
+(triple 7)
+
+;; 夹具直接执行时回显末形式的值；nil 让夹具自身无输出。
+nil

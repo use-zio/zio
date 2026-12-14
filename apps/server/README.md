@@ -10,8 +10,8 @@ zh+en 双语）。页面正文不依赖 JS：禁用 JS 时仍可读、可导航�
 ## 启动
 
 ```sh
-cargo build -p zio-cli
-ZIO_APP_ENTRY=main target/debug/zio-cli \
+cargo build -p zio-lang
+ZIO_APP_ENTRY=main target/debug/zio \
   --app apps/server/main.zio \
   --app-bind 127.0.0.1:8080 \
   --app-root /tmp/some-app-root \
@@ -35,7 +35,7 @@ ZIO_APP_ENTRY=main target/debug/zio-cli \
 
 ```sh
 tools/build-site-zioge.sh -o /tmp/p7a-site.zioge     # 打包 app 镜像（含概念图与静态资源）
-target/release/zio-cli \
+target/release/zio \
   --app /tmp/p7a-site.zioge \
   --app-bind 127.0.0.1:8080 \
   --app-root /tmp/some-app-root                      # 无 --app-web-root：内容与资源全部来自镜像
@@ -140,7 +140,7 @@ target/release/zio-cli \
 `--image` 与下文的镜像资源覆盖来自 P7-a 的本地工作区验证，依赖配套的自检和打包脚本改动。源码模式是当前提交可直接使用的自检入口。验证范围见版本计划（原 docs/plan/history/next-release-zioge-live-site.md「官网加载版本化 zio 产物审查提案」，git 历史 `5f84d33`）。
 
 ```sh
-cargo build -p zio-cli -p zio-host --bin zio-cli --bin zio-experiment-runner
+cargo build -p zio-lang -p zio-host --bin zio --bin zio-experiment-runner
 node apps/server/selfcheck.mjs
 ```
 

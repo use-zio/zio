@@ -7,7 +7,7 @@ use zio_core::sexp::Sexp;
 ///
 /// ADR-051: `let` binds in parallel — every initializer is evaluated in
 /// the outer environment, so a reference to an earlier sibling binding is
-/// unbound at evaluation time. `fn`/`lambda`/`defmacro` bodies inside an
+/// unbound at evaluation time. `fn`/`defun`/`defmacro` bodies inside an
 /// initializer descend too: the closure captures the OUTER environment,
 /// so a sibling reference is equally unbound at call time. `loop` has
 /// always bound its entry bindings in parallel on every face. Sequential
@@ -20,7 +20,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
@@ -108,20 +108,84 @@ fn binding_pairs(section: &Sexp) -> Option<Vec<(Sexp, Sexp)>> {
     }
 }
 
+/// Collect the names one binding pattern introduces: a name, `_` (the
+/// ignore marker, which binds nothing), a `[…]` sequence pattern or a
+/// `{:keys […]}` map pattern (ADR-097 decision 2).
+fn collect_pattern_names(pattern: &Sexp, names: &mut HashSet<String>) {
+    match pattern {
+        Sexp::Symbol(s, _) if !s.starts_with('&') && s != "_" => {
+            names.insert(s.clone());
+        }
+        Sexp::Vector(items, _) => {
+            for item in items {
+                collect_pattern_names(item, names);
+            }
+        }
+        Sexp::Map(pairs, _) => {
+            for (_, value) in pairs {
+                collect_pattern_names(value, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The parameter names a function form binds, for both shapes ADR-096 S3
+/// / ADR-097 allow: the single parameter table `(x y &rest r)` and the
+/// multi-branch clauses `((x) …) ((x y) …)`. A branch is recognised by
+/// its first table item being itself a guarded list.
 fn fn_params(form: &Sexp) -> HashSet<String> {
     let mut names = HashSet::new();
-    if let Sexp::List(items, _) = form {
-        if let Some(Sexp::Vector(params, _)) = items.get(1) {
-            for p in params.iter() {
-                if let Sexp::Symbol(s, _) = p {
-                    if s != "&" {
-                        names.insert(s.clone());
-                    }
-                }
+    let Sexp::List(items, _) = form else {
+        return names;
+    };
+    let table = match head_symbol(items).as_deref() {
+        Some("defun") | Some("defmacro") | Some("defsyntax") => items.get(2),
+        _ => items.get(1),
+    };
+    let Some(Sexp::List(table, _)) = table else {
+        return names;
+    };
+    if matches!(table.front(), Some(Sexp::List(_, _))) {
+        for branch in table.iter() {
+            let Sexp::List(branch_items, _) = branch else {
+                continue;
+            };
+            if let Some(params) = branch_items.front() {
+                collect_pattern_names(params, &mut names);
             }
+        }
+    } else {
+        for pattern in table.iter() {
+            collect_pattern_names(pattern, &mut names);
         }
     }
     names
+}
+
+/// The body forms of a function form, for both parameter shapes: the
+/// forms after a single table, or each branch's forms after its own
+/// table.
+fn function_bodies(form: &Sexp) -> Vec<&Sexp> {
+    let Sexp::List(items, _) = form else {
+        return Vec::new();
+    };
+    let start = match head_symbol(items).as_deref() {
+        Some("defun") | Some("defmacro") | Some("defsyntax") => 3,
+        _ => 2,
+    };
+    if let Some(Sexp::List(table, _)) = items.get(start - 1) {
+        if matches!(table.front(), Some(Sexp::List(_, _))) {
+            let mut bodies = Vec::new();
+            for branch in table.iter() {
+                if let Sexp::List(branch_items, _) = branch {
+                    bodies.extend(branch_items.iter().skip(1));
+                }
+            }
+            return bodies;
+        }
+    }
+    items.iter().skip(start).collect()
 }
 
 /// Symbol references in `expr` that are still in `names` — every binding
@@ -137,14 +201,13 @@ fn free_refs(expr: &Sexp, names: &HashSet<String>) -> Vec<String> {
         }
         Sexp::List(items, _) => match head_symbol(items).as_deref() {
             Some("quote") => Vec::new(),
-            Some("fn") | Some("lambda") | Some("defmacro") => {
+            Some("fn") | Some("defmacro") | Some("defun") => {
                 let mut remaining = names.clone();
                 for p in fn_params(expr) {
                     remaining.remove(&p);
                 }
-                items
-                    .iter()
-                    .skip(2)
+                function_bodies(expr)
+                    .into_iter()
                     .flat_map(|sub| free_refs(sub, &remaining))
                     .collect()
             }
@@ -263,9 +326,10 @@ fn flag_lets(rel: &str, expr: &Sexp, out: &mut Vec<String>) {
                     }
                     return;
                 }
-                Some("defmacro") => {
-                    // Name and params are data; scan the expansion code.
-                    for sub in items.iter().skip(2) {
+                Some("defmacro") | Some("defun") | Some("fn") => {
+                    // The parameter table is data; scan the expansion or
+                    // function code in both ADR-097 shapes.
+                    for sub in function_bodies(expr) {
                         flag_lets(rel, sub, out);
                     }
                     return;

@@ -1,43 +1,43 @@
 #+TITLE: 模块：module / require / export
-#+DESCRIPTION: inline 模块与文件模块：出口声明、限定名访问，以及未出口名字的边界。
+#+DESCRIPTION: 文件头模块、独立脚本 require、限定名访问与未出口名字的边界。
 #+ORDER: 5
 #+RELATED: tutorial/modules map/module-system concept/modules-and-capabilities
 #+FUNCTIONS: module require export module-exports
 
 
-inline 模块：出口 + 顶层定义；限定名访问；=(module-exports (quote arith))= 列出出口名。
+可导入源文件的*第一形式*是唯一的字面模块头 =(module M (require …) (export …))=，其后同级顶层 form 直到 EOF 是模块体；模块名是 =/= 路径。多文件示例：先是一个完整模块文件（静态展示，不单独执行）：
 
-#+ZIO_TEST: stdout
-#+BEGIN_SRC zio
-(module arith (export double inc)
-  (defun double [x] (* 2 x))
-  (defun inc [x] (+ x 1)))
-(println [(arith/double 21) (arith/inc 20)])
-(println (map (fn [entry] (get entry :name)) (get (module-exports (quote arith)) :exports)))
+#+ZIO_TEST: skip host 多文件模块示例：模块文件由文件宿主装载，站点静态展示
+#+BEGIN_SRC zio :eval never
+(module arith (export [double inc]))
+(defun double (x) (* 2 x))
+(defun inc (x) (+ x 1))
 #+END_SRC
-#+RESULTS:
-#+BEGIN_EXAMPLE
-[42 21]
-("arith/double" "arith/inc")
-#+END_EXAMPLE
 
-未出口的名字不可限定访问——独立负例：=sealed/secret= 不在出口面上，限定访问即报类型化的 not-found。
+另一个独立脚本装载它，用 =:refer= 落裸名或 =:as= 建限定前缀（多文件示例，静态展示）：
 
-#+ZIO_TEST: stderr
-#+BEGIN_SRC zio
-(module sealed (export ok)
-  (defun ok [] :yes)
-  (defun secret [] :no))
-(sealed/secret)
+#+ZIO_TEST: skip host 多文件模块示例：消费脚本需从授权根 require 模块文件
+#+BEGIN_SRC zio :eval never
+(require [arith :refer [double inc]])
+(println [(double 21) (inc 20)])   ; => [42 21]
 #+END_SRC
-#+RESULTS:
-#+BEGIN_EXAMPLE
-symbol not found: sealed/secret
-#+END_EXAMPLE
 
-文件模块：文件名即模块名（​=libs/rill/cli.zio= 的模块名是 =rill/cli=​），顶层 =def=，=(export ...)= 声明出口。装载需要文件宿主授权根（CLI 侧 =--lib-dir libs=​）；浏览器会话没有文件系统，所以这块在站点上只作静态展示（​=:eval never-export=​），契约 runner 仍按 =stdout libs= 实跑。
+未出口的名字不可见——模块文件与另一个脚本（多文件示例，静态展示）：
 
-声明式 =(require [路径 :as 别名 :refer [名字…]])=​：​=:as= 建限定前缀（​=rill/rill-parse=​），​=:refer= 落裸名（​=rill-parse=​）——两条独立通道，同一模块重复 require 幂等。
+#+ZIO_TEST: skip host 多文件模块示例：模块文件由文件宿主装载，站点静态展示
+#+BEGIN_SRC zio :eval never
+(module sealed (export [ok]))
+(defun ok () :yes)
+(defun secret () :no)
+#+END_SRC
+
+#+ZIO_TEST: skip host 多文件模块示例：消费脚本需从授权根 require 模块文件
+#+BEGIN_SRC zio :eval never
+(require [sealed])
+(println (sealed/secret))   ; 预期 stderr: symbol not found: sealed/secret
+#+END_SRC
+
+文件模块按授权根解析（=libs/rill/cli.zio= 的模块名是 =rill/cli=）。装载需要文件宿主授权根（CLI 侧 =--lib-dir libs=）；浏览器会话没有文件系统，所以这块在站点上只作静态展示（=:eval never-export=），契约 runner 仍按 =stdout libs= 实跑。
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio :eval never-export

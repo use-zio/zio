@@ -5,14 +5,17 @@
 * 规范入口
 
 语言规范正文按主题分章，位于 [[spec/]]（一章一个 org 文件）。每条规范条款
-有规则 ID、级别（RFC 2119 式必须/应当/可以/未定义）、实现锚点、合同测试与
-一致性用例锚点；规则 ID 方案、级别定义与条款模板见
-[[spec/00-conventions.org][00 约定与读法]]。
+有规则 ID、级别（RFC 2119 式必须/应当/可以/未定义）、*稳定性*（稳定/实验）、
+Edition、实现锚点、合同测试与一致性用例锚点；规则 ID 方案、级别与稳定性定义、
+条款模板见 [[spec/00-conventions.org][00 约定与读法]]。
+
+规范层只记录语义与稳定性；决定是否成立只在 [[adrs.org]] 记，实现与验证只在
+[[../plan/README.md][plan]] 记（[[adrs.org::#adr-095][ADR-095]] 决定 4）。
 
 | 章节 | 主题 | 状态 |
 |---|---|---|
-| [[spec/00-conventions.org][00 约定与读法]] | 规范怎么读、规则 ID 与级别、条款↔ADR、版本与 profile | 已定 |
-| [[spec/01-notation.org][01 记法与 reader]] | token、五种集合字面量（ADR-058 现行合同）、引用、注释、span | 草案 |
+| [[spec/00-conventions.org][00 约定与读法]] | 规范怎么读、规则 ID 与级别、稳定性与 Edition、条款↔ADR | 已定 |
+| [[spec/01-notation.org][01 记法与 reader]] | token、集合字面量（ADR-058 现行合同；ADR-097 定目标读法）、引用、注释、span | 草案 |
 | [[spec/02-values.org][02 值域与相等]] | 类型集合、eq?/eqv?/equal?/eql/equalp、不可变性、往返 | 草案 |
 | [[spec/03-numbers.org][03 数值塔与算术]] | 塔、精确除法（ADR-053）、溢出、比较、取整、域错误 | 草案 |
 | [[spec/04-evaluation.org][04 求值、特殊形式与绑定]] | 真值性、let/let*（ADR-051）、loop/recur、尾调用帧复用、def 族、闭包 | 草案 |
@@ -26,11 +29,13 @@
 | [[spec/12-stdlib.org][12 标准库]] | 来源分层与遮蔽、集合/序列/字符串、IO、JSON、时间与随机 | 草案 |
 | [[spec/13-ffi-embed.org][13 外语前缀与反向嵌入]] | rs//host//py//js/ 四族、嵌入入口、跨界值语义、capability-denied | 草案 |
 | [[spec/14-profiles.org][14 运行 profile 与预算]] | CapabilitySet、四类预算、--target 三形态差异、可探查性 | 草案 |
-| [[spec/15-conformance.org][15 一致性套件]] | 目录组织、manifest 三列制、三面跑法现状（缺口）、用例流程 | 草案 |
+| [[spec/15-conformance.org][15 一致性套件]] | 目录组织、manifest 三列制、三面跑法现状、稳定性与 Edition 的一致性要求、用例流程 | 草案 |
 
-冻结口径：只冻结已实现/已采纳的语义为 L0；未决语义在条款内显式标为
-*待裁决* 并列出选项，不替读者选择。正文的存放结构与冻结口径的记录见
-[[adrs.org][ADR-060]]。
+语义口径：条款分*稳定*与*实验*（定义见 [[spec/00-conventions.org][00 章]]）；未决语义
+显式标为 *待裁决* 并列出选项，不替读者选择；「已采纳待实现」= 决策已采纳 +
+稳定性已定 + plan 记为未兑现，不是第三种稳定性。正文的存放结构见
+[[adrs.org][ADR-060]]；分层、稳定性、Edition 与破坏性变更治理见
+[[adrs.org::#adr-095][ADR-095]]。
 
 尚需用户拍板的语义问题集中登记于 [[spec/00-conventions.org][00 章「待裁决登记」]]（宏卫生边界、
 前向/未初始化绑定、multi-shot 续体×dynamic-wind、预算耗尽 vs 清理失败、
@@ -107,9 +112,12 @@ tests/conformance/ 的一致性用例（登记于 manifest.tsv，由 conformance
 
 - 一致性合同是发行产物的核心：core、自举面与发行 CLI 必须在同一套合同上
   验收。
-- 发行产物携带版本与来源信息（ADR-049）；语义破坏性变化要求 minor 升版，
-  与 zioge 兼容门（same major.minor）联动。
-- 数值塔、点对与 CL 别名层的破坏性变化已经 ADR-053 处理；后续同类变化
-  走同一通道。
+- 发行产物携带版本与来源信息（ADR-049）。版本号只表示发行批次与制品身份，
+  不承担语义兼容承诺；破坏稳定语义走显式 Edition（[[adrs.org::#adr-095][ADR-095]]），
+  `zioge` 兼容门（same major.minor）与 C ABI 版本（ADR-094）是另外两条正交轴。
+  开发语法的一次性切换例外见 [[spec/00-conventions.org][00 章「语言 Edition 与破坏性变更」]]
+  与 [[adrs.org::#adr-096][ADR-096]]、[[adrs.org::#adr-097][ADR-097]]，本页不复述其规则。
+- 数值塔、点对与 CL 别名层的破坏性变化已经 ADR-053 处理，作为 edition 1 的
+  既有稳定语义收编；此后同类变化开新 Edition（ADR-095 决定 5）。
 - 工具链与站点对语法的呈现以 [[spec/01-notation.org]] 为准，旧文档与规范
   冲突时按 [[spec/00-conventions.org]] 的「已知文档偏差」处理。

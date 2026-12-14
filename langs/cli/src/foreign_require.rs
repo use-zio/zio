@@ -30,12 +30,14 @@
 //! a package-manager fetch is the `pkg` command family's audited
 //! channel, never the language runtime's.
 
-#[cfg(feature = "js-engine")]
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
 use sha2::{Digest, Sha256};
-#[cfg(feature = "js-engine")]
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(feature = "py-bridge")]
+use std::sync::Arc;
 
 use zio_core::context::{EvalContext, ForeignRequireQuery};
 use zio_core::env::Env;
@@ -49,12 +51,16 @@ use crate::pkg;
 /// Arm the foreign-module require loader over the package graph the run
 /// assembled. Without a graph (a bare script, an app container) nothing
 /// is armed and foreign requires refuse by name.
-pub fn install(ctx: &Rc<EvalContext>, graph: &PackageGraph) {
+///
+/// `py` is the launcher's Python grant: the interpreter and bridge paths,
+/// both named by the launcher, or nothing at all. It is never read from a
+/// manifest, a lock entry, or application data.
+pub fn install(ctx: &Rc<EvalContext>, graph: &PackageGraph, py: Option<PyGrant>) {
     let pins: Vec<ForeignPin> = graph.foreign.clone();
     let project_root = graph.project_root.clone();
     let weak = Rc::downgrade(ctx);
     ctx.set_foreign_loader(Box::new(move |query: &ForeignRequireQuery| {
-        foreign_require(&weak, &pins, project_root.as_deref(), query)
+        foreign_require(&weak, &pins, project_root.as_deref(), py.as_ref(), query)
     }));
 }
 
@@ -63,17 +69,31 @@ fn foreign_require(
     ctx: &std::rc::Weak<EvalContext>,
     pins: &[ForeignPin],
     project_root: Option<&Path>,
+    py: Option<&PyGrant>,
     query: &ForeignRequireQuery,
 ) -> Result<Module, EvalError> {
     let reference = format!("#{}/{}", query.ecosystem, query.package);
-    // Unsupported profile first: only vendored js ESM bundles have a
-    // native runtime path. A lock entry under another ecosystem names a
-    // different artifact kind and is refused as such, never conflated.
-    if query.ecosystem != "js" {
+    // Unsupported profile first: only vendored js ESM bundles and a
+    // launcher-granted Python package have a native runtime path. A lock
+    // entry under another ecosystem names a different artifact kind and is
+    // refused as such, never conflated.
+    let python = match query.ecosystem.as_str() {
+        "js" => false,
+        "py" => true,
+        other => {
+            return Err(EvalError::custom(format!(
+                "require {reference}: foreign ecosystem {other} has no native runtime \
+                 require path; only vendored js ESM bundles and launcher-granted Python \
+                 packages execute"
+            )));
+        }
+    };
+    // The Python grant is the launcher's, and it is checked before any
+    // artifact is touched: no grant, nothing runs.
+    if python && py.is_none() {
         return Err(EvalError::custom(format!(
-            "require {reference}: foreign ecosystem {ecosystem} has no native runtime \
-             require path; only vendored js ESM bundles execute",
-            ecosystem = query.ecosystem
+            "require {reference}: the launcher granted no Python interpreter and bridge \
+             (--py-python/--py-bridge); granting both is what arms this face"
         )));
     }
     let Some(pin) = pins
@@ -83,7 +103,7 @@ fn foreign_require(
         if let Some(other) = pins.iter().find(|pin| pin.package == query.package) {
             return Err(EvalError::custom(format!(
                 "require {reference}: the lock pins {package} under foreign ecosystem \
-                 {ecosystem}, which has no native runtime require path",
+                 {ecosystem}, which has no native runtime path in this run",
                 package = other.package,
                 ecosystem = other.ecosystem
             )));
@@ -122,24 +142,40 @@ fn foreign_require(
             "the evaluation context is gone; the foreign require cannot run",
         ));
     };
+    if python {
+        #[cfg(feature = "py-bridge")]
+        {
+            let grant = py.expect("the grant was checked before the pin lookup");
+            return load_package(query, pin, grant);
+        }
+        #[cfg(not(feature = "py-bridge"))]
+        {
+            let _ = py;
+            return Err(EvalError::custom(format!(
+                "require {reference}: this zio build has no Python sidecar linked; \
+                 Python packages are an unsupported profile here"
+            )));
+        }
+    }
     if !ctx.has_capability(zio_core::harness::Capability::JsEngine) {
         return Err(EvalError::capability_denied("JsEngine"));
     }
     load_vendored(&ctx, query, pin)
 }
 
-/// the locked digest, materialize the package tree from those verified
-/// bytes only, and run the
-/// ESM entry in its own realm. Nothing here ever fetches — a missing or
-/// drifting artifact is a refusal, and restoring it is `zio pkg
-/// install`'s audited job.
-#[cfg(feature = "js-engine")]
-fn load_vendored(
-    ctx: &Rc<EvalContext>,
-    query: &ForeignRequireQuery,
+/// Read the retained, digest-named artifact for one pinned foreign entry
+/// and return its verified contents — ONE snapshot, hashed and unpacked
+/// once, which is the only bytes any engine is ever handed.
+///
+/// This is the trust boundary both faces share: the lock pins the
+/// identity, the retained file is re-hashed against it, and the archive is
+/// unpacked under the audited tar limits. A missing, unreadable, drifting
+/// or malformed artifact is a refusal here, before any engine exists.
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
+fn load_verified(
     pin: &ForeignPin,
-) -> Result<Module, EvalError> {
-    let reference = format!("#{}/{}", pin.ecosystem, pin.package);
+    reference: &str,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>, EvalError> {
     let retained =
         pkg::foreign_artifact_path(&pin.ecosystem, &pin.package, &pin.version, &pin.integrity);
     if !retained.exists() {
@@ -168,15 +204,31 @@ fn load_vendored(
             pin.integrity
         )));
     }
-    // ONE verified snapshot: package.json, the entry and every import
-    // are served from this map — nothing the engine executes is ever
-    // re-read from a path after verification.
+    // ONE verified snapshot: the manifest, the entry and every import are
+    // served from this map — nothing an engine executes is ever re-read
+    // from a path after verification.
     let verified = zio_core::archive_tar::read_tar_gz_map(
         std::io::Cursor::new(&bytes),
         &zio_core::archive_tar::TarLimits::default(),
         "foreign vendor materialization",
     )
     .map_err(|error| EvalError::custom(format!("require {reference}: {error}")))?;
+    Ok(verified)
+}
+
+/// the locked digest, materialize the package tree from those verified
+/// bytes only, and run the
+/// ESM entry in its own realm. Nothing here ever fetches — a missing
+/// or drifting artifact is a refusal, and restoring it is `zio pkg
+/// install`'s audited job.
+#[cfg(feature = "js-engine")]
+fn load_vendored(
+    ctx: &Rc<EvalContext>,
+    query: &ForeignRequireQuery,
+    pin: &ForeignPin,
+) -> Result<Module, EvalError> {
+    let reference = format!("#{}/{}", pin.ecosystem, pin.package);
+    let verified = load_verified(pin, &reference)?;
     let package_root = package_root_of(&verified).ok_or_else(|| {
         EvalError::custom(format!(
             "require {reference}: the vendored archive for {}/{}/{} lays down no \
@@ -190,7 +242,7 @@ fn load_vendored(
     // The module installs like any loaded module: an owned env under the
     // requiring env, exports named for the JS export surface. A function
     // export lands in the function slot (Lisp-2, so `(alias/fn …)` and
-    // `funcall` work), a plain value in the value slot.
+    // `call` work), a plain value in the value slot.
     let module_env = Gc::new(Env::new(Some(query.parent_env.clone())));
     let mut exports = Vec::with_capacity(slots.len());
     for (name, value) in slots {
@@ -334,7 +386,7 @@ fn publish_verified(staging: &Path, cache: &Path) -> Result<(), EvalError> {
 
 /// A unique suffix for this process's staging and swap names, so two
 /// concurrent runs of the same artifact never collide on a temp path.
-#[cfg(feature = "js-engine")]
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
 fn staging_tag() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -384,13 +436,13 @@ fn dir_trees_identical(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The directory holding `package.json` inside the verified snapshot:
-/// the root itself, or the single top-level directory an npm-style
-/// tarball lays down. `None` is a refusal — no manifest, or an
-/// ambiguous layout.
-#[cfg(feature = "js-engine")]
-fn package_root_of(verified: &BTreeMap<PathBuf, Vec<u8>>) -> Option<PathBuf> {
-    if verified.contains_key(Path::new("package.json")) {
+/// The directory holding `marker` inside the verified snapshot: the root
+/// itself, or the single top-level directory a vendor tarball lays down
+/// (npm's `package/`, a wheel's tree). `None` is a refusal — no marker, or
+/// an ambiguous layout.
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
+fn package_root_with(verified: &BTreeMap<PathBuf, Vec<u8>>, marker: &str) -> Option<PathBuf> {
+    if verified.contains_key(Path::new(marker)) {
         return Some(PathBuf::new());
     }
     let mut found: Option<PathBuf> = None;
@@ -399,10 +451,7 @@ fn package_root_of(verified: &BTreeMap<PathBuf, Vec<u8>>) -> Option<PathBuf> {
         let Some(top) = components.next() else {
             continue;
         };
-        if components.next()
-            != Some(std::path::Component::Normal(std::ffi::OsStr::new(
-                "package.json",
-            )))
+        if components.next() != Some(std::path::Component::Normal(std::ffi::OsStr::new(marker)))
             || components.next().is_some()
         {
             continue;
@@ -414,6 +463,12 @@ fn package_root_of(verified: &BTreeMap<PathBuf, Vec<u8>>) -> Option<PathBuf> {
         found = Some(dir);
     }
     found
+}
+
+/// The directory holding `package.json` inside the verified snapshot.
+#[cfg(feature = "js-engine")]
+fn package_root_of(verified: &BTreeMap<PathBuf, Vec<u8>>) -> Option<PathBuf> {
+    package_root_with(verified, "package.json")
 }
 
 /// The engine-compatible entry of a vendored package, resolved inside
@@ -470,4 +525,315 @@ fn esm_entry(
         "{reference}: the vendored package names no ESM entry (package.json has neither \
          \"module\" nor \"main\" pointing at a file, and no index.mjs/index.js exists)"
     )))
+}
+
+// ── Python package face (pure Python, launcher-granted) ────────────
+//
+// The same authority chain as the ESM face — declared dependency, lock
+// pin, digest-named retained archive, ONE verified snapshot — with two
+// differences that come from Python itself:
+//
+// * an import needs a directory, so the verified bytes are staged into a
+//   private tree that lives exactly as long as the module record's
+//   session and is removed when that session ends;
+// * the export surface is declared inside the vendored archive
+//   (`zio-py.json`), exactly where `package.json` declares the ESM entry,
+//   so the pinned bytes decide the names — never `dir(module)` and never
+//   ambient site-packages (`PyPolicy` spawns `-I -S`).
+//
+// Reproducibility for a trusted package, not a sandbox: the interpreter
+// keeps the host's OS privileges, and no wheel/native support is implied —
+// the archive is ingested by the same audited tar path as every other
+// foreign artifact.
+
+/// The launcher's Python grant: both paths, or no grant at all. Naming the
+/// interpreter and the bridge is the whole authorization; nothing in a
+/// manifest, a lock entry, or application data can add to it.
+#[cfg_attr(not(feature = "py-bridge"), allow(dead_code))]
+pub struct PyGrant {
+    pub python: PathBuf,
+    pub bridge: PathBuf,
+}
+
+/// The run's staged trees and the live package sessions that use them.
+///
+/// A `PyPackage` is `!Send` (its sidecar handle is an `Rc`), so the
+/// ownership is per thread — a thread-local, not a global mutex: the run
+/// that staged a tree is the thread that closes its sessions and removes
+/// the tree.
+#[cfg(feature = "py-bridge")]
+#[derive(Default)]
+struct RunStaging {
+    roots: Vec<PathBuf>,
+    sessions: Vec<Rc<zio_py::PyPackage>>,
+}
+
+#[cfg(feature = "py-bridge")]
+thread_local! {
+    static RUN_STAGING: std::cell::RefCell<RunStaging> =
+        std::cell::RefCell::new(RunStaging::default());
+}
+
+/// End the run's Python faces, then remove the trees they used.
+///
+/// Order matters: the sidecar interpreters are closed *before* the staged
+/// bytes go, so no live session is left pointing at a directory that is
+/// being removed under it. The module record's natives may still be alive
+/// on the language heap — the session they hold is closed, and the tree is
+/// gone; the interpreter itself dies with the process.
+#[cfg(feature = "py-bridge")]
+pub fn cleanup_staging() {
+    let (roots, sessions) = RUN_STAGING.with(|staging| {
+        let mut staging = staging.borrow_mut();
+        (
+            std::mem::take(&mut staging.roots),
+            std::mem::take(&mut staging.sessions),
+        )
+    });
+    for session in sessions {
+        let _ = session.close();
+    }
+    for root in roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// What a vendored Python package declares: the module this face imports
+/// and the exports it binds as function slots.
+#[cfg(feature = "py-bridge")]
+struct PyDeclaration {
+    module: String,
+    exports: Vec<String>,
+}
+
+/// A private staged tree that removes itself when the last handle drops.
+/// The module record's natives hold one clone each, so the tree outlives
+/// the sidecar session and disappears with the module environment.
+#[cfg(feature = "py-bridge")]
+struct StagedTree {
+    root: PathBuf,
+}
+
+#[cfg(feature = "py-bridge")]
+impl Drop for StagedTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Read the declaration out of the verified snapshot (never the disk).
+#[cfg(feature = "py-bridge")]
+fn declaration_of(
+    verified: &BTreeMap<PathBuf, Vec<u8>>,
+    root: &Path,
+    reference: &str,
+) -> Result<PyDeclaration, EvalError> {
+    let path = root.join("zio-py.json");
+    let bytes = verified.get(&path).ok_or_else(|| {
+        EvalError::custom(format!(
+            "{reference}: the vendored Python package carries no zio-py.json declaring its \
+             module and exports"
+        ))
+    })?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| EvalError::custom(format!("{reference}: zio-py.json is not UTF-8")))?;
+    let manifest = zio_core::builtins::json::parse_str(text).map_err(|error| {
+        EvalError::custom(format!(
+            "{reference}: zio-py.json is not valid JSON: {error}"
+        ))
+    })?;
+    let module = manifest
+        .get("module")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "{reference}: zio-py.json needs a string \"module\""
+            ))
+        })?;
+    let module = zio_py::module_name(module)
+        .map_err(|error| EvalError::custom(format!("{reference}: {error}")))?;
+    let declared = manifest
+        .get("exports")
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "{reference}: zio-py.json needs an \"exports\" array of identifiers"
+            ))
+        })?;
+    let mut exports: Vec<String> = Vec::with_capacity(declared.len());
+    for value in declared {
+        let name = value.as_str().ok_or_else(|| {
+            EvalError::custom(format!(
+                "{reference}: every \"exports\" entry must be a string"
+            ))
+        })?;
+        let name = zio_py::export_name(name)
+            .map_err(|error| EvalError::custom(format!("{reference}: {error}")))?;
+        if !exports.contains(&name) {
+            exports.push(name);
+        }
+    }
+    if exports.is_empty() {
+        return Err(EvalError::custom(format!(
+            "{reference}: zio-py.json declares no exports, so the module would bind nothing"
+        )));
+    }
+    Ok(PyDeclaration { module, exports })
+}
+
+/// Create one private staging directory. The mode is 0700 and is applied by
+/// the `mkdir` syscall itself (not by a later `chmod`), so the directory is
+/// never observable with a wider mode — not even for the instant between
+/// creation and a permission fix.
+#[cfg(feature = "py-bridge")]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
+}
+
+/// Create every missing directory of `path` with the 0700 mode, so a
+/// staged tree is private all the way down.
+#[cfg(feature = "py-bridge")]
+fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        create_private_dir_all(parent)?;
+    }
+    match create_private_dir(path) {
+        Ok(()) => Ok(()),
+        // A concurrent creator won the race: the directory exists, which is
+        // all this needs.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Write the verified snapshot (relative to `package_root`) into a private
+/// staging directory the interpreter can import from. The directory is
+/// created with `create_dir` — not `create_dir_all` — so an existing path
+/// is a hard error: this never writes into a directory it did not create.
+#[cfg(feature = "py-bridge")]
+fn stage_package(
+    verified: &BTreeMap<PathBuf, Vec<u8>>,
+    package_root: &Path,
+    pin: &ForeignPin,
+) -> Result<StagedTree, EvalError> {
+    let base = pkg::zio_home().join("foreign").join("py");
+    std::fs::create_dir_all(&base).map_err(|error| {
+        EvalError::custom(format!(
+            "cannot create the Python staging root {}: {error}",
+            base.display()
+        ))
+    })?;
+    let root = base.join(format!(".stage-{}-{}", pin.integrity, staging_tag()));
+    create_private_dir(&root).map_err(|error| {
+        EvalError::custom(format!(
+            "cannot stage the vendored Python package at {}: {error}",
+            root.display()
+        ))
+    })?;
+    // The language heap holds the module record's natives for the life of
+    // the run, and a thread-local heap is not dropped on every thread exit,
+    // so the tree is also tracked per thread for an explicit, run-scoped
+    // teardown ([`cleanup_staging`]). The guard below stays as the
+    // best-effort path when the heap does drop.
+    RUN_STAGING.with(|staging| staging.borrow_mut().roots.push(root.clone()));
+    let staged = StagedTree { root: root.clone() };
+    for (path, bytes) in verified {
+        let relative = path.strip_prefix(package_root).map_err(|_| {
+            EvalError::custom(format!(
+                "the vendored archive entry {} is outside its package root",
+                path.display()
+            ))
+        })?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let target = root.join(relative);
+        if !target.starts_with(&root) {
+            return Err(EvalError::custom(format!(
+                "the vendored archive entry {} escapes the staging root",
+                path.display()
+            )));
+        }
+        if let Some(parent) = target.parent() {
+            // The staged tree is private: every directory in it is created
+            // with the same 0700 mode, so no other user can read the
+            // verified bytes while the interpreter runs.
+            create_private_dir_all(parent).map_err(|error| {
+                EvalError::custom(format!("cannot stage {}: {error}", target.display()))
+            })?;
+        }
+        std::fs::write(&target, bytes).map_err(|error| {
+            EvalError::custom(format!("cannot stage {}: {error}", target.display()))
+        })?;
+    }
+    Ok(staged)
+}
+
+/// Resolve one `#py"…"` require: the declared dependency, the lock pin,
+/// the retained digest-named archive, one verified snapshot, one private
+/// staging tree, one owned sidecar session, and the declared exports as
+/// function slots. Nothing here fetches and nothing reads ambient Python.
+#[cfg(feature = "py-bridge")]
+fn load_package(
+    query: &ForeignRequireQuery,
+    pin: &ForeignPin,
+    grant: &PyGrant,
+) -> Result<Module, EvalError> {
+    let reference = format!("#{}/{}", pin.ecosystem, pin.package);
+    let verified = load_verified(pin, &reference)?;
+    let package_root = package_root_with(&verified, "zio-py.json").ok_or_else(|| {
+        EvalError::custom(format!(
+            "require {reference}: the vendored archive for {}/{}/{} lays down no \
+             zio-py.json",
+            pin.ecosystem, pin.package, pin.version
+        ))
+    })?;
+    let declaration = declaration_of(&verified, &package_root, &reference)?;
+    let staged = Rc::new(stage_package(&verified, &package_root, pin)?);
+    let policy = zio_py::PyPolicy::new(grant.python.clone(), grant.bridge.clone())
+        .with_import_roots([staged.root.clone()]);
+    let package = Rc::new(
+        zio_py::PyPackage::start(policy, &declaration.module)
+            .map_err(|error| EvalError::custom(format!("require {reference}: {error}")))?,
+    );
+    // The live session is registered so the run's teardown closes it
+    // *before* the staged tree is removed — a session must never outlive
+    // the directory it imports from.
+    RUN_STAGING.with(|staging| staging.borrow_mut().sessions.push(Rc::clone(&package)));
+    // One owned session per module: every export is a native over the same
+    // PyPackage, so module-level state survives across exports, and the
+    // staging tree stays alive through the last of them.
+    let module_env = Gc::new(Env::new(Some(query.parent_env.clone())));
+    let mut exports = Vec::with_capacity(declaration.exports.len());
+    for export in declaration.exports {
+        let package = Rc::clone(&package);
+        let staging = Rc::clone(&staged);
+        let native_name = export.clone();
+        let name = export.clone();
+        let native = zio_core::value::NativeFn::new(native_name, move |args, _| {
+            // The tree the interpreter imports from outlives the session.
+            let _keep_alive = &staging;
+            package.call(&name, args.to_vec())
+        });
+        module_env.set_fn(export.clone(), Value::NativeFunction(Arc::new(native)));
+        exports.push(export);
+    }
+    Ok(Module {
+        name: zio_core::module::foreign_module_name(&pin.ecosystem, &pin.package),
+        env: module_env,
+        exports,
+        source: None,
+        doc: std::cell::RefCell::new(None),
+    })
 }

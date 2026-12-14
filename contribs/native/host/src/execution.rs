@@ -46,8 +46,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use zio_core::bootstrap;
-use zio_core::context::{EvalContext, EvalEngine, EvalRuntime, ModuleLoader, ModuleRegistry};
+use zio_core::bootstrap::{self, base_env};
+use zio_core::context::{EvalContext, EvalEngine, EvalRuntime, ModuleLoader};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
 use zio_core::gc::Gc;
@@ -180,7 +180,7 @@ pub fn evaluate(
 /// parent authority because the fresh context it gets does not
 /// inherit it.
 pub fn install(ctx: &EvalContext, _policy: &HostPolicy) {
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/evaluate-isolated".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/evaluate-isolated",
@@ -549,7 +549,7 @@ fn run_candidate(
     // VM's `call_value` — compiled closures, continuations and
     // tail chains all dispatch there.
     let result = if let Some(entry_name) = entry {
-        // Lisp-2: `defn`/`defun` own the FUNCTION slot; the value slot
+        // Lisp-2: `defun` owns the FUNCTION slot; the value slot
         // only carries a callable when the body bound one directly.
         let function = match ctx
             .env
@@ -846,9 +846,9 @@ impl FrozenLoader {
                 );
 
                 modules.borrow_mut().end_loading(pseudo_path.as_path());
-                if let Ok(module) = &result {
-                    modules.borrow_mut().register(module.clone());
-                }
+                // The VM's module install registers the record in this same
+                // shared table (engine.register_module), so the loader does
+                // not register a second copy.
                 result
             },
         )
@@ -903,6 +903,26 @@ fn load_module_body(
     source_map: Arc<zio_core::span::SourceMap>,
     observation: zio_core::observer::Observation,
 ) -> Result<Module, EvalError> {
+    let label = pseudo_path.to_string_lossy().to_string();
+    // ADR-098: a module file starts with the unique literal header and the
+    // body follows as sibling top-level forms. A headerless unit is a script,
+    // never an importable module, so it is refused before it runs.
+    let forms = zio_core::reader::reader::read_program(source_text)
+        .map_err(|error| error.into_eval(&label))?;
+    let unit = zio_core::module::scan_source_unit(&forms)?;
+    let Some(declaration) = unit.module else {
+        return Err(EvalError::custom(format!(
+            "{label}: not an importable module — a module file starts with the unique literal module header (ADR-098)"
+        )));
+    };
+    // 路径即路径: the header names the module the frozen set loads it as.
+    if declaration.segments != mod_name {
+        return Err(EvalError::custom(format!(
+            "{label}: module header declares {} but the frozen set loads it as {} (ADR-098)",
+            declaration.path,
+            mod_name.join("/")
+        )));
+    }
     let module_env = Gc::new(Env::new(Some(parent_env.clone())));
     let module_io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &frozen));
 
@@ -919,7 +939,7 @@ fn load_module_body(
     };
 
     let mut ctx = EvalContext::with_shared_modules_and_compiler(
-        module_env.clone(),
+        module_env,
         recursive_loader.loader(),
         Arc::clone(&module_io),
         source_map,
@@ -935,31 +955,25 @@ fn load_module_body(
     // Never a fresh per-module budget.
     ctx.observation = observation;
 
-    ctx.push_module_exports();
-    let evaluation = (|| -> Result<Value, EvalError> {
-        if state.is_cancelled() {
-            return Err(EvalError::custom("timeout: wall-clock budget exhausted"));
-        }
-        // ADR-021: the module body compiles and executes on the same
-        // VM the production loader uses — compilation and macro
-        // expansion are metered by the module ceiling.
-        zio_core::bytecode::run_source(&ctx, &pseudo_path.to_string_lossy(), source_text)
-    })();
-    let exports = ctx.take_module_exports();
-    evaluation?;
-    let source_id = ctx
-        .source_map()
-        .get_latest_id(&pseudo_path.to_string_lossy());
-    let module = Module {
-        name: mod_name.to_vec(),
-        env: module_env,
-        exports,
-        source: source_id,
-
-        doc: Default::default(),
-    };
-    module.validate_exports()?;
-    Ok(module)
+    if state.is_cancelled() {
+        return Err(EvalError::custom("timeout: wall-clock budget exhausted"));
+    }
+    // ADR-021: the module unit compiles and executes on the same VM the
+    // production loader uses — compilation and macro expansion are metered
+    // by the module ceiling. The VM installs the header (requires, prelude
+    // mask, export surface) and registers the module under its declared
+    // name in the shared table this context was built over.
+    zio_core::bytecode::run_source(&ctx, &label, source_text)?;
+    shared_modules
+        .borrow()
+        .find(mod_name)
+        .cloned()
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "{label}: module {} did not register; its header must be the file's first form (ADR-098)",
+                declaration.path
+            ))
+        })
 }
 
 // ── Envelope assembly ────────────────────────────────────────────

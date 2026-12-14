@@ -18,10 +18,10 @@
 (println "=== Data Structures ===")
 (println (list 1 2 3))        ;; (1 2 3)
 (println [1 2 3])             ;; [1 2 3] — vector literal
-(println #(1 2 3))            ;; [1 2 3] — dispatch reader vector
+(println [1 2 3])            ;; [1 2 3] — dispatch reader vector
 (println {:a 1 :b 2})         ;; {:a 1 :b 2}
-(println (count #{:red :green :blue}))  ;; 3 — set literal (ADR-069 独立 Set 类型)
-(println (contains? #{:red} :red))  ;; true — 集合成员判定（Set 无关联值，get 不适用）
+(println (count #(:red :green :blue)))  ;; 3 — set literal (ADR-069 独立 Set 类型)
+(println (contains? #(:red) :red))  ;; true — 集合成员判定（Set 无关联值，get 不适用）
 
 (println (cons 1 (list 2 3))) ;; (1 2 3)
 (println (car (list 1 2 3)))  ;; 1
@@ -30,26 +30,26 @@
 ;; ── Functions ─────────────────────────────────────────────────
 
 (println "=== Functions ===")
-(defun square [x] (* x x))
+(defun square (x) (* x x))
 (println (square 5))          ;; 25
 
-(defun add [a b] (+ a b))
+(defun add (a b) (+ a b))
 (println (add 3 4))           ;; 7
 
 ;; closures
-(defun make-adder [x]
-  (fn [y] (+ x y)))
+(defun make-adder (x)
+  (fn (y) (+ x y)))
 (def add10 (make-adder 10))
-(println (funcall add10 5))   ;; 15
+(println (call add10 5))   ;; 15
 
 ;; variadic
-(defun sum [& nums] (reduce #'+ 0 nums))
+(defun sum (&rest nums) (reduce #'+ 0 nums))
 (println (sum 1 2 3 4 5))     ;; 15
 
 ;; ── Recursion ─────────────────────────────────────────────────
 
 (println "=== Recursion ===")
-(defun factorial [n]
+(defun factorial (n)
   (if (< n 2)
     1
     (* n (factorial (dec n)))))
@@ -78,7 +78,7 @@
 ;; ── Higher-order ─────────────────────────────────────────────
 
 (println "=== Higher-order ===")
-(println (map (fn [x] (* x 2)) [1 2 3]))        ;; (2 4 6)
-(println (filter (fn [x] (< x 3)) [1 2 3 4]))    ;; (1 2)
+(println (map (fn (x) (* x 2)) [1 2 3]))        ;; (2 4 6)
+(println (filter (fn (x) (< x 3)) [1 2 3 4]))    ;; (1 2)
 (println (reduce #'+ 0 [1 2 3 4]))                ;; 10
 (println (apply #'+ (list 1 2 3)))                  ;; 6

@@ -1,3 +1,0 @@
-(module :m.p :export [a b] (def a 1) (def b 2))
-(require :m.p :as p)
-(+ (get p :a) (get p :b))

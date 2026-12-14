@@ -7,10 +7,10 @@
 use std::process::Command;
 
 fn version_cli(args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zio"))
         .args(args)
         .output()
-        .expect("run zio-cli");
+        .expect("run zio");
     assert!(output.status.success(), "version command must exit 0");
     String::from_utf8(output.stdout).expect("stdout is UTF-8")
 }

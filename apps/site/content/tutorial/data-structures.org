@@ -6,18 +6,18 @@
 #+FUNCTIONS: get assoc assoc-in range take -> ->>
 
 
-列表 =('=)、向量 =[...]=、映射 ={...}=、集合 =#{...}=——字面量即数据。
+列表 =('=)、向量 =[...]=、映射 ={...}=、集合 =#(...)=——字面量即数据（ADR-097 读法唯一化）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 '(a b c)
 [1 :two "three"]
 {:name "zio" :paradigm "lisp"}
-#{1 2 3}
+#(1 2 3)
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-#{1 2 3}
+#(1 2 3)
 #+END_EXAMPLE
 
 映射操作：取值、放入、更新嵌套路径。
@@ -42,10 +42,10 @@ London
 #+BEGIN_SRC zio
 (range 5)
 (take 3 (range 100))
-(defn square [x] (* x x))
+(defun square (x) (* x x))
 (println (->> (range 10)
      (filter #'even?)
-     (map (fn [x] (* x x)))
+     (map (fn (x) (* x x)))
      (reduce #'+ 0)))
 #+END_SRC
 #+RESULTS:

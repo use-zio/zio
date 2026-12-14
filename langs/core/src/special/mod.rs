@@ -86,7 +86,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         }
         "set!" => |args, _doc, env, _, engine| data::do_set(args, env, engine),
         "def" => |args, doc, env, _, engine| bindings::do_def(args, doc, env, engine),
-        "defn" => |args, doc, env, _, engine| bindings::do_defn(args, doc, env, engine),
         "defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
         "flet" => |args, _doc, env, _, engine| bindings::do_flet(args, env, engine),
         "labels" => |args, _doc, env, _, engine| bindings::do_labels(args, env, engine),
@@ -122,10 +121,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "multiple-value-call" => {
             |args, _doc, env, _, engine| mvalues::do_multiple_value_call(args, env, engine)
         }
-        // ADR-044 L1 增补注: `lambda` is the permanent CL-style alias of
-        // `fn` (same three-state param dispatch); the head position and
-        // `(function (lambda …))` resolve through this arm.
-        "lambda" => |args, _doc, env, _, _| bindings::do_fn(args, env),
         "let" => |args, _doc, env, tail, engine| letloop::do_let(args, env, tail, engine),
         "let*" => |args, _doc, env, tail, engine| letloop::do_let_star(args, env, tail, engine),
         "loop" => |args, _doc, env, tail, engine| letloop::do_loop(args, env, tail, engine),
@@ -141,6 +136,7 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "module" => |args, doc, env, _, engine| module_forms::do_module(args, doc, env, engine),
         "require" => |args, _doc, env, _, engine| module_forms::do_require(args, env, engine),
         "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
+        "reexport" => |args, _doc, env, _, engine| module_forms::do_reexport(args, env, engine),
         "defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
         // ADR-068: the transactional redefinition — the diff against the
         // committed revision decides whether the transaction may commit.
@@ -278,21 +274,50 @@ pub fn is_special_form_name(name: &str) -> bool {
 }
 // ── Shared Helpers ─────────────────────────────────────────────────
 
-/// Canonicalize a `let`/`loop` bindings section into (name-slot, init)
-/// pairs. Two shapes are accepted (ADR-051):
-/// - grouped (CL 主形): a paren list whose members are all paren pairs —
-///   `(let ((x 1) (y 2)) …)`; each member must be a two-element list;
-/// - flat: a vector or list of even length — `(let [x 1 y 2] …)` and
-///   `(let (x 1 y 2) …)`.
-///
-/// A paren list whose first member is not a list stays flat, so vector
-/// destructuring patterns in a list section (`(let ([a b] v))`) keep
-/// their existing reading; a paren list whose first member is a list
-/// commits to the grouped shape and every member is validated as a pair.
+/// Canonicalize a paired binding section into (name-slot, init) pairs —
+/// `((name init) …)`, the only section shape `let`/`let*` read
+/// (ADR-096 决定 5). Every member must be a two-element list; the flat
+/// vector/list sections are retired.
 pub fn binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalError> {
+    let items = match binding_sexp {
+        Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
+        // `()` reads as Nil, and so does a macro-built empty section.
+        Sexp::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "bindings must be a list of (name init) pairs, got {}",
+                other.kind()
+            )));
+        }
+    };
+    let mut pairs = Vec::new();
+    for group in items {
+        let members = match group {
+            Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "binding pairs must be lists: ((name init) ...), got {}",
+                    other.kind()
+                )));
+            }
+        };
+        if members.len() != 2 {
+            return Err(EvalError::invalid_form("binding pair must be (name init)"));
+        }
+        pairs.push((members[0], members[1]));
+    }
+    Ok(pairs)
+}
+
+/// `loop`'s own binding section: the established flat vector/list shape
+/// (`[i 0 acc 0]`) and the paired shape are both accepted — loop is not
+/// part of the S1–S6 surface switch, so its section shape is unchanged.
+pub fn loop_binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalError> {
     let items = match binding_sexp {
         Sexp::Vector(v, _) => v.iter().collect::<Vec<_>>(),
         Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
+        // `()` reads as Nil, and so does a macro-built empty section.
+        Sexp::Nil => Vec::new(),
         other => {
             return Err(EvalError::invalid_form(format!(
                 "bindings must be a vector or list, got {}",
@@ -335,11 +360,9 @@ pub fn binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalErr
     Ok(pairs)
 }
 
-/// Parse bindings into symbol-only (names, init-exprs). `loop` keeps the
-/// strict symbol contract (recur cannot re-bind a pattern); `let`/`let*`
-/// route pattern slots through [`crate::special::patterns`] first.
-pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>), EvalError> {
-    let pairs = binding_pairs(binding_sexp)?;
+fn symbol_pairs<'a>(
+    pairs: Vec<(&'a Sexp, &'a Sexp)>,
+) -> Result<(Vector<String>, Vec<&'a Sexp>), EvalError> {
     let mut names = Vector::new();
     let mut inits = Vec::new();
     for (name_sexp, init) in pairs {
@@ -358,7 +381,21 @@ pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>
     Ok((names, inits))
 }
 
-/// Parse fn-style params: `[a b & rest]` or `[a b]`.
+/// Parse a `let`/`let*` binding section into symbol-only (names,
+/// init-exprs); pattern slots route through
+/// [`crate::special::patterns`] before this strict pass.
+pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>), EvalError> {
+    symbol_pairs(binding_pairs(binding_sexp)?)
+}
+
+/// Parse `loop`'s binding section, keeping its established flat shape.
+pub fn parse_loop_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>), EvalError> {
+    symbol_pairs(loop_binding_pairs(binding_sexp)?)
+}
+
+/// Parse the strict symbol-only parameter list of the macro family
+/// (`defmacro`, `restart-case`): `[a b & rest]` or `(a b)`. The function
+/// family reads [`crate::special::patterns::parse_param_table`] instead.
 pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>), EvalError> {
     let items = match param_sexp {
         Sexp::Vector(v, _) => v.clone(),
@@ -449,7 +486,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                             reserve(&items[2], env);
                         }
                     }
-                    "defn" | "defun" => {
+                    "defun" => {
                         if let Some(Sexp::Symbol(name, span)) = items.get(1) {
                             // Frame envs only (see above) — no module
                             // scope, so the R-MOD-13 gate cannot fire.
@@ -461,8 +498,8 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                             reserve_quasi(template, 1, env);
                         }
                     }
-                    "fn" | "lambda" | "let" | "let*" | "loop" | "module" | "defmacro"
-                    | "defsyntax" | "defmethod" | "quote" | "catch" => {}
+                    "fn" | "let" | "let*" | "loop" | "module" | "defmacro" | "defsyntax"
+                    | "defmethod" | "quote" | "catch" => {}
                     "restart-case" => {
                         if items.len() > 1 {
                             reserve(&items[1], env);
@@ -525,12 +562,16 @@ mod tests {
     use im::vector;
     #[test]
     fn test_parse_bindings() {
-        let sexp = Sexp::Vector(
+        let sexp = Sexp::List(
             vector![
-                Sexp::Symbol("x".into(), None),
-                Sexp::Integer(1, None),
-                Sexp::Symbol("y".into(), None),
-                Sexp::Integer(2, None),
+                Sexp::List(
+                    vector![Sexp::Symbol("x".into(), None), Sexp::Integer(1, None)],
+                    None,
+                ),
+                Sexp::List(
+                    vector![Sexp::Symbol("y".into(), None), Sexp::Integer(2, None)],
+                    None,
+                ),
             ],
             None,
         );
@@ -540,8 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_bindings_odd() {
-        let sexp = Sexp::Vector(vector![Sexp::Symbol("x".into(), None)], None);
+    fn test_parse_bindings_flat_rejected() {
+        let sexp = Sexp::Vector(
+            vector![Sexp::Symbol("x".into(), None), Sexp::Integer(1, None)],
+            None,
+        );
         assert!(parse_bindings(&sexp).is_err());
     }
 

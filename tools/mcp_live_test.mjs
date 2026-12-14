@@ -228,7 +228,7 @@ probes.push(async () => {
   const runaway = await callTool('eval', {
     session_id: id,
     name: 'budget:loop',
-    source: '(loop [] (recur))',
+    source: '(loop () (recur))',
   });
   const hasError = runaway.payload?.error !== undefined && runaway.payload?.error !== null;
   assert(

@@ -250,7 +250,7 @@ pub enum EvalError {
     /// binding, while a VALUE binding of the same name exists (a lexical
     /// frame binding, or a non-callable global value). The silent value
     /// fallback is gone; the message says what Lisp-2 knows and teaches
-    /// the `funcall` path. Same `symbol-not-found` catch category as
+    /// the `call` path. Same `symbol-not-found` catch category as
     /// `FunctionHint` — the mirror error: `FunctionHint` fires when a
     /// VALUE read misses and only the function slot knows the name, this
     /// fires when a HEAD read misses and only the value slots know it.
@@ -274,9 +274,9 @@ pub enum EvalError {
     /// the effect op.
     UnhandledEffect(String, SpanContext),
     /// S2 普通函数化 (方案 A, #622 裁定): `perform` 作为普通函数值被调用
-    /// (`#'perform` / `funcall` / `apply` 路由) 时, 函数体本身没有 VM 状态,
+    /// (`#'perform` / `call` / `apply` 路由) 时, 函数体本身没有 VM 状态,
     /// 于是携带已求值的 op 与实参沿错误通道上抛; 最近的 VM 调用站
-    /// (`exec_call` 的帧内 funcall/apply 分发) 把它转成 `Perform` 指令的
+    /// (`exec_call` 的帧内 call/apply 分发) 把它转成 `Perform` 指令的
     /// 同一分派机器. Native HOF 回调面 (map/reduce/sort、wind thunk) 捕获
     /// 到它时按 ADR-043 S1 边界拒绝 — 那里的嵌套 run_loop 无法到达
     /// handle exit. 与 `ParkEffect` 同样的装箱纪律 (result_large_err).
@@ -632,7 +632,7 @@ pub enum DeliveryMode {
 }
 
 /// The payload of a `perform` invocation through the function slot
-/// (`#'perform` / `funcall` / `apply`, and now the `signal` / `error`
+/// (`#'perform` / `call` / `apply`, and now the `signal` / `error`
 /// instance faces). The nearest VM call site converts it into the same
 /// dispatch the `Perform` instruction runs, honoring the delivery mode.
 #[derive(Debug, Clone, PartialEq)]
@@ -716,7 +716,7 @@ impl std::fmt::Display for EvalError {
             HeadValueHint(s, ctx) => with_loc(
                 f,
                 format_args!(
-                    "head '{s}' names no function: a value binding of '{s}' exists — call it explicitly with (funcall {s} ...)",
+                    "head '{s}' names no function: a value binding of '{s}' exists — call it explicitly with (call {s} ...)",
                 ),
                 ctx,
             ),
@@ -1044,7 +1044,7 @@ impl EvalError {
 
     /// ADR-072 strict Lisp-2: a head-position name resolved to no function
     /// binding while a value binding of the same name exists. Catchable as
-    /// `symbol-not-found`; the message carries the `funcall` hint.
+    /// `symbol-not-found`; the message carries the `call` hint.
     pub fn head_value_hint(name: impl Into<String>) -> Self {
         EvalError::HeadValueHint(name.into(), SpanContext::DUMMY)
     }

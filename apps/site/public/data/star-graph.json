@@ -94,18 +94,18 @@
     "module/numa-tensor",
     "module/numa-vector",
     "module/pkg-manifest",
-    "module/plugins-gh-issues",
     "module/plugins-procs",
     "module/rill-cli",
     "module/rill-package",
-    "module/std-cl",
     "module/std-core",
     "module/std-datalog",
     "module/std-entity",
     "module/std-hof",
     "module/std-persistent",
     "module/std-pipeline",
+    "module/zio-http",
     "module/zio-io",
+    "module/zio-proc",
     "module/zio-shape-cl",
     "tools-index",
     "tool/export-symbol-map",
@@ -312,7 +312,7 @@
    "kind": "page",
    "module": "manual",
    "parent": "tutorial",
-   "summary": "def、let、defun 与 fn；函数是一等值，另有可变参数、多 arity 子句与解构绑定。",
+   "summary": "def、let、defun 与 fn；函数是一等值，另有可变参数、多分支参数表与解构绑定。",
    "children": [],
    "prereq": [
     "tutorial/values"
@@ -488,7 +488,7 @@
    "kind": "page",
    "module": "manual",
    "parent": "tutorial",
-   "summary": "inline 模块与文件模块的出口；defpackage / in-package 管理符号身份。",
+   "summary": "文件头模块与独立脚本 require；defpackage / in-package 管理符号身份。",
    "children": [],
    "prereq": [
     "tutorial/objects"
@@ -613,7 +613,7 @@
    "kind": "page",
    "module": "manual",
    "parent": "syntax",
-   "summary": "顶层与局部绑定、匿名函数、可变参数、多 arity 子句与解构绑定。",
+   "summary": "顶层与局部绑定、匿名函数、可变参数、多分支参数表与解构绑定。",
    "children": [],
    "prereq": [],
    "related": [
@@ -687,7 +687,7 @@
    "kind": "page",
    "module": "manual",
    "parent": "syntax",
-   "summary": "inline 模块与文件模块：出口声明、限定名访问，以及未出口名字的边界。",
+   "summary": "文件头模块、独立脚本 require、限定名访问与未出口名字的边界。",
    "children": [],
    "prereq": [],
    "related": [
@@ -894,7 +894,7 @@
    "kind": "page",
    "module": "manual",
    "parent": "manual",
-   "summary": "Common Lisp 形状写 zio：defun、defvar、labels、lambda、多值与 &optional/&key 已是核心原生；本页标注 std.cl 兼容层余下的形状（dolist、prog1、prog2、ignore-errors）及其语义差异点；全部示例可运行。",
+   "summary": "Common Lisp 形状写 Zio：defun、defvar、labels、fn、多值与 &optional/&key 是核心语法；zio/shape/cl 提供 dolist、prog1、prog2 与 ignore-errors。",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1015,7 +1015,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。 (defun make-counter [] (let [n 0] (fn [] (se…",
+   "summary": "词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。 (defun make-counter () (let ((n 0)) (fn () (…",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1302,7 +1302,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "模块是文件级装载单位：点分名映射到授权根下的路径， require 按需装载并缓存。 (require :std.cl) ;; <root>/libs/std/cl.zio (require …",
+   "summary": "模块是文件级装载单位：路径名映射到授权根下的文件， require 按需装载并缓存。 (println (get (module-exports :numa.vector) :status))…",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1316,7 +1316,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "能力包是普通的可 require 模块加上一份 manifest 约定：导出 (plugin-manifest) 返回声明表。 (require :libs.plugins.gh-issues…",
+   "summary": "能力包是普通的可 require 模块加上一份 manifest 约定：导出 (plugin-manifest) 返回声明表。 (require [plugins/procs :refer […",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1566,7 +1566,7 @@
    "kind": "concept",
    "module": "concepts",
    "parent": "concepts",
-   "summary": "模块把绑定装进命名的围栏： module 在新作用域里定义绑定， :export 声明哪些名字出墙； require 导入公开名，alias 是关键字到值的映射。模块内的可变绑定仍在词法规则下…",
+   "summary": "模块把绑定装进命名的围栏：可导入文件的第一形式是唯一模块头 (module 路径 (export [...])) ，其后同级顶层 form 是模块体；名字默认私有，只有头部 export 的自…",
    "children": [
     "experiment/capability-denial"
    ],
@@ -1702,33 +1702,18 @@
    "label": "pkg/manifest",
    "route": "/reference/pkg-manifest/"
   },
-  "module/plugins-gh-issues": {
-   "kind": "function",
-   "module": "function-map",
-   "parent": "function-map",
-   "summary": "7 个定义 · GitHub Issues 插件 —— capability pack 的一等示例：`(require :libs.plugins.gh-issues)`",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "functions": [],
-   "id": "module/plugins-gh-issues",
-   "title": "GitHub Issues 插件 —— capability pack 的一等示例：`(require :libs.plugins.gh-issues)`",
-   "label": "plugins/gh-issues",
-   "route": "/reference/plugins-gh-issues/"
-  },
   "module/plugins-procs": {
    "kind": "function",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "7 个定义 · 协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`",
+   "summary": "9 个定义 · 协议 worker 编排插件 —— capability pack：`(require [plugins/procs ...])`（授权根 `--lib-dir libs`）",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
    "functions": [],
    "id": "module/plugins-procs",
-   "title": "协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`",
+   "title": "协议 worker 编排插件 —— capability pack：`(require [plugins/procs ...])`（授权根 `--lib-dir libs`）",
    "label": "plugins/procs",
    "route": "/reference/plugins-procs/"
   },
@@ -1762,26 +1747,11 @@
    "label": "rill/package",
    "route": "/reference/rill-package/"
   },
-  "module/std-cl": {
-   "kind": "function",
-   "module": "function-map",
-   "parent": "function-map",
-   "summary": "6 个定义 · zio.cl — Common Lisp shape compatibility layer",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "functions": [],
-   "id": "module/std-cl",
-   "title": "zio.cl — Common Lisp shape compatibility layer",
-   "label": "std/cl",
-   "route": "/reference/std-cl/"
-  },
   "module/std-core": {
    "kind": "function",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "91 个定义 · Zio Core Standard Library",
+   "summary": "89 个定义 · Zio Core Standard Library",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1867,11 +1837,26 @@
    "label": "std/pipeline",
    "route": "/reference/std-pipeline/"
   },
+  "module/zio-http": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "72 个定义 · zio.http — HTTP/1.1 流式客户端与服务端（Go net/http 形状）",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/zio-http",
+   "title": "zio.http — HTTP/1.1 流式客户端与服务端（Go net/http 形状）",
+   "label": "zio/http",
+   "route": "/reference/zio-http/"
+  },
   "module/zio-io": {
    "kind": "function",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "95 个定义 · zio.io — ADR-091 IOStream 泛型表与纯 Zio 流组合",
+   "summary": "115 个定义 · zio.io — ADR-091 IOStream 泛型表与纯 Zio 流组合",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1881,6 +1866,21 @@
    "title": "zio.io — ADR-091 IOStream 泛型表与纯 Zio 流组合",
    "label": "zio/io",
    "route": "/reference/zio-io/"
+  },
+  "module/zio-proc": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "18 个定义 · zio.proc — 授权子进程的流式表面（ADR-091 §3.3 / ADR-092 L0）",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/zio-proc",
+   "title": "zio.proc — 授权子进程的流式表面（ADR-091 §3.3 / ADR-092 L0）",
+   "label": "zio/proc",
+   "route": "/reference/zio-proc/"
   },
   "module/zio-shape-cl": {
    "kind": "function",
@@ -2499,11 +2499,6 @@
   },
   {
    "from": "function-map",
-   "to": "module/plugins-gh-issues",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
    "to": "module/plugins-procs",
    "kind": "contains"
   },
@@ -2515,11 +2510,6 @@
   {
    "from": "function-map",
    "to": "module/rill-package",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-cl",
    "kind": "contains"
   },
   {
@@ -2554,7 +2544,17 @@
   },
   {
    "from": "function-map",
+   "to": "module/zio-http",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
    "to": "module/zio-io",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/zio-proc",
    "kind": "contains"
   },
   {

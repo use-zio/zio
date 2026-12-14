@@ -1,41 +1,39 @@
-//! Capability-pack contract: plugins are ordinary require-able packages
-//! under `libs/plugins/`, loaded on demand (`:libs.plugins.<name>`), with
-//! a `plugin-manifest` export as the introspection surface. The pack's
-//! effects stay launcher-gated: without the host platform natives the
-//! functions refuse (`symbol not found`), never silently degrade.
+//! A capability pack is an ordinary module with a queryable manifest.
+//! Its effects are authorized by the launcher at the call site.
 
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Repo root, so `ZIO_PATH` grants the real `libs/plugins/` tree the same
-/// way `--lib-dir .` does for examples.
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../")
-        .canonicalize()
-        .expect("repo root")
-}
+const PLUGIN: &str = r#"
+(module plugin
+  (export [plugin-manifest script-args]))
+(defun plugin-manifest ()
+  {:name :script-tools
+   :capabilities [:argv]
+   :host-natives ["host/argv"]
+   :functions {:script-args "Read launcher arguments"}})
+(defun script-args () (host/argv))
+"#;
 
 /// Tests run in parallel; each gets its own script path.
 static SCRIPT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Run a script with the repo root granted as the only module root: the
-/// plugin surface comes from require, nothing else is ambient.
-fn run_script(script: &str) -> (bool, String, String) {
+fn run_script(script: &str, args: &[&str]) -> (bool, String, String) {
     let dir = std::env::temp_dir().join(format!(
         "zio_plugins_test_{}_{}",
         std::process::id(),
         SCRIPT_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("create plugin fixture dir");
+    std::fs::write(dir.join("plugin.zio"), PLUGIN).expect("write plugin module");
     let script_path = dir.join("script.zio");
     std::fs::write(&script_path, script).expect("write script");
-    let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zio"))
         .arg(&script_path)
-        .env("ZIO_PATH", repo_root())
+        .args(args)
+        .env("ZIO_PATH", &dir)
         .output()
-        .expect("run zio-cli");
+        .expect("run zio");
     let _ = std::fs::remove_dir_all(&dir);
     (
         output.status.success(),
@@ -45,55 +43,45 @@ fn run_script(script: &str) -> (bool, String, String) {
 }
 
 #[test]
-fn gh_issues_plugin_manifest_is_queryable_on_demand() {
+fn plugin_manifest_is_queryable_before_any_grant() {
     let (ok, stdout, stderr) = run_script(
-        r#"(require :libs.plugins.gh-issues :refer [plugin-manifest])
-           (let [m (plugin-manifest)]
-             (println "name:" (get m :name))
-             (println "capabilities:" (count (get m :capabilities)))
-             (println "surface:" (count (get m :functions))))"#,
+        r#"(require [plugin :refer [plugin-manifest]])
+           (let ((m (plugin-manifest)))
+             (println [(get m :name) (get m :capabilities) (get m :host-natives)
+                       (get (get m :functions) :script-args)]))"#,
+        &[],
     );
     assert!(ok, "plugin require must succeed: {stderr}");
-    assert!(stdout.contains("name:"), "manifest name: {stdout}");
-    assert!(
-        stdout.contains("gh-issues"),
-        "manifest name value: {stdout}"
-    );
-    assert!(
-        stdout.contains("capabilities: 2"),
-        "network + environment: {stdout}"
-    );
-    assert!(
-        stdout.contains("surface: 4"),
-        "four exported functions: {stdout}"
+    assert_eq!(
+        stdout.trim(),
+        r#"[:script-tools [:argv] ["host/argv"] "Read launcher arguments"]"#,
     );
 }
 
 #[test]
-fn plugin_effects_refuse_without_host_platform() {
-    // Plain script context: no host natives installed (that surface is
-    // --app launcher-owned), so the pack loads but its effects refuse.
-    let (ok, _stdout, stderr) = run_script(
-        r#"(require :libs.plugins.gh-issues :refer [issues-list])
-           (issues-list "use-zio/zio" {})"#,
-    );
-    assert!(!ok, "network call must refuse without the host platform");
-    assert!(
-        stderr.contains("host/getenv"),
-        "refusal names the missing native: {stderr}"
-    );
+fn plugin_effect_requires_launcher_grant() {
+    let script = "(require [plugin :refer [script-args]]) (println (script-args))";
+    let (ok, stdout, stderr) = run_script(script, &["--", "hello"]);
+    assert!(!ok, "plugin call must refuse without the grant");
+    assert!(stdout.is_empty(), "denied call must not print: {stdout}");
+    assert!(stderr.contains("capability-denied: Argv"), "{stderr}");
+
+    let (ok, stdout, stderr) = run_script(script, &["--grant", "argv", "--", "hello"]);
+    assert!(ok, "plugin call with launcher grant failed: {stderr}");
+    assert_eq!(stdout.trim(), r#"["hello"]"#);
 }
 
 #[test]
 fn module_exports_reports_plugin_load_state() {
     let (ok, stdout, stderr) = run_script(
-        r#"(println "before:" (get (module-exports :libs.plugins.procs) :status))
-           (require :libs.plugins.procs :refer [plugin-manifest])
-           (println "after:" (count (get (module-exports :libs.plugins.procs) :exports)))"#,
+        r#"(println "before:" (get (module-exports :plugin) :status))
+           (require [plugin :refer [plugin-manifest]])
+           (println "after:" (get (module-exports :plugin) :status))"#,
+        &[],
     );
     assert!(ok, "module-exports probe must succeed: {stderr}");
     assert!(stdout.contains("before: :not-loaded"), "{stdout}");
-    assert!(stdout.contains("after: 6"), "procs exports: {stdout}");
+    assert!(stdout.contains("after: :found"), "{stdout}");
 }
 
 #[test]
@@ -101,12 +89,13 @@ fn language_capabilities_reports_engines_by_live_truth() {
     // The CLI script path registers the native JS interop (engine object
     // itself is built on first js/new); py/ and host/ are absent here.
     let (ok, stdout, stderr) = run_script(
-        r#"(let* [caps (language-capabilities)
-                 engines (get caps :engines)]
+        r#"(let* ((caps (language-capabilities))
+                 (engines (get caps :engines)))
              (println "js:" (get engines :js))
              (println "py:" (get engines :py))
              (println "host:" (get engines :host))
              (println "schema:" (get caps :schema-version)))"#,
+        &[],
     );
     assert!(ok, "language-capabilities must succeed: {stderr}");
     assert!(
@@ -115,11 +104,11 @@ fn language_capabilities_reports_engines_by_live_truth() {
     );
     assert!(
         stdout.contains("py: false"),
-        "no py bridge in plain cli: {stdout}"
+        "no py bridge in plain zio: {stdout}"
     );
     assert!(
         stdout.contains("host: false"),
-        "no host platform in plain cli: {stdout}"
+        "no host platform in plain zio: {stdout}"
     );
     assert!(
         stdout.contains("schema: 2"),

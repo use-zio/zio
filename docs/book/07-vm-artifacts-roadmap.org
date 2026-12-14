@@ -1,27 +1,27 @@
 #+TITLE: 第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图
-#+DESCRIPTION: 总结 Zio v0.1 的 18 核心特殊形式与单一字节码 VM 运行形态、.zioc 编译模块与 .zioge 通用应用镜像的兼容门禁、CLI 日常命令速查，以及 v1.0 四大领域中立生态库（含 Notez 验证）与 v1.5/v2.0 零 Rust 完全自举演进蓝图。
+#+DESCRIPTION: 总结 Zio 当前基线的单一字节码 VM 运行形态、.zioc 编译模块与 .zioge 通用应用镜像的兼容门禁、CLI 日常命令速查，以及 ADR-087 已采纳、尚未落地的 18 核心特殊形式收敛目标与 v1.0/v1.5/v2.0 演进方向。目标不等于 v0.1 承诺。
 #+ORDER: 8
 
 #+BEGIN_QUOTE
-*阅读指南*：前六章讲清了“怎样用 Zio 写程序”；本章则从系统与工程视角把整张版图合拢——解释 Zio 程序怎样被编译、打包与部署，CLI 怎样驱动三目标构建，以及 =v0.1.0= 干净内核如何一路演进至 =v1.0= 全栈生态与 =v2.0= 零 Rust 完全自举。
+*阅读指南*：前六章讲清了“怎样用 Zio 写程序”；本章从系统与工程视角合拢整张版图——Zio 程序今天怎样被编译、打包与部署，CLI 怎样驱动三目标构建，以及已采纳的收敛目标与 =v1.0=/=v1.5=/=v2.0= 演进方向。已落地的写法标【当前基线】，尚未落地的目标标【已采纳目标（未落地）】并附 ADR。
 #+END_QUOTE
 
 * 本章能力状态总表
 
 | 主题 | 状态 | 要点说明 |
 |---|---|---|
-| 自举字节码编译器 + Rust 字节码 VM（CLI / REPL / =--app= 统一走 VM） | *当前已实测可用* | 已验证 Stage 1/2/3 三阶段自举固定点 |
-| =.zioc= v1 便携编译模块与 =.zioge= v1 通用镜像（=save=/=inspect=/=check=/=prepare=/=run=） | *当前已实测可用* | =.zioge= 实行 =same major.minor= 兼容门与确定性 ZIP 构建 |
-| 三构建目标（=native= / =browser= / =wasm-wasi=）与 =zio= CLI 工具链 | *当前已实测可用* | 含 =zio fmt=、=zio lsp=、=zio pkg=、=zio image=、=zio build= |
-| 18 核心特殊形式（63 → 18）、退役 =interpreter.rs=、收缩 =eval.rs=、=.zioc= 升 v2 | *v0.1 目标预期设计* | M1 Phase 2–5 收口，全仓统一单一 VM 语义面 |
+| 自举字节码编译器 + Rust 字节码 VM（CLI / REPL / =--app= 统一走 VM） | *当前基线* | 三阶段自举固定点由合同记录，证据见计划台账 |
+| =.zioc= v1 便携编译模块与 =.zioge= v1 通用镜像（=save=/=inspect=/=check=/=prepare=/=run=） | *当前基线* | =.zioge= 实行 =same major.minor= 兼容门与确定性 ZIP 构建 |
+| 三构建目标（=native= / =browser= / =wasm-wasi=）与 =zio= CLI 工具链 | *当前基线* | 含 =zio fmt=、=zio lsp=、=zio pkg=、=zio image=、=zio build= |
+| 18 核心特殊形式（61 → 18）、退役 =interpreter.rs=、收缩 =eval.rs=、=.zioc= 升 v2 | *已采纳目标（ADR-087 决定 7；未落地）* | 当前仍为 61 个注册臂；收敛按「迁移而非新增」推进，不是 v0.1.0 发行承诺 |
 | 四大生态库（=zio/datalog=、=zio/db=、=zio/ui= + =zio/web=、=zio/graph=）与 WASM 回调/Promise 桥 | *v1.0（M2）生态蓝图* | 由跨平台 Org-mode 知识平台 Notez 全栈落地验证 |
 | 工具链全 Zio 化 + Runtime Micro-ABI（=v1.5=）与零 Rust 完全自举（=v2.0=） | *v1.5 / v2.0 演进蓝图* | 纯 Zio 后端与 GC，构建机无需 =rustc=/=cargo= 达成固定点 |
 
 * 7.1 单一 VM 运行形态与 18 核心特殊形式
 
-** 7.1.1 为什么收敛到 18 核心特殊形式与唯一 VM（v0.1 目标预期设计，M1 收口）
+** 7.1.1 为什么收敛到 18 核心特殊形式与唯一 VM（ADR-087 决定 7 目标，当前仍 61）
 
-探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来沉重的三倍维护税。=v0.1.0= 将核心特殊形式从现行 *63 项*（=special_form_handler= 注册臂，=core_special_forms_contract.rs= 钉住）精准压至 *18 项*（移出 45 项），确立自举编译器 + 字节码 VM 为唯一 100% 语义权威面：
+探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来三倍维护税。ADR-087 决定 7 的目标是把核心特殊形式从现行 *61 项*（=special_form_handler= 注册臂，=core_special_forms_contract.rs= 钉住；ADR-096 已清退 =defn=／=lambda=）收敛至 *18 项*，确立自举编译器 + 字节码 VM 为唯一语义权威面。该收敛当前尚未落地，且明确是*迁移*而非新增：以宏等价替换时，行为合同必须同时证明两形一致。下表是目标名单，不是当前可用清单：
 
 | 分组 | 数量 | 18 个冻结核心特殊形式 |
 |---|---|---|
@@ -33,10 +33,10 @@
 | 模块 | 3 | =module=、=require=、=export= |
 | 代数效应控制 | 1 | =handler=（ADR-088） |
 
-其余 45 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =funcall= 调用），并保留 =handle= 作等义内联语法：
+其余 43 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =call= 调用），并保留 =handle= 作等义内联语法：
 - *降为普通内置函数*：=perform=、=discard=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
-- *上移为 =zio/core= 宏*：=defun=/=defn=、=let*=、=letfn=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=（及内部 =unquote=/=unquote-splicing=）、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=；
-- *迁入 Shape 或彻底退役*：=lambda= 迁入 =zio/shape/cl=（核心头位仍接受 =(lambda ...)=）；=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*= 彻底退役。
+- *上移为 =zio/core= 宏*：=defun=、=let*=、=labels=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=（及内部 =unquote=/=unquote-splicing=）、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=；
+- *彻底退役*：=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*=；=defn=／=lambda=／=letfn= 已在 ADR-096 切换中退场（Shape 也不提供旧拼写兜底）。
 
 同时，M1 退役 =interpreter.rs= 与 =evaluator.zio=，将 =eval.rs= 收缩为仅启动 Stage-0 自举编译器的最小前端；解构、多元数与语法糖收敛到展开层单点脱糖。
 
@@ -47,7 +47,7 @@
 - *用途*：通过 =zio compile PROGRAM.zio -o OUT.zioc= 将 Zio 源码编译为便携字节码模块（含函数表、常量池、可选 ADR-080 文档元数据，支持 =--strip-doc= 剥离文档）。
 - *版本演进*：当前基线为 =v1=（规范 JSON wire）；M1 S7 退役旧动态帧（=WithHandlers=/=RestartCase=）与旧控制指令时升级为 *=v2=*（先校验 envelope 版本再解码强类型 opcode）。
 
-** 7.2.2 =.zioge= 通用环境与应用镜像（当前已实测可用）
+** 7.2.2 =.zioge= 通用环境与应用镜像（当前基线）
 
 =.zioge= 是确定性单文件 ZIP 容器（仅 stored/deflate、UTF-8 NFC 路径、固定时间戳），用于在开发态、分发态与运行态之间冻结整个语言环境或应用：
 
@@ -69,7 +69,7 @@ app.zioge (ZIP)
    - =zio image run=：纯净运行，默认不下载不迁移。
 4. *兼容门（=runtime_compatible=*）*：格式版本、runtime 版本、所需特性与宿主 ABI 四项独立校验；runtime 版本实行 *=same major.minor=* 兼容（patch 升级兼容，升 minor 会拒绝旧镜像）。
 
-* 7.3 三构建目标与 CLI 日常速查（当前已实测可用）
+* 7.3 三构建目标与 CLI 日常速查（当前基线）
 
 ** 7.3.1 三种官方构建目标（=zio build --target ...=）
 
@@ -99,7 +99,7 @@ app.zioge (ZIP)
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】语言内一等自省：documentation / describe-symbol / apropos 随时可查
+;; 【当前基线】语言内一等自省：documentation / describe-symbol / apropos 随时可查
 (println
   [(string? (documentation 'map))
    (map? (describe-symbol 'map))
@@ -118,7 +118,7 @@ app.zioge (ZIP)
 ** 7.4.1 四代版本主轴
 
 #+BEGIN_SRC text
-v0.1.0  干净首发：18 核心特殊形式 + 单一 VM + 八大核心语义冻结 + 干净仓库历史
+v0.1.0  通用编程底座：最小工程闭环（干净安装→多模块开发→锁依赖断网构建→独立分发异机运行）＋ 当前单一 VM 运行形态
   ↓
 v1.0    全栈生态：WASM 回调注册表/Promise 微任务桥 + SSE/WS/Postgres + 四大领域中立生态包 + Notez 旗舰验证
   ↓
@@ -149,7 +149,7 @@ v2.0    完全自举：纯 Zio 原生/WASM 代码生成后端、纯 Zio GC 与 F
 
 ** 7.4.3 =v1.5= 到 =v2.0=：走向零 Rust 完全自举
 
-=v0.1.0= 每一项克制的减法，都在直接服务最终脱离 Rust 的完全自举：
+ADR-087 的收敛目标不只是语法收敛，也在为最终脱离 Rust 的完全自举减少实现面：
 - *=v1.5=（M3 自举前置）*：将 CLI、=zio pkg=、=zio fmt=、=zio-lsp= 与测试框架 100% 迁为 Zio 代码（编译为 =.zioc= / =.zioge=），在最底层冻结约 20–30 个 C ABI 原语构成的 *Zio Runtime Micro-ABI*，并剥离运行时对 Rust 重生态库（=im=、=num-bigint=、=zip=/=tar=、=serde= 等）的绑定。
 - *=v2.0=（M4 完全自举）*：以纯 Zio 编写轻量原生/WASM 后端（务实路径：先经 C / QBE / WASM，再按需直出机器码），并用 Zio 系统子集（=zio/sys=）实现内存分配器、精准/分代 GC 与 Fiber 调度器。届时 Rust 版退场为历史 Stage-0 种子，一台未安装 =rustc=/=cargo= 的机器仅凭预编译 =zio-v2= 引导二进制即可产出逐字节相等的 Stage-1 与 Stage-2 自举固定点。
 

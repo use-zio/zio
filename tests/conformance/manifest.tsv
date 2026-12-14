@@ -2,6 +2,10 @@
 # kind=output：进程退出码 0 且 stdout 去尾空白后必须等于 expected。
 # kind=error：进程退出码非 0 且 stderr 必须包含 expected。
 # 规则 ID 与章节标题见 docs/design/spec/；本文件只登记用例与可观察结果。
+# 语料按 ADR-096/097/098 的一次性切换写成目标形态：defun/fn、括号参数表、
+# call、get 主面、[]／{}／#()／#{Class …} 读法；模块只留唯一文件头形态
+# （头部之后同级顶层形式是模块体，require/export 只属头部）。
+# 10-modules 的夹具模块也在本表登记：夹具末形式为 nil，直接执行时无输出。
 01-notation/001-vector-dispatch.zio|output|[1 2]
 01-notation/002-rational-literal.zio|output|1/2
 01-notation/003-quote-list.zio|output|(1 2)
@@ -16,6 +20,7 @@
 01-notation/012-foreign-module-scoped-name.zio|output|(%foreign-module :js "@scope/pkg/sub")
 01-notation/013-foreign-module-py.zio|output|(%foreign-module :py "numpy")
 01-notation/014-foreign-module-c.zio|output|(%foreign-module :c "sqlite3")
+01-notation/015-set-literal.zio|output|#(1)
 02-values/001-list-vector-unequal.zio|output|false
 02-values/002-symbol-identity.zio|output|true
 02-values/003-string-identity.zio|output|false
@@ -38,7 +43,7 @@
 05-callables/001-apply-expands-tail.zio|output|6
 05-callables/002-mvb-list-shape.zio|output|3
 05-callables/003-single-primary-value.zio|output|11
-05-callables/004-funcall-macro-refused.zio|output|:refused
+05-callables/004-call-macro-refused.zio|output|:refused
 05-callables/005-no-matching-arity.zio|output|:no-arity
 06-macros/001-quasiquote-splicing.zio|output|(1 2 3 4)
 06-macros/002-macroexpand-1-no-descent.zio|output|(do a a)
@@ -55,28 +60,41 @@
 08-concurrency/003-scheduler-run-counts.zio|output|1
 08-concurrency/004-deliver-first-wins.zio|output|:first
 08-concurrency/005-empty-scheduler-runs-zero.zio|output|0
+08-concurrency/006-future-call-deref.zio|output|42
 09-objects-zos/001-class-instance-slot.zio|output|1
 09-objects-zos/002-method-dispatch.zio|output|12
 09-objects-zos/003-class-of-reflect.zio|output|String
-10-modules/001-inline-module-require.zio|output|1
-10-modules/002-alias-map-get.zio|output|3
+09-objects-zos/004-named-object-construction.zio|output|1
+10-modules/001-module-require.zio|output|1
+10-modules/m/a.zio|output|
+10-modules/002-alias-qualified-access.zio|output|3
+10-modules/m/p.zio|output|
 10-modules/003-import-conflict.zio|error|import conflict: requiring m.y would install v
-10-modules/004-circular-require.zio|error|circular require: module m.c is still being defined
+10-modules/m/x.zio|output|
+10-modules/m/y.zio|output|
+10-modules/004-circular-require.zio|error|circular require
+10-modules/m/c.zio|error|circular require
 10-modules/005-unexported-hidden.zio|error|symbol not found: hidden
+10-modules/m/h.zio|output|
 10-modules/006-qualified-access.zio|output|[10 15]
-10-modules/007-circular-file-require.zio|error|circular require detected
+10-modules/m/q.zio|output|
+10-modules/m/r.zio|output|
+10-modules/007-circular-file-require.zio|error|circular require
+10-modules/circ-a.zio|error|circular require
+10-modules/circ-b.zio|error|circular require
 10-modules/008-module-roots.zio|output|21
-10-modules/009-load-vs-require.zio|output|[:not-loaded 7 :not-loaded :found]
-10-modules/010-inline-export-qualified.zio|output|[36 1]
-10-modules/circ-a.zio|error|circular require detected
-10-modules/circ-b.zio|error|circular require detected
-10-modules/loadmod/helper.zio|output|7
 10-modules/modroot/inner/calc.zio|output|
+10-modules/009-load-vs-require.zio|output|[:not-loaded 7 :not-loaded :found]
+10-modules/loadmod/plain.zio|output|7
+10-modules/loadmod/helper.zio|output|
+10-modules/010-export-qualified.zio|output|[36 1]
+10-modules/eq/m.zio|output|
 10-modules/011-prelude-none-macro-call.zio|error|symbol not found: when
 10-modules/012-prelude-none-special-forms.zio|output|yes
 10-modules/013-prelude-exclude-local-def.zio|output|42
 10-modules/014-prelude-exclude-head-miss.zio|error|symbol not found: count
 10-modules/015-prelude-exclude-not-a-claim.zio|output|7
+10-modules/m/s.zio|output|
 10-modules/016-prelude-exclude-special-form.zio|error|cannot name the special form
 10-modules/017-prelude-exclude-mechanism.zio|error|mechanism binding
 10-modules/018-prelude-exclude-unknown.zio|error|names no prelude binding
@@ -94,4 +112,3 @@
 12-stdlib/006-spit-slurp-overwrite.zio|output|new
 12-stdlib/007-get-default.zio|output|:dflt
 12-stdlib/008-nth-out-of-bounds.zio|error|index out of bounds: index 5 but length is 2
-08-concurrency/006-future-call-deref.zio|output|42

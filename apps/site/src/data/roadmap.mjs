@@ -97,7 +97,7 @@ export const roadmapFeatures = [
       { label: '数值与集合教程', path: '/tutorial/data-structures/' },
     ],
     example: {
-      code: "(let [xs [1 2 3 4]]\n  (list (/ 3 2) (map (fn [x] (* x x)) xs) {:ok true}))",
+      code: "(let ((xs [1 2 3 4]))\n  (list (/ 3 2) (map (fn (x) (* x x)) xs) {:ok true}))",
       online: true,
       note: '纯语言求值，精确分数 (/ 3 2) => 3/2；可在页面下方 Worker 中运行。',
     },
@@ -137,7 +137,7 @@ export const roadmapFeatures = [
       { label: '续体与条件教程', path: '/tutorial/continuations/' },
     ],
     example: {
-      code: "(call-cc (fn [k]\n  (+ 10 (funcall k 32))))",
+      code: "(call-cc (fn (k)\n  (+ 10 (call k 32))))",
       online: true,
       note: '当前基线已支持一等续体 call-cc；ADR-088 新 handler 语法待 M1 落地。',
     },

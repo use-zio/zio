@@ -81,7 +81,11 @@ lint:
 
 # 全目标构建（contracts/LSP/CLI 的产物基础）
 build:
-    cargo build --locked --workspace --all-targets
+    # zio-wasi is a wasm32-wasip1-only binary: it imports the
+    # wasi_snapshot_preview1 functions directly, so a host link cannot
+    # resolve them. It is built for the wasm target by the WASI payload
+    # path (`zio build --target wasm-wasi`), not here.
+    cargo build --locked --workspace --all-targets --exclude zio-wasi
 
 # ── 测试档位 ─────────────────────────────────────────────────────────
 
@@ -103,7 +107,7 @@ test-contract *args:
 # 定向 Org 源块契约：docs/book 与 apps/site/content 的 ZIO_TEST 稳定合同
 # （参数透传 cargo test --，如 just test-org-syntax org_corpus）
 test-org-syntax *args:
-    env RUST_MIN_STACK=134217728 cargo test --locked -p zio-cli --test org_syntax_contract -- "$@"
+    env RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test org_syntax_contract -- "$@"
 
 # 全量回归：合同 + LSP + MCP + contribs（剥离 WASM 与自举）
 test: (verify "ci")
@@ -119,7 +123,7 @@ test-self-host-raw:
 release-consistency:
     bash tools/bump-version.sh --check
     node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio_core.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version, 'shipped wasm engine version must match the workspace version'); console.log('release consistency ok');"
-    test -x target/release/zio-cli
+    test -x target/release/zio
 
 # ── contribs 独立门禁（M0 起与默认快速门禁解耦） ────────────────────
 

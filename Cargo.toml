@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py"]
+members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py", "contribs/native/c-embed"]
 # The python binding crate is deliberately NOT a workspace member (M0
 # decoupling): it carries its own Cargo.lock, is built/tested through
 # `just test-contribs` and the release wheel job, and must not drag

@@ -77,7 +77,7 @@ export PATH="$RISCV32_ESP_ELF/bin:$HOME/.cargo/bin:$PATH"
 
   # 从**本次构建**取 build.rs 的 OUT_DIR 产物，与 zio compile 的制品
   # 逐字节比对（必须在 boot 前完成）。
-  ../../target/release/zio-cli compile fixture.zio -o /tmp/fixture.zioc
+  ../../target/release/zio compile fixture.zio -o /tmp/fixture.zioc
   WIRE=$(find target -path '*build/zio-esp32-*/out/esp_app_module.json' -newer fixture.zio | head -1)
   [ -n "$WIRE" ] || { echo "no fresh build.rs wire found"; exit 1; }
   cmp /tmp/fixture.zioc "$WIRE"

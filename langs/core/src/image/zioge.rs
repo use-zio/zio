@@ -1,7 +1,8 @@
 //! zioge container layer (ADR-045): a validated ZIP container whose
 //! manifest is restricted Zio data and whose snapshot is the existing
-//! logical object graph. The graph codec is unchanged (`zio-image` v1
-//! wire encoding); zioge is the product identity around it — format id,
+//! logical object graph. The snapshot is the current `zio-image` graph
+//! format (version 2; a pre-switch graph is refused by the graph gate);
+//! zioge is the product identity around it — format id,
 //! kind (env/app), runtime/features/target compatibility, per-entry
 //! digests and the deterministic build contract.
 //!
@@ -1381,14 +1382,25 @@ pub fn container_from_graph(
     Ok(bytes)
 }
 
-/// One-time explicit conversion from a legacy `zio-image` v1 text to the
-/// zioge container (ADR-045 决定 7). The legacy graph is validated in
-/// isolation — this parses and repacks, it never evaluates, initializes
-/// or grants anything — and the product is re-opened before returning so
-/// a conversion that would not restore is refused here.
+/// One-time explicit conversion from a legacy `zio-image` container to the
+/// zioge container (ADR-045 决定 7). The graph is validated in isolation —
+/// this parses and repacks, it never evaluates, initializes or grants
+/// anything — and the product is re-opened before returning so a conversion
+/// that would not restore is refused here.
+///
+/// The legacy *container* is the bare JSON text; the graph inside it
+/// carries its own semantic version. The container is legacy, the graph is
+/// not: this runtime writes the current graph version into the container,
+/// and the boundary reads exactly that version. A pre-switch graph is
+/// refused here too — repacking one would reinterpret old semantics under
+/// the current reader, so it must be re-exported by the release that wrote
+/// it. The graph body travels byte-identically: the conversion never
+/// rewrites a version, it only changes the wrapping.
 pub fn convert_legacy(text: &str, limits: &ImageLimits, what: &str) -> Result<Vec<u8>, EvalError> {
-    let graph = wire::Image::parse(text).map_err(|error| {
-        EvalError::invalid_form(format!("{what}: not a legacy zio-image v1 graph: {error}"))
+    let graph = wire::Image::parse_with_limits(text, limits).map_err(|error| {
+        EvalError::invalid_form(format!(
+            "{what}: not a legacy zio-image graph this runtime converts: {error}"
+        ))
     })?;
     let snapshot_bytes = graph.canonical()?.into_bytes();
     let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);

@@ -1,0 +1,47 @@
+;; examples/acceptance/cli-tool — M1.8 native acceptance, `--app` mode.
+;;
+;; A multi-module application: the entry plus two headerless modules
+;; (acc/count and acc/echo), each with its own `(export …)`.
+;;
+;; (a) stream-counts a 1 MiB file in 64 KiB chunks (acc/count);
+;; (b) echoes bytes through an authorized /usr/bin/cat child in app mode
+;;     (acc/echo) — the process backend is the launcher's, the child
+;;     runs in the jail the launcher granted;
+;; (c) an atomic write whose target is a directory: the write fails,
+;;     the bytes already under that directory stay intact, and no
+;;     `.zio-atomic-*` temporary is left behind.
+;;
+;; The launcher grants: the app root (read), the data root (read+write,
+;; `(get config :root)`) and the share (read).
+(require [acc/count :refer [count-file]])
+(require [acc/echo :refer [echo-through]])
+(require [zio/io :refer [write-bytes]])
+
+(defun main (argv config)
+  (def root (get config :root))
+  (def app-root (get config :app-root))
+
+  ;; (a) The 1 MiB fixture lives under the app root, which the
+  ;; launcher granted for reading.
+  (def counted (count-file (str app-root "/payload.bin") 65536))
+  (println "count-bytes:" (get counted :bytes))
+  (println "count-chunks:" (get counted :chunks))
+
+  ;; (b) The child's stdin and stdout carry the payload.
+  (def payload "streamed through an authorized cat")
+  (def echoed (echo-through root (bytes payload)))
+  (println "echo-bytes:" (get echoed :bytes))
+  (println "echo-match:" (get echoed :match))
+  (println "echo-code:" (get echoed :code))
+
+  ;; (c) The atomic write targets a DIRECTORY. The commit is a rename,
+  ;; and renaming onto a directory fails: the write must report the
+  ;; failure, the bytes already under the directory must survive, and
+  ;; the temporary file must be gone.
+  (def outcome
+    (try
+      (do (write-bytes (str root "/locked") (bytes "shadow") :mode :atomic)
+          "unexpected-success")
+      (catch any e (get e :message))))
+  (println "atomic-failed:" (not (str-contains? outcome "unexpected-success")))
+  (println "atomic-error:" outcome))

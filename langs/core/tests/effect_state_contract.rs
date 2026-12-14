@@ -76,7 +76,7 @@ fn initforms_reevaluate_per_install_left_to_right() {
     let v = vm_value(
         "(let* ((log nil) (note (fn (x) (set! log (cons x log)))))
            (let ((h (handler
-                      (&state ((a (funcall note 1)) (b (funcall note 2))))
+                      (&state ((a (call note 1)) (b (call note 2))))
                       (:tick () (resume nil)))))
              (with-handler h (fn () (perform :tick)))
              (with-handler h (fn () (perform :tick)))
@@ -211,7 +211,7 @@ fn extracted_resume_seed_vs_direct_live_fork() {
                               (set! acc 9)
                               (resume acc))
                           (resume acc))))))
-             (list r (funcall alias nil))))",
+             (list r (call alias nil))))",
     );
     assert_text(&v, "(10 2)");
 }
@@ -229,7 +229,7 @@ fn escaped_alias_after_abort_is_multi_shot_from_seed() {
                         (set! acc 41)
                         (set! alias #'resume)
                         :aborted))))
-             (list r (funcall alias :reentered) (funcall alias :again))))",
+             (list r (call alias :reentered) (call alias :again))))",
     );
     assert_text(&v, "(:aborted :reentered :again)");
 }
@@ -250,14 +250,14 @@ fn derived_mapping_maps_ancestor_closures_to_grandchild() {
            (let ((r (handle (do (perform :step)
                                 (perform :step)
                                 (perform :step)
-                                (set! out (list (funcall g1) (funcall g2))))
+                                (set! out (list (call g1) (call g2))))
                       (&state ((acc 0)))
                       (:step ()
                         (set! acc (+ acc 1))
                         (if f1 :y (do (set! g1 (fn () acc)) (set! f1 true)))
                         (if (= acc 2) (set! g2 (fn () acc)) :n)
                         (resume acc)))))
-             (list r out (funcall g1) (funcall g2))))",
+             (list r out (call g1) (call g2))))",
     );
     // in-branch: both walk the derived chain to branch-3's cell (3).
     // after extent: origins — g1 → activation 1, g2 → branch-1 slot 2.
@@ -278,7 +278,7 @@ fn sibling_branch_closures_fall_back_to_own_origin() {
         "(let ((g nil) (out nil))
            (let ((r (handle (do (perform :step)
                                 (perform :mark)
-                                (set! out (cons (funcall g) out))
+                                (set! out (cons (call g) out))
                                 out)
                       (&state ((acc 0)))
                       (:step ()
@@ -289,7 +289,7 @@ fn sibling_branch_closures_fall_back_to_own_origin() {
                       (:mark ()
                         (if g :have (do (set! g (fn () acc)) (set! acc 100)))
                         (resume acc)))))
-             (list r out (funcall g))))",
+             (list r out (call g))))",
     );
     // sibling 1: g created under B1, B1's cell mutated to 100; its
     // subtree reads 100. sibling 2 (forked from the same activation, so
@@ -316,7 +316,7 @@ fn reinstall_mints_new_identity_no_hijack() {
                         (resume acc)))))
              (with-handler h (fn () (perform :step)))
              (with-handler h (fn () (perform :step)))
-             (list (funcall mk) (with-handler h (fn () (perform :step))))))",
+             (list (call mk) (with-handler h (fn () (perform :step))))))",
     );
     // (funcall mk) outside any extent → install-1 origin 10; a third install's
     // clause value is 30 (n = 3) — its own activation, never mk's target.
@@ -426,7 +426,7 @@ fn state_view_rides_the_matched_prompt_not_the_chain() {
 fn ancestor_remapping_survives_three_derivation_levels() {
     let v = vm_value(
         "(let ((g nil))
-           (let ((r (handle (do (perform :step) (perform :step) (perform :step) (funcall g))
+           (let ((r (handle (do (perform :step) (perform :step) (perform :step) (call g))
                       (&state ((acc 0)))
                       (:step ()
                         (set! acc (+ acc 1))
@@ -476,7 +476,7 @@ fn nested_closure_extracted_resume_freezes_activation_seed() {
                               (set! acc 9)
                               (resume acc))
                           (resume acc))))))
-             (list r (funcall (funcall mk) nil))))",
+             (list r (call (call mk) nil))))",
     );
     assert_text(&v, "(10 10)");
 }
@@ -498,7 +498,7 @@ fn extraction_inside_a_branch_freezes_the_branch_cell() {
                         (set! acc (+ acc 1))
                         (if (= acc 2) (set! alias #'resume) :n)
                         (resume acc)))))
-             (list r (funcall alias nil))))",
+             (list r (call alias nil))))",
     );
     assert_text(&v, "(3 3)");
 }
@@ -516,7 +516,7 @@ fn flet_named_resume_is_not_misbound_to_the_clause_slot() {
                       (&state ((acc 0)))
                       (:step ()
                         (flet ((resume (v) (* v 100)))
-                          (set! out (funcall #'resume 3)))
+                          (set! out (call #'resume 3)))
                         (set! acc (+ acc 1))
                         (resume acc)))))
              (list r out)))",
@@ -688,11 +688,11 @@ fn state_name_shadow_keeps_the_clause_resume_marker() {
                         (if (= acc 1)
                           (do (let ((acc 100))
                                 (set! mk (fn () #'resume))
-                                (set! h (funcall mk)))
+                                (set! h (call mk)))
                               (set! acc 9)
                               (resume acc))
                           (resume acc))))))
-             (list r (funcall h nil) (funcall h nil))))",
+             (list r (call h nil) (call h nil))))",
     );
     assert_text(&v, "(10 2 2)");
 }
@@ -715,12 +715,12 @@ fn resume_value_shadow_keeps_the_fn_slot_semantics() {
                         (if (= acc 1)
                           (do (let ((resume 99))
                                 (set! mk (fn () #'resume))
-                                (set! h (funcall mk))
+                                (set! h (call mk))
                                 (set! mv (fn () resume)))
                               (set! acc 9)
                               (resume acc))
                           (resume acc))))))
-             (list r (funcall h nil) (funcall h nil) (funcall mv))))",
+             (list r (call h nil) (call h nil) (call mv))))",
     );
     assert_text(&v, "(10 2 2 99)");
 }

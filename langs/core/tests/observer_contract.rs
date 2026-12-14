@@ -39,7 +39,7 @@ fn kinds(events: &[Event]) -> Vec<&'static str> {
 #[test]
 fn a_trace_reports_the_branch_that_ran_and_not_the_one_that_did_not() {
     let (events, result) =
-        observed("(defn choose [x] (if (> x 0) (+ x 1) (error \"negative\")))\n(choose 2)")
+        observed("(defun choose (x) (if (> x 0) (+ x 1) (error \"negative\")))\n(choose 2)")
             .expect("the program runs");
     assert_eq!(result.expect("choose 2 succeeds").to_string(), "3");
 
@@ -241,7 +241,7 @@ fn a_macro_expansion_is_observed_with_its_call_site() {
 
 #[test]
 fn an_unobserved_run_behaves_exactly_the_same() {
-    let src = "(defn f [x] (if (> x 0) (+ x 1) (* x 2)))\n(list (f 1) (f -1) (f 0))";
+    let src = "(defun f (x) (if (> x 0) (+ x 1) (* x 2)))\n(list (f 1) (f -1) (f 0))";
     let (_, observed_result) = observed(src).expect("the program runs");
     let unobserved_ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
     let unobserved = eval_source(&unobserved_ctx, "unobserved.zio", src);
@@ -284,7 +284,7 @@ fn an_observer_that_is_never_attached_costs_nothing() {
         eval_source(
             &ctx,
             "quiet.zio",
-            "(defn f [x] (if (> x 0) (+ x 1) x))\n(f 5)",
+            "(defun f (x) (if (> x 0) (+ x 1) x))\n(f 5)",
         )
         .unwrap();
     }
@@ -302,7 +302,7 @@ fn an_observer_that_is_never_attached_costs_nothing() {
         eval_source(
             &loud,
             "loud.zio",
-            "(defn f [x] (if (> x 0) (+ x 1) x))\n(f 5)",
+            "(defun f (x) (if (> x 0) (+ x 1) x))\n(f 5)",
         )
         .unwrap();
     }
@@ -323,7 +323,7 @@ fn an_attached_observer_does_see_payloads() {
     eval_source(
         &ctx,
         "loud.zio",
-        "(defn f [x] (if (> x 0) (+ x 1) x))\n(f 5)",
+        "(defun f (x) (if (> x 0) (+ x 1) x))\n(f 5)",
     )
     .unwrap();
     assert!(

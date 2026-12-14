@@ -238,7 +238,7 @@ fn a_class_name_denotes_one_logical_class_in_every_scope() {
     let v = value(
         "(defclass Point () ((x :initarg :x)))\n\
          (def outer (make-instance 'Point :x 1))\n\
-         (let [] (update-class Point () ((x :initarg :x) (y :initarg :y))\n\
+         (let () (update-class Point () ((x :initarg :x) (y :initarg :y))\n\
            {:y (fn (old) 0)}) :done)\n\
          [(slot-value outer :x) (slot-value outer :y) (class-slots Point)]",
     );

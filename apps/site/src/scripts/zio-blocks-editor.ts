@@ -213,7 +213,7 @@ export const OP_DEFS: Record<string, OpDef> = {
       { name: '参数', kind: 'text', ph: 'x y', optional: true },
       { name: '体', kind: 'body' },
     ],
-    gen: (p, d) => `(defun ${(p[0] as GenPart & { text: string }).text} [${(p[1] as GenPart & { text: string }).text}]${embed((p[2] as GenPart & { lines: string[] }).lines, d)})`,
+    gen: (p, d) => `(defun ${(p[0] as GenPart & { text: string }).text} (${(p[1] as GenPart & { text: string }).text})${embed((p[2] as GenPart & { lines: string[] }).lines, d)})`,
   },
   def: {
     op: 'def', label: '定义变量 def', cat: 'def', kind: 'stmt',
@@ -226,10 +226,10 @@ export const OP_DEFS: Record<string, OpDef> = {
   let: {
     op: 'let', label: '局部绑定 let', cat: 'def', kind: 'expr',
     slots: [
-      { name: '绑定', kind: 'text', ph: 'a 1 b 2', optional: true },
+      { name: '绑定', kind: 'text', ph: '(a 1) (b 2)', optional: true },
       { name: '体', kind: 'body' },
     ],
-    gen: (p, d) => `(let [${(p[0] as GenPart & { text: string }).text}]${embed((p[1] as GenPart & { lines: string[] }).lines, d)})`,
+    gen: (p, d) => `(let (${(p[0] as GenPart & { text: string }).text})${embed((p[1] as GenPart & { lines: string[] }).lines, d)})`,
   },
   'set!': {
     op: 'set!', label: '修改变量 set!', cat: 'def', kind: 'stmt',
@@ -288,10 +288,10 @@ export const OP_DEFS: Record<string, OpDef> = {
   loop: {
     op: 'loop', label: '循环 loop', cat: 'ctrl', kind: 'expr',
     slots: [
-      { name: '绑定', kind: 'text', ph: 'd 2', optional: true },
+      { name: '绑定', kind: 'text', ph: '(d 2)', optional: true },
       { name: '体', kind: 'body' },
     ],
-    gen: (p, d) => `(loop [${(p[0] as GenPart & { text: string }).text}]${embed((p[1] as GenPart & { lines: string[] }).lines, d)})`,
+    gen: (p, d) => `(loop (${(p[0] as GenPart & { text: string }).text})${embed((p[1] as GenPart & { lines: string[] }).lines, d)})`,
   },
   recur: {
     op: 'recur', label: '再循环 recur', cat: 'ctrl', kind: 'expr',
@@ -662,7 +662,7 @@ export function nodeFromAst(n: AstNode): BlockNode {
 }
 
 /** 按槽位定义顺序消费 AST 子节点；返回 false 表示形状不匹配（调用方降级 raw）。
- * defun/let/loop/dotimes/cond 的参数形状特殊（向量绑定、子句列表），走专属填充。 */
+ * defun/let/loop/dotimes/cond 的参数形状特殊（参数表/绑定节、子句列表），走专属填充。 */
 function fillFromAst(def: OpDef, args: AstNode[], node: BlockNode): boolean {
   switch (def.op) {
     case 'defun': return fillDefun(args, node);
@@ -718,21 +718,25 @@ function fillFromAst(def: OpDef, args: AstNode[], node: BlockNode): boolean {
   return arityOk(def.op, args);
 }
 
-/** 专属填充：(defun name [params] body...)。 */
+/** 专属填充：(defun name (params) body...)。 */
 function fillDefun(args: AstNode[], node: BlockNode): boolean {
   const name = args[0];
   const params = args[1];
-  if (!name || kindOf(name) !== 'symbol' || !params || kindOf(params) !== 'vector') return false;
+  if (!name || kindOf(name) !== 'symbol' || !params) return false;
+  const shape = kindOf(params);
+  if (shape !== 'list' && shape !== 'vector') return false;
   node.slots[0] = { tag: 'raw', text: name.value ?? '' };
   node.slots[1] = { tag: 'raw', text: childrenOf(params).map(astToText).join(' ') };
   node.slots[2] = { tag: 'body', nodes: args.slice(2).map(nodeFromAst) };
   return true;
 }
 
-/** 专属填充：(let|loop [bindings] body...)。 */
+/** 专属填充：(let|loop (bindings) body...)。 */
 function fillBindBody(args: AstNode[], node: BlockNode): boolean {
   const bind = args[0];
-  if (!bind || kindOf(bind) !== 'vector') return false;
+  if (!bind) return false;
+  const shape = kindOf(bind);
+  if (shape !== 'list' && shape !== 'vector') return false;
   node.slots[0] = { tag: 'raw', text: childrenOf(bind).map(astToText).join(' ') };
   node.slots[1] = { tag: 'body', nodes: args.slice(1).map(nodeFromAst) };
   return true;

@@ -17,7 +17,7 @@ import { join, relative } from 'node:path';
 // stripped wherever they appear.
 
 const BANNER = /^;;\s*─+\s*(.+?)\s*─+\s*$/;
-const DEFFORM = /^\((def|defn|defun|defmacro|defstruct|defprotocol|defentity|defclass|defgeneric|defmethod)\s+([^\s\][()]+)/;
+const DEFFORM = /^\((def|defun|defmacro|defstruct|defprotocol|defentity|defclass|defgeneric|defmethod)\s+([^\s\][()]+)/;
 const DOC_FORMAT = /^#\+DOC_FORMAT:(.*)$/;
 // ADR-047: the declared body format. Anything else is stripped but ignored
 // here — the runtime extractor reports unknown values as typed errors.

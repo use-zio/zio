@@ -4,19 +4,37 @@
 //! JSON. Files the program reaches live inside the payload; nothing
 //! outside the bundle is reachable, and no authority is stored.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::{ModuleRoots, language_context_with_io};
+use crate::context::EvalContext;
+use crate::env::Env;
 use crate::error::EvalError;
-use crate::io::IoHost;
+use crate::gc::Gc;
+use crate::io::{EntryKind, EntryMeta, HostStream, IoHost, OpenMode};
+use crate::module::{Module, ModuleTable};
+use crate::span::SourceMap;
 
 pub const MAGIC: &[u8; 8] = b"ZIOBNDL1";
+/// The binary footer layout version: magic, version, payload bounds,
+/// checksum. The footer framing is unchanged by the ADR-096/097/098 switch;
+/// the payload carries its own format version ([`BUNDLE_VERSION`]).
 pub const FOOTER_VERSION: u32 = 1;
 /// magic(8) + version(4) + payload_len(8) + payload_offset(8) + checksum(8)
 pub const FOOTER_LEN: usize = 36;
+/// The payload format identifier.
+pub const BUNDLE_FORMAT: &str = "zio-bundle";
+/// The bundle payload format version — the artifact-format axis, independent
+/// of the product version. Version 2 marks the post-switch payload: its
+/// source text and compiled module entries were produced under the new
+/// reader, so a version 1 payload is refused with the rebuild instruction and
+/// never run under the new semantics.
+pub const BUNDLE_VERSION: u32 = 2;
 
 /// What the bundle runs: top-level source, a portable module, or a
 /// restored image entered explicitly. The image entry carries a zioge
@@ -50,6 +68,8 @@ pub enum EntrySpec {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Bundle {
     pub format: String,
+    /// The payload format version ([`BUNDLE_VERSION`]), independent of the
+    /// product version.
     pub version: u32,
     pub entry: EntrySpec,
     /// Declared modules, name -> source text.
@@ -70,11 +90,22 @@ impl Bundle {
     pub fn decode(payload: &str) -> Result<Self, EvalError> {
         let bundle: Bundle = serde_json::from_str(payload)
             .map_err(|error| EvalError::custom(format!("bundle decode: {error}")))?;
-        if bundle.format != "zio-bundle" || bundle.version != 1 {
-            return Err(EvalError::custom(format!(
-                "bundle {:?} v{} is not supported",
-                bundle.format, bundle.version
-            )));
+        if bundle.format != BUNDLE_FORMAT || bundle.version != BUNDLE_VERSION {
+            return Err(EvalError::custom(
+                if bundle.format == BUNDLE_FORMAT && bundle.version < BUNDLE_VERSION {
+                    format!(
+                        "bundle payload format version {} predates the v0.1 syntax switch \
+                     (ADR-096/097/098); this runtime reads version {BUNDLE_VERSION} only — \
+                     rebuild the application with this toolchain",
+                        bundle.version
+                    )
+                } else {
+                    format!(
+                        "bundle {:?} v{} is not supported (this runtime reads {:?} v{BUNDLE_VERSION})",
+                        bundle.format, bundle.version, BUNDLE_FORMAT
+                    )
+                },
+            ));
         }
         Ok(bundle)
     }
@@ -135,6 +166,117 @@ pub fn read_payload(exe: &[u8]) -> Result<Option<String>, EvalError> {
         .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))
 }
 
+/// The payload's declared modules as the one source a `require` inside
+/// the bundle resolves from. The loader is closed: a name the payload
+/// does not declare is a typed not-found even when `host_files` lets
+/// the program's own file reads reach the host, so a granted path can
+/// never add a module to a bundle. Each module is evaluated in its own
+/// child env with its own scope and export collection — the same
+/// identity and surface a file load gives it — never in the entry's
+/// root env.
+#[derive(Clone)]
+struct BundleModules {
+    /// Display name (`.`-joined segments) -> source text.
+    sources: BTreeMap<String, String>,
+    io: Arc<dyn IoHost>,
+    source_map: Arc<SourceMap>,
+    modules: Rc<RefCell<ModuleTable>>,
+    compiler_env: Gc<Env>,
+    /// ADR-087 D4.3/D6: the host's foreign-loader slot, shared with
+    /// every module the bundle loads. A bundle that never arms it stays
+    /// unarmed: a foreign require without a grant refuses by name.
+    foreign_loader: crate::context::ForeignLoaderSlot,
+}
+
+impl BundleModules {
+    fn loader(&self) -> Box<crate::context::ModuleLoader> {
+        let modules = self.clone();
+        Box::new(move |name, _source, parent_env| modules.load(name, parent_env))
+    }
+
+    /// Load one declared module under the file contract (ADR-098): the
+    /// text must start with the unique literal module header, and that
+    /// header must name the module it is loaded as. A headerless or
+    /// misnamed payload is refused BEFORE its body runs. The header
+    /// registers the module itself — this loader publishes nothing and
+    /// keeps no synthetic record.
+    fn load(&self, name: &[String], parent_env: &Gc<Env>) -> Result<Module, EvalError> {
+        if let Some(module) = self.modules.borrow().find(name).cloned() {
+            return Ok(module);
+        }
+        let display = name.join(".");
+        // The declared module set is CLOSED: a name the payload does not
+        // declare is a typed not-found, and no granted path adds one.
+        let Some(text) = self.sources.get(&display) else {
+            return Err(EvalError::custom(format!(
+                "module not found: {display} (the bundle declares no such module)"
+            )));
+        };
+        let label = format!("{display}.zio");
+        let forms =
+            crate::reader::reader::read_program(text).map_err(|error| error.into_eval(&label))?;
+        let unit = crate::module::scan_source_unit(&forms)?;
+        let Some(declaration) = unit.module else {
+            return Err(EvalError::custom(format!(
+                "{label}: not an importable module — a bundle module starts with the unique literal module header (ADR-098)"
+            )));
+        };
+        if declaration.segments != name {
+            return Err(EvalError::custom(format!(
+                "{label}: module header declares {} but the bundle loads it as {} (ADR-098 路径即路径)",
+                declaration.path, display
+            )));
+        }
+        let path = std::path::PathBuf::from(&label);
+        self.modules.borrow_mut().begin_loading(&path)?;
+        let result = (|| {
+            // Same visibility and identity as a file load: the module env
+            // hangs under the prelude tier, never the requiring env.
+            let module_env = Gc::new(Env::new(Some(prelude_root(parent_env.clone()))));
+            let mut ctx = EvalContext::with_shared_modules_and_compiler(
+                module_env,
+                self.loader(),
+                Arc::clone(&self.io),
+                Arc::clone(&self.source_map),
+                self.modules.clone(),
+                Some(self.compiler_env.clone()),
+            );
+            ctx.module_file.set(true);
+            // The load shares the host's foreign-loader slot: a header's
+            // foreign require resolves where the host granted it, and an
+            // unarmed slot refuses by name.
+            ctx.foreign_loader = self.foreign_loader.clone();
+            crate::bytecode::run_source(&ctx, &label, text)?;
+            // The header registered the module; that record IS the
+            // module. Keep the SourceId this load registered for the
+            // payload text (frozen images / doc queries).
+            let source_id = ctx.source_map.get_latest_id(&label);
+            let mut table = self.modules.borrow_mut();
+            let module = table.find_mut(&declaration.segments).ok_or_else(|| {
+                EvalError::custom(format!(
+                    "{label}: module {} did not register; its header must be the first form (ADR-098)",
+                    declaration.path
+                ))
+            })?;
+            if module.source.is_none() {
+                module.source = source_id;
+            }
+            Ok(module.clone())
+        })();
+        self.modules.borrow_mut().end_loading(&path);
+        result
+    }
+}
+
+/// The prelude tier a bundle module env hangs under: the outermost env
+/// of the requiring chain (ADR-098 决定 3), matching the file loader.
+fn prelude_root(mut env: Gc<Env>) -> Gc<Env> {
+    while let Some(parent) = env.parent() {
+        env = parent;
+    }
+    env
+}
+
 /// Run a bundle payload against `io` as the whole authority the program
 /// has. The bundle is hermetic: files live in the payload, and nothing
 /// else is reachable.
@@ -157,12 +299,29 @@ pub fn run_payload_with(
         files: Mutex::new(bundle.modules.clone()),
         host_files,
     });
-    let ctx = language_context_with_io(ModuleRoots::empty(), host)?;
-    for (name, text) in &bundle.modules {
-        if ctx.modules.borrow().is_loaded(std::slice::from_ref(name)) {
-            continue;
-        }
-        crate::bytecode::run_source(&ctx, &format!("{name}.zio"), text)?;
+    let ctx = language_context_with_io(ModuleRoots::empty(), Arc::clone(&host))?;
+    let sources = BundleModules {
+        sources: bundle
+            .modules
+            .iter()
+            .map(|(name, text)| {
+                (
+                    crate::module::module_path_segments(name).join("."),
+                    text.clone(),
+                )
+            })
+            .collect(),
+        io: Arc::clone(&host),
+        source_map: Arc::clone(&ctx.source_map),
+        modules: ctx.modules.clone(),
+        compiler_env: ctx.compiler_env.clone(),
+        foreign_loader: ctx.foreign_loader.clone(),
+    };
+    *ctx.loader.borrow_mut() = Some(sources.loader());
+    // Every declared module is loaded before the entry, so a broken
+    // module refuses the run even when the entry never requires it.
+    for name in bundle.modules.keys() {
+        sources.load(&crate::module::module_path_segments(name), &ctx.env)?;
     }
     let value = match &bundle.entry {
         EntrySpec::Source { name, text } => crate::bytecode::run_source(&ctx, name, text)?,
@@ -179,7 +338,7 @@ pub fn run_payload_with(
             // rebuild guidance, never executed.
             if json.is_some() {
                 return Err(EvalError::custom(
-                    "bundle image entry is legacy zio-image v1; rebuild the application from \
+                    "bundle image entry is legacy zio-image; rebuild the application from \
                      a .zioge container (`zio image convert OLD -o NEW.zioge` first, then \
                      `zio build NEW.zioge ...`)",
                 ));
@@ -243,6 +402,15 @@ impl BundleIoHost {
             return self.base.read_file(path);
         }
         Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn payload(&self, path: &str) -> Result<Option<String>, EvalError> {
+        Ok(self
+            .files
+            .lock()
+            .map_err(|_| EvalError::custom("bundle file map is poisoned"))?
+            .get(path)
+            .cloned())
     }
 }
 
@@ -310,6 +478,122 @@ impl IoHost for BundleIoHost {
 
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         Ok(path == "." || path.is_empty())
+    }
+
+    /// Streams address host grants only: a payload-private name stays
+    /// in the bundle's text map and never falls through to the host, so
+    /// a grant cannot be widened by naming a bundled module.
+    fn open_file(&self, path: &str, mode: OpenMode) -> Result<Arc<dyn HostStream>, EvalError> {
+        if self
+            .files
+            .lock()
+            .map_err(|_| EvalError::custom("bundle file map is poisoned"))?
+            .contains_key(path)
+        {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} is payload-private; file streams address host grants only"
+            )));
+        }
+        if self.host_files {
+            return self.base.open_file(path, mode);
+        }
+        Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
+        if let Some(text) = self
+            .files
+            .lock()
+            .map_err(|_| EvalError::custom("bundle file map is poisoned"))?
+            .get(path)
+            .cloned()
+        {
+            return Ok(text.into_bytes());
+        }
+        if self.host_files {
+            return self.base.read_file_bytes(path);
+        }
+        Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        let mut files = self
+            .files
+            .lock()
+            .map_err(|_| EvalError::custom("bundle file map is poisoned"))?;
+        if files.contains_key(path) || !self.host_files {
+            let text =
+                String::from_utf8(data.to_vec()).map_err(|_| EvalError::encoding_error(path))?;
+            files.insert(path.to_string(), text);
+            return Ok(());
+        }
+        drop(files);
+        self.base.write_file_bytes(path, data)
+    }
+
+    // The FS face follows the same rule as the text reads: a
+    // payload-private name never reaches the host, and an unclaimed
+    // path reaches it only when `host_files` arms the host's grants.
+    fn stat_path(&self, path: &str) -> Result<EntryMeta, EvalError> {
+        if let Some(text) = self.payload(path)? {
+            return Ok(EntryMeta {
+                kind: EntryKind::File,
+                size: text.len() as u64,
+                readonly: false,
+                modified_ms: None,
+            });
+        }
+        if self.host_files {
+            return self.base.stat_path(path);
+        }
+        Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<String>, EvalError> {
+        if self.host_files {
+            return self.base.list_dir(path);
+        }
+        Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn make_dir(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        if self.host_files {
+            return self.base.make_dir(path, recursive);
+        }
+        Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn remove_path(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        if self.payload(path)?.is_some() {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path} is payload-private; the bundle owns it"
+            )));
+        }
+        if self.host_files {
+            return self.base.remove_path(path, recursive);
+        }
+        Err(EvalError::custom(format!("{path} is not in the bundle")))
+    }
+
+    fn rename_path(&self, from: &str, to: &str) -> Result<(), EvalError> {
+        for path in [from, to] {
+            if self.payload(path)?.is_some() {
+                return Err(EvalError::custom(format!(
+                    "invalid-input: {path} is payload-private; the bundle owns it"
+                )));
+            }
+        }
+        if self.host_files {
+            return self.base.rename_path(from, to);
+        }
+        Err(EvalError::custom(format!("{from} is not in the bundle")))
+    }
+
+    fn write_file_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        if self.payload(path)?.is_some() || !self.host_files {
+            return self.write_file_bytes(path, data);
+        }
+        self.base.write_file_bytes_atomic(path, data)
     }
 }
 
@@ -393,4 +677,103 @@ pub fn browser_html(payload: &str, glue_url: &str, title: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n</head>\n<body>\n<pre id=\"out\"></pre>\n<script type=\"module\">\nimport init, {{ ZioSession }} from '{glue_url}';\nconst PAYLOAD_B64 = '{encoded}';\nconst payload = new TextDecoder().decode(Uint8Array.from(atob(PAYLOAD_B64), c => c.charCodeAt(0)));\nawait init();\nconst session = new ZioSession();\ntry {{\n  const result = session.run_bundle(payload);\n  document.getElementById('out').textContent = result;\n}} catch (error) {{\n  document.getElementById('out').textContent = 'Error: ' + error;\n}}\n</script>\n</body>\n</html>\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(version: u32) -> String {
+        Bundle {
+            format: BUNDLE_FORMAT.to_string(),
+            version,
+            entry: EntrySpec::Source {
+                name: "main.zio".to_string(),
+                text: "(+ 1 2)".to_string(),
+            },
+            modules: BTreeMap::new(),
+            build: None,
+        }
+        .encode()
+        .unwrap()
+    }
+
+    #[test]
+    fn the_payload_version_axis_refuses_a_pre_switch_bundle() {
+        // A pre-switch payload may carry old-reader source text; it is
+        // refused wholesale instead of being reinterpreted.
+        let error = Bundle::decode(&payload(BUNDLE_VERSION - 1)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("predates the v0.1 syntax switch"),
+            "{error}"
+        );
+        // The product version is a different axis: an unknown format is
+        // refused on its own name, never accepted by version alone.
+        let mut foreign: serde_json::Value =
+            serde_json::from_str(&payload(BUNDLE_VERSION)).unwrap();
+        foreign["format"] = serde_json::json!("other-bundle");
+        let error = Bundle::decode(&foreign.to_string()).unwrap_err();
+        assert!(error.to_string().contains("is not supported"), "{error}");
+        assert!(Bundle::decode(&payload(BUNDLE_VERSION)).is_ok());
+    }
+
+    fn bundle_with(entry: &str, modules: &[(&str, &str)]) -> String {
+        Bundle {
+            format: BUNDLE_FORMAT.to_string(),
+            version: BUNDLE_VERSION,
+            entry: EntrySpec::Source {
+                name: "main.zio".to_string(),
+                text: entry.to_string(),
+            },
+            modules: modules
+                .iter()
+                .map(|(name, text)| (name.to_string(), text.to_string()))
+                .collect(),
+            build: None,
+        }
+        .encode()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_headerless_bundle_module_is_refused_before_its_body_runs() {
+        // The declared text has no module header: the load must refuse the
+        // shape and never execute the body (the marker would surface).
+        let payload = bundle_with("nil", &[("app/util", "(error \"body ran\")")]);
+        let error = run_payload(Arc::new(crate::io::StdIoHost), &payload).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("not an importable module"), "{text}");
+        assert!(!text.contains("body ran"), "{text}");
+    }
+
+    #[test]
+    fn a_misnamed_bundle_module_is_refused_before_its_body_runs() {
+        // The header names another module than the payload key: refused
+        // before the body, not reinterpreted under the key.
+        let payload = bundle_with(
+            "nil",
+            &[(
+                "app/util",
+                "(module app/other (export [x]))\n(defun x () 1)\n(error \"body ran\")",
+            )],
+        );
+        let error = run_payload(Arc::new(crate::io::StdIoHost), &payload).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("declares app/other"), "{text}");
+        assert!(!text.contains("body ran"), "{text}");
+    }
+
+    #[test]
+    fn a_headed_bundle_module_loads_and_exports_its_surface() {
+        // The positive inline case: a legal header, its export surface
+        // installed by a script-level require, the body's definition read.
+        let payload = bundle_with(
+            "(require [app/util :refer [x]])\n(x)",
+            &[("app/util", "(module app/util (export [x]))\n(defun x () 1)")],
+        );
+        let output = run_payload(Arc::new(crate::io::StdIoHost), &payload).unwrap();
+        assert!(output.contains('1'), "{output}");
+    }
 }

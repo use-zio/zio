@@ -75,9 +75,9 @@ fn int(n: i64) -> Value {
 #[test]
 fn defsite_reference_is_not_captured_by_a_consumer_binding() {
     let source = "\
-(defn times10-helper [x] (* x 10))
+(defun times10-helper (x) (* x 10))
 (defsyntax times10 () ((_ e) (times10-helper e)))
-(flet ((times10-helper [x] (* x 1000))) (times10 4))";
+(flet ((times10-helper (x) (* x 1000))) (times10 4))";
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(face, source);
         assert_eq!(
@@ -99,9 +99,9 @@ fn defsite_reference_is_not_captured_by_a_consumer_binding() {
 #[test]
 fn caller_argument_keeps_its_lexical_capture() {
     let source = "\
-(defn helper [x] (* x 10))
-(defsyntax invoke () ((_ f v) (funcall f v)))
-(flet ((helper [x] (* x 1000))) (invoke #'helper 4))";
+(defun helper (x) (* x 10))
+(defsyntax invoke () ((_ f v) (call f v)))
+(flet ((helper (x) (* x 1000))) (invoke #'helper 4))";
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(face, source);
         assert_eq!(
@@ -123,7 +123,7 @@ fn caller_argument_keeps_its_lexical_capture() {
 fn unowned_free_identifier_stays_call_site_resolved() {
     let source = "\
 (defsyntax later-call () ((_ e) (later e)))
-(flet ((later [x] (+ x 1))) (later-call 41))";
+(flet ((later (x) (+ x 1))) (later-call 41))";
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(face, source);
         assert_eq!(value, int(42), "{} face", face.name());
@@ -148,9 +148,7 @@ impl Root {
         fs::create_dir_all(dir.join("pkg")).expect("root dir");
         fs::write(
             dir.join("pkg/defsite.zio"),
-            "(module pkg/defsite (edition 1) (export [times10])\n\
-             (defn hidden [x] (* x 10))\n\
-             (defsyntax times10 () ((_ e) (hidden e))))\n",
+            "(module pkg/defsite (edition 1) (export [times10]))\n(defun hidden (x) (* x 10))\n(defsyntax times10 () ((_ e) (hidden e)))\n",
         )
         .expect("write pkg/defsite.zio");
         let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
@@ -215,9 +213,9 @@ fn exported_macro_resolves_its_definition_site_private_fn() {
 #[test]
 fn defsite_reference_inside_depth1_unquote_beats_a_consumer_binding() {
     let source = "\
-(defn times10-helper [x] (* x 10))
+(defun times10-helper (x) (* x 10))
 (defsyntax times10q () ((_ e) (quasiquote (tag (unquote (times10-helper e))))))
-(flet ((times10-helper [x] (* x 1000))) (car (cdr (times10q 4))))";
+(flet ((times10-helper (x) (* x 1000))) (car (cdr (times10q 4))))";
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(face, source);
         assert_eq!(
@@ -236,9 +234,9 @@ fn defsite_reference_inside_depth1_unquote_beats_a_consumer_binding() {
 #[test]
 fn nested_backquote_inactive_unquote_stays_frozen_data() {
     let source = "\
-(defn times10-helper [x] (* x 10))
+(defun times10-helper (x) (* x 10))
 (defsyntax frozen () ((_ e) (quasiquote (outer (quasiquote (inner (unquote (times10-helper e))))))))
-(flet ((times10-helper [x] (* x 1000)))
+(flet ((times10-helper (x) (* x 1000)))
   (if (equal? (frozen 4)
               (quote (outer (quasiquote (inner (unquote (times10-helper 4)))))))
     1 0))";
@@ -311,7 +309,7 @@ fn binding_the_published_lane_key_is_refused_not_a_capture() {
     // answers 40 through the scoped route, on both faces the import
     // reaches.
     let stable = "(require [pkg/defsite :refer [times10]])\n\
-                  (flet ((hidden [x] (* x 1000))) (times10 4))";
+                  (flet ((hidden (x) (* x 1000))) (times10 4))";
     for (face, value) in [
         ("vm", root.run_vm("stable", stable)),
         ("ast", root.run_ast("stable", stable)),

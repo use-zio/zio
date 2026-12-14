@@ -8,7 +8,7 @@
 //!    名过滤（宏展开用被引模块的宏），运行面经 finish_shape 的 exclude
 //!    （不产生 import conflict）；
 //! ③ Shape 不改严格 Lisp-2：方言宏在头位照常展开，而局部值绑定作调用
-//!    头仍是 ADR-087 D1 类型化拒绝，`funcall` 才能调值槽函数；
+//!    头仍是 ADR-087 D1 类型化拒绝，`call` 才能调值槽函数；
 //! ④ `clj` / `scheme` 是 ADR-087 开放项——具名拒绝，绝不假成功。
 //!
 //! 面：AST（bootstrap::eval_source）与 VM（bytecode::compile_source +
@@ -34,20 +34,20 @@ const SHAPE_CL_SOURCE: &str = include_str!("../../../libs/zio/shape/cl.zio");
 /// 显式 :refer 的优先级对照物：与 Shape 同名（prog1）的方言宏，展开为
 /// 自求值的关键字——两面上「展开结果」都是可观察值，命中即证明被引
 /// 模块的宏赢了。
-const ALT_SOURCE: &str = r#"(defmacro prog1 [& forms] (list 'quote :alt-prog1))
-(export [prog1])
+const ALT_SOURCE: &str = r#"(module zio/test/alt (export [prog1]))
+(defmacro prog1 [& forms] (list 'quote :alt-prog1))
 "#;
 
 /// 非宏对照物：与 Shape 同名（prog1）的普通 fn，返回首参——显式导入的
 /// 非宏落地名同样认领 Shape（运行面 fallback 按名跳过、编译面按落地名
 /// 阻断 Shape 供给），头位照 Lisp-2 解析函数槽。
-const PLAINFN_SOURCE: &str = r#"(defn prog1 [a b] a)
-(export [prog1])
+const PLAINFN_SOURCE: &str = r#"(module zio/test/plainfn (export [prog1]))
+(defun prog1 (a b) a)
 "#;
 /// 第一个 spec 的对照物：与 prog1 无关的最小模块——`:refer []` 空认领
 /// 不落地任何名，第二个 spec 的显式认领照常结算。
-const ABSENT_SOURCE: &str = r#"(defn nowhere [] :nowhere)
-(export [nowhere])
+const ABSENT_SOURCE: &str = r#"(module zio/test/absent (export [nowhere]))
+(defun nowhere () :nowhere)
 "#;
 
 fn context() -> (EvalContext, Arc<BufferIoHost>) {
@@ -120,33 +120,55 @@ fn assert_faces_error(source: &str, needle: &str) {
     }
 }
 
-/// ①+③ 正面：声明 `(shape cl)` 的模块体里四个方言宏全部照 CL 语义展
-/// 开——prog1/prog2 返回被守卫表达式的值、ignore-errors 吞条件返回
-/// nil、dolist 逐元素走完返回 nil（nil 元素也走，这里元素是整数）。
+/// The declared Shape supplies all four macros with the same behavior on both faces.
 #[test]
 fn shape_module_expands_the_dialect_macros() {
-    let source = r#"(module zio/demo (edition 1) (shape cl)
-  (defn safe [] (ignore-errors (error "boom")))
-  [(prog1 :first :second)
-   (safe)
-   (prog2 :one :two)
-   (dolist [x [1 2 3]] x)])
+    let source = r#"(module zio/demo (edition 1) (shape cl))
+  (def hits [])
+  (def walked
+    (dolist [x (list 1 nil 3)] (set! hits (conj hits x))))
+  (def first-value (prog1 (do (set! hits (conj hits :first)) 1)
+                          (set! hits (conj hits :after-first))))
+  (def second-value (prog2 (set! hits (conj hits :before-second))
+                           (do (set! hits (conj hits :second)) 2)
+                           (set! hits (conj hits :after-second))))
+  [walked hits first-value second-value
+   (ignore-errors (error "boom"))
+   (ignore-errors (nth [1 2] 99))
+   (ignore-errors 1 2)]
 "#;
-    assert_faces_value(source, literal("[:first nil :two nil]"));
+    assert_faces_value(
+        source,
+        literal(
+            "[nil [1 nil 3 :first :after-first :before-second :second :after-second] 1 2 nil nil 2]",
+        ),
+    );
+}
+
+#[test]
+fn shape_dolist_rejects_malformed_bindings() {
+    assert_faces_error(
+        "(module zio/demo (edition 1) (shape cl))\n(dolist [x] 1)",
+        "no matching defsyntax clause",
+    );
 }
 
 /// ① 隔离：同一进程先定义声明 Shape 的模块，随后的未声明模块体里仍
 /// 看不到方言宏——Shape 绑定是模块导入，不是全局写入。
 #[test]
 fn module_without_the_shape_cannot_see_the_shape_macros() {
-    let source = r#"(module zio/shaped (edition 1) (shape cl)
-  (defn w [] (prog1 :first :second))
-  (w))
-(module zio/plain (edition 1)
-  (defn w [] (prog1 :first :second))
-  (w))
+    let shaped = r#"(module zio/shaped (edition 1) (shape cl))
+  (defun w () (prog1 :first :second))
+  (w)
 "#;
-    assert_faces_error(source, "prog1");
+    let plain = r#"(module zio/plain (edition 1))
+  (defun w () (prog1 :first :second))
+  (w)
+"#;
+    for (face, result) in eval_faces(shaped).into_iter().enumerate() {
+        result.unwrap_or_else(|e| panic!("face {face}: shaped module failed: {e}"));
+    }
+    assert_faces_error(plain, "prog1");
 }
 /// ②（前置守卫）alt 的 prog1 只经模块头进入目标模块：根 env 从未定义
 /// 或导入该名——裸头位 `(prog1 ...)` 在无任何 require 的脚本里必须报
@@ -168,11 +190,9 @@ fn the_root_env_never_defines_the_alt_macro() {
 /// 进入本模块——根 env 从未见过 prog1（前置守卫见上一用例）。
 #[test]
 fn explicit_refer_wins_over_the_shape_surface() {
-    let source = r#"(module zio/mixed (edition 1)
-  (shape cl)
-  (require [zio/test/alt :refer [prog1]])
-  (defn pick [] (prog1 :a :b))
-  (pick))
+    let source = r#"(module zio/mixed (edition 1) (shape cl) (require [zio/test/alt :refer [prog1]]))
+  (defun pick () (prog1 :a :b))
+  (pick)
 "#;
     assert_faces_value(source, literal(":alt-prog1"));
 }
@@ -182,11 +202,9 @@ fn explicit_refer_wins_over_the_shape_surface() {
 /// prog1（:first），而非 alt 的。
 #[test]
 fn excluded_refer_names_fall_back_to_the_shape() {
-    let source = r#"(module zio/minus (edition 1)
-  (shape cl)
-  (require [zio/test/alt :refer :all :exclude [prog1]])
-  (defn pick [] (prog1 :first :second))
-  (pick))
+    let source = r#"(module zio/minus (edition 1) (shape cl) (require [zio/test/alt :refer :all :exclude [prog1]]))
+  (defun pick () (prog1 :first :second))
+  (pick)
 "#;
     assert_faces_value(source, literal(":first"));
 }
@@ -197,11 +215,9 @@ fn excluded_refer_names_fall_back_to_the_shape() {
 /// 第二项的认领全部丢失）。
 #[test]
 fn second_spec_in_one_require_clause_claims_against_the_shape() {
-    let source = r#"(module zio/two-specs (edition 1)
-  (shape cl)
-  (require [zio/test/absent :refer []] [zio/test/alt :refer [prog1]])
-  (defn pick [] (prog1 :a :b))
-  (pick))
+    let source = r#"(module zio/two-specs (edition 1) (shape cl) (require [zio/test/absent :refer []] [zio/test/alt :refer [prog1]]))
+  (defun pick () (prog1 :a :b))
+  (pick)
 "#;
     assert_faces_value(source, literal(":alt-prog1"));
 }
@@ -214,42 +230,42 @@ fn second_spec_in_one_require_clause_claims_against_the_shape() {
 /// 回首参，绝不是 Shape 宏的 :first。
 #[test]
 fn explicit_non_macro_import_claims_against_the_shape() {
-    let source = r#"(module zio/plainwin (edition 1)
-  (shape cl)
-  (require [zio/test/plainfn :refer [prog1]])
-  (defn pick [] (prog1 :a :b))
-  (pick))
+    let source = r#"(module zio/plainwin (edition 1) (shape cl) (require [zio/test/plainfn :refer [prog1]]))
+  (defun pick () (prog1 :a :b))
+  (pick)
 "#;
     assert_faces_value(source, literal(":a"));
 }
 
 #[test]
 fn isolation_holds_regardless_of_load_order() {
-    let source = r#"(module zio/plain (edition 1)
-  (defn w [] (dolist [x [1 2 3]] x) :plain)
-  (w))
-(module zio/shaped (edition 1) (shape cl)
-  (defn w [] (dolist [x [1 2 3]] x) :shaped)
-  (w))
+    let plain = r#"(module zio/plain (edition 1))
+  (defun w () (dolist [x [1 2 3]] x) :plain)
+  (w)
 "#;
-    assert_faces_error(source, "dolist");
+    let shaped = r#"(module zio/shaped (edition 1) (shape cl))
+  (defun w () (dolist [x [1 2 3]] x) :shaped)
+  (w)
+"#;
+    assert_faces_error(plain, "dolist");
+    assert_faces_value(shaped, literal(":shaped"));
 }
 
-/// ③ Shape 不改严格 Lisp-2：Shape 模块体里值槽函数仍必须经 funcall
+/// ③ Shape 不改严格 Lisp-2：Shape 模块体里值槽函数仍必须经 `call`
 /// 调用，裸头位是 ADR-087 D1 的类型化拒绝——Shape 的宏出现在头位不改
 /// 变这条规则。
 #[test]
 fn shape_keeps_strict_lisp2_call_heads() {
-    let ok = r#"(module zio/l2 (edition 1) (shape cl)
-  (let [adder (fn [x] (+ x 1))]
-    (funcall adder 1)))
+    let ok = r#"(module zio/l2 (edition 1) (shape cl))
+  (let ((adder (fn (x) (+ x 1))))
+    (call adder 1))
 "#;
     assert_faces_value(ok, literal("2"));
-    let bare = r#"(module zio/l2 (edition 1) (shape cl)
-  (let [adder (fn [x] (+ x 1))]
-    (adder 1)))
+    let bare = r#"(module zio/l2 (edition 1) (shape cl))
+  (let ((adder (fn (x) (+ x 1))))
+    (adder 1))
 "#;
-    assert_faces_error(bare, "funcall");
+    assert_faces_error(bare, "call adder");
 }
 
 /// ④ `clj` / `scheme` 是 ADR-087 开放项：具名拒绝，不假成功——AST 面
@@ -269,10 +285,8 @@ fn unenabled_shapes_are_rejected_by_name() {
     }
 }
 
-/// 迁移后的消费形状：显式 require `zio/shape/cl`（脚本级 scope）与
-/// `(shape cl)` 等价可用——原 `(require :std.cl)` 消费者的落点。VM 面
-/// 的 require 是运行期操作，宏使用探针在 require 单元之后单独编译
-/// （与 cl_compat 合同的排布同一规则）。
+/// Scripts can also import the Shape as a standard module. The VM executes
+/// the require before compiling the unit that uses the macro.
 #[test]
 fn explicit_require_of_the_shape_module_still_works() {
     let (ctx, _io) = context();
@@ -305,13 +319,13 @@ fn explicit_require_of_the_shape_module_still_works() {
 /// 析，不在本用例范围（MacroDefsiteRepair 待 Main 裁决项）。
 #[test]
 fn consumer_flet_binding_must_not_capture_shape_macro_free_refs() {
-    let source = r#"(module zio/hyg (edition 1) (shape cl)
+    let source = r#"(module zio/hyg (edition 1) (shape cl))
   (def log [])
-  (defn probe []
-    (flet [(cl--bound? [i c] false)]
+  (defun probe ()
+    (flet [(cl--bound? (i c) false)]
       (dolist [x [1 2 3]] (set! log (conj log x))))
     log)
-  (probe))
+  (probe)
 "#;
     assert_faces_value(source, literal("[1 2 3]"));
 }

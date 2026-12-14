@@ -6,13 +6,13 @@
 
     zio.eval("(+ 1 2)")            # => "3"
     s = zio.Session()
-    s.eval("(defn f [x] (* x 2))") # 顶层定义跨 eval 保留
+    s.eval("(defun f (x) (* x 2))") # 顶层定义跨 eval 保留
     s.eval("(f 21)")               # => "42"
     s.eval_capture('(println "hi")7')  # {"value": "7", "output": ["hi"], "error": None}
 
 线程模型：Session 只能在创建它的线程上使用（内部状态非 Send）；
 跨线程请把源码交给会话所在的线程驱动。会话零能力 fail-closed：
-无文件、无网络、无 stdin，require 只认内联 (module ...) 形式。
+无文件、无网络、无 stdin；没有装载面，因此也没有模块（module 头不可用）。
 """
 
 from typing import Any
@@ -31,7 +31,7 @@ def eval(source: str) -> str:
 class Session:
     """持久求值会话：单一 EvalContext 贯穿生命周期。
 
-    defn / defvar 等顶层定义跨 eval 保留；reset() 丢弃全部状态。
+    defun / defvar 等顶层定义跨 eval 保留；reset() 丢弃全部状态。
     unsendable——跨线程使用会被 pyo3 拒绝。
     """
 

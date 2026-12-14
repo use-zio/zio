@@ -190,8 +190,8 @@ fn apply_spreads_a_dotted_argument_list() {
 
 #[test]
 fn mapcar_is_the_cl_spelling_of_map() {
-    all_faces_display("(mapcar (fn [x] (* x x)) '(1 2 3))", "(1 4 9)");
-    all_faces_display("(map (fn [x] (* x x)) '(1 2 3))", "(1 4 9)");
+    all_faces_display("(mapcar (fn (x) (* x x)) '(1 2 3))", "(1 4 9)");
+    all_faces_display("(map (fn (x) (* x x)) '(1 2 3))", "(1 4 9)");
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn pairs_are_hashable_keys() {
     // The spine handle is the identity, so a pair works as a map key
     // and comes back structurally equal.
     all_faces_display(
-        "(let [m (hash-map (cons 1 2) :found)] (get m (cons 1 2)))",
+        "(let ((m (hash-map (cons 1 2) :found))) (get m (cons 1 2)))",
         ":found",
     );
 }

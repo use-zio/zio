@@ -14,6 +14,8 @@
 ;; non-count aggregates expand into (error ...) calls that raise at
 ;; runtime; expansion-time rejection is Planned, not current behavior.
 
+(module std/pipeline (export [pipeline]))
+
 ;; `pipeline` — 将流水线阶段宏展开为对 src 的嵌套 filter/map/count 调用。
 ;;
 ;; 支持的阶段：(filter pred)、(map f)、(aggregate count)、
@@ -27,9 +29,9 @@
 ;;     (aggregate count)
 ;;     (emit printer))
 (defmacro pipeline [src & stages]
-  (reduce (fn [acc stage]
-            (let* [op (car stage)
-                   arg (car (cdr stage))]
+  (reduce (fn (acc stage)
+            (let* ((op (car stage))
+                   (arg (car (cdr stage))))
               (cond
                 ((= op 'filter) (list 'filter arg acc))
                 ((= op 'map) (list 'map arg acc))

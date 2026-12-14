@@ -9,26 +9,22 @@
 
 * 概念
 
-模块把绑定装进命名的围栏：=module= 在新作用域里定义绑定，=:export= 声明哪些名字出墙；=require= 导入公开名，alias 是关键字到值的映射。模块内的可变绑定仍在词法规则下运作——导出的名字是活的，重注册立即可见。
+模块把绑定装进命名的围栏：可导入文件的第一形式是唯一模块头 =(module 路径 (export [...]))=，其后同级顶层 form 是模块体；名字默认私有，只有头部 export 的自有绑定对外可见。=require= 导入公开名：=:refer= 落裸名、=:as= 建限定前缀。模块内的可变绑定仍在词法规则下运作——导出的名字是活的。
 
-预期 stdout：
-#+ZIO_TEST: stdout
-#+BEGIN_SRC zio
-(module :demo.wallet :export [balance deposit]
-  (def balance 0)
-  (defun deposit [x] (set! balance (+ balance x))))
-(require :demo.wallet :as wallet)
-(println (demo.wallet/deposit 5))
-(println demo.wallet/balance)
-(println (funcall (get wallet :deposit) 10))
-(println demo.wallet/balance)
+多文件示例：模块文件（静态展示，不单独执行）。
+#+ZIO_TEST: skip host 多文件模块示例：模块文件由文件宿主装载，站点静态展示
+#+BEGIN_SRC zio :eval never
+(module demo/wallet (export [balance deposit]))
+(def balance 0)
+(defun deposit (x) (set! balance (+ balance x)))
 #+END_SRC
-#+RESULTS:
-#+BEGIN_SRC text
-5
-5
-15
-15
+
+另一个独立脚本装载并使用它（多文件示例，静态展示）。
+#+ZIO_TEST: skip host 多文件模块示例：消费脚本需从授权根 require 模块文件
+#+BEGIN_SRC zio :eval never
+(require [demo/wallet :as wallet])
+(println (wallet/deposit 5))   ; => 5
+(println wallet/balance)       ; => 5
 #+END_SRC
 
 =deposit= 通过 =set!= 更新模块作用域里的 =balance=；模块外的代码只能经导出面触碰它——共享状态进了围栏。能力是另一条边：程序能碰什么（文件、网络、进程）由启动器授权，运行期不可扩大。=(language-capabilities)= 报告当前 runtime 的能力声明面；映射的打印顺序不是语言保证，示例只抽取固定字段：

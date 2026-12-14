@@ -48,7 +48,7 @@ static FUTURE_CALL_META: NativeMetadata = NativeMetadata {
 （wasm 单线程、AST/meta 面）降级为急切求值：f 在当前线程上立即求值，
 求值错误直接作为本次调用的错误抛出（不会被吞成 nil）。参数必须是函数。
 
-  (future-call (fn [] 42))
+  (future-call (fn () 42))
   ;; => #<future>（deref 得 42）",
     category: "concurrency",
 };
@@ -84,7 +84,7 @@ static DEREF_META: NativeMetadata = NativeMetadata {
 park 行口径挂起该纤程直至交付（取消则报取消）；未交付的 promise 没有
 归属纤程可等，deref 报错而不阻塞。非 future 参数按类型拒绝。
 
-  (deref (future-call (fn [] 42)))
+  (deref (future-call (fn () 42)))
   ;; => 42",
     category: "concurrency",
 };

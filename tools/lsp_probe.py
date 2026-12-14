@@ -83,7 +83,7 @@ def read(timeout=8.0):
 
 
 source = (
-    "(defn 计算 [x] (* x 2))\r\n"
+    "(defun 计算 (x) (* x 2))\r\n"
     "(def helper 1)\r\n"
     "(println \"🌍 emoji\")\r\n"
     "(println (计算 helper))\r\n"
@@ -139,7 +139,7 @@ check("document was not executed", not os.path.exists(canary),
       "canary file exists" if os.path.exists(canary) else "")
 
 # Formatting: the document above is not formatted (double space after
-# `defn`, CRLF line endings), so the server answers one whole-document
+# `defun`, CRLF line endings), so the server answers one whole-document
 # edit whose text is the formatter's output. An edit back for the same
 # bytes would prove nothing.
 send({"jsonrpc": "2.0", "id": 6, "method": "textDocument/formatting",
@@ -156,7 +156,7 @@ edits = answers.get(6) or []
 check("formatting produced an edit", len(edits) == 1,
       f"{len(edits)} edits")
 formatted = (edits[0].get("newText") if edits else "") or ""
-check("formatted text is canonical", "(defn 计算 [x] (* x 2))" in formatted,
+check("formatted text is canonical", "(defun 计算 (x) (* x 2))" in formatted,
       repr(formatted.splitlines()[:1]))
 check("formatting spans the whole document",
       bool(edits) and edits[0]["range"]["start"] == {"line": 0, "character": 0},

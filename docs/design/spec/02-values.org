@@ -85,18 +85,23 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
   往返）。已满足往返的类型：数（Rational a/b、Complex #c(a b)、非有限浮点
   =#f(inf)= 系）、keyword、
   list（含点尾 =(a . t)=）、vector =[...]=、map ={k v ...}=（键值对以单个
-  空格分隔——旧 =", "= 分隔已被修正为读语法兼容）、字符 =#\x=、布尔与 nil。
+  空格分隔——旧 =", "= 分隔已被修正为读语法兼容）、set =#(...)=（ADR-097
+  目标合同；*切换前* set 打印为 =#{...}=，该拼法在目标合同里已让位给具名
+  对象构造读法）、字符 =#\x=、布尔与 nil。
+  *vector 的唯一读法是 =[...]=*：旧 =#(...)= vector 拼法在 ADR-097 目标合同
+  里清退（=#(= 改读作 set），不作兼容猜测。
   非有限浮点打印为 =#f(inf)=/=#f(-inf)=/=#f(nan)=/=#f(-nan)= dispatch 读法
   并严格往返（[[../adrs.org][ADR-070]]，2026-11-28 落地：reader 接受该
   dispatch 形式，wire/image 序列化携带同形态）；有限浮点仍用 Rust ={f}=
   格式（其记法定稿另行小 ADR）。*已知偏差*：函数、宏、条件、包、对象、
   buffer、future、channel、continuation 打印为 =#<...>= 不可读形式（无读者
-  语法，属实现自由）。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/value.rs:916-1005（Display 全量）、:959-973（map 单空格与读语法注释）
+  语法，属实现自由）。*具名对象实例的打印↔重读不承诺*（ADR-097：实例身份
+  不由打印形态承载）。
+- 适用：core（ADR-097 目标合同；切换前为现行合同）
+- 实现锚点：langs/core/src/value.rs:916-1005（Display 全量）、:959-973（map 单空格与读语法注释）；langs/core/src/value.rs:1405-1418（Set 打印，切换前为 =#{...}=）
 - 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip（原子往返）；numeric_tower_contract.rs::division_is_exact（3/2 显示）；nonfinite_float_contract.rs（ADR-070 往返 + wire/image 全链）
 - 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（打印形态 =[1 2]=）、tests/conformance/03-numbers/001-exact-division.zio（=7/2=）
-- 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；[[../adrs.org][ADR-070]]（OPEN-VAL-A/NUM-A 判词：非有限浮点 dispatch 读法）
+- 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；[[../adrs.org][ADR-070]]（OPEN-VAL-A/NUM-A 判词：非有限浮点 dispatch 读法）；[[../adrs.org::#adr-097][ADR-097]]
 
 * 等价谓词族
 

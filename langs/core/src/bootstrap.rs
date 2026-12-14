@@ -155,6 +155,14 @@ pub struct LoadProfile {
     /// assembled one. Present arms the package-aware require loader;
     /// absent keeps the legacy name-based resolution.
     packages: Option<std::rc::Rc<crate::module::PackageGraph>>,
+    /// ADR-087 D4.3/D6: the HOST's foreign-module loader slot, shared
+    /// with every module load this profile performs. The host arms it
+    /// explicitly (`--grant js`, a Python grant); a module load that
+    /// does not see the same handle would refuse a header's foreign
+    /// require the host itself is entitled to resolve. The slot is
+    /// shared, never copied: an unarmed run stays unarmed, so a foreign
+    /// require without a grant still refuses by name.
+    foreign_loader: crate::context::ForeignLoaderSlot,
 }
 
 impl LoadProfile {
@@ -167,6 +175,7 @@ impl LoadProfile {
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
             compiler_env: None,
             packages: None,
+            foreign_loader: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
     }
 
@@ -199,11 +208,21 @@ impl LoadProfile {
         self.packages.as_ref()
     }
 
+    /// Share the host's foreign-module loader slot with every module
+    /// load this profile performs (ADR-087 D4.3/D6). The slot is
+    /// shared, not copied: a loader the host arms later is visible to
+    /// a module load's header require, and an unarmed slot stays
+    /// unarmed.
+    pub(crate) fn with_foreign_loader(mut self, loader: crate::context::ForeignLoaderSlot) -> Self {
+        self.foreign_loader = loader;
+        self
+    }
+
     /// The child context every load builds: shared modules table,
     /// compiler env, SourceMap and IoHost, plus the package-aware
     /// loader when this profile carries a package graph.
     fn load_context(&self, module_env: Gc<Env>, path: &Path) -> EvalContext {
-        let ctx = EvalContext::with_shared_modules_and_compiler(
+        let mut ctx = EvalContext::with_shared_modules_and_compiler(
             module_env,
             self.loader(),
             Arc::clone(&self.io),
@@ -214,13 +233,17 @@ impl LoadProfile {
         if self.packages.is_some() {
             ctx.set_path_loader(self.path_loader());
         }
+        // The module load inherits the host's foreign-module loader
+        // slot: the host's grant is what makes a header's foreign
+        // require resolvable, and the load must not lose it.
+        ctx.foreign_loader = self.foreign_loader.clone();
         *ctx.source_dir.borrow_mut() = path.parent().map(|dir| dir.to_path_buf());
         ctx.module_file.set(true);
         ctx
     }
 
     /// Load a module by segmented name through the granted roots —
-    /// the legacy resolution path, shared by the name loader and the
+    /// the name resolution path, shared by the name loader and the
     /// package loader's `Plain` fallback.
     fn load_by_name(&self, mod_name: &[String], parent_env: &Gc<Env>) -> Result<Module, EvalError> {
         let name_str = mod_name.join(".");
@@ -229,47 +252,11 @@ impl LoadProfile {
         }
         let path = self.roots.resolve_with_io(&name_str, self.io.as_ref())?;
         self.modules.borrow_mut().begin_loading(&path)?;
-        let result = (|| {
-            let source = self.io.read_file(&path.to_string_lossy())?;
-            let module_env = Gc::new(Env::new(Some(parent_env.clone())));
-            let ctx = self.load_context(module_env.clone(), &path);
-            ctx.push_module_exports();
-            let evaluation = if self.meta_scope.get() != 0 {
-                crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
-            } else {
-                crate::bytecode::run_source(&ctx, &path.to_string_lossy(), &source)
-            };
-            let exports = ctx.take_module_exports();
-            evaluation?;
-            // FIX-MOD-1: the file may have defined itself through the
-            // wrapped `(module :name :export [...] …)` form. That path
-            // already registered the real module into the shared table
-            // during evaluation (own child env owning the exported
-            // bindings + merged export surface). Reuse it instead of
-            // replacing it with the synthetic module below, whose
-            // surface only knows top-level `(export …)` calls and
-            // whose env is the file env — neither matches the wrapped
-            // form's owned bindings. (Stray loader-frame exports from
-            // outside the wrapper are dropped: they would fail
-            // `validate_exports` here anyway, since the file env does
-            // not own the module's bindings.)
-            if let Some(module) = self.modules.borrow().find(mod_name).cloned() {
-                return Ok(module);
-            }
-            let module = Module {
-                name: mod_name.to_vec(),
-                env: module_env,
-                exports,
-                source: ctx.source_map.get_latest_id(&path.to_string_lossy()),
-                doc: std::cell::RefCell::new(None),
-            };
-            module.validate_exports()?;
-            Ok(module)
-        })();
+        let result = self.load_module_file(mod_name, &path, parent_env);
         self.modules.borrow_mut().end_loading(&path);
-        if let Ok(module) = &result {
-            self.modules.borrow_mut().register(module.clone());
-        }
+        // The file's own header registered the module under this name
+        // during the load; publishing it again here would re-enter the
+        // same-name gate for no reason.
         result
     }
 
@@ -284,64 +271,98 @@ impl LoadProfile {
         parent_env: &Gc<Env>,
     ) -> Result<Module, EvalError> {
         let path = resolved.file.clone();
+        let written = crate::module::module_path_segments(&resolved.identity.path);
         self.modules.borrow_mut().begin_loading(&path)?;
-        let result = (|| {
-            let source = self.io.read_file(&path.to_string_lossy())?;
-            let module_env = Gc::new(Env::new(Some(parent_env.clone())));
-            let ctx = self.load_context(module_env.clone(), &path);
-            ctx.push_module_exports();
-            let evaluation = if self.meta_scope.get() != 0 {
-                crate::interpreter::eval_source(&ctx, &path.to_string_lossy(), &source)
-            } else {
-                crate::bytecode::run_source(&ctx, &path.to_string_lossy(), &source)
-            };
-            let exports = ctx.take_module_exports();
-            evaluation?;
-            // The file's own `(module …)` form registers under its
-            // written (unversioned) name with an env owned by the file.
-            // Reuse that module under the resolved display name so pack
-            // majors never share a table entry; a same-display entry
-            // (cache race across scopes) wins as-is.
-            let written = crate::module::module_path_segments(&resolved.identity.path);
-            let registered = self
-                .modules
-                .borrow()
-                .find(&written)
-                .cloned()
-                .filter(|module| {
-                    crate::gc::ptr_eq(&module.env, &module_env)
-                        || module
-                            .env
-                            .parent()
-                            .is_some_and(|parent| crate::gc::ptr_eq(&parent, &module_env))
-                })
-                .map(|mut module| {
-                    module.name = resolved.display.clone();
-                    module
-                });
-            if let Some(module) = registered {
-                return Ok(module);
-            }
-            if let Some(module) = self.modules.borrow().find(&resolved.display).cloned() {
-                return Ok(module);
-            }
-            let module = Module {
-                name: resolved.display.clone(),
-                env: module_env,
-                exports,
-                source: ctx.source_map.get_latest_id(&path.to_string_lossy()),
-                doc: std::cell::RefCell::new(None),
-            };
-            module.validate_exports()?;
-            Ok(module)
-        })();
+        let result = self
+            .load_module_file(&written, &path, parent_env)
+            .map(|mut module| {
+                // Pack majors never share a table entry: the resolved
+                // display name is the registered one.
+                module.name = resolved.display.clone();
+                module
+            });
         self.modules.borrow_mut().end_loading(&path);
         if let Ok(module) = &result {
             let mut table = self.modules.borrow_mut();
+            // The transient written-name entry the header registered is
+            // NOT published: a plain require could otherwise resolve it
+            // back to this major (or clobber the other major's entry).
+            // Only the resolved display name and the identity tuple
+            // survive the load.
+            table.remove(&written);
             table.register_identity(resolved.identity.clone(), &module.name);
             table.register_with_identity(module.clone(), Some(&resolved.identity));
         }
         result
+    }
+
+    /// ADR-098: load one module file under the file contract.
+    ///
+    /// The file must start with the unique literal module header, the
+    /// header must name the module it is loaded as (路径即路径), and the
+    /// body must not declare modules or exports. All of it is checked
+    /// BEFORE the body runs. A headerless file is a script — it is
+    /// never an importable module, and `load` does not change that.
+    fn load_module_file(
+        &self,
+        expected: &[String],
+        path: &std::path::Path,
+        parent_env: &Gc<Env>,
+    ) -> Result<Module, EvalError> {
+        let label = path.to_string_lossy().to_string();
+        let source = self.io.read_file(&label)?;
+        let forms = crate::reader::reader::read_program(&source)
+            .map_err(|error| error.into_eval(&label))?;
+        let unit = crate::module::scan_source_unit(&forms)?;
+        let Some(declaration) = unit.module else {
+            return Err(EvalError::custom(format!(
+                "{label}: not an importable module — a module file starts with the unique literal module header (ADR-098)"
+            )));
+        };
+        if declaration.segments != expected {
+            return Err(EvalError::custom(format!(
+                "{label}: module header declares {} but the file is loaded as {} (ADR-098 路径即路径)",
+                declaration.path,
+                expected.join("/")
+            )));
+        }
+        // ADR-098 决定 3: the module sees the prelude, its explicit
+        // requires and its own definitions — never the requiring
+        // scope's private bindings.
+        let module_env = Gc::new(Env::new(Some(Self::prelude_root(parent_env.clone()))));
+        let ctx = self.load_context(module_env, path);
+        let evaluation = if self.meta_scope.get() != 0 {
+            crate::interpreter::eval_source(&ctx, &label, &source)
+        } else {
+            crate::bytecode::run_source(&ctx, &label, &source)
+        };
+        evaluation?;
+        // The file's own header registers the module under its declared
+        // name; under the file contract that record IS the module. The
+        // record keeps the SourceId THIS load's context registered for
+        // the file — the original text a frozen image keeps for doc
+        // queries. Never a re-read, never a fresh registration.
+        let source_id = ctx.source_map.get_latest_id(&label);
+        let mut table = self.modules.borrow_mut();
+        let module = table.find_mut(&declaration.segments).ok_or_else(|| {
+            EvalError::custom(format!(
+                "{label}: module {} did not register; its header must be the file's first form (ADR-098)",
+                declaration.path
+            ))
+        })?;
+        if module.source.is_none() {
+            module.source = source_id;
+        }
+        Ok(module.clone())
+    }
+
+    /// The prelude tier a module env hangs under: the outermost env of
+    /// the requiring chain (ADR-098 决定 3).
+    fn prelude_root(mut env: Gc<Env>) -> Gc<Env> {
+        while let Some(parent) = env.parent() {
+            env = parent;
+        }
+        env
     }
 
     /// Build the package-aware `require` loader for this profile
@@ -549,9 +570,7 @@ fn bootstrap_source_in_kind(
     stdlib: bool,
 ) -> Result<(), EvalError> {
     let forms = parse_source_kind(ctx, name, source, stdlib)?;
-    for sexp in forms {
-        crate::eval::eval_in_env(&sexp, ctx, env)?;
-    }
+    crate::eval::eval_source_unit(ctx, name, &forms, env)?;
     Ok(())
 }
 
@@ -616,7 +635,13 @@ fn language_context_full(
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
     let mut profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
-        .with_compiler_env(ctx.compiler_env.clone());
+        .with_compiler_env(ctx.compiler_env.clone())
+        // The profile's module loads share the CONTEXT's foreign-loader
+        // slot, so a loader the host arms after the context exists
+        // (`--grant js`, a Python grant) is visible to a module load's
+        // header require. An unarmed slot stays unarmed — the refusal
+        // without a grant is unchanged.
+        .with_foreign_loader(ctx.foreign_loader.clone());
     if let Some(graph) = graph {
         profile = profile.with_package_graph(graph);
     }
@@ -651,11 +676,7 @@ fn language_context_full(
 /// bootstrap itself and for reference tests that pin language behavior.
 pub fn eval_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
     let forms = parse_source(ctx, name, source)?;
-    let mut last = Value::Nil;
-    for sexp in forms {
-        last = crate::eval::eval_in_context(&sexp, ctx)?;
-    }
-    Ok(last)
+    crate::eval::eval_source_unit(ctx, name, &forms, ctx.env())
 }
 
 /// Parse `source` into forms without evaluating, registering the source.

@@ -34,7 +34,7 @@ fn items(out: &Value) -> im::Vector<Value> {
 }
 
 const PRELUDE: &str = r#"(def trace [])
-   (def note (fn [x] (set! trace (conj trace x)) nil))"#;
+   (def note (fn (x) (set! trace (conj trace x)) nil))"#;
 
 /// `:once` × `:allow` — the unwind-protect cell: the exit hook discharges
 /// at most once per shared release token. The escape released nothing (the
@@ -51,10 +51,10 @@ fn once_extent_discharges_after_exactly_once_across_reentry() {
              (def k nil)
              (def stage 0)
              (def r (%with-extent {{:cleanup :once :reentry :allow
-                                    :after (fn [] (funcall note :exit))}}
-                    (do (call-cc (fn [c] (set! k c))) (funcall note :body-end) :first)))
+                                    :after (fn () (call note :exit))}}
+                    (do (call-cc (fn (c) (set! k c))) (call note :body-end) :first)))
              (set! stage (+ stage 1))
-             (if (= stage 1) (funcall k :reentry) nil)
+             (if (= stage 1) (call k :reentry) nil)
              [trace r])"#
         ),
     );
@@ -84,10 +84,10 @@ fn each_exit_extent_replays_entry_hook_on_reentry() {
             r#"(do {PRELUDE}
              (def saved nil)
              (def r (%with-extent {{:cleanup :each-exit :reentry :allow
-                                    :before (fn [] (funcall note :enter))
-                                    :after (fn [] (funcall note :exit))}}
-                    (call-cc (fn [c] (do (set! saved c) :body)))))
-             (if (= r :body) (funcall saved :resumed) nil)
+                                    :before (fn () (call note :enter))
+                                    :after (fn () (call note :exit))}}
+                    (call-cc (fn (c) (do (set! saved c) :body)))))
+             (if (= r :body) (call saved :resumed) nil)
              trace)"#
         ),
     );
@@ -118,10 +118,10 @@ fn deny_extent_refuses_reentry_after_release() {
             r#"(do {PRELUDE}
              (def k nil)
              (def r (%with-extent {{:cleanup :once :reentry :deny
-                                    :after (fn [] (funcall note :release))}}
-                    (do (call-cc (fn [c] (set! k c))) (funcall note :body-end))))
+                                    :after (fn () (call note :release))}}
+                    (do (call-cc (fn (c) (set! k c))) (call note :body-end))))
              (def outcome
-               (try (do (funcall k :reentry) :resumed)
+               (try (do (call k :reentry) :resumed)
                  (catch continuation-reentered-released-resource e (get e :type))))
              [trace outcome])"#
         ),
@@ -157,11 +157,11 @@ fn deny_extent_lets_the_owner_continue_while_unreleased() {
              (def k nil)
              (def stage 0)
              (def r (%with-extent {{:cleanup :once :reentry :deny
-                                    :after (fn [] (funcall note :release))}}
-                    (do (call-cc (fn [c] (do (set! k c) :captured)))
+                                    :after (fn () (call note :release))}}
+                    (do (call-cc (fn (c) (do (set! k c) :captured)))
                         (set! stage (+ stage 1))
-                        (if (= stage 1) (funcall k :reentry) nil)
-                        (funcall note :body-end)
+                        (if (= stage 1) (call k :reentry) nil)
+                        (call note :body-end)
                         :done)))
              [trace r stage])"#
         ),
@@ -191,8 +191,8 @@ fn invalid_extent_option_combination_is_refused_before_install() {
             r#"(do {PRELUDE}
              (def outcome
                (try (%with-extent {{:cleanup :each-exit :reentry :deny
-                                    :after (fn [] (funcall note :exit))}}
-                      (funcall note :body))
+                                    :after (fn () (call note :exit))}}
+                      (call note :body))
                  (catch invalid-extent-option-combination e (get e :type))))
              [trace outcome])"#
         ),
@@ -219,7 +219,7 @@ fn ast_surface_rejects_with_extent() {
     let r = zio_core::interpreter::eval_source(
         &ctx,
         "ast.zio",
-        "(%with-extent {:cleanup :once :after (fn [] nil)} :body)",
+        "(%with-extent {:cleanup :once :after (fn () nil)} :body)",
     );
     assert!(
         r.is_err(),
@@ -235,10 +235,10 @@ fn wire_roundtrip_preserves_extents() {
     use zio_core::{bootstrap, bytecode};
 
     let src = r#"(def trace [])
-                  (def note (fn [x] (set! trace (conj trace x)) nil))
+                  (def note (fn (x) (set! trace (conj trace x)) nil))
                   (def r (%with-extent {:cleanup :once :reentry :deny
-                                        :after (fn [] (funcall note :release))}
-                           (do (funcall note :body) :body)))
+                                        :after (fn () (call note :release))}
+                           (do (call note :body) :body)))
                   [trace r]"#;
     let io = std::sync::Arc::new(zio_core::io::BufferIoHost::default());
     let ctx = bootstrap::language_context_with_io(bootstrap::ModuleRoots::empty(), io)
@@ -272,10 +272,10 @@ fn wire_loaded_extent_keeps_the_deny_refusal() {
                   (def outcome nil)
                   (def first-pass
                     (%with-extent {:cleanup :once :reentry :deny
-                                   :after (fn [] (set! outcome :released))}
-                      (do (call-cc (fn [c] (set! k c))) :body)))
+                                   :after (fn () (set! outcome :released))}
+                      (do (call-cc (fn (c) (set! k c))) :body)))
                   (def refused
-                    (try (do (funcall k :reentry) :resumed)
+                    (try (do (call k :reentry) :resumed)
                       (catch continuation-reentered-released-resource e :refused)))
                   [first-pass outcome refused]"#;
     let io = std::sync::Arc::new(zio_core::io::BufferIoHost::default());
@@ -304,9 +304,9 @@ fn uncaught_deny_refusal_surfaces_typed() {
         r#"(do
              (def k nil)
              (def r (%with-extent {:cleanup :once :reentry :deny
-                                   :after (fn [] nil)}
-                    (do (call-cc (fn [c] (set! k c))) :body)))
-             (funcall k :reentry))"#,
+                                   :after (fn () nil)}
+                    (do (call-cc (fn (c) (set! k c))) :body)))
+             (call k :reentry))"#,
     );
     let error = r.error.expect("re-entry after release must be refused");
     assert!(
@@ -331,10 +331,10 @@ fn park_wake_runs_no_extent_hook_and_the_real_exit_still_releases_once() {
             r#"(do {PRELUDE}
              (def sched (scheduler-new))
              (def r nil)
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (set! r (%with-extent {{:cleanup :once :reentry :allow
-                                       :after (fn [] (funcall note :exit))}}
-                        (do (perform 'sleep 1) (funcall note :resumed) :done)))))
+                                       :after (fn () (call note :exit))}}
+                        (do (perform 'sleep 1) (call note :resumed) :done)))))
              (scheduler-run! sched)
              [trace r])"#
         ),
@@ -364,14 +364,14 @@ fn cancellation_releases_the_extent_exactly_once() {
             r#"(do {PRELUDE}
              (def sched (scheduler-new))
              (def scope (scope-new sched 0))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (scope-enter! sched scope)
                (%with-extent {{:cleanup :once :reentry :allow
-                               :after (fn [] (funcall note :exit))}}
-                  (do (funcall note :body) (perform 'yield) (funcall note :never)))))
-             (scheduler-spawn! sched (fn []
+                               :after (fn () (call note :exit))}}
+                  (do (call note :body) (perform 'yield) (call note :never)))))
+             (scheduler-spawn! sched (fn ()
                (scope-cancel! sched scope)
-               (funcall note :canceler)))
+               (call note :canceler)))
              (scheduler-run! sched)
              trace)"#
         ),
@@ -399,8 +399,8 @@ fn body_exception_still_releases_the_extent_once() {
             r#"(do {PRELUDE}
              (def outcome
                (try (%with-extent {{:cleanup :once :reentry :allow
-                                    :after (fn [] (funcall note :exit))}}
-                      (do (funcall note :body) (error "boom")))
+                                    :after (fn () (call note :exit))}}
+                      (do (call note :body) (error "boom")))
                  (catch any e :caught)))
              [trace outcome])"#
         ),
@@ -431,11 +431,11 @@ fn failing_after_hook_leaves_the_extent_released() {
              (def k nil)
              (def outcome
                (try (%with-extent {{:cleanup :once :reentry :deny
-                                    :after (fn [] (error "hook-failed"))}}
-                      (do (call-cc (fn [c] (set! k c))) (funcall note :body) :body-value))
+                                    :after (fn () (error "hook-failed"))}}
+                      (do (call-cc (fn (c) (set! k c))) (call note :body) :body-value))
                  (catch any e :caught)))
              (def reentry
-               (try (do (funcall k :again) :resumed)
+               (try (do (call k :again) :resumed)
                  (catch continuation-reentered-released-resource e :refused)))
              [trace outcome reentry])"#
         ),
@@ -468,7 +468,7 @@ fn declined_effect_clause_still_settles_the_slice_extent() {
         &format!(
             r#"(do {PRELUDE}
              (def r (handle (%with-extent {{:cleanup :once :reentry :allow
-                                            :after (fn [] (funcall note :exit))}}
+                                            :after (fn () (call note :exit))}}
                              (perform 'boom))
                        ('boom () :declined)))
              [trace r])"#
@@ -497,8 +497,8 @@ fn second_effect_resume_of_a_released_deny_extent_is_refused() {
         &format!(
             r#"(do {PRELUDE}
              (def r (handle (%with-extent {{:cleanup :once :reentry :deny
-                                            :after (fn [] (funcall note :exit))}}
-                             (do (funcall note :body) (perform 'op) :slice-done))
+                                            :after (fn () (call note :exit))}}
+                             (do (call note :body) (perform 'op) :slice-done))
                        ('op ()
                          (do (resume :first)
                            (try (resume :second)
@@ -539,15 +539,15 @@ fn cross_fiber_remount_of_a_live_deny_extent_is_refused() {
              (def k nil)
              (def hijack nil)
              (def out nil)
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (set! out (%with-extent {{:cleanup :once :reentry :deny
-                                         :after (fn [] (funcall note :exit))}}
-                          (do (call-cc (fn [c] (set! k c)))
+                                         :after (fn () (call note :exit))}}
+                          (do (call-cc (fn (c) (set! k c)))
                               (perform 'sleep 1)
                               :a-done)))))
-             (scheduler-spawn! sched (fn []
+             (scheduler-spawn! sched (fn ()
                (set! hijack
-                 (try (funcall k :hijack)
+                 (try (call k :hijack)
                    (catch continuation-reentered-released-resource e :refused-foreign)))))
              (scheduler-run! sched)
              [trace out hijack])"#
@@ -581,9 +581,9 @@ fn nil_after_extent_exits_cleanly_but_legacy_dynamic_wind_keeps_its_error() {
         &format!(
             r#"(do {PRELUDE}
              (def r (%with-extent {{:cleanup :once :reentry :allow}}
-                      (do (funcall note :body) :value)))
+                      (do (call note :body) :value)))
              (def legacy
-               (try (dynamic-wind nil (fn [] :inner) nil)
+               (try (dynamic-wind nil (fn () :inner) nil)
                  (catch any e :nil-thunk-refused)))
              [trace r legacy])"#
         ),
@@ -631,7 +631,7 @@ fn compile_refusal(src: &str) -> EvalError {
 /// a span that locates the form — not a fresh-process panic.
 #[test]
 fn unknown_option_is_a_located_refusal_not_a_panic() {
-    let error = compile_refusal("(%with-extent {:on-exit (fn [] nil)} :body)");
+    let error = compile_refusal("(%with-extent {:on-exit (fn () nil)} :body)");
     let message = error.to_string();
     assert!(
         message.contains("unknown %with-extent option :on-exit"),
@@ -655,7 +655,7 @@ fn unknown_option_is_a_located_refusal_not_a_panic() {
 /// A non-keyword option key is refused before the vocabulary check.
 #[test]
 fn non_keyword_option_key_is_refused() {
-    let error = compile_refusal("(%with-extent {\"on-exit\" (fn [] nil)} :body)");
+    let error = compile_refusal("(%with-extent {\"on-exit\" (fn () nil)} :body)");
     let message = error.to_string();
     assert!(
         message.contains("option keys must be keywords"),
@@ -700,7 +700,7 @@ fn full_legal_combination_compiles_and_runs() {
         &ctx,
         "extent-legal.zio",
         "(%with-extent {:cleanup :each-exit :reentry :allow
-                        :before (fn [] nil) :after (fn [] nil)}
+                        :before (fn () nil) :after (fn () nil)}
            :ran)",
     )
     .expect("the full legal combination must compile and run");

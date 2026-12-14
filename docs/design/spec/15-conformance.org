@@ -5,8 +5,8 @@
 * 本章范围
 
 本章规定语言规范的一致性套件：用例放哪、怎么写、怎么跑、三面一致性
-现状到哪一步。runner 本体在仓库
-=langs/cli/tests/conformance_contract.rs=；本章冻结其*现行*合同。
+现状到哪一步，以及稳定性与 Edition 相关用例的义务（R-CONF-06）。runner 本体在
+仓库 =langs/cli/tests/conformance_contract.rs=；本章冻结其*现行*合同。
 
 * 组织
 
@@ -74,7 +74,7 @@
 
 - 级别：必须
 - 正文：①*必须实跑核对*：每个用例写盘后先经
-  =target/release/zio-cli <case>= 实跑，输出与期望吻合才登记
+  =target/release/zio <case>= 实跑，输出与期望吻合才登记
   manifest——凭推断登记的期望值一律是伪造。②顺序不稳定的集合*不
   直接断言*：map/set 的遍历顺序未定义（[[12-stdlib.org][R-LIB-03]]
   ），涉及时先数值化或 =sort= 再断言。③*先红后绿*：修缺陷时先写
@@ -95,7 +95,7 @@
 - 级别：应当
 - 正文：新增用例按固定流程：确定条款（规则 ID）→ 写单输出用例 →
   release CLI 实跑核对 → 登记 manifest（保持章节序）→ 跑
-  =cargo test --locked -p zio-cli --test conformance_contract= 全绿
+  =cargo test --locked -p zio-lang --test conformance_contract= 全绿
   → 在对应规范条款的「验证用例」字段回填路径。跳过实跑、或先登记
   后跑，都按 R-CONF-04 ①处理。
 - 适用：tests/conformance/**
@@ -103,3 +103,20 @@
 - 合同测试：conformance_contract.rs（四测试全绿为收口条件）
 - 验证用例：待补用例
 - 相关决定：[[00-conventions.org]]
+
+*** R-CONF-06 稳定性与 Edition 的一致性要求
+
+- 级别：必须（稳定条款与破坏性变更的双侧证据）/ 应当（Edition 标注形态）
+- 正文：①*稳定条款必有用例或合同锚点*：稳定性为稳定的条款至少有一个合同测试
+  或一致性用例钉住；实验语义只能写「钉现状，不是承诺」的用例（R-CONF-04 ⑤），
+  不得作为稳定行为的回归基线。②*破坏性变更双侧证据*：改变稳定语义（新 Edition）
+  时，旧 Edition 的用例保持绿、新 Edition 的用例证明新行为，两侧都要登记。
+  ③*跨 Edition 边界*：共享值相等/hash、宏定义处展开与「明确拒绝」的形态必须有
+  用例；目录随条款所属章（不新建 00 目录）。④*Edition 标注*：manifest 三列制
+  不变；用例文件用模块头 =(edition N)= 或注释写明所钉 Edition。是否把 Edition
+  升为 manifest 列或目录分级为**提议**。
+- 适用：tests/conformance/**；三面 runner
+- 实现锚点：tests/conformance/manifest.tsv；langs/cli/tests/conformance_contract.rs；langs/core/tests/conformance_three_face_contract.rs（FACE_GAPS）
+- 合同测试：待补合同（Edition 分层与双侧用例的 runner 检查）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-095][ADR-095]] 决定 10；[[00-conventions.org]]（语言 Edition 与破坏性变更）

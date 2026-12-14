@@ -9,7 +9,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(+ 100 (call-cc (fn [k] (funcall k 5))))
+(+ 100 (call-cc (fn (k) (call k 5))))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
@@ -20,7 +20,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(call-cc (fn [k] (funcall k :escaped) :unreached))
+(call-cc (fn (k) (call k :escaped) :unreached))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
@@ -35,9 +35,9 @@
 #+BEGIN_SRC zio
 (def trace [])
 (dynamic-wind
-  (fn [] (set! trace (conj trace :in)))
-  (fn [] (set! trace (conj trace :body)) :body-result)
-  (fn [] (set! trace (conj trace :out))))
+  (fn () (set! trace (conj trace :in)))
+  (fn () (set! trace (conj trace :body)) :body-result)
+  (fn () (set! trace (conj trace :out))))
 trace
 #+END_SRC
 #+RESULTS:

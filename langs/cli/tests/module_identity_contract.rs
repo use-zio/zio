@@ -1,5 +1,5 @@
 //! ADR-087 D4/D5 contract: module identity and package-scoped
-//! resolution through the real CLI. Every case runs `zio-cli` in a
+//! resolution through the real CLI. Every case runs `zio` in a
 //! temporary project whose `zio.lock` pins two majors of one pack, and
 //! prints the commands it ran so an acceptance record can cite them.
 //!
@@ -69,12 +69,12 @@ impl Sandbox {
     }
 
     fn run(&self, script: &Path, cwd: &Path) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zio"));
         command.arg(script).current_dir(cwd);
         command.env_remove("ZIO_PATH");
         command.env("ZIO_HOME", &self.home);
         command.env("RUST_MIN_STACK", "134217728");
-        command.output().expect("run zio-cli")
+        command.output().expect("run zio")
     }
 
     fn run_ok(&self, script: &Path, cwd: &Path) -> String {
@@ -111,17 +111,17 @@ impl Drop for Sandbox {
     }
 }
 
-const CLIENT_V2: &str = "(println \"load:http-client-v2\")\n\
-                         (defn fetch [url] (str \"http2/\" url))\n\
-                         (defn major [] 2)\n\
-                         (export fetch major)\n";
-const CLIENT_V1: &str = "(println \"load:http-client-v1\")\n\
-                         (defn fetch [url] (str \"http1/\" url))\n\
-                         (defn major [] 1)\n\
-                         (export fetch major)\n";
-const CODEC: &str = "(println \"load:json-codec\")\n\
-                     (defn encode [x] (str \"json<\" x \">\"))\n\
-                     (export encode)\n";
+const CLIENT_V2: &str = "(module vendor/http/client (export [fetch major]))\n\
+                         (println \"load:http-client-v2\")\n\
+                         (defun fetch (url) (str \"http2/\" url))\n\
+                         (defun major () 2)\n";
+const CLIENT_V1: &str = "(module vendor/http/client (export [fetch major]))\n\
+                         (println \"load:http-client-v1\")\n\
+                         (defun fetch (url) (str \"http1/\" url))\n\
+                         (defun major () 1)\n";
+const CODEC: &str = "(module vendor/json/codec (export [encode]))\n\
+                     (println \"load:json-codec\")\n\
+                     (defun encode (x) (str \"json<\" x \">\"))\n";
 
 /// A project declaring vendor/http ^2 with its own tree and a schema-2
 /// lock that also carries vendor/json as a transitive pack dep.
@@ -133,7 +133,7 @@ fn seed_project(sandbox: &Sandbox) {
             ("vendor/http/client.zio", CLIENT_V2),
             (
                 "vendor/http/util.zio",
-                "(defn u-tag [] \"pack-util\")\n(export u-tag)\n",
+                "(module vendor/http/util (export [u-tag]))\n(defun u-tag () \"pack-util\")\n",
             ),
         ],
     );
@@ -152,11 +152,11 @@ fn seed_project(sandbox: &Sandbox) {
     // Project-tree modules the relative/self cases reach.
     sandbox.write(
         &sandbox.project.join("demo/util.zio"),
-        "(println \"load:demo-util\")\n(defn tag [] \"util-ok\")\n(export tag)\n",
+        "(module demo/util (export [tag]))\n(println \"load:demo-util\")\n(defun tag () \"util-ok\")\n",
     );
     sandbox.write(
         &sandbox.project.join("config.zio"),
-        "(println \"load:demo-config\")\n(def cfg-name \"cfg-ok\")\n(export cfg-name)\n",
+        "(module config (export [cfg-name]))\n(println \"load:demo-config\")\n(def cfg-name \"cfg-ok\")\n",
     );
     // The declarative module file: its header requires resolve through
     // the package-aware loader (relative, self-anchored and pack edges).
@@ -167,8 +167,8 @@ fn seed_project(sandbox: &Sandbox) {
         \x20 (require [./util :as u]\n\
         \x20          [self/config :as cfg]\n\
         \x20          [vendor/http/client :as http])\n\
-        \x20 (defn run [] (str (u/tag) \"|\" cfg/cfg-name \"|\" (http/fetch \"x\")))\n\
-        \x20 (export run))\n",
+        \x20 (export [run]))\n\
+        \x20(defun run () (str (u/tag) \"|\" cfg/cfg-name \"|\" (http/fetch \"x\")))\n",
     );
 }
 
@@ -293,8 +293,8 @@ fn relative_requires_cannot_escape_the_package_root() {
         "(module demo/escape\n\
         \x20 (edition 1)\n\
         \x20 (require [../../outside :as out])\n\
-        \x20 (defn run [] 1)\n\
-        \x20 (export run))\n",
+        \x20 (export [run]))\n\
+        \x20(defun run () 1)\n",
     );
     let script = sandbox.project.join("app.zio");
     sandbox.write(&script, "(require [demo/escape :as e])\n");
@@ -381,7 +381,7 @@ fn schema1_lock_still_runs_and_bare_scripts_get_no_package_root() {
     // of it).
     sandbox.write(
         &sandbox.project.join("config.zio"),
-        "(def cfg-name \"cfg-ok\")\n(export cfg-name)\n",
+        "(module config (export [cfg-name]))\n(def cfg-name \"cfg-ok\")\n",
     );
     sandbox.write(
         &script,

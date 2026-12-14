@@ -135,7 +135,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   <name>= 错误（携带载荷与 span）。*协议提供的可调用值在值命名空间*：
   =find-restart= 返回的 restart 过程、=handle= 子句的 =resume=、以及
   续体本身，都是值命名空间里的函数值——按 [[04-evaluation.org][R-EVAL-14]]
-  的严格 Lisp-2（ADR-072），调用它们须用 =funcall=/=apply= 显式调用
+  的严格 Lisp-2（ADR-072），调用它们须用 =call=/=apply= 显式调用
   （CL 的 handler/restart 续延同一纪律）；把它们存进局部绑定后直接写
   =(r 42)= 会得到类型化拒绝而不是静默调用。
 - 适用：core，全版本

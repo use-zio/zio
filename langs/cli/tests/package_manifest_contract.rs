@@ -21,7 +21,7 @@ impl Project {
             Some(path) => path,
         };
         fs::write(self.0.join(file), source).expect("write manifest");
-        Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        Command::new(env!("CARGO_BIN_EXE_zio"))
             .args(["pkg", "check"])
             .args(path)
             .env_remove("ZIO_PATH")

@@ -12,7 +12,7 @@
 #+BEGIN_SRC zio
 (println (handle
   (perform 'ask :name)
-  (:on ask [req] k (funcall k "zio"))))
+  (:on ask [req] k (call k "zio"))))
 ;; 效应请求在 handle 处被解释——把子句换成 mock 解释器即可观察
 #+END_SRC
 #+RESULTS:

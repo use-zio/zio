@@ -20,10 +20,10 @@ supply_facts() {
   # Repo build first (respecting CARGO_TARGET_DIR), installed binary second, ZIO_BIN override last.
   local zio_bin target_dir
   target_dir="${CARGO_TARGET_DIR:-target}"
-  if [ -x "$target_dir/debug/zio-cli" ]; then
-    zio_bin="${ZIO_BIN:-$target_dir/debug/zio-cli}"
-  elif [ -x "$target_dir/release/zio-cli" ]; then
-    zio_bin="${ZIO_BIN:-$target_dir/release/zio-cli}"
+  if [ -x "$target_dir/debug/zio" ]; then
+    zio_bin="${ZIO_BIN:-$target_dir/debug/zio}"
+  elif [ -x "$target_dir/release/zio" ]; then
+    zio_bin="${ZIO_BIN:-$target_dir/release/zio}"
   else
     zio_bin="${ZIO_BIN:-zio}"
   fi

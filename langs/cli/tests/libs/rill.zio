@@ -1,5 +1,5 @@
-(load "libs/rill/cli.zio")
-(defn check [label actual expected]
+(require [rill/cli :refer [rill-parse rill-dispatch rill-grove-spec]])
+(defun check (label actual expected)
   (if (= actual expected) (println "PASS" label)
     (error (str "FAIL " label " got: " actual " want: " expected))))
 
@@ -7,8 +7,8 @@
 (def launch (rill-parse rill-grove-spec
                        ["--root" "/store" "checkpoint" "--run=r-1" "--state" "/state" "--quota" "200"]))
 (check "dispatch-real-launch"
-       (rill-dispatch launch {"checkpoint" (fn [parsed]
-                                             (let* [opts (get parsed :options)]
+       (rill-dispatch launch {"checkpoint" (fn (parsed)
+                                             (let* ((opts (get parsed :options)))
                                                [(get opts :root) (get opts :run) (get opts :state) (get opts :quota)]))})
        ["/store" "r-1" "/state" 200])
 
@@ -25,7 +25,7 @@
    ["run" "--task" "task.json" "--provider-config" "provider.json" "--max-turns" "2"]
    ["serve" "--bind" "127.0.0.1:8000" "--workers" "2"]])
 (check "all-command-schemas"
-       (apply #'vector (map (fn [args]
+       (apply #'vector (map (fn (args)
                             (get (rill-parse rill-grove-spec
                                              (reduce #'vector-conj args ["--root" "/store"])) :command)) invocations))
        (get rill-grove-spec :command-order))
@@ -42,6 +42,6 @@
 (def small {:name "echo" :positionals true
             :options [{:name "verbose" :short "v" :key :verbose :type :flag}]})
 (check "composed-positional-parser"
-       (let* [parsed (rill-parse small ["-v" "--" "--literal" "a=b"])]
+       (let* ((parsed (rill-parse small ["-v" "--" "--literal" "a=b"])))
          [(get (get parsed :options) :verbose) (get parsed :args)])
        [true ["--literal" "a=b"]])

@@ -12,13 +12,13 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun make-counter []
-  (let [n 0]
-    (fn [] (set! n (+ n 1)) n)))
-(defun make-pair []
-  (let [n 0]
-    [(fn [] (set! n (+ n 1)) n)
-     (fn [] n)]))
+(defun make-counter ()
+  (let ((n 0))
+    (fn () (set! n (+ n 1)) n)))
+(defun make-pair ()
+  (let ((n 0))
+    [(fn () (set! n (+ n 1)) n)
+     (fn () n)]))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
@@ -66,15 +66,15 @@ Cross-check two closures' private memories with =make-counter=:
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun make-counter []
-  (let [n 0]
-    (fn [] (set! n (+ n 1)) n)))
+(defun make-counter ()
+  (let ((n 0))
+    (fn () (set! n (+ n 1)) n)))
 (def c (make-counter))
 (def d (make-counter))
-(println (funcall c))
-(println (funcall c))
-(println (funcall d))
-(println (funcall c))
+(println (call c))
+(println (call c))
+(println (call d))
+(println (call c))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE

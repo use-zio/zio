@@ -1,1 +1,2 @@
-(module :m.c (require :m.c))
+;; R-MOD-01/07：模块头自引用是类型化错误（定义中的模块不可再装载）。
+(require [m/c])

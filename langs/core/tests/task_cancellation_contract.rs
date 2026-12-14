@@ -69,24 +69,24 @@ fn cancellation_is_cooperative_the_fiber_decides_when_to_stop() {
     let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(defn cancel-scope [] (scope-cancel! sched scope))
-(scheduler-spawn! sched (fn []
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(defun cancel-scope () (scope-cancel! sched scope))
+(scheduler-spawn! sched (fn ()
   (cancel-scope)
   (note :canceler-ran)
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched scope)
   (dynamic-wind
-    (fn [] (note :enter))
-    (fn []
-      (loop [n 0]
+    (fn () (note :enter))
+    (fn ()
+      (loop ((n 0))
         (if (scope-cancelled? sched scope)
           (note :saw-cancel)
           (if (< n 1000)
             (do (note :working) (recur (+ n 1)))
             (note :finished)))))
-    (fn [] (note :exit)))
+    (fn () (note :exit)))
   nil))
 (scheduler-run! sched)
 (cell-get log)"#);
@@ -106,21 +106,21 @@ fn without_a_check_the_computation_runs_to_completion() {
     let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(defn cancel-scope [] (scope-cancel! sched scope))
-(scheduler-spawn! sched (fn []
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(defun cancel-scope () (scope-cancel! sched scope))
+(scheduler-spawn! sched (fn ()
   (cancel-scope)
   (note :canceler-ran)
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched scope)
   (dynamic-wind
-    (fn [] (note :enter))
-    (fn []
+    (fn () (note :enter))
+    (fn ()
       (note :result-was)
-      (loop [n 0 acc 0]
+      (loop ((n 0) (acc 0))
         (if (< n 100000) (recur (+ n 1) (+ acc 1)) acc)))
-    (fn [] (note :exit)))
+    (fn () (note :exit)))
   nil))
 (scheduler-run! sched)
 (cell-get log)"#);
@@ -146,20 +146,20 @@ fn a_suspended_fiber_harvested_mid_computation_never_resumes() {
     let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(defn cancel-scope [] (scope-cancel! sched scope))
-(scheduler-spawn! sched (fn []
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(defun cancel-scope () (scope-cancel! sched scope))
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched scope)
   (dynamic-wind
-    (fn [] (note :enter))
-    (fn []
+    (fn () (note :enter))
+    (fn ()
       (note :chunk1)
       (perform 'yield)
       (note :chunk2)
       nil)
-    (fn [] (note :exit)))
+    (fn () (note :exit)))
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (cancel-scope)
   (note :canceler-ran)
   nil))
@@ -187,25 +187,25 @@ fn cancel_at_the_root_harvests_the_subtree_and_spares_cousins() {
 (def leaf (scope-new sched child))
 (def cousin (scope-new sched 0))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(defn cancel-root [] (scope-cancel! sched root))
-(scheduler-spawn! sched (fn []
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(defun cancel-root () (scope-cancel! sched root))
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched child)
   (note :child-parked)
   (perform 'sleep 60000)
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched leaf)
   (note :leaf-parked)
   (perform 'sleep 60000)
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched cousin)
   (note :cousin-parked)
   (perform 'sleep 30)
   (note :cousin-done)
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (perform 'sleep 40)
   (cancel-root)
   (note :canceler-ran)
@@ -240,23 +240,23 @@ fn an_in_flight_host_call_completes_and_the_next_check_observes_the_cancel() {
     let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
-(defn cancel-scope [] (scope-cancel! sched scope))
-(scheduler-spawn! sched (fn []
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))
+(defun cancel-scope () (scope-cancel! sched scope))
+(scheduler-spawn! sched (fn ()
   (cancel-scope)
   nil))
-(scheduler-spawn! sched (fn []
+(scheduler-spawn! sched (fn ()
   (scope-enter! sched scope)
   (dynamic-wind
-    (fn [] (note :enter))
-    (fn []
+    (fn () (note :enter))
+    (fn ()
       (note :host-result)
       (note (if (= (count (str-join "," ["a" "b" "c"])) 5) :host-ok :host-wrong))
       (if (scope-cancelled? sched scope)
         (note :saw-cancel)
         (note :missed-cancel))
       nil)
-    (fn [] (note :exit)))
+    (fn () (note :exit)))
   nil))
 (scheduler-run! sched)
 (cell-get log)"#);
@@ -280,7 +280,7 @@ fn a_denied_capability_inside_a_task_is_a_typed_error_at_the_boundary() {
     let r = s.eval(
         "cancel-denied.zio",
         r#"(do (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] (slurp "/etc/hostname")))
+             (scheduler-spawn! sched (fn () (slurp "/etc/hostname")))
              (scheduler-run! sched)
              :unreachable)"#,
     );
@@ -305,7 +305,7 @@ fn a_granted_capability_reaches_the_task_and_the_gate_is_the_only_denial_path() 
     let r = s.eval(
         "cancel-grant.zio",
         r#"(do (def sched (scheduler-new))
-             (scheduler-spawn! sched (fn [] (slurp "no-such-file.txt")))
+             (scheduler-spawn! sched (fn () (slurp "no-such-file.txt")))
              (scheduler-run! sched)
              :unreachable)"#,
     );

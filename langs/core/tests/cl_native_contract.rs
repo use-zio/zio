@@ -1,14 +1,7 @@
 //! CL native semantics contract (ADR-044 L1 增补注, 2026-11-18).
 //!
-//! flet/labels are native special forms on all three faces; std.cl's
-//! shadowing macros are retired. Everything in this file runs WITHOUT
-//! loading std.cl — the acceptance bar from language-semantics-track.md
-//! is that the native forms pass their contract on their own, and a
-//! compat-layer regression can never mask a native one again (the retired
-//! macros were "same name, different behavior" on the compile and meta
-//! faces: letfn value-slot expansion, no recursion promise, and the
-//! compile face's reserve-all flet diverging from the AST face's flet
-//! isolation).
+//! flet/labels are native special forms on all three faces. Exercise them
+//! directly to keep the native scoping and recursion contracts visible.
 //!
 //! Matrix:
 //! 1. flet isolation: closures capture the OUTER scope — self and sibling
@@ -20,11 +13,11 @@
 //!    in value position is a typed rejection with the `#'` hint; an
 //!    outer `let` value binding does not shadow a local head call
 //!    (Lisp-2 for local function bindings, like defun).
-//! 4. Params: the same three-state dispatch as defun — vector, clause
-//!    list (multi-arity), paren lambda-list (&optional/&rest/&key with
-//!    the typed diagnostics from lambda_list_contract).
-//! 5. `lambda` is the permanent CL-style alias of `fn` (three-state
-//!    params), reachable from head position, `#'…` and `(function …)`.
+//! 4. Params: the same three-state dispatch as defun — a single paren
+//!    table, multi-branch clauses, or a CL lambda-list (&optional/&rest/
+//!    &key with the typed diagnostics from lambda_list_contract).
+//! 5. `lambda` retired with ADR-096 S2: `fn` is the only anonymous form,
+//!    reachable from head position, `#'…` and `(function …)`.
 //! 6. Typing: non-list specs and non-symbol names are typed rejections.
 
 use zio_core::bootstrap::{self, ModuleRoots};
@@ -92,7 +85,7 @@ fn flet_closure_cannot_see_itself_or_siblings() {
     // the CL story: the isolation means the head-call resolves OUTSIDE the
     // flet scope. The global helper makes the fallthrough observable.
     faces_value(
-        "(do (defun helper [n] (* n 100)) (flet ((f (x) (+ x (helper 1)))) (f 1)))",
+        "(do (defun helper (n) (* n 100)) (flet ((f (x) (+ x (helper 1)))) (f 1)))",
         "101",
     );
     // A flet closure referring to a sibling name that has NO global
@@ -108,7 +101,7 @@ fn flet_body_head_call_shadows_a_global_defun() {
     // The BODY (not the closures) sees the local binding in head position:
     // a local flet name shadows a global defun of the same name.
     faces_value(
-        "(do (defun h [n] :global) (flet ((h (n) :local)) (h 0)))",
+        "(do (defun h (n) :global) (flet ((h (n) :local)) (h 0)))",
         ":local",
     );
 }
@@ -118,7 +111,7 @@ fn flet_body_head_call_shadows_a_global_defun() {
 #[test]
 fn labels_self_recursion_works() {
     faces_value(
-        "(labels ((fact [n] (if (< n 2) 1 (* n (fact (- n 1)))))) (fact 5))",
+        "(labels ((fact (n) (if (< n 2) 1 (* n (fact (- n 1)))))) (fact 5))",
         "120",
     );
 }
@@ -126,7 +119,7 @@ fn labels_self_recursion_works() {
 #[test]
 fn labels_mutual_and_forward_recursion_work() {
     faces_value(
-        "(labels ((ev? [n] (if (= n 0) true (od? (- n 1)))) (od? [n] (if (= n 0) false (ev? (- n 1))))) (od? 9))",
+        "(labels ((ev? (n) (if (= n 0) true (od? (- n 1)))) (od? (n) (if (= n 0) false (ev? (- n 1))))) (od? 9))",
         "true",
     );
 }
@@ -150,10 +143,10 @@ fn local_bindings_are_function_slot_values() {
     // metadata on the [:global] load — the defun case, whose hint comes
     // from the runtime global function slot, is pinned in lisp2_contract).
     faces_value(
-        "(flet ((f (x) x)) (funcall #'f :via-function))",
+        "(flet ((f (x) x)) (call #'f :via-function))",
         ":via-function",
     );
-    for (face, result) in faces("(flet ((f (x) x)) (funcall f :bare))") {
+    for (face, result) in faces("(flet ((f (x) x)) (call f :bare))") {
         let error = result.expect_err(&format!("{face}: value position must reject"));
         assert!(
             error.contains("names a function") || error.contains("not found: f"),
@@ -167,7 +160,7 @@ fn outer_value_binding_does_not_shadow_a_local_head_call() {
     // Lisp-2 for local function bindings: a lexical value of the same
     // name does not take over the head position inside the body.
     faces_value(
-        "(do (defun h [n] :global) (flet ((h (n) :local)) (let [h 42] (h 0))))",
+        "(do (defun h (n) :global) (flet ((h (n) :local)) (let ((h 42)) (h 0))))",
         ":local",
     );
 }
@@ -176,18 +169,18 @@ fn outer_value_binding_does_not_shadow_a_local_head_call() {
 
 #[test]
 fn vector_params_still_work() {
-    faces_value("(flet ((f [x y] (+ x y))) (f 1 2))", "3");
+    faces_value("(flet ((f (x y) (+ x y))) (f 1 2))", "3");
 }
 
 #[test]
 fn clause_specs_dispatch_multi_arity() {
     faces_value(
-        "(labels ((f ([x] (* x 10)) ([x y] (+ x y)))) (list (f 3) (f 3 4)))",
+        "(labels ((f ((x) (* x 10)) ((x y) (+ x y)))) (list (f 3) (f 3 4)))",
         "(30 7)",
     );
     // labels recursion through the clause dispatcher.
     faces_value(
-        "(labels ((down ([n] (if (< n 1) nil (cons n (down (- n 1))))))) (down 3))",
+        "(labels ((down ((n) (if (< n 1) nil (cons n (down (- n 1))))))) (down 3))",
         "(3 2 1)",
     );
 }
@@ -200,8 +193,14 @@ fn paren_lambda_list_params_with_defaults_and_keys() {
         "(labels ((k (x &key (b 5)) (list x b))) (list (k 1 :b 9) (k 1)))",
         "((1 9) (1 5))",
     );
-    // The typed diagnostics fire inside local bindings too.
-    faces_error("(flet ((f (x y) (+ x y))) (f 1))", "missing-required-arg");
+    // The typed diagnostics fire inside local bindings too. A table
+    // carrying &optional names the missing required arg; a plain fixed
+    // table keeps the generic arity error.
+    faces_error(
+        "(flet ((f (x y &optional (z 0)) (+ x y))) (f 1))",
+        "missing-required-arg",
+    );
+    faces_error("(flet ((f (x y) (+ x y))) (f 1))", "wrong argument count");
     faces_error(
         "(flet ((f (x &optional (y 2)) x)) (f 1 2 3))",
         "too-many-args",
@@ -209,28 +208,25 @@ fn paren_lambda_list_params_with_defaults_and_keys() {
     faces_error("(flet ((f (&key a) a)) (f :b 1))", "invalid-keyword-arg");
 }
 
-// ── 5. lambda alias ─────────────────────────────────────────────────
+// ── 5. fn (the only anonymous form) ─────────────────────────────────
 
 #[test]
-fn lambda_calls_from_head_position() {
-    faces_value("((lambda (x) (* x 2)) 21)", "42");
-    faces_value("((lambda [x] (+ x 1)) 5)", "6");
+fn fn_calls_from_head_position() {
+    faces_value("((fn (x) (* x 2)) 21)", "42");
+    faces_value("((fn (x) (+ x 1)) 5)", "6");
 }
 
 #[test]
-fn lambda_is_a_function_value_through_every_door() {
-    faces_value("(funcall #'(lambda (x) (* x 2)) 21)", "42");
-    faces_value("(funcall (function (lambda [x] (+ x 1))) 5)", "6");
-    faces_value("(map (lambda [x] (* x x)) [1 2 3])", "(1 4 9)");
+fn fn_is_a_function_value_through_every_door() {
+    faces_value("(call #'(fn (x) (* x 2)) 21)", "42");
+    faces_value("(call (function (fn (x) (+ x 1))) 5)", "6");
+    faces_value("(map (fn (x) (* x x)) [1 2 3])", "(1 4 9)");
 }
 
 #[test]
-fn lambda_takes_the_paren_lambda_list() {
-    faces_value("((lambda (x &optional (m 10)) (* x m)) 3)", "30");
-    faces_error(
-        "((lambda (x &optional (m 10)) (* x m)) 3 4 5)",
-        "too-many-args",
-    );
+fn fn_takes_the_paren_lambda_list() {
+    faces_value("((fn (x &optional (m 10)) (* x m)) 3)", "30");
+    faces_error("((fn (x &optional (m 10)) (* x m)) 3 4 5)", "too-many-args");
 }
 
 // ── 6. typing ───────────────────────────────────────────────────────
@@ -239,19 +235,19 @@ fn lambda_takes_the_paren_lambda_list() {
 fn non_list_specs_are_typed_rejections() {
     faces_error("(labels \"nope\")", "specs must be");
     faces_error("(flet 5)", "specs must be");
-    faces_error("(labels ((42 [x] x)) x)", "requires a symbol");
+    faces_error("(labels ((42 (x) x)) x)", "requires a symbol");
 }
 
 #[test]
 fn nested_labels_shadow_inward() {
     faces_value(
-        "(labels ((f [x] :outer)) (labels ((f [x] :inner)) (f 0)))",
+        "(labels ((f (x) :outer)) (labels ((f (x) :inner)) (f 0)))",
         ":inner",
     );
 }
 
 #[test]
 fn flet_and_labels_bodies_allow_multiple_forms() {
-    faces_value("(flet ((f [x] (* x 2))) nil (f 4))", "8");
-    faces_value("(labels ((f [x] x)) (f :last))", ":last");
+    faces_value("(flet ((f (x) (* x 2))) nil (f 4))", "8");
+    faces_value("(labels ((f (x) x)) (f :last))", ":last");
 }

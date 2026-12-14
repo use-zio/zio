@@ -1,7 +1,7 @@
 # The SSR site image (S2): a zioge app container served by the zio runtime,
 # replacing the static Astro/nginx pipeline (docker-compose.dokploy.yml).
 # Four stages:
-#   1. runtime   — zio-cli + zio-experiment-runner from a clean checkout
+#   1. runtime   — zio + zio-experiment-runner from a clean checkout
 #   2. assets    — dist-zio content/asset build (bun)
 #   3. pack      — apps/server source + dist-zio → /opt/site.zioge
 #   4. serve     — runtime + packed container, listens on :80
@@ -11,7 +11,7 @@
 # and no checkout: statics--serve reads the resource region first.
 FROM rust:1-slim AS runtime-build
 # zio-js binds QuickJS through rquickjs with the `bindgen` feature, so
-# libclang is a build dependency of zio-cli, not an optional tool.
+# libclang is a build dependency of zio, not an optional tool.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang libclang-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -21,7 +21,7 @@ COPY langs langs
 COPY contribs contribs
 COPY libs libs
 COPY examples examples
-RUN cargo build --release -p zio-cli -p zio-host
+RUN cargo build --release -p zio-lang -p zio-host
 
 # ── dist-zio: content graphs + bundled client assets ────────────────
 FROM oven/bun:1 AS assets-build
@@ -85,8 +85,8 @@ RUN bun scripts/build-map-graph.mjs \
 
 # ── pack: SSR sources + dist-zio → /opt/site.zioge ──────────────────
 FROM debian:trixie-slim AS pack
-COPY --from=runtime-build /src/target/release/zio-cli /usr/local/bin/zio
-# ZIO_CLI: the pack script derives a repo-root zio-cli path that doesn't
+COPY --from=runtime-build /src/target/release/zio /usr/local/bin/zio
+# ZIO_CLI: the pack script derives a repo-root zio path that doesn't
 # exist inside this stage — point it at the copied runtime instead.
 ENV ZIO_CLI=/usr/local/bin/zio
 WORKDIR /pack
@@ -105,7 +105,7 @@ FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=runtime-build /src/target/release/zio-cli /usr/local/bin/zio
+COPY --from=runtime-build /src/target/release/zio /usr/local/bin/zio
 # Experiments run in a child process; the runner must sit beside the runtime
 # (contribs/native/host/src/experiments.rs resolves it by adjacency).
 COPY --from=runtime-build /src/target/release/zio-experiment-runner /usr/local/bin/zio-experiment-runner

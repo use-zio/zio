@@ -10,7 +10,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun validate [n]
+(defun validate (n)
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))
@@ -25,11 +25,11 @@
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-(defun validate [n]
+(defun validate (n)
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))
-(with-handlers ((bad-age (fn [c] :just-declining)))
+(with-handlers ((bad-age (fn (c) :just-declining)))
   (validate -5))
 #+END_SRC
 #+RESULTS:
@@ -41,11 +41,11 @@ uncaught-condition: bad-age
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun validate [n]
+(defun validate (n)
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))
-(with-handlers ((bad-age (fn [c] (invoke-restart 'use-value 0))))
+(with-handlers ((bad-age (fn (c) (invoke-restart 'use-value 0))))
   (restart-case (validate -5)
     (use-value (fallback) fallback)))
 #+END_SRC

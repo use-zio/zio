@@ -33,7 +33,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::io::{EntryKind, HostStream, OpenMode, StreamPos};
+use crate::io::{EntryKind, HostOpenOutcome, HostStream, OpenMode, StreamPos};
 use crate::value::{NativeFn, Value};
 
 // ── 1. Script-run host composition ──────────────────────────────────
@@ -187,7 +187,7 @@ fn handle_identity(value: &Value, what: &str) -> Result<u64, EvalError> {
 /// The live stream behind a handle value — registry membership in the
 /// CURRENT context is the authorization. Forged, foreign and closed
 /// handles all refuse with the same class (no membership oracle).
-fn live_stream(
+pub(crate) fn live_stream(
     value: &Value,
     what: &str,
     engine: &dyn EvalEngine,
@@ -238,48 +238,313 @@ fn host_open(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
     let path = path_of(&args[0], "%host-open")?;
     let mode = open_mode_of(&args[1])?;
     let handle = engine.io().open_file(&path, mode)?;
-    // Mint the opaque handle object from the private class the clause
-    // passes in (defined only in the root handler's env) and bind the
-    // stream to its run identity in THIS context's registry.
-    let object = crate::builtins::zos_access::make_instance_fn(&[args[2].clone()], engine)?;
-    let identity = handle_identity(&object, "%host-open")?;
-    engine.host_stream_put(identity, handle);
+    mint_host_handle(&args[2], handle, engine)
+}
+
+/// Mint the opaque handle object for an opened stream and bind the
+/// stream to its run identity in THIS context's registry (ADR-091
+/// §3.2). The run identity the object runtime mints is the whole
+/// capability: the object carries no readable payload, and registry
+/// membership is what authorizes every later bridge call.
+fn mint_host_handle(
+    class: &Value,
+    stream: Arc<dyn HostStream>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    let (object, identity) =
+        match crate::builtins::zos_access::make_instance_fn(std::slice::from_ref(class), engine)
+            .and_then(|object| {
+                handle_identity(&object, "%host-open").map(|identity| (object, identity))
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = stream.close();
+                return Err(error);
+            }
+        };
+    engine.host_stream_put(identity, stream);
     Ok(object)
 }
 
-fn host_read(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
+// ── ADR-091 §3.3: the asynchronous FSOpen seam ──────────────────────
+
+/// Match against the class committed in the IO module's own environment.
+pub(crate) fn is_io_instance(op: &Value, module_env: &Gc<Env>, name: &str) -> bool {
+    let Some(class_value) = module_env.get_owned(name) else {
+        return false;
+    };
+    let Some(open_class) = crate::zos::class::class_object_ref(&class_value) else {
+        return false;
+    };
+    let Some(op_class) = crate::zos::class::effect_instance_class(op) else {
+        return false;
+    };
+    crate::zos::class::is_subclass_of(
+        &crate::zos::class::committed_class(&op_class),
+        &crate::zos::class::committed_class(&open_class),
+    )
+}
+
+/// Submit an authorized I/O operation before taking down the fiber frame.
+/// Only the default root handler takes this path. A registration refusal
+/// raises at the perform point without parking the fiber.
+pub(crate) fn begin_async_host_op(
+    engine: &dyn EvalEngine,
+    op: &Value,
+) -> Result<Option<u64>, EvalError> {
+    if !crate::vm::scheduler::in_fiber_root_loop() {
+        return Ok(None);
     }
-    let stream = live_stream(&args[0], "%host-read", engine)?;
-    let max = match &args[1] {
-        Value::Integer(n) if *n >= 0 => *n as usize,
+    let Some(scheduler) = crate::vm::scheduler::current_scheduler() else {
+        return Ok(None);
+    };
+    // Root precedence: only the default assembly's lane may park. An
+    // uninstalled slot means the consult would lazily assemble the
+    // default; a cached failure must surface through that same consult.
+    match engine.root_io_handler() {
+        Some(_) => {
+            if !engine.root_io_handler_trusted() {
+                return Ok(None);
+            }
+        }
+        None => {
+            if engine.root_io_assembly_failed() {
+                return Ok(None);
+            }
+        }
+    }
+    let Some(module) = engine.find_module(&["zio".into(), "io".into()]) else {
+        return Ok(None);
+    };
+    let owner = scheduler.borrow().id;
+    if !is_io_instance(op, &module.env, "FSOpen") {
+        if engine.async_proc().is_some()
+            && let Some(proc_module) = engine.find_module(&["zio".into(), "proc".into()])
+            && let Some(request) = crate::hostproc::begin(engine, &proc_module.env, op, owner)?
+        {
+            return Ok(Some(request));
+        }
+        return crate::hostnet::begin(engine, &module.env, op, owner);
+    }
+    let Some(backend) = engine.async_fs() else {
+        return Ok(None);
+    };
+    let instance = match op {
+        Value::Object(object) => object
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+            .ok_or_else(|| {
+                EvalError::custom("invalid-input: FSOpen op is not a ZOS instance cell")
+            })?,
         other => {
             return Err(EvalError::custom(format!(
-                "invalid-input: %host-read needs a non-negative byte count, got {}",
+                "invalid-input: FSOpen op must be an instance, got {}",
                 other.value_type()
             )));
         }
     };
-    let bytes = stream.read(max)?;
+    crate::zos::class::ensure_migrated(instance, engine)?;
+    let path = path_of(
+        &crate::zos::class::read_instance_slot(instance, "path")?,
+        "%host-open",
+    )?;
+    let mode = open_mode_of(&crate::zos::class::read_instance_slot(instance, "mode")?)?;
+    // Scope guard (ADR-091 §2.1 :atomic): `:create-new` is the temp
+    // acquisition `io--write-atomic` performs BEFORE its extent opens, so
+    // a cancellation after the kernel created the file would close the
+    // descriptor but leave the temp path with no owner — the pre-commit
+    // cleanup owns that path and runs on the synchronous lane. General
+    // modes keep the async lane; `:atomic` keeps its contract intact.
+    if mode == OpenMode::CreateNew {
+        return Ok(None);
+    }
+    if engine.ensure_host_stream_class()?.is_none() {
+        return Ok(None);
+    }
+    let request = crate::vm::scheduler::next_request_id();
+    backend.submit_open(owner, request, &path, mode)?;
+    Ok(Some(request))
+}
+
+/// Mint the PUBLIC result the parked `FSOpen` perform resumes with — the
+/// same shape the root handler's synchronous clause returns: a
+/// `FileStream` whose `:handle` is the private capability object bound
+/// in THIS context's registry and whose `:path` is the exact path the
+/// outcome carried. A refusal comes back as the TYPED error the
+/// scheduler raises at the suspension point (never a value sentinel).
+pub(crate) fn open_outcome_value(
+    engine: &dyn EvalEngine,
+    outcome: HostOpenOutcome,
+) -> Result<Value, EvalError> {
+    let (path, stream) = match outcome {
+        HostOpenOutcome::Opened { path, stream } => (path, stream),
+        HostOpenOutcome::Failed { class, message } => {
+            return Err(typed_open_error(class, &message));
+        }
+    };
+    make_host_stream(engine, stream, "FileStream", "path", Value::String(path))
+}
+
+pub(crate) fn make_host_stream(
+    engine: &dyn EvalEngine,
+    stream: Arc<dyn HostStream>,
+    class_name: &str,
+    slot: &str,
+    metadata: Value,
+) -> Result<Value, EvalError> {
+    let Some(module) = engine.find_module(&["zio".into(), "io".into()]) else {
+        let _ = stream.close();
+        return Err(typed_open_error(
+            "backend-failed",
+            "the zio.io module is no longer loaded",
+        ));
+    };
+    let Some(stream_class) = module.env.get_owned(class_name) else {
+        let _ = stream.close();
+        return Err(typed_open_error(
+            "backend-failed",
+            &format!("the zio.io module does not define {class_name}"),
+        ));
+    };
+    let handle = match engine.ensure_host_stream_class() {
+        Ok(Some(class)) => match mint_host_handle(&class, stream, engine) {
+            Ok(object) => object,
+            Err(error) => return Err(typed_open_error("backend-failed", &error.to_string())),
+        },
+        Ok(None) => {
+            let _ = stream.close();
+            return Err(typed_open_error(
+                "backend-failed",
+                "host stream handle class unavailable",
+            ));
+        }
+        Err(error) => {
+            let _ = stream.close();
+            return Err(typed_open_error("backend-failed", &error.to_string()));
+        }
+    };
+    let result = crate::builtins::zos_access::make_instance_fn(
+        &[
+            stream_class,
+            Value::Keyword("handle".into()),
+            handle.clone(),
+            Value::Keyword(slot.into()),
+            metadata,
+        ],
+        engine,
+    );
+    if result.is_err() {
+        close_handle(engine, &handle);
+    }
+    result
+}
+
+/// Rebuild the substrate's typed error class on the VM thread: the
+/// `class: detail` spelling every FS refusal already uses, so the
+/// condition taxonomy and the tests' class assertions read it the same
+/// way as a synchronous refusal.
+fn typed_open_error(class: &str, message: &str) -> EvalError {
+    EvalError::custom(format!("{class}: {message}"))
+}
+
+/// Explicitly dispose a finished open that no live wait will receive —
+/// a cancellation or timeout that landed before the resume, or a wake
+/// that lost its fiber. The opened descriptor closes exactly once; a
+/// failure has nothing to release.
+pub(crate) fn dispose_open_outcome(outcome: HostOpenOutcome) {
+    if let HostOpenOutcome::Opened { stream, .. } = outcome {
+        let _ = stream.close();
+    }
+}
+
+/// Dispose the stream behind a DELIVERED but unadopted `FileStream` —
+/// the fiber was cancelled between its wake and its next activation.
+/// Reads the public result's `:handle` (the private capability object)
+/// and closes the registry entry behind it: the descriptor's
+/// exactly-once close, with no request-identity side table. `true` when
+/// a live entry was found and closed.
+pub(crate) fn dispose_delivered_open(engine: &dyn EvalEngine, delivered: &Value) -> bool {
+    let Value::Object(object) = delivered else {
+        return false;
+    };
+    let Some(instance) = object.as_any().downcast_ref::<crate::value::ZosInstance>() else {
+        return false;
+    };
+    let Ok(handle) = crate::zos::class::read_instance_slot(instance, "handle") else {
+        return false;
+    };
+    close_handle(engine, &handle)
+}
+
+fn close_handle(engine: &dyn EvalEngine, handle: &Value) -> bool {
+    match handle_identity(handle, "%host-close") {
+        Ok(identity) => match engine.host_stream_take(identity) {
+            Some(stream) => {
+                let _ = stream.close();
+                true
+            }
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+pub(crate) fn read_limit(value: &Value) -> Result<usize, EvalError> {
+    match value {
+        // max-bytes is an upper bound. Cap the allocation before converting to usize.
+        Value::Integer(n) if *n >= 0 => Ok((*n).min(64 * 1024) as usize),
+        other => Err(EvalError::custom(format!(
+            "invalid-input: %host-read needs a non-negative byte count, got {}",
+            other.value_type()
+        ))),
+    }
+}
+
+fn host_read(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let stream = live_stream(&args[0], "%host-read", engine)?;
+    let bytes = stream.read_within(read_limit(&args[1])?, timeout_of(&args[2])?)?;
     Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(bytes))))
 }
 
+/// An op's `:timeout-ms` slot value (nil = the backend's own deadline).
+fn timeout_of(value: &Value) -> Result<Option<std::time::Duration>, EvalError> {
+    match value {
+        Value::Nil => Ok(None),
+        Value::Integer(ms) if *ms >= 0 => Ok(Some(std::time::Duration::from_millis(*ms as u64))),
+        other => Err(EvalError::custom(format!(
+            "invalid-input: a stream timeout must be a nonnegative integer or nil, got {}",
+            other.value_type()
+        ))),
+    }
+}
+
+pub(crate) fn write_bytes(value: &Value, limit: usize) -> Result<Vec<u8>, EvalError> {
+    match value {
+        Value::Buffer(buffer) => {
+            let bytes = buffer.lock();
+            Ok(bytes[..bytes.len().min(limit)].to_vec())
+        }
+        other => Err(EvalError::custom(format!(
+            "invalid-input: %host-write needs a Buffer, got {}",
+            other.value_type()
+        ))),
+    }
+}
+
 fn host_write(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
     }
     let stream = live_stream(&args[0], "%host-write", engine)?;
-    let bytes = match &args[1] {
-        Value::Buffer(b) => b.lock().clone(),
-        other => {
-            return Err(EvalError::custom(format!(
-                "invalid-input: %host-write needs a Buffer, got {}",
-                other.value_type()
-            )));
-        }
+    let limit = if stream.tcp_handle().is_some() {
+        crate::hostnet::TCP_WRITE_CHUNK
+    } else {
+        usize::MAX
     };
-    let written = stream.write(&bytes)?;
+    let written = stream.write_within(&write_bytes(&args[1], limit)?, timeout_of(&args[2])?)?;
     Ok(Value::Integer(written as i64))
 }
 
@@ -384,7 +649,13 @@ fn host_exists(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let path = path_of(&args[0], "%host-exists")?;
-    Ok(Value::Boolean(engine.io().stat_path(&path).is_ok()))
+    match engine.io().stat_path(&path) {
+        Ok(_) => Ok(Value::Boolean(true)),
+        Err(EvalError::Custom(message, _)) if message.starts_with("artifact-unavailable:") => {
+            Ok(Value::Boolean(false))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn host_list_dir(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -472,6 +743,40 @@ fn register_bridge(env: &Gc<Env>) {
             Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
         );
     }
+    for (name, operation) in [
+        ("%host-tcp-connect", "TCPConnect"),
+        ("%host-tcp-listen", "TCPListen"),
+        ("%host-tcp-accept", "TCPAccept"),
+        ("%host-tls-upgrade", "TLSUpgrade"),
+    ] {
+        env.set_fn(
+            name.into(),
+            Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+                if args.len() != 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
+                crate::hostnet::run_endpoint(engine, &args[0], operation)
+            }))),
+        );
+    }
+    for (name, operation) in [
+        ("%host-proc-spawn", "ProcSpawn"),
+        ("%host-proc-read", "ProcRead"),
+        ("%host-proc-write", "ProcWrite"),
+        ("%host-proc-close-input", "ProcCloseInput"),
+        ("%host-proc-wait", "ProcWait"),
+        ("%host-proc-kill", "ProcKill"),
+    ] {
+        env.set_fn(
+            name.into(),
+            Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+                if args.len() != 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
+                crate::hostproc::run_endpoint(engine, &args[0], operation)
+            }))),
+        );
+    }
 }
 
 // ── 4. Root handler construction ────────────────────────────────────
@@ -491,10 +796,10 @@ fn register_bridge(env: &Gc<Env>) {
 /// and the bridge binds it to the opened stream in the context's
 /// registry.
 pub const ROOT_IO_HANDLER_CLASS: &str = r#"(defclass zio--host-stream nil ())"#;
-pub const ROOT_IO_HANDLER_REQUIRE: &str = r#"(require :zio.io
+pub const ROOT_IO_HANDLER_REQUIRE: &str = r#"(require [zio/io
          :refer [FSOpen FSStat FSExists FSListDir FSMkdir FSRemove FSRename
                  StreamRead StreamWrite StreamFlush StreamSeek StreamClose
-                 FileStream])"#;
+                 FileStream]])"#;
 pub const ROOT_IO_HANDLER_SOURCE: &str = r#"
 (def zio--root-io-handler
   (handler
@@ -504,10 +809,12 @@ pub const ROOT_IO_HANDLER_SOURCE: &str = r#"
                 :path (slot-value ev :path))))
     (StreamRead (ev)
       (resume (%host-read (slot-value (slot-value ev :stream) :handle)
-                          (slot-value ev :max-bytes))))
+                          (slot-value ev :max-bytes)
+                          (slot-value ev :timeout-ms))))
     (StreamWrite (ev)
       (resume (%host-write (slot-value (slot-value ev :stream) :handle)
-                           (slot-value ev :bytes))))
+                           (slot-value ev :bytes)
+                           (slot-value ev :timeout-ms))))
     (StreamFlush (ev)
       (resume (%host-flush (slot-value (slot-value ev :stream) :handle))))
     (StreamSeek (ev)
@@ -529,6 +836,24 @@ pub const ROOT_IO_HANDLER_SOURCE: &str = r#"
     (FSRename (ev)
       (resume (%host-rename (slot-value ev :from) (slot-value ev :to))))))
 "#;
+
+const TCP_ROOT_IO_CLAUSES: &str = r#"
+    (TCPConnect (ev) (resume (%host-tcp-connect ev)))
+    (TCPListen (ev) (resume (%host-tcp-listen ev)))
+    (TCPAccept (ev) (resume (%host-tcp-accept ev)))
+    (TLSUpgrade (ev) (resume (%host-tls-upgrade ev)))"#;
+
+/// The process lane's clauses, sourced from `zio.proc` (a separate
+/// library that requires `zio.io`). They are appended only when that
+/// module resolves for this run, so a host shipping no process library
+/// keeps the typed unhandled-effect refusal.
+const PROC_ROOT_IO_CLAUSES: &str = r#"
+    (ProcSpawn (ev) (resume (%host-proc-spawn ev)))
+    (ProcRead (ev) (resume (%host-proc-read ev)))
+    (ProcWrite (ev) (resume (%host-proc-write ev)))
+    (ProcCloseInput (ev) (resume (%host-proc-close-input ev)))
+    (ProcWait (ev) (resume (%host-proc-wait ev)))
+    (ProcKill (ev) (resume (%host-proc-kill ev)))"#;
 
 /// Build the root IO handler for `ctx` and install it in the context's
 /// root-handler slot (ADR-091 §3.1). Two real-VM units run in one
@@ -579,19 +904,16 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
     // registers in the ModuleTable, so the require unit below reuses
     // the resolution instead of a second disk/authority walk.
     let zio_io: Vec<String> = vec!["zio".into(), "io".into()];
-    let resolvable = {
-        let resolver = ctx.root_resolver.borrow();
-        match resolver.as_ref() {
-            // No armed probe: never guess a fallback — the load itself
-            // decides, and every error it raises surfaces.
+    let loaded = ctx.modules.borrow().is_loaded(&zio_io);
+    if !loaded {
+        // Bundles can provide the module directly, without a filesystem root.
+        let resolvable = match ctx.root_resolver.borrow().as_ref() {
             None => true,
             Some(probe) => probe(&zio_io)?,
+        };
+        if !resolvable {
+            return Ok(None);
         }
-    };
-    if !resolvable {
-        return Ok(None);
-    }
-    {
         let loader = ctx.loader.borrow();
         match loader.as_ref() {
             None => return Ok(None),
@@ -601,12 +923,82 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
         }
     }
     run_unit("zio-root-io-require", ROOT_IO_HANDLER_REQUIRE)?;
-    run_unit("zio-root-io-class", ROOT_IO_HANDLER_CLASS)?;
-    run_unit("zio-root-io", ROOT_IO_HANDLER_SOURCE)?;
+    let has_tcp = ctx
+        .modules
+        .borrow()
+        .find(&zio_io)
+        .is_some_and(|module| module.env.get_owned("TCPConnect").is_some());
+    if has_tcp {
+        run_unit(
+            "zio-root-io-tcp-require",
+            "(require [zio/io :refer [TCPConnect TCPListen TCPAccept TLSUpgrade]])",
+        )?;
+    }
+    // The process lane lives in `zio.proc`, a separate library that
+    // requires `zio.io`. Load it only when it resolves for this run's
+    // roots; a host that ships no process library keeps the typed
+    // unhandled-effect refusal instead of a clause calling a native the
+    // root handler cannot reach anyway.
+    let zio_proc: Vec<String> = vec!["zio".into(), "proc".into()];
+    let proc_loaded = ctx.modules.borrow().is_loaded(&zio_proc);
+    let proc_resolvable = match ctx.root_resolver.borrow().as_ref() {
+        None => proc_loaded,
+        Some(probe) => probe(&zio_proc)?,
+    };
+    if proc_resolvable && !proc_loaded {
+        let loader = ctx.loader.borrow();
+        match loader.as_ref() {
+            None => {
+                return Err(EvalError::custom(
+                    "backend-failed: zio.proc resolves but no module loader is installed",
+                ));
+            }
+            Some(load) => {
+                load(&zio_proc, "zio/proc", &env)?;
+            }
+        }
+    }
+    let has_proc = proc_resolvable
+        && ctx
+            .modules
+            .borrow()
+            .find(&zio_proc)
+            .is_some_and(|module| module.env.get_owned("ProcSpawn").is_some());
+    if has_proc {
+        run_unit(
+            "zio-root-io-proc-require",
+            "(require [zio/proc :refer [ProcSpawn ProcRead ProcWrite ProcCloseInput ProcWait ProcKill]])",
+        )?;
+    }
+    // The private zero-slot handle class is the SAME value the parked
+    // asynchronous open mints from (`EvalContext::ensure_host_stream_class`
+    // assembles it once per context); binding the cached value here keeps
+    // one capability shape across both faces instead of compiling a
+    // second, look-alike class.
+    let handle_class = ctx.ensure_host_stream_class()?.ok_or_else(|| {
+        EvalError::custom("invalid-input: the private host-stream class could not be assembled")
+    })?;
+    env.set("zio--host-stream".into(), handle_class);
+    let mut clauses = String::new();
+    if has_tcp {
+        clauses.push_str(TCP_ROOT_IO_CLAUSES);
+    }
+    if has_proc {
+        clauses.push_str(PROC_ROOT_IO_CLAUSES);
+    }
+    if clauses.is_empty() {
+        run_unit("zio-root-io", ROOT_IO_HANDLER_SOURCE)?;
+    } else {
+        let source = ROOT_IO_HANDLER_SOURCE.replacen("(handler", &format!("(handler{clauses}"), 1);
+        run_unit("zio-root-io", &source)?;
+    }
     let handler = env.get("zio--root-io-handler").ok_or_else(|| {
         EvalError::custom("invalid-input: root IO handler source produced no handler value")
     })?;
-    ctx.set_root_io_handler(handler.clone());
+    // The DEFAULT substrate assembly: the asynchronous FSOpen lane is
+    // this handler's fast path (a host-configured handler via the public
+    // setter keeps its synchronous consult instead).
+    ctx.install_default_root_io_handler(handler.clone());
     Ok(Some(handler))
 }
 
@@ -673,7 +1065,7 @@ pub fn ensure_root_io_handler(ctx: &EvalContext, op: &Value) -> Result<Option<Va
 /// effect instance) walks the same committed ancestry via
 /// `is_subclass_of`. A bare name, a non-class value, a non-effect op,
 /// or a same-named user class never authorizes.
-fn op_is_io_effect(op: &Value, module_env: &Gc<Env>) -> bool {
+pub(crate) fn op_is_io_effect(op: &Value, module_env: &Gc<Env>) -> bool {
     let Some(root) = module_env.get_owned("IOEffect") else {
         return false;
     };

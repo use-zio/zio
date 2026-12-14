@@ -157,12 +157,12 @@ fn parse_lifecycle(argv: &[String], command: &str) -> Result<LifecycleArgs, Eval
 }
 
 /// Open the image: only zioge containers participate in the lifecycle.
-/// A legacy zio-image v1 text is refused with the one-time conversion
+/// A legacy zio-image text is refused with the one-time conversion
 /// pointer (ADR-045 决定 7) — the lifecycle never implicitly reads it.
 fn open_product(bytes: Vec<u8>, what: &str) -> Result<ZiogeProduct, EvalError> {
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err(EvalError::custom(format!(
-            "{what}: not a zioge container; legacy zio-image v1 images are not read \
+            "{what}: not a zioge container; legacy zio-image images are not read \
              implicitly — convert once with `zio image convert OLD -o NEW.zioge`"
         )));
     }

@@ -5,6 +5,13 @@
 //! stays here: the capability checks, the path grants, the frame
 //! identity, and the content-length framing this crate speaks to
 //! JSON-RPC peers.
+//!
+//! A `framing: "raw"` sidecar (`start_sidecar` only) reuses the same
+//! ownership, deadline, stderr cap and reaping, but speaks no host
+//! framing: bytes in, bytes out, explicit stdin EOF. It is synchronous
+//! today — each read is bounded by its timeout, no async handoff. The
+//! Windows limit stated in `zio-proc` applies unchanged: killing the
+//! child does not kill the grandchildren it spawned.
 
 use super::{
     backend, framing,
@@ -37,8 +44,18 @@ pub struct ProcessConfig {
     pub max_stderr_bytes: usize,
     pub max_address_space: u64,
     pub max_cpu_seconds: u64,
+    /// The child's own fork budget. The shared transport arms
+    /// RLIMIT_NPROC at `zio_proc::nproc_limit(this)`: the configured
+    /// value PLUS the real uid's live task count and a small bootstrap
+    /// headroom, because RLIMIT_NPROC is counted uid-wide and a literal
+    /// 4096 refuses even the jail bootstrap on a busy desktop. The
+    /// configured value therefore remains the child's budget above the
+    /// snapshot, not the literal rlimit.
     pub max_processes: u64,
     pub content_length: bool,
+    /// Raw byte sidecar: no host framing at all; the caller owns the
+    /// wire. Only `start_sidecar` accepts it.
+    pub raw: bool,
     pub identity: BTreeMap<String, Json>,
 }
 
@@ -210,14 +227,15 @@ impl ProcessConfig {
         if mounts.len() > 128 {
             return Err(invalid("mount count exceeds limit"));
         }
-        let content_length = match config
+        let (content_length, raw) = match config
             .get("framing")
             .and_then(Json::as_str)
             .unwrap_or("ndjson")
         {
-            "ndjson" => false,
-            "content-length" => true,
-            _ => return Err(invalid("framing must be ndjson or content-length")),
+            "ndjson" => (false, false),
+            "content-length" => (true, false),
+            "raw" => (false, true),
+            _ => return Err(invalid("framing must be ndjson, content-length or raw")),
         };
         let mut identity = BTreeMap::new();
         if let Some(fields) = config.get("identity") {
@@ -251,6 +269,7 @@ impl ProcessConfig {
             mounts,
             identity,
             content_length,
+            raw,
             timeout: Duration::from_millis(bound(&config, "timeout-ms", 300000, 86400000)?),
             write_timeout: Duration::from_millis(bound(&config, "write-timeout-ms", 5000, 60000)?),
             max_frame_bytes: bound(&config, "max-frame-bytes", 1 << 20, 16 << 20)? as usize,
@@ -298,21 +317,35 @@ pub struct Process {
 
 impl Process {
     pub fn start(config: &ProcessConfig, policy: &HostPolicy) -> Result<Self, EvalError> {
+        if config.raw {
+            return Err(invalid("raw framing is sidecar-only"));
+        }
         if !policy.process {
             return Err(EvalError::custom("capability-denied: process"));
         }
         let (command, stage) = isolation::command(config, policy)?;
-        let mut process = Self::launch(command, config, Some(stage))?;
+        // The bootstrap (user namespace, mounts, pivot_root) is host
+        // setup, not the child's life: spawn with a bootstrap window so
+        // a short `timeout-ms` cannot kill the jail mid-pivot_root, then
+        // arm the caller's lifetime once the ready marker arrives.
+        let mut bootstrap = config.clone();
+        bootstrap.timeout = config.timeout.max(Duration::from_secs(15));
+        let mut process = Self::launch(command, &bootstrap, Some(stage))?;
         // This marker is emitted only after pivot_root and setpriv succeeded.
         // Always NDJSON for the bootstrap marker, even for JSON-RPC children.
         let framing_mode = process.config.content_length;
         process.config.content_length = false;
-        let ready = process.read(Duration::from_secs(15).min(config.timeout));
+        let ready = process.read(Duration::from_secs(15));
         process.config.content_length = framing_mode;
         match ready {
             Ok(ProcessRead::Frame(frame))
                 if frame == serde_json::json!({"__zio_jail_ready":true}) =>
             {
+                process.config = config.clone();
+                process
+                    .inner
+                    .restart_lifetime(config.timeout)
+                    .map_err(map_error)?;
                 Ok(process)
             }
             other => {
@@ -331,6 +364,9 @@ impl Process {
         config: &ProcessConfig,
         policy: &HostPolicy,
     ) -> Result<Self, EvalError> {
+        if config.raw {
+            return Err(invalid("raw framing is sidecar-only"));
+        }
         if !policy.process || !policy.tensor {
             return Err(EvalError::custom(
                 "capability-denied: trusted tensor process",
@@ -353,7 +389,8 @@ impl Process {
     /// A granted sidecar: an executable the launcher named explicitly
     /// (`--app-sidecar`), run without the jail — an external agent needs
     /// its own runtime and home — but still under setpgid, rlimits and
-    /// the same frame contract as every other child. Only paths on the
+    /// the shared transport discipline: NDJSON frames by default, raw
+    /// bytes when the config says `framing: "raw"`. Only paths on the
     /// policy's sidecar allowlist start; anything else is a refusal, not
     /// a weaker execution.
     pub fn start_sidecar(config: &ProcessConfig, policy: &HostPolicy) -> Result<Self, EvalError> {
@@ -438,11 +475,24 @@ impl Process {
     }
 
     pub fn read(&mut self, timeout: Duration) -> Result<ProcessRead, EvalError> {
+        if self.config.raw {
+            return Err(protocol("process is a raw-byte sidecar, not frames"));
+        }
         if self.config.content_length {
             self.read_content_length(timeout)
         } else {
             self.read_ndjson(timeout)
         }
+    }
+    /// Raw stdout bytes, bounded by `timeout`: `Bytes`, `Timeout` and
+    /// `Eof` stay distinct, so a caller never mistakes a slow child for a
+    /// finished one. EOF is EOF even when the child later exits nonzero;
+    /// the exit status is collected with `wait`.
+    pub fn read_bytes(&mut self, timeout: Duration) -> Result<RawRead, EvalError> {
+        if !self.config.raw {
+            return Err(protocol("process uses frames, not raw bytes"));
+        }
+        self.inner.read_stream(timeout).map_err(map_error)
     }
 
     fn read_ndjson(&mut self, timeout: Duration) -> Result<ProcessRead, EvalError> {
@@ -526,6 +576,9 @@ impl Process {
     }
 
     pub fn write(&mut self, frame: &Json) -> Result<(), EvalError> {
+        if self.config.raw {
+            return Err(protocol("process is a raw-byte sidecar, not frames"));
+        }
         self.inner.check().map_err(map_error)?;
         self.verify(frame)?;
         if self.config.content_length {
@@ -536,6 +589,60 @@ impl Process {
         } else {
             self.inner.write(frame).map_err(map_error)
         }
+    }
+    /// Write exactly these bytes to the child's stdin: no newline, no
+    /// frame, no encoding. `max-frame-bytes` bounds one write, and the
+    /// shared transport's write deadline bounds a child that stops reading.
+    pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), EvalError> {
+        if !self.config.raw {
+            return Err(protocol("process uses frames, not raw bytes"));
+        }
+        if bytes.len() > self.config.max_frame_bytes {
+            return Err(protocol("outbound frame exceeds byte limit"));
+        }
+        self.inner.write_wire(bytes).map_err(map_error)
+    }
+    /// Explicit stdin EOF — the orderly shutdown a line/byte reader waits
+    /// for. Idempotent, and valid on framed handles too.
+    pub fn close_stdin(&mut self) {
+        self.inner.close_stdin();
+    }
+    /// The capped stderr tail drained so far; bounded by
+    /// `max-stderr-bytes` in the shared transport. Valid on framed
+    /// handles too.
+    pub fn stderr_tail(&self) -> Vec<u8> {
+        self.inner.stderr_tail()
+    }
+
+    /// The child's pid (on Unix also its process-group id).
+    pub fn pid(&self) -> u32 {
+        self.inner.pid()
+    }
+
+    /// A thread-safe token that terminates the child (and its group)
+    /// from another thread while this one is blocked in a read: the
+    /// close path uses it so a wedged child cannot delay disposal.
+    pub fn cancel_token(&self) -> zio_proc::CancelToken {
+        self.inner.cancel_token()
+    }
+
+    /// Raw stdout bytes for the streaming lane: no framing, and any
+    /// bytes the jail-ready bootstrap read already buffered are handed
+    /// back first. EOF is the stream's end; the exit status comes from
+    /// `wait`.
+    pub fn read_streaming(&mut self, timeout: Duration) -> Result<RawRead, EvalError> {
+        if !self.buffered.is_empty() {
+            return Ok(RawRead::Bytes(std::mem::take(&mut self.buffered)));
+        }
+        self.inner.read_stream(timeout).map_err(map_error)
+    }
+
+    /// Raw stdin bytes: no newline, no frame, no encoding.
+    pub fn write_streaming(&mut self, bytes: &[u8]) -> Result<(), EvalError> {
+        if bytes.len() > self.config.max_frame_bytes {
+            return Err(protocol("outbound chunk exceeds byte limit"));
+        }
+        self.inner.write_wire(bytes).map_err(map_error)
     }
 
     pub fn wait(&mut self, timeout: Duration) -> Result<Option<ProcessExit>, EvalError> {

@@ -34,9 +34,19 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         }
     };
     if version != MODULE_VERSION {
-        return Err(EvalError::custom(format!(
-            "unsupported module version {version}, expected {MODULE_VERSION}"
-        )));
+        return Err(EvalError::custom(if version < MODULE_VERSION {
+            format!(
+                "module wire format version {version} predates the v0.1 syntax switch \
+                 (ADR-096/097/098); this runtime reads version {MODULE_VERSION} only. \
+                 Recompile the source with the current compiler — an old artifact is never \
+                 reinterpreted"
+            )
+        } else {
+            format!(
+                "module wire format version {version} was written by a newer compiler than \
+                 this runtime, which reads version {MODULE_VERSION}; upgrade the runtime"
+            )
+        }));
     }
     let name = match get("name")? {
         Value::String(s) => s,
@@ -130,8 +140,10 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
             ));
         }
     };
+    // The wire version was validated above; the artifact records the one
+    // format version this runtime reads, never the input's spelling.
     Ok(ModuleArtifact {
-        version: version as u32,
+        version: MODULE_VERSION,
         name,
         entry,
         functions: fn_records.into_boxed_slice(),

@@ -2,7 +2,7 @@
 //!
 //! `(active-layers)` and `(explain-dispatch gf arg...)` are ORDINARY
 //! functions, not special forms: they live in the function namespace
-//! and are callable through `#'` / `funcall` like any other builtin.
+//! and are callable through `#'` / `call` like any other builtin.
 //! The extent forms (`deflayer`, `with-layers`, `without-layers`) are
 //! syntax-level (they bind a name / bracket a body), so they stay
 //! special forms.

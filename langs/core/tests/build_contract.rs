@@ -82,7 +82,7 @@ fn a_bundle_payload_carries_the_stamp() {
     // without provenance cannot be traced back to a source ref.
     let bundle = Bundle {
         format: "zio-bundle".to_string(),
-        version: 1,
+        version: 2,
         entry: zio_core::bundle::EntrySpec::Source {
             name: "main.zio".to_string(),
             text: "(+ 1 2)".to_string(),
@@ -101,7 +101,7 @@ fn a_bundle_payload_carries_the_stamp() {
 fn a_payload_written_before_the_stamp_still_decodes() {
     // An older artifact is not a corrupt one: the field is optional, and
     // a payload without it runs exactly as before.
-    let json = r#"{"format":"zio-bundle","version":1,"entry":{"kind":"source","name":"main.zio","text":"(+ 1 2)"},"modules":{}}"#;
+    let json = r#"{"format":"zio-bundle","version":2,"entry":{"kind":"source","name":"main.zio","text":"(+ 1 2)"},"modules":{}}"#;
     let decoded = Bundle::decode(json).expect("an unstamped payload still decodes");
     assert!(decoded.build.is_none());
     assert_eq!(
@@ -110,6 +110,20 @@ fn a_payload_written_before_the_stamp_still_decodes() {
             name: "main.zio".to_string(),
             text: "(+ 1 2)".to_string(),
         }
+    );
+}
+
+#[test]
+fn a_pre_switch_payload_version_is_refused() {
+    // ADR-096/097/098: version 1 payloads belong to the old reader; the
+    // post-switch runtime refuses them with the rebuild instruction
+    // instead of misreading old literals under the new shapes.
+    let json = r#"{"format":"zio-bundle","version":1,"entry":{"kind":"source","name":"main.zio","text":"(+ 1 2)"},"modules":{}}"#;
+    let error = Bundle::decode(json).expect_err("version 1 must be refused");
+    let text = error.to_string();
+    assert!(
+        text.contains("predates") && text.contains("version 2"),
+        "the refusal must name the rebuild: {text}"
     );
 }
 

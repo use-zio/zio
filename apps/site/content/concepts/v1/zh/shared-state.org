@@ -14,20 +14,20 @@
 预期 stdout：
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun make-pair []
-  (let [n 0]
-    [(fn [] (set! n (+ n 1)) n)
-     (fn [] n)]))
+(defun make-pair ()
+  (let ((n 0))
+    [(fn () (set! n (+ n 1)) n)
+     (fn () n)]))
 (def pair (make-pair))
 (def tick (get pair 0))
 (def peek (get pair 1))
-(println (funcall tick))
-(println (funcall tick))
-(println (funcall peek))
+(println (call tick))
+(println (call tick))
+(println (call peek))
 (def other (make-pair))
 (def opeek (get other 1))
-(println (funcall opeek))
-(println (funcall peek))
+(println (call opeek))
+(println (call peek))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_SRC text

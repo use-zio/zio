@@ -1,0 +1,52 @@
+;; svc/client — module: the HTTP client side.
+;;
+;; (post-text url body) does one request and returns {:status :body},
+;; the body already read out of the response stream. The name avoids
+;; `post` on purpose: the entry refers this unqualified, and an export
+;; that collides with a builtin would shadow it for every referrer.
+;;
+;; (slow-post addr path chunks delay-ms) opens a raw socket, writes a
+;; request head, dribbles the body out in chunks with a pause between
+;; them, and returns the raw response text. That is the slow client
+;; the server must NOT wait for: while it is still sending, a second
+;; request has to be answered.
+(module svc/client
+  (require [zio/io :refer [tcp-connect tcp-write-chunk tcp-read-chunk close]]
+           [zio/http :refer [http-request http-read-chunk]])
+  (export [post-text slow-post read-all]))
+
+;; (read-all socket) — everything the raw socket sends, until EOF.
+(defun read-all (socket)
+  (loop ((acc ""))
+    (let ((chunk (tcp-read-chunk socket 4096)))
+      (if (= 0 (buffer-length chunk))
+        acc
+        (recur (str acc (buffer->string chunk)))))))
+
+;; (post-text url body) — one request with a body, the answer read out.
+(defun post-text (url body)
+  (let* ((r (http-request "POST" url :body body))
+         (b (get r :body))
+         (text (buffer->string (http-read-chunk b 65536))))
+    (close b)
+    {:status (get r :status) :body text}))
+
+;; (slow-post addr path chunks delay-ms) — a streamed request body that
+;; takes its time.
+(defun slow-post (addr path chunks delay-ms)
+  (let* ((sock (tcp-connect addr))
+         (head (str "POST " path " HTTP/1.1\r\nHost: " addr
+                   "\r\nContent-Length: " (* chunks 8)
+                   "\r\nConnection: close\r\n\r\n"))
+         (payload (bytes "01234567")))
+    (tcp-write-chunk sock (bytes head))
+    (loop ((n 0))
+      (if (= n chunks)
+        nil
+        (do (tcp-write-chunk sock payload)
+            (perform 'sleep delay-ms)
+            (recur (+ n 1)))))
+    (let ((resp (read-all sock)))
+      (close sock)
+      resp)))
+

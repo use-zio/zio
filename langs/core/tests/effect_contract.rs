@@ -69,7 +69,7 @@ fn assert_text(value: &Value, needle: &str) {
 fn labeled_handle_accepts_raw_empty_paren_and_vector_parameter_lists() {
     let paren = vm_value("(handle (perform :ping) (:on :ping () k (resume k :pong)))");
     assert_text(&paren, "pong");
-    let vector = vm_value("(handle (perform :ping) (:on :ping [] k (funcall k :pong)))");
+    let vector = vm_value("(handle (perform :ping) (:on :ping [] k (call k :pong)))");
     assert_text(&vector, "pong");
 }
 
@@ -97,15 +97,15 @@ fn current_clause_is_not_visible_to_its_own_handler_query() {
 #[test]
 fn handles_effect_query_routes_as_a_callable_and_through_callbacks() {
     let value = vm_value(
-        "(let [query #'%handles-effect?]
+        "(let ((query #'%handles-effect?))
            (handle
              (handle (perform :probe)
                (:on :probe [] k
                  [(%handles-effect? :outer)
-                  (funcall #'%handles-effect? :outer)
-                  (funcall query :outer)
+                  (call #'%handles-effect? :outer)
+                  (call query :outer)
                   (apply query [:outer])
-                  (first (map (fn [op] (funcall query op)) [:outer]))
+                  (first (map (fn (op) (call query op)) [:outer]))
                   (%handles-effect? :probe)]))
              (:on :outer [] k :outer)))",
     );
@@ -113,7 +113,7 @@ fn handles_effect_query_routes_as_a_callable_and_through_callbacks() {
     assert_eq!(text.matches("Boolean(true)").count(), 5, "{text}");
     assert_eq!(text.matches("Boolean(false)").count(), 1, "{text}");
 
-    let error = vm_eval("fx", "(funcall #'%handles-effect? 1)").unwrap_err();
+    let error = vm_eval("fx", "(call #'%handles-effect? 1)").unwrap_err();
     assert!(error.contains("invalid-effect-id"), "{error}");
 }
 
@@ -144,8 +144,8 @@ fn handler_clause_reperform_from_optional_initform_runs_outside_handler() {
 fn effect_symbol_and_keyword_ids_are_distinct() {
     let value = vm_value(
         "(handle [(perform :ask) (perform 'ask)] \
-         (:on :ask [] k (funcall k :keyword)) \
-         (:on ask () k (funcall k :symbol)))",
+         (:on :ask [] k (call k :keyword)) \
+         (:on ask () k (call k :symbol)))",
     );
     assert_text(&value, "keyword");
     assert_text(&value, "symbol");
@@ -174,7 +174,7 @@ fn labeled_handle_options_accept_only_empty_slot_and_reserved_options_are_named(
     assert_text(&valid, "7");
     let error = vm_eval(
         "fx",
-        "(handle :body (:options :restore-handler :reinstall) (:on :x [] k (funcall k nil)))",
+        "(handle :body (:options :restore-handler :reinstall) (:on :x [] k (call k nil)))",
     )
     .unwrap_err();
     assert!(
@@ -243,9 +243,9 @@ fn effect_resume_rejects_zero_or_multiple_arguments() {
     // register (ADR-088 §3, same face as the local (resume ...)).
     let value = vm_value(
         "[(handle (multiple-value-bind (a b) (perform :x) [a b])
-            (:on :x [] k (funcall k)))
+            (:on :x [] k (call k)))
          (handle (multiple-value-bind (a b) (perform :x) [a b])
-            (:on :x [] k (funcall k 1 2)))]",
+            (:on :x [] k (call k 1 2)))]",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -256,11 +256,7 @@ fn effect_resume_rejects_zero_or_multiple_arguments() {
 
 #[test]
 fn zio_error_effect_continuation_is_abortive() {
-    for invoke in [
-        "(resume k nil)",
-        "(funcall k nil)",
-        "(apply #'resume [k nil])",
-    ] {
+    for invoke in ["(resume k nil)", "(call k nil)", "(apply #'resume [k nil])"] {
         let source =
             format!("(handle (perform 'zio/error :failure) (:on zio/error [failure] k {invoke}))");
         let error = vm_eval("fx", &source).unwrap_err();
@@ -312,7 +308,7 @@ fn effect_clause_vector_destructuring_accepts_nested_payloads() {
 #[test]
 fn handle_return_clause_runs_once_on_normal_completion_and_zero_times_on_decline() {
     let normal = vm_value(
-        "(let [n (make-cell 0)]
+        "(let ((n (make-cell 0)))
            [(handle 42 (:return [v] (do (cell-set! n (+ (cell-get n) 1)) v)))
             (cell-get n)])",
     );
@@ -320,7 +316,7 @@ fn handle_return_clause_runs_once_on_normal_completion_and_zero_times_on_decline
     assert_text(&normal, "1");
 
     let decline = vm_value(
-        "(let [n (make-cell 0)]
+        "(let ((n (make-cell 0)))
            [(handle (perform :x) (:on :x [] k :declined)
              (:return [v] (do (cell-set! n (+ (cell-get n) 1)) v)))
             (cell-get n)])",
@@ -363,7 +359,7 @@ fn handle_value_is_the_clause_body_last_expression() {
     // Code after the resume call runs (call-style) and its value is what
     // the handle expression evaluates to.
     let value = vm_value(
-        "(handle (perform 'tick 1) ('tick (n) (let [x (resume (* n 10))] [x :after-resume])))",
+        "(handle (perform 'tick 1) ('tick (n) (let ((x (resume (* n 10)))) [x :after-resume])))",
     );
     // x = rest-of-body value = 10; then [10 :after-resume]
     assert_text(&value, "after-resume");
@@ -390,7 +386,7 @@ fn unhandled_perform_is_a_typed_catchable_error_naming_the_op() {
 #[test]
 fn every_multi_shot_resume_runs_return_clause_once_outside_handler() {
     let value = vm_value(
-        "(let [n (make-cell 0)]
+        "(let ((n (make-cell 0)))
            (handle (perform :tick)
              (:on :tick [] k [(resume k 10) (resume k 20)])
              (:return [v] (do (cell-set! n (+ (cell-get n) 1)) [:returned v]))))",
@@ -405,7 +401,7 @@ fn resume_is_multi_shot_each_call_reenters_from_the_perform_point() {
     // The same resume value called twice: each call re-runs the rest of
     // the body from the perform point (the perform takes the new value).
     let value =
-        vm_value("(handle (perform 'tick 0) ('tick (n) (let [x (resume 1)] [x (resume 2)])))");
+        vm_value("(handle (perform 'tick 0) ('tick (n) (let ((x (resume 1))) [x (resume 2)])))");
     assert_text(&value, "1");
     assert_text(&value, "2");
 }
@@ -413,7 +409,7 @@ fn resume_is_multi_shot_each_call_reenters_from_the_perform_point() {
 #[test]
 fn effect_resume_restores_a_deep_non_tail_call_chain() {
     let value = vm_value(
-        "(defun descend [n]
+        "(defun descend (n)
            (if (= n 0) (perform :bottom) (+ 1 (descend (- n 1)))))
          (handle (descend 512) (:on :bottom [] k (resume k 0)))",
     );
@@ -440,10 +436,10 @@ fn stored_resume_stays_callable_after_the_handle_returns() {
     // completion value, and the delivered value is the perform's value
     // inside the body (observable through the body's own effects).
     let value = vm_value(
-        "(let [saved (make-cell nil) out (make-cell nil) seen (make-cell nil)]
-           (let [handled (handle (do (cell-set! seen (perform 'tick 0)) :body-end)
-                                 ('tick (n) (do (cell-set! saved #'resume) :handled)))]
-             (cell-set! out (funcall (cell-get saved) 42))
+        "(let ((saved (make-cell nil)) (out (make-cell nil)) (seen (make-cell nil)))
+           (let ((handled (handle (do (cell-set! seen (perform 'tick 0)) :body-end)
+                                 ('tick (n) (do (cell-set! saved #'resume) :handled)))))
+             (cell-set! out (call (cell-get saved) 42))
              [handled (cell-get seen) (cell-get out)]))",
     );
     assert_text(&value, "handled");
@@ -457,7 +453,7 @@ fn perform_inside_a_wind_before_thunk_is_a_typed_boundary() {
     // in a nested run_loop whose frames cannot reach the handle exit.
     // The typed refusal names the boundary; S3 revisits.
     let value = vm_value(
-        "(try (handle (dynamic-wind (fn [] (perform 'enter 1)) (fn [] :body) (fn [] :after))
+        "(try (handle (dynamic-wind (fn () (perform 'enter 1)) (fn () :body) (fn () :after))
                      ('enter (x) (resume x)))
              (catch any *error*))",
     );
@@ -493,21 +489,21 @@ fn nested_handle_foreign_op_propagates_to_the_outer_handler() {
 #[test]
 fn handler_and_extent_exit_order_is_stable_across_resume() {
     let value = vm_value(
-        "(let [events (make-cell [])]
+        "(let ((events (make-cell [])))
            (handle
              (dynamic-wind
-               (fn [] (cell-set! events (conj (cell-get events) :E0-enter)))
-               (fn []
+               (fn () (cell-set! events (conj (cell-get events) :E0-enter)))
+               (fn ()
                  (dynamic-wind
-                   (fn [] (cell-set! events (conj (cell-get events) :E1-enter)))
-                   (fn [] (perform :step))
-                   (fn [] (cell-set! events (conj (cell-get events) :E1-exit)))))
-               (fn [] (cell-set! events (conj (cell-get events) :E0-exit))))
+                   (fn () (cell-set! events (conj (cell-get events) :E1-enter)))
+                   (fn () (perform :step))
+                   (fn () (cell-set! events (conj (cell-get events) :E1-exit)))))
+               (fn () (cell-set! events (conj (cell-get events) :E0-exit))))
              (:on :step [] k
                (dynamic-wind
-                 (fn [] (cell-set! events (conj (cell-get events) :H-enter)))
-                 (fn [] (resume k :done))
-                 (fn [] (cell-set! events (conj (cell-get events) :H-exit)))))
+                 (fn () (cell-set! events (conj (cell-get events) :H-enter)))
+                 (fn () (resume k :done))
+                 (fn () (cell-set! events (conj (cell-get events) :H-exit)))))
              (:return [v] (do (cell-set! events (conj (cell-get events) :return))
                               (cell-get events)))))",
     );
@@ -525,9 +521,9 @@ fn perform_inside_wind_body_resume_in_order() {
     // own [:call 0], so the frame chain reaches the handle exit.
     let value = vm_value(
         "(handle
-           (dynamic-wind (fn [] :enter)
-                         (fn [] (perform 'mid 2))
-                         (fn [] :after))
+           (dynamic-wind (fn () :enter)
+                         (fn () (perform 'mid 2))
+                         (fn () :after))
            ('mid (x) (resume [:mid x])))",
     );
     assert_text(&value, "mid");
@@ -560,7 +556,7 @@ fn perform_inside_a_catch_body_still_dispatches() {
 #[test]
 fn perform_dynamic_id_and_arguments_evaluate_once_left_to_right() {
     let value = vm_value(
-        "(let [c (make-cell [])]
+        "(let ((c (make-cell [])))
            (handle (perform (do (cell-set! c (conj (cell-get c) :op)) :dynamic)
                             (do (cell-set! c (conj (cell-get c) :arg1)) 1)
                             (do (cell-set! c (conj (cell-get c) :arg2)) 2))
@@ -585,11 +581,11 @@ fn effect_resume_delivers_only_the_primary_value() {
 fn resume_builtin_supports_direct_funcall_apply_and_callback_routes() {
     let value = vm_value(
         "[(handle (perform :x) (:on :x [] k (resume k :direct)))
-         (handle (perform :x) (:on :x [] k (funcall #'resume k :function-reference)))
-         (handle (perform :x) (:on :x [] k (funcall #'resume k :funcall)))
+         (handle (perform :x) (:on :x [] k (call #'resume k :function-reference)))
+         (handle (perform :x) (:on :x [] k (call #'resume k :funcall)))
          (handle (perform :x) (:on :x [] k (apply #'resume [k :apply])))
          (handle (perform :x) (:on :x [] k
-           (first (map (fn [v] (resume k v)) [:callback]))))]",
+           (first (map (fn (v) (resume k v)) [:callback]))))]",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -604,10 +600,10 @@ fn resume_builtin_supports_direct_funcall_apply_and_callback_routes() {
 #[test]
 fn perform_helper_supports_function_reference_apply_and_callback_routes() {
     let value = vm_value(
-        "(defun send [op value] (perform op value))
+        "(defun send (op value) (perform op value))
          [(handle (send :echo 7) (:on :echo [v] k (resume k v)))
-          (handle (funcall #'send :echo 8) (:on :echo [v] k (resume k v)))
-          (handle (funcall #'send :echo 9) (:on :echo [v] k (resume k v)))
+          (handle (call #'send :echo 8) (:on :echo [v] k (resume k v)))
+          (handle (call #'send :echo 9) (:on :echo [v] k (resume k v)))
           (handle (apply #'send [:echo 10]) (:on :echo [v] k (resume k v)))]",
     );
     assert_eq!(
@@ -624,8 +620,8 @@ fn perform_helper_supports_function_reference_apply_and_callback_routes() {
 #[test]
 fn perform_inside_a_map_callback_traverses_the_outer_handle() {
     let value = vm_value(
-        "(defun send [op value] (perform op value))
-         (handle (first (map (fn [op] (send op 10)) [:echo]))
+        "(defun send (op value) (perform op value))
+         (handle (first (map (fn (op) (send op 10)) [:echo]))
            (:on :echo [v] k (resume k v)))",
     );
     assert_eq!(
@@ -640,7 +636,7 @@ fn perform_inside_a_map_callback_traverses_the_outer_handle() {
 #[test]
 fn perform_inside_reduce_and_map_walk_in_traversal_order() {
     let reduce = vm_value(
-        "(handle (reduce (fn [acc x] (perform 'add acc x)) 0 [1 2 3])
+        "(handle (reduce (fn (acc x) (perform 'add acc x)) 0 [1 2 3])
            ('add (a b) (resume (+ a b))))",
     );
     assert_eq!(
@@ -651,9 +647,9 @@ fn perform_inside_reduce_and_map_walk_in_traversal_order() {
 
     let order = vm_value(
         "(do (def log (make-cell []))
-           (def out (handle (map (fn [x] (perform :tick x)) [1 2 3])
+           (def out (handle (map (fn (x) (perform :tick x)) [1 2 3])
                       (:on :tick [v] k (do (cell-set! log (conj (cell-get log) v))
-                                           (funcall k (* v 10))))))
+                                           (call k (* v 10))))))
            [out (cell-get log)])",
     );
     assert_text(
@@ -669,16 +665,16 @@ fn perform_inside_reduce_and_map_walk_in_traversal_order() {
 #[test]
 fn perform_slot_routes_match_the_syntax_face_semantics() {
     let value = vm_value(
-        "(let [c (make-cell [])]
-           [(handle (funcall #'perform :reference 41)
+        "(let ((c (make-cell [])))
+           [(handle (call #'perform :reference 41)
               (:on :reference [n] k (resume k n)))
-            (handle (funcall #'perform
+            (handle (call #'perform
                              (do (cell-set! c (conj (cell-get c) :op1)) :ping)
                              (do (cell-set! c (conj (cell-get c) :arg)) 42))
               (:on :ping [n] k [n (cell-get c)]))
             (handle (apply #'perform [(do (cell-set! c (conj (cell-get c) :op2)) :pong)])
               (:on :pong [] k :pong))
-            (handle (funcall #'perform (if true :choose-a :choose-b))
+            (handle (call #'perform (if true :choose-a :choose-b))
               (:on :choose-a [] k :picked-a))])",
     );
     assert_eq!(
@@ -687,7 +683,7 @@ fn perform_slot_routes_match_the_syntax_face_semantics() {
         "slot routes must evaluate op first, args once left-to-right",
     );
 
-    let error = vm_eval("fx", "(funcall #'perform 42)").unwrap_err();
+    let error = vm_eval("fx", "(call #'perform 42)").unwrap_err();
     assert!(
         error.contains("invalid-effect-id"),
         "the slot route type-checks the op like the syntax face: {error}"
@@ -700,9 +696,9 @@ fn perform_slot_routes_match_the_syntax_face_semantics() {
 #[test]
 fn resume_rejects_a_whole_call_cc_continuation() {
     for source in [
-        "(do (def k (call-cc (fn [c] c))) (resume k :late))",
-        "(do (def k (call-cc (fn [c] c))) (apply #'resume [k :late]))",
-        "(do (def k (call-cc (fn [c] c))) (funcall #'resume k :late))",
+        "(do (def k (call-cc (fn (c) c))) (resume k :late))",
+        "(do (def k (call-cc (fn (c) c))) (apply #'resume [k :late]))",
+        "(do (def k (call-cc (fn (c) c))) (call #'resume k :late))",
     ] {
         let error = vm_eval("fx", source).unwrap_err();
         assert!(
@@ -716,13 +712,13 @@ fn resume_rejects_a_whole_call_cc_continuation() {
 fn an_effect_continuation_invoked_from_another_fiber_is_typed_wrong_fiber() {
     let error = vm_eval(
         "wrong-fiber",
-        "(let [sched (scheduler-new) saved (make-cell nil) result (make-cell nil)]
-           (scheduler-spawn! sched (fn []
+        "(let ((sched (scheduler-new)) (saved (make-cell nil)) (result (make-cell nil)))
+           (scheduler-spawn! sched (fn ()
              (handle (perform :capture)
                (:on :capture [] k (do (cell-set! saved k) :captured)))))
-           (scheduler-spawn! sched (fn []
+           (scheduler-spawn! sched (fn ()
              (cell-set! result
-               (try (funcall (cell-get saved) :late) (catch any *error*)))))
+               (try (call (cell-get saved) :late) (catch any *error*)))))
            (scheduler-run! sched)
            (cell-get result))",
     )
@@ -763,9 +759,9 @@ fn labeled_handle_first_body_is_never_read_as_a_clause() {
     // :options/:on/:return clause — the lookup result flows through the
     // trailing :return clause unchanged.
     for body in [
-        "(:options {:options 1})",
-        "(:on {:on 1})",
-        "(:return {:return 1})",
+        "(get {:options 1} :options)",
+        "(get {:on 1} :on)",
+        "(get {:return 1} :return)",
     ] {
         let source = format!("(handle {body} (:return [v] v))");
         let value = vm_value(&source);
@@ -937,7 +933,7 @@ fn tail_perform_resume_chain_keeps_frames_and_pending_resumes_o1() {
     let module = bytecode::compile_source(
         &ctx,
         "tail-chain.zio",
-        "(defn chain [n]\n   (if (= n 0)\n       :done\n       (do (perform :step) (chain (- n 1)))))\n\n (handle (chain 1000)\n   (:on :step [] k (funcall k :ticked)))\n",
+        "(defun chain (n)\n   (if (= n 0)\n       :done\n       (do (perform :step) (chain (- n 1)))))\n\n (handle (chain 1000)\n   (:on :step [] k (call k :ticked)))\n",
     )
     .expect("compile");
     ctx.observation.attach_teaching(recording.clone());
@@ -978,7 +974,7 @@ fn an_effect_continuation_from_an_exited_run_is_typed_wrong_run() {
         "(handle (perform :capture) (:on :capture [] k (do (set! saved k) :captured)))",
     )
     .expect("capture the effect continuation");
-    let error = bytecode::run_source(&ctx, "wrong-run-later", "(funcall saved :late)")
+    let error = bytecode::run_source(&ctx, "wrong-run-later", "(call saved :late)")
         .expect_err("a cross-run effect invoke must refuse");
     let text = format!("{error}");
     assert!(text.contains("effect-continuation-wrong-run"), "{text}");
@@ -998,7 +994,7 @@ fn perform_rejects_operation_ids_other_than_symbols_and_keywords() {
 #[test]
 fn effect_args_are_evaluated_before_dispatch() {
     let value = vm_value(
-        "(let [c (make-cell 0)]
+        "(let ((c (make-cell 0)))
            [(handle (perform 'op (cell-set! c (+ (cell-get c) 1))) ('op (x) x))
             (cell-get c)])",
     );
@@ -1015,7 +1011,7 @@ fn tail_perform_through_deep_recursion_keeps_the_stack_flat() {
     // overflow without the TCO rule.
     let value = vm_eval(
         "fx-tco",
-        "(defun deep [n] (if (= n 0) (perform 'done 0) (deep (- n 1))))
+        "(defun deep (n) (if (= n 0) (perform 'done 0) (deep (- n 1))))
          (handle (deep 200000) ('done (x) (resume x)))",
     )
     .unwrap_or_else(|e| panic!("vm: {e}"));
@@ -1027,8 +1023,8 @@ fn tail_perform_through_deep_recursion_keeps_the_stack_flat() {
 #[test]
 fn handle_works_in_argument_and_initializer_positions() {
     let value = vm_value(
-        "(defun wrap [x] (handle (perform 'tick x) ('tick (n) (resume (+ n 1)))))
-         (list (+ 100 (wrap 5)) (let [v (wrap 1)] v))",
+        "(defun wrap (x) (handle (perform 'tick x) ('tick (n) (resume (+ n 1)))))
+         (list (+ 100 (wrap 5)) (let ((v (wrap 1))) v))",
     );
     assert_text(&value, "106");
     assert_text(&value, "2");
@@ -1059,11 +1055,11 @@ fn bootstrap_face_rejects_perform_and_handle_as_typed_refusals() {
 #[test]
 fn handler_constructs_op_exprs_once_and_reinstalls() {
     let value = vm_value(
-        "(let* [c (make-cell 0)
-              h (handler ((do (cell-set! c (+ (cell-get c) 1)) 'tick) () :hit))]
+        "(let* ((c (make-cell 0))
+              (h (handler ((do (cell-set! c (+ (cell-get c) 1)) 'tick) () :hit))))
            [(cell-get c)
-            (with-handler h (fn [] (perform 'tick)))
-            (with-handler h (fn [] (perform 'tick)))
+            (with-handler h (fn () (perform 'tick)))
+            (with-handler h (fn () (perform 'tick)))
             (cell-get c)])",
     );
     assert_eq!(
@@ -1092,7 +1088,7 @@ fn handle_new_clause_shape_keyword_and_quoted_symbol_ops() {
 #[test]
 fn inline_computed_selector_is_the_first_clause_and_evaluates_once() {
     let value = vm_value(
-        "(let [c (make-cell [])]
+        "(let ((c (make-cell [])))
            [(handle (perform :tick 5)
               ((do (cell-set! c (conj (cell-get c) :op)) :tick)
                (n)
@@ -1114,11 +1110,11 @@ fn inline_computed_selector_is_the_first_clause_and_evaluates_once() {
 #[test]
 fn inline_symbol_list_selector_matches_the_first_class_face() {
     let value = vm_value(
-        "(let [op 'echo]
+        "(let ((op 'echo))
            [(handle (perform op 4) ((identity op) (v) (resume (* v 3))))
             (with-handler
               (handler ((identity op) (v) (resume (* v 3))))
-              (fn [] (perform op 4)))])",
+              (fn () (perform op 4)))])",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -1135,11 +1131,11 @@ fn inline_symbol_list_selector_matches_the_first_class_face() {
 #[test]
 fn handle_equiv_with_handler_of_handler_and_plain_function_call() {
     let value = vm_value(
-        "(let* [h (handler (:echo (x) :declined))]
+        "(let* ((h (handler (:echo (x) :declined))))
            [(handle (perform :echo 4) (:echo (x) :declined))
-            (with-handler h (fn [] (perform :echo 4)))
-            (funcall #'with-handler h (fn [] (perform :echo 4)))
-            (funcall h (fn [] (perform :echo 4)))])",
+            (with-handler h (fn () (perform :echo 4)))
+            (call #'with-handler h (fn () (perform :echo 4)))
+            (call h (fn () (perform :echo 4)))])",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -1147,9 +1143,9 @@ fn handle_equiv_with_handler_of_handler_and_plain_function_call() {
         "every install route must complete an abortive clause identically"
     );
     let value = vm_value(
-        "(let* [h (handler (:echo (x) (resume (* x 3))))]
+        "(let* ((h (handler (:echo (x) (resume (* x 3))))))
            [(handle (perform :echo 4) (:echo (x) (resume (* x 3))))
-            (with-handler h (fn [] (perform :echo 4)))])",
+            (with-handler h (fn () (perform :echo 4)))])",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -1168,9 +1164,9 @@ fn handle_equiv_with_handler_of_handler_and_plain_function_call() {
 #[test]
 fn handler_installed_through_funcall_and_apply_resumes() {
     let value = vm_value(
-        "(let [h (handler (:echo (x) (resume (* x 3))))]
-           [(funcall h (fn [] (perform :echo 4)))
-            (apply h [(fn [] (perform :echo 4))])])",
+        "(let ((h (handler (:echo (x) (resume (* x 3))))))
+           [(call h (fn () (perform :echo 4)))
+            (apply h [(fn () (perform :echo 4))])])",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -1258,11 +1254,11 @@ fn resume_slot_delivers_zero_one_and_many_values() {
 #[test]
 fn resume_slot_function_ref_escapes_and_multishots() {
     let value = vm_value(
-        "(let* [saved (make-cell nil) count (make-cell 0)]
+        "(let* ((saved (make-cell nil)) (count (make-cell 0)))
            (handle (do (perform :step) (cell-set! count (+ (cell-get count) 1)))
              (:step () (do (cell-set! saved #'resume) :captured)))
-           (funcall (cell-get saved) nil)
-           (funcall (cell-get saved) nil)
+           (call (cell-get saved) nil)
+           (call (cell-get saved) nil)
            (cell-get count))",
     );
     assert_eq!(format!("{value:?}"), "Integer(2)");
@@ -1275,8 +1271,8 @@ fn resume_slot_function_ref_escapes_and_multishots() {
 fn new_clause_initforms_cannot_see_local_resume() {
     let error = vm_eval(
         "fx",
-        "(let [h (handler (:op (&optional (a resume)) a))]
-           (with-handler h (fn [] (perform :op))))",
+        "(let ((h (handler (:op (&optional (a resume)) a))))
+           (with-handler h (fn () (perform :op))))",
     )
     .unwrap_err();
     assert!(error.contains("resume"), "{error}");
@@ -1299,7 +1295,7 @@ fn deep_handling_forwards_subsequent_perform_to_outer_handler() {
 }
 
 /// Nested handles: the inner clause's `resume` shadows per ordinary
-/// lexical function rules, and `(let [outer #'resume] …)` reaches the
+/// lexical function rules, and `(let ((outer #'resume)) …)` reaches the
 /// outer continuation across the inner prompt.
 #[test]
 fn nested_handle_inner_resume_shadows_and_outer_is_reachable() {
@@ -1310,8 +1306,8 @@ fn nested_handle_inner_resume_shadows_and_outer_is_reachable() {
     assert_eq!(format!("{value:?}"), "Integer(11)");
     let value = vm_value(
         "(handle (handle (perform :a 1)
-                    (:a (x) (let [outer #'resume]
-                              (handle (perform :b 2) (:b (y) (funcall outer (+ x y)))))))
+                    (:a (x) (let ((outer #'resume))
+                              (handle (perform :b 2) (:b (y) (call outer (+ x y)))))))
            (:a (x) (resume (+ x 1000))))",
     );
     assert_eq!(format!("{value:?}"), "Integer(3)");
@@ -1322,7 +1318,7 @@ fn nested_handle_inner_resume_shadows_and_outer_is_reachable() {
 #[test]
 fn handler_symbol_op_expr_resolves_as_value_expression() {
     let value = vm_value(
-        "(let [op :outer-op]
+        "(let ((op :outer-op))
            (handle (perform op 1)
              (op (x) [:got x])))",
     );
@@ -1379,13 +1375,13 @@ fn deep_result_wraps_normal_and_resumed_completions_and_skips_abortive() {
 #[test]
 fn deep_result_works_through_the_first_class_handler_face() {
     let value = vm_value(
-        "(let* [h (handler (:op (x) (resume (* x 10))) (&result (v) (* v 100)))]
-           (with-handler h (fn [] (perform :op 3))))",
+        "(let* ((h (handler (:op (x) (resume (* x 10))) (&result (v) (* v 100)))))
+           (with-handler h (fn () (perform :op 3))))",
     );
     assert_eq!(format!("{value:?}"), "Integer(3000)");
     let value = vm_value(
-        "(let* [h (handler (:op (x) :aborted) (&result (v) (* v 100)))]
-           (with-handler h (fn [] (perform :op 3))))",
+        "(let* ((h (handler (:op (x) :aborted) (&result (v) (* v 100)))))
+           (with-handler h (fn () (perform :op 3))))",
     );
     assert_eq!(format!("{value:?}"), "Keyword(\"aborted\")");
 }
@@ -1467,8 +1463,8 @@ fn inner_else_outranks_outer_exact_and_exact_beats_same_prompt_else() {
 #[test]
 fn first_class_handler_else_matches_the_inline_face() {
     let value = vm_value(
-        "(let* [h (handler (&else (op args) (resume (list :proxied op args))))]
-           (with-handler h (fn [] (perform :anything 1 2))))",
+        "(let* ((h (handler (&else (op args) (resume (list :proxied op args))))))
+           (with-handler h (fn () (perform :anything 1 2))))",
     );
     let text = format!("{value:?}");
     assert!(
@@ -1567,13 +1563,13 @@ fn shallow_resume_grafts_the_resume_call_point_evidence_root() {
 #[test]
 fn shallow_resume_graft_survives_the_first_class_face() {
     let value = vm_value(
-        "(let* [h (handler (&shallow)
+        "(let* ((h (handler (&shallow)
                     (:step ()
                       (handle (resume nil)
                         (:step () (resume 42))
                         (&result (v) (list :inner v))))
-                    (&result (v) (list :outer v)))]
-           (with-handler h (fn [] (do (perform :step) (perform :step)))))",
+                    (&result (v) (list :outer v)))))
+           (with-handler h (fn () (do (perform :step) (perform :step)))))",
     );
     assert_eq!(
         format!("{value:?}"),
@@ -1588,7 +1584,7 @@ fn shallow_resume_graft_survives_the_first_class_face() {
 #[test]
 fn second_perform_outside_the_shallow_prompt_propagates_outward() {
     let value = vm_value(
-        "(let [log (make-cell [])]
+        "(let ((log (make-cell [])))
            (handle
              (handle (do (perform :step) (perform :step))
                (&shallow)
@@ -1612,7 +1608,7 @@ fn second_perform_outside_the_shallow_prompt_propagates_outward() {
 #[test]
 fn deep_prompt_rearms_for_performs_inside_the_resumed_body() {
     let value = vm_value(
-        "(let [log (make-cell [])]
+        "(let ((log (make-cell [])))
            [(handle (do (perform :step) (perform :step))
               (:step ()
                 (do (cell-set! log (conj (cell-get log) :hit))
@@ -1632,17 +1628,17 @@ fn deep_prompt_rearms_for_performs_inside_the_resumed_body() {
 #[test]
 fn extent_pairing_call_cc_escape_then_dynamic_wind() {
     let value = vm_value(
-        "(let [log (make-cell [])]
-           (let [escaped (call-cc
-                           (fn [exit]
+        "(let ((log (make-cell [])))
+           (let ((escaped (call-cc
+                           (fn (exit)
                              (unwind-protect
                                (do (cell-set! log (conj (cell-get log) :body))
-                                   (funcall exit 42))
-                               (cell-set! log (conj (cell-get log) :cleanup)))))]
+                                   (call exit 42))
+                               (cell-set! log (conj (cell-get log) :cleanup)))))))
              (dynamic-wind
-               (fn [] (cell-set! log (conj (cell-get log) :enter)))
-               (fn [] (cell-set! log (conj (cell-get log) :work)))
-               (fn [] (cell-set! log (conj (cell-get log) :leave))))
+               (fn () (cell-set! log (conj (cell-get log) :enter)))
+               (fn () (cell-set! log (conj (cell-get log) :work)))
+               (fn () (cell-set! log (conj (cell-get log) :leave))))
              [escaped (cell-get log)]))",
     );
     assert_eq!(
@@ -1657,16 +1653,16 @@ fn extent_pairing_call_cc_escape_then_dynamic_wind() {
 #[test]
 fn extent_pairing_once_allow_escape_then_reentry() {
     let value = vm_value(
-        "(let [trace (make-cell [])
-               k (make-cell nil)
-               stage (make-cell 0)]
-           (let [r (%with-extent {:cleanup :once :reentry :allow
-                                  :after (fn [] (cell-set! trace (conj (cell-get trace) :exit)))}
-                     (do (call-cc (fn [c] (cell-set! k c)))
+        "(let ((trace (make-cell []))
+               (k (make-cell nil))
+               (stage (make-cell 0)))
+           (let ((r (%with-extent {:cleanup :once :reentry :allow
+                                  :after (fn () (cell-set! trace (conj (cell-get trace) :exit)))}
+                     (do (call-cc (fn (c) (cell-set! k c)))
                          (cell-set! trace (conj (cell-get trace) :body-end))
-                         :first))]
+                         :first))))
              (cell-set! stage (+ (cell-get stage) 1))
-             (if (= (cell-get stage) 1) (funcall (cell-get k) :reentry) nil)
+             (if (= (cell-get stage) 1) (call (cell-get k) :reentry) nil)
              [(cell-get trace) r]))",
     );
     assert_eq!(
@@ -1681,15 +1677,15 @@ fn extent_pairing_once_allow_escape_then_reentry() {
 #[test]
 fn extent_pairing_each_exit_allow_replays_entry() {
     let value = vm_value(
-        "(let [log (make-cell [])
-               saved (make-cell nil)
-               stage (make-cell 0)]
+        "(let ((log (make-cell []))
+               (saved (make-cell nil))
+               (stage (make-cell 0)))
            (%with-extent {:cleanup :each-exit :reentry :allow
-                          :before (fn [] (cell-set! log (conj (cell-get log) :enter)))
-                          :after  (fn [] (cell-set! log (conj (cell-get log) :exit)))}
-             (call-cc (fn [c] (cell-set! saved c))))
+                          :before (fn () (cell-set! log (conj (cell-get log) :enter)))
+                          :after  (fn () (cell-set! log (conj (cell-get log) :exit)))}
+             (call-cc (fn (c) (cell-set! saved c))))
            (cell-set! stage (+ (cell-get stage) 1))
-           (if (= (cell-get stage) 1) (funcall (cell-get saved) :resumed) nil)
+           (if (= (cell-get stage) 1) (call (cell-get saved) :resumed) nil)
            (cell-get log))",
     );
     assert_eq!(
@@ -1705,14 +1701,89 @@ fn extent_pairing_each_exit_allow_replays_entry() {
 fn extent_pairing_once_deny_refuses_reentry_after_release() {
     let error = vm_eval(
         "fx",
-        "(let [k (make-cell nil)]
+        "(let ((k (make-cell nil)))
            (%with-extent {:cleanup :once :reentry :deny}
-             (call-cc (fn [c] (cell-set! k c))))
-           (funcall (cell-get k) :again))",
+             (call-cc (fn (c) (cell-set! k c))))
+           (call (cell-get k) :again))",
     )
     .unwrap_err();
     assert!(
         error.contains("continuation-reentered-released-resource"),
         "{error}"
+    );
+}
+
+// ── 17. ADR-088 §1/§2: call-face abortive delivery + grafted exits ──────
+
+/// A clause reached through a CALL face (`funcall` / `apply` `#'perform`)
+/// that never resumes is an abortive delivery exactly like the
+/// instruction face: its value completes the handle and the body
+/// continuation is abandoned. Flowing the value back to the request
+/// point left the body running (`(:aborted :after)`, the
+/// docs/plan/current.md ledger row).
+#[test]
+fn call_face_abortive_clause_completes_the_handle() {
+    for src in [
+        "(handle (list (call #'perform :y 5) :after) (:y (v) :aborted))",
+        "(handle (list (apply #'perform (list :y 5)) :after) (:y (v) :aborted))",
+    ] {
+        let value = vm_value(src);
+        assert_eq!(format!("{value:?}"), "Keyword(\"aborted\")", "{src}");
+    }
+}
+
+/// The same clause body on both faces: a multi-resume clause returns its
+/// body value as the handle's value, and `&result` adapts each resumed
+/// body completion (the book's `:choose` shape). The call face used to
+/// fail the completion adapter ("run-effect-handler-return outside its
+/// scope") because its clause return had no delivery of its own.
+#[test]
+fn call_face_multi_resume_clause_value_completes_the_handle() {
+    for src in [
+        "(handle (perform :choose 1 2)
+           (:choose (a b) (list (resume a) (resume b)))
+           (&result (v) (list :ok v)))",
+        "(handle (call #'perform :choose 1 2)
+           (:choose (a b) (list (resume a) (resume b)))
+           (&result (v) (list :ok v)))",
+    ] {
+        let value = vm_value(src);
+        assert_eq!(
+            format!("{value:?}"),
+            "List([List([Keyword(\"ok\"), Integer(1)], None), \
+             List([Keyword(\"ok\"), Integer(2)], None)], None)",
+            "{src}"
+        );
+    }
+}
+
+/// Book ch3's nested `&shallow` + `&once` generator: every level's clause
+/// conses its step and resumes through the handler it just installed; the
+/// innermost `n = 0` clause declines, which must complete ITS handle
+/// (skipping `&result`) and return to the installing clause's body. The
+/// cons chain then delivers `(a b)` — the third `:yield 'c` is swallowed
+/// by the decline. A grafted prompt without its exit delivered the stale
+/// caller rest instead: `(a (:finished nil))` with the vanished step.
+#[test]
+fn nested_shallow_once_chain_declines_at_the_innermost_level() {
+    let value = vm_value(
+        "(defun take-steps (n)
+           (handler
+             (&shallow)
+             (&result (final-val) (list (list :finished final-val)))
+             (&once :yield (v)
+               (if (> n 0)
+                 (cons v (with-handler (take-steps (- n 1))
+                           (fn () (resume :next))))
+                 nil))))
+         [(with-handler (take-steps 2)
+            (fn () (perform :yield 'a) (perform :yield 'b) (perform :yield 'c) :end))
+          (with-handler (take-steps 5)
+            (fn () (perform :yield 'only) :end))]",
+    );
+    assert_eq!(
+        format!("{value:?}"),
+        "Vector([List([Symbol(\"a\"), Symbol(\"b\")], None), \
+         List([Symbol(\"only\"), List([Keyword(\"finished\"), Keyword(\"end\")], None)], None)])"
     );
 }

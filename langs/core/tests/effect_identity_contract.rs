@@ -138,8 +138,8 @@ fn update_class_on_a_kernel_root_is_refused() {
 #[test]
 fn make_effect_allocates_distinct_labels() {
     let value = vm_value(
-        "(let* [a (make-effect :count) \
-                b (make-effect :count)] \
+        "(let* ((a (make-effect :count)) \
+                (b (make-effect :count))) \
            [(eq? a b) (eq? a :count) (eq? b 'count) (eq? :count 'count)])",
     );
     let text = format!("{value:?}");
@@ -224,7 +224,7 @@ fn repeated_bootstrap_on_one_thread_classifies_the_new_session_roots() {
 fn instance_perform_selects_exact_identity_then_class_then_else() {
     let value = vm_value(
         "(do (defclass Tick (Effect) ()) \
-           (let [op (make-instance 'Tick)] \
+           (let ((op (make-instance 'Tick))) \
              (handle (perform op) \
                (op (e) :exact) \
                (Effect (e) :class) \
@@ -233,7 +233,7 @@ fn instance_perform_selects_exact_identity_then_class_then_else() {
     assert_text(&value, "exact");
     let value = vm_value(
         "(do (defclass Tick (Effect) ()) \
-           (let [op (make-instance 'Tick)] \
+           (let ((op (make-instance 'Tick))) \
              (handle (perform op) \
                (Effect (e) :class) \
                (&else (o args) :else))))",
@@ -241,7 +241,7 @@ fn instance_perform_selects_exact_identity_then_class_then_else() {
     assert_text(&value, "class");
     let value = vm_value(
         "(do (defclass Tick (Effect) ()) \
-           (let [op (make-instance 'Tick)] \
+           (let ((op (make-instance 'Tick))) \
              (handle (perform op) (&else (o args) :else))))",
     );
     assert_text(&value, "else");
@@ -253,7 +253,7 @@ fn instance_perform_selects_exact_identity_then_class_then_else() {
 fn instance_clause_receives_the_instance_alone() {
     let value = vm_value(
         "(do (defclass Tally (Effect) ()) \
-           (let [op (make-instance 'Tally)] \
+           (let ((op (make-instance 'Tally))) \
              (handle (perform op) \
                (Effect (e) [(eq? e op) (class-name e)]))))",
     );
@@ -272,19 +272,19 @@ fn instance_clause_receives_the_instance_alone() {
 fn lexical_label_matches_by_identity_and_passes_payload() {
     // Zero-arg exact clause — the manual example shape.
     let value = vm_value(
-        "(let [op (make-effect :x)] \
+        "(let ((op (make-effect :x))) \
            (handle (perform op) (op () :zero)))",
     );
     assert_text(&value, "zero");
     // The user payload reaches the clause parameters untouched.
     let value = vm_value(
-        "(let [op (make-effect :x)] \
+        "(let ((op (make-effect :x))) \
            (handle (perform op 3 4) (op (a b) (+ a b))))",
     );
     assert_text(&value, "7");
     // &else: the op and the payload list, 原样.
     let value = vm_value(
-        "(let [op (make-effect :x)] \
+        "(let ((op (make-effect :x))) \
            (handle (perform op 5) (&else (o args) [(eq? o op) args])))",
     );
     let text = format!("{value:?}");
@@ -292,7 +292,7 @@ fn lexical_label_matches_by_identity_and_passes_payload() {
     assert!(text.contains("5"), "{text}");
     // A class clause does not classify a label; &else speaks.
     let value = vm_value(
-        "(let [op (make-effect :x)] \
+        "(let ((op (make-effect :x))) \
            (handle (perform op) (Effect (e) :class) (&else (o args) :else)))",
     );
     assert_text(&value, "else");
@@ -306,12 +306,12 @@ fn lexical_label_matches_by_identity_and_passes_payload() {
 #[test]
 fn root_instance_is_a_real_instance_not_a_label() {
     let value = vm_value(
-        "(let [op (make-instance 'Effect)] \
+        "(let ((op (make-instance 'Effect))) \
            (handle (perform op) (Effect (e) (eq? e op))))",
     );
     assert_eq!(value, Value::Boolean(true), "{value:?}");
     let value = vm_value(
-        "(let [op (make-instance 'Effect)] \
+        "(let ((op (make-instance 'Effect))) \
            (handle (perform op) (Effect (e) :class) (&else (o args) :else)))",
     );
     assert_text(&value, "class");
@@ -348,7 +348,7 @@ fn instance_class_clauses_match_by_cpl_in_written_order() {
 #[test]
 fn instance_inner_else_outranks_outer_exact_clause() {
     let value = vm_value(
-        "(let* [op (make-effect :tick)] \
+        "(let* ((op (make-effect :tick))) \
            (handle \
              (handle (perform op) (&else (o args) :inner-else)) \
              (Effect (e) :outer-class)))",
@@ -405,7 +405,7 @@ fn handles_effect_query_follows_instance_dispatch() {
     // body sees it.
     let value = vm_value(
         "(do (defclass Probe (Effect) ()) \
-           (let [op (make-instance 'Probe)] \
+           (let ((op (make-instance 'Probe))) \
              (handle \
                (handle (perform op) (Effect (e) (%handles-effect? op))) \
                (Effect (e) :outer))))",
@@ -421,14 +421,14 @@ fn handles_effect_query_follows_instance_dispatch() {
     // The op's OWN clause is invisible to its own handler query...
     let value = vm_value(
         "(do (defclass Probe2 (Effect) ()) \
-           (let [op (make-instance 'Probe2)] \
+           (let ((op (make-instance 'Probe2))) \
              (handle (perform op) (Effect (e) (%handles-effect? op)))))",
     );
     assert_eq!(value, Value::Boolean(false), "{value:?}");
     let value = vm_value("(handle (perform :kw) (:kw () (%handles-effect? :kw)))");
     assert_eq!(value, Value::Boolean(false), "{value:?}");
     // ...and the fully outside chain dispatches nothing.
-    let value = vm_value("(let* [op (make-effect :probe)] (%handles-effect? op))");
+    let value = vm_value("(let* ((op (make-effect :probe))) (%handles-effect? op))");
     assert_eq!(value, Value::Boolean(false), "{value:?}");
     let refused = vm_eval("fx", "(%handles-effect? Effect)").unwrap_err();
     assert!(refused.contains("invalid-effect-id"), "{refused}");
@@ -451,7 +451,7 @@ fn duplicate_class_selectors_are_refused() {
 #[test]
 fn label_clause_keys_match_by_identity() {
     let value = vm_value(
-        "(let* [a (make-effect :same) b (make-effect :same)] \
+        "(let* ((a (make-effect :same)) (b (make-effect :same))) \
            (handle (perform b) (a () :wrong-label) (&else (o args) :right)))",
     );
     assert_text(&value, "right");
@@ -468,7 +468,7 @@ fn an_ordinary_object_is_not_a_clause_selector() {
     let error = vm_eval(
         "fx",
         "(do (defclass Plain () ()) \
-             (let [inst (make-instance 'Plain)] \
+             (let ((inst (make-instance 'Plain))) \
                (handle (perform :x) (inst (e) :a))))",
     )
     .unwrap_err();
@@ -487,7 +487,7 @@ fn an_ordinary_object_is_not_a_clause_selector() {
 fn an_effect_instance_is_a_legal_exact_selector() {
     let value = vm_value(
         "(do (defclass Tick (Effect) ()) \
-             (let [op (make-instance 'Tick)] \
+             (let ((op (make-instance 'Tick))) \
                (handle (perform op) (op (e) :exact) (Effect (e) :class))))",
     );
     assert_text(&value, "exact");
@@ -501,14 +501,14 @@ fn an_effect_instance_is_a_legal_exact_selector() {
 fn dynamically_evaluated_duplicate_selectors_are_refused() {
     for source in [
         // The same SYMBOL value through two aliases.
-        "(let* [s 'dup t s] (handle (perform :x) (s () :first) (t () :second)))",
+        "(let* ((s 'dup) (t s)) (handle (perform :x) (s () :first) (t () :second)))",
         // The same KEYWORD value through two aliases.
-        "(let* [k :dup j k] (handle (perform :x) (k () :first) (j () :second)))",
+        "(let* ((k :dup) (j k)) (handle (perform :x) (k () :first) (j () :second)))",
         // The same LEXICAL LABEL through two aliases.
-        "(let* [l (make-effect :tag) m l] (handle (perform :x) (l () :first) (m () :second)))",
+        "(let* ((l (make-effect :tag)) (m l)) (handle (perform :x) (l () :first) (m () :second)))",
         // The same REAL INSTANCE through two aliases.
         "(do (defclass Tick2 (Effect) ()) \
-             (let* [i (make-instance 'Tick2) j i] \
+             (let* ((i (make-instance 'Tick2)) (j i)) \
                (handle (perform :x) (i () :first) (j () :second))))",
     ] {
         let error = vm_eval("fx", source).unwrap_err();
@@ -526,12 +526,12 @@ fn dynamically_evaluated_duplicate_selectors_are_refused() {
 #[test]
 fn same_name_minted_labels_stay_distinct_selectors() {
     let value = vm_value(
-        "(let* [l1 (make-effect :same) l2 (make-effect :same)] \
+        "(let* ((l1 (make-effect :same)) (l2 (make-effect :same))) \
            (handle (perform l1) (l1 () :first) (l2 () :second)))",
     );
     assert_text(&value, "first");
     let value = vm_value(
-        "(let* [l1 (make-effect :same) l2 (make-effect :same)] \
+        "(let* ((l1 (make-effect :same)) (l2 (make-effect :same))) \
            (handle (perform l2) (l1 () :first) (l2 () :second)))",
     );
     assert_text(&value, "second");
@@ -551,9 +551,9 @@ fn class_selectors_compare_by_stable_class_identity() {
     let error = vm_eval(
         "fx",
         "(do (defclass Dual (Effect) ()) \
-             (let [C1 Dual] \
+             (let ((C1 Dual)) \
                (update-class Dual (Effect) () nil) \
-               (let [C2 Dual] \
+               (let ((C2 Dual)) \
                  (handle (perform (make-effect :x)) (C1 (e) :a) (C2 (e) :b)))))",
     )
     .unwrap_err();
@@ -562,7 +562,7 @@ fn class_selectors_compare_by_stable_class_identity() {
     // the install admits both clauses.
     let value = vm_value(
         "(do (defclass Tick (Effect) ()) \
-             (let [op (make-instance 'Tick)] \
+             (let ((op (make-instance 'Tick))) \
                (handle (perform op) (op (e) :exact) (Effect (e) :class))))",
     );
     assert_text(&value, "exact");

@@ -40,7 +40,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
 #[test]
 fn row1_handler_invokes_fallback_restart_and_continues() {
     let src = r#"
-(defn read-failure-source [] (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error! 'read-failure "input source unavailable"))
 (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))
   (unwind-protect
     (+ 1 (restart-case (read-failure-source)
@@ -57,7 +57,7 @@ fn row1_handler_invokes_fallback_restart_and_continues() {
 #[test]
 fn row2_unhandled_condition_reports_uncaught_and_cleans_up() {
     let src = r#"
-(defn read-failure-source [] (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error! 'read-failure "input source unavailable"))
 (unwind-protect
   (restart-case (read-failure-source)
     (use-fallback (c) 10))
@@ -81,7 +81,7 @@ fn row2_unhandled_condition_reports_uncaught_and_cleans_up() {
 #[test]
 fn row3_declining_handler_propagates_to_outer() {
     let src = r#"
-(defn read-failure-source [] (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error! 'read-failure "input source unavailable"))
 (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))
   (with-handlers ((read-failure (fn (c) 'declined)))
     (unwind-protect
@@ -99,7 +99,7 @@ fn row3_declining_handler_propagates_to_outer() {
 #[test]
 fn row4_innermost_matching_handler_wins() {
     let src = r#"
-(defn read-failure-source [] (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error! 'read-failure "input source unavailable"))
 (with-handlers ((read-failure (fn (c) (log-cleanup! "outer-called") (invoke-restart 'fallback-a 1))))
   (with-handlers ((read-failure (fn (c) (log-cleanup! "inner-called") (invoke-restart 'fallback-b 2))))
     (restart-case (read-failure-source)
@@ -195,7 +195,7 @@ fn row8_invoke_restart_arity_mismatch_is_contract_error() {
 #[test]
 fn row11_handler_lexical_bindings_do_not_leak_into_protected_body() {
     let src = r#"
-(with-handlers ((read-failure (fn (c) (let (x 1) (invoke-restart 'use-fallback x)))))
+(with-handlers ((read-failure (fn (c) (let ((x 1)) (invoke-restart 'use-fallback x)))))
   (restart-case x
     (use-fallback (v) v)))"#;
     let (result, _trace) = run(src);
@@ -227,9 +227,9 @@ fn zero_clause_restart_scope_does_not_remove_outer_restart() {
 
 #[test]
 fn tail_position_with_handlers_keeps_handlers_active() {
-    let (result, _) = run("(defn raiser [] (error! 'x))
+    let (result, _) = run("(defun raiser () (error! 'x))
          (restart-case
-           (do (defn guarded [] (with-handlers ((x (fn [c] (invoke-restart 'use 42)))) (raiser)))
+           (do (defun guarded () (with-handlers ((x (fn (c) (invoke-restart 'use 42)))) (raiser)))
                (guarded))
            (use (v) v))");
     assert_eq!(result.unwrap(), Value::Integer(42));
@@ -237,16 +237,16 @@ fn tail_position_with_handlers_keeps_handlers_active() {
 
 #[test]
 fn tail_position_restart_case_keeps_restarts_active() {
-    let (result, _) = run("(defn raiser [] (invoke-restart 'use 5))
-         (defn guarded [] (restart-case (raiser) (use (v) (* v 2))))
+    let (result, _) = run("(defun raiser () (invoke-restart 'use 5))
+         (defun guarded () (restart-case (raiser) (use (v) (* v 2))))
          (guarded)");
     assert_eq!(result.unwrap(), Value::Integer(10));
 }
 
 #[test]
 fn tail_position_unwind_protect_runs_cleanup_after_body() {
-    let (result, trace) = run("(defn body [] (log-cleanup! \"body\") 7)
-         (defn guarded [] (unwind-protect (body) (log-cleanup! \"cleanup\")))
+    let (result, trace) = run("(defun body () (log-cleanup! \"body\") 7)
+         (defun guarded () (unwind-protect (body) (log-cleanup! \"cleanup\")))
          (guarded)");
     assert_eq!(result.unwrap(), Value::Integer(7));
     assert_eq!(trace, vec!["body", "cleanup"]);
@@ -254,13 +254,15 @@ fn tail_position_unwind_protect_runs_cleanup_after_body() {
 
 #[test]
 fn tail_position_full_recovery_pipeline() {
-    let (result, trace) = run("(defn read-input [] (error! 'read-failure \"unavailable\"))
-         (defn guarded []
-           (with-handlers ((read-failure (fn [c] (invoke-restart 'use 42))))
+    let (result, trace) = run(
+        "(defun read-input () (error! 'read-failure \"unavailable\"))
+         (defun guarded ()
+           (with-handlers ((read-failure (fn (c) (invoke-restart 'use 42))))
              (unwind-protect
                (restart-case (read-input) (use (v) v))
                (log-cleanup! \"done\"))))
-         (guarded)");
+         (guarded)",
+    );
     assert_eq!(result.unwrap(), Value::Integer(42));
     assert_eq!(trace, vec!["done"]);
 }
@@ -278,7 +280,7 @@ fn protected_tail_positions_preserve_recur() {
         "(restart-case (if (= n 0) n (recur (- n 1))))",
         "(unwind-protect (if (= n 0) n (recur (- n 1))) (log-cleanup! \"step\"))",
     ] {
-        let (result, trace) = run(&format!("(loop [n 2] {body})"));
+        let (result, trace) = run(&format!("(loop ((n 2)) {body})"));
         assert_eq!(result.unwrap(), Value::Integer(0), "{body}");
         if body.starts_with("(unwind-protect") {
             assert_eq!(trace, vec!["step", "step", "step"]);
@@ -288,11 +290,11 @@ fn protected_tail_positions_preserve_recur() {
 
 #[test]
 fn protected_loop_tail_call_finishes_inside_scope() {
-    let (result, trace) = run("(defn body [] (log-cleanup! \"body\") (error! 'x))
-         (defn guarded []
-           (with-handlers ((x (fn [c] (invoke-restart 'use 42))))
+    let (result, trace) = run("(defun body () (log-cleanup! \"body\") (error! 'x))
+         (defun guarded ()
+           (with-handlers ((x (fn (c) (invoke-restart 'use 42))))
              (restart-case
-               (unwind-protect (loop [n 0] (body)) (log-cleanup! \"cleanup\"))
+               (unwind-protect (loop ((n 0)) (body)) (log-cleanup! \"cleanup\"))
                (use (v) v))))
          (guarded)");
     assert_eq!(result.unwrap(), Value::Integer(42));
@@ -307,7 +309,7 @@ fn protected_calls_cannot_recur_into_the_callers_loop() {
         "(unwind-protect (callee) (log-cleanup! \"cleanup\"))",
     ] {
         let (result, trace) = run(&format!(
-            "(defn callee [] (recur 0)) (loop [n 1] (if (= n 0) 99 {body}))"
+            "(defun callee () (recur 0)) (loop ((n 1)) (if (= n 0) 99 {body}))"
         ));
         assert!(
             matches!(result, Err(EvalError::Custom(_, _))),

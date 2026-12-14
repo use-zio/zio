@@ -1,9 +1,9 @@
 ==================
-Collections and dispatch vectors, not anonymous functions
+Collections and reader literals, not anonymous functions
 ==================
-(plus [1 2] #(3 4) #{:a :b} {:x 5 :y 6})
+(plus [1 2] #(3 4) #{Point :a :b} {:x 5 :y 6})
 ---
-(source_file (list (symbol) (vector (number) (number)) (dispatch_vector (number) (number)) (set (keyword) (keyword)) (map (keyword) (number) (keyword) (number))))
+(source_file (list (symbol) (vector (number) (number)) (set (number) (number)) (object (symbol) (keyword) (keyword)) (map (keyword) (number) (keyword) (number))))
 
 ==================
 Reader quote and symbols with Unicode

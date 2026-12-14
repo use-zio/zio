@@ -325,13 +325,6 @@ pub fn module_path_segments(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// R-MOD-13 v1: a colon-free `/`-path module name (`pkg/util`). Names
-/// like this select the declarative module semantics; legacy dotted and
-/// keyword names keep the pre-v1 behavior.
-pub fn is_v1_module_name(name: &str) -> bool {
-    !name.starts_with(':') && name.contains('/')
-}
-
 /// The import scope of a declarative module or a script that required
 /// with v1 specs (R-MOD-13): the prefix table that gates qualified
 /// `a/b` access. Plain data, never language values.
@@ -1432,6 +1425,95 @@ pub fn parse_require_spec(spec: &Sexp) -> Result<RequireSpec, EvalError> {
     Ok(out)
 }
 
+/// ADR-098 决定 2: the shape of one require spec path. The keyword
+/// head and the dotted module name are retired spellings; a
+/// package-relative path (`./util`, `../common`) is a legal spec the
+/// package graph authorizes or refuses in the requiring source's own
+/// tree. One rule, shared by the runtime require and the build's
+/// dependency scan, so a build never accepts an edge the runtime
+/// refuses.
+pub fn check_require_path_shape(path: &str) -> Result<(), EvalError> {
+    if path.contains(':') {
+        return Err(EvalError::invalid_form(format!(
+            "require path {path:?} is not a /-path; the keyword and dotted spellings are retired (ADR-098)"
+        )));
+    }
+    if path.contains('.') && classify_v1_require_shape(path)? != V1RequireShape::Relative {
+        return Err(EvalError::invalid_form(format!(
+            "require path {path:?} is not a /-path; the keyword and dotted spellings are retired (ADR-098)"
+        )));
+    }
+    Ok(())
+}
+
+/// Normalize the head of a `require` argument list (ADR-024 细则 spec
+/// sugar): a (possibly quote-wrapped) list or vector first argument is
+/// a spec — `[mod :as a :refer [x]]` — spliced in place of the flat
+/// form. One `require` carries one spec; multiple modules use multiple
+/// requires.
+///
+/// The foreign module specifier node stays whole — it is the spec's
+/// module name, not sugar to splice.
+pub fn normalize_require_args(args: &[Sexp]) -> Result<Vec<Sexp>, EvalError> {
+    let mut out: Vec<Sexp> = Vec::new();
+    let mut rest: &[Sexp] = args;
+    if let Some(Sexp::List(items, _) | Sexp::Vector(items, _)) = args.first() {
+        let items = items.clone();
+        // `'[...]` reads as (quote [...]): unwrap the quote form; a bare
+        // list or vector is the spec itself.
+        let spec = match (items.front(), items.len()) {
+            (Some(Sexp::Symbol(q, _)), 2) if q == "quote" => match &items[1] {
+                Sexp::List(inner, _) | Sexp::Vector(inner, _) => inner.clone(),
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "require spec must be a list or vector, got {}",
+                        other.kind()
+                    )));
+                }
+            },
+            _ => items,
+        };
+        if spec.is_empty() {
+            return Err(EvalError::invalid_form("require spec needs a module name"));
+        }
+        // ADR-087 D4.3: a foreign module specifier node stays whole — it
+        // is the spec's module name, not sugar to splice. Its own
+        // options follow it unchanged.
+        if matches!(spec.front(), Some(Sexp::List(_, _))) {
+            out.push(spec[0].clone());
+            out.extend(spec.iter().skip(1).cloned());
+        } else {
+            out.extend(spec.iter().cloned());
+        }
+        rest = &args[1..];
+    }
+    out.extend(rest.iter().cloned());
+    Ok(out)
+}
+
+/// Parse a script's `require` argument list into ONE spec (ADR-098
+/// 决定 2): the spec is the first list/vector argument — never a bare
+/// module name — and the shared spec parser reads it. The flat
+/// spelling is refused by name, and one require carries one spec.
+pub fn parse_require_args(args: &[Sexp]) -> Result<RequireSpec, EvalError> {
+    let Some(first) = args.first() else {
+        return Err(EvalError::invalid_form("require requires a module name"));
+    };
+    if !matches!(first, Sexp::List(_, _) | Sexp::Vector(_, _)) {
+        return Err(EvalError::invalid_form(
+            "require takes one [path :as alias :refer [names]] spec; \
+             the flat module-name form is retired (ADR-098)",
+        ));
+    }
+    if args.len() > 1 {
+        return Err(EvalError::invalid_form(
+            "require takes one [path :as alias :refer [names]] spec; \
+             extra arguments are refused (ADR-098)",
+        ));
+    }
+    let normalized = normalize_require_args(args)?;
+    parse_require_spec(&Sexp::List(normalized.into_iter().collect(), None))
+}
 /// Parse the ADR-087 D4.3 foreign shape of a require spec,
 /// `[#js"package" :as alias]`: the same `RequireSpec` the body form
 /// installs, `:as` only — a vendored bundle lands under its alias, and
@@ -1739,38 +1821,344 @@ fn parse_header_clause(clause: &Sexp) -> Result<Option<ModuleHeader>, EvalError>
     }
     Ok(Some(fragment))
 }
-/// Parse the declarative module header (R-MOD-13): the run of literal
-/// clauses leading a colon-free module form. A `/`-path name selects it
-/// as before; a colon-free SINGLE-SEGMENT name does too (ADR-087 D4:
-/// `(module M (require [#js"…" :as m]) …)`). `Ok(None)` means the form
-/// has no declarative header at all (legacy layout) — dotted and
-/// keyword names keep it.
-pub fn parse_declarative_header(args: &[Sexp]) -> Result<Option<(ModuleHeader, usize)>, EvalError> {
-    let name = match args.first() {
-        Some(Sexp::Symbol(s, _))
-            if is_v1_module_name(s) || (!s.contains(':') && !s.contains('.')) =>
-        {
-            s.as_str()
+/// ADR-098 决定 1: the unique file-header module declaration.
+///
+/// A module header is the FIRST literal form of an importable source
+/// file — `(module app/util (require [app/other :as o]) (export [run]))`
+/// — and the module body is the same-level top-level forms after it.
+/// The header carries declaration clauses ONLY: a body form inside the
+/// header's parentheses is the retired wrapped shape and is refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleDeclaration {
+    /// The declared module path as written (`app/util`).
+    pub path: String,
+    /// The path segments the declaration names (`["app", "util"]`).
+    pub segments: Vec<String>,
+    /// The parsed literal header clauses.
+    pub header: ModuleHeader,
+}
+
+/// The clause heads a module header may carry.
+fn is_header_clause_head(head: &str) -> bool {
+    matches!(
+        head,
+        "edition"
+            | "shape"
+            | "typecheck"
+            | "safety"
+            | "require"
+            | "export"
+            | "shadow"
+            | "prelude"
+            | "reexport"
+    )
+}
+
+/// Whether `form` is a literal module declaration form: a list whose
+/// head is the symbol `module`. Position, uniqueness and nesting are
+/// the source unit's business (ADR-098 决定 1); this is the literal
+/// test every face starts from.
+pub fn is_module_header_form(form: &Sexp) -> bool {
+    match form {
+        Sexp::List(items, _) => {
+            matches!(items.front(), Some(Sexp::Symbol(head, _)) if head == "module")
         }
-        _ => return Ok(None),
-    };
-    let _ = name;
-    let mut header = ModuleHeader::default();
-    let mut i = 1;
-    while i < args.len() {
-        match parse_header_clause(&args[i])? {
-            Some(fragment) => {
-                header.merge_checked(fragment)?;
-                i += 1;
-            }
-            None => break,
-        }
+        _ => false,
     }
-    if header.is_empty() {
-        return Ok(None);
+}
+
+/// ADR-098 决定 1: parse a module declaration form's arguments
+/// (everything after the `module` head). The name must be a `/`-path
+/// symbol — the keyword (`:app.util`) and dotted (`app.util`) spellings
+/// are retired — and every remaining argument must be a literal header
+/// clause: a body form inside the header is the retired wrapped shape.
+pub fn parse_module_declaration(args: &[Sexp]) -> Result<ModuleDeclaration, EvalError> {
+    let path = match args.first() {
+        Some(Sexp::Symbol(name, _)) => {
+            if name.contains(':') || name.contains('.') {
+                return Err(EvalError::invalid_form(format!(
+                    "module name {name:?} is not a /-path; the keyword and dotted spellings are retired (ADR-098) — write it as app/util"
+                )));
+            }
+            if name.is_empty() {
+                return Err(EvalError::invalid_form(
+                    "module declaration requires a name",
+                ));
+            }
+            name.clone()
+        }
+        Some(Sexp::Keyword(name, _)) => {
+            return Err(EvalError::invalid_form(format!(
+                "module name :{name} is not a /-path; the keyword spelling is retired (ADR-098) — write it as app/util"
+            )));
+        }
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "module name must be a /-path symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => {
+            return Err(EvalError::invalid_form(
+                "module declaration requires a name",
+            ));
+        }
+    };
+    let mut header = ModuleHeader::default();
+    for clause in &args[1..] {
+        let Some(fragment) = parse_header_clause(clause)? else {
+            let detail = clause_name(clause).filter(|head| is_header_clause_head(head));
+            return Err(EvalError::invalid_form(match detail {
+                Some(head) => format!(
+                    "module header clause ({head} …) is malformed or uses a retired spelling; write it as a literal ({head} …) clause"
+                ),
+                None => "module declaration must be the file's first and only header form; the module body follows as sibling top-level forms (ADR-098)".to_string(),
+            }));
+        };
+        header.merge_checked(fragment)?;
     }
     header.finish_shape()?;
-    Ok(Some((header, i)))
+    let segments = module_path_segments(&path);
+    if segments.is_empty() {
+        return Err(EvalError::invalid_form(
+            "module declaration requires a name",
+        ));
+    }
+    Ok(ModuleDeclaration {
+        path,
+        segments,
+        header,
+    })
+}
+
+/// ADR-098 决定 1/2: the shape of one source unit — a file or an
+/// interactive submission.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SourceUnit {
+    /// The unique literal module header, when the unit has one.
+    pub module: Option<ModuleDeclaration>,
+    /// Index of the first body form (1 for a module unit, 0 otherwise).
+    pub body_start: usize,
+}
+
+impl SourceUnit {
+    pub fn is_module(&self) -> bool {
+        self.module.is_some()
+    }
+}
+
+/// The literal head symbol of a form, when it has one.
+fn form_head(form: &Sexp) -> Option<&str> {
+    match form {
+        Sexp::List(items, _) => match items.front() {
+            Some(Sexp::Symbol(head, _)) => Some(head.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// ADR-098 决定 1: a module declaration is never an expression. The
+/// header's position and uniqueness are settled above; this walk refuses
+/// the same list shape in expression position — nested in a body form, or
+/// quoted inside a macro body, where the expansion would splice it back
+/// in as code — so the unit is refused before any of it runs.
+///
+/// `quote`/`quasiquote` payloads are data and are not scanned, EXCEPT one
+/// level deep inside a macro body: there the quoted payload becomes the
+/// expansion, which is where a macro-generated header can come from. A
+/// quote inside that payload is data again, so `''(module m)` expands to
+/// data and is not a declaration. Binding pair names, parameter tables and
+/// `defsyntax` literal tables are declarations, not expressions, so those
+/// positions are skipped; a form built dynamically (`(list 'module …)`) is
+/// left to the compiler's expansion-time refusal.
+fn refuse_nested_declaration(form: &Sexp, macro_body: bool) -> Result<(), EvalError> {
+    let Sexp::List(items, _) = form else {
+        return match form {
+            Sexp::Vector(items, _) => {
+                for inner in items {
+                    refuse_nested_declaration(inner, macro_body)?;
+                }
+                Ok(())
+            }
+            Sexp::Map(entries, _) => {
+                for (key, value) in entries {
+                    refuse_nested_declaration(key, macro_body)?;
+                    refuse_nested_declaration(value, macro_body)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+    };
+    let head = form_head(form);
+    if matches!(head, Some("quote") | Some("quasiquote")) {
+        if macro_body {
+            for inner in items.iter().skip(1) {
+                refuse_nested_declaration(inner, false)?;
+            }
+        }
+        return Ok(());
+    }
+    if is_module_header_form(form) {
+        return Err(EvalError::invalid_form(
+            "a module declaration is only legal as the file's unique first literal header form; \
+             a nested or macro-generated module declaration is refused before the body runs (ADR-098)",
+        ));
+    }
+    match head {
+        Some("let" | "let*" | "letrec" | "loop") => {
+            if let Some(table) = items.get(1) {
+                scan_binding_values(table, macro_body)?;
+            }
+            for inner in items.iter().skip(2) {
+                refuse_nested_declaration(inner, macro_body)?;
+            }
+        }
+        Some("flet" | "labels") => {
+            // Spec table entries are `(name <parameter area>)`.
+            if let Some(Sexp::List(specs, _)) = items.get(1) {
+                for spec in specs {
+                    if let Sexp::List(parts, _) = spec {
+                        scan_parameter_area(parts.iter().skip(1), macro_body)?;
+                    }
+                }
+            }
+            scan_parameter_area(items.iter().skip(2), macro_body)?;
+        }
+        Some("fn") => scan_parameter_area(items.iter().skip(1), macro_body)?,
+        Some("defun" | "defmacro" | "defsyntax") => {
+            let body_macro = macro_body || head != Some("defun");
+            scan_parameter_area(items.iter().skip(2), body_macro)?;
+        }
+        _ => {
+            for inner in items {
+                refuse_nested_declaration(inner, macro_body)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A definition's parameter/body area — shared by `fn`, `defun`,
+/// `defmacro`, `defsyntax`, `flet` and `labels`, whose argument shapes
+/// differ only in where the area starts. The first entry is the parameter
+/// (or literal) table and is a declaration, never scanned. An entry shaped
+/// `((params…) body…)` is a multi-branch arm: its parameter table is
+/// skipped and its body scanned. Everything else is an expression.
+fn scan_parameter_area<'a>(
+    area: impl Iterator<Item = &'a Sexp>,
+    macro_body: bool,
+) -> Result<(), EvalError> {
+    for (index, item) in area.enumerate() {
+        if index == 0 && is_parameter_table(item) {
+            continue;
+        }
+        if let Sexp::List(parts, _) = item
+            && matches!(parts.front(), Some(Sexp::List(_, _) | Sexp::Nil))
+        {
+            for body in parts.iter().skip(1) {
+                refuse_nested_declaration(body, macro_body)?;
+            }
+            continue;
+        }
+        refuse_nested_declaration(item, macro_body)?;
+    }
+    Ok(())
+}
+
+/// A parameter (or `defsyntax` literal) table: `()` or a list of symbols.
+fn is_parameter_table(form: &Sexp) -> bool {
+    match form {
+        Sexp::Nil => true,
+        Sexp::List(items, _) => items.iter().all(|item| matches!(item, Sexp::Symbol(_, _))),
+        _ => false,
+    }
+}
+
+/// A binding table's pair names are declarations; only the initialisers
+/// are expressions.
+fn scan_binding_values(table: &Sexp, macro_body: bool) -> Result<(), EvalError> {
+    let Sexp::List(pairs, _) = table else {
+        return Ok(());
+    };
+    for pair in pairs {
+        if let Sexp::List(parts, _) = pair {
+            for init in parts.iter().skip(1) {
+                refuse_nested_declaration(init, macro_body)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// ADR-098: classify one source unit's top-level forms.
+///
+/// A unit whose first form is the literal module header is a module
+/// unit: the header's declarations are its only declarations and the
+/// sibling top-level forms are its body. A headerless unit is a script:
+/// a top-level `require` is legal there, an `export`/`reexport` is not.
+/// A second or misplaced header, a nested declaration and a macro body
+/// that would expand into a header are all refused here, before any of
+/// the unit's forms runs — quote data and parameter/binding tables are
+/// not scanned.
+pub fn scan_source_unit(forms: &[Sexp]) -> Result<SourceUnit, EvalError> {
+    let mut header_index: Option<usize> = None;
+    for (index, form) in forms.iter().enumerate() {
+        if !is_module_header_form(form) {
+            continue;
+        }
+        if header_index.is_some() {
+            return Err(EvalError::invalid_form(
+                "a source unit has exactly one module header; a second module declaration is refused (ADR-098)",
+            ));
+        }
+        header_index = Some(index);
+    }
+    let Some(index) = header_index else {
+        // A headerless unit is a script: `require` is legal at its top
+        // level, an `export`/`reexport` is not, and so is no nested or
+        // macro-generated module declaration.
+        for form in forms {
+            if let Some(head) = form_head(form)
+                && matches!(head, "export" | "reexport")
+            {
+                return Err(EvalError::invalid_form(format!(
+                    "{head} declarations belong in a module header; a headerless source is a script (ADR-098)"
+                )));
+            }
+        }
+        for form in forms {
+            refuse_nested_declaration(form, false)?;
+        }
+        return Ok(SourceUnit::default());
+    };
+    if index != 0 {
+        return Err(EvalError::invalid_form(
+            "module declaration must be the file's first and only header form (ADR-098)",
+        ));
+    }
+    let Sexp::List(items, _) = &forms[0] else {
+        unreachable!("is_module_header_form checked the list shape");
+    };
+    let args: Vec<Sexp> = items.iter().skip(1).cloned().collect();
+    let declaration = parse_module_declaration(&args)?;
+    for form in &forms[1..] {
+        if let Some(head) = form_head(form)
+            && matches!(head, "require" | "export" | "reexport")
+        {
+            return Err(EvalError::invalid_form(format!(
+                "{head} declarations belong in the module header, not in the module body (ADR-098)"
+            )));
+        }
+    }
+    for form in &forms[1..] {
+        refuse_nested_declaration(form, false)?;
+    }
+    Ok(SourceUnit {
+        module: Some(declaration),
+        body_start: 1,
+    })
 }
 
 /// Parse a run of clause *datums* that a compiler already split off the

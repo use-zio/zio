@@ -1,8 +1,10 @@
 ;; libs/numa/vector.zio contract — the optional semantic index, bound to
 ;; an encoder and a space version.
-(load "libs/numa/vector.zio")
+(require [numa/vector :refer [vector--check-space vector--check-encoder vector--cosine-bp
+                                vector--threshold-bp vector--nearest vector--migrate
+                                vector--invalidate]])
 
-(defn check [label actual expected]
+(defun check (label actual expected)
   (if (= actual expected)
     (println "PASS" label)
     (error (str "FAIL " label " got: " actual " want: " expected))))
@@ -22,7 +24,7 @@
        ;; 42 appears nowhere else in the fixtures, so a split on it has
        ;; two parts exactly when the refusal names the version.
        (if (string? (vector--check-space records 42))
-         (let [refusal (vector--check-space records 42)]
+         (let ((refusal (vector--check-space records 42)))
            (if (= (count (str-split "42" refusal)) 2)
              true (error "FAIL refusal does not mention the space version")))
          (error "FAIL expected a refusal string"))
@@ -69,7 +71,7 @@
 
 ;; ── changing the space invalidates, or migrates explicitly ─────
 (def migrated (vector--migrate v1 {:version 3 :encoder "bge-large"}
-                                (fn [r] (put r :memory/vector [0 0 7]))))
+                                (fn (r) (put r :memory/vector [0 0 7]))))
 (check "migration-sets-space" (get migrated :memory/space-version) 3)
 (check "migration-sets-encoder" (get migrated :memory/encoder) "bge-large")
 (check "migration-records-origin" (get migrated :memory/migrated-from) 2)

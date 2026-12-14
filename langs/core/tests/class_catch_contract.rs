@@ -111,7 +111,7 @@ fn lexical_class_value_selector_resolves_as_a_value_on_every_face() {
     // resolution — never a compile-time eval — so a lexical alias works
     // on every face.
     let source = "(do (defclass Boom (Error) ()) \
-                  (let [K Boom] \
+                  (let ((K Boom)) \
                     (try (error (make-instance 'Boom)) (catch K e :hit))))";
     for (face, eval) in faces() {
         let value = eval(source).unwrap_or_else(|e| panic!("{face}: {e}"));
@@ -130,7 +130,7 @@ fn explicit_error_instance_keeps_identity_on_every_face() {
     // `(error inst)` delivers the ORIGINAL instance; the class clause
     // binds that same object (eq?-identical, ADR-087 决定 3 identity).
     let source = "(do (defclass Boom (Error) ()) \
-                  (let [i (make-instance 'Boom)] \
+                  (let ((i (make-instance 'Boom))) \
                     (try (error i) (catch Boom e (eq? e i)))))";
     for (face, eval) in faces() {
         let value = eval(source).unwrap_or_else(|e| panic!("{face}: {e}"));
@@ -175,11 +175,11 @@ fn unmatched_class_clause_propagates_and_finally_still_runs_on_every_face() {
     let source = "(do (defclass Boom (Error) ()) \
                   (def log nil) \
                   (set! log []) \
-                  (let [outer \
+                  (let ((outer \
                     (try (try (/ 1 0) \
                            (catch Boom e :boom) \
                            (finally (set! log (conj log :finally)))) \
-                      (catch division-by-zero e :outer))] \
+                      (catch division-by-zero e :outer)))) \
                     [outer log]))";
     for (face, eval) in faces() {
         let value = eval(source).unwrap_or_else(|e| panic!("{face}: {e}"));
@@ -248,9 +248,9 @@ fn selector_not_under_the_error_root_is_refused_before_the_body_on_every_face() 
     // side effect never happens.
     let source = "(do (defclass Plain (TObject) ()) \
                   (def ran nil) \
-                  (let [outcome \
+                  (let ((outcome \
                     (try (set! ran :body-ran) 1 \
-                      (catch Plain e :unreached))] \
+                      (catch Plain e :unreached)))) \
                     [outcome ran]))";
     for (face, eval) in faces() {
         let error =

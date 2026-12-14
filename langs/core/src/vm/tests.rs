@@ -32,9 +32,9 @@ mod tests {
     }
 
     #[test]
-    fn defn_and_call() {
+    fn defun_and_call() {
         let c = ctx();
-        let v = run_source(&c, "t", "(defn sq [x] (* x x)) (sq 7)").unwrap();
+        let v = run_source(&c, "t", "(defun sq (x) (* x x)) (sq 7)").unwrap();
         assert_eq!(v, Value::Integer(49));
     }
 
@@ -42,9 +42,9 @@ mod tests {
     fn closure_capture() {
         let c = ctx();
         let src = "
-            (defn mk [k] (fn [x] (+ x k)))
+            (defun mk (k) (fn (x) (+ x k)))
             (def a (mk 10))
-            (funcall a 5)
+            (call a 5)
         ";
         let v = run_source(&c, "t", src).unwrap();
         assert_eq!(v, Value::Integer(15));
@@ -54,7 +54,7 @@ mod tests {
     fn tail_recursive_loop() {
         let c = ctx();
         let src = "
-            (defn loop1 [n] (if (= n 0) 42 (loop1 (- n 1))))
+            (defun loop1 (n) (if (= n 0) 42 (loop1 (- n 1))))
             (loop1 1000)
         ";
         let v = run_source(&c, "t", src).unwrap();
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn compile_and_execute() {
         let c = ctx();
-        let module = compile_source(&c, "t", "(defn id [x] x) (id 99)").unwrap();
+        let module = compile_source(&c, "t", "(defun id (x) x) (id 99)").unwrap();
         // The module value shape (Value::Map) round-trips through serialize.
         let s = serialize_module(&module).unwrap();
         let restored = deserialize_module(&s).unwrap();
@@ -125,7 +125,7 @@ mod tests {
         // observable — see docs/plan/history/audit-remediation.md P-4.)
         let c = ctx();
         c.set_step_ceiling(1_000_000);
-        let v = run_source(&c, "t", "(defn id [x] x) (id 7)").unwrap();
+        let v = run_source(&c, "t", "(defun id (x) x) (id 7)").unwrap();
         assert!(c.steps_spent() > 0);
         assert_eq!(v, Value::Integer(7));
     }
@@ -144,7 +144,7 @@ mod tests {
         let module = compile_source(
             &compile_ctx,
             "t",
-            "(defn loop1 [n] (if (= n 0) 42 (loop1 (- n 1)))) (loop1 1000)",
+            "(defun loop1 (n) (if (= n 0) 42 (loop1 (- n 1)))) (loop1 1000)",
         )
         .unwrap();
         let c = ctx();
@@ -176,10 +176,10 @@ mod tests {
     #[test]
     fn compound_call_head_is_refused_at_runtime() {
         let c = ctx();
-        let error = run_source(&c, "t", "(defn ten [x] x) ((identity #'ten) 3)").unwrap_err();
+        let error = run_source(&c, "t", "(defun ten (x) x) ((identity #'ten) 3)").unwrap_err();
         assert!(
-            error.to_string().contains("funcall"),
-            "the refusal must carry the funcall hint: {error}"
+            error.to_string().contains("compound call head"),
+            "the refusal must be the typed compound-head error: {error}"
         );
         // The head never evaluates: the argument would blow up if it ran.
         let error = run_source(&c, "t", "((error! 'head-ran) 1)").unwrap_err();
@@ -189,34 +189,23 @@ mod tests {
         );
     }
 
-    /// ADR-087 D1: `(:k m)` reads as `(get m :k)` — the map form
-    /// evaluates exactly once, a missing key is get's own refusal, and
-    /// the arity is exactly one argument.
+    /// ADR-096 S6: a keyword is no longer a call head — `(:k m)` does not
+    /// read as `(get m :k)` on any face; the main face is `(get m :k)`.
     #[test]
-    fn keyword_call_head_is_a_get_call() {
+    fn keyword_call_head_is_refused() {
         let c = ctx();
+        let error = run_source(&c, "t", "(:a {:a 42})")
+            .expect_err("a keyword call head must be refused, not read as a get call");
+        assert!(
+            !error.to_string().contains("key not found"),
+            "the keyword head must not read as a get call: {error}"
+        );
+        // A missing argument is refused too — there is no arity face left.
+        assert!(run_source(&c, "t", "(:a)").is_err());
+        // The main face reads the same data.
         assert_eq!(
-            run_source(&c, "t", "(:a {:a 42})").unwrap(),
+            run_source(&c, "t", "(get {:a 42} :a)").unwrap(),
             Value::Integer(42)
-        );
-        assert_eq!(
-            run_source(
-                &c,
-                "t",
-                "(def hits 0) [(:a (do (set! hits (+ hits 1)) {:a 9})) hits]"
-            )
-            .unwrap(),
-            Value::Vector(Arc::new(im::vector![Value::Integer(9), Value::Integer(1)]))
-        );
-        let error = run_source(&c, "t", "(:missing {:a 1})").unwrap_err();
-        assert!(
-            error.to_string().contains("key not found"),
-            "a missing key is get's own refusal: {error}"
-        );
-        let error = run_source(&c, "t", "(:a)").unwrap_err();
-        assert!(
-            error.to_string().contains("exactly one argument"),
-            "the keyword head takes exactly one argument: {error}"
         );
     }
 

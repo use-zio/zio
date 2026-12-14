@@ -10,7 +10,7 @@
 ;; 是类型化错误而不是 stringify 硬转。eval 只收表达式；跨 eval 的状态
 ;; 用 setattr 表达式落位（见下）。CI 路径见 langs/cli/tests/py_bridge.rs。
 
-(defn main [argv config]
+(defun main (argv config)
   (py/start)
   ;; 算术直算
   (println "eval:" (py/eval "1 + 1"))

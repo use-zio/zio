@@ -1,19 +1,10 @@
 ;; ── zio/shape/cl — ADR-087 §3 Shape 兼容层（Common Lisp 形状）─────────
-;; v1 交付的 cl Shape 标准（Shape）模块：把现行 libs/std/cl.zio 的方言宏
-;; 收编为 (shape cl) 的供给面。模块头声明 (shape cl) 的模块经模块装载器
-;; 以同一条 require 路径（install_require_spec，:refer :all + 显式名
-;; 排除）把本模块导出插入 prelude 与本模块定义之间——运行期绑定是本
-;; 模块自己的导入，不写全局 env，两模块同进程互不可见。
+;; 标准模块 zio/shape/cl 提供 Common Lisp 方言宏。模块头声明 (shape cl)
+;; 后，经同一条 require 路径将导出导入该模块的作用域，不污染全局 env。
 ;;
 ;; Shape 只允许三类操作（ADR-087 §3）：别名再导出、方言宏、声明遮蔽。
-;; 本模块现交付第②类方言宏（dolist/prog1/prog2/ignore-errors，即原
-;; std.cl 收缩后的全部宏面）。别名再导出（eql→==、identical?→eq?）与
-;; 其余旧相等谓词供给挂在 R-VAL-11 相等谓词收敛之后——在核心仍绑定
-;; eqv?/equal?/equalp/identical? 的现状下把它们别名进 Shape 会改变
-;; Shape 模块的相等契约，违反「Shape 不得改变相等契约」边界，故不提
-;; 前供给。when-let/if-let 是核心 stdlib 宏，任何模块不经 require 直
-;; 接可用，旧 std.cl 的值槽再导出随严格 Lisp-2（ADR-087 Phase 1，调用
-;; 位只认函数槽）一并退役。
+;; 本模块提供 dolist、prog1、prog2、ignore-errors。相等谓词仍遵循
+;; 核心合同。when-let 与 if-let 由核心标准库提供。
 ;;
 ;; Shape 不是 Common Lisp：reader 是 zio 的，求值模型是 zio 的，每个
 ;; 形状的文档写明对 CL 的差异。装载与直接 require 等价：
@@ -29,11 +20,13 @@
 ;; - prog1/prog2：表达式各恰好求值一次（gensym 槽）。
 ;; - ignore-errors：吞掉一切条件返回 nil，错误对象不外泄。
 
+(module zio/shape/cl (export [dolist prog1 prog2 ignore-errors]))
+
 ;; 私有辅助（不导出）：dolist 的循环条件经它生成。它是定义处宏卫生
 ;; 的靶子——Shape 模块 own 的绑定名在展开中按定义处解析（改名
 ;; name__ds<env> 镜像），消费者模块的同名 flet/let 绑定不得捕获它；
 ;; core 世界名（count/nth/< 等）按冻结读法保持裸名、调用点解析。
-(defun cl--bound? [i c] (< i (count c)))
+(defun cl--bound? (i c) (< i (count c)))
 
 ;; (dolist [x coll] body...) → nil — 逐元素绑定 x 求值 body。绑定量
 ;; 必须是二元向量 ([x coll])，与 dotimes 同形；CL 的 (dolist (x coll))
@@ -51,12 +44,13 @@
 ;; 世界名按冻结读法保持裸名、调用点解析；body 与绑定量是调用点数据，
 ;; 原样拼接、调用点求值。按下标对 count 走：元素本身是 nil 不能终止
 ;; 行走，循环条件永不测试元素。
+
 (defsyntax dolist ()
   ((_ [x coll] body ...)
-   (let [c coll]
-     (loop [i 0]
+   (let ((c coll))
+     (loop ((i 0))
        (if (cl--bound? i c)
-         (let [x (nth c i)]
+         (let ((x (nth c i)))
            (do body ... (recur (+ i 1))))
          nil)))))
 
@@ -66,8 +60,8 @@
 ;;   (prog1 :first (println "side"))
 ;;   ; 打印 side，预期 :first
 (defmacro prog1 [expr & body]
-  (let [g (gensym)]
-    (list 'let (vector g expr)
+  (let ((g (gensym)))
+    (list 'let (list (list g expr))
           (cons 'do (core--snoc body g)))))
 
 ;; (prog2 expr1 expr2 body...) → expr2 的值 — 先为副作用求值 expr1，
@@ -93,4 +87,3 @@
 ;; ── 模块导出 ─────────────────────────────────────────────────
 ;; flet/labels/defun/defvar 族是核心原生特殊形式，不是模块导出；
 ;; labels/flet 影子宏已随 ADR-044 L1 增补注退役。letfn 同理。
-(export [dolist prog1 prog2 ignore-errors])

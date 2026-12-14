@@ -124,7 +124,7 @@ fn assert_one_budget_fold(error: EvalError, label: &str) -> (String, String) {
     (cause_name, message)
 }
 
-const SPIN_DEF: &str = "(defn spin [n] (if (= n 0) :done (spin (- n 1)))) ";
+const SPIN_DEF: &str = "(defun spin (n) (if (= n 0) :done (spin (- n 1)))) ";
 
 // ── 1. budget exhausted at/inside the cleanup folds one layer ──────
 
@@ -225,10 +225,10 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
     // `Session::eval` ceiling refused during COMPILATION.
     let source = format!(
         "{SPIN_DEF}(def r (restart-case \
-         (with-handlers ((boom (fn [c] (invoke-restart 'rec 42)))) \
-           (dynamic-wind (fn [] nil) \
-             (fn [] (error! 'boom \"original-failure\")) \
-             (fn [] (do (println \"after-entered\") (spin 100000))))) \
+         (with-handlers ((boom (fn (c) (invoke-restart 'rec 42)))) \
+           (dynamic-wind (fn () nil) \
+             (fn () (error! 'boom \"original-failure\")) \
+             (fn () (do (println \"after-entered\") (spin 100000))))) \
          (rec [v] [v :recovered])))"
     );
     let (outcome, spent, output) = run_budgeted(&source, 10_000);

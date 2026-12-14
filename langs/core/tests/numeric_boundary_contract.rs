@@ -76,7 +76,7 @@ fn integer_syntax_beyond_i64_is_exact_not_approximated() {
     }
     // The exact value flows through a compiled form unchanged.
     contract(
-        "(defn later []\n  (+ 1 9223372036854775808))\n(later)",
+        "(defun later ()\n  (+ 1 9223372036854775808))\n(later)",
         Value::BigInt(Arc::new("9223372036854775809".parse().unwrap())),
     );
 }

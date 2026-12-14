@@ -15,10 +15,10 @@
 ;; launcher 授予），host/* 会报 symbol not found。
 ;;
 ;; 完整运行命令（两个终端，或用 & 串成一个命令）：
-;;   ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;   ZIO_APP_ENTRY=main ./target/debug/zio \
 ;;     --app examples/network.zio --app-root /tmp/zio-net-demo --args server &
 ;;   sleep 1
-;;   ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;   ZIO_APP_ENTRY=main ./target/debug/zio \
 ;;     --app examples/network.zio --app-root /tmp/zio-net-demo --args client
 ;;   curl -s http://127.0.0.1:8991/health        # 也可用 curl 验证服务端
 ;;   curl -s "http://127.0.0.1:8991/sum?a=19&b=23"
@@ -37,14 +37,14 @@
 (def port 8991)
 (def base (str "http://127.0.0.1:" port))
 
-(defn query-sum [query]
-  (apply #'+ (map (fn [kv] (string->number (second kv)))
-                (map (fn [kv] (str-split "=" kv))
+(defun query-sum (query)
+  (apply #'+ (map (fn (kv) (string->number (second kv)))
+                (map (fn (kv) (str-split "=" kv))
                      (str-split "&" query)))))
 
-(defn route [req]
-  (let [path (get req :path)
-        query (get req :query)]
+(defun route (req)
+  (let ((path (get req :path))
+        (query (get req :query)))
     (if (= path "/health")
       {"status" 200 "headers" {"content-type" "application/json"} "body" "{\"ok\":true}"}
       (if (= path "/sum")
@@ -52,12 +52,12 @@
          "body" (json-stringify {"sum" (query-sum query)})}
         {"status" 404 "headers" {"content-type" "text/plain"} "body" "not found"}))))
 
-(defn serve []
+(defun serve ()
   (def srv (host/http-listen {"address" (str "127.0.0.1:" port)}))
   (println "=== listening on" (str "127.0.0.1:" port))
-  (loop [i 0]
+  (loop ((i 0))
     (when (< i 600)
-      (let [req (host/http-next srv 200)]
+      (let ((req (host/http-next srv 200)))
         (if req
           (do (host/http-reply srv (get req :id) (route req))
               (println "=== served" (get req :path) (if (= (get req :query) "") "" (str "?" (get req :query))))
@@ -66,11 +66,11 @@
   (host/http-close srv)
   (println "=== server done"))
 
-(defn fetch [path]
-  (let [r (host/http-request {"url" (str base path)})]
+(defun fetch (path)
+  (let ((r (host/http-request {"url" (str base path)})))
     [(get r :status) (buffer->string (get r :body))]))
 
-(defn client []
+(defun client ()
   (def h (fetch "/health"))
   (def s (fetch "/sum?a=19&b=23"))
   (def nf (fetch "/nope"))
@@ -79,7 +79,7 @@
   (println "=== 404:" nf)
   (println "=== network done"))
 
-(defn main [argv config]
+(defun main (argv config)
   ;; main 的 argv 只含 --args 之后的值（CLI 旗标不进来），角色取第一个。
   (if (and (> (count argv) 0) (= (first argv) "server"))
     (serve)

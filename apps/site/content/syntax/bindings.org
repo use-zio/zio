@@ -1,5 +1,5 @@
 #+TITLE: 绑定：def / defun / fn / let / set!
-#+DESCRIPTION: 顶层与局部绑定、匿名函数、可变参数、多 arity 子句与解构绑定。
+#+DESCRIPTION: 顶层与局部绑定、匿名函数、可变参数、多分支参数表与解构绑定。
 #+ORDER: 2
 #+RELATED: tutorial/functions tutorial/strings map/lexical-binding concept/bindings-and-scope
 #+FUNCTIONS: def defun fn let let* set!
@@ -8,7 +8,7 @@
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def the-answer 42)
-(defun square [x] (* x x))
+(defun square (x) (* x x))
 (square the-answer)
 #+END_SRC
 #+RESULTS:
@@ -29,11 +29,11 @@
 [1 2 3]
 #+END_EXAMPLE
 
-可变参数 =& rest=。
+可变参数 =&rest=。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun greet [name & titles]
+(defun greet (name &rest titles)
   (str "hi " name " " (if (nil? titles) "" titles)))
 (greet "Ada" :dr)
 #+END_SRC
@@ -55,11 +55,11 @@ counter
 1
 #+END_EXAMPLE
 
-=defn= 是 =defun= 的永久同义拼写，同写*函数槽*；把命名函数当值传递写 =#'name=。
+=defun= 把定义放进*函数槽*；把命名函数当值传递写 =#'name=。=defn= 与 =lambda= 已退出核心表面（ADR-096）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defn add (a b) (+ a b))
+(defun add (a b) (+ a b))
 (map #'add [1 2] [10 20])
 #+END_SRC
 #+RESULTS:
@@ -67,7 +67,7 @@ counter
 (11 22)
 #+END_EXAMPLE
 
-调用头只查函数槽、不回退值槽：值绑定必须经 =funcall= 显式调用。
+调用头只查函数槽、不回退值槽：值绑定里的函数值必须经 =call= 显式调用。
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
@@ -76,16 +76,16 @@ counter
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-Error: head 'x' names no function: a value binding of 'x' exists — call it explicitly with (funcall x ...) at line 2, col 1
+Error: head 'x' names no function: a value binding of 'x' exists — call it explicitly with (call x ...) at line 2, col 1
 #+END_EXAMPLE
 
-* 多 arity 子句
+* 多分支参数表
 
-=fn= / =defun= 的参数表可以是多个子句 =( [params] body… )…=：按源顺序首匹配——精确子句要求实参个数相等，=& rest= 子句要求不小于。零匹配发出条件 =no-matching-arity=（payload 为期望 arity 向量与实参个数），可被 =with-handlers= 捕获。
+=fn= / =defun= / =flet= / =labels= 的参数位接受单参数表与多分支两形制：参数位是一个列表、且首项是圆括号列表时进入多分支——该列表是首个分支，其后同级各 form 也都是分支，每个分支以圆括号参数表开头（零参分支写 =()=），函数体在各分支之内。分派先按实参个数、再按解构形状；*固定数分支优先且与书写顺序无关*，=&rest= 分支只在实参不少于其必需参数数时参与；解构不匹配直接报类型化错误，不回退。零匹配发出条件 =no-matching-arity=（payload 为期望 arity 向量与实参个数），可被 =with-handlers= 捕获。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun pair ([x] [x x]) ([x y] [x y]))
+(defun pair ((x) [x x]) ((x y) [x y]))
 [(pair 1) (pair 1 2)]
 #+END_SRC
 #+RESULTS:
@@ -95,14 +95,14 @@ Error: head 'x' names no function: a value binding of 'x' exists — call it exp
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-((fn ([& args] (count args)) ([x y] :two)) 1 2)
+((fn ((x y) :two) ((&rest args) (count args))) 1 2 3)
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-2
+3
 #+END_EXAMPLE
 
-决策：=defmacro= 与 =defmethod= 保持严格单 arity 符号参数——多子句/解构参数显式拒绝。
+决策：=defmacro= 与 =defmethod= 保持严格单 arity 符号参数；=defmethod= 的 specializer 与 qualifier 独立于分支形制。
 
 * 解构绑定
 
@@ -110,7 +110,7 @@ Error: head 'x' names no function: a value binding of 'x' exists — call it exp
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let [[a b & rest :as all] [1 2 3 4]]
+(let (([a b & rest :as all] [1 2 3 4]))
   [a b rest all])
 #+END_SRC
 #+RESULTS:
@@ -120,7 +120,7 @@ Error: head 'x' names no function: a value binding of 'x' exists — call it exp
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let [{:keys [name] :as u} {:name "zio"}]
+(let (({:keys [name] :as u} {:name "zio"}))
   [name u])
 #+END_SRC
 #+RESULTS:

@@ -437,7 +437,7 @@ fn cancel_from_another_thread_reaches_a_blocked_run() {
         vec![
             handle.clone(),
             Value::String("spin".into()),
-            Value::String("(defn spin () (spin)) (spin)".into()),
+            Value::String("(defun spin () (spin)) (spin)".into()),
         ],
     )
     .expect("run 返回结构化结果，不 panic");

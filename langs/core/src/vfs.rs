@@ -262,6 +262,11 @@ pub struct VfsHost {
     mirror: Option<Arc<MirrorMount>>,
     /// External bindings with their mount points already normalized.
     externals: Arc<Vec<(String, Arc<dyn IoHost>)>>,
+    /// Mount-only routing: an unmatched path is a typed refusal instead of
+    /// the workspace. Launchers that grant real host roots by absolute
+    /// path (the CLI application face) set this; a silent in-memory
+    /// fallback would make a write outside every grant look successful.
+    mount_only: bool,
 }
 
 impl std::fmt::Debug for VfsHost {
@@ -303,7 +308,24 @@ impl VfsHost {
             workspace,
             mirror,
             externals: Arc::new(bindings),
+            mount_only: false,
         })
+    }
+
+    /// Compose a host that serves ONLY the explicit external mounts: an
+    /// absolute path under no mount point, and every relative path, is a
+    /// `capability-denied` refusal. The workspace is present but
+    /// unreachable through routing; stream methods must be composed under
+    /// a base host (`ScopedFsHost`) by the launcher.
+    pub fn new_mount_only(externals: Vec<ExternalMount>) -> Result<Self, EvalError> {
+        let mut host = Self::new(BufferIoHost::new(), None, externals)?;
+        host.mount_only = true;
+        Ok(host)
+    }
+
+    /// Whether unmatched paths refuse instead of reaching the workspace.
+    pub fn is_mount_only(&self) -> bool {
+        self.mount_only
     }
 
     /// The writable workspace layer this VFS was composed over.
@@ -329,6 +351,11 @@ impl VfsHost {
                 });
             }
         }
+        if self.mount_only {
+            return Err(EvalError::custom(format!(
+                "capability-denied: {path} is outside every granted root"
+            )));
+        }
         Ok(Route::Workspace(normalized))
     }
 
@@ -337,6 +364,10 @@ impl VfsHost {
     fn route(&self, path: &str) -> Result<Route<'_>, EvalError> {
         if path.starts_with('/') {
             self.route_absolute(path)
+        } else if self.mount_only {
+            Err(EvalError::custom(format!(
+                "capability-denied: {path} is outside every granted root (absolute paths only)"
+            )))
         } else {
             Ok(Route::Workspace(path.to_string()))
         }

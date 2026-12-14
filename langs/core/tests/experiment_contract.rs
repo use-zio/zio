@@ -112,7 +112,7 @@ fn seed_config_conflicts_and_syntax_errors_are_typed() {
 
     let bad = ExperimentConfig {
         budgets: bounded_budgets(),
-        ..config("(defn broken [")
+        ..config("(defun broken (")
     };
     let error = ExperimentSession::create(bad).expect_err("种子语法错误在创建期失败");
     assert!(!error.to_string().is_empty(), "{error}");
@@ -123,7 +123,7 @@ fn seed_config_conflicts_and_syntax_errors_are_typed() {
 #[test]
 fn steps_share_one_session() {
     let session = ExperimentSession::create(config(
-        "(def cell (make-cell 10)) (defn bump [] (cell-set! cell (+ (cell-get cell) 1)))",
+        "(def cell (make-cell 10)) (defun bump () (cell-set! cell (+ (cell-get cell) 1)))",
     ))
     .expect("create");
     // 步骤 2 使用步骤 1（种子）里的绑定。
@@ -378,7 +378,7 @@ fn cancel_stops_a_running_step() {
         std::thread::sleep(Duration::from_millis(30));
         token.store(true, Ordering::SeqCst);
     });
-    let obs = session.run("runaway", "(defn spin () (spin)) (spin)");
+    let obs = session.run("runaway", "(defun spin () (spin)) (spin)");
     canceller.join().expect("canceller");
     assert_eq!(error_kind(&obs), "Cancelled", "取消是类型化结果");
     assert!(obs.run.fuel_spent > 0, "取消前的真实消耗被记录");
@@ -395,7 +395,7 @@ fn deadline_bounded_step_times_out() {
     c.budgets.steps = Some(100_000_000);
     c.budgets.max_duration = Some(Duration::from_millis(300));
     let session = ExperimentSession::create(c).expect("create");
-    let obs = session.run("slow", "(defn spin () (spin)) (spin)");
+    let obs = session.run("slow", "(defun spin () (spin)) (spin)");
     assert_eq!(error_kind(&obs), "TimedOut", "步数预算与墙钟双层都在");
     session.close();
 }
@@ -406,7 +406,7 @@ fn fuel_bounded_step_stops() {
     c.budgets.steps = Some(20_000);
     c.budgets.max_duration = Some(Duration::from_secs(30));
     let session = ExperimentSession::create(c).expect("create");
-    let obs = session.run("infinite", "(defn spin () (spin)) (spin)");
+    let obs = session.run("infinite", "(defun spin () (spin)) (spin)");
     assert!(
         obs.run.error.is_some(),
         "步数耗尽是失败：{:?}",

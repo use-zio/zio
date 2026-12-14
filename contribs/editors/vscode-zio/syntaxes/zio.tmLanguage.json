@@ -10,8 +10,8 @@
     { "include": "#boolean" },
     { "include": "#nil" },
     { "include": "#keyword" },
-    { "include": "#dispatch-vector" },
     { "include": "#set-literal" },
+    { "include": "#object-construction" },
     { "include": "#quote" },
     { "include": "#brackets" },
     { "include": "#form" }
@@ -49,13 +49,13 @@
       "match": ":[A-Za-z_\\-+*/=<>!?][A-Za-z0-9_\\-+*/=<>!?]*",
       "name": "constant.other.keyword.zio"
     },
-    "dispatch-vector": {
-      "match": "#\\(",
-      "name": "punctuation.definition.dispatch-vector.zio"
-    },
     "set-literal": {
+      "match": "#\\(",
+      "name": "punctuation.definition.set.zio"
+    },
+    "object-construction": {
       "match": "#\\{",
-      "name": "punctuation.definition.set-literal.zio"
+      "name": "punctuation.definition.object-construction.zio"
     },
     "quote": {
       "match": "'",

@@ -12,14 +12,15 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
 fn run_contract(file: &str) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zio"))
+        .arg("--lib-dir")
+        .arg(workspace_root().join("libs"))
         .arg(workspace_root().join("langs/cli/tests/libs").join(file))
-        .current_dir(workspace_root())
         .output()
         .unwrap_or_else(|e| panic!("run lib contract {file}: {e}"));
     assert!(

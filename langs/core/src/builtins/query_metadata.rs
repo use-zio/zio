@@ -376,7 +376,7 @@ fn first_real_span(sexp: &Sexp) -> Option<Span> {
     }
 }
 
-/// Find the smallest enclosing `defn`/`defmacro`/`fn` definition whose
+/// Find the smallest enclosing `defun`/`defmacro`/`fn` definition whose
 /// span contains `anchor`, preferring a candidate whose defined name
 /// matches `name_hint` (compiled records carry their source-level name).
 fn find_definition(file: &SourceFile, anchor: usize, name_hint: Option<&str>) -> Option<Span> {
@@ -432,8 +432,8 @@ fn collect_definitions(sexp: &Sexp, out: &mut Vec<(Span, Option<String>)>) {
     }
 }
 
-/// The defined name of a `defn`/`defun`/`defmacro` form; anonymous `fn` has none.
-/// `defun` (ADR-044) is the primary face — the whole stdlib uses it.
+/// The defined name of a `defun`/`defmacro` form; anonymous `fn` has none.
+/// ADR-096 S2 retired `defn`; `defun` is the only named function form.
 fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
     let Sexp::List(items, _) = sexp else {
         return None;
@@ -442,7 +442,7 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
         return None;
     };
     match head.as_str() {
-        "defn" | "defun" | "defmacro" => match items.get(1) {
+        "defun" | "defmacro" => match items.get(1) {
             Some(Sexp::Symbol(name, _)) => Some(Some(name.clone())),
             _ => Some(None),
         },

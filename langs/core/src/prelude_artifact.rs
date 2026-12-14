@@ -35,9 +35,21 @@ pub fn install(ctx: &EvalContext) -> Result<(), EvalError> {
     // Direct wire → artifact. The `deserialize_module` façade hop would
     // rebuild the whole module as a Value map only to convert it straight
     // back to an artifact here; the loader façade stays untouched.
-    let wire: crate::vm::WireModule = serde_json::from_str(crate::core_artifact_wire())
-        .map_err(|error| EvalError::custom(format!("core prelude wire: {error}")))?;
-    let mut artifact = crate::vm::ModuleArtifact::from_wire(&wire)?;
+    let wire: crate::vm::WireModule =
+        serde_json::from_str(crate::core_artifact_wire()).map_err(|error| {
+            EvalError::custom(format!(
+                "core prelude wire (assets/std/core.wire.json): {error}. Regenerate it from the \
+                 embedded source: `cd langs/core/assets/std && \
+                 cargo run -p zio-lang -- compile core.zio -o core.wire.json`"
+            ))
+        })?;
+    let mut artifact = crate::vm::ModuleArtifact::from_wire(&wire).map_err(|error| {
+        EvalError::custom(format!(
+            "core prelude wire (assets/std/core.wire.json): {error}. Regenerate it from the \
+             embedded source: `cd langs/core/assets/std && \
+             cargo run -p zio-lang -- compile core.zio -o core.wire.json`"
+        ))
+    })?;
     // Definition-site provenance binds ONCE here, and the registration is
     // marked engine-shipped stdlib so the FIX-LIB-2 gate keeps
     // re-attributing stdlib frames to the real caller — the CLI's hidden

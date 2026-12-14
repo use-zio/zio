@@ -1,103 +1,87 @@
-#+TITLE: 第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏
-#+DESCRIPTION: 详细讲解 Zio v0.1 的全 / 路径声明式模块头、双槽导入导出与遮蔽优先级、工程级包管理与 zio.lock schema 2，以及 defsyntax 默认卫生模式宏与 defmacro 显式不卫生过程宏的用法与边界。
+#+TITLE: 第 4 章：/ 路径唯一文件头模块、包锁定与定义处卫生宏
+#+DESCRIPTION: 详细讲解 Zio 的 / 路径唯一文件头模块（ADR-098）、双槽导入导出与遮蔽优先级、工程级包管理与 zio.lock schema 2，以及 defsyntax 默认卫生模式宏与 defmacro 显式不卫生过程宏的用法与边界。
 #+ORDER: 5
 
 #+BEGIN_QUOTE
-*阅读指南*：本章涵盖 Zio 组织大型程序的两个核心支柱——*模块与包锁定*，以及*双轨宏系统*。模块系统正处于从点分 =:a.b= 向全 =/= 路径声明式模块迁移的过渡期，文中逐项对照了当前基线实测写法与 =v0.1.0= 冻结目标写法。
+*阅读指南*：本章涵盖 Zio 组织大型程序的两个核心支柱——*模块与包锁定*，以及*双轨宏系统*。模块只有一个形态：可导入源文件的唯一文件头 =(module app/util (require …) (export …))=，其后同级顶层 form 是模块体（ADR-098）；无头文件只作脚本或 REPL 输入。
 #+END_QUOTE
 
 * 本章能力状态总表
 
 | 主题 | 状态 | 要点说明 |
 |---|---|---|
-| 现行点分模块 =(module :a.b :export [...] ...)= 与 =require= / =export= / =load= | *当前已实测可用* | AST/meta/VM 三面等价；循环依赖检测与模块根路径防逃逸已落地 |
-| 命名空间关键字 =::foo= / =::alias/foo= | *当前已实测可用*（fresh CLI） | =::ready= 读作 canonical slash 路径 =:app/http/server/ready=；=::alias/foo= 按本文件 =require= 别名展开为 loader 校验的 canonical 路径；quoted 容器内同样展开（实测例见 4.1.3 末） |
-| 作者包声明 =package.zio=、项目清单 =zio.pkg= 与 =zio.lock= schema 2 | *当前已实测可用* | 锁写入即 schema 2（=:packs= 键 =package@major=，含 =:edition= 与 =:deps= 依赖边、=:foreign= 外语节），schema 1 读回兼容、下次写入升级；支持 =zio pkg check/add/install/verify/pack= 与完整性 sidecar |
-| =defsyntax= 模式宏（模板引入绑定自动卫生、字面量词、末尾 =...=） | *当前已实测可用* | 展开期失败归定义位、运行期失败归调用点 |
-| =defmacro= 过程宏、准引用 =`= / =,= / =,@=、=gensym=、=macroexpand-1=/=macroexpand= | *当前已实测可用* | L0 冻结合同，显式不卫生出口 |
-| 全 =/= 路径模块、纯字面量声明式模块头（=(edition)= ／ =(shape)= ／ =(prelude)= ／ =(shadow)= ／ =(reexport)=）、=./=/=../=/=self/= 包相对路径、=:as= 零污染、双槽导入 | *当前已实测可用* | 声明式头与直列 spec 已实装（4.1.2 实跑例）；=./=/=../=/=self/= 需文件型包工程夹具，doc runner 不装配；退役 =defpackage= 仍属目标态 |
-| 传递依赖、多主版本共存（=@2=）、=edition= 门控与 =zio.lock= schema 2（含 =:foreign=） | *当前已实测可用* | 解析不动点、=package@major= 键共存、=edition= 门控与 =:foreign= 外语节已落地（4.2.2）；锁面运行需工程夹具 |
+| 唯一文件头模块 =(module app/util (require …) (export …))=、=require= / =export= / =reexport= / =load= | *当前基线* | 头部是文件的唯一字面第一 form；声明只在头部；形状错误在体执行前拒绝；循环依赖检测与模块根路径防逃逸已落地 |
+| 命名空间关键字 =::foo= / =::alias/foo= | *当前基线* | =::ready= 读作 canonical slash 路径 =:app/http/server/ready=；=::alias/foo= 按本文件 =require= 别名展开为 loader 校验的 canonical 路径；quoted 容器内同样展开 |
+| 作者包声明 =package.zio=、项目清单 =zio.pkg= 与 =zio.lock= schema 2 | *当前基线* | 锁写入即 schema 2（=:packs= 键 =package@major=，含 =:edition= 与 =:deps= 依赖边、=:foreign= 外语节），schema 1 读回兼容、下次写入升级；支持 =zio pkg check/add/install/verify/pack= 与完整性 sidecar |
+| =defsyntax= 模式宏（模板引入绑定自动卫生、字面量词、末尾 =...=） | *当前基线* | 展开期失败归定义位、运行期失败归调用点 |
+| =defmacro= 过程宏、准引用 =`= / =,= / =,@=、=gensym=、=macroexpand-1=/=macroexpand= | *当前基线* | L0 冻结合同，显式不卫生出口 |
+| =./=/=../=/=self/= 包相对路径、=:as= 零污染、双槽导入 | *当前基线* | 需文件型包工程夹具，doc runner 不装配；退役 =defpackage= 仍属目标态 |
+| 传递依赖、多主版本共存（=@2=）、=edition= 门控与 =zio.lock= schema 2（含 =:foreign=） | *当前基线* | 解析不动点、=package@major= 键共存、=edition= 门控与 =:foreign= 外语节已落地（4.2.2）；锁面运行需工程夹具 |
 
-* 4.1 全 =/= 路径声明式模块系统
+* 4.1 全 =/= 路径唯一文件头模块系统
 
-** 4.1.1 命名几何：全 =/= 路径、零映射（v0.1 目标预期设计，M1 Phase 3）
+** 4.1.1 命名几何：全 =/= 路径、零映射（ADR-087 决定 4）
 
-=v0.1.0= 将包、模块与成员限定名全部统一到 =/= 分隔，永久淘汰探索期的点分模块名 =:a.b=，同时把 =.= 完整解放给外语与对象链式互操作：
+包、模块与成员限定名统一用 =/= 分隔，=.= 只用于外语与对象链式互操作；点分模块名 =:a.b= 与关键字头已退役（写出来是类型化拒绝），不是兼容入口。
 
-| 层级 | v0.1 目标写法 | 文件与解析规则 |
+| 层级 | 路径写法 | 文件与解析规则 |
 |---|---|---|
 | 包 | =zio/rill=、=vendor/http= | 包全局标识 |
 | 模块 | =zio/rill/cli= | 零字符映射对应 =<包根>/zio/rill/cli.zio= |
 | 成员限定名 | =zio/rill/cli/run= 或别名 =cli/run= | 表达式位置按*最后一个 =/=* 切出成员名；单 =/= 为除法，=m//= 为模块 =m= 的 =/= 成员 |
 | 内建单段根 | =std/str=、=host/read=、=js/eval=、=rs/getenv=、=py/call= | 已授权宿主/内建命名空间 |
-| 同包相对路径 | =./util=、=../common= | 相对当前模块目录解析；严禁越过包根；内联模块拒绝相对路径 |
-| 同包包根锚定 | =self/config= | 锚定当前包根，目录重构稳定且内联模块可用 |
+| 同包相对路径 | =./util=、=../common= | 相对当前模块目录解析；严禁越过包根 |
+| 同包包根锚定 | =self/config= | 锚定当前包根，目录重构稳定 |
 
 三条模块铁律：
 1. *封装边界*：表达式中的单段前缀先查本文件 =require= 别名，再查已引入单段根；多段前缀须匹配本文件已 =require= 的完整模块路径，*禁止绕过 =require= 直读全局模块表*。
 2. *限定名遵守 Lisp-2*：头位 =(cli/run args)= 读导出函数槽；值位 =cli/*mode*= 读导出值槽；=#'cli/run= 取导出函数对象。
-3. *热重载边界*：同名模块重复注册仅在开发模式（REPL / =--watch=）允许；正式运行模式重复注册直接报错。=defpackage= / =in-package= 及 11 个 =package-*= 原生函数将移出核心（退役仍属目标态，当前暂留），模块即唯一命名空间。
+3. *热重载边界*：同名模块重复注册仅在开发模式（REPL / =--watch=）允许；正式运行模式重复定义在执行体之前拒绝。
 
-** 4.1.2 纯字面量无冒号声明式模块头（已实装；完整示例需工程夹具）
+** 4.1.2 唯一文件头：模块文件与脚本读者（ADR-098）
 
-模块头只接受静态字面量、不做运行期求值，让包解析器、LSP 与静态分析无需执行用户代码即可构建完整依赖图：
+可导入源文件的*第一形式*必须是唯一的字面模块头；其后同级顶层 form 直到 EOF 是模块体。=require=／=export=／=reexport= 只出现在头部，形体错误（包裹式、第二头、嵌套、错位、宏生成）一律在体执行之前拒绝。
 
-#+ZIO_TEST: skip host 声明式头切片（无冒号 (module ...)、(edition)、(shape)、(prelude :exclude)、向量形 (require) 的 :as/:refer/:rename、(shadow)、(reexport)、(export) 与头位限定调用）已实装并实测（见下方实跑例与 4.1.3）；本例整跑仅余宿主前提：vendor/http/client@2 需工程锁图夹具（@major require 与 schema 2 锁已实装），#js"lodash-es" 需 vendored 制品、锁 :foreign 身份与 --grant js（消费与执行已实装）——doc runner 空目录、零授权，均不装配
+头部子句按需出现，全部是静态字面量：
+
+| 子句 | 作用 |
+|---|---|
+| =(edition 1)= | 包语义面版本；当前唯一 edition |
+| =(shape cl)= | 注入 =zio/shape/cl= 的方言宏与别名（每模块至多一个） |
+| =(typecheck :off／:warn／:strict)= / =(safety :strict／:boundary／:trust)= | 静态检查与调用边界策略 |
+| =(require [path :as … :refer … :rename …])= / =(require [path …])= | 依赖声明，可重复多行、每行一条 spec |
+| =(prelude :none)= / =(prelude :exclude [...])= | prelude 定制 |
+| =(shadow [...])= | 允许遮蔽 prelude 的名字登记 |
+| =(export [name ...])= / =(reexport [path [name ...]])= | 显式导出与再导出；默认私有 |
+
+一个完整模块文件如下（本例是*文件单元*，不是脚本，需与下方读者脚本分两个文件保存；doc runner 单文件 stdin 无法执行，故跳过）：
+
+#+ZIO_TEST: skip host 模块是文件单元：本例为完整模块文件 app/util.zio，需与下方读者脚本分两个文件，doc runner 不能单块执行
 #+BEGIN_SRC zio
-;; 【已实装；@2 多主版本与 #js 外语依赖需工程夹具与授权】纯字面量无冒号声明式模块头
-(module app/http/server
-  (edition 1)
-  (shape cl)
-  (prelude :exclude [count])
-  (require [zio/json :as json]
-           [./util :as u]
-           [self/config :as cfg]
-           [vendor/http/client@2 :as http2]
-           [app/http/middleware :refer [with-auth] :rename {with-auth auth-wrap}]
-           [#js"lodash-es" :as _])
-  (shadow [filter])
-  (export [start! stop! *config*])
-  (reexport [app/http/routes [route defroute]]))
-
-(defvar *config* (cfg/load-defaults))
-
-(defun start! [port]
-  (let [payload (json/encode {:port port :status ::ready})]
-    (u/log-info payload)))
+(module app/util (export [double label]))
+(def label "util-1")
+(defun double (x) (* x 2))
 #+END_SRC
 
-已实装切片的完整实跑例——向量形 =(require)= 的 =:as= ／ =:refer= ／ =:rename=、=(prelude :exclude)=、=(shadow)=、=(reexport)=、=(export)= 与头位限定调用（=(shape cl)= 注入面实测见 6.4.2）：
+独立的脚本读者（无模块头，顶层 =require= 合法；同样需要两个文件，故跳过）：
 
-#+ZIO_TEST: stdout
+#+ZIO_TEST: skip host 跨文件导入：读者脚本 require app/util，需要 app/util.zio 与读者两个文件
 #+BEGIN_SRC zio
-;; 【当前已实装切片实跑】声明式头：向量 require 的 :as/:refer/:rename、(prelude :exclude)、(shadow)、(reexport)、(export) 与头位限定调用
-(module app/util
-  (edition 1)
-  (export [double label])
-  (def label "util-1")
-  (defn double [x] (* x 2)))
+(require [app/util :as u :refer [double]])
+(println [(u/double 21) (double 21) u/label])
+#+END_SRC
 
-(module app/http/server
-  (edition 1)
-  (prelude :exclude [count])
-  (shadow [filter])
-  (require [app/util :as u]
-           [app/util :refer [double] :rename {double dbl}])
-  (reexport [app/util [double label]])
-  (export [start])
-  (defn start [p] (+ (u/double p) (dbl p))))
+仓库 =libs/= 下已迁移为文件头的真实模块可直接演示导入（=--lib-dir libs=；脚本面顶层 =require= 合法）：
 
-(println (app/http/server/start 21))
-(println (app/http/server/double 5))
-;; 预期 stdout:
-;; 84
-;; 10
+#+ZIO_TEST: stdout libs
+#+BEGIN_SRC zio
+(require [zio/shape/cl :refer [prog1]])
+(println (prog1 :first :ignored))
 #+END_SRC
 
 #+RESULTS:
 #+BEGIN_EXAMPLE
-84
-10
+:first
 #+END_EXAMPLE
 
 核心导入导出与遮蔽规则：
@@ -111,125 +95,55 @@
   4. Shape 导出
   5. prelude（=zio/core=，可用 =(prelude :none)= 或 =(prelude :exclude [...])= 定制）
 
-** 4.1.3 当前基线模块写法对照（当前已实测可用）
+** 4.1.3 脚本、REPL 与形体边界
 
-在 M1 Phase 3 合入之前，当前基线使用点分模块名 =:a.b= 与关键字选项形式：
-- 模块定义：=(module :demo.math :export [double] (defun double [x] (* x 2)))=；
-- 引入方式：=(require :demo.math)= 展开全部导出，=(require :demo.math :refer [double])= 点名导入，=(require :demo.math :as m)= 将导出装入关键字映射并用 =(get m :double)= 读取（限定名 =demo.math/double= 亦可用）；
-- =load= vs =require=：=load= 在根环境直接求值文件、无隔离无缓存；=require= 隔离模块环境、校验自有导出并缓存，遇循环依赖报 =circular require detected=。
+无头源只作脚本或 REPL 输入，不是可导入模块；=load= 只做文本拼接，不建立模块身份。脚本可在顶层 =require=，但 =export= 只属于模块头。REPL 持久会话以*显式 require 文件*装载模块，裸 =module= 输入一律拒绝且不改变会话状态。模块只见 prelude、显式依赖与自身，不捕获 REPL 私有绑定。
 
-#+ZIO_TEST: stdout
-#+BEGIN_SRC zio
-;; 【当前已实测可用】内联点分模块定义、导出与 require :refer
-(module :demo.math
-  :export [double offset]
-  (def offset 10)
-  (defun double [x] (+ (* x 2) offset)))
-
-(require :demo.math :refer [double offset])
-(println [(double 5) offset])
-;; 预期 stdout:
-;; [20 10]
-#+END_SRC
-
-#+RESULTS:
-#+BEGIN_EXAMPLE
-[20 10]
-#+END_EXAMPLE
-
-实测边界补充：/ 路径*模块名*、无冒号 =(export [...])= 导出表、声明式头 =(edition)= ／ =(shape)= ／ =(prelude :exclude)= ／ =(shadow [...])= ／ =(reexport …)=、向量形 =(require [...])=（含 =:as= ／ =:refer= ／ =:rename=）、头位 =(app/x/f)= 限定调用、canonical 前缀值位限定名 =cli/*mode*=、别名前缀值位读与命名空间关键字 =::kw= 当前基线已可跑——限定名一律按*声明处作用域*解析：require 别名属装定它的顶层脚本 =require= 作用域或该模块头，本作用域内别名与 canonical 前缀的值位读／头位调用均可用（实跑例见下），跨作用域引用他模块内部的 =:as= 别名则类型化拒绝（=symbol not found=，稳定负例见下）；=vendor/http/client@2= 与 =#js"..."= 外语依赖已实装，但锁面运行需工程夹具与授权，doc runner 不装配（见 4.1.2 与 6.1.1）：
-#+ZIO_TEST: stdout
-#+BEGIN_SRC zio
-;; 【当前已实测可用】别名前缀值位读：require 别名在声明它的作用域内可用，限定名遵守 Lisp-2 双槽
-(module app/util
-  (edition 1)
-  (export [t])
-  (def t 7)
-  (defn t [x] (* x 2)))
-
-(require [app/util :as u])
-(println [u/t (u/t 3) (funcall #'u/t 4)])
-;; 预期 stdout:
-;; [7 6 8]
-#+END_SRC
-
-#+RESULTS:
-#+BEGIN_EXAMPLE
-[7 6 8]
-#+END_EXAMPLE
+脚本里的模块声明必须是文件的第一个且唯一的形式；整份 stdin 若就以模块头开头，那它就是合法的模块源（作为模块装载执行，而不是"脚本里再定义模块"）。把模块头错位放到别的形式之后即被拒绝——可执行的稳定负例：
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】require 别名属声明它的作用域：模块内 :as 的别名在顶层脚本不可见（定义处作用域）
-(module app/util
-  (edition 1)
-  (export [label])
-  (def label "util-1"))
-
-(module app/srv
-  (edition 1)
-  (require [app/util :as u])
-  (export [go])
-  (defn go [] u/label))
-
-u/label
+(def t 7)
+(module app/util (export [t]))
 #+END_SRC
 
 #+RESULTS:
 #+BEGIN_EXAMPLE
-Error: symbol not found: u/label at line 13, col 1
+Error: invalid form: module declaration must be the file's first and only header form (ADR-098)
 #+END_EXAMPLE
 
-#+ZIO_TEST: stdout
+无头脚本的顶层 =export= 同样拒绝：
+
+#+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【当前已实测可用】/ 路径模块名 + 无冒号 (export) 导出表（声明式头实跑例见 4.1.2）
-(module app/x
-  (export [f g])
-  (def v 10)
-  (defun f [x] (* x 2))
-  (defn g [] v))
-
-(require :app/x :refer [f g])
-(println [(f 21) (g)])
-;; 预期 stdout:
-;; [42 10]
+(export [t])
 #+END_SRC
 
 #+RESULTS:
 #+BEGIN_EXAMPLE
-[42 10]
+Error: invalid form: export declarations belong in a module header; a headerless source is a script (ADR-098)
 #+END_EXAMPLE
 
-命名空间关键字 =::foo= / =::alias/foo= 当前已实测可用：module 内 =::ready= 读作 canonical slash 路径，=::别名/foo= 按本文件 =require= 别名展开为 canonical 路径，quoted 容器（quote / 向量 / 映射字面量）内同样展开：
+模块文件里的形状错误（需真实文件，故跳过）：包裹式 =(module app/util (export [run]) (defun run () 1))=、头部之后第二个 =(module …)=、体内散落的 =(require …)=／=(export …)=，都会在体执行前报错：
 
-#+ZIO_TEST: stdout
+: Error: invalid form: module declaration must be the file's first and only header form; the module body follows as sibling top-level forms (ADR-098)
+: Error: invalid form: a source unit has exactly one module header; a second module declaration is refused (ADR-098)
+: Error: invalid form: require declarations belong in the module header, not in the module body (ADR-098)
+
+模块文件路径必须与头部声明名吻合（=路径即路径=）；无头文件不能被 =require=。诊断形如：
+
+: Error: /…/app/mismatch.zio: module header declares app/other but the file is loaded as app/mismatch (ADR-098 路径即路径)
+: Error: /…/app/plain.zio: not an importable module — a module file starts with the unique literal module header (ADR-098)
+
+命名空间关键字 =::foo= / =::alias/foo=：模块内 =::ready= 读作 canonical slash 路径，=::别名/foo= 按本文件 =require= 别名展开为 canonical 路径，quoted 容器（quote / 向量 / 映射字面量）内同样展开。正例是模块文件，需两文件（跳过）：
+
+#+ZIO_TEST: skip host 命名空间关键字正例：模块文件 app/main 的体读 ::ready，需与读者脚本分两个文件
 #+BEGIN_SRC zio
-;; 【当前已实测可用】命名空间关键字：::foo 读作 :<模块>/foo，::别名/foo 按 require 别名展开为 canonical slash 路径
-(module app/json
-  (edition 1)
-  (export [tag quoted-ok])
-  (def tag ::ok)
-  (def quoted-ok (quote [::ok])))
-
-(module app/main
-  (edition 1)
-  (require [app/json :as j])
-  (export [tags])
-  (def tags {::ready 1 ::j/ok 2}))
-
-(require [app/json :refer [tag quoted-ok]])
-(require [app/main :refer [tags]])
-(println [tag quoted-ok (get tags :app/main/ready) (get tags :app/json/ok)])
-;; 预期 stdout:
-;; [:app/json/ok [:app/json/ok] 1 2]
+(module app/main (require [app/util :as u]) (export [tags]))
+(def tags [::ready ::u/label])
 #+END_SRC
 
-#+RESULTS:
-#+BEGIN_EXAMPLE
-[:app/json/ok [:app/json/ok] 1 2]
-#+END_EXAMPLE
-
-顶层脚本不属于任何模块，裸 =::ready= 在顶层是类型化拒绝：
+顶层脚本不属于任何模块，裸 =::ready= 是类型化拒绝（可执行）：
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
@@ -241,34 +155,9 @@ Error: symbol not found: u/label at line 13, col 1
 Error: invalid form: namespace keyword ::ready outside a module
 #+END_EXAMPLE
 
-声明式头的已实装切片（=(edition)=、向量形 =(require [...])= 与跨模块头位限定调用）：
-
-#+ZIO_TEST: stdout
-#+BEGIN_SRC zio
-;; 【当前已实测可用】(edition) 声明式头 + 向量形 (require [...]) + 头位限定调用
-(module app/util
-  (export [double])
-  (defn double [x] (* x 2)))
-
-(module app/main
-  (edition 1)
-  (require [app/util :refer [double]])
-  (export [run])
-  (defn run [] (double 21)))
-
-(println (app/main/run))
-;; 预期 stdout:
-;; 42
-#+END_SRC
-
-#+RESULTS:
-#+BEGIN_EXAMPLE
-42
-#+END_EXAMPLE
-
 * 4.2 工程级包管理与 =zio.lock= 锁定
 
-** 4.2.1 当前基线：=package.zio=、=zio.pkg= 与 =zio.lock= schema 2（当前已实测可用）
+** 4.2.1 当前基线：=package.zio=、=zio.pkg= 与 =zio.lock= schema 2（当前基线）
 
 当前仓库与 CLI 已落地完整的只读声明与锁定闭环：
 - *=package.zio=*（作者包声明，=zio pkg check= 纯语法校验不求值）：顶层 =(package <name> ...)=，支持 =version=、=runtime=、=module=、=dependency=、=script=、=target=（=script= / =web= / =firmware=）、=asset=。
@@ -276,7 +165,7 @@ Error: invalid form: namespace keyword ::ready outside a module
 - *=zio.lock= schema 2*：=:packs= 键为 =package@major=，每包记录 =:version= ／ =:sha256= ／ =:edition= 与 =:deps= 依赖边，另设 =:foreign= 外语节（=:version= + =:integrity=）；写入即 schema 2，schema 1 文件读回兼容、下次写入升级。支持 =zio pkg install --frozen= / =--offline= 与 =zio pkg verify=。
 - *授权红线*：*安装不等于授权*。包清单中的 =capability= 仅作需求声明，不会在 =require= 时自动放行宿主权限。
 
-** 4.2.2 工程级锁定：传递依赖、多主版本共存与 =zio.lock= schema 2（当前已实测可用）
+** 4.2.2 工程级锁定：传递依赖、多主版本共存与 =zio.lock= schema 2（当前基线）
 
 包解析已落地生产级工程契约：
 - *传递依赖与多主版本共存*：每个包按自身清单解析传递依赖；依赖图中每个包*每个主版本至多一份*（同主版本收敛至最高兼容版本；不同主版本并存且模块身份隔离，歧义时源码可显式写 =vendor/http/client@2=）。
@@ -302,21 +191,21 @@ Error: invalid form: namespace keyword ::ready outside a module
 
 * 4.3 双轨宏系统：=defsyntax=（卫生模式宏）与 =defmacro=（过程宏）
 
-宏在*展开期（编译前）* 把一种语法树改写为另一种语法树。宏存储在*函数槽*中，但绝不是运行时函数——试图把宏传给 =funcall=、=apply= 或 =#'= 会被类型化拒绝。
+宏在*展开期（编译前）* 把一种语法树改写为另一种语法树。宏存储在*函数槽*中，但绝不是运行时函数——试图把宏传给 =call=、=apply= 或 =#'= 会被类型化拒绝。
 
 | 机制 | 语法形态 | 卫生保证 | 错误 span 归属 | 推荐用途 |
 |---|---|---|---|---|
-| *=defsyntax=* | =(defsyntax name (lits...) (pat tmpl)+)= | *默认卫生*：模板引入绑定自动改名防捕获；调用点数据不透明；v0.1 目标补齐模板自由标识符按定义模块解析 | 展开期失败归*定义位*；运行期失败归*调用点* | 绝大多数控制流、语法抽象与 DSL（优先选用） |
+| *=defsyntax=* | =(defsyntax name (lits...) (pat tmpl)+)= | *默认卫生*：模板引入绑定自动改名防捕获；调用点数据不透明；按定义模块解析模板自由标识符是 ADR-087 目标（未落地） | 展开期失败归*定义位*；运行期失败归*调用点* | 绝大多数控制流、语法抽象与 DSL（优先选用） |
 | *=defmacro=* | =(defmacro name [params] body...)= | *显式不卫生出口*（L0 合同）：需避名冲突时显式用 =(gensym)= | 展开期与运行期失败均归*调用点* | 需要编译期任意计算或有意注入受控词法绑定的宏 |
 
-** 4.3.1 =defsyntax= 模式匹配与卫生保护（当前已实测可用 + 目标定义处解析）
+** 4.3.1 =defsyntax= 模式匹配与卫生保护（当前基线 + 目标定义处解析）
 
 - *字面量词表*：=(defsyntax name (else =>) ...)= 中列出的符号按字面名称精确匹配，其余符号作模式变量。
 - *通配符与省略号*：=_= 忽略匹配内容（根模式首位置消耗宏名）；列表末尾支持 =pat ...= 匹配零或多个元素，模板中以 =var ...= 展开（当前向量模式不支持 =...=）。
-- *防变量捕获（已落地）*：模板内 =let=/=let*=/=loop=/=fn=/=defn=/=def= 引入的局部绑定会自动生成全局唯一卫生名，绝不会意外覆盖调用方恰好同名的变量。
-- *【v0.1 目标预期设计 — 定义处卫生（M1 Phase 3）】*：当前基线中，=defsyntax= 模板里引用的自由标识符仍在调用点解析；M1 Phase 3 补齐按*宏定义所在模块*解析后，宏可以安全调用模块未导出的私有辅助函数，彻底消除 =core--*= 命名泄漏。
+- *防变量捕获（已落地）*：模板内 =let=/=let*=/=loop=/=fn=/=defun=/=def= 引入的局部绑定会自动生成全局唯一卫生名，绝不会意外覆盖调用方恰好同名的变量。
+- *【已采纳目标（ADR-087 决定 4；未落地）— 定义处卫生】*：当前基线中，=defsyntax= 模板里引用的自由标识符仍在调用点解析；按*宏定义所在模块*解析后，宏可以安全调用模块未导出的私有辅助函数。
 
-** 4.3.2 =defmacro=、准引用、=gensym= 与展开观察（当前已实测可用）
+** 4.3.2 =defmacro=、准引用、=gensym= 与展开观察（当前基线）
 
 - 使用反引号 =`= 构造代码模板，逗号 =,= 插入单个计算出的表达式，=,@= 将列表拼接进周围表单。
 - 避免意外捕获调用方变量时，用 =(gensym "tmp")= 生成唯一符号。
@@ -324,20 +213,20 @@ Error: invalid form: namespace keyword ::ready outside a module
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前已实测可用】defsyntax 自动卫生防捕获 + defmacro / gensym / macroexpand-1
+;; 【当前基线】defsyntax 自动卫生防捕获 + defmacro / gensym / macroexpand-1
 ;; 1. defsyntax：模板引入的 tmp 不会捕获调用方的同名局部变量 tmp
 (defsyntax or-else (else)
   ((_ expr else fallback)
-   (let [tmp expr]
+   (let ((tmp expr))
      (if tmp tmp fallback))))
 
 ;; 2. defmacro：使用 gensym 生成唯一局部名，返回表达式值同时记录一次计算
 (defmacro with-double-check [expr]
-  (let [v (gensym "val")]
-    `(let [,v ,expr]
+  (let ((v (gensym "val")))
+    `(let ((,v ,expr))
        [,v (* ,v 2)])))
 
-(let [tmp 99]
+(let ((tmp 99))
   (println
     [(or-else nil else tmp)              ;; => 99（模板 tmp 未遮蔽调用方 tmp）
      (or-else 42 else tmp)               ;; => 42
@@ -354,9 +243,9 @@ Error: invalid form: namespace keyword ::ready outside a module
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】宏存储在函数槽但绝不是运行时函数：#' 取宏名 / funcall 宏被类型化拒绝
+;; 【稳定负例】宏存储在函数槽但绝不是运行时函数：#' 取宏名 / call 宏被类型化拒绝
 (defmacro twice [x] (list '* x 2))
-(funcall #'twice 3)
+(call #'twice 3)
 #+END_SRC
 
 #+RESULTS:
@@ -365,7 +254,7 @@ Error: not a function: #<macro twice>
 #+END_EXAMPLE
 
 #+BEGIN_QUOTE
-*边界提示*：=macrolet=（局部词法宏）不进入 =v0.1.0= 核心，留作后续扩展点；=(eval form)= 在全局根环境求值，看不见调用处的局部词法变量。
+*边界提示*：=macrolet=（局部词法宏）不在 ADR-087 的 18 核心特殊形式名单内，留作后续扩展点；=(eval form)= 在全局根环境求值，看不见调用处的局部词法变量。
 #+END_QUOTE
 
 * 导航与权威参考

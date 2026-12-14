@@ -49,7 +49,7 @@ fn the_dot_faces_run_identically_through_the_compiled_frontend() {
     assert_eq!(
         expects(
             &ctx,
-            "(funcall #'.getN (js/eval e \"({ n: 7, getN: function () { return this.n; } })\"))"
+            "(call #'.getN (js/eval e \"({ n: 7, getN: function () { return this.n; } })\"))"
         ),
         Value::Integer(7)
     );
@@ -57,15 +57,15 @@ fn the_dot_faces_run_identically_through_the_compiled_frontend() {
     // at reference time and stay bound to the receiver they read.
     expects(&ctx, "(def bound #'(. obj getN))");
     expects(&ctx, "(def bound2 #'obj.getN)");
-    assert_eq!(expects(&ctx, "(funcall bound)"), Value::Integer(5));
-    assert_eq!(expects(&ctx, "(funcall bound2)"), Value::Integer(5));
+    assert_eq!(expects(&ctx, "(call bound)"), Value::Integer(5));
+    assert_eq!(expects(&ctx, "(call bound2)"), Value::Integer(5));
     // A later property write never rebinds either spelling.
     expects(
         &ctx,
         "(js/set e obj \"getN\" (js/eval e \"(function () { return 9; })\"))",
     );
-    assert_eq!(expects(&ctx, "(funcall bound)"), Value::Integer(5));
-    assert_eq!(expects(&ctx, "(funcall bound2)"), Value::Integer(5));
+    assert_eq!(expects(&ctx, "(call bound)"), Value::Integer(5));
+    assert_eq!(expects(&ctx, "(call bound2)"), Value::Integer(5));
 }
 
 #[test]
@@ -96,12 +96,12 @@ fn the_compiled_dot_faces_fail_closed_without_the_grant() {
     let ctx = context(false);
     for form in [
         "(.getN (js/eval (js/new 0) \"({ n: 1, getN: function () { return this.n; } })\"))",
-        "(funcall #'.getN (js/eval (js/new 0) \"({ n: 1, getN: function () { return this.n; } })\"))",
+        "(call #'.getN (js/eval (js/new 0) \"({ n: 1, getN: function () { return this.n; } })\"))",
         "(def b #'(. (js/eval (js/new 0) \"({ n: 1, getN: function () { return this.n; } })\") getN))",
         // The dotted-symbol face on a computed receiver: the receiver
         // spelling must bind first (`.getN` after a closing paren reads
         // as a separate form), so the alias carries the crossing.
-        "(def b (let [o (js/eval (js/new 0) \"({ n: 1 })\")] #'o.getN))",
+        "(def b (let ((o (js/eval (js/new 0) \"({ n: 1 })\"))) #'o.getN))",
     ] {
         let error = run(&ctx, form)
             .err()
@@ -121,7 +121,7 @@ fn the_compiled_refusals_stay_typed() {
     // slot: the selector exists only behind #' (Lisp-2).
     assert!(run(&ctx, ".getN").is_err());
     // A compound call head stays the D1 typed refusal on the compiled
-    // path too — function values reach the call through funcall.
+    // path too — function values reach the call through call.
     let error = run(&ctx, "((function .getN) 1)").err().expect("refused");
     assert!(error.to_string().contains("compound call head"), "{error}");
     // A slashed dotted name is a module-qualified reference, never a
@@ -148,7 +148,7 @@ fn the_compiled_chain_yields_to_bindings_on_both_disciplines() {
     // One compiled unit: a local alias of a chain head shadows the
     // chain — the compile state knows the binding.
     assert_eq!(
-        expects(&ctx, "(let [deep.a :alias] deep.a)"),
+        expects(&ctx, "(let ((deep.a :alias)) deep.a)"),
         Value::Keyword("alias".into())
     );
     // Per-form runtime lookup: the chain reads before any binding.
@@ -157,16 +157,16 @@ fn the_compiled_chain_yields_to_bindings_on_both_disciplines() {
     // form's compile sees it and the slot wins over the chain.
     expects(&ctx, "(def held.a :bound)");
     assert_eq!(expects(&ctx, "held.a"), Value::Keyword("bound".into()));
-    // The native function slot: a defn of the full dotted name (an
+    // The native function slot: a defun of the full dotted name (an
     // earlier form) wins the head over the chain, and the bound
     // reference face reads the same slot.
-    expects(&ctx, "(defn obj.helper.add [x] :fn)");
+    expects(&ctx, "(defun obj.helper.add (x) :fn)");
     assert_eq!(
         expects(&ctx, "(obj.helper.add 3)"),
         Value::Keyword("fn".into())
     );
     assert_eq!(
-        expects(&ctx, "(funcall #'obj.helper.add 3)"),
+        expects(&ctx, "(call #'obj.helper.add 3)"),
         Value::Keyword("fn".into())
     );
 }
@@ -183,8 +183,8 @@ fn the_whole_file_unit_compiles_the_chain_faces_identically() {
     let source = "(def e (js/new 0))\n\
                   (def deep (js/eval e \"({a: {b: {c: 42}}})\"))\n\
                   (def obj (js/eval e \"({helper: {base: 10, add(x) { return this.base + x; }}})\"))\n\
-                  (defn via-unit [] (obj.helper.add 3))\n\
-                  (def alias (let [deep.a :alias] deep.a))\n";
+                  (defun via-unit () (obj.helper.add 3))\n\
+                  (def alias (let ((deep.a :alias)) deep.a))\n";
     let module =
         zio_core::bytecode::compile_source(&ctx, "dot-unit.zio", source).expect("compiles");
     zio_core::bytecode::execute_module(ctx.as_ref(), &module).expect("runs");

@@ -1,5 +1,5 @@
-;; R-MOD-06 限定名：qualified 访问已加载模块的显式导出，同名拼写按模块
-;; 各自解析（ADR-083 决议 1：三面一致）。
-(module :m.q :export [double] (defun double [x] (* 2 x)))
-(module :m.r :export [double] (defun double [x] (* 3 x)))
-[(m.q/double 5) (m.r/double 5)]
+;; R-MOD-06：限定名访问已 require 模块的显式导出；同名拼写按模块各自解析。
+;; 限定名按最后一个 / 切出成员名，模块路径本身是 m/q、m/r。
+(require [m/q])
+(require [m/r])
+[(m/q/double 5) (m/r/double 5)]

@@ -28,7 +28,7 @@ fn vm_eval(name: &str, src: &str) -> Result<Value, String> {
 
 #[test]
 fn defun_head_direct_call_ok_on_both_faces() {
-    let src = "(defun add2 [x] (+ x 2))\n(add2 5)";
+    let src = "(defun add2 (x) (+ x 2))\n(add2 5)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s1-defun", src)),
         ("vm", vm_eval("s1-defun", src)),
@@ -41,7 +41,7 @@ fn defun_head_direct_call_ok_on_both_faces() {
 #[test]
 fn defn_head_direct_call_ok_on_both_faces() {
     // defn is a function-slot binding, like defun.
-    let src = "(defn add3 [x] (+ x 3))\n(add3 4)";
+    let src = "(defun add3 (x) (+ x 3))\n(add3 4)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s1-defn", src)),
         ("vm", vm_eval("s1-defn", src)),
@@ -55,7 +55,7 @@ fn defn_head_direct_call_ok_on_both_faces() {
 fn defun_head_survives_lexical_value_shadowing() {
     // The Lisp-2 property: a function-slot binding outranks any lexical
     // value binding of the same name (pinned since ADR-044, unchanged).
-    let src = "(defun f [x] (+ x 1))\n(let [f 42] (f 1))";
+    let src = "(defun f (x) (+ x 1))\n(let ((f 42)) (f 1))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s1-shadow", src)),
         ("vm", vm_eval("s1-shadow", src)),
@@ -88,8 +88,8 @@ fn head_value_slot_funcall_ok_on_both_faces() {
     // The strict rule's positive side: a function value in a value slot is
     // called explicitly through funcall — let bindings, params, locals.
     let src = "
-(defn twice [f x] (funcall f (funcall f x)))
-(let [add (fn [x] (+ x 1))]
+(defun twice (f x) (call f (call f x)))
+(let ((add (fn (x) (+ x 1))))
   (twice add 10))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s2-funcall", src)),
@@ -107,38 +107,38 @@ fn head_value_slot_bare_call_is_the_typed_rejection() {
     // a value binding exists and teaches funcall.
     let bootstrap_value = bootstrap_eval(
         "s2-bare",
-        "(let [f (fn [x] x)] (try (f 1) (catch symbol-not-found e (get e :message))))",
+        "(let ((f (fn (x) x))) (try (f 1) (catch symbol-not-found e (get e :message))))",
     )
     .unwrap_or_else(|e| panic!("bootstrap: {e}"));
     let text = format!("{bootstrap_value}");
     assert!(
-        text.contains("value binding") && text.contains("funcall"),
-        "bootstrap: funcall hint missing: {text}"
+        text.contains("value binding") && text.contains("call it explicitly"),
+        "bootstrap: call hint missing: {text}"
     );
-    let vm_error = match vm_eval("s2-bare", "(let [f (fn [x] x)] (f 1))") {
+    let vm_error = match vm_eval("s2-bare", "(let ((f (fn (x) x))) (f 1))") {
         Ok(value) => panic!("vm: bare value head must be rejected, got {value:?}"),
         Err(error) => error,
     };
     assert!(
-        vm_error.contains("value binding") && vm_error.contains("funcall"),
-        "vm: funcall hint missing: {vm_error}"
+        vm_error.contains("value binding") && vm_error.contains("call it explicitly"),
+        "vm: call hint missing: {vm_error}"
     );
 }
 
 #[test]
 fn head_param_bare_call_is_the_typed_rejection() {
     // Same clause for parameter slots: a function-typed param is invoked
-    // with funcall, never by bare head.
+    // with `call`, never by bare head.
     let error = match bootstrap_eval(
         "s2-param",
-        "(defn apply1 [f x] (f x))\n(apply1 (fn [x] (+ x 1)) 1)",
+        "(defun apply1 (f x) (f x))\n(apply1 (fn (x) (+ x 1)) 1)",
     ) {
         Ok(value) => panic!("param head must be rejected, got {value:?}"),
         Err(error) => error,
     };
     assert!(
-        error.contains("value binding") && error.contains("funcall"),
-        "funcall hint missing: {error}"
+        error.contains("value binding") && error.contains("call it explicitly"),
+        "call hint missing: {error}"
     );
 }
 
@@ -149,8 +149,8 @@ fn global_non_callable_value_head_is_the_typed_rejection() {
     let value = bootstrap_eval("s2-global", src).unwrap_or_else(|e| panic!("bootstrap: {e}"));
     let text = format!("{value}");
     assert!(
-        text.contains("value binding") && text.contains("funcall"),
-        "funcall hint missing: {text}"
+        text.contains("value binding") && text.contains("call it explicitly"),
+        "call hint missing: {text}"
     );
 }
 
@@ -158,7 +158,7 @@ fn global_non_callable_value_head_is_the_typed_rejection() {
 
 #[test]
 fn let_value_shadow_does_not_hide_defn_function() {
-    let src = "(defn f [x] (+ x 1)) (let [f 42] (f 1))";
+    let src = "(defun f (x) (+ x 1)) (let ((f 42)) (f 1))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s3-shadow", src)),
         ("vm", vm_eval("s3-shadow", src)),
@@ -188,28 +188,29 @@ fn head_name_neither_function_nor_value_keeps_the_miss() {
 
 #[test]
 fn macro_expansion_head_resolves_by_the_same_clause() {
-    // The macro's expansion product contains a let + a bare call of the
-    // let-bound name: the expansion resolves in the CALLER's lexical
-    // world, so the strict clause applies to it — the rejection fires.
+    // The macro's expansion product contains a grouped let plus a bare
+    // call of the let-bound name: the expansion resolves in the CALLER's
+    // lexical world, so the strict clause applies to it — the rejection
+    // fires with the `(call …)` hint.
     let src = "
-(defmacro with-f [] (list 'let (vector 'f (list 'fn '[x] 'x)) (list 'f 1)))
+(defmacro with-f [] (list 'let (list (list 'f (list 'fn '(x) 'x))) (list 'f 1)))
 (try (with-f) (catch symbol-not-found e (get e :message)))";
     let value = bootstrap_eval("s4-macro", src).unwrap_or_else(|e| panic!("bootstrap: {e}"));
     let text = format!("{value}");
     assert!(
-        text.contains("value binding") && text.contains("funcall"),
+        text.contains("value binding") && text.contains("call it explicitly"),
         "expansion head must follow the strict clause: {text}"
     );
     let vm_error = match vm_eval(
         "s4-macro",
-        "(defmacro with-f [] (list 'let (vector 'f (list 'fn '[x] 'x)) (list 'f 1)))\n(with-f)",
+        "(defmacro with-f [] (list 'let (list (list 'f (list 'fn '(x) 'x))) (list 'f 1)))\n(with-f)",
     ) {
         Ok(value) => panic!("vm: expansion head must be rejected, got {value:?}"),
         Err(error) => error,
     };
     assert!(
-        vm_error.contains("funcall"),
-        "vm: funcall hint missing: {vm_error}"
+        vm_error.contains("call it explicitly"),
+        "vm: call hint missing: {vm_error}"
     );
 }
 
@@ -218,7 +219,7 @@ fn macro_expansion_head_of_global_function_still_calls() {
     // The other side: an expansion product whose head names a global
     // function keeps calling — expansion does not narrow the head tier.
     let src = "
-(defn g [x] (+ x 100))
+(defun g (x) (+ x 100))
 (defmacro call-g [v] (list 'g v))
 (call-g 5)";
     for (face, result) in [
@@ -236,8 +237,8 @@ fn macro_expansion_head_of_global_function_still_calls() {
 fn function_form_reads_defn_from_function_slot() {
     // defn and defun are both names in the function namespace.
     let src = "
-(defun d [x] (* x 10))
-(defn n [x] (+ x 1))
+(defun d (x) (* x 10))
+(defun n (x) (+ x 1))
 (list (map #'d [1 2]) (map (function n) [1 2]))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s5-fnref", src)),
@@ -251,7 +252,7 @@ fn function_form_reads_defn_from_function_slot() {
 
 #[test]
 fn function_form_rejects_let_bound_value_names() {
-    let src = "(let [f (fn [x] (* x 3))] #'f)";
+    let src = "(let ((f (fn (x) (* x 3)))) #'f)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s5-letref", src)),
         ("vm", vm_eval("s5-letref", src)),
@@ -270,8 +271,8 @@ fn flet_head_still_calls_through_the_function_slot() {
     // flet/labels bind the FUNCTION slot in a lexical scope: strict head
     // resolution finds them across the chain, value shadowing notwithstanding.
     let src = "
-(flet ((double [x] (* x 2)))
-  (let [double 42]
+(flet ((double (x) (* x 2)))
+  (let ((double 42))
     (double 21)))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s6-flet", src)),
@@ -291,8 +292,8 @@ fn letfn_binds_functions_so_head_calls_resolve() {
     // face (the rule flet/labels follow). Mutual recursion resolves
     // through the same slot (CL letfn semantics).
     let src = "
-(letfn [(double [x] (* x 2))
-        (quad [x] (double (double x)))]
+(labels [(double (x) (* x 2))
+        (quad (x) (double (double x)))]
   (quad 21))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s6b-letfn", src)),
@@ -308,8 +309,8 @@ fn letfn_binds_functions_so_head_calls_resolve() {
 #[test]
 fn defun_still_beats_defn_in_head_position() {
     let src = "
-(defn f [x] :defn)
-(defun f [x] :defun)
+(defun f (x) :defn)
+(defun f (x) :defun)
 (list (f 0) #'f)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s7-beats", src)),
@@ -325,7 +326,7 @@ fn defun_still_beats_defn_in_head_position() {
 
 #[test]
 fn vm_cross_form_defun_head_still_resolves() {
-    let r = session().eval("s8-cross", "(defun add9 [x] (+ x 9))\n(add9 1)");
+    let r = session().eval("s8-cross", "(defun add9 (x) (+ x 9))\n(add9 1)");
     assert!(r.error.is_none(), "cross-form: {:?}", r.error);
     let value = r.value.expect("value");
     assert!(format!("{value:?}").contains("10"), "{value:?}");

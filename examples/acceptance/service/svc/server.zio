@@ -1,0 +1,22 @@
+;; svc/server — module: the HTTP server side.
+;;
+;; (listen address) opens the listener; (port-of listener) is the
+;; numeric port it bound; (respond conn status headers body) writes one
+;; response. The accept loop itself is zio.http's http-serve, driven
+;; from the entry.
+(module svc/server
+  (require [zio/http :refer [http-listen http-respond]])
+  (export [listen port-of respond]))
+
+;; (listen address) — an HTTP listener on an ephemeral loopback port.
+(defun listen (address)
+  (http-listen address))
+
+;; (port-of listener) — the numeric port the listener bound.
+(defun port-of (listener)
+  (last (str-split ":" (slot-value listener :bound))))
+
+;; (respond conn status headers body) — one response, nothing else.
+(defun respond (conn status headers body)
+  (http-respond conn status :headers headers :body body))
+

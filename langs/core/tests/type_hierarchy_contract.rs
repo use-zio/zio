@@ -305,9 +305,9 @@ fn conditional_branches_may_return_different_types_and_dispatch_by_runtime_class
          (defmethod speak ((x Cat)) :meow)\n\
          (defmethod speak ((x Integer)) :int)\n\
          (defmethod speak ((x String)) :str)\n\
-         (defn choose-animal [flag]\n\
+         (defun choose-animal (flag)\n\
            (if flag (make-instance 'Dog) (make-instance 'Cat)))\n\
-         (defn choose-scalar [flag]\n\
+         (defun choose-scalar (flag)\n\
            (if flag 7 \"seven\"))\n\
          [(speak (choose-animal true))\n\
           (speak (choose-animal false))\n\

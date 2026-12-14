@@ -94,13 +94,15 @@ export interface ZioEditorHandle {
 
 // Mirrors the KEYWORDS set in scripts/doc-rich.js (not exported there — this
 // module must stay loadable on pages that never load doc-rich.js). Symbols
-// from symbols.json take precedence; keywords only fill the gaps.
+// from symbols.json take precedence; keywords only fill the gaps. ADR-096
+// retires defn/lambda: defun/fn are the definitions, call the call entry.
 const KEYWORDS = new Set([
-  'def', 'defun', 'defn', 'defmacro', 'defstruct', 'defprotocol', 'defentity',
+  'def', 'defun', 'defmacro', 'defstruct', 'defprotocol', 'defentity',
   'defclass', 'defgeneric', 'defmethod', 'defpackage', 'defmulti',
   'fn', 'let', 'let*', 'loop', 'recur', 'if', 'cond', 'do', 'try',
   'quote', 'quasiquote', 'unquote', 'unquote-splicing', 'set!',
-  'module', 'require', 'export', 'and', 'or', 'not', 'else',
+  'module', 'require', 'export', 'reexport', 'flet', 'labels',
+  'call', 'get', 'apply', 'and', 'or', 'not', 'else',
   'nil', 'true', 'false',
 ]);
 

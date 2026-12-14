@@ -815,7 +815,11 @@ impl Builder<'_> {
         let json = node.payload["json"].as_str().ok_or_else(|| {
             EvalError::invalid_form(format!("module node {id} has no artifact json"))
         })?;
-        let value = crate::bytecode::deserialize_module(json)?;
+        let value = crate::bytecode::deserialize_module(json).map_err(|error| {
+            EvalError::invalid_form(format!(
+                "image module node {id} carries an unreadable compiled artifact: {error}"
+            ))
+        })?;
         let artifact = Arc::new(crate::bytecode::value_to_artifact(&value)?);
         self.modules.insert(id, artifact.clone());
         Ok(artifact)

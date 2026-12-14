@@ -9,7 +9,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun sign [n]
+(defun sign (n)
   (cond
     ((< n 0) :neg)
     ((> n 0) :pos)
@@ -25,7 +25,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun size-name [n]
+(defun size-name (n)
   (case n 1 :small 2 :medium (else :large)))
 [(size-name 1) (size-name 3)]
 #+END_SRC
@@ -60,7 +60,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(loop [i 0 acc 1]
+(loop ((i 0) (acc 1))
   (if (= i 10)
     acc
     (recur (+ i 1) (* acc 2))))

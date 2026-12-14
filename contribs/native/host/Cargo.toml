@@ -23,7 +23,16 @@ serde_json = "1"
 sha2 = "0.10"
 parking_lot = "0.12"
 ureq = { version = "2", features = ["json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util" ] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
+# TLS as an UPGRADE of an already-authorized TCP socket (ADR-091
+# upgrade-tls). `ring` is the only crypto provider compiled in — ureq
+# pins the same feature set, so `ClientConfig::builder()` has no
+# provider ambiguity to resolve.
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+rustls-pemfile = "2"
+rustls-pki-types = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

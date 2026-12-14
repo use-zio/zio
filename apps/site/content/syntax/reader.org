@@ -78,14 +78,14 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-['(1 2 3) [4 5] {:a 1} #{6 7}]
+['(1 2 3) [4 5] {:a 1} #(6 7)]
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-[(1 2 3) [4 5] {:a 1} #{6 7}]
+[(1 2 3) [4 5] {:a 1} #(6 7)]
 #+END_EXAMPLE
 
-形状决策：set 读入 =#{...}=，打印为 map 形状（set 即值为 true 的 map）。
+读法唯一化（ADR-097）：=[]= 是唯一 Vector 读法，={}= 是唯一 Map 读法，=#()= 是唯一 Set 读法；Set 是独立值类型，按 =#()= 形态往返打印。旧 =#(…)= 向量拼法与旧 =#{…}= 集合拼法已清退；=#{ClassName :key expr}= 是具名对象构造。
 
 * 注释
 
@@ -104,11 +104,11 @@
 
 * 引用与准引用
 
-='x= 读作 =(quote x)=；=#'= 是函数引用糖——得到可调用的函数值，下面用 =funcall= 观察它的行为；反引号 + =,= + =,@= 是准引用三件套（ADR-052：逗号是 unquote 记号，~ 退役为普通符号字符）。
+='x= 读作 =(quote x)=；=#'= 是函数引用糖——得到可调用的函数值，下面用 =call= 观察它的行为；反引号 + =,= + =,@= 是准引用三件套（ADR-052：逗号是 unquote 记号，~ 退役为普通符号字符）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-['x (funcall #'map #'inc [1 2 3]) `(a ,(+ 1 2))]
+['x (call #'map #'inc [1 2 3]) `(a ,(+ 1 2))]
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
@@ -125,7 +125,7 @@
 ;;
 ;;   (double 21)
 ;;   ; 预期 42
-(defun double [x] (* x 2))
+(defun double (x) (* x 2))
 (println (get (describe-symbol (quote double)) :name))
 (println (get (describe-symbol (quote double)) :params))
 #+END_SRC

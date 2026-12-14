@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use zio_core::bootstrap::{
-    ModuleRoots, language_context, language_context_with_graph, language_context_with_io,
+    ModuleRoots, base_env, language_context, language_context_with_graph, language_context_with_io,
 };
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
@@ -38,6 +38,7 @@ mod image_lifecycle;
 mod package_manifest;
 mod package_target;
 mod pkg;
+mod source_unit;
 
 // ── Context setup ───────────────────────────────────────────────
 
@@ -145,7 +146,7 @@ fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
     // ADR-087 D4.3/D6: the same lock the graph came from arms the
     // native runtime path for scoped foreign module requires.
     if let Some(graph) = &graph {
-        foreign_require::install(&ctx, graph);
+        foreign_require::install(&ctx, graph, None);
     }
     #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
@@ -166,10 +167,17 @@ fn run_script(
     extra_roots: &[PathBuf],
     depth_limit: Option<u64>,
     grants: &CapabilitySet,
+    py: Option<foreign_require::PyGrant>,
     script_args: &[String],
+    net: zio_host::transport::NetPolicy,
 ) -> Result<Value, EvalError> {
-    // USAGE documents `-` as stdin for the plain run; the bounded run
-    // path has its own stdin handling and this is the shared case.
+    // ADR-091 §3.2: the TCP substrate is installed only when the
+    // launcher granted the coarse `network` capability. No grant means
+    // no backend, and the effect layer refuses with capability-denied
+    // at the perform point — the endpoint allowlist is a second,
+    // narrower gate rather than the only one. `None` here means "do not
+    // install", so a normal script pays nothing.
+    let net = grants.contains(Capability::Network).then_some(net);
     let (source, name) = if path == "-" {
         let mut source = String::new();
         io::stdin()
@@ -183,7 +191,7 @@ fn run_script(
             path.to_string(),
         )
     };
-    let ctx = script_ctx(path, extra_roots)?;
+    let ctx = script_ctx(path, extra_roots, py, net)?;
     // ADR-084 decision 6: the launcher's grants travel with the context
     // so bindings and introspection see one authority state.
     ctx.set_capabilities(grants.clone());
@@ -210,7 +218,12 @@ fn run_script(
 /// its libraries can `require` them without any ambient configuration.
 /// The context is shared so the native JS bindings (J00) can own it and
 /// call back into the interpreter from inside a QuickJS callback.
-fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, EvalError> {
+fn script_ctx(
+    path: &str,
+    extra_roots: &[PathBuf],
+    py: Option<foreign_require::PyGrant>,
+    net: Option<zio_host::transport::NetPolicy>,
+) -> Result<Rc<EvalContext>, EvalError> {
     let mut roots = extra_roots.to_vec();
     if let Some(parent) = Path::new(path)
         .parent()
@@ -251,14 +264,36 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
             ))
         })?;
         let files = zio_host::authority_file_host(&script_dir)?;
-        zio_core::bootstrap::language_context_with_io_and_graph(
+        // ADR-091 §3.3: the native async FSOpen backend over the SAME
+        // authorized open boundary (the queue's workers call this host's
+        // `open_file`, so the capability check only moved threads).
+        // Constructed, never started — the pool's threads appear only
+        // when a scheduler fiber actually opens a file, so a plain CLI
+        // invocation that never parks on IO pays nothing.
+        let async_fs = zio_host::disk::DiskQueue::new(
+            Arc::clone(&files),
+            zio_host::disk::DiskConfig::default(),
+        )?;
+        let ctx = zio_core::bootstrap::language_context_with_io_and_graph(
             roots,
             Arc::new(zio_core::hostio::ScopedFsHost::new(
                 Arc::new(zio_core::io::StdIoHost),
                 files,
             )),
             graph.clone(),
-        )?
+        )?;
+        ctx.set_async_fs(async_fs);
+        if let Some(net) = net {
+            // ADR-091 §3.2: the native TCP substrate, over the endpoint
+            // allowlist the launcher wrote. Constructed, never started —
+            // the reactor thread appears only when a socket is actually
+            // opened, so a run that never dials pays nothing.
+            ctx.set_async_net(zio_host::transport::tcp::TcpNet::new(
+                net,
+                zio_host::transport::tcp::NetLimits::default(),
+            ));
+        }
+        ctx
     };
     #[cfg(not(feature = "host-platform"))]
     let ctx = make_ctx((roots, graph.clone()))?;
@@ -275,7 +310,7 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
     // ADR-087 D4.3/D6: the same lock the graph came from arms the
     // native runtime path for scoped foreign module requires.
     if let Some(graph) = &graph {
-        foreign_require::install(&ctx, graph);
+        foreign_require::install(&ctx, graph, py);
     }
     #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
@@ -310,6 +345,27 @@ fn parse_script_grants(spec: &str) -> Result<CapabilitySet, EvalError> {
     Ok(grants)
 }
 
+/// Parse a launcher-written network endpoint grant.
+///
+/// The grant names a DIRECTION and an ENDPOINT: `connect=HOST:PORT`,
+/// `listen=HOST:PORT`, `accept=HOST:PORT`. The endpoint is an IP
+/// literal — a NAME is refused, because the allowlist grants
+/// endpoints, and a name can mean a different address tomorrow than
+/// it means today. `*` stands for "any address" or "any port", and it
+/// is only in force because the launcher wrote it down.
+///
+/// The default is DENY-ALL: a script that names no grant reaches no
+/// endpoint, whatever else it was granted.
+fn parse_net_grants(
+    spec: &str,
+    policy: &mut zio_host::transport::NetPolicy,
+) -> Result<(), EvalError> {
+    for grant in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        policy.grant_spec(grant)?;
+    }
+    Ok(())
+}
+
 /// Install `host/argv` and `host/exit` on the script context.
 ///
 /// ADR-084 decisions 2/3: capability-gated names are ALWAYS bound. The
@@ -321,7 +377,7 @@ fn parse_script_grants(spec: &str) -> Result<CapabilitySet, EvalError> {
 fn install_script_bindings(ctx: &EvalContext, grants: &CapabilitySet, script_args: &[String]) {
     let argv_granted = grants.contains(Capability::Argv);
     let argv: Vec<String> = script_args.to_vec();
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/argv".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
             if !argv_granted {
@@ -337,7 +393,7 @@ fn install_script_bindings(ctx: &EvalContext, grants: &CapabilitySet, script_arg
     );
 
     let exit_granted = grants.contains(Capability::Exit);
-    ctx.env.set_fn(
+    base_env(ctx).set_fn(
         "host/exit".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/exit", move |args, _| {
             if !exit_granted {
@@ -585,6 +641,11 @@ struct AppLaunch {
     /// Executables granted as sidecars (external agent adapters). They
     /// run without the jail; only launcher-named paths start.
     sidecars: Vec<PathBuf>,
+    /// The endpoint allowlist for the native socket substrate. The
+    /// launcher writes it down; the application names neither the
+    /// endpoints nor the fact that a socket substrate exists. The
+    /// default is DENY-ALL: no grant, no endpoint.
+    net: zio_host::transport::NetPolicy,
     /// Extra key/value pairs the launcher wants in the config map.
     extra: Vec<(String, String)>,
 }
@@ -723,7 +784,7 @@ fn string_vector(values: &[String]) -> Value {
 /// The roots handed to `HostPolicy` are canonicalized inside `install`,
 /// so a symlink pointing out of the store is refused at the moment it
 /// is used rather than trusted because it looked local at startup.
-fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
+fn app_context(launch: &AppLaunch, extra_roots: &[PathBuf]) -> Result<EvalContext, EvalError> {
     // The application's own directory is the first root: a Zio app
     // `load`s its siblings by relative path, so without this it cannot
     // see the files it ships with. The process CWD is deliberately not
@@ -731,7 +792,10 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     // outside its own tree should resolve modules against the tree it
     // was installed into, not against wherever the shell happened to
     // be.
-    let mut roots: Vec<PathBuf> = Vec::new();
+    // Launcher-explicit module roots (`--lib-dir`/`ZIO_PATH`) come
+    // first, so an app can load the standard libraries the same way a
+    // script does; the app's own tree follows.
+    let mut roots: Vec<PathBuf> = extra_roots.to_vec();
     if let Some(path) = &launch.entry_path {
         if let Some(parent) = Path::new(path)
             .parent()
@@ -752,7 +816,8 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     // `language_roots` would also read `ZIO_PATH` and the CWD; the app
     // gets exactly the roots named here, so a stray `ZIO_PATH` cannot
     // widen what an installed application loads.
-    let ctx = make_ctx((ModuleRoots::new(roots)?, None))?;
+    #[allow(unused_mut)]
+    let mut ctx = make_ctx((ModuleRoots::new(roots)?, None))?;
 
     // The host platform is an engine family, not the language surface: a
     // binary built without it refuses the app path instead of running the
@@ -778,6 +843,11 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
             experiments: true,
             tensor: launch.tensor_backend.is_some(),
             stdio: true,
+            // The endpoint allowlist the launcher wrote. The coarse
+            // `network` bit above opens the socket door; this says
+            // which doors, and it is deny-all until a --grant-net names
+            // an endpoint.
+            net: launch.net.clone(),
             ..Default::default()
         };
         if let Some(data_root) = launch.data_root() {
@@ -821,6 +891,22 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
         // Sidecar grants are exact executable paths the launcher named; the
         // application's own config cannot add to this list.
         policy.sidecars = launch.sidecars.clone();
+        // ADR-091 §3 on the application face: the stream IO host serves the
+        // same granted roots the host natives do, addressed by absolute
+        // mount point. Without this an app's `with-file` was refused while
+        // `slurp` worked, because the default context carried the std host
+        // only. Mount-only routing makes a path outside every grant a typed
+        // refusal instead of a silent in-memory write.
+        let mounts = zio_host::external_mounts(&policy)?;
+        let files = Arc::new(zio_core::vfs::VfsHost::new_mount_only(mounts)?);
+        ctx.io = Arc::new(zio_core::hostio::ScopedFsHost::new(
+            Arc::new(zio_core::io::StdIoHost),
+            files.clone(),
+        ));
+        ctx.set_async_fs(zio_host::disk::DiskQueue::new(
+            files,
+            zio_host::disk::DiskConfig::default(),
+        )?);
         zio_host::install(&ctx, policy)?;
     }
 
@@ -851,12 +937,16 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
 /// The entry name is part of the contract between the launcher and the
 /// app, so it is passed rather than discovered. An app that ran itself
 /// on load would run on a `require` from anywhere.
-fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
+fn run_app(
+    launch: &AppLaunch,
+    argv: &[String],
+    extra_roots: &[PathBuf],
+) -> Result<Value, EvalError> {
     let path = launch
         .entry_path
         .as_ref()
         .ok_or_else(|| EvalError::custom("invalid-input: --app requires a path"))?;
-    let ctx = app_context(launch)?;
+    let ctx = app_context(launch, extra_roots)?;
     // §11.4-1: an app-kind .zioge container starts from the deliverable —
     // no source tree, no web root on disk; content and static resources
     // serve through the container's own resource region (host/resource-*).
@@ -1025,6 +1115,22 @@ fn run_repl() {
             break;
         }
 
+        // ADR-098 decision 3: a bare module form in ordinary REPL input
+        // is refused, and the session goes on unchanged. A module is a
+        // file; a persistent session loads one by an explicit file
+        // require, so the declaration cannot switch the session's
+        // environment. Quoted data (`'(module …)`) is not a module
+        // form and prints as the data it is.
+        if let Ok(forms) = zio_core::reader::reader::read_program(input) {
+            if forms.iter().any(source_unit::is_module_form) {
+                let message = "invalid-form: a module declaration belongs to a file; \
+                               require the module file instead";
+                ctx.env.set("*e".into(), Value::String(message.into()));
+                eprintln!("Error: {message}");
+                continue;
+            }
+        }
+
         expr_counter += 1;
         let name = format!("repl:{}", expr_counter);
 
@@ -1079,7 +1185,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        zio image inspect IMAGE\n\
        zio image run IMAGE [--eval EXPR] [--grant-dir DIR]...\n\
        zio compile PROGRAM.zio -o OUT\n\
-       zio build INPUT --target native|browser|wasm-wasi -o APP [--entry NAME] [--module NAME=PATH]...\n\
+       zio build INPUT --target native|browser|wasm-wasi -o APP [--entry NAME] [--module PATH=PATH]...\n\
        \n\
        --entry NAME     call NAME after the source loads, with no arguments\n\
        --step-limit N   stop after N evaluator steps (required with --entry)\n\
@@ -1094,6 +1200,14 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20                 ADR-087 D4.3/D6); default: no grants — host/argv,\n\
        \x20                 host/exit and foreign requires refuse with\n\
        \x20                 capability-denied)\n\
+       \x20                 --py-python PATH --py-bridge PATH: the launcher grant that\n\
+       \x20                 arms pure-Python package requires (#py\"pkg\"); the lock pins\n\
+       \x20                 the vendored tree and zio-py.json declares its module and\n\
+       \x20                 exports; the interpreter runs -I -S with only that tree\n\
+       \x20                --grant-net connect=HOST:PORT,listen=HOST:PORT,accept=HOST:PORT:\n\
+       \x20                 the endpoint allowlist for the native TCP substrate;\n\
+       \x20                 HOST and PORT are IP literals or *; default: no grant,\n\
+       \x20                 no endpoint is reachable in any direction\n\
        '-- ARGS'        script arguments, readable through (host/argv)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
        '-'              read the source from stdin\n";
@@ -1175,7 +1289,7 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
     }
     let final_ctx =
         final_ctx.ok_or_else(|| EvalError::custom("self-build has no final compiler"))?;
-    let answer = "(defn total [xs] (loop [i 0 acc 0] (if (= i (count xs)) acc (recur (+ i 1) (+ acc (nth xs i)))))) (defn adder [k] (fn [x] (+ x k))) {:sum (total [1 2 3 4]) :closure (funcall (adder 10) 5)}";
+    let answer = "(defun total (xs) (loop ((i 0) (acc 0)) (if (= i (count xs)) acc (recur (+ i 1) (+ acc (nth xs i)))))) (defun adder (k) (fn (x) (+ x k))) {:sum (total [1 2 3 4]) :closure (call (adder 10) 5)}";
     let module = bytecode::compile_source(&final_ctx, "self-build-answer.zio", answer)?;
     let value = bytecode::execute_module(&final_ctx, &module)?;
     let Value::Map(values) = value else {
@@ -1309,6 +1423,12 @@ fn main() {
     let mut framed = false;
     let mut launch = AppLaunch::default();
     let mut app_argv: Vec<String> = Vec::new();
+    // The Python package grant is the launcher's, and the launcher is this
+    // flag loop: naming both paths arms the `#py"…"` require face, naming
+    // neither leaves it absent. A manifest, a lock entry or application
+    // data can never add one.
+    let mut py_python: Option<PathBuf> = None;
+    let mut py_bridge: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -1367,6 +1487,8 @@ fn main() {
             "--app-env" => launch.env_names.push(value()),
             "--app-sidecar" => launch.sidecars.push(path()),
             "--args" => app_argv.push(value()),
+            "--py-python" => py_python = Some(path()),
+            "--py-bridge" => py_bridge = Some(path()),
             "--lib-dir" => extra_roots.push(PathBuf::from(value())),
             "--entry" => bounded.entry = Some(value()),
             "--step-limit" => bounded.step_limit = number("--step-limit").max(0) as u64,
@@ -1381,6 +1503,12 @@ fn main() {
                         std::process::exit(2);
                     }
                 };
+            }
+            "--grant-net" => {
+                if let Err(error) = parse_net_grants(&value(), &mut launch.net) {
+                    eprintln!("Error: {error}\n{USAGE}");
+                    std::process::exit(2);
+                }
             }
             "--" => args_only = true,
             other if other.starts_with("--") => {
@@ -1399,12 +1527,36 @@ fn main() {
         // A flag with a value consumed two tokens; anything else one.
         i += if takes_value { 2 } else { 1 };
     }
+    let py_grant = match (py_python, py_bridge) {
+        (Some(python), Some(bridge)) => Some(foreign_require::PyGrant { python, bridge }),
+        (None, None) => None,
+        _ => {
+            eprintln!(
+                "invalid-input: --py-python and --py-bridge must be granted together\n{USAGE}"
+            );
+            std::process::exit(2);
+        }
+    };
+    // Two modes that must never inherit a script grant: the app launcher
+    // has its own `--app-py-*` pair, and a bounded run deliberately grants
+    // nothing. Refusing beats leaving a flag that silently does nothing.
+    if launch.entry_path.is_some() && py_grant.is_some() {
+        eprintln!(
+            "invalid-input: --py-python/--py-bridge arm the script face; an --app launch \
+             uses --app-py-python/--app-py-bridge\n{USAGE}"
+        );
+        std::process::exit(2);
+    }
+    if (bounded.entry.is_some() || bounded.step_limit > 0 || framed) && py_grant.is_some() {
+        eprintln!("invalid-input: a bounded run grants no host capabilities\n{USAGE}");
+        std::process::exit(2);
+    }
     // Application launch and bounded execution are both different modes,
     // not flags on the script path: one grants host capabilities and the
     // other deliberately grants none, so neither may silently fall
     // through to the plain script runner.
     if launch.entry_path.is_some() {
-        let value = run_app(&launch, &app_argv);
+        let value = run_app(&launch, &app_argv, &extra_roots);
         match value {
             Ok(value) if value != Value::Nil => println!("{value}"),
             Ok(_) => {}
@@ -1468,8 +1620,13 @@ fn main() {
         &extra_roots,
         bounded.depth_limit,
         &grants,
+        py_grant,
         &script_args,
+        launch.net.clone(),
     );
+    // The run is over: the staged Python trees it created can go.
+    #[cfg(feature = "py-bridge")]
+    foreign_require::cleanup_staging();
 
     match result {
         Ok(val) => {

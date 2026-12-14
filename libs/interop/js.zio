@@ -6,31 +6,31 @@
 ;; stays exact as an integer, non-finite numbers are refused by name, and
 ;; an object crosses as a `#js<engine>:<slot>` handle the engine owns.
 
-(export new-engine eval call invoke get put on eval-property)
+(module interop/js (export [new-engine eval call invoke get put on eval-property]))
 
-(defn new-engine []
+(defun new-engine ()
   (js/new 0))
 
-(defn eval [engine source]
+(defun eval (engine source)
   (js/eval engine source))
 
-(defn call [engine fn-handle & args]
+(defun call (engine fn-handle &rest args)
   (js/call engine fn-handle args))
 
 ;; Call a method with its receiver, the way JS reached it.
-(defn invoke [engine obj-handle method-handle & args]
+(defun invoke (engine obj-handle method-handle &rest args)
   (js/call-this engine obj-handle method-handle args))
 
-(defn get [engine obj-handle property]
+(defun get (engine obj-handle property)
   (js/get engine obj-handle property))
 
-(defn put [engine obj-handle property value]
+(defun put (engine obj-handle property value)
   (js/set engine obj-handle property value))
 
-(defn on [engine name callback]
+(defun on (engine name callback)
   (js/on engine name callback))
 
 ;; Convenience: evaluate a source string and read one property in one
 ;; step, the common "call into JS" shape.
-(defn eval-property [engine source property]
+(defun eval-property (engine source property)
   (get engine (eval engine source) property))

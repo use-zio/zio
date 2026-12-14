@@ -86,7 +86,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
         Vector::new(),
     )
     .unwrap();
-    eval_source(&ctx, "transaction", "(host/db-transaction db (fn [] (host/db-execute db \"INSERT INTO counters VALUES (?1,?2)\" [\"one\" 0]) (host/db-transaction db (fn [] (host/db-execute db \"UPDATE counters SET version=1\" []))) 17))").unwrap();
+    eval_source(&ctx, "transaction", "(host/db-transaction db (fn () (host/db-execute db \"INSERT INTO counters VALUES (?1,?2)\" [\"one\" 0]) (host/db-transaction db (fn () (host/db-execute db \"UPDATE counters SET version=1\" []))) 17))").unwrap();
     let failed = NativeFn::new("rollback", {
         let db = db.clone();
         move |_, engine| {

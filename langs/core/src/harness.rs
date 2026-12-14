@@ -37,6 +37,13 @@ use crate::vfs::{ExternalMount, MirrorMount, VfsHost};
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SessionId(pub u64);
 
+impl SessionId {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Unique run id within a session (contract §3). Every compile/eval/run
 /// call produces one, and the result envelope returns it unchanged.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -151,11 +158,18 @@ impl Capability {
     /// `js` is the script face of the `JsEngine` bit: it arms the
     /// vendored foreign require runtime (ADR-087 D4.3/D6) on the same
     /// one-capability-set discipline every other grant follows.
+    ///
+    /// `net` is the script face of the `Network` bit: it arms the
+    /// network surface itself. The endpoint allowlist stays a SEPARATE
+    /// launcher-written grant (`--grant-net connect=HOST:PORT`), so the
+    /// bit opens the door and the endpoint list still names the only
+    /// reachable addresses.
     pub fn from_script_grant(name: &str) -> Option<Self> {
         match name {
             "argv" => Some(Capability::Argv),
             "exit" => Some(Capability::Exit),
             "js" => Some(Capability::JsEngine),
+            "net" => Some(Capability::Network),
             _ => None,
         }
     }
@@ -390,9 +404,8 @@ impl Session {
     /// Create a new session. Capabilities are granted by the launcher and
     /// are immutable for the session's lifetime (contract §4).
     pub fn new(capabilities: CapabilitySet, defaults: SessionDefaults) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
-            id: SessionId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            id: SessionId::new(),
             capabilities,
             defaults,
             substrate: BufferIoHost::new(),
@@ -501,121 +514,46 @@ impl Session {
         RunResult::err(run_id, self.capabilities.clone(), error)
     }
 
-    /// Compile source without executing it (contract §5).
-    pub fn compile(&self, name: &str, source: &str) -> CompileResult {
-        let run_id = RunId::new();
-        let _in_flight = self.mark_in_flight(run_id);
-        let ctx = match crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()) {
-            Ok(c) => c,
-            Err(e) => return CompileResult::err(run_id, vec![diag_from(e, None)]),
-        };
-        match crate::bytecode::compile_source(&ctx, name, source) {
-            Ok(value) => CompileResult {
-                module: Some(value),
-                // The compiler emits no export/dependency tables yet;
-                // module metadata wiring lands with the module registry.
-                exports: Vec::new(),
-                dependencies: Vec::new(),
-                warnings: Vec::new(),
-                errors: Vec::new(),
-                run_id,
-            },
-            Err(e) => CompileResult::err(run_id, vec![diag_from(e, None)]),
-        }
-    }
-
-    /// Evaluate source in a fresh `language_context`, returning the last
-    /// value (contract §6). `print`/`println` are captured into
-    /// `RunResult::output` and capped at `max_output_bytes` (contract
-    /// §7); exceeding the cap surfaces an `OutputTruncated` event, never
-    /// a run failure. The fuel ceiling is armed on the run's context,
-    /// and a `max_duration` is armed as a mid-run deadline on the same
-    /// fuel checkpoint — a non-terminating program is interrupted while
-    /// it runs instead of after `eval_source` returns, and the run
-    /// boundary converts the abort into the typed `TimedOut` error
-    /// (contract §8). A concurrent `cancel` is polled at the same
-    /// checkpoint and surfaces as typed `Cancelled` (contract §9). Both
-    /// clocks ignore context bootstrap. A native call that never
-    /// re-enters the evaluator cannot be preempted; process-group
-    /// isolation for those is a later slice.
-    pub fn eval(&self, name: &str, source: &str) -> RunResult {
-        let run_id = RunId::new();
-        let _in_flight = self.mark_in_flight(run_id);
-        // Consume a pending cancel at the boundary: a run that has not
-        // started is cancelled cleanly (contract §9, matrix row 1).
-        if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return self.err_result(run_id, EvalError::cancelled(0));
-        }
-
-        // Substrate, budget wrapper, capability gate — the gate is
-        // outermost so a denied call never touches the capture, and the
-        // budget wraps the substrate so every print is accounted. The
-        // file map is the session's substrate; the fork gives this run
-        // fresh output capture and stdin on top of it. With mounts
-        // attached the fork is composed into the session's VFS
-        // (workspace + mirror + externals, ADR-046).
-        let inner: Arc<dyn IoHost> = match self.run_io() {
-            Ok(io) => io,
-            Err(e) => return self.err_result(run_id, e),
-        };
+    /// The per-run execution face shared by `eval` and `call_export`:
+    /// the session substrate fork (mounts included), the output-capture
+    /// budget wrapper, the capability gate, and the budgets armed on the
+    /// run context. The wall clock starts in the caller after this
+    /// returns, so bootstrap never eats a launcher's deadline.
+    fn run_context(&self) -> Result<(crate::context::EvalContext, BudgetedIoHost), EvalError> {
+        let inner: Arc<dyn IoHost> = self.run_io()?;
         let budgeted = BudgetedIoHost::new(inner, self.defaults.max_output_bytes);
         let probe = budgeted.clone();
         let gated = CapabilityEnforcingIoHost::new(Arc::new(budgeted), self.capabilities.clone());
         let io: Arc<dyn IoHost> = Arc::new(gated);
-
-        let mut ctx = match crate::bootstrap::language_context_with_io(
-            crate::bootstrap::ModuleRoots::empty(),
-            io,
-        ) {
-            Ok(c) => c,
-            Err(e) => return self.err_result(run_id, e),
-        };
+        let mut ctx =
+            crate::bootstrap::language_context_with_io(crate::bootstrap::ModuleRoots::empty(), io)?;
         // ADR-084 decision 6: the run context carries the session's
         // fixed set, so bindings and the envelope agree on authority.
         ctx.set_capabilities(self.capabilities.clone());
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
-        // Recursion is bounded by default: a session runs code the host
-        // did not write, and "the ceiling you named" plus "the harness
-        // default when you named none" is the same contract fuel has.
-        // `Some(0)` is the explicit lift.
         ctx.set_depth_ceiling(self.defaults.depth_ceiling());
         // A cancel request that arrives after the run starts is honoured
-        // at the next fuel checkpoint; the boundary check below turns
-        // that abort into the typed `Cancelled` result.
+        // at the next fuel checkpoint; the run boundary turns that abort
+        // into the typed `Cancelled` result.
         ctx.observation.set_cancel_token(self.cancel_token());
-        // Pause support (WP-06 slice 3, ADR-032): a fresh request per run
-        // reading the session's shared flag; a stale request from an
-        // earlier run is consumed here.
-        self.pause_flag.store(false, Ordering::SeqCst);
-        ctx.observation
-            .set_pause_request(Arc::new(crate::observer::PauseRequest::new(Arc::clone(
-                &self.pause_flag,
-            ))));
-        // The wall-clock clock starts at the run, not at setup: the
-        // context bootstrap above runs trusted builtin code only, and a
-        // budget that is eaten by setup would flake on slow machines.
-        let start = Instant::now();
-        if let Some(limit) = self.defaults.max_duration {
-            // Arm the deadline on the fuel checkpoint right after the
-            // clock starts, so `deadline.0 >= start`: when the
-            // checkpoint refuses work the boundary check below is
-            // guaranteed fired too.
-            ctx.observation.set_deadline(limit);
-        }
+        Ok((ctx, probe))
+    }
 
-        // ADR-065 decision 2 / ADR-079 §9.4: publish the session's
-        // continuation-barrier exception for the duration of the run.
-        // The bit is a SESSION capability: the host promised that both
-        // ends keep compatible stack representations. It lifts the
-        // gate-2 barrier refusal only — gate 3 (run-token ownership)
-        // stays independent.
-        let _escape = barrier_escape(&self.capabilities);
-        let result = crate::bytecode::run_source(&ctx, name, source);
+    /// The shared run boundary: outcome priority (cancel, then deadline,
+    /// then the program), output drain, truncation event, pause parking,
+    /// and the typed envelope. Every budgeted run returns through here.
+    fn finish_run(
+        &self,
+        run_id: RunId,
+        ctx: crate::context::EvalContext,
+        probe: BudgetedIoHost,
+        start: Instant,
+        result: Result<Value, EvalError>,
+    ) -> RunResult {
         let fuel_spent = ctx.steps_spent();
         let elapsed = start.elapsed();
-
         // Outcome priority: a cancel that landed mid-run wins, then the
         // wall-clock budget, then the program's own result. Unlike the
         // pre-run boundary, this abort is funnelled through the envelope
@@ -675,6 +613,150 @@ impl Session {
                 capabilities: self.capabilities.clone(),
             },
         }
+    }
+
+    /// Compile source without executing it (contract §5).
+    pub fn compile(&self, name: &str, source: &str) -> CompileResult {
+        let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
+        let ctx = match crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()) {
+            Ok(c) => c,
+            Err(e) => return CompileResult::err(run_id, vec![diag_from(e, None)]),
+        };
+        match crate::bytecode::compile_source(&ctx, name, source) {
+            Ok(value) => CompileResult {
+                module: Some(value),
+                // The compiler emits no export/dependency tables yet;
+                // module metadata wiring lands with the module registry.
+                exports: Vec::new(),
+                dependencies: Vec::new(),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                run_id,
+            },
+            Err(e) => CompileResult::err(run_id, vec![diag_from(e, None)]),
+        }
+    }
+
+    /// Evaluate source in a fresh `language_context`, returning the last
+    /// value (contract §6). `print`/`println` are captured into
+    /// `RunResult::output` and capped at `max_output_bytes` (contract
+    /// §7); exceeding the cap surfaces an `OutputTruncated` event, never
+    /// a run failure. The fuel ceiling is armed on the run's context,
+    /// and a `max_duration` is armed as a mid-run deadline on the same
+    /// fuel checkpoint — a non-terminating program is interrupted while
+    /// it runs instead of after `eval_source` returns, and the run
+    /// boundary converts the abort into the typed `TimedOut` error
+    /// (contract §8). A concurrent `cancel` is polled at the same
+    /// checkpoint and surfaces as typed `Cancelled` (contract §9). Both
+    /// clocks ignore context bootstrap. A native call that never
+    /// re-enters the evaluator cannot be preempted; process-group
+    /// isolation for those is a later slice.
+    pub fn eval(&self, name: &str, source: &str) -> RunResult {
+        let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
+        // Consume a pending cancel at the boundary: a run that has not
+        // started is cancelled cleanly (contract §9, matrix row 1).
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return self.err_result(run_id, EvalError::cancelled(0));
+        }
+        let (mut ctx, probe) = match self.run_context() {
+            Ok(run) => run,
+            Err(e) => return self.err_result(run_id, e),
+        };
+        // Pause support (WP-06 slice 3, ADR-032): a fresh request per run
+        // reading the session's shared flag; a stale request from an
+        // earlier run is consumed here. `call_export` deliberately does
+        // not arm pause: a parked run resumes only the module
+        // initializer, not the export call the host asked for.
+        self.pause_flag.store(false, Ordering::SeqCst);
+        ctx.observation
+            .set_pause_request(Arc::new(crate::observer::PauseRequest::new(Arc::clone(
+                &self.pause_flag,
+            ))));
+        // The wall-clock clock starts at the run, not at setup: the
+        // context bootstrap above runs trusted builtin code only, and a
+        // budget that is eaten by setup would flake on slow machines.
+        let start = Instant::now();
+        if let Some(limit) = self.defaults.max_duration {
+            // Arm the deadline on the fuel checkpoint right after the
+            // clock starts, so `deadline.0 >= start`: when the
+            // checkpoint refuses work the boundary check below is
+            // guaranteed fired too.
+            ctx.observation.set_deadline(limit);
+        }
+
+        // ADR-065 decision 2 / ADR-079 §9.4: publish the session's
+        // continuation-barrier exception for the duration of the run.
+        // The bit is a SESSION capability: the host promised that both
+        // ends keep compatible stack representations. It lifts the
+        // gate-2 barrier refusal only — gate 3 (run-token ownership)
+        // stays independent.
+        let _escape = barrier_escape(&self.capabilities);
+        let result = crate::bytecode::run_source(&ctx, name, source);
+        self.finish_run(run_id, ctx, probe, start, result)
+    }
+
+    /// Run a serialized portable `.zioc` artifact in a fresh run context
+    /// and call one declared module export with typed arguments.
+    ///
+    /// The caller supplies the artifact explicitly — wire JSON bytes or
+    /// text — and the harness never reaches for a file. The artifact's
+    /// entry executes through the production
+    /// [`crate::bytecode::execute_module`], registering whatever module
+    /// it declares; the export then resolves through that module table
+    /// under the module's own declared export list. The call itself is
+    /// the ordinary [`crate::bytecode::call_value`] VM bridge. Grants,
+    /// fuel, depth, deadline, output capture and cancellation are the
+    /// same run path `eval` uses, and every call starts from a fresh
+    /// context.
+    pub fn call_export(
+        &self,
+        artifact: impl AsRef<[u8]>,
+        module: &str,
+        export: &str,
+        args: Vec<Value>,
+    ) -> RunResult {
+        let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return self.err_result(run_id, EvalError::cancelled(0));
+        }
+        let text = match std::str::from_utf8(artifact.as_ref()) {
+            Ok(text) => text,
+            Err(_) => {
+                return self.err_result(
+                    run_id,
+                    EvalError::custom("artifact is not UTF-8 .zioc text"),
+                );
+            }
+        };
+        let artifact = match crate::bytecode::deserialize_module(text) {
+            Ok(value) => value,
+            Err(e) => return self.err_result(run_id, e),
+        };
+        let (mut ctx, probe) = match self.run_context() {
+            Ok(run) => run,
+            Err(e) => return self.err_result(run_id, e),
+        };
+        // A fresh context already carries the bootstrap `zio/core`
+        // module. Capture its env before initialization so the lookup
+        // below can refuse to present a prelude binding as an artifact
+        // export of an artifact that declared no module at all.
+        let wanted = crate::module::module_path_segments(module);
+        let preexisting = ctx.modules.borrow().find(&wanted).map(|m| m.env.clone());
+        let start = Instant::now();
+        if let Some(limit) = self.defaults.max_duration {
+            ctx.observation.set_deadline(limit);
+        }
+        let _escape = barrier_escape(&self.capabilities);
+        let result = (|| {
+            crate::bytecode::execute_module(&ctx, &artifact)?;
+            let function = declared_export(&ctx, &wanted, export, preexisting)?;
+            let _domain = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
+            crate::bytecode::call_value(function, args, &ctx)
+        })();
+        self.finish_run(run_id, ctx, probe, start, result)
     }
 
     /// Park a paused run (WP-06 slice 3, ADR-032): mint the token from
@@ -864,7 +946,7 @@ impl Session {
             return self.err_result(
                 run_id,
                 EvalError::invalid_form(
-                    "legacy zio-image v1 images are no longer run; convert once with \
+                    "legacy zio-image images are no longer run; convert once with \
                      `zio image convert OLD -o NEW.zioge` and run the zioge container",
                 ),
             );
@@ -966,6 +1048,417 @@ impl Session {
     }
 }
 
+/// A persistent host session over `.zioc` artifacts (ADR-094 §1 Rust
+/// face; the C ABI stays a proposal, so nothing here is exported to C).
+///
+/// Unlike [`Session`], which runs every operation in a fresh context,
+/// this session keeps ONE context alive: a loaded module's state — its
+/// env, its cells, its `defvar` bindings — survives across calls, and
+/// each call runs under its own fuel/deadline/cancel budget on the
+/// production VM. It is thread-affine (`!Send`), like the context it
+/// holds.
+///
+/// Grants are the launcher's: the harness never adds a bit. The default
+/// session is [`CapabilitySet::empty`], so every gated I/O call is denied
+/// until the launcher grants it.
+pub struct ModuleSession {
+    pub id: SessionId,
+    capabilities: CapabilitySet,
+    defaults: SessionDefaults,
+    cancel_flag: Arc<AtomicBool>,
+    /// The retained context, dropped by [`ModuleSession::close`].
+    live: RefCell<Option<Retained>>,
+    /// Set while an operation runs: a host callback that re-enters the
+    /// session is refused instead of resetting the in-flight budget.
+    busy: Cell<bool>,
+}
+
+struct Retained {
+    ctx: crate::context::EvalContext,
+    probe: BudgetedIoHost,
+    /// Modules this session committed, in load order. A call resolves
+    /// only these — never the bootstrap prelude or a rolled-back load.
+    loaded: Vec<Vec<String>>,
+}
+
+/// The committed result of [`ModuleSession::load`].
+#[derive(Debug)]
+pub struct LoadResult {
+    /// The committed module's dotted name; `None` when the load failed.
+    pub module: Option<String>,
+    /// The committed module's declared export names.
+    pub exports: Vec<String>,
+    pub error: Option<EvalError>,
+    pub output: Vec<String>,
+    pub events: Vec<ObserverEvent>,
+    pub fuel_spent: u64,
+    pub run_id: RunId,
+    pub capabilities: CapabilitySet,
+}
+
+impl LoadResult {
+    fn err(run_id: RunId, capabilities: CapabilitySet, error: EvalError) -> Self {
+        LoadResult {
+            module: None,
+            exports: Vec::new(),
+            error: Some(error),
+            output: Vec::new(),
+            events: Vec::new(),
+            fuel_spent: 0,
+            run_id,
+            capabilities,
+        }
+    }
+}
+
+/// Clears the reentrancy marker when an operation returns.
+struct BusyGuard<'a>(&'a Cell<bool>);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+fn closed_error(op: &str) -> EvalError {
+    EvalError::custom(format!(
+        "module-session-closed: {op} has no retained context; the session was closed"
+    ))
+}
+
+impl ModuleSession {
+    /// Build a session over a fresh language context. `capabilities` is
+    /// exactly what the launcher grants — pass [`CapabilitySet::empty`]
+    /// for the default zero-grant session. `defaults` sets the
+    /// per-operation budgets (`fuel`, `depth`, `max_duration`) and the
+    /// output cap; the same allowance applies to every operation.
+    pub fn new(capabilities: CapabilitySet, defaults: SessionDefaults) -> Result<Self, EvalError> {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let budgeted =
+            BudgetedIoHost::new(Arc::new(BufferIoHost::new()), defaults.max_output_bytes);
+        let probe = budgeted.clone();
+        let gated = CapabilityEnforcingIoHost::new(Arc::new(budgeted), capabilities.clone());
+        let io: Arc<dyn IoHost> = Arc::new(gated);
+        let mut ctx =
+            crate::bootstrap::language_context_with_io(crate::bootstrap::ModuleRoots::empty(), io)?;
+        ctx.set_capabilities(capabilities.clone());
+        ctx.observation.set_cancel_token(cancel_flag.clone());
+        Ok(ModuleSession {
+            id: SessionId::new(),
+            capabilities,
+            defaults,
+            cancel_flag,
+            live: RefCell::new(Some(Retained {
+                ctx,
+                probe,
+                loaded: Vec::new(),
+            })),
+            busy: Cell::new(false),
+        })
+    }
+
+    /// Load one `.zioc` artifact: run its module entry in the retained
+    /// context and commit the declared module. On failure the module
+    /// registry is restored, so a previously loaded module stays callable.
+    pub fn load(&self, artifact: impl AsRef<[u8]>, module: &str) -> LoadResult {
+        let run_id = RunId::new();
+        let _op = match self.enter("load") {
+            Ok(guard) => guard,
+            Err(e) => return LoadResult::err(run_id, self.capabilities.clone(), e),
+        };
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return LoadResult::err(run_id, self.capabilities.clone(), EvalError::cancelled(0));
+        }
+        let text = match std::str::from_utf8(artifact.as_ref()) {
+            Ok(text) => text,
+            Err(_) => {
+                return LoadResult::err(
+                    run_id,
+                    self.capabilities.clone(),
+                    EvalError::custom("artifact is not UTF-8 .zioc text"),
+                );
+            }
+        };
+        let artifact = match crate::bytecode::deserialize_module(text) {
+            Ok(artifact) => artifact,
+            Err(e) => return LoadResult::err(run_id, self.capabilities.clone(), e),
+        };
+        let mut guard = self.live.borrow_mut();
+        let Some(live) = guard.as_mut() else {
+            return LoadResult::err(run_id, self.capabilities.clone(), closed_error("load"));
+        };
+        let wanted = crate::module::module_path_segments(module);
+        let preexisting = live
+            .ctx
+            .modules
+            .borrow()
+            .find(&wanted)
+            .map(|m| m.env.clone());
+        // The rollback snapshot: a load that fails after its module form
+        // ran must not leave that registration behind.
+        let (modules_before, identities_before) = {
+            let table = live.ctx.modules.borrow();
+            (table.modules.clone(), table.identities.clone())
+        };
+        self.arm(&mut live.ctx);
+        live.probe.reset_capture();
+        let started = Instant::now();
+        let _escape = barrier_escape(&self.capabilities);
+        let result = (|| {
+            crate::bytecode::execute_module(&live.ctx, &artifact)?;
+            let table = live.ctx.modules.borrow();
+            let record = table.find(&wanted).ok_or_else(|| {
+                EvalError::custom(format!("artifact declares no module {}", wanted.join(".")))
+            })?;
+            if preexisting
+                .as_ref()
+                .is_some_and(|env| crate::gc::ptr_eq(env, &record.env))
+            {
+                return Err(EvalError::custom(format!(
+                    "artifact declares no module {}",
+                    record.display_name()
+                )));
+            }
+            Ok(record.exports.clone())
+        })();
+        let (result, output, events, fuel_spent) = self.finish(live, started, result);
+        if result.is_err() {
+            let mut table = live.ctx.modules.borrow_mut();
+            table.modules = modules_before;
+            table.identities = identities_before;
+        }
+        match result {
+            Ok(exports) => {
+                live.loaded.push(wanted.clone());
+                LoadResult {
+                    module: Some(wanted.join(".")),
+                    exports,
+                    error: None,
+                    output,
+                    events,
+                    fuel_spent,
+                    run_id,
+                    capabilities: self.capabilities.clone(),
+                }
+            }
+            Err(error) => LoadResult {
+                module: None,
+                exports: Vec::new(),
+                error: Some(error),
+                output,
+                events,
+                fuel_spent,
+                run_id,
+                capabilities: self.capabilities.clone(),
+            },
+        }
+    }
+
+    /// Call a declared export of a module this session loaded. The
+    /// function value resolves from the retained module table and is
+    /// invoked through the production [`crate::bytecode::call_value`] VM
+    /// bridge, under this operation's own fuel/deadline/cancel budget.
+    pub fn call(&self, module: &str, export: &str, args: Vec<Value>) -> RunResult {
+        let run_id = RunId::new();
+        let _op = match self.enter("call") {
+            Ok(guard) => guard,
+            Err(e) => return self.err_result(run_id, e),
+        };
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return self.err_result(run_id, EvalError::cancelled(0));
+        }
+        let mut guard = self.live.borrow_mut();
+        let Some(live) = guard.as_mut() else {
+            return self.err_result(run_id, closed_error("call"));
+        };
+        let wanted = crate::module::module_path_segments(module);
+        if !live.loaded.contains(&wanted) {
+            return self.err_result(
+                run_id,
+                EvalError::custom(format!(
+                    "module-session-unloaded: {module} is not loaded in this session"
+                )),
+            );
+        }
+        self.arm(&mut live.ctx);
+        live.probe.reset_capture();
+        let started = Instant::now();
+        let _escape = barrier_escape(&self.capabilities);
+        let result = (|| {
+            let function = declared_export(&live.ctx, &wanted, export, None)?;
+            let _domain = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
+            crate::bytecode::call_value(function, args, &live.ctx)
+        })();
+        let (result, output, events, fuel_spent) = self.finish(live, started, result);
+        match result {
+            Ok(value) => RunResult {
+                value: Some(value),
+                error: None,
+                output,
+                events,
+                fuel_spent,
+                run_id,
+                paused: None,
+                capabilities: self.capabilities.clone(),
+            },
+            Err(error) => RunResult {
+                value: None,
+                error: Some(error),
+                output,
+                events,
+                fuel_spent,
+                run_id,
+                paused: None,
+                capabilities: self.capabilities.clone(),
+            },
+        }
+    }
+
+    /// The launcher's grants, exactly as configured.
+    pub fn capabilities(&self) -> &CapabilitySet {
+        &self.capabilities
+    }
+
+    /// Cancel the current or next operation. Consumed at the next
+    /// operation boundary, as [`Session::cancel`] is.
+    pub fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+    }
+
+    /// The shared cancel token, for a launcher that cancels from another
+    /// thread while this session runs.
+    pub fn cancel_token(&self) -> Arc<AtomicBool> {
+        self.cancel_flag.clone()
+    }
+
+    /// Modules this session committed, in load order.
+    pub fn loaded_modules(&self) -> Vec<String> {
+        match self.live.try_borrow() {
+            Ok(live) => live
+                .as_ref()
+                .map(|retained| retained.loaded.iter().map(|name| name.join(".")).collect())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Close the session: drop the retained context — the module table,
+    /// every loaded module's env and the cells they root. A value already
+    /// handed to the host stays valid, because its `Gc` handle keeps its
+    /// own heap alive after the context that created it is gone. Returns
+    /// `false` when an operation is still running on this thread; close
+    /// again after it returns.
+    pub fn close(&self) -> bool {
+        match self.live.try_borrow_mut() {
+            Ok(mut live) => {
+                live.take();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Whether the retained context has been dropped.
+    pub fn is_closed(&self) -> bool {
+        self.live
+            .try_borrow()
+            .map(|live| live.is_none())
+            .unwrap_or(false)
+    }
+
+    /// Mark an operation in flight. A host callback that re-enters the
+    /// session while an operation runs is refused here, before any
+    /// borrow: its budget is never reset by the re-entry.
+    fn enter(&self, op: &str) -> Result<BusyGuard<'_>, EvalError> {
+        if self.busy.get() {
+            return Err(EvalError::custom(format!(
+                "module-session-busy: {op} cannot re-enter the session while an operation runs"
+            )));
+        }
+        self.busy.set(true);
+        Ok(BusyGuard(&self.busy))
+    }
+
+    /// An error envelope for this session: every boundary rejection
+    /// carries the session's capability set, as `Session` does.
+    fn err_result(&self, run_id: RunId, error: EvalError) -> RunResult {
+        RunResult::err(run_id, self.capabilities.clone(), error)
+    }
+
+    /// Re-arm every operation's budget from the same allowance. A
+    /// retained context keeps its counters, so this is what keeps a run
+    /// that exhausted its fuel from making the next run cheaper: fuel and
+    /// depth restart at zero under the same ceiling, the wall clock
+    /// restarts, and a cancel is consumed per operation.
+    fn arm(&self, ctx: &mut crate::context::EvalContext) {
+        ctx.set_step_ceiling(self.defaults.fuel.unwrap_or(0));
+        ctx.set_depth_ceiling(self.defaults.depth_ceiling());
+        if let Some(limit) = self.defaults.max_duration {
+            ctx.observation.set_deadline(limit);
+        }
+    }
+
+    /// Close out one operation: the cancel token and the wall clock win
+    /// over the operation's own result, and the output capture is drained
+    /// for this operation alone.
+    fn finish<T>(
+        &self,
+        live: &Retained,
+        start: Instant,
+        result: Result<T, EvalError>,
+    ) -> (Result<T, EvalError>, Vec<String>, Vec<ObserverEvent>, u64) {
+        let fuel_spent = live.ctx.steps_spent();
+        let elapsed = start.elapsed();
+        let result = if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            Err(EvalError::cancelled(fuel_spent))
+        } else if matches!(self.defaults.max_duration, Some(limit) if elapsed > limit) {
+            Err(EvalError::timed_out(elapsed, fuel_spent))
+        } else {
+            result
+        };
+        let output = live.probe.into_output_lines();
+        let mut events = Vec::new();
+        if live.probe.truncated() {
+            events.push(ObserverEvent {
+                kind: "OutputTruncated".into(),
+                span: None,
+            });
+        }
+        (result, output, events, fuel_spent)
+    }
+}
+
+/// The module table lookup the harness call faces use: the named module
+/// must be registered and list `export` in its declared export table. A
+/// private binding the module owns, or a binding the context already
+/// carried before initialization, is never reachable here.
+fn declared_export(
+    ctx: &crate::context::EvalContext,
+    wanted: &[String],
+    export: &str,
+    preexisting: Option<crate::gc::Gc<crate::env::Env>>,
+) -> Result<Value, EvalError> {
+    let table = ctx.modules.borrow();
+    let module = table.find(wanted).ok_or_else(|| {
+        EvalError::custom(format!("artifact declares no module {}", wanted.join(".")))
+    })?;
+    if preexisting
+        .as_ref()
+        .is_some_and(|env| crate::gc::ptr_eq(env, &module.env))
+    {
+        return Err(EvalError::custom(format!(
+            "artifact declares no module {}",
+            module.display_name()
+        )));
+    }
+    module.exported(export).ok_or_else(|| {
+        EvalError::custom(format!(
+            "module {} does not declare {export} as an export",
+            module.display_name()
+        ))
+    })
+}
+
 impl RunId {
     /// Mint a fresh run id. Crate-visible so the experiment session
     /// (P6-b) issues run ids from the same counter — behavior unchanged,
@@ -1060,6 +1553,12 @@ impl BudgetedIoHost {
     /// dropped. Distinct from a budget-exhaustion failure (contract §7).
     pub fn truncated(&self) -> bool {
         self.capture.lock().truncated
+    }
+
+    /// Clear the capture window so a persistent session can meter each
+    /// operation's output independently.
+    pub fn reset_capture(&self) {
+        *self.capture.lock() = Capture::default();
     }
 
     /// Record one message, keeping at most the cap's worth of bytes.

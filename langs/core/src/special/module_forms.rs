@@ -8,201 +8,145 @@ use crate::value::Value;
 
 // ── module ────────────────────────────────────────────────────────
 
-/// (module name ...)
-/// Declare a module with optional :export clause.
-/// (module :zio.math (:export :pi :sin :cos) body...)
+/// ADR-098 决定 1: a module declaration is the FILE HEADER — the first
+/// and only literal form of an importable source file. It is never an
+/// expression: a module form in expression position, a wrapped body, a
+/// second header, a nested header or a macro-produced header is refused
+/// here, with the source-unit rule naming what is wrong.
 pub fn do_module(
-    args: &[Sexp],
-    doc: &FormDoc,
-    env: &Gc<Env>,
-    engine: &dyn EvalEngine,
+    _args: &[Sexp],
+    _doc: &FormDoc,
+    _env: &Gc<Env>,
+    _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::invalid_form("module requires a name"));
-    }
-
-    // R-MOD-13 v1: a colon-free `/`-path name with a run of literal
-    // leading clauses is the declarative module form.
-    if let Some((header, body_start)) = crate::module::parse_declarative_header(args)? {
-        return do_module_v1(args, &header, body_start, doc, env, engine);
-    }
-
-    let module_name = match &args[0] {
-        Sexp::Keyword(s, _) | Sexp::Symbol(s, _) => crate::module::module_path_segments(s),
-        other => {
-            return Err(EvalError::invalid_form(format!(
-                "module name must be a keyword or symbol, got {}",
-                other.kind()
-            )));
-        }
-    };
-
-    if module_name.is_empty() {
-        return Err(EvalError::invalid_form("module name cannot be empty"));
-    }
-
-    // Parse optional :export clause
-    let mut body_start = 1;
-    let mut exports = Vec::new();
-    if args.len() > 1 {
-        if let Sexp::Keyword(k, _) = &args[1] {
-            if k == "export" || k == ":export" {
-                if args.len() < 3 {
-                    return Err(EvalError::invalid_form(
-                        "module :export requires a list of symbols",
-                    ));
-                }
-                let export_list = match &args[2] {
-                    Sexp::List(list, _) | Sexp::Vector(list, _) => list,
-                    other => {
-                        return Err(EvalError::invalid_form(format!(
-                            "module :export must be a list or vector, got {}",
-                            other.kind()
-                        )));
-                    }
-                };
-                for sym in export_list {
-                    match sym {
-                        Sexp::Keyword(s, _) => exports.push(s.clone()),
-                        Sexp::Symbol(s, _) => exports.push(s.clone()),
-                        other => {
-                            return Err(EvalError::invalid_form(format!(
-                                "module export symbols must be keywords or symbols, got {}",
-                                other.kind()
-                            )));
-                        }
-                    }
-                }
-                body_start = 3;
-            }
-        }
-    }
-
-    let module_env = Gc::new(Env::new(Some(env.clone())));
-
-    // Body forms may call (export a b ...) — collect those names too.
-    // The body runs with the module marked as defining: a require of this
-    // name during the body (self-reference) is a typed circular error
-    // (ADR-024 细则).
-    engine.begin_module_definition(&module_name)?;
-    engine.push_module_exports();
-    let body = &args[body_start..];
-    let result = if body.is_empty() {
-        Ok(TailResult::Value(Value::Nil))
-    } else {
-        eval_last_body(body, &module_env, false, engine)
-    };
-    let declared = engine.take_module_exports();
-    engine.end_module_definition(&module_name);
-    let result = result?;
-    let mut all_exports = exports;
-    for name in declared {
-        if !all_exports.contains(&name) {
-            all_exports.push(name);
-        }
-    }
-
-    let module = crate::module::Module {
-        name: module_name,
-        env: module_env,
-        exports: all_exports,
-        source: None,
-        // ADR-080: the module record carries the module's documentation.
-        doc: std::cell::RefCell::new(doc.clone()),
-    };
-    module.validate_exports()?;
-    engine.register_module(module);
-    Ok(result)
+    Err(EvalError::invalid_form(
+        "module declaration must be the file's first and only header form; a module form in expression position is refused (ADR-098)",
+    ))
 }
 
-/// The v1 declarative module form (R-MOD-13): the header was parsed by
-/// `parse_declarative_header`; the requires install into the module
-/// scope before the body runs, so qualified access inside the body is
-/// gated from the first form on.
-fn do_module_v1(
-    args: &[Sexp],
-    header: &crate::module::ModuleHeader,
-    body_start: usize,
-    doc: &FormDoc,
-    env: &Gc<Env>,
+/// The prelude tier a module env hangs under: the outermost env of the
+/// engine's chain. ADR-098 决定 3: a module sees the prelude, its
+/// explicit requires and its own definitions — never the requiring
+/// scope's private bindings (a REPL session's, a script's).
+pub(crate) fn prelude_env(engine: &dyn EvalEngine) -> Gc<Env> {
+    let mut env = engine.env().clone();
+    while let Some(parent) = env.parent() {
+        env = parent;
+    }
+    env
+}
+
+/// ADR-098 决定 1/2: open one module unit — the header's requires,
+/// reexports, shadow and prelude mask install into a fresh module env
+/// (child of the prelude tier, never of the requiring scope) BEFORE the
+/// body runs. Returns the module env and the export surface the close
+/// must publish.
+pub(crate) fn open_module(
     engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    let name_text = match &args[0] {
-        Sexp::Symbol(s, _) => s.clone(),
-        _ => return Err(EvalError::invalid_form("module requires a name")),
-    };
-    let module_name = crate::module::module_path_segments(&name_text);
-    let module_env = Gc::new(Env::new(Some(env.clone())));
-
-    // The module is marked defining BEFORE its header requires run
-    // (R-MOD-13 循环): a header require of this name — direct, or
-    // through the A→B→A chain — hits the typed circular error instead
-    // of re-entering the loader and recursing to a stack overflow.
-    // A failed install ends the definition so a retry starts clean.
-    engine.begin_module_definition(&module_name)?;
-
+    module_name: &[String],
+    header: &crate::module::ModuleHeader,
+) -> Result<(Gc<Env>, Vec<String>), EvalError> {
+    let module_env = Gc::new(Env::new(Some(prelude_env(engine))));
+    // The module is marked defining BEFORE its header requires run: a
+    // header require of this name — direct or through a cycle — hits
+    // the typed circular error instead of recursing through the loader.
+    engine.begin_module_definition(module_name)?;
     let mut scope = crate::module::ModuleScope {
         module: Some(module_name.join(".")),
         ..Default::default()
     };
+    let mut reexported: Vec<String> = Vec::new();
     if let Err(error) = (|| -> Result<(), EvalError> {
         for spec in &header.requires {
             install_require_spec(spec, &mut scope, &module_env, engine)?;
         }
         scope.shadow.extend(header.shadow.iter().cloned());
         install_prelude_mask(header, &mut scope, engine)?;
-        module_env.set_module_scope(scope);
-        Ok(())
-    })() {
-        engine.end_module_definition(&module_name);
-        return Err(error);
-    }
-
-    let mut reexported: Vec<String> = Vec::new();
-    if let Err(error) = (|| -> Result<(), EvalError> {
         for reexport in &header.reexports {
             reexported.extend(install_reexport(&module_env, reexport, engine)?);
         }
+        module_env.set_module_scope(scope);
         Ok(())
     })() {
-        engine.end_module_definition(&module_name);
+        engine.end_module_definition(module_name);
         return Err(error);
     }
+    let mut exports = header.exports.clone();
+    for name in reexported {
+        if !exports.contains(&name) {
+            exports.push(name);
+        }
+    }
+    Ok((module_env, exports))
+}
 
+/// ADR-098: close one module unit — end the definition mark, validate
+/// the header's export surface against the module env's owned bindings,
+/// and register the module under its declared name. A validation
+/// failure publishes nothing and leaves no defining mark behind.
+pub(crate) fn close_module(
+    engine: &dyn EvalEngine,
+    module_name: &[String],
+    module_env: Gc<Env>,
+    exports: Vec<String>,
+    doc: Option<crate::doc::Doc>,
+    source: Option<crate::span::SourceId>,
+) -> Result<(), EvalError> {
+    engine.end_module_definition(module_name);
+    let module = crate::module::Module {
+        name: module_name.to_vec(),
+        env: module_env,
+        exports,
+        // The SourceId the SAME context registered for this unit — the
+        // original text a frozen image keeps for doc queries. Never a
+        // re-read, never a fresh registration.
+        source,
+        doc: std::cell::RefCell::new(doc),
+    };
+    module.validate_exports()?;
+    engine.register_module(module);
+    Ok(())
+}
+
+/// ADR-098 决定 1/2 (reference AST face): run one module unit — the
+/// header installs into a fresh module env before the body runs, the
+/// body forms are the sibling top-level forms after the header, and the
+/// module registers under its declared name with the header's export
+/// surface.
+pub(crate) fn run_module_unit(
+    engine: &dyn EvalEngine,
+    declaration: &crate::module::ModuleDeclaration,
+    body: &[Sexp],
+    doc: Option<crate::doc::Doc>,
+    source: Option<crate::span::SourceId>,
+) -> Result<Value, EvalError> {
+    let (module_env, exports) = open_module(engine, &declaration.segments, &declaration.header)?;
     engine.push_module_exports();
-    let body = &args[body_start..];
     let result = if body.is_empty() {
         Ok(TailResult::Value(Value::Nil))
     } else {
         eval_last_body(body, &module_env, false, engine)
     };
-    let declared = engine.take_module_exports();
-    engine.end_module_definition(&module_name);
-    let result = result?;
-
-    let mut all_exports = header.exports.clone();
-    for name in reexported {
-        if !all_exports.contains(&name) {
-            all_exports.push(name);
+    // The export accumulator stays empty by construction: a body-level
+    // `(export …)` is refused (ADR-098 决定 2), so the header's export
+    // surface is the module's only one.
+    let _declared = engine.take_module_exports();
+    let value = match result {
+        Ok(value) => value.into_value(),
+        Err(error) => {
+            engine.end_module_definition(&declaration.segments);
+            return Err(error);
         }
-    }
-    for name in declared {
-        if !all_exports.contains(&name) {
-            all_exports.push(name);
-        }
-    }
-
-    let module = crate::module::Module {
-        name: module_name,
-        env: module_env,
-        exports: all_exports,
-        source: None,
-        // ADR-080: the module record carries the module's documentation.
-        doc: std::cell::RefCell::new(doc.clone()),
     };
-    module.validate_exports()?;
-    engine.register_module(module);
-    Ok(result)
+    close_module(
+        engine,
+        &declaration.segments,
+        module_env,
+        exports,
+        doc,
+        source,
+    )?;
+    Ok(value)
 }
 
 /// Load (or find) a module by path segments, shared by the legacy and
@@ -607,308 +551,113 @@ pub(crate) fn install_reexport(
 
 // ── export ────────────────────────────────────────────────────────
 
-/// (export a b c) — declare exported symbols inside a module body.
-/// Appends to the export list of the module currently being defined
-/// (an inline `module` form, or a file being loaded by a module loader).
+/// ADR-098 决定 2: declarations live in the module header only. The
+/// `export` form is the retired body-level spelling — the header's
+/// `(export [names])` clause is the one export surface, and a source
+/// without a header is a script that exports nothing.
 pub fn do_export(
-    args: &[Sexp],
+    _args: &[Sexp],
     _env: &Gc<Env>,
-    engine: &dyn EvalEngine,
+    _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    // (export [a b]) / (export (a b)) — list or vector of names as sugar
-    if args.len() == 1 {
-        if let Sexp::List(list, _) | Sexp::Vector(list, _) = &args[0] {
-            for sym in list {
-                match sym {
-                    Sexp::Symbol(s, _) => engine.add_module_export(s.clone()),
-                    Sexp::Keyword(k, _) => engine.add_module_export(k.clone()),
-                    other => {
-                        return Err(EvalError::invalid_form(format!(
-                            "export symbols must be symbols or keywords, got {}",
-                            other.kind()
-                        )));
-                    }
-                }
-            }
-            return Ok(TailResult::Value(Value::Nil));
-        }
-    }
-    // (export a b c) — names as direct arguments
-    for arg in args {
-        match arg {
-            Sexp::Symbol(s, _) => engine.add_module_export(s.clone()),
-            Sexp::Keyword(k, _) => engine.add_module_export(k.clone()),
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "export symbols must be symbols or keywords, got {}",
-                    other.kind()
-                )));
-            }
-        }
-    }
-    Ok(TailResult::Value(Value::Nil))
+    Err(EvalError::invalid_form(
+        "export declarations belong in the module header, not in the module body (ADR-098)",
+    ))
+}
+
+/// ADR-098 决定 2: `reexport` is a header clause only. A bare
+/// `(reexport …)` form is the retired body-level spelling and is
+/// refused wherever it is evaluated.
+pub fn do_reexport(
+    _args: &[Sexp],
+    _env: &Gc<Env>,
+    _engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    Err(EvalError::invalid_form(
+        "reexport declarations belong in the module header, not in the module body (ADR-098)",
+    ))
 }
 
 // ── require ───────────────────────────────────────────────────────
 
-/// Normalize the head of a `require` argument list (ADR-024 细则 spec
-/// sugar): a (possibly quote-wrapped) list or vector first argument is a
-/// spec — `[mod :as a :refer [x]]` — spliced in place of the flat form.
-/// One `require` carries one spec; multiple modules use multiple
-/// requires.
-fn normalize_require_args(args: &[Sexp]) -> Result<Vec<Sexp>, EvalError> {
-    let mut out: Vec<Sexp> = Vec::new();
-    let mut rest: &[Sexp] = args;
-    if let Some(Sexp::List(items, _) | Sexp::Vector(items, _)) = args.first() {
-        let items = items.clone();
-        // `'[...]` reads as (quote [...]): unwrap the quote form; a bare
-        // list or vector is the spec itself.
-        let spec = match (items.front(), items.len()) {
-            (Some(Sexp::Symbol(q, _)), 2) if q == "quote" => match &items[1] {
-                Sexp::List(inner, _) | Sexp::Vector(inner, _) => inner.clone(),
-                other => {
-                    return Err(EvalError::invalid_form(format!(
-                        "require spec must be a list or vector, got {}",
-                        other.kind()
-                    )));
-                }
-            },
-            _ => items,
-        };
-        if spec.is_empty() {
-            return Err(EvalError::invalid_form("require spec needs a module name"));
-        }
-        // ADR-087 D4.3: a foreign module specifier node stays whole — it
-        // is the spec's module name, not sugar to splice. Its own
-        // options follow it unchanged.
-        if matches!(spec.front(), Some(Sexp::List(_, _))) {
-            out.push(spec[0].clone());
-            out.extend(spec.iter().skip(1).cloned());
-        } else {
-            out.extend(spec.iter().cloned());
-        }
-        rest = &args[1..];
-    }
-    out.extend(rest.iter().cloned());
-    Ok(out)
-}
-
-/// (require :module.name)
-/// (require :module.name :refer [sym1 sym2])
-/// (require :module.name :as alias)
-/// (require :module.name :as alias :refer [sym1 sym2])
-/// (require '[module.name :as alias :refer [sym1 sym2]]) — spec sugar
+/// ADR-098 决定 2: a require is one `[path :as alias :refer [names]]`
+/// spec — the declarative shape the module header and a script's top
+/// level share. The retired flat form (a bare keyword or dotted module
+/// name) is refused by name, never reinterpreted, and one require
+/// carries one spec: extra arguments are refused too.
 ///
-/// Loads a module and optionally imports symbols into the current env.
-/// :as creates an alias map in the current env for prefix access.
-/// :refer selectively imports named symbols into the current env.
-///
-/// R-MOD-13 v1 spec: `(require [pkg/util :as u :refer [f]])` — a
-/// colon-free `/`-path name — selects the declarative semantics: no
-/// bare name is imported without `:refer`, and qualified access through
-/// the module's own path or an alias is gated by this require.
-///
-/// Imports are conflict-checked (ADR-024 细则): installing a name that is
-/// already an owned binding here is a typed error, unless the existing
-/// binding is itself an import from the same module (idempotent refresh).
+/// The install rides the same `parse_require_spec` +
+/// `install_require_spec` seams the header uses, so `:as` is a scope
+/// prefix and no bare name lands without `:refer`.
 pub fn do_require(
     args: &[Sexp],
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    let args = normalize_require_args(args)?;
+    if !matches!(args.first(), Some(Sexp::List(_, _) | Sexp::Vector(_, _))) {
+        return Err(EvalError::invalid_form(
+            "require takes one [path :as alias :refer [names]] spec; the flat module-name form is retired (ADR-098)",
+        ));
+    }
+    if args.len() > 1 {
+        return Err(EvalError::invalid_form(
+            "require takes one [path :as alias :refer [names]] spec; \
+             extra arguments are refused (ADR-098)",
+        ));
+    }
+    let args = crate::module::normalize_require_args(args)?;
     if args.is_empty() {
         return Err(EvalError::invalid_form("require requires a module name"));
     }
-
-    // v1 declarative spec: a colon-free symbol head — a `/`-path, or a
-    // single segment (`[app :as m]`, ADR-087 D4). Both spellings select
-    // the declarative semantics: the same `parse_require_spec` and
-    // `install_require_spec` the module header rides, so `:as` is a
-    // scope prefix and no bare name lands without `:refer`. Legacy
-    // dotted and keyword heads keep the pre-v1 branch below.
-    if let Sexp::Symbol(path, _) = &args[0]
-        && (crate::module::is_v1_module_name(path)
-            || (!path.contains(':') && !path.contains('.') && !path.contains('/')))
-    {
-        let spec_form = Sexp::List(args.iter().cloned().collect(), None);
-        let spec = crate::module::parse_require_spec(&spec_form)?;
-        let mut scope = match env.module_scope() {
-            Some(existing) => existing.clone(),
-            None => crate::module::ModuleScope::default(),
-        };
-        install_require_spec(&spec, &mut scope, env, engine)?;
-        env.set_module_scope(scope);
-        return Ok(TailResult::Value(Value::Nil));
+    // ADR-098 决定 2: declarations live in the module header. A require
+    // under a module env's scope — `(do (require …))`, a function body,
+    // anywhere in a module body — is a declaration in the wrong place.
+    // A script's top-level require (a scope without a module) stays
+    // legal.
+    if in_module_body(env) {
+        return Err(EvalError::invalid_form(
+            "require declarations belong in the module header, not in the module body (ADR-098)",
+        ));
     }
-
     // ADR-087 D4.3/D6: a foreign module specifier (`#js"lodash-es"`) as
     // the spec head is a vendored foreign dependency. The host's armed
     // foreign loader owns the whole runtime path — lock identity,
     // artifact digest, launcher grant, engine — and the install keeps
     // the declarative shape: `:as` qualification only, nothing lands
-    // bare. Parsing and install ride the same seams a declarative
-    // header uses (`parse_require_spec` + `install_require_spec`).
-    if crate::module::foreign_spec_parts(&args[0]).is_some() {
-        let spec_form = Sexp::List(args.iter().cloned().collect(), None);
-        let spec = crate::module::parse_require_spec(&spec_form)?;
-        let mut scope = match env.module_scope() {
-            Some(existing) => existing.clone(),
-            None => crate::module::ModuleScope::default(),
-        };
-        install_require_spec(&spec, &mut scope, env, engine)?;
-        env.set_module_scope(scope);
-        return Ok(TailResult::Value(Value::Nil));
-    }
-
-    let module_name = match &args[0] {
-        Sexp::Keyword(s, _) | Sexp::Symbol(s, _) => crate::module::module_path_segments(s),
+    // bare.
+    let foreign = crate::module::foreign_spec_parts(&args[0]).is_some();
+    match &args[0] {
+        Sexp::Symbol(path, _) => crate::module::check_require_path_shape(path)?,
+        Sexp::Keyword(path, _) => {
+            return Err(EvalError::invalid_form(format!(
+                "require path :{path} is not a /-path; the keyword spelling is retired (ADR-098) — write it as app/util"
+            )));
+        }
+        _ if foreign => {}
         other => {
             return Err(EvalError::invalid_form(format!(
-                "require requires a module name (keyword or symbol), got {}",
+                "require requires a module path, got {}",
                 other.kind()
             )));
         }
+    }
+    let spec_form = Sexp::List(args.iter().cloned().collect(), None);
+    let spec = crate::module::parse_require_spec(&spec_form)?;
+    let mut scope = match env.module_scope() {
+        Some(existing) => existing.clone(),
+        None => crate::module::ModuleScope::default(),
     };
-    // ADR-024 细则循环政策: a module mid-definition is not loadable —
-    // this catches self-reference and definition-time cycles with a
-    // message that says what actually happened.
-    if engine.is_module_defining(&module_name) {
-        return Err(EvalError::custom(format!(
-            "circular require: module {} is still being defined",
-            module_name.join(".")
-        )));
-    }
-
-    // Parse :as and :refer
-    let mut alias: Option<String> = None;
-    let mut refer: Option<Vec<String>> = None;
-    let mut i = 1;
-    while i < args.len() {
-        match &args[i] {
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "as" || k == ":as" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(EvalError::invalid_form("require :as expects an alias name"));
-                }
-                alias = Some(match &args[i] {
-                    Sexp::Symbol(s, _) => s.clone(),
-                    other => {
-                        return Err(EvalError::invalid_form(format!(
-                            "require :as expects a symbol, got {}",
-                            other.kind()
-                        )));
-                    }
-                });
-                i += 1;
-            }
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "refer" || k == ":refer" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(EvalError::invalid_form(
-                        "require :refer expects a list of symbols",
-                    ));
-                }
-                let sym_list = match &args[i] {
-                    Sexp::List(list, _) | Sexp::Vector(list, _) => list,
-                    other => {
-                        return Err(EvalError::invalid_form(format!(
-                            "require :refer expects a list or vector, got {}",
-                            other.kind()
-                        )));
-                    }
-                };
-                let mut syms = Vec::new();
-                for sym in sym_list {
-                    match sym {
-                        Sexp::Keyword(s, _) => syms.push(s.clone()),
-                        Sexp::Symbol(s, _) => syms.push(s.clone()),
-                        _other => {
-                            return Err(EvalError::invalid_form(format!(
-                                "require :refer list items must be symbols or keywords"
-                            )));
-                        }
-                    }
-                }
-                refer = Some(syms);
-                i += 1;
-            }
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "require: unexpected argument {}, expected :as or :refer",
-                    other.kind()
-                )));
-            }
-        }
-    }
-
-    // Auto-load from disk if not already loaded
-    if !engine.is_module_loaded(&module_name) {
-        let name_str = module_name.join(".");
-        let result = engine.call_loader(&module_name, &name_str, engine.env());
-        match result {
-            None => {
-                return Err(EvalError::custom(format!(
-                    "no loader registered for modules and module not found: {name_str}"
-                )));
-            }
-            Some(Ok(module)) => {
-                engine.register_module(module);
-            }
-            Some(Err(e)) => return Err(e),
-        }
-    }
-
-    let module = engine.find_module(&module_name).ok_or_else(|| {
-        EvalError::custom(format!(
-            "module not found after load: {}",
-            module_name.join(".")
-        ))
-    })?;
-
-    // The ledger key is the module's display name: it appears in conflict
-    // errors and rides through image encode/restore (ADR-024 细则).
-    let source = module.display_name();
-    // A re-require of a module already imported into this env refreshes;
-    // names a local definition has taken over are skipped, not rewritten.
-    let re_import = env.is_required(&source);
-
-    // An empty export list exposes nothing, including explicit :refer.
-    let target_syms = refer.unwrap_or_else(|| module.exports.clone());
-    for name in &target_syms {
-        let function_slot = module.env.get_fn_owned(name).is_some();
-        let value = module.exported(name).ok_or_else(|| {
-            EvalError::custom(format!(
-                "module {} does not export owned binding {name}",
-                module.display_name()
-            ))
-        })?;
-        if function_slot {
-            let is_macro = is_hygienic_rules_macro(&value);
-            env.set_imported_fn(name.clone(), value.clone(), &source, re_import)?;
-            if is_macro {
-                install_defsite_deps(env, &value);
-            }
-        } else {
-            env.set_imported(name.clone(), value, &source, re_import)?;
-        }
-    }
-    if let Some(alias_name) = alias {
-        let mut map = im::HashMap::new();
-        for name in &module.exports {
-            let value = module.exported(name).ok_or_else(|| {
-                EvalError::custom(format!(
-                    "module {} does not export owned binding {name}",
-                    module.display_name()
-                ))
-            })?;
-            map.insert(Value::Keyword(name.clone()), value);
-        }
-        env.set_imported(alias_name, Value::Map(map), &source, re_import)?;
-    }
-    env.note_required(&source);
-
+    install_require_spec(&spec, &mut scope, env, engine)?;
+    env.set_module_scope(scope);
     Ok(TailResult::Value(Value::Nil))
+}
+
+/// Whether `env` sits inside a module body: the nearest module scope on
+/// the chain names a module (a script's require scope names none).
+fn in_module_body(env: &Gc<Env>) -> bool {
+    scope_owner(env)
+        .and_then(|owner| owner.module_scope().map(|scope| scope.module.is_some()))
+        .unwrap_or(false)
 }
 
 /// Resolve a `ns/name` symbol against loaded modules, used as a fallback
@@ -1045,9 +794,17 @@ fn resolve_qualified_scoped(
     if ns.is_empty() || name.is_empty() {
         return None;
     }
-    let module_path = owner
-        .module_scope()
-        .and_then(|scope| scope.allow(ns).map(str::to_string));
+    let module_path = owner.module_scope().and_then(|scope| {
+        // A module always names its own exports through its own path
+        // (R-MOD-13): the wrapped `(module zio/io …)` file's macros
+        // expand to `zio/io/open-file` inside that same module, where
+        // no require registered the prefix.
+        scope.allow(ns).map(str::to_string).or_else(|| {
+            let own = scope.module.as_deref()?;
+            (crate::module::module_path_segments(own) == crate::module::module_path_segments(ns))
+                .then(|| own.to_string())
+        })
+    });
     let path = module_path?;
     let segments = crate::module::module_path_segments(&path);
     let module = engine.find_module(&segments)?;

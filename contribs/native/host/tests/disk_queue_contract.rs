@@ -1,0 +1,621 @@
+//! The disk worker queue behind ADR-091 §3.3's asynchronous `FSOpen`:
+//! real files through the SAME authorized `IoHost` open boundary the
+//! synchronous bridge uses, with the ownership the ADR requires — the
+//! pool only carries pure requests and pure results.
+//!
+//! The VM-side half (park, wait table, late disposal) is the scheduler's
+//! contract and lives with it; this file proves the pool itself.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use zio_core::hostio::ScopedFsHost;
+use zio_core::io::{AsyncFsHost, HostOpenOutcome, IoHost, OpenMode, StdIoHost};
+use zio_host::disk::{DiskConfig, DiskQueue};
+
+/// Count requests that reach the authorized filesystem host.
+struct CountingHost {
+    inner: Arc<dyn IoHost>,
+    opened: AtomicUsize,
+}
+
+impl CountingHost {
+    fn new(inner: Arc<dyn IoHost>) -> Arc<Self> {
+        Arc::new(CountingHost {
+            inner,
+            opened: AtomicUsize::new(0),
+        })
+    }
+    fn unwrap_stream(
+        &self,
+        outcome: &HostOpenOutcome,
+        what: &str,
+    ) -> Arc<dyn zio_core::io::HostStream> {
+        match outcome {
+            HostOpenOutcome::Opened { stream, .. } => Arc::clone(stream),
+            HostOpenOutcome::Failed { class, message } => {
+                panic!("{what}: expected an opened stream, got {class}: {message}")
+            }
+        }
+    }
+}
+
+impl IoHost for CountingHost {
+    fn print(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.print(msg)
+    }
+    fn println(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.println(msg)
+    }
+    fn read_line(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_line()
+    }
+    fn current_dir(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.current_dir()
+    }
+    fn read_file(&self, path: &str) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.write_file(path, data)
+    }
+    fn file_exists(&self, path: &str) -> Result<bool, zio_core::error::EvalError> {
+        self.inner.file_exists(path)
+    }
+    fn open_file(
+        &self,
+        path: &str,
+        mode: OpenMode,
+    ) -> Result<Arc<dyn zio_core::io::HostStream>, zio_core::error::EvalError> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        self.inner.open_file(path, mode)
+    }
+}
+
+fn temp_root(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("zio-disk-queue-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("temp root");
+    root
+}
+
+#[test]
+fn queue_opens_through_the_authorized_boundary_and_reports_a_real_stream() {
+    let root = temp_root("normal");
+    std::fs::write(root.join("log.txt"), b"payload").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let counter = CountingHost::new(files.clone());
+    let queue = DiskQueue::new(counter.clone(), DiskConfig::default()).expect("queue");
+
+    queue
+        .submit_open(1, 7, "log.txt", OpenMode::Read)
+        .expect("submit");
+    assert!(queue.has_pending(1), "the submission is outstanding");
+    queue.wait(1, Duration::from_secs(5));
+
+    let completions = queue.poll(1);
+    assert_eq!(completions.len(), 1);
+    let (request, outcome) = &completions[0];
+    assert_eq!(*request, 7);
+    let stream = counter.unwrap_stream(outcome, "normal open");
+    assert_eq!(stream.read(8).expect("read"), b"payload".to_vec());
+    assert!(!queue.has_pending(1), "the polled request is finished");
+    assert_eq!(counter.opened.load(Ordering::SeqCst), 1);
+
+    // The completion carries the exact request path — the public
+    // `FileStream` records it without any VM-side request registry.
+    match outcome {
+        HostOpenOutcome::Opened { path, .. } => assert_eq!(path, "log.txt"),
+        HostOpenOutcome::Failed { .. } => panic!("the first open must succeed"),
+    }
+
+    // The SAME boundary the synchronous bridge uses: an outside path is
+    // refused by the authority, and the refusal crosses the thread as a
+    // typed class, not a panic.
+    queue
+        .submit_open(1, 8, "../escape.txt", OpenMode::Read)
+        .expect("submit");
+    queue.wait(1, Duration::from_secs(5));
+    let (_, outcome) = &queue.poll(1)[0];
+    match outcome {
+        HostOpenOutcome::Failed { class, .. } => {
+            assert!(
+                matches!(
+                    *class,
+                    "capability-denied" | "invalid-input" | "artifact-unavailable"
+                ),
+                "an outside path is refused typed, got {class}"
+            );
+        }
+        HostOpenOutcome::Opened { .. } => panic!("an outside path must not open"),
+    }
+    assert_eq!(counter.opened.load(Ordering::SeqCst), 2);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn queue_refuses_registration_when_bounded_and_reports_it_typed() {
+    let root = temp_root("bounded");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    // The single worker is busy on the FIRST open long enough for the
+    // test to fill the bounded channel deterministically; nothing is
+    // timing dependent beyond "250 ms is far longer than the
+    // submissions take".
+    let slow = Arc::new(SlowHost {
+        inner: files,
+        first_open_delay: Duration::from_millis(250),
+        first_open_gate: Mutex::new(None),
+        last_opened: Mutex::new(None),
+    });
+    let queue = DiskQueue::new(
+        slow,
+        DiskConfig {
+            workers: 1,
+            queue_depth: 1,
+            open_timeout: None,
+        },
+    )
+    .expect("queue");
+    // One worker is busy on the FIRST open for the whole submission
+    // burst, so the queue can hold at most `queue_depth` buffered
+    // requests plus the one in flight: submitting two more than that
+    // guarantees a SYNCHRONOUS refusal — exactly the contract the
+    // perform point needs to refuse without parking.
+    let attempts = 3; // queue_depth (1) + one in flight + one over
+    let mut accepted = 0usize;
+    let mut refused = 0usize;
+    for index in 0..attempts {
+        match queue.submit_open(1, index as u64 + 1, "a.txt", OpenMode::Read) {
+            Ok(()) => accepted += 1,
+            Err(error) => {
+                refused += 1;
+                assert!(
+                    error.to_string().starts_with("backend-failed"),
+                    "the refusal is typed, got: {error}"
+                );
+            }
+        }
+    }
+    // The burst over-fills the bounded queue, so at least one submission
+    // is refused SYNCHRONOUSLY — never queued unboundedly.
+    assert!(refused >= 1, "the over-capacity submission refuses");
+    assert_eq!(accepted + refused, attempts);
+    // A refused submission owns nothing; the accepted ones all finish.
+    let mut got = 0usize;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while got < accepted && std::time::Instant::now() < deadline {
+        queue.wait(1, Duration::from_millis(50));
+        got += queue.poll(1).len();
+    }
+    assert_eq!(got, accepted, "every accepted request finishes");
+    assert!(!queue.has_pending(1));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A host whose first open blocks briefly, so the test can fill the
+/// bounded channel while the worker is busy.
+struct SlowHost {
+    inner: Arc<dyn IoHost>,
+    first_open_delay: Duration,
+    first_open_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    last_opened: Mutex<Option<Arc<dyn zio_core::io::HostStream>>>,
+}
+
+impl IoHost for SlowHost {
+    fn print(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.print(msg)
+    }
+    fn println(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.println(msg)
+    }
+    fn read_line(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_line()
+    }
+    fn current_dir(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.current_dir()
+    }
+    fn read_file(&self, path: &str) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.write_file(path, data)
+    }
+    fn file_exists(&self, path: &str) -> Result<bool, zio_core::error::EvalError> {
+        self.inner.file_exists(path)
+    }
+    fn open_file(
+        &self,
+        path: &str,
+        mode: OpenMode,
+    ) -> Result<Arc<dyn zio_core::io::HostStream>, zio_core::error::EvalError> {
+        if let Some(gate) = self.first_open_gate.lock().unwrap().take() {
+            gate.recv_timeout(Duration::from_secs(5))
+                .expect("release open");
+        }
+        std::thread::sleep(self.first_open_delay);
+        let stream = self.inner.open_file(path, mode)?;
+        *self.last_opened.lock().unwrap() = Some(Arc::clone(&stream));
+        Ok(stream)
+    }
+}
+
+#[test]
+fn composed_script_host_still_serves_the_synchronous_face() {
+    // The launcher composes ScopedFsHost(StdIoHost, authority host); the
+    // async backend rides the same authorized host, so the synchronous
+    // face is untouched by installing the queue.
+    let root = temp_root("sync-face");
+    std::fs::write(root.join("x.txt"), b"sync").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let host = ScopedFsHost::new(Arc::new(StdIoHost), files.clone());
+    let stream = host.open_file("x.txt", OpenMode::Read).expect("sync open");
+    assert_eq!(stream.read(8).expect("read"), b"sync".to_vec());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn queue_expiry_closes_the_abandoned_stream_without_publishing_it() {
+    let root = temp_root("expiry");
+    std::fs::write(root.join("late.txt"), b"late").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let (release, gate) = std::sync::mpsc::sync_channel(1);
+    let slow = Arc::new(SlowHost {
+        inner: files,
+        first_open_delay: Duration::ZERO,
+        first_open_gate: Mutex::new(Some(gate)),
+        last_opened: Mutex::new(None),
+    });
+    let queue = DiskQueue::new(
+        slow.clone(),
+        DiskConfig {
+            workers: 1,
+            queue_depth: 4,
+            open_timeout: Some(Duration::from_millis(30)),
+        },
+    )
+    .expect("queue");
+    queue
+        .submit_open(1, 1, "late.txt", OpenMode::Read)
+        .expect("submit");
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        queue.poll_expired(1),
+        vec![1],
+        "the deadline is reported once"
+    );
+    assert_eq!(
+        queue.poll_expired(1).len(),
+        0,
+        "an expiry is never re-reported"
+    );
+    // The abandoned request no longer blocks the driver...
+    assert!(!queue.has_pending(1));
+    release.send(()).unwrap();
+    // The worker — seeing the request unclaimed after the expiry —
+    // closes the descriptor itself instead of publishing a result no
+    // pump will ever take.
+    // With one worker, the second request cannot finish before the late close.
+    queue
+        .submit_open(2, 2, "missing.txt", OpenMode::Read)
+        .unwrap();
+    queue.wait(2, Duration::from_secs(5));
+    assert_eq!(queue.poll(2).len(), 1);
+    assert!(
+        slow.last_opened
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_closed()
+    );
+    assert_eq!(
+        queue.poll(1).len(),
+        0,
+        "the late result was disposed, not published"
+    );
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn queue_teardown_joins_workers_and_refuses_further_work() {
+    let root = temp_root("teardown");
+    std::fs::write(root.join("t.txt"), b"teardown").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let queue = DiskQueue::new(files, DiskConfig::default()).expect("queue");
+    queue
+        .submit_open(1, 1, "t.txt", OpenMode::Read)
+        .expect("submit");
+    queue.wait(1, Duration::from_secs(5));
+    assert_eq!(queue.poll(1).len(), 1);
+    // Teardown joins every worker: when it returns, no pool thread is
+    // alive, and the queue refuses further work instead of pretending.
+    queue.shutdown();
+    let error = queue
+        .submit_open(1, 2, "t.txt", OpenMode::Read)
+        .err()
+        .expect("a torn-down queue refuses submissions");
+    assert!(error.to_string().starts_with("backend-failed"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+// ── The booking contract ────────────────────────────────────────────
+//
+// A request stays BOOKED from its submission until its completion is
+// CONSUMED. These tests pin the races a direct-source implementation
+// got wrong:
+//
+// - the worker removed the pending entry BEFORE it published the
+//   result, so a driver that drained the completions and then asked
+//   whether work was outstanding could see NEITHER and give up;
+// - a request whose descriptor was abandoned (expired, reconciled, or
+//   settled by a teardown) could leak.
+//
+// The gate makes every interleaving deterministic: the test decides
+// exactly when a worker's open proceeds.
+
+/// A gate the test opens to let the workers' opens proceed.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Gate {
+    /// Wait until the test opens the gate.
+    fn arrive(&self) {
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.cv.wait(open).unwrap();
+        }
+    }
+    /// Let every waiting open proceed.
+    fn release(&self) {
+        let mut open = self.open.lock().unwrap();
+        *open = true;
+        self.cv.notify_all();
+    }
+}
+
+/// A host whose every open waits at the gate, and which records the
+/// streams it opened so the test can assert they were closed.
+struct GatedHost {
+    inner: Arc<dyn IoHost>,
+    gate: Arc<Gate>,
+    opened: Mutex<Vec<Arc<dyn zio_core::io::HostStream>>>,
+}
+
+impl GatedHost {
+    fn new(inner: Arc<dyn IoHost>, gate: Arc<Gate>) -> Arc<Self> {
+        Arc::new(GatedHost {
+            inner,
+            gate,
+            opened: Mutex::new(Vec::new()),
+        })
+    }
+    /// Every stream this host opened, in order.
+    fn streams(&self) -> Vec<Arc<dyn zio_core::io::HostStream>> {
+        self.opened.lock().unwrap().clone()
+    }
+}
+
+impl IoHost for GatedHost {
+    fn print(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.print(msg)
+    }
+    fn println(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.println(msg)
+    }
+    fn read_line(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_line()
+    }
+    fn current_dir(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.current_dir()
+    }
+    fn read_file(&self, path: &str) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.write_file(path, data)
+    }
+    fn file_exists(&self, path: &str) -> Result<bool, zio_core::error::EvalError> {
+        self.inner.file_exists(path)
+    }
+    fn open_file(
+        &self,
+        path: &str,
+        mode: OpenMode,
+    ) -> Result<Arc<dyn zio_core::io::HostStream>, zio_core::error::EvalError> {
+        self.gate.arrive();
+        let stream = self.inner.open_file(path, mode)?;
+        self.opened.lock().unwrap().push(Arc::clone(&stream));
+        Ok(stream)
+    }
+}
+
+#[test]
+fn queue_keeps_a_request_booked_until_its_completion_is_consumed() {
+    // The liveness contract: a request stays booked from its
+    // submission until its completion is CONSUMED. A driver that
+    // drains the completions and then asks whether work is outstanding
+    // can therefore never see neither a request nor its result — the
+    // window the direct-source implementation lost.
+    let root = temp_root("booking");
+    std::fs::write(root.join("log.txt"), b"payload").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let gate = Arc::new(Gate::default());
+    let host = GatedHost::new(files, Arc::clone(&gate));
+    let queue = DiskQueue::new(
+        host,
+        DiskConfig {
+            workers: 1,
+            queue_depth: 4,
+            open_timeout: None,
+        },
+    )
+    .expect("queue");
+
+    queue
+        .submit_open(1, 7, "log.txt", OpenMode::Read)
+        .expect("submit");
+    // In flight: the request is booked and no result exists yet.
+    assert!(queue.has_pending(1), "the submitted request is booked");
+    assert!(
+        queue.poll(1).is_empty(),
+        "nothing is delivered before the open finishes"
+    );
+
+    gate.release();
+    queue.wait(1, Duration::from_secs(5));
+
+    // PUBLISHED: the result is visible, and the request is STILL
+    // booked — this is the invariant the old worker violated by
+    // removing the pending entry before it published.
+    assert!(
+        queue.has_pending(1),
+        "a published completion keeps its request booked until it is consumed"
+    );
+
+    // CONSUMED: the completion is taken and the request stops being
+    // booked, so it stops counting against the driver's block.
+    let completions = queue.poll(1);
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].0, 7);
+    assert!(
+        !queue.has_pending(1),
+        "a consumed request is not outstanding"
+    );
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn queue_discards_a_reconciled_completion_and_closes_its_descriptor() {
+    // A cancellation that never reached the backend drops the request:
+    // the completion that already landed is discarded and its
+    // descriptor closed OUTSIDE the lock, so nothing leaks.
+    let root = temp_root("reconcile");
+    std::fs::write(root.join("r.txt"), b"payload").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let gate = Arc::new(Gate::default());
+    let host = GatedHost::new(files, Arc::clone(&gate));
+    let queue = DiskQueue::new(
+        host.clone(),
+        DiskConfig {
+            workers: 1,
+            queue_depth: 4,
+            open_timeout: None,
+        },
+    )
+    .expect("queue");
+
+    queue
+        .submit_open(1, 7, "r.txt", OpenMode::Read)
+        .expect("submit");
+    gate.release();
+    queue.wait(1, Duration::from_secs(5));
+    assert!(queue.has_pending(1), "the completion is published");
+
+    // The wait is gone: the request is not live any more.
+    queue.reconcile(1, &[]);
+    assert!(
+        queue.poll(1).is_empty(),
+        "a reconciled completion is discarded, never delivered"
+    );
+    assert!(
+        !queue.has_pending(1),
+        "a reconciled request is not outstanding"
+    );
+    let streams = host.streams();
+    assert_eq!(streams.len(), 1, "the open really happened");
+    assert!(
+        streams[0].is_closed(),
+        "the abandoned descriptor is closed, not leaked"
+    );
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn queue_settles_every_accepted_request_when_the_pool_shuts_down() {
+    // A teardown must not orphan a wait: every request the pool
+    // ACCEPTED gets a terminal outcome, so the VM thread can resolve
+    // the wait it parked on.
+    let root = temp_root("shutdown-settle");
+    std::fs::write(root.join("t.txt"), b"payload").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let gate = Arc::new(Gate::default());
+    let host = GatedHost::new(files, Arc::clone(&gate));
+    let queue = DiskQueue::new(
+        host.clone(),
+        DiskConfig {
+            workers: 1,
+            queue_depth: 4,
+            open_timeout: None,
+        },
+    )
+    .expect("queue");
+
+    // Request 1 goes to the worker (it blocks at the gate); request 2
+    // stays buffered in the bounded channel.
+    queue
+        .submit_open(1, 1, "t.txt", OpenMode::Read)
+        .expect("submit");
+    queue
+        .submit_open(1, 2, "t.txt", OpenMode::Read)
+        .expect("submit");
+
+    // The teardown runs on its own thread: it closes the pool while the
+    // worker still holds request 1 at the gate, then joins the worker.
+    let teardown = {
+        let queue = Arc::clone(&queue);
+        std::thread::spawn(move || queue.shutdown())
+    };
+    // The closed-pool refusal is the proof that the teardown has set
+    // its flag: a submission into a torn-down pool never keeps a
+    // sender alive, so it is refused instead of being queued for a
+    // worker that will never run. A probe lands under a scratch owner,
+    // so it never touches the assertions below.
+    let mut attempt = 0u64;
+    loop {
+        attempt += 1;
+        match queue.submit_open(99, attempt, "t.txt", OpenMode::Read) {
+            Ok(()) => std::thread::sleep(Duration::from_millis(5)),
+            Err(error) if error.to_string().contains("not running") => break,
+            // The bounded queue can refuse the probe before the pool
+            // closes; retry until the teardown's refusal appears.
+            Err(_) => std::thread::yield_now(),
+        }
+    }
+    // Now the worker may finish: the pool is closed, so it disposes
+    // the request it holds instead of publishing it.
+    gate.release();
+    teardown.join().expect("teardown");
+
+    // Both accepted requests get a terminal outcome: the pool owes the
+    // VM thread one per request it accepted.
+    let completions = queue.poll(1);
+    let mut requests: Vec<u64> = completions.iter().map(|(request, _)| *request).collect();
+    requests.sort_unstable();
+    assert_eq!(requests, vec![1, 2], "every accepted request is settled");
+    for (_, outcome) in &completions {
+        match outcome {
+            HostOpenOutcome::Failed { class, .. } => assert_eq!(
+                *class, "backend-failed",
+                "a settled request is refused, typed"
+            ),
+            HostOpenOutcome::Opened { .. } => {
+                panic!("a request the pool closed must not deliver a stream")
+            }
+        }
+    }
+    assert!(
+        !queue.has_pending(1),
+        "a settled request stops counting against the driver's block"
+    );
+    // No descriptor leaks: every stream the pool opened was closed.
+    for stream in host.streams() {
+        assert!(stream.is_closed(), "no descriptor may leak past a teardown");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}

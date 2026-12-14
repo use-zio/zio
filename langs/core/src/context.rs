@@ -71,6 +71,29 @@ pub trait EvalRuntime {
         &DEFAULT_STD_IO
     }
 
+    /// ADR-091 §3.3: the host's asynchronous FS backend, when the
+    /// launcher installed one. `None` keeps the synchronous root-handler
+    /// face — WASI, the browser and plain script runs never park on IO.
+    fn async_fs(&self) -> Option<Arc<dyn crate::io::AsyncFsHost>> {
+        None
+    }
+
+    fn async_net(&self) -> Option<Arc<dyn crate::io::AsyncNetHost>> {
+        None
+    }
+
+    /// ADR-091 §3.3 / ADR-092 L0: the host's asynchronous process
+    /// backend, when the launcher installed one. `None` keeps the
+    /// synchronous root-handler face, which refuses typed when the
+    /// launcher granted no process capability.
+    fn async_proc(&self) -> Option<Arc<dyn crate::io::AsyncProcHost>> {
+        None
+    }
+
+    fn io_wake(&self) -> Option<Arc<crate::io::IoWake>> {
+        None
+    }
+
     /// This runtime's execution observation port, so a special form can
     /// report the branch it took without knowing what kind of runtime it
     /// is running in. Inert when no observer is attached.
@@ -224,6 +247,35 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     /// typed unhandled-effect refusal stands.
     fn assemble_root_io_handler(&self, _op: &Value) -> Result<Option<Value>, EvalError> {
         Ok(None)
+    }
+
+    /// ADR-091 §3.2: the private zero-slot handle class an asynchronous
+    /// completion mints its capability value from, assembled once per
+    /// context. `None` (the default) refuses the parked open: a host
+    /// without a context-owned registry has no handle face.
+    fn ensure_host_stream_class(&self) -> Result<Option<Value>, EvalError> {
+        Ok(None)
+    }
+
+    /// The grants this engine actually holds, for capability-gated
+    /// bindings called through `&dyn EvalEngine` (the CFFI call-site
+    /// gate). Default `false` keeps every other engine fail-closed.
+    fn has_capability(&self, _capability: Capability) -> bool {
+        false
+    }
+
+    /// ADR-091 §3.3: whether the installed root IO handler is the DEFAULT
+    /// substrate assembly — the only lane the asynchronous FSOpen fast
+    /// path may take over. Default `false` keeps every other engine on
+    /// the synchronous consult.
+    fn root_io_handler_trusted(&self) -> bool {
+        false
+    }
+
+    /// ADR-091 §3.3: whether the default root IO assembly already failed.
+    /// The asynchronous lane never bypasses a cached failure.
+    fn root_io_assembly_failed(&self) -> bool {
+        false
     }
 
     /// Whether an armed pause request is due for capture right now
@@ -395,6 +447,14 @@ pub struct ForeignRequireQuery {
 /// Type for the injectable foreign-module require loader (ADR-087 D4.3).
 pub type ForeignModuleLoader = dyn Fn(&ForeignRequireQuery) -> Result<Module, EvalError>;
 
+/// The shared foreign-loader slot (ADR-087 D4.3/D6): a host arms it
+/// explicitly, and every module load the host's profile performs shares
+/// the SAME slot, so a loader armed after the context exists is visible
+/// to a module load's header require. An unarmed slot stays unarmed — a
+/// foreign require without a grant refuses by name.
+pub(crate) type ForeignLoaderSlot =
+    std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<ForeignModuleLoader>>>>;
+
 /// Type for the injectable package-aware require loader (ADR-087 D4).
 pub type PathModuleLoader = dyn Fn(&PathRequireQuery) -> Result<Module, EvalError>;
 
@@ -424,7 +484,7 @@ pub struct EvalContext {
     pub loader: std::cell::RefCell<Option<Box<ModuleLoader>>>,
     /// Foreign-module loader (foreign syntax DSL requires); installed by
     /// the host, consulted when the path loader has no binding.
-    pub foreign_loader: std::cell::RefCell<Option<Box<ForeignModuleLoader>>>,
+    pub foreign_loader: ForeignLoaderSlot,
     /// Package-aware require loader (ADR-087 D4/D5); installed only by
     /// an assembly that built a package graph. Absent keeps the legacy
     /// name-based loader and its refusals of relative/self paths.
@@ -519,11 +579,31 @@ pub struct EvalContext {
     /// FS/stream `perform` refuses with the typed unhandled-effect
     /// error — no implicit backend.
     root_io_handler: std::cell::RefCell<Option<Value>>,
+    /// ADR-091 §3.3: whether the installed root IO handler is the DEFAULT
+    /// substrate assembly. `install_root_io_handler` (the lazy-once
+    /// default) stamps true; the public `set_root_io_handler` — a host's
+    /// own handler choice — stamps false. The asynchronous FSOpen lane
+    /// is the default substrate's fast path and never bypasses a host's
+    /// own handler.
+    root_io_handler_is_default: std::cell::Cell<bool>,
     /// ADR-091 §3.1 lazy-once assembly: a REAL failure of the one
     /// assembly attempt, cached so later unmatched IO ops re-raise the
     /// same error instead of re-running an expensive broken load.
     /// `Ok(None)` outcomes never latch.
     root_io_failure: std::cell::RefCell<Option<EvalError>>,
+    /// ADR-091 §3.3: the host's asynchronous FS backend, when the
+    /// launcher installed one. `None` keeps the synchronous root-handler
+    /// face (WASI, the browser, plain script runs).
+    async_fs: std::cell::RefCell<Option<Arc<dyn crate::io::AsyncFsHost>>>,
+    async_net: std::cell::RefCell<Option<Arc<dyn crate::io::AsyncNetHost>>>,
+    async_proc: std::cell::RefCell<Option<Arc<dyn crate::io::AsyncProcHost>>>,
+    pub(crate) io_wake: std::cell::RefCell<Option<Arc<crate::io::IoWake>>>,
+    /// ADR-091 §3.2: the private zero-slot handle class the parked
+    /// completion mints from. Assembled lazily, once per context, from
+    /// the same source the root handler's private env uses — both faces
+    /// mint the same kind of capability value, and registry membership
+    /// behind the minted identity (not the class) stays the authority.
+    host_stream_class: std::cell::RefCell<Option<Value>>,
     /// ADR-090 §2.1 模块默认装配: host-installed default tag handlers
     /// for raw foreign blocks, keyed by tag. Written only through the
     /// host-only [`EvalContext::set_tag_default`] — never from a native
@@ -551,7 +631,7 @@ impl EvalContext {
             path_loader: std::cell::RefCell::new(None),
             root_resolver: std::cell::RefCell::new(None),
             root_io_failure: std::cell::RefCell::new(None),
-            foreign_loader: std::cell::RefCell::new(None),
+            foreign_loader: std::rc::Rc::new(std::cell::RefCell::new(None)),
             module_file: std::cell::Cell::new(false),
             dev_module_reload: std::cell::Cell::new(false),
             io,
@@ -567,6 +647,12 @@ impl EvalContext {
             current_package: std::cell::RefCell::new(None),
             capabilities: std::cell::RefCell::new(CapabilitySet::empty()),
             root_io_handler: std::cell::RefCell::new(None),
+            async_fs: std::cell::RefCell::new(None),
+            async_net: std::cell::RefCell::new(None),
+            async_proc: std::cell::RefCell::new(None),
+            io_wake: std::cell::RefCell::new(None),
+            root_io_handler_is_default: std::cell::Cell::new(false),
+            host_stream_class: std::cell::RefCell::new(None),
             host_streams: std::cell::RefCell::new(std::collections::HashMap::new()),
             tag_defaults: std::cell::RefCell::new(std::collections::BTreeMap::new()),
         }
@@ -613,12 +699,36 @@ impl EvalContext {
     /// substrate through `perform` only.
     pub fn set_root_io_handler(&self, handler: Value) {
         *self.root_io_handler.borrow_mut() = Some(handler);
+        // A host's own handler choice is never the default assembly: the
+        // asynchronous FSOpen lane keeps its synchronous consult.
+        self.root_io_handler_is_default.set(false);
     }
 
     /// The installed root IO handler, if any (ADR-091 §3.1). Read by
     /// the effect dispatch's no-clause fallback.
     pub fn root_io_handler(&self) -> Option<Value> {
         self.root_io_handler.borrow().clone()
+    }
+
+    /// ADR-091 §3.3: install the root IO handler as the DEFAULT
+    /// substrate assembly (the asynchronous FSOpen lane may take over
+    /// its FSOpen face). Only `hostio::install_root_io_handler` calls
+    /// this.
+    pub(crate) fn install_default_root_io_handler(&self, handler: Value) {
+        self.set_root_io_handler(handler);
+        self.root_io_handler_is_default.set(true);
+    }
+
+    /// Whether the installed root IO handler is the default assembly.
+    pub fn root_io_handler_trusted(&self) -> bool {
+        self.root_io_handler_is_default.get()
+    }
+
+    /// ADR-091 §3.3: whether the one default assembly attempt already
+    /// failed. The asynchronous FSOpen lane never bypasses a cached
+    /// failure — the consult re-raises it for a real IO op.
+    pub fn root_io_assembly_failed(&self) -> bool {
+        self.root_io_failure().is_some()
     }
     /// ADR-091 §3.1 lazy-once assembly: cache a REAL assembly failure.
     /// Only `hostio::ensure_root_io_handler` writes this.
@@ -652,6 +762,81 @@ impl EvalContext {
         self.host_streams.borrow_mut().remove(&identity)
     }
 
+    /// ADR-091 §3.3: install the host's asynchronous FS backend. Only
+    /// the launcher's host assembly calls this. The backend performs the
+    /// SAME `IoHost::open_file` boundary, so installing it widens no
+    /// authority — it only moves where the blocking call runs.
+    pub fn set_async_fs(&self, backend: Arc<dyn crate::io::AsyncFsHost>) {
+        *self.async_fs.borrow_mut() = Some(backend);
+        self.share_io_wake();
+    }
+
+    /// The installed asynchronous FS backend, if any.
+    pub fn async_fs_backend(&self) -> Option<Arc<dyn crate::io::AsyncFsHost>> {
+        self.async_fs.borrow().clone()
+    }
+
+    /// Install the TCP backend selected by the launcher before evaluation.
+    pub fn set_async_net(&self, backend: Arc<dyn crate::io::AsyncNetHost>) {
+        *self.async_net.borrow_mut() = Some(backend);
+        self.share_io_wake();
+    }
+
+    pub(crate) fn async_net_backend(&self) -> Option<Arc<dyn crate::io::AsyncNetHost>> {
+        self.async_net.borrow().clone()
+    }
+
+    /// Install the process backend selected by the launcher before
+    /// evaluation. It spawns only through the same authorized jail
+    /// boundary, so installing it widens no authority.
+    pub fn set_async_proc(&self, backend: Arc<dyn crate::io::AsyncProcHost>) {
+        *self.async_proc.borrow_mut() = Some(backend);
+        self.share_io_wake();
+    }
+
+    pub(crate) fn async_proc_backend(&self) -> Option<Arc<dyn crate::io::AsyncProcHost>> {
+        self.async_proc.borrow().clone()
+    }
+
+    /// One wake handle shared by every installed backend, so the
+    /// scheduler sleeps on a single signal. With fewer than two
+    /// backends the single backend's own `wait` is already a deadline
+    /// bound, and its behavior is unchanged.
+    fn share_io_wake(&self) {
+        let fs = self.async_fs.borrow();
+        let net = self.async_net.borrow();
+        let proc = self.async_proc.borrow();
+        let count = fs.is_some() as u8 + net.is_some() as u8 + proc.is_some() as u8;
+        let shared = (count >= 2).then(|| Arc::new(crate::io::IoWake::default()));
+        let shared = shared.filter(|wake| {
+            fs.as_ref().is_none_or(|b| b.set_wake(Arc::clone(wake)))
+                && net.as_ref().is_none_or(|b| b.set_wake(Arc::clone(wake)))
+                && proc.as_ref().is_none_or(|b| b.set_wake(Arc::clone(wake)))
+        });
+        *self.io_wake.borrow_mut() = shared;
+    }
+
+    /// ADR-091 §3.2: the private handle class, assembled once per
+    /// context from `hostio::ROOT_IO_HANDLER_CLASS`. The bridge's
+    /// synchronous open and the parked completion mint from the same
+    /// class; the registry membership behind the minted identity is the
+    /// capability, never the class.
+    pub fn ensure_host_stream_class(&self) -> Result<Option<Value>, EvalError> {
+        if let Some(class) = self.host_stream_class.borrow().clone() {
+            return Ok(Some(class));
+        }
+        let env = Gc::new(Env::new(Some(self.env.clone())));
+        let module = crate::bytecode::compile_source(
+            self,
+            "zio-host-stream-class",
+            crate::hostio::ROOT_IO_HANDLER_CLASS,
+        )?;
+        crate::vm::loader::execute_module_in(self, &module, &env)?;
+        let class = env.get("zio--host-stream");
+        self.host_stream_class.borrow_mut().clone_from(&class);
+        Ok(class)
+    }
+
     pub fn with_io(env: Gc<Env>, io: Arc<dyn crate::io::IoHost>) -> Self {
         Self::build(env, io, Arc::new(crate::span::SourceMap::new()))
     }
@@ -667,7 +852,7 @@ impl EvalContext {
     /// host that owns the vendored foreign runtime calls this; without
     /// it every foreign require refuses by name.
     pub fn set_foreign_loader(&self, loader: Box<ForeignModuleLoader>) {
-        *self.foreign_loader.borrow_mut() = Some(loader);
+        *self.foreign_loader.borrow_mut() = Some(std::rc::Rc::from(loader));
     }
 
     /// Whether a package graph is assembled for this context.

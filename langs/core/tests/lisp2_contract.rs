@@ -1,8 +1,10 @@
 //! 0.4 B2 Lisp-2 contract (ADR-044), narrowed by ADR-087 Phase 1.
 //!
 //! Dual namespaces: call heads and `#'` resolve ONLY in function slots
-//! (lexical chain, then the engine root). defn and defun both bind the
-//! function slot; values cross namespaces only through `#'` + funcall.
+//! (lexical chain, then the engine root). `defun` binds the function
+//! slot; the retired `defn`/`lambda`/`funcall` heads are rejected, never
+//! reinterpreted (ADR-096 S2/S4). Values cross namespaces only through
+//! `#'` + `call`.
 //! Pinned on BOTH authoritative faces: the Rust special-form evaluator
 //! (`bootstrap::eval_source`) and the VM (`Session::eval`, the ADR-021
 //! script authority).
@@ -10,14 +12,14 @@
 //! Matrix:
 //! 1. defun names: a lexical variable binding does NOT shadow the head
 //!    position (Lisp-2 property).
-//! 2. defn names: function-slot bindings like defun — head calls survive
-//!    let shadowing; bare value reads are the typed rejection.
-//! 3. `#'x` / `(function x)`: function-slot read only. `#'(lambda ...)`
-//!    is a lambda value; a value-only name is a typed rejection.
+//! 2. `(defn …)`: the retired alias is a typed rejection on both faces,
+//!    never a silent defun.
+//! 3. `#'x` / `(function x)`: function-slot read only. `#'(fn …)`
+//!    is an anonymous-function value; a value-only name is a typed
+//!    rejection.
 //! 4. Bare value reference of a defun name is a typed rejection with a
 //!    `#'` hint, symbol-not-found category (catchable).
-//! 5. `funcall` calls function values; `function?` discriminates.
-//! 6. defun × call-cc in argument position (P1 blind-spot lesson).
+//! 5. `call` calls function values; `function?` discriminates.
 //! 7. defmacro expands on both faces (macros live in the function slot).
 //! 8. defgeneric heads dispatch (the GF object is registered in the
 //!    function slot by defgeneric).
@@ -50,8 +52,8 @@ fn vm_eval(name: &str, src: &str) -> Result<Value, String> {
 #[test]
 fn defun_head_survives_lexical_value_shadowing_on_both_faces() {
     let src = "
-(defun f [x] (+ x 1))
-(let [f 42] (list (f 1) f))";
+(defun f (x) (+ x 1))
+(let ((f 42)) (list (f 1) f))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-shadow", src)),
         ("vm", vm_eval("l2", src)),
@@ -70,7 +72,7 @@ fn defun_head_resolves_from_global_slot_across_forms() {
     // goes through the VM's global slot path (fresh Session per eval).
     // One source, two top-level forms: the defun lands in form 1, the
     // call in form 2 (Session::eval is per-block fresh, WP-07 细则).
-    let r = session().eval("cross-form", "(defun add2 [x] (+ x 2))\n(add2 5)");
+    let r = session().eval("cross-form", "(defun add2 (x) (+ x 2))\n(add2 5)");
     assert!(r.error.is_none(), "cross-form: {:?}", r.error);
     let value = r.value.expect("value");
     assert!(format!("{value:?}").contains("7"), "{value:?}");
@@ -87,7 +89,7 @@ fn defun_value_position_is_a_typed_rejection_with_hint() {
     // three-form binding works.
     let bootstrap_value = bootstrap_eval(
         "l2-hint",
-        "(defun g [x] x)\n(try (map g [1 2 3]) (catch symbol-not-found e (get e :message)))",
+        "(defun g (x) x)\n(try (map g [1 2 3]) (catch symbol-not-found e (get e :message)))",
     )
     .unwrap_or_else(|e| panic!("bootstrap: {e}"));
     let bootstrap_text = format!("{bootstrap_value}");
@@ -97,7 +99,7 @@ fn defun_value_position_is_a_typed_rejection_with_hint() {
     );
     let vm_value = vm_eval(
         "l2-hint",
-        "(defun g [x] x)\n(try (map g [1 2 3]) (catch any \"hint-marker\"))",
+        "(defun g (x) x)\n(try (map g [1 2 3]) (catch any \"hint-marker\"))",
     )
     .unwrap_or_else(|e| panic!("vm: {e}"));
     assert!(
@@ -106,46 +108,58 @@ fn defun_value_position_is_a_typed_rejection_with_hint() {
     );
 }
 
-// ── 2. defn: a function-slot binding like defun ─────────────────────────
+// ── 2. defn / lambda: retired aliases are rejected, not reinterpreted ───
 
 #[test]
-fn defn_head_survives_lexical_value_shadowing_on_both_faces() {
-    let src = "(defn f [x] (+ x 1))\n(let [f 42] (f 1))";
+fn retired_defn_head_is_a_typed_rejection_on_both_faces() {
+    // ADR-096 S2: defn leaves the core surface — no alias, no Shape
+    // fallback. An old `(defn …)` form must fail as an unknown head,
+    // never quietly run as defun.
+    let src = "(defn f (x) (+ x 1))";
     for (face, result) in [
-        ("bootstrap", bootstrap_eval("l1-shadow", src)),
+        ("bootstrap", bootstrap_eval("l1-defn", src)),
         ("vm", vm_eval("l2", src)),
     ] {
-        let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
+        let error = match result {
+            Ok(value) => panic!("{face}: retired defn must be rejected, got {value:?}"),
+            Err(error) => error,
+        };
         assert!(
-            format!("{value:?}").contains("2"),
-            "{face}: defn head must call through the function slot: {value:?}"
+            error.contains("defn") || error.to_lowercase().contains("not found"),
+            "{face}: {error}"
         );
     }
 }
 
 #[test]
-fn defn_names_pass_as_function_values() {
-    let src = "
-(defn inc [x] (+ x 1))
-(map #'inc [1 2 3])";
+fn retired_lambda_head_is_a_typed_rejection_on_both_faces() {
+    // ADR-096 S1/S2: fn is the only anonymous function form.
+    let src = "((lambda (x) (+ x 1)) 41)";
     for (face, result) in [
-        ("bootstrap", bootstrap_eval("l1-hof", src)),
+        ("bootstrap", bootstrap_eval("l1-lambda", src)),
         ("vm", vm_eval("l2", src)),
     ] {
-        let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
-        assert!(format!("{value:?}").contains("2"), "{face}: {value:?}");
+        let error = match result {
+            Ok(value) => panic!("{face}: retired lambda must be rejected, got {value:?}"),
+            Err(error) => error,
+        };
+        // The retired anonymous spelling is refused as a compound call
+        // head: the message names the one syntactic head, `(fn …)`.
+        assert!(
+            error.contains("call head") || error.to_lowercase().contains("not found"),
+            "{face}: {error}"
+        );
     }
 }
 
 // ── 3. #' / (function x) ────────────────────────────────────────────────
 
 #[test]
-fn function_form_reads_defn_and_defun_from_function_slots() {
+fn function_form_reads_defun_from_the_function_slot() {
     // Both names resolve through function slots only.
     let src = "
-(defun d [x] (* x 10))
-(defn n [x] (+ x 1))
-(list (map #'d [1 2]) (map (function n) [1 2]))";
+(defun d (x) (* x 10))
+(list (map #'d [1 2]) (map (function d) [1 2]))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-fnref", src)),
         ("vm", vm_eval("l2", src)),
@@ -157,8 +171,8 @@ fn function_form_reads_defn_and_defun_from_function_slots() {
 }
 
 #[test]
-fn function_of_lambda_is_a_lambda_value() {
-    let src = "(map #'(fn [x] (* x x)) [1 2 3])";
+fn function_of_fn_is_an_anonymous_function_value() {
+    let src = "(map #'(fn (x) (* x x)) [1 2 3])";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-lambda", src)),
         ("vm", vm_eval("l2", src)),
@@ -193,13 +207,13 @@ fn function_of_undefined_name_is_a_typed_rejection() {
     );
 }
 
-// ── 4. funcall / function? ──────────────────────────────────────────────
+// ── 4. call / function? ─────────────────────────────────────────────────
 
 #[test]
-fn funcall_calls_function_values() {
+fn call_calls_function_values() {
     let src = "
-(defun mul [x y] (* x y))
-(funcall #'mul 3 4)";
+(defun mul (x y) (* x y))
+(call #'mul 3 4)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-funcall", src)),
         ("vm", vm_eval("l2", src)),
@@ -230,8 +244,8 @@ fn function_predicate_discriminates() {
 #[test]
 fn defun_works_in_argument_and_initializer_positions() {
     let src = "
-(defun twice [x] (* 2 x))
-(list (+ 100 (twice 5)) (let [v (twice 3)] v))";
+(defun twice (x) (* 2 x))
+(list (+ 100 (twice 5)) (let ((v (twice 3))) v))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-positions", src)),
         ("vm", vm_eval("l2", src)),
@@ -276,18 +290,18 @@ fn defun_head_call_inside_dynamic_wind() {
     // Head call inside a wind extent (P1 blind-spot lesson: the extent
     // body is a compiled function whose head goes through the global-fn
     // slot). dynamic-wind is VM-only by design (S-1).
-    let src = "(defun w [x] (+ x 100))\n(dynamic-wind (fn [] nil) (fn [] (w 1)) (fn [] nil))";
+    let src = "(defun w (x) (+ x 100))\n(dynamic-wind (fn () nil) (fn () (w 1)) (fn () nil))";
     let value = vm_eval("l2-wind", src).unwrap_or_else(|e| panic!("vm: {e}"));
     assert!(format!("{value:?}").contains("101"), "{value:?}");
 }
 
-// ── 9. head resolution: defun beats defn on the same name ──────────────
+// ── 9. head resolution: a later defun replaces the earlier one ─────────
 
 #[test]
-fn defun_shadows_defn_in_head_position() {
+fn defun_redefinition_replaces_the_head() {
     let src = "
-(defn f [x] :defn)
-(defun f [x] :defun)
+(defun f (x) :first)
+(defun f (x) :second)
 (list (f 0) #'f)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-beats", src)),
@@ -295,7 +309,7 @@ fn defun_shadows_defn_in_head_position() {
     ] {
         let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
         let text = format!("{value:?}");
-        assert!(text.contains("defun"), "{face}: {text}");
+        assert!(text.contains("second"), "{face}: {text}");
     }
 }
 

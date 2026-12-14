@@ -4,11 +4,12 @@
 //! 一行 `#+ZIO_TEST:` 元数据（块头正上方，允许空行间隔；关键字大小写按 Org
 //! 约定不敏感）：
 //!
-//! - `#+ZIO_TEST: stdout [libs]` — 用新 `zio-cli -` 进程从 stdin 运行：退出 0、
+//! - `#+ZIO_TEST: stdout [libs]` — 用新 `zio -` 进程从 stdin 运行：退出 0、
 //!   stderr 为空（逐字节 `is_empty`）、stdout 与块后期望逐行严格相等（只统一
 //!   CRLF/行结尾，不 trim 其他空白）。可选且唯一的额外 token `libs` 让 runner
-//!   额外传 `--lib-dir <仓库>/libs`（绝对路径；repo 内文件模块如 std.cl 需要
-//!   它），其余授予一概不变（参数序固定 `--lib-dir <…> -`）。期望写在紧随的
+//!   额外传 `--lib-dir <仓库>/libs`（绝对路径；repo 内文件模块如 zio/shape/cl 需要
+//!   它）。
+//!   其余授予一概不变（参数序固定 `--lib-dir <…> -`）。期望写在紧随的
 //!   `#+RESULTS:` 之后，支持 `#+BEGIN_EXAMPLE`/`#+END_EXAMPLE`、Org `: ` 固定
 //!   宽度行与 `#+BEGIN_SRC text` 三种承载，也支持空结果（`#+RESULTS:` 之后
 //!   没有可识别的期望内容）。固定宽度行内：物理空行是结果里的空行，结尾的
@@ -37,8 +38,9 @@
 //!   目录下（cwd 之外），并行用例互不可见，结束后统一清理。子进程环境移除
 //!   全部 `ZIO_*`（含 ZIO_PATH），除 `libs` token 的 `--lib-dir <仓库>/libs`
 //!   外不传任何授权，语言根只追加这个空目录，没有仓库根授权。这只是工作区
-//!   隔离，不是安全沙箱。单用例挂死按 60s 墙钟上限 kill + wait 回收并判
-//!   失败。并发 worker 上限 4–8。
+//!   隔离，不是安全沙箱。单用例挂死按 180s 墙钟上限 kill + wait 回收并判
+//!   失败。并发 worker 上限 4–8。180s 覆盖 `--lib-dir` 下 `zio.io` 的冷
+//!   装载（当前约 50s，并发时更长）；真正的挂死仍会被回收。
 //! - 不实现 Babel 执行 / noweb / tangle 展开；普通源块的语言与标题保持原样。
 
 use std::collections::BTreeMap;
@@ -48,7 +50,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 单个用例的墙钟上限：挂死的块被 kill 并判失败，不拖死整个 worker。
-const PER_CASE_TIMEOUT: Duration = Duration::from_secs(60);
+/// 60s 曾把两个只 require `zio.proc`（连带 `zio.io`）的文档块误判为挂死：
+/// 冷装载本身已接近 50s，并发 worker 下会超过 60s。
+const PER_CASE_TIMEOUT: Duration = Duration::from_secs(180);
 
 // ── Org 行识别 ───────────────────────────────────────────────────────
 
@@ -527,7 +531,7 @@ fn run_case(case: &Case, case_scratch: &Path, libs_dir: &Path) -> Result<(), Str
     std::fs::create_dir_all(&work).map_err(|e| format!("建立用例 cwd 失败: {e}"))?;
 
     // 明确参数序：--lib-dir 在前，脚本 `-` 在后。
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zio"));
     if case.libs {
         command.arg("--lib-dir").arg(libs_dir);
     }
@@ -548,7 +552,7 @@ fn run_case(case: &Case, case_scratch: &Path, libs_dir: &Path) -> Result<(), Str
     command.env("RUST_MIN_STACK", "134217728");
     let mut child = command
         .spawn()
-        .map_err(|e| format!("spawn zio-cli 失败: {e}"))?;
+        .map_err(|e| format!("spawn zio 失败: {e}"))?;
     let deadline = Instant::now() + PER_CASE_TIMEOUT;
     let status = loop {
         match child.try_wait() {
@@ -565,7 +569,7 @@ fn run_case(case: &Case, case_scratch: &Path, libs_dir: &Path) -> Result<(), Str
                 // 收尾同样要回收：不留一个可能还在跑的子进程。
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("等待 zio-cli 失败: {e}"));
+                return Err(format!("等待 zio 失败: {e}"));
             }
         }
     };
@@ -646,7 +650,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
@@ -1180,7 +1184,7 @@ fn unterminated_target_block_is_diagnosed() {
     assert!(e.contains("没有闭合"), "{e}");
 }
 
-/// 进程级回归：run_case 对真实 zio-cli 的成功/失败/不符三条边界。
+/// 进程级回归：run_case 对真实 zio 的成功/失败/不符三条边界。
 #[test]
 fn runner_executes_cases_against_the_real_cli() {
     let scratch = unique_temp_dir("zio-org-syntax-runner").expect("建立唯一临时根");
@@ -1300,9 +1304,7 @@ fn case_file_writes_stay_inside_the_cases_own_work_dir() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
-/// libs token 端到端（ADR-087 §3 消费迁移）：真实仓库库根下声明
-/// `(shape cl)` 的模块经 zio/shape/cl Shape 面展开方言宏并产出确定
-/// stdout——原 `(require :std.cl)` 装载随 libs/std/cl.zio 退役。
+/// libs token 端到端：显式 Shape 声明从真实库根加载方言宏。
 #[test]
 fn libs_token_loads_shape_cl_module_from_repo() {
     let libs_dir = workspace_root().join("libs");
@@ -1316,11 +1318,11 @@ fn libs_token_loads_shape_cl_module_from_repo() {
     let case = Case {
         rel: "t.org".to_string(),
         line: 1,
-        // 显式 (export) + R-MOD-13 require :as 调用方：不依赖旧根环境直读
-        // 模块表。dolist 体保留真实 Shape 方言验收；其展开当前依赖
-        // M1 Phase 3 定义处卫生（ModuleShapeJoin/MacroScopeJoin 修复后
-        // 此例应产出 1/2/3 三行 stdout）。
-        source: "(module zio/demo (edition 1) (shape cl)\n  (export [demo])\n  (defn demo []\n    (dolist [x [1 2 3]] (println x))\n    nil))\n(require [zio/demo :as demo-mod])\n(demo-mod/demo)".to_string(),
+        // 脚本面显式 require Shape 模块：不依赖旧根环境直读模块表。
+        // dolist 体保留真实 Shape 方言验收；其展开当前依赖 M1 Phase 3
+        // 定义处卫生（ModuleShapeJoin/MacroScopeJoin 修复后此例应产出
+        // 1/2/3 三行 stdout）。文件头式 (shape cl) 模块由 core 合同覆盖。
+        source: "(require [zio/shape/cl :refer [dolist]])\n(defun demo ()\n  (dolist [x [1 2 3]] (println x))\n  nil)\n(demo)".to_string(),
         libs: true,
         expected: Expected::Stdout(vec!["1".to_string(), "2".to_string(), "3".to_string()]),
     };

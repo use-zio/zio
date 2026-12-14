@@ -1,40 +1,56 @@
 #+TITLE: Zio 语言手册
-#+DESCRIPTION: 面向学习与查阅 Zio 语言的完整手册：包含 Zio v0.1 全特性七章学习与参考文档集，以及当前基线可实跑的语法速查与语言参考。不要求读者了解 Rust、解释器或 VM 内部实现。
+#+DESCRIPTION: 面向学习与查阅 Zio 语言的完整手册：七章学习与参考、语法速查与语言参考。逐项区分当前基线可用与已采纳、尚未落地的目标设计（附 ADR），不把目标当作 v0.1 承诺。
 #+ORDER: 0
 
-这本手册面向学习与编写 Zio 程序的人，系统讲解词法与集合、彻底 Lisp-2 双槽、参数表与解构、统一控制流与代数效应、全 =/= 路径声明式模块与宏卫生、ZOS 对象与协议、跨语言 FFI 与 Capability 沙箱，以及单一 VM 运行形态与长期演进蓝图。不要求读者了解 Rust、解释器或 VM 的内部实现。
+这本手册面向学习与编写 Zio 程序的人，系统讲解词法与集合、彻底 Lisp-2 双槽、参数表与解构、统一控制流与代数效应、全 =/= 路径声明式模块与宏卫生、ZOS 对象与协议、跨语言 FFI 与 Capability 沙箱，以及单一 VM 运行形态与演进蓝图。不要求读者了解 Rust、解释器或 VM 的内部实现。
 
-Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数是一等值，命名空间采用彻底 Lisp-2，绑定使用词法作用域，控制流统一构筑在代数效应与可配置动态作用域之上。每章均明确区分 *【当前已实测可用】*（已由当前基线 CLI 逐块实跑验证）与 *【v0.1 目标预期设计】*（已冻结契约，待 M1 收口）。
+Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数是一等值，命名空间采用彻底 Lisp-2，绑定使用词法作用域，控制流统一构筑在代数效应与可配置动态作用域之上。默认写法跟随 Lisp 血统：调用是前缀列表，函数定义用 =defun=，匿名函数用 =fn=，绑定用 =let=/=let*=，条件用 =cond=；类型、类与协议名用 PascalCase（缩写全大写，如 =IOStream=、=HTTPRequest=、=JSONCodec=），函数、槽与关键字用全小写 kebab-case（=read-text=、=set-slot!=、=:scope=）。完整条款见[[../design/spec/01-notation.org#书写风格约定][规范 R-NOTA-16..24]]，速查见[[file:syntax-reference.org][语法速查 §1.1]]。
 
-* Zio v0.1 全特性学习与参考文档集
+* 状态标记
+
+每章用两个标记区分已落地与已采纳未落地，二者不混写：
+
+- *【当前基线】*：该写法在当前仓库基线上可运行，由对应合同测试钉住。代码块以 =#+ZIO_TEST:= 头声明验收方式（见下），是否通过以 Org 源块合同与计划台账的实际结果为准；本手册不发布「全部通过」的全量声明。
+- *【已采纳目标（未落地）】*：ADR 已采纳的语义裁决与实现方向，尚未在当前基线落地或只落地一部分，注明 ADR 编号。它*不是 v0.1 承诺*，也不表示今天可运行；落地进度与验收只写在[[../plan/current.md][当前里程碑]]里。
+
+标题或说明里出现的阶段编号（如 M1 Phase N）只作对照计划台账的线索，不代表本手册的进度承诺。
+
+目标与已落地能力按 ADR 分别记录：语言决策读[[file:../design/adrs.org][ADR 台账]]，稳定性与 edition 读[[../plan/roadmap.md][路线图 §1–2]]，实施进度读[[../plan/current.md][当前里程碑]]。手册本身不承担进度台账的职责。
+
+本轮语法面已按 ADR-096／097／098 一次性切换：=defun=／=fn=、=call=、=get=、两形态参数表、成对绑定、=[…]=／={…}=／=#(…)= 与 =#{Class …}= 构造、唯一文件头模块。旧拼写不再被读出，迁移表与边界见[[file:syntax-reference.org][语法速查 §12]]。
+
+* Zio 语言全章学习与参考
 
 | 章节 | 主题与核心内容 |
 |---|---|
 | [[file:01-lexical-values-collections.org][第 1 章：词法、基础值、数值塔与持久化集合]] | 词法与 =#= 分派、真值与空表、五层精确数值塔、List/Vector/Map/Set 保型操作 |
-| [[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] | 双槽零回退、=#'= 与 =funcall=/=apply=、=let=/=let*=、三形态参数表、解构与多值协议 |
+| [[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] | 双槽零回退、=#'= 与 =call=/=apply=、=let=/=let*=、参数表两形态（单参数表／多分支）、解构与多值协议 |
 | [[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]] | =loop=/=recur=、=handle=/=perform=/=resume=/=discard=、=Extent=/=Fluid=、=try/catch=、Condition/Restart 与屏障 |
-| [[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]] | 全 =/= 路径声明式模块头、=zio.lock= schema 2、=defsyntax= 卫生模式宏与 =defmacro= |
+| [[file:04-modules-packages-macros.org][第 4 章：/ 路径唯一文件头模块、包锁定与定义处卫生宏]] | 唯一文件头模块（ADR-098）、=zio.lock= schema 2、=defsyntax= 卫生模式宏与 =defmacro= |
 | [[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]] | =defclass=/C3 线性化、多参数泛型函数与方法组合、事务式 =update-class=、三相等谓词收敛 |
 | [[file:06-ffi-sandbox-shapes.org][第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层]] | =#js=/=#py=/=#c= 与 =.= 链式宏、CFFI Tier1、8 位 Capability 沙箱、四类预算、协作并发与 =(shape cl)= |
-| [[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图]] | 18 核心特殊形式与单一 VM、=.zioc=/=.zioge= 兼容门、三目标 CLI、=v1.0= 四大生态库与 =v2.0= 零 Rust 自举 |
+| [[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图]] | 当前单一 VM 运行形态、=.zioc=/=.zioge= 兼容门与三目标 CLI；ADR-087 的 18 核心特殊形式收敛目标与 =v1.0=/=v1.5=/=v2.0= 演进方向 |
 
 * 推荐学习路径
 
-1. *鸟瞰全貌（15 分钟）*：先读[[file:syntax-reference.org][语法速查]]的写法表，再读[[file:07-vm-artifacts-roadmap.org][第 7 章]]的 18 核心特殊形式与版本演进；冻结裁决见[[file:../design/adrs.org][ADR-087／ADR-088]]。
+1. *鸟瞰全貌（15 分钟）*：先读[[file:syntax-reference.org][语法速查]]的书写风格速览与写法表，再读[[file:07-vm-artifacts-roadmap.org][第 7 章]]的当前 VM 形态与演进方向；冻结裁决见[[file:../design/adrs.org][ADR-087／ADR-088]]。
 2. *上手写代码（第 1–2 章）*：依次阅读[[file:01-lexical-values-collections.org][第 1 章]]与[[file:02-lisp2-bindings-params.org][第 2 章]]，掌握数值塔、持久化集合、彻底 Lisp-2 双槽规则、参数表与解构，并可对着 CLI 逐块演练。
 3. *掌握核心特色（第 3–4 章）*：精读[[file:03-control-effects-errors.org][第 3 章]]与[[file:04-modules-packages-macros.org][第 4 章]]，理解 Zio 如何用代数效应（=handle=/=perform=/=Extent=/=Fluid=）统一异常、重启与资源清理，以及如何用 =defsyntax= 编写卫生语法抽象。
 4. *构建系统与互操作（第 5–6 章）*：阅读[[file:05-zos-objects-protocols.org][第 5 章]]与[[file:06-ffi-sandbox-shapes.org][第 6 章]]，掌握 ZOS 多参数分派、事务式类演进、外语模块 =#js=/=#py=/=#c= 与默认零权限的 Capability 沙箱。
-5. *打包交付与看清长线（第 7 章）*：阅读[[file:07-vm-artifacts-roadmap.org][第 7 章]]，熟悉 =.zioc= / =.zioge= 产物、三目标构建命令以及 =v1.0=（Notez 全栈生态）→ =v2.0=（零 Rust 完全自举）演进脉络。
+5. *打包交付与看清长线（第 7 章）*：阅读[[file:07-vm-artifacts-roadmap.org][第 7 章]]，熟悉 =.zioc= / =.zioge= 产物、三目标构建命令，以及 ADR-087 收敛目标与 =v1.0=→=v1.5=→=v2.0= 的演进脉络。
 
 * 既有参考与辅助读物
 
 | 文档 | 定位与用途 |
 |---|---|
-| [[file:syntax-reference.org][语法速查]] | 当前基线可逐块实跑的写法表、易混规则和一组独立程序，附预期 stdout |
+| [[file:syntax-reference.org][语法速查]] | 写程序时的语法入口：书写风格速览、写法表、易混规则和一组独立程序 |
 | [[file:language-reference.org][语言参考]] | 当前基线表达式、值、求值顺序、绑定、函数、宏、模块、对象与错误的详细参考 |
+| [[file:syntax-reference.org][迁移对照]] | 旧拼写到新语法的一对一迁移表与边界（ADR-096／097／098 一次性切换），见语法速查 §12 |
 | [[file:sicp-guide.org][SICP 导读与示例]] | 用 Zio 练习构造与解释计算机程序的进阶导读 |
 
-各章标记为「当前已实测可用」的 =zio= 代码块均为独立程序，块前的 =#+ZIO_TEST:= 头声明验收方式：=stdout= 由 CLI 新进程精确实跑断言；=stderr= 要求退出码 1 并含稳定诊断片段；=stdout libs= / =stderr libs= 额外传 =--lib-dir <仓库>/libs=，除此之外无任何授权。期望输出位于块后紧随的 =#+RESULTS:= 之后，支持 =#+BEGIN_EXAMPLE=、Org 固定宽度行（每行以 =: = 起头）与 =#+BEGIN_SRC text= 三种承载；=skip <planned|fragment|host|known-gap> <原因>= 表示不执行（目标态示例、不可独立运行，或有宿主边界）。每个用例都在空工作目录中独立运行，互不依赖。runner 语料范围为 =docs/book= 与 =apps/site/content= 下的 =.org= 文件；=design=、=spec= 等其他目录中的 zio 代码块不进入该合同，其可用性以所在文档自身的状态标注为准。改动代码块后运行 =just test-org-syntax= 核对，最小标记形如：
+* 代码块与验收
+
+各色 =zio= 代码块都是独立程序，块前 =#+ZIO_TEST:= 头声明验收方式：=stdout= 由 CLI 新进程精确实跑断言；=stderr= 要求退出码 1 并含稳定诊断片段；=stdout libs= / =stderr libs= 额外传 =--lib-dir <仓库>/libs=，除此之外无任何授权。期望输出位于块后紧随的 =#+RESULTS:= 之后，支持 =#+BEGIN_EXAMPLE=、Org 固定宽度行（每行以 =: = 起头）与 =#+BEGIN_SRC text= 三种承载；=skip <planned|fragment|host|known-gap> <原因>= 表示不执行（目标态示例、不可独立运行，或有宿主边界）。每个用例都在空工作目录中独立运行，互不依赖。runner 语料范围为 =docs/book= 与 =apps/site/content= 下的 =.org= 文件；=design=、=spec= 等其他目录中的 zio 代码块不进入该合同。改动代码块后运行 =just test-org-syntax= 核对，最小标记形如：
 
 #+BEGIN_EXAMPLE
 #+ZIO_TEST: stdout
@@ -48,7 +64,7 @@ Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数�
 
 * 语法与设计的边界
 
-本手册严格区分“当前基线已实测可用”与“v0.1.0 冻结目标态”；不在手册中混入项目实时进度、内部编号或实时测试通过计数。
+本手册严格区分「当前基线可用」与「ADR 已采纳、尚未落地的目标设计」；不记录项目实时进度，也不发布测试通过计数。目标态的条款以 ADR 与计划为准，手册只描述语义与用法。
 
 语言架构与正式决策见[[file:../design/index.org][设计文档]]与[[file:../design/adrs.org][ADR 台账]]；核心设计动机与取舍阐述见[[file:../design/language-rationale.org][设计动机与取舍]]；总路线图与实现基线见[[file:../plan/roadmap.md][路线图]]与[[file:../plan/current.md][当前里程碑]]。
 

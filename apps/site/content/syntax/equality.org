@@ -19,7 +19,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defn square [x] (* x x))
+(defun square (x) (* x x))
 [(integer? 1) (integer? 1.5) (bigint? 99999999999999999999999) (keyword? :k) (fn? #'square)]
 #+END_SRC
 #+RESULTS:

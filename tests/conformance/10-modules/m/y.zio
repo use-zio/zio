@@ -1,0 +1,5 @@
+(module m/y (export [v]))
+(def v 2)
+
+;; 夹具直接执行时回显末形式的值；nil 让夹具自身无输出。
+nil

@@ -196,8 +196,8 @@ function sha256(path) {
 }
 
 const ARTIFACTS = [
-  'target/debug/zio-cli',
-  'target/release/zio-cli',
+  'target/debug/zio',
+  'target/release/zio',
   'target/lsp-selftest/bin/zio-lsp',
   'target/mcp-selftest/bin/zio-mcp',
   'apps/site/public/wasm/zio_core.wasm',

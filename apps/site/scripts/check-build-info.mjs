@@ -211,7 +211,7 @@ check('页脚用显式的 (= x "dev") 比较，而不是真值判断', () => {
     assert.ok(!new RegExp(`\\(if \\(nil\\? ${key}\\)`).test(shell), `${key} 行仍在用真值判断`);
   }
   // 三处显式比较都必须落在页脚定义（html--provenance）里，而不是壳的别处。
-  const provenance = /;; 页脚构建溯源行[\s\S]*?\(defn html--site-page /.exec(shell)?.[0] ?? '';
+  const provenance = /;; 页脚构建溯源行[\s\S]*?\(defun html--site-page /.exec(shell)?.[0] ?? '';
   assert.ok(provenance.length > 0, 'html.zio 里找不到页脚定义（html--provenance 到 html--site-page）');
   assert.ok(provenance.includes('(not (= ref "dev"))'), 'html--provenance 里没有 ref 的显式排除');
   assert.ok(provenance.includes('(not (= commit "dev"))'), 'html--provenance 里没有 commit 的显式排除');

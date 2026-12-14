@@ -29,6 +29,7 @@
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::builtins::query::SPECIAL_FORMS;
+use zio_core::bytecode;
 use zio_core::special::is_special_form_name;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
@@ -43,6 +44,22 @@ fn bootstrap_eval(name: &str, src: &str) -> Result<Value, String> {
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
+}
+
+/// 一个模块源单元后接一个消费脚本，同一上下文内执行（ADR-098）：
+/// 首形是模块头的单元注册模块，脚本以显式 require 取用。
+fn run_two(face: &str, module_src: &str, script: &str) -> Result<Value, String> {
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    match face {
+        "ast" => {
+            bootstrap::eval_source(&ctx, "mods-unit", module_src).map_err(|e| format!("{e}"))?;
+            bootstrap::eval_source(&ctx, "mods-consumer", script).map_err(|e| format!("{e}"))
+        }
+        _ => {
+            bytecode::run_source(&ctx, "mods-unit", module_src).map_err(|e| format!("{e}"))?;
+            bytecode::run_source(&ctx, "mods-consumer", script).map_err(|e| format!("{e}"))
+        }
+    }
 }
 
 fn vm_eval(name: &str, src: &str) -> Result<Value, String> {
@@ -66,7 +83,6 @@ const DISPATCH_ARMS: &[&str] = &[
     "unquote-splicing",
     "set!",
     "def",
-    "defn",
     "defun",
     "flet",
     "labels",
@@ -84,7 +100,6 @@ const DISPATCH_ARMS: &[&str] = &[
     "multiple-value-list",
     "nth-value",
     "multiple-value-call",
-    "lambda",
     "let",
     "let*",
     "loop",
@@ -249,7 +264,7 @@ type EvalFn = fn(&str, &str) -> Result<Value, String>;
 fn with_handler_resolves_through_the_function_namespace_on_both_faces() {
     for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
         // The plain head-position call IS the ordinary call path.
-        let value = eval("wh", "(with-handler (fn [t] :declined) (fn [] :body))")
+        let value = eval("wh", "(with-handler (fn (t) :declined) (fn () :body))")
             .unwrap_or_else(|e| panic!("{face}: {e}"));
         assert!(
             matches!(&value, Value::Keyword(k) if k == "declined"),
@@ -258,7 +273,7 @@ fn with_handler_resolves_through_the_function_namespace_on_both_faces() {
         // #' read and funcall route — the first-class function face.
         let value = eval(
             "wh-ref",
-            "(funcall #'with-handler (fn [t] :declined) (fn [] :body))",
+            "(call #'with-handler (fn (t) :declined) (fn () :body))",
         )
         .unwrap_or_else(|e| panic!("{face}: {e}"));
         assert!(
@@ -266,12 +281,12 @@ fn with_handler_resolves_through_the_function_namespace_on_both_faces() {
             "{face}: #'with-handler must be the same ordinary function value"
         );
         // The installer's typed contracts are user-visible behavior.
-        let error = eval("wh-type", "(with-handler 1 (fn [] :body))").unwrap_err();
+        let error = eval("wh-type", "(with-handler 1 (fn () :body))").unwrap_err();
         assert!(
             error.contains("handler value built by the handler form"),
             "{face}: wrong handler type must be a typed refusal, got: {error}"
         );
-        let error = eval("wh-thunk", "(with-handler (fn [t] t) 2)").unwrap_err();
+        let error = eval("wh-thunk", "(with-handler (fn (t) t) 2)").unwrap_err();
         assert!(
             error.contains("zero-arg thunk"),
             "{face}: non-function thunk must be a typed refusal, got: {error}"
@@ -284,13 +299,13 @@ fn with_handler_agrees_under_module_imports_on_both_faces() {
     // The installer is used INSIDE an imported module (its function slot
     // must resolve the core native through the import boundary), and an
     // imported module function is called from the consumer top level.
-    let consumer = "(module :mods.fx :export [install] \
-                    (defn install [thunk] \
-                      (with-handler (fn [t] (funcall t)) thunk)))\n\
-                    (require :mods.fx)\n\
-                    (mods.fx/install (fn [] :ok))";
-    for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
-        let value = eval("mods-fx", consumer).unwrap_or_else(|e| panic!("{face}: {e}"));
+    // ADR-098: the module is a header-first unit of its own; the consumer
+    // requires it in a separate unit over the same context.
+    let module_src = "(module mods/fx (export [install]))\n\
+        (defun install (thunk) (with-handler (fn (t) (call t)) thunk))";
+    let script = "(require [mods/fx :refer [install]])\n(install (fn () :ok))";
+    for face in ["ast", "vm"] {
+        let value = run_two(face, module_src, script).unwrap_or_else(|e| panic!("{face}: {e}"));
         assert!(
             matches!(&value, Value::Keyword(k) if k == "ok"),
             "{face}: with-handler inside an imported module must behave like the top-level face"
@@ -298,14 +313,10 @@ fn with_handler_agrees_under_module_imports_on_both_faces() {
     }
     // VM face, real handler value: the first-class value crosses the
     // module boundary and installs through the imported function slot.
-    let value = vm_eval(
-        "mods-hx",
-        "(module :mods.hx :export [run] \
-         (defn run [h] (with-handler h (fn [] (perform :ping)))))\n\
-         (require :mods.hx)\n\
-         (mods.hx/run (handler (:ping () :pong)))",
-    )
-    .unwrap_or_else(|e| panic!("vm: {e}"));
+    let module_src = "(module mods/hx (export [run]))\n\
+        (defun run (h) (with-handler h (fn () (perform :ping))))";
+    let script = "(require [mods/hx :refer [run]])\n(run (handler (:ping () :pong)))";
+    let value = run_two("vm", module_src, script).unwrap_or_else(|e| panic!("vm: {e}"));
     assert!(
         matches!(&value, Value::Keyword(k) if k == "pong"),
         "a first-class handler value must install through an imported module function"
@@ -320,9 +331,9 @@ fn ast_face_rejects_vm_only_mechanism_heads_by_adr() {
         // handler/perform/handle are ADR-088/ADR-043 mechanism; the
         // handle/perform pair pins in effect_contract.rs §13.
         ("(handler (:ping () :pong))", "(ADR-088"),
-        ("(call-cc (fn [k] k))", "(ADR-021"),
+        ("(call-cc (fn (k) k))", "(ADR-021"),
         (
-            "(dynamic-wind (fn [] nil) (fn [] 1) (fn [] nil))",
+            "(dynamic-wind (fn () nil) (fn () 1) (fn () nil))",
             "(ADR-021",
         ),
         // %with-extent is the VM extent primitive (ADR-088 §5.1).

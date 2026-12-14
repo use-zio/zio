@@ -1071,6 +1071,21 @@ pub fn do_try(
         break;
     }
 
+    // A clause form that is not in the trailing clause run would be
+    // evaluated as an ordinary body expression — silently dropping the
+    // handler the author wrote. Refuse the shape instead: a `catch` or
+    // `finally` after another body form is a misspelling, not data.
+    for arg in &args[..body_end] {
+        if let Sexp::List(list, _) = arg
+            && let Some(Sexp::Symbol(head, _)) = list.front()
+            && head == "catch"
+        {
+            return Err(EvalError::invalid_form(
+                "try clauses must come after the body: a catch clause cannot precede another body form",
+            ));
+        }
+    }
+
     // The backward scan collected the clauses in reverse source order;
     // ONE flip puts the clause list in source order, so the selector
     // resolution below and the match pass both walk written order —

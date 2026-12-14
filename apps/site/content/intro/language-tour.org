@@ -8,7 +8,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(def user {:name "zio" :tags #{:lisp :general}})
+(def user {:name "zio" :tags #(:lisp :general)})
 (assoc user :version 0.6)
 ;; 原值不变（:version 仍是 nil）：
 (println (get user :name))
@@ -22,17 +22,17 @@ nil
 
 * 函数与闭包
 
-函数是一等值；=defun=​（CL 主面）定义具名函数，=defn= 与它同义（同样写函数槽），=fn= 产生匿名函数；值槽里的函数值用 =funcall= 调用。
+函数是一等值；=defun= 定义具名函数，=fn= 产生匿名函数（=defn=／=lambda= 已退出核心表面）；值槽里的函数值用 =call= 调用。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defun greet [name & prefixes]
+(defun greet (name &rest prefixes)
   (str (or (first prefixes) "Hello") ", " name "!"))
 (println (greet "zio" "Hi"))
 ;; => "Hi, zio!"
 
-(defn adder [k] (fn [x] (+ x k)))
-(println (funcall (adder 10) 5))
+(defun adder (k) (fn (x) (+ x k)))
+(println (call (adder 10) 5))
 ;; => 15
 #+END_SRC
 #+RESULTS:
@@ -47,7 +47,7 @@ Hi, zio!
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(loop [i 0 acc 0]
+(loop ((i 0) (acc 0))
   (if (= i 100) acc (recur (+ i 1) (+ acc i))))
 ;; => 4950
 #+END_SRC
@@ -90,11 +90,11 @@ Hi, zio!
 
 * 模块
 
-点分名解析到授权根下的路径：=(require :std.cl)= 装载 =libs/std/cl.zio=。装载是 fail-closed 的：模块解析不出授权根就直接拒绝。
+路径名解析到授权根下的文件。下例从 =libs/= 根装载 =rill/cli.zio=；模块解析不出授权根就直接拒绝。
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-(require :rill.cli :refer [rill-parse])
+(require [rill/cli :refer [rill-parse]])
 (println (fn? #'rill-parse))
 #+END_SRC
 #+RESULTS:
@@ -109,7 +109,7 @@ true
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 ;; 纯表达式在任何宿主里行为一致
-(defn square [x] (* x x))
+(defun square (x) (* x x))
 (println (->> [1 2 3 4 5]
      (filter #'even?)
      (map #'square)))

@@ -585,7 +585,7 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
             if let Sexp::List(items, _) = &form {
                 if let (Some(Sexp::Symbol(head, _)), Some(Sexp::Symbol(name, _))) =
                     (items.get(0), items.get(1))
-                    && matches!(head.as_str(), "def" | "defn" | "defun" | "defmacro")
+                    && matches!(head.as_str(), "def" | "defun" | "defmacro")
                 {
                     names.push(name.clone());
                 }
@@ -656,6 +656,26 @@ fn frontend_fn(engine: &dyn EvalEngine, name: &str) -> Result<Value, EvalError> 
 /// surface (`compiler_env`, `source_map`, `observation`, `env`) is the
 /// whole loader needs — no context downcast, no second evaluator.
 pub fn run_source(engine: &dyn EvalEngine, name: &str, source: &str) -> Result<Value, EvalError> {
+    run_source_with(engine, name, source, true)
+}
+
+/// The SCRIPT face of a source unit (`load`): the text is spliced and run
+/// form by form, and a module header is refused before any side effect —
+/// loading never establishes a module identity (ADR-098).
+pub fn run_script_source(
+    engine: &dyn EvalEngine,
+    name: &str,
+    source: &str,
+) -> Result<Value, EvalError> {
+    run_source_with(engine, name, source, false)
+}
+
+fn run_source_with(
+    engine: &dyn EvalEngine,
+    name: &str,
+    source: &str,
+    allow_module: bool,
+) -> Result<Value, EvalError> {
     let source_id = engine
         .source_map()
         .register(name.to_string(), source.to_string());
@@ -677,7 +697,7 @@ pub fn run_source(engine: &dyn EvalEngine, name: &str, source: &str) -> Result<V
     if forms.is_empty() {
         return Ok(Value::Nil);
     }
-    run_forms(engine, name, source, &forms, 0, None, true)
+    run_forms(engine, name, source, &forms, 0, None, true, allow_module)
 }
 
 /// Evaluate ONE code-data form on the compiled path — the runtime
@@ -716,9 +736,18 @@ pub fn eval_datum(engine: &dyn EvalEngine, name: &str, sexp: &Sexp) -> Result<Va
                 .source_map()
                 .shared_source(id)
                 .ok_or_else(|| EvalError::custom("eval datum span names an unregistered source"))?;
-            run_forms(engine, &file.name, &file.source, &forms, 0, None, false)
+            run_forms(
+                engine,
+                &file.name,
+                &file.source,
+                &forms,
+                0,
+                None,
+                false,
+                false,
+            )
         }
-        None => run_forms(engine, name, "", &forms, 0, None, false),
+        None => run_forms(engine, name, "", &forms, 0, None, false, false),
     }
 }
 
@@ -740,12 +769,14 @@ fn stamp_pause(
     }
 }
 
-/// The per-form execution loop shared by `run_source` and `resume_source`.
-/// `start_form` is where the remaining-forms iteration begins; `resume`
-/// carries the captured rest of an interrupted form, executed first. The
-/// execution gate opens only around `execute_module`, so a pause requested
-/// during compilation defers to the next execution checkpoint instead of
-/// freezing the compiler mid-expansion (ADR-032).
+/// The execution loop shared by `run_source` and `resume_source`: one
+/// whole-file unit for a module source (ADR-098 file header), otherwise
+/// one compiled unit per top-level form. `start_form` is where the
+/// remaining-forms iteration begins; `resume` carries the captured rest of
+/// an interrupted form, executed first. The execution gate opens only
+/// around `execute_module`, so a pause requested during compilation defers
+/// to the next execution checkpoint instead of freezing the compiler
+/// mid-expansion (ADR-032).
 fn run_forms(
     engine: &dyn EvalEngine,
     name: &str,
@@ -754,8 +785,51 @@ fn run_forms(
     start_form: usize,
     resume: Option<crate::vm::engine::Continuation>,
     carry_source: bool,
+    allow_module: bool,
 ) -> Result<Value, EvalError> {
     let zio_compile = frontend_fn(engine, "zio--compile")?;
+    // ADR-098: classify the unit BEFORE anything compiles or runs. The scan
+    // refuses a second or misplaced module header, a declaration inside a
+    // module body, and a headerless unit's export/reexport, so an invalid
+    // unit never reaches the compiler or runs a side effect. A resumed unit
+    // was classified by its first run — the scan is not repeated for it.
+    let module_unit = if resume.is_none() {
+        let unit = scan_unit_forms(forms)?;
+        if unit.module.is_some() && !allow_module {
+            return Err(EvalError::invalid_form(
+                "a module header is only legal in a file loaded as a module; load and eval never establish a module identity (ADR-098)",
+            ));
+        }
+        unit.module.is_some()
+    } else {
+        false
+    };
+    let mut last = Value::Nil;
+    if let Some(continuation) = resume {
+        last = match crate::vm::engine::run_loop_resumed(engine, &continuation) {
+            Ok(value) => value,
+            Err(EvalError::Paused { state, .. }) => {
+                let mut state = *state;
+                let next = state.next_form;
+                return Err(stamp_pause(&mut state, name, source, next));
+            }
+            Err(e) => return Err(e),
+        };
+    }
+    if module_unit {
+        let unit: im::Vector<Value> = forms.clone();
+        let anchor = forms.front().expect("module_unit checked a first form");
+        return compile_and_run_unit(
+            engine,
+            name,
+            source,
+            unit,
+            anchor,
+            forms.len(),
+            carry_source,
+            &zio_compile,
+        );
+    }
     // ADR-093 §3: a source unit's top-level declares are legal in ANY
     // position and lift onto the declaration state before the remaining
     // forms compile — but this loop compiles one form at a time, so the
@@ -779,94 +853,118 @@ fn run_forms(
         }
         Err(e) => return Err(e),
     };
-    let pause_request = engine.observation().pause_request();
-    let mut last = Value::Nil;
-    if let Some(continuation) = resume {
-        last = match crate::vm::engine::run_loop_resumed(engine, &continuation) {
-            Ok(value) => value,
-            Err(EvalError::Paused { state, .. }) => {
-                let mut state = *state;
-                let next = state.next_form;
-                return Err(stamp_pause(&mut state, name, source, next));
-            }
-            Err(e) => return Err(e),
-        };
-    }
     for (index, form) in forms.iter().enumerate().skip(start_form) {
-        // Every form compiles under the same unit name: the source's own
-        // name. Provenance registration and error attribution then name
-        // the file the programmer wrote, not an internal split.
-        //
-        // The depth ceiling is suspended for the compile call itself: the
-        // frontend is trusted machinery whose own recursion must not eat
-        // the host's budget for *user* nesting (the AST era armed budgets
-        // only after bootstrap, for the same reason). Fuel stays armed —
-        // it bounds user macro bodies expanding here, and is the hook the
-        // complete compile-budget contract will tighten.
-        //
-        // The suspension happens ONLY at a fresh run boundary:
-        // `set_depth_ceiling` also zeroes the live depth counter, and a
-        // runtime reentry (`eval`, `load`, a Where predicate form) runs
-        // inside outer frames whose DepthGuards would then underflow the
-        // counter on drop. A nested reentry's compile recursion mirrors
-        // the datum's own nesting — user work — and charges against the
-        // user's ceiling like any other call.
-        let user_depth = engine.observation().depth_ceiling();
-        let at_run_boundary = engine.observation().depth_reached() == 0;
-        if at_run_boundary {
-            engine.observation().set_depth_ceiling(0);
-        }
-        if let Some(request) = &pause_request {
-            request.exec_gate.store(false, Ordering::Relaxed);
-        }
-        // ADR-089/090: the lexical syntax frame stack is scoped to one
-        // top-level form's compilation — an error escaping between frame
-        // open and close truncates back to the entry depth on drop, so a
-        // context that survives (a REPL) never sees a dead frame.
-        let _syntax_frames = super::syntax_frame::FormGuard::enter();
         let mut unit = unit_declares.clone();
         unit.push_back(form.clone());
-        let compiled = call_frontend(
-            zio_compile.clone(),
-            vec![Value::String(name.into()), Value::Vector(Arc::new(unit))],
+        last = compile_and_run_unit(
             engine,
-        )
-        .map_err(|error| refront_expansion_span(error, form, engine));
-        if let Some(request) = &pause_request {
-            request.exec_gate.store(true, Ordering::Relaxed);
-        }
-        if at_run_boundary {
-            engine.observation().set_depth_ceiling(user_depth);
-        }
-        let compiled = compiled?;
-        // Carry the full source text as provenance: span decoding and
-        // error attribution need the whole file, not just this form.
-        // A registered-origin reentry (`carry_source == false`) skips
-        // the copy: the text is already registered under the unit's id,
-        // so `:source nil` binds no duplicate provenance and the spans
-        // resolve through the existing registration.
-        let Value::Map(mut module) = compiled else {
-            return Err(EvalError::custom("compiler returned a non-module value"));
-        };
-        module.insert(
-            Value::Keyword("source".into()),
-            if carry_source {
-                Value::String(source.into())
-            } else {
-                Value::Nil
-            },
-        );
-        last = match execute_module(engine, &Value::Map(module)) {
-            Ok(value) => value,
-            Err(EvalError::Paused { state, .. }) => {
-                let mut state = *state;
-                let next = index + 1;
-                return Err(stamp_pause(&mut state, name, source, next));
-            }
-            Err(e) => return Err(e),
-        };
+            name,
+            source,
+            unit,
+            form,
+            index + 1,
+            carry_source,
+            &zio_compile,
+        )?;
     }
     Ok(last)
+}
+
+/// ADR-098: classify one source unit's forms for the VM face. The forms
+/// are syntax nodes; their Sexp view is built once and handed to the ONE
+/// source-unit classifier (`module::scan_source_unit`). The compiler keeps
+/// the node forms it was given, so nothing is converted twice.
+fn scan_unit_forms(forms: &im::Vector<Value>) -> Result<crate::module::SourceUnit, EvalError> {
+    let mut sexps = Vec::with_capacity(forms.len());
+    for form in forms {
+        let node = crate::syntax::SyntaxNode::from_value(form)
+            .ok_or_else(|| EvalError::invalid_form("source form is not a syntax node"))?;
+        sexps.push(node.to_sexp()?);
+    }
+    crate::module::scan_source_unit(&sexps)
+}
+
+/// Compile and execute ONE source unit: a script's `declares + form` slice,
+/// or a module file's whole form vector. The depth-ceiling suspension and
+/// the pause gate wrap exactly the compile call (ADR-032); the source text
+/// rides the artifact as provenance when `carry_source` is set.
+#[allow(clippy::too_many_arguments)]
+fn compile_and_run_unit(
+    engine: &dyn EvalEngine,
+    name: &str,
+    source: &str,
+    unit: im::Vector<Value>,
+    anchor: &Value,
+    next_form: usize,
+    carry_source: bool,
+    zio_compile: &Value,
+) -> Result<Value, EvalError> {
+    // The depth ceiling is suspended for the compile call itself: the
+    // frontend is trusted machinery whose own recursion must not eat
+    // the host's budget for *user* nesting (the AST era armed budgets
+    // only after bootstrap, for the same reason). Fuel stays armed —
+    // it bounds user macro bodies expanding here, and is the hook the
+    // complete compile-budget contract will tighten.
+    //
+    // The suspension happens ONLY at a fresh run boundary:
+    // `set_depth_ceiling` also zeroes the live depth counter, and a
+    // runtime reentry (`eval`, `load`, a Where predicate form) runs
+    // inside outer frames whose DepthGuards would then underflow the
+    // counter on drop. A nested reentry's compile recursion mirrors
+    // the datum's own nesting — user work — and charges against the
+    // user's ceiling like any other call.
+    let user_depth = engine.observation().depth_ceiling();
+    let at_run_boundary = engine.observation().depth_reached() == 0;
+    if at_run_boundary {
+        engine.observation().set_depth_ceiling(0);
+    }
+    let pause_request = engine.observation().pause_request();
+    if let Some(request) = &pause_request {
+        request.exec_gate.store(false, Ordering::Relaxed);
+    }
+    // ADR-089/090: the lexical syntax frame stack is scoped to one
+    // top-level form's compilation — an error escaping between frame
+    // open and close truncates back to the entry depth on drop, so a
+    // context that survives (a REPL) never sees a dead frame.
+    let _syntax_frames = super::syntax_frame::FormGuard::enter();
+    let compiled = call_frontend(
+        zio_compile.clone(),
+        vec![Value::String(name.into()), Value::Vector(Arc::new(unit))],
+        engine,
+    )
+    .map_err(|error| refront_expansion_span(error, anchor, engine));
+    if let Some(request) = &pause_request {
+        request.exec_gate.store(true, Ordering::Relaxed);
+    }
+    if at_run_boundary {
+        engine.observation().set_depth_ceiling(user_depth);
+    }
+    let compiled = compiled?;
+    // Carry the full source text as provenance: span decoding and
+    // error attribution need the whole file, not just this form.
+    // A registered-origin reentry (`carry_source == false`) skips
+    // the copy: the text is already registered under the unit's id,
+    // so `:source nil` binds no duplicate provenance and the spans
+    // resolve through the existing registration.
+    let Value::Map(mut module) = compiled else {
+        return Err(EvalError::custom("compiler returned a non-module value"));
+    };
+    module.insert(
+        Value::Keyword("source".into()),
+        if carry_source {
+            Value::String(source.into())
+        } else {
+            Value::Nil
+        },
+    );
+    match execute_module(engine, &Value::Map(module)) {
+        Ok(value) => Ok(value),
+        Err(EvalError::Paused { state, .. }) => {
+            let mut state = *state;
+            Err(stamp_pause(&mut state, name, source, next_form))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// 0.3 L5 (audit D.1): a compile-phase error whose span points OUTSIDE the
@@ -936,6 +1034,7 @@ pub fn resume_source(
         &forms,
         next_form,
         Some(continuation),
+        true,
         true,
     )
 }

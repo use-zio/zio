@@ -10,15 +10,17 @@
 ;; Rules, recursive calls, predicates, aggregates, negation and collection
 ;; inputs are explicitly unsupported and rejected, not silently ignored.
 
+(module std/datalog (export [create-db transact match-clause datalog-query q]))
+
 ;; `datalog--sequence` — 判断 x 是否为序列（向量或列表）。
-(defn datalog--sequence [x]
+(defun datalog--sequence (x)
   (if (vector? x) true (if (list? x) true false)))
 
 ;; `create-db` — 返回空数据库 {:datalog/datoms []}。
 ;;
 ;; 不支持 schema 声明：携带任意参数调用时以 unsupported-query
 ;; 错误失败。
-(defn create-db [& schema]
+(defun create-db (&rest schema)
   (if (= (count schema) 0)
     {:datalog/datoms []}
     (error "unsupported-query: schema declarations are not supported")))
@@ -26,7 +28,7 @@
 ;; `datalog--triple=` — 判断两个 datom 的 e、a、v 是否逐位相等。
 ;;
 ;; 第 4 位操作字段（:db/add / :db/retract）不参与比较。
-(defn datalog--triple= [a b]
+(defun datalog--triple= (a b)
   (if (= (get a 0) (get b 0))
     (if (= (get a 1) (get b 1)) (= (get a 2) (get b 2)) false)
     false))
@@ -39,35 +41,35 @@
 ;; 3 项或超过 4 项、操作符未知时抛出 invalid-input。
 ;;
 ;;   (transact {:datalog/datoms []} [[:1 :name "a"] [:1 :age 30]])
-(defn transact [db tx-data]
+(defun transact (db tx-data)
   (if (datalog--sequence tx-data) true (error "invalid-input: transaction must be sequential"))
-  (loop [i 0 datoms (get db :datalog/datoms [])]
+  (loop ((i 0) (datoms (get db :datalog/datoms [])))
     (if (= i (count tx-data))
       (put db :datalog/datoms datoms)
-      (let* [item (get tx-data i)]
+      (let* ((item (get tx-data i)))
         (if (datalog--sequence item) true (error "invalid-input: transaction datom must be sequential"))
         (if (< (count item) 3) (error "invalid-input: datom requires entity, attribute, value") true)
         (if (> (count item) 4) (error "invalid-input: datom has extra fields") true)
-        (let* [op (get item 3 :db/add)
-               found (filter (fn [d] (datalog--triple= d item)) datoms)]
+        (let* ((op (get item 3 :db/add))
+               (found (filter (fn (d) (datalog--triple= d item)) datoms)))
           (cond
             ((= op :db/add)
              (recur (+ i 1) (if (= (count found) 0)
                               (vector-conj datoms [(get item 0) (get item 1) (get item 2) :db/add])
                               datoms)))
             ((= op :db/retract)
-             (recur (+ i 1) (apply #'vector (filter (fn [d] (not (datalog--triple= d item))) datoms))))
+             (recur (+ i 1) (apply #'vector (filter (fn (d) (not (datalog--triple= d item))) datoms))))
             (else (error "invalid-input: transaction operation must be :db/add or :db/retract"))))))))
 
 ;; `datalog--variable?` — 判断 x 是否为名字以 ? 开头的符号（查询变量）。
-(defn datalog--variable? [x]
+(defun datalog--variable? (x)
   (if (symbol? x) (str-starts-with? (str x) "?") false))
 
 ;; `datalog--term` — 校验查询单项，合法时原样返回。
 ;;
 ;; 以 ? 开头的变量与通配 _ 直接通过；非序列、非映射的常量也
 ;; 通过。裸符号、嵌套序列与映射以 unsupported-query 拒绝。
-(defn datalog--term [x]
+(defun datalog--term (x)
   (if (symbol? x)
     (if (= x '_) x
       (if (datalog--variable? x) x
@@ -79,15 +81,15 @@
 ;;
 ;; _ 为通配；binding 中已绑定的变量必须与 datom 对应值相等。
 ;; 匹配成功返回扩展后的绑定映射，失配返回 nil。
-(defn datalog--unify [binding clause datom]
-  (loop [i 0 result binding]
+(defun datalog--unify (binding clause datom)
+  (loop ((i 0) (result binding))
     (if (= i 3)
       result
-      (let* [term (get clause i) value (get datom i)]
+      (let* ((term (get clause i)) (value (get datom i)))
         (if (= term '_)
           (recur (+ i 1) result)
           (if (datalog--variable? term)
-            (if (= (count (filter (fn [key] (= key term)) (keys result))) 0)
+            (if (= (count (filter (fn (key) (= key term)) (keys result))) 0)
               (recur (+ i 1) (put result term value))
               (if (= (get result term) value) (recur (+ i 1) result) nil))
             (if (= term value) (recur (+ i 1) result) nil)))))))
@@ -96,7 +98,7 @@
 ;;
 ;; 对每个位置调用 datalog--term 校验；合法时原样返回 clause，
 ;; 否则以 unsupported-query 报错。
-(defn datalog--clause [clause]
+(defun datalog--clause (clause)
   (if (datalog--sequence clause)
     (if (= (count clause) 3) (do (map #'datalog--term clause) clause)
       (error "unsupported-query: where clauses must be entity/attribute/value triples"))
@@ -105,9 +107,9 @@
 ;; `match-clause` — 返回 datoms 中能与子句 clause 合一成功的 datom。
 ;;
 ;; 子句先经 datalog--clause 校验；结果保持 datom 的原有顺序。
-(defn match-clause [datoms clause]
+(defun match-clause (datoms clause)
   (datalog--clause clause)
-  (filter (fn [d] (not (nil? (datalog--unify {} clause d)))) datoms))
+  (filter (fn (d) (not (nil? (datalog--unify {} clause d)))) datoms))
 
 ;; `datalog--parse` — 校验并切分查询向量，返回
 ;; {:find find :in inputs :where clauses}。
@@ -115,15 +117,15 @@
 ;; 查询必须以 :find 开头，:find 与 :where 均不能为空；:in 必须位于
 ;; :where 之前，仅接受首个 $ 与互不重复的标量变量；:rules、重复的
 ;; :in/:where、投影通配 _ 均报错。
-(defn datalog--parse [query]
+(defun datalog--parse (query)
   (if (datalog--sequence query) true (error "invalid-input: query must be sequential"))
   (if (= (get query 0) :find) true (error "invalid-input: query must begin with :find"))
-  (loop [i 1 section :find find [] inputs [] clauses [] seen-in false seen-where false]
+  (loop ((i 1) (section :find) (find []) (inputs []) (clauses []) (seen-in false) (seen-where false))
     (if (= i (count query))
       (if (= (count find) 0) (error "invalid-input: empty :find")
         (if (= (count clauses) 0) (error "invalid-input: empty :where")
           {:find find :in inputs :where clauses}))
-      (let* [term (get query i)]
+      (let* ((term (get query i)))
         (cond
           ((= term :in)
            (if seen-in (error "invalid-input: duplicate :in")
@@ -143,7 +145,7 @@
                (recur (+ i 1) section find (vector-conj inputs term) clauses seen-in seen-where)
                (error "invalid-input: $ must be first in :in"))
              (if (datalog--variable? term)
-               (if (= (count (filter (fn [v] (= v term)) inputs)) 0)
+               (if (= (count (filter (fn (v) (= v term)) inputs)) 0)
                  (recur (+ i 1) section find (vector-conj inputs term) clauses seen-in seen-where)
                  (error "invalid-input: duplicate input variable"))
                (error "unsupported-query: :in accepts $ and scalar variables only"))))
@@ -157,41 +159,42 @@
 ;; 结果按 datom/输入顺序去重；:find 中的常量原样出现在每行。
 ;;
 ;;   (datalog-query '[:find ?name :where [?e :name ?name]] db)
-(defn datalog-query [query db & args]
-  (let* [parsed (datalog--parse query)
-         inputs (filter (fn [v] (not (= v '$))) (get parsed :in))
-         clauses (get parsed :where)
-         known (reduce (fn [acc clause]
-                         (reduce (fn [a term] (if (datalog--variable? term) (put a term true) a)) acc clause))
-                       (reduce (fn [acc term] (put acc term true)) {} inputs) clauses)]
+(defun datalog-query (query db &rest args)
+  (let* ((parsed (datalog--parse query))
+         (inputs (filter (fn (v) (not (= v '$))) (get parsed :in)))
+         (clauses (get parsed :where))
+         (known (reduce (fn (acc clause)
+                         (reduce (fn (a term) (if (datalog--variable? term) (put a term true) a)) acc clause))
+                       (reduce (fn (acc term) (put acc term true)) {} inputs) clauses)))
     (if (= (count inputs) (count args)) true (error "invalid-input: query input arity mismatch"))
-    (map (fn [term]
+    (map (fn (term)
            (if (datalog--variable? term)
              (if (get known term false) true (error "invalid-input: unbound projection variable")) true))
          (get parsed :find))
-    (let* [initial (reduce (fn [binding i] (put binding (get inputs i) (get args i)))
-                          {} (range 0 (count inputs)))
-           joined
-           (reduce (fn [bindings clause]
-                     (reduce (fn [out binding]
-                               (reduce (fn [acc datom]
-                                         (let* [unified (datalog--unify binding clause datom)]
+    (let* ((initial (reduce (fn (binding i) (put binding (get inputs i) (get args i)))
+                          {} (range 0 (count inputs))))
+           (joined
+           (reduce (fn (bindings clause)
+                     (reduce (fn (out binding)
+                               (reduce (fn (acc datom)
+                                         (let* ((unified (datalog--unify binding clause datom)))
                                            (if (nil? unified) acc (vector-conj acc unified))))
                                        out (get db :datalog/datoms [])))
                              [] bindings))
-                   [initial] clauses)]
-      (reduce (fn [rows binding]
-                (let* [row (apply #'vector (map (fn [term] (if (datalog--variable? term) (get binding term) term))
-                                             (get parsed :find)))]
-                  (if (= (count (filter (fn [existing] (= row existing)) rows)) 0)
+                   [initial] clauses)))
+      (reduce (fn (rows binding)
+                (let* ((row (apply #'vector (map (fn (term) (if (datalog--variable? term) (get binding term) term))
+                                             (get parsed :find)))))
+                  (if (= (count (filter (fn (existing) (= row existing)) rows)) 0)
                     (vector-conj rows row) rows)))
               [] joined))))
 
 ;; `q` — datalog-query 的字面查询语法糖。
 ;;
-;; 展开为 (datalog-query 'query-form db inputs...)，query-form
-;; 在宏展开时自动加 quote，无需手写引号。
+;; 展开为 (std/datalog/datalog-query 'query-form db inputs...)：被调函数按
+;; 模块名在调用点解析（同 io 的 zio/io/… 写法），query-form 自动加 quote，
+;; 无需手写引号。
 ;;
 ;;   (q [:find ?name :in $ ?age :where [?e :age ?age] [?e :name ?name]] db 30)
 (defmacro q [query-form db & inputs]
-  (cons 'datalog-query (cons (list 'quote query-form) (cons db inputs))))
+  (cons 'std/datalog/datalog-query (cons (list 'quote query-form) (cons db inputs))))

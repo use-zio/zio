@@ -35,8 +35,8 @@ use zio_core::value::Value;
 // ── helpers ─────────────────────────────────────────────────────
 
 const SUM_TAIL: &str =
-    "(defn sum [n acc]\n  (if (= n 0)\n      acc\n      (sum (- n 1) (+ acc n))))\n";
-const SUM_PLAIN: &str = "(defn sum [n]\n  (if (= n 0)\n      0\n      (+ n (sum (- n 1)))))\n";
+    "(defun sum (n acc)\n  (if (= n 0)\n      acc\n      (sum (- n 1) (+ acc n))))\n";
+const SUM_PLAIN: &str = "(defun sum (n)\n  (if (= n 0)\n      0\n      (+ n (sum (- n 1)))))\n";
 
 fn context() -> zio_core::context::EvalContext {
     language_context(ModuleRoots::empty()).expect("bootstrap")
@@ -342,7 +342,7 @@ fn the_teaching_port_shows_non_tail_depth_climb() {
 
 #[test]
 fn script_and_repl_faces_agree_on_the_same_definitions() {
-    let definition = "(defn sum [n acc] (if (= n 0) acc (sum (- n 1) (+ acc n))))";
+    let definition = "(defun sum (n acc) (if (= n 0) acc (sum (- n 1) (+ acc n))))";
 
     // Script face: one program, definitions then calls.
     let script_ctx = context();
@@ -380,7 +380,7 @@ fn script_and_repl_faces_agree_on_the_same_definitions() {
 #[test]
 fn the_wire_records_what_a_closure_captures() {
     let source =
-        "(defn make-adder [n]\n  (fn [x] (+ x n)))\n(def add5 (make-adder 5))\n(funcall add5 37)\n";
+        "(defun make-adder (n)\n  (fn (x) (+ x n)))\n(def add5 (make-adder 5))\n(call add5 37)\n";
     let ctx = context();
     let compiled = bytecode::compile_source(&ctx, "adder.zio", source).expect("compile");
     // Inspect the ARTIFACT shape: round-trip through the loader first

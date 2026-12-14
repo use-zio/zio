@@ -1,131 +1,137 @@
-//! ADR-087 D4.5 热重载边界 contract: same-name module re-registration is
-//! a development-run capability. The REPL context opts in and keeps the
-//! replace-on-redefine semantics (old imported aliases keep their
-//! captured values; the replacement is immediately visible through
-//! qualified access). A production run refuses BEFORE the new body (and
-//! its header requires) evaluate, so a refused re-definition leaves no
-//! side effects. Loader-loaded module files are exempt — the loader, not
-//! this gate, owns identity dedup, so a harmless repeated require never
-//! reaches the refusal.
+//! ADR-087 D4.5 热重载边界 contract, on the ADR-098 unique module
+//! header: same-name re-registration is a development-run capability.
+//! A production run refuses it before the new body evaluates; a REPL
+//! (development) run replaces the registration, while aliases captured
+//! at import time stay snapshots. Loader-loaded module files are exempt:
+//! the loader, not the source, owns the registration.
+//!
+//! Every case runs on the AST, meta and VM faces and each face reads the
+//! same result (or the same typed refusal).
 
 use std::fs;
+use std::path::PathBuf;
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
+use zio_core::interpreter;
 use zio_core::value::Value;
 
-fn run_vm(ctx: &EvalContext, name: &str, src: &str) -> Result<Value, EvalError> {
-    bytecode::run_source(ctx, name, src)
+type Run = fn(&EvalContext, &str, &str) -> Result<Value, EvalError>;
+
+/// `bytecode::run_source` takes the engine trait object; the face table
+/// pins the concrete context, so the VM entry adapts at the boundary.
+fn vm_face(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
+    bytecode::run_source(ctx, name, source)
 }
 
-fn run_ast(ctx: &EvalContext, name: &str, src: &str) -> Result<Value, EvalError> {
-    bootstrap::eval_source(ctx, name, src)
-}
+const FACES: [(&str, Run); 3] = [
+    ("ast", bootstrap::eval_source),
+    ("meta", interpreter::eval_source),
+    ("vm", vm_face),
+];
 
-const FACES: [(
-    &str,
-    fn(&EvalContext, &str, &str) -> Result<Value, EvalError>,
-); 2] = [("vm", run_vm), ("ast", run_ast)];
-
-/// A production run: the same assembly `script_ctx` builds. No dev
-/// reload opt-in.
-fn prod_ctx() -> EvalContext {
+fn context(development: bool) -> EvalContext {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
-    ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
+    if development {
+        ctx.set_dev_module_reload(true);
+    }
     ctx
 }
 
-/// A development run: exactly what the CLI `repl_ctx_from` builds.
+fn prod_ctx() -> EvalContext {
+    context(false)
+}
+
 fn dev_ctx() -> EvalContext {
-    let ctx = prod_ctx();
-    ctx.set_dev_module_reload(true);
-    ctx
+    context(true)
 }
 
-/// A production run refuses to re-register a same-name module, and the
-/// refusal lands BEFORE the new body runs: the rejected body's
-/// definitions never exist and the first registration still serves its
-/// original value.
+/// A production run refuses a same-name re-registration, and the refusal
+/// lands before the new body evaluates: the rejected definition never
+/// existed and the first registration keeps serving.
 #[test]
 fn production_run_refuses_reregistration_before_body() {
     for (face, run) in FACES {
         let ctx = prod_ctx();
-        run(&ctx, "first", "(module m :export [v] (def v 1))")
+        run(&ctx, "first", "(module m (export [v]))\n(def v 1)")
             .unwrap_or_else(|e| panic!("{face}: first definition failed: {e}"));
         let err = run(
             &ctx,
             "second",
-            "(module m :export [v] (def v 2) (def leaked 9))",
+            "(module m (export [v]))\n(def v 2)\n(def leaked 9)",
         )
-        .expect_err("{face}: production must refuse same-name re-registration");
+        .expect_err("a production run must refuse a same-name re-registration");
         let text = err.to_string();
         assert!(
             text.contains("module-redefine") && text.contains("already registered"),
             "{face}: typed refusal expected, got: {text}"
         );
-        // No rejected-body side effects: the second body never evaluated.
         assert!(
             run(&ctx, "leak-probe", "leaked").is_err(),
             "{face}: refused body must leave no binding behind"
         );
-        // The first registration is intact and serves the old value.
-        let old = run(&ctx, "old", "(require [m :refer []]) m/v")
+        let old = run(&ctx, "old", "(require [m])\nm/v")
             .unwrap_or_else(|e| panic!("{face}: old registration unreadable: {e}"));
         assert_eq!(old, Value::Integer(1), "{face}: old value must survive");
     }
 }
 
-/// A production run refuses a nested re-definition of a module that is
-/// still being defined — again before any body runs.
+/// The header is the unique first literal form: a second or nested
+/// module declaration is refused as a module shape error, before any of
+/// its body runs.
 #[test]
-fn production_run_refuses_nested_redefinition() {
+fn second_and_nested_headers_are_refused() {
     for (face, run) in FACES {
         let ctx = prod_ctx();
         let err = run(
             &ctx,
             "nested",
-            "(module n (module n (def leaked 9))) (def after 1)",
+            "(module n (export [x]))\n(def n2 (module n/inner (export [y])))\n(def y 1)",
         )
-        .expect_err("{face}: production must refuse a nested re-definition");
+        .expect_err("{face}: a nested module declaration must be refused");
         let text = err.to_string();
         assert!(
-            text.contains("module-redefine"),
-            "{face}: typed refusal expected, got: {text}"
+            text.contains("module"),
+            "{face}: typed module refusal expected, got: {text}"
         );
         assert!(
-            run(&ctx, "leak-probe", "leaked").is_err(),
+            run(&ctx, "leak-probe", "y").is_err(),
             "{face}: refused nested body must leave no binding behind"
         );
     }
 }
 
-/// The REPL (a development run) keeps R-MOD-01's replace-on-redefine
-/// semantics: the replacement is immediately visible through qualified
-/// access, while previously imported bare names keep the values they
-/// captured — old references never silently follow the new body.
+/// The REPL (a development run) keeps replace-on-redefine: the new
+/// registration is immediately visible through the qualified path, while
+/// a bare name imported before the replacement keeps its snapshot.
 #[test]
 fn dev_run_replaces_registration_and_keeps_old_aliases() {
     for (face, run) in FACES {
         let ctx = dev_ctx();
+        run(&ctx, "dev-1", "(module m (export [v]))\n(def v 1)")
+            .unwrap_or_else(|e| panic!("{face}: first registration failed: {e}"));
         let value = run(
             &ctx,
-            "dev",
-            "(module m :export [v] (def v 1)) \
-             (require [m :refer [v]]) \
-             (def old-alias v) \
-             (module m :export [v] (def v 2)) \
-             (require [m :refer []]) \
-             (list old-alias v m/v)",
+            "dev-2",
+            "(require [m :refer [v]])\n(def old-alias v)\n(def stale old-alias)",
         )
-        .unwrap_or_else(|e| panic!("{face}: dev re-registration failed: {e}"));
-        let items = match &value {
-            Value::Vector(items) => items.iter().cloned().collect::<Vec<_>>(),
-            Value::List(items, _) => items.iter().cloned().collect::<Vec<_>>(),
-            other => panic!("{face}: expected sequence, got {other:?}"),
+        .unwrap_or_else(|e| panic!("{face}: import failed: {e}"));
+        assert_eq!(value, Value::Integer(1));
+        run(&ctx, "dev-3", "(module m (export [v]))\n(def v 2)")
+            .unwrap_or_else(|e| panic!("{face}: development replacement failed: {e}"));
+        let value = run(&ctx, "dev-4", "(require [m])\n[stale m/v]")
+            .unwrap_or_else(|e| panic!("{face}: post-replacement read failed: {e}"));
+        let Value::Vector(items) = &value else {
+            panic!("{face}: expected a vector, got {value:?}");
         };
-        assert_eq!(items[2], Value::Integer(2), "{face}: fresh qualified read");
+        assert_eq!(
+            items[0],
+            Value::Integer(1),
+            "{face}: the alias is a snapshot"
+        );
+        assert_eq!(items[1], Value::Integer(2), "{face}: fresh qualified read");
     }
 }
 
@@ -138,50 +144,43 @@ fn repeated_require_stays_harmless_in_production() {
     fs::create_dir_all(dir.join("app")).expect("root dir");
     fs::write(
         dir.join("app/util.zio"),
-        "(module app/util (edition 1) (export [tag]) (def tag \"v1\")\n)",
+        "(module app/util (export [tag]))\n(def tag \"v1\")\n",
     )
     .expect("write app/util.zio");
     let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
     for (face, run) in FACES {
         let ctx = bootstrap::language_context(roots.clone()).expect("language context");
-        ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
         let value = run(
             &ctx,
-            "script",
-            "(require [app/util :refer []]) (require [app/util :refer []]) app/util/tag",
+            "repeat",
+            "(require [app/util])\n(require [app/util])\napp/util/tag",
         )
-        .unwrap_or_else(|e| panic!("{face}: repeated require must stay harmless: {e}"));
-        assert_eq!(value, Value::String("v1".into()), "{face}");
+        .unwrap_or_else(|e| panic!("{face}: repeated require failed: {e}"));
+        assert_eq!(value, Value::String("v1".into()));
     }
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Distinct locked identities keep landing side by side: a loader-loaded
-/// module file re-entering its written module name is exempt from the
-/// production refusal (the loader owns identity dedup).
+/// A file whose own header names it is registered by the loader, so the
+/// in-body re-entry check never mistakes the loader's own registration
+/// for a duplicate definition.
 #[test]
 fn loader_file_module_reentering_written_name_is_exempt() {
-    let dir = std::env::temp_dir().join(format!("zio-reregister-file-{}", std::process::id()));
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("zio-loader-exempt-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("app")).expect("root dir");
-    // The file registers itself through its own module form; the loader
-    // then also synthesizes/reuses that registration.
     fs::write(
         dir.join("app/wrapped.zio"),
-        "(module app/wrapped (edition 1) (export [tag]) (def tag \"w1\")\n)",
+        "(module app/wrapped (export [tag]))\n(def tag \"w1\")\n",
     )
     .expect("write app/wrapped.zio");
     let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
     for (face, run) in FACES {
         let ctx = bootstrap::language_context(roots.clone()).expect("language context");
-        ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
-        let value = run(
-            &ctx,
-            "script",
-            "(require [app/wrapped :refer []]) app/wrapped/tag",
-        )
-        .unwrap_or_else(|e| panic!("{face}: file module load failed: {e}"));
-        assert_eq!(value, Value::String("w1".into()), "{face}");
+        let value = run(&ctx, "load", "(require [app/wrapped])\napp/wrapped/tag")
+            .unwrap_or_else(|e| panic!("{face}: file module load failed: {e}"));
+        assert_eq!(value, Value::String("w1".into()));
     }
     let _ = fs::remove_dir_all(&dir);
 }

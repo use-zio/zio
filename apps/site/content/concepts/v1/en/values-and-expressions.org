@@ -44,7 +44,7 @@ Expected stdout:
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println '(+ 1 2))
-(println (let [x 3] `(+ ,x 1)))
+(println (let ((x 3)) `(+ ,x 1)))
 (println (eval '(+ 1 2)))
 #+END_SRC
 #+RESULTS:

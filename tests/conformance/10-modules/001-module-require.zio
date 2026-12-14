@@ -1,0 +1,4 @@
+;; R-MOD-01/04（ADR-098 唯一文件头形态）：文件头模块被 require 后，
+;; :refer 点名的导出以裸名可用。夹具 m/a.zio 用同级顶层形式写模块体。
+(require [m/a :refer [x]])
+x

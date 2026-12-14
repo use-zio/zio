@@ -1,7 +1,7 @@
 ;; Consumer scenario: active datoms, constrained joins, scalar inputs,
 ;; repeated-variable unification and a retraction changing a real query.
-(load "libs/std/datalog.zio")
-(defn check [label actual expected]
+(require [std/datalog :refer [create-db transact datalog-query q]])
+(defun check (label actual expected)
   (if (= actual expected) (println "PASS" label)
     (error (str "FAIL " label " got: " actual " want: " expected))))
 

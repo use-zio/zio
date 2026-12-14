@@ -1,0 +1,109 @@
+;; M1.8 acceptance (interop): a real C library behind a supervised child.
+;;
+;; The zlib helper is a normal executable linked against libz; the app
+;; spawns it through the Linux user-namespace jail and talks raw bytes over
+;; stdin/stdout. No in-process FFI, no dlopen: the library runs with the
+;; child's OS rights and the launcher's process grant.
+;;
+;; The child protocol (zlib-helper.c): argv[1] is "compress" or
+;; "decompress"; stdin carries one frame (4-byte big-endian length + zlib
+;; stream); stdout answers with one frame (4-byte big-endian length +
+;; payload). The launcher stages the helper under its work tree and writes
+;; that HOST directory into <data>/helper-path; the app mounts it read-only
+;; at /helper (see run.sh).
+(require [zio/proc :refer [spawn-process process-read-chunk process-write-chunk
+                           process-close-stdin process-wait]])
+(require [zio/io :refer [close]])
+
+(defun child-config (scratch helper mode)
+  {"executable" "/helper/zlib-helper"
+   "argv" [mode]
+   "scratch" scratch
+   "max-address-space" 1099511627776
+   "max-processes" 4096
+   "read-only-mounts" [{"source" "/usr" "target" "/usr"}
+                       {"source" helper "target" "/helper"}]})
+
+;; Copy `chunk`'s bytes into `out` starting at `off`; returns the new offset.
+(defun copy-into (out off chunk)
+  (loop ((i 0))
+    (if (= i (buffer-length chunk))
+      (+ off i)
+      (do (buffer-set! out (+ off i) (buffer-get chunk i))
+          (recur (+ i 1))))))
+
+(defun frame-length (buf)
+  (+ (* (buffer-get buf 0) 16777216)
+     (* (buffer-get buf 1) 65536)
+     (* (buffer-get buf 2) 256)
+     (buffer-get buf 3)))
+
+;; Read exactly `n` bytes from the child; a short read continues, 0 = EOF.
+(defun read-exact (p n)
+  (let ((out (bytes n)))
+    (loop ((off 0))
+      (if (= off n)
+        out
+        (let* ((chunk (process-read-chunk p (- n off) :timeout-ms 10000))
+               (len (buffer-length chunk)))
+          (if (= len 0)
+            (error! 'InteropFailed "child EOF before its frame ended")
+            (recur (copy-into out off chunk))))))))
+
+(defun read-frame (p)
+  (let ((head (read-exact p 4)))
+    (read-exact p (frame-length head))))
+
+;; 4-byte big-endian length, then the payload.
+(defun frame (buf)
+  (let* ((n (buffer-length buf))
+         (out (bytes (+ 4 n)))
+         (_header (do (buffer-set! out 0 (bit-and (bit-shift-right n 24) 255))
+                     (buffer-set! out 1 (bit-and (bit-shift-right n 16) 255))
+                     (buffer-set! out 2 (bit-and (bit-shift-right n 8) 255))
+                     (buffer-set! out 3 (bit-and n 255)))))
+    (copy-into out 4 buf)
+    out))
+
+(defun same-bytes? (a b)
+  (if (not (= (buffer-length a) (buffer-length b)))
+    false
+    (loop ((i 0))
+      (if (= i (buffer-length a))
+        true
+        (if (= (buffer-get a i) (buffer-get b i))
+          (recur (+ i 1))
+          false)))))
+
+(defun payload (n)
+  (let ((buf (bytes n)))
+    (loop ((i 0))
+      (if (= i n)
+        buf
+        (do (buffer-set! buf i (bit-and i 255))
+            (recur (+ i 1)))))))
+
+;; One supervised exchange: write the framed request, close stdin, require
+;; a clean exit. The child's stdout is read to the framed answer, so the
+;; exchange never deadlocks on a full pipe.
+(defun run-helper (scratch helper mode input)
+  (let ((p (spawn-process (child-config scratch helper mode))))
+    (process-write-chunk p input)
+    (process-close-stdin p)
+    (let ((out (read-frame p))
+          (exit (process-wait p)))
+      (close p)
+      (if (not (get exit :success))
+        (error! 'InteropFailed (str "zlib-helper " mode " exited " (get exit :code)))
+        out))))
+
+(defun main (argv config)
+  (def scratch (get config :root))
+  (def helper (slurp (str scratch "/helper-path")))
+  (def input (payload 65536))
+  (def compressed (run-helper scratch helper "compress" input))
+  (println "compressed:" (buffer-length compressed))
+  (def restored (run-helper scratch helper "decompress" (frame compressed)))
+  (println "restored:" (buffer-length restored))
+  (println "roundtrip:" (same-bytes? input restored))
+  (println "interop: done"))

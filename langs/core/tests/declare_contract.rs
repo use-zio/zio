@@ -66,9 +66,10 @@ fn parameter_declaration_is_checked_at_entry() {
 /// `safety :trust` skips the declaration-derived checks entirely.
 #[test]
 fn trust_skips_parameter_checks() {
-    let v = run("(module app/trust (edition 1) (safety :trust)\n\
+    let v = run("(module app/trust (edition 1) (safety :trust))\n\
          (defun f (x) (declare (type Integer x)) x)\n\
-         (def main (f \"s\")))")
+         (def main (f \"s\"))
+")
     .expect("trust must skip the entry check");
     assert_eq!(v, Value::String("s".into()));
 }
@@ -82,19 +83,17 @@ fn trust_skips_parameter_checks() {
 #[test]
 fn boundary_checks_require_static_proof_to_drop() {
     // Parameter check stays (call boundary).
-    let src = "(module app/strict (edition 1) (typecheck :strict)\n\
+    let src = "(module app/strict (edition 1) (typecheck :strict) (export [f]))\n\
                (declare #'f (Fn (Integer) Integer))\n\
-               (export [f])\n\
-               (defn f (x) (declare (type Integer x)) x)\n\
-               (def main (f \"s\")))";
+               (defun f (x) (declare (type Integer x)) x)\n\
+               (def main (f \"s\"))\n";
     let err = run(src).expect_err("boundary keeps the call-boundary check");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
     // Internal let binding check stays: :strict is not evidence.
-    let src = "(module app/strict2 (edition 1) (typecheck :strict)\n\
+    let src = "(module app/strict2 (edition 1) (typecheck :strict) (export [f]))\n\
                (declare #'f (Fn () Integer))\n\
-               (export [f])\n\
-               (defn f () (let [y \"s\"] (declare (type Integer y)) 1) (f))\
-               (def main (f)))";
+               (defun f () (let ((y \"s\")) (declare (type Integer y)) 1))\
+               (def main (f))\n";
     let err = run(src).expect_err("mode declaration is not static proof");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
 }
@@ -102,20 +101,20 @@ fn boundary_checks_require_static_proof_to_drop() {
 /// let/let*/loop binding checks run under the default modes.
 #[test]
 fn binding_declarations_are_checked() {
-    run("(let [a 1 b 2] (declare (type Integer a b)) (+ a b))").expect("declared let bindings");
-    let err = run("(let [a 1 b \"s\"] (declare (type Integer a b)) a)")
+    run("(let ((a 1) (b 2)) (declare (type Integer a b)) (+ a b))").expect("declared let bindings");
+    let err = run("(let ((a 1) (b \"s\")) (declare (type Integer a b)) a)")
         .expect_err("bad let binding type");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
-    let err = run("(loop [i 0] (declare (type Integer i)) (if (< i 3) (recur \"s\") i))")
+    let err = run("(loop ((i 0)) (declare (type Integer i)) (if (< i 3) (recur \"s\") i))")
         .expect_err("bad loop binding type at entry");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
     // let* final-binding attribution: only the body-visible binding.
-    run("(let* [x 1 x (+ x 1)] (declare (type Integer x)) x)").expect("final binding matches");
-    let err = run("(let* [x 1 x \"s\"] (declare (type Integer x)) x)")
+    run("(let* ((x 1) (x (+ x 1))) (declare (type Integer x)) x)").expect("final binding matches");
+    let err = run("(let* ((x 1) (x \"s\")) (declare (type Integer x)) x)")
         .expect_err("final binding mismatch");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
     // A destructured binding is a new binding of this block.
-    let err = run("(let [[a b] [1 \"s\"]] (declare (type Integer a b)) a)")
+    let err = run("(let (([a b] [1 \"s\"])) (declare (type Integer a b)) a)")
         .expect_err("destructured binding check");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
 }
@@ -124,7 +123,7 @@ fn binding_declarations_are_checked() {
 /// loop slot commits (ADR-093 §3.4).
 #[test]
 fn recur_validates_all_arguments_before_committing() {
-    let err = run("(loop [i 0 acc 0]\n\
+    let err = run("(loop ((i 0) (acc 0))\n\
          (declare (type Integer i acc))\n\
          (if (< i 3)\n\
          (recur (+ i 1) (if (= i 1) \"bad\" (+ acc i)))\n\
@@ -132,7 +131,7 @@ fn recur_validates_all_arguments_before_committing() {
     .expect_err("second-round bad acc must raise at the recur site");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
     // A fully valid recursion still runs to completion.
-    let v = run("(loop [i 0 acc 0] (declare (type Integer i acc)) (if (< i 4) (recur (+ i 1) (+ acc i)) acc))")
+    let v = run("(loop ((i 0) (acc 0)) (declare (type Integer i acc)) (if (< i 4) (recur (+ i 1) (+ acc i)) acc))")
         .expect("valid recur loop");
     assert_eq!(v, Value::Integer(6));
 }
@@ -163,7 +162,7 @@ fn position_discipline_is_typed() {
         "invalid-declare-clause",
     );
     expect_category(
-        "(let [x 1] (declare (type Integer x)))",
+        "(let ((x 1)) (declare (type Integer x)))",
         "invalid-declare-clause",
     );
     // Multiple contiguous declares are legal; the sugar form too. The
@@ -194,7 +193,7 @@ fn clause_position_table_is_enforced() {
 #[test]
 fn single_target_sugar_normalizes() {
     let v = run("(declare #'inc (Fn (Integer) Integer))\n\
-         (defn inc (x) (+ x 1))\n\
+         (defun inc (x) (+ x 1))\n\
          (def main (inc 1))")
     .expect("ftype sugar");
     assert_eq!(v, Value::Integer(2));
@@ -205,13 +204,13 @@ fn single_target_sugar_normalizes() {
 fn signature_conflicts_are_compile_errors() {
     expect_category(
         "(declare #'f (Fn (Integer) Integer))\n\
-         (defn f (x) (declare (returns String)) x)\n\
+         (defun f (x) (declare (returns String)) x)\n\
          (def main (f 1))",
         "declare-conflict",
     );
     expect_category(
         "(declare #'f (Fn (Integer) Integer))\n\
-         (defn f (x) (declare (type Integer x)) x)\n\
+         (defun f (x) (declare (type Integer x)) x)\n\
          (declare #'f (Fn (String) String))\n\
          (def main (f 1))",
         "declare-conflict",
@@ -219,7 +218,7 @@ fn signature_conflicts_are_compile_errors() {
     // The same declaration twice is idempotent, not a conflict.
     run("(declare #'f (Fn (Integer) Integer))\n\
          (declare #'f (Fn (Integer) Integer))\n\
-         (defn f (x) (declare (type Integer x)) x)\n\
+         (defun f (x) (declare (type Integer x)) x)\n\
          (def main (f 1))")
     .expect("idempotent declarations");
 }
@@ -229,21 +228,26 @@ fn signature_conflicts_are_compile_errors() {
 #[test]
 fn strict_modules_require_exported_function_declarations() {
     expect_category(
-        "(module app/gate (edition 1) (typecheck :strict) (export [f])\n\
-         (defn f (x) x))",
+        "(module app/gate (edition 1) (typecheck :strict) (export [f]))\n\
+         (defun f (x) x)
+",
         "undeclared-export",
     );
     run(
-        "(module app/gate-ok (edition 1) (typecheck :strict) (export [f tag])\n\
+        "(module app/gate-ok (edition 1) (typecheck :strict) (export [f tag]))\n\
          (declare #'f (Fn (Integer) Integer))\n\
-         (defn f (x) (declare (type Integer x)) x)\n\
+         (defun f (x) (declare (type Integer x)) x)\n\
          (def tag \"v\")\n\
-         (def main (f 1)))",
+         (def main (f 1))
+",
     )
     .expect("declared export passes the gate");
     // Non-strict modules do not gate.
-    run("(module app/loose (edition 1) (export [f])\n(defn f (x) x))")
-        .expect("loose module does not gate");
+    run(
+        "(module app/loose (edition 1) (export [f]))\n(defun f (x) x)
+",
+    )
+    .expect("loose module does not gate");
 }
 
 /// Closed `:effects` gate: an undeclared callee is OPEN, never the empty
@@ -252,45 +256,50 @@ fn strict_modules_require_exported_function_declarations() {
 #[test]
 fn closed_effects_gate_unknown_open_callees() {
     expect_category(
-        "(module app/eff (edition 1) (typecheck :strict)\n\
+        "(module app/eff (edition 1) (typecheck :strict))\n\
          (declare #'g (Fn () Integer))\n\
-         (defn g () 1)\n\
-         (defn f () (declare (effects ())) (g))\n\
-         (def main (f)))",
+         (defun g () 1)\n\
+         (defun f () (declare (effects ())) (g))\n\
+         (def main (f))
+",
         "open-effect-call",
     );
     // Declared closed effects that are a subset pass.
-    run("(module app/eff-ok (edition 1) (typecheck :strict)\n\
+    run("(module app/eff-ok (edition 1) (typecheck :strict))\n\
          (declare #'g (Fn () Integer :effects ()))\n\
-         (defn g () 1)\n\
-         (defn f () (declare (effects ())) (g))\n\
-         (def main (f)))")
+         (defun g () 1)\n\
+         (defun f () (declare (effects ())) (g))\n\
+         (def main (f))
+")
     .expect("declared pure callee passes");
     // A callee with effects outside the declared set is rejected.
     expect_category(
-        "(module app/eff-esc (edition 1) (typecheck :strict)\n\
+        "(module app/eff-esc (edition 1) (typecheck :strict))\n\
          (declare #'g (Fn () Integer :effects (NetEffect)))\n\
-         (defn g () 1)\n\
-         (defn f () (declare (effects ()) ) (g))\n\
-         (def main (f)))",
+         (defun g () 1)\n\
+         (defun f () (declare (effects ()) ) (g))\n\
+         (def main (f))
+",
         "open-effect-call",
     );
     // Off modules never check: the unknown callee must NOT surface as
     // the effect gate's compile-time open-effect-call refusal. The
     // call still fails later (runtime unbound, or the loader's global
     // resolution refusal) — that is the point, the gate was off.
-    let err = run("(module app/eff-off (edition 1)\n\
-         (defn f () (declare (effects ())) (unknown-fn))\n\
-         (def main (f)))")
+    let err = run("(module app/eff-off (edition 1))\n\
+         (defun f () (declare (effects ())) (unknown-fn))\n\
+         (def main (f))
+")
     .expect_err("effect gate is off without typecheck");
     assert!(
         !format!("{err:?}").contains("open-effect-call"),
         "the closed-:effects gate must be off: {err:?}"
     );
-    run("(module app/eff-open (edition 1) (typecheck :strict)\n\
-         (defn g () 1)\n\
-         (defn f () (g))\n\
-         (def main (f)))")
+    run("(module app/eff-open (edition 1) (typecheck :strict))\n\
+         (defun g () 1)\n\
+         (defun f () (g))\n\
+         (def main (f))
+")
     .expect("functions without a closed :effects declaration are not gated");
 }
 
@@ -302,30 +311,34 @@ fn closed_effects_gate_unknown_open_callees() {
 #[test]
 fn effect_gate_exempts_only_proven_pure_primitives() {
     // Whitelisted pure primitives pass.
-    run("(module app/pure (edition 1) (typecheck :strict)\n\
-         (defn f () (declare (effects ())) (+ 1 (count [1 2])))\n\
-         (def main (f)))")
+    run("(module app/pure (edition 1) (typecheck :strict))\n\
+         (defun f () (declare (effects ())) (+ 1 (count [1 2])))\n\
+         (def main (f))
+")
     .expect("proven pure primitives pass the closed gate");
     // The desugar's own generated shape: a &rest paren lambda list
     // builds %tail through (apply #'list (slice …)) inside the closed
     // body — the invoked identity is a literal on the form.
-    run("(module app/applylit (edition 1) (typecheck :strict)\n\
-         (defn f (&rest xs) (declare (effects ())) (count xs))\n\
-         (def main (f 1 2)))")
+    run("(module app/applylit (edition 1) (typecheck :strict))\n\
+         (defun f (&rest xs) (declare (effects ())) (count xs))\n\
+         (def main (f 1 2))
+")
     .expect("desugar apply with a literal native ref passes");
     // An unannotated native stays open even when factually pure.
     expect_category(
-        "(module app/str (edition 1) (typecheck :strict)\n\
-         (defn f () (declare (effects ())) (str 1))\n\
-         (def main (f)))",
+        "(module app/str (edition 1) (typecheck :strict))\n\
+         (defun f () (declare (effects ())) (str 1))\n\
+         (def main (f))
+",
         "open-effect-call",
     );
     // A same-name rebinding is the user's own function: never exempted.
     expect_category(
-        "(module app/shadow (edition 1) (typecheck :strict)\n\
-         (defn > (a b) (perform 'NetEffect 1))\n\
-         (defn f () (declare (effects ())) (> 1 2))\n\
-         (def main (f)))",
+        "(module app/shadow (edition 1) (typecheck :strict))\n\
+         (defun > (a b) (perform 'NetEffect 1))\n\
+         (defun f () (declare (effects ())) (> 1 2))\n\
+         (def main (f))
+",
         "open-effect-call",
     );
 }
@@ -335,10 +348,11 @@ fn effect_gate_exempts_only_proven_pure_primitives() {
 fn warn_mode_reports_without_blocking() {
     let host = CapturingIoHost::new();
     let ctx = context_with_output(host);
-    let src = "(module app/warn (edition 1) (typecheck :warn)\n\
-               (defn g () 1)\n\
-               (defn f () (declare (effects ())) (g))\n\
-               (def main (f)))";
+    let src = "(module app/warn (edition 1) (typecheck :warn))\n\
+               (defun g () 1)\n\
+               (defun f () (declare (effects ())) (g))\n\
+               (def main (f))
+";
     let v =
         bytecode::run_source(&ctx, "declare-warn", src).expect("warn mode must not block the run");
     assert_eq!(v, Value::Integer(1));
@@ -349,19 +363,24 @@ fn warn_mode_reports_without_blocking() {
 #[test]
 fn perform_gating_and_handle_deduction() {
     expect_category(
-        "(module app/perf (edition 1) (typecheck :strict)\n\
-         (defn f () (declare (effects ())) (perform 'Read 1))\n\
-         (def main (f)))",
+        "(module app/perf (edition 1) (typecheck :strict))\n\
+         (defun f () (declare (effects ())) (perform 'Read 1))\n\
+         (def main (f))
+",
         "open-effect-call",
     );
-    run("(module app/perf-covered (edition 1) (typecheck :strict)\n\
-         (defn f () (declare (effects ()))\n\
+    run(
+        "(module app/perf-covered (edition 1) (typecheck :strict))\n\
+         (defun f () (declare (effects ()))\n\
          (handle (perform 'Read 1) ('Read (n) n)))\n\
-         (def main (f)))")
+         (def main (f))
+",
+    )
     .expect("handle-covered perform is deducted");
-    run("(module app/perf-set (edition 1) (typecheck :strict)\n\
-         (defn f () (declare (effects (Read))) (perform 'Read 1))\n\
-         (def main (handle (f) ('Read (n) n))))")
+    run("(module app/perf-set (edition 1) (typecheck :strict))\n\
+         (defun f () (declare (effects (Read))) (perform 'Read 1))\n\
+         (def main (handle (f) ('Read (n) n)))
+")
     .expect("perform within the declared set passes");
 }
 
@@ -370,15 +389,15 @@ fn perform_gating_and_handle_deduction() {
 #[test]
 fn declaration_scope_is_lexical() {
     let v = run("(def x \"outer\")\n\
-         (let [x 1] (declare (type Integer x)) x)")
+         (let ((x 1)) (declare (type Integer x)) x)")
     .expect("inner binding declared");
     assert_eq!(v, Value::Integer(1));
-    let v = run("(def x \"outer\") (let [x 1] (declare (type Integer x)) x) (def main x)")
+    let v = run("(def x \"outer\") (let ((x 1)) (declare (type Integer x)) x) (def main x)")
         .expect("outer variable untouched");
     assert_eq!(v, Value::String("outer".into()));
     // Free-variable declaration: an entry assertion on the outer cell.
-    run("(def s \"a\") (let [] (declare (type String s)) s)").expect("free variable assertion");
-    let err = run("(def s 1) (let [] (declare (type String s)) s)")
+    run("(def s \"a\") (let () (declare (type String s)) s)").expect("free variable assertion");
+    let err = run("(def s 1) (let () (declare (type String s)) s)")
         .expect_err("free variable assertion mismatch");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
 }

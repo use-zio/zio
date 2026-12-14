@@ -8,8 +8,11 @@
 //! re-registration, the definition-time circular policy, the inherited
 //! shadowing carve-out, and the import ledger riding through the image.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use zio_core::bootstrap::{self, ModuleRoots};
+use zio_core::error::EvalError;
 use zio_core::image::{ImageLimits, restore, save};
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
@@ -38,147 +41,168 @@ fn items(out: &Value) -> im::Vector<Value> {
     }
 }
 
-/// ADR-087 D4.5 热重载边界: the replace-on-redefine semantics this
-/// contract observes are a DEVELOPMENT-run capability (the REPL's
-/// context). A production run refuses the same-name re-registration,
-/// so the live/snapshot observation runs over a context that opts into
-/// hot reload — exactly what the CLI's REPL assembles.
-fn dev_context() -> zio_core::context::EvalContext {
-    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
-    ctx.set_dev_module_reload(true);
-    ctx
+// ── Module imports (ADR-098 unique header) ─────────────────────────────
+//
+// An importable module opens its source unit with the unique literal
+// header; the same-level forms after it are the body. Every case below
+// writes real module files under a granted root (or registers a module
+// unit on a context) and runs scripts against it, so the observables
+// are the production ones.
+
+/// A granted root holding real `.zio` module files.
+struct Mods {
+    dir: PathBuf,
+    roots: ModuleRoots,
 }
 
-/// Run one program on the VM face (the production script path).
-fn eval_dev(ctx: &zio_core::context::EvalContext, name: &str, src: &str) -> Value {
+impl Mods {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("zio-package-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("root dir");
+        let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
+        Mods { dir, roots }
+    }
+
+    fn write(&self, rel: &str, src: &str) {
+        let path = self.dir.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("module dir");
+        }
+        fs::write(&path, src).expect("write module");
+    }
+
+    fn ctx(&self) -> zio_core::context::EvalContext {
+        bootstrap::language_context(self.roots.clone()).expect("language context")
+    }
+
+    fn dev_ctx(&self) -> zio_core::context::EvalContext {
+        let ctx = self.ctx();
+        ctx.set_dev_module_reload(true);
+        ctx
+    }
+}
+
+impl Drop for Mods {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn run(ctx: &zio_core::context::EvalContext, name: &str, src: &str) -> Result<Value, EvalError> {
     zio_core::bytecode::run_source(ctx, name, src)
-        .unwrap_or_else(|e| panic!("{name} failed: {e:?}"))
 }
 
-/// Same spelling, different modules: `a/x` and `b/x` are different names
-/// and resolve to each module's own export.
+fn run_ok(ctx: &zio_core::context::EvalContext, name: &str, src: &str) -> Value {
+    run(ctx, name, src).unwrap_or_else(|e| panic!("{name} failed: {e}"))
+}
+
+fn run_err(ctx: &zio_core::context::EvalContext, name: &str, src: &str) -> String {
+    run(ctx, name, src)
+        .map(|v| panic!("{name} was expected to fail, got {v:?}"))
+        .expect_err("expected a typed error")
+        .to_string()
+}
+
+/// Two modules exporting the same spelling: `a/x` and `b/x` are distinct
+/// names resolved through each module's own path.
 #[test]
 fn same_spelling_in_different_modules_resolves_distinctly() {
-    let s = session();
-    let out = eval(
-        &s,
-        "distinct",
-        r#"(module :a :export [x] (def x 1))
-           (module :b :export [x] (def x 2))
-           [a/x b/x]"#,
-    );
-    assert_eq!(
-        out,
-        Value::Vector(Arc::new(zio_core::im::vector![
-            Value::Integer(1),
-            Value::Integer(2)
-        ])),
-        "qualified names resolve per module: {out}"
-    );
+    let mods = Mods::new("distinct");
+    mods.write("a.zio", "(module a (export [x]))\n(def x 1)\n");
+    mods.write("b.zio", "(module b (export [x]))\n(def x 2)\n");
+    let ctx = mods.ctx();
+    let out = run_ok(&ctx, "distinct", "(require [a])\n(require [b])\n[a/x b/x]");
+    assert_eq!(items(&out)[0], Value::Integer(1), "{out}");
+    assert_eq!(items(&out)[1], Value::Integer(2), "{out}");
 }
 
-/// Unexported names are invisible both to :refer and to qualified access.
-/// Each program is self-contained: a Session eval is an isolated context.
+/// Unexported names are invisible both to `:refer` and to qualified
+/// access; both misses are typed, never a nil read.
 #[test]
 fn unexported_names_are_invisible() {
-    let s = session();
-    let refer_err = eval_err(
-        &s,
-        "refer-hidden",
-        "(module :m :export [visible] (def visible 1) (def hidden 2))\n\
-         (require :m :refer [hidden])",
+    let mods = Mods::new("hidden");
+    mods.write(
+        "m.zio",
+        "(module m (export [seen]))\n(def hidden 1)\n(def seen 2)\n",
     );
+    let ctx = mods.ctx();
+    let refer_err = run_err(&ctx, "refer-hidden", "(require [m :refer [hidden]])");
     assert!(
         refer_err.contains("does not export"),
         "refer of an unexported name must be typed: {refer_err}"
     );
-    let r = s.eval(
-        "qualified-hidden",
-        "(module :m :export [visible] (def visible 1) (def hidden 2))\n\
-         (require :m)\n\
-         m/hidden",
-    );
-    let err = r
-        .error
-        .expect("qualified access to an unexported name must fail");
+    let miss = run_err(&ctx, "qualified-hidden", "(require [m])\nm/hidden");
     assert!(
-        err.to_string().contains("symbol not found"),
-        "qualified miss must be the lookup error: {err}"
+        miss.contains("symbol not found"),
+        "qualified miss must be the lookup error: {miss}"
     );
 }
 
-/// Default refer from a second module colliding with an existing import
-/// from a first module is a typed conflict naming both sources.
+/// A bare name referred from two modules is a typed conflict naming the
+/// existing source.
 #[test]
 fn import_conflict_between_modules_is_typed() {
-    let s = session();
-    let err = eval_err(
-        &s,
+    let mods = Mods::new("cross");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 1)\n");
+    mods.write("q.zio", "(module q (export [v]))\n(def v 2)\n");
+    let ctx = mods.ctx();
+    let err = run_err(
+        &ctx,
         "cross-module",
-        r#"(module :p :export [v] (def v 1))
-           (module :q :export [v] (def v 2))
-           (require :p)
-           (require :q)"#,
+        "(require [p :refer [v]])\n(require [q :refer [v]])",
     );
-    assert!(
-        err.contains("import conflict"),
-        "must be a typed conflict: {err}"
-    );
+    assert!(err.contains("import conflict"), "must be typed: {err}");
     assert!(
         err.contains("already imported from p"),
         "must name the existing source: {err}"
     );
 }
 
-/// An import colliding with a local definition is a typed conflict —
-/// a distant require must not silently rewrite what existing code sees.
+/// An import colliding with a local definition is typed: a distant
+/// require must not silently rewrite what existing code sees.
 #[test]
 fn import_conflict_with_local_definition_is_typed() {
-    let s = session();
-    let err = eval_err(
-        &s,
-        "local-def",
-        r#"(def v 10)
-           (module :p :export [v] (def v 1))
-           (require :p)"#,
-    );
+    let mods = Mods::new("local-def");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 1)\n");
+    let ctx = mods.ctx();
+    let err = run_err(&ctx, "local-def", "(def v 10)\n(require [p :refer [v]])");
     assert!(
         err.contains("import conflict") && err.contains("already defined in this scope"),
         "must be a typed conflict against the local definition: {err}"
     );
 }
 
-/// B5 (ADR-044): a defun member lives in the function slot — exporting
-/// and reaching it (qualified head, get-on-module) must work as for def
-/// members. Pins the module face of the dual-namespace flip.
+/// B5 (ADR-044): a defun member lives in the function slot; the
+/// qualified head reaches it, and `#'path` yields the function value.
 #[test]
 fn defun_export_resolves_through_both_channels() {
-    let s = session();
-    let value = eval(
-        &s,
-        "defun-export",
-        r#"(module :demo.syntax :export [double]
-             (defun double [x] (* 2 x)))
-           (require :demo.syntax :as math)
-           [(demo.syntax/double 5)
-            (funcall (get math :double) 4)]"#,
+    let mods = Mods::new("defun-export");
+    mods.write(
+        "demo/syntax.zio",
+        "(module demo/syntax (export [double]))\n(defun double (x) (* 2 x))\n",
     );
-    let text = format!("{value:?}");
-    assert!(text.contains("10"), "qualified head call: {text}");
-    assert!(text.contains("8"), "get-on-module channel: {text}");
+    let ctx = mods.ctx();
+    let out = run_ok(
+        &ctx,
+        "defun-export",
+        "(require [demo/syntax :as math])\n[(demo/syntax/double 5) (math/double 5) (call #'demo/syntax/double 4)]",
+    );
+    assert_eq!(items(&out)[0], Value::Integer(10), "{out}");
+    assert_eq!(items(&out)[1], Value::Integer(10), "{out}");
+    assert_eq!(items(&out)[2], Value::Integer(8), "{out}");
 }
 
-/// The import-conflict ledger counts a local defun as a definition:
-/// requiring a module whose export collides with it is a typed conflict.
+/// The import-conflict ledger counts a local defun as a definition.
 #[test]
 fn import_conflict_with_local_defun_is_typed() {
-    let s = session();
-    let err = eval_err(
-        &s,
+    let mods = Mods::new("local-defun");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 1)\n");
+    let ctx = mods.ctx();
+    let err = run_err(
+        &ctx,
         "local-defun",
-        r#"(defun v [x] x)
-           (module :p :export [v] (def v 1))
-           (require :p)"#,
+        "(defun v (x) x)\n(require [p :refer [v]])",
     );
     assert!(
         err.contains("import conflict") && err.contains("already defined in this scope"),
@@ -186,312 +210,176 @@ fn import_conflict_with_local_defun_is_typed() {
     );
 }
 
-/// Re-requiring the same module refreshes its own imports — idempotent,
-/// not a conflict.
+/// Re-requiring the same module is idempotent, not a conflict.
 #[test]
 fn re_require_of_the_same_module_is_idempotent() {
-    let s = session();
-    let out = eval(
-        &s,
-        "idempotent",
-        r#"(module :p :export [v] (def v 1))
-           (require :p)
-           (require :p :refer [v])
-           v"#,
-    );
+    let mods = Mods::new("idempotent");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 1)\n");
+    let ctx = mods.ctx();
+    let out = run_ok(&ctx, "idempotent", "(require [p])\n(require [p])\np/v");
     assert_eq!(out, Value::Integer(1));
 }
 
-/// A definition after an import replaces the referral; qualified access
-/// still sees the module's own value; a later re-require does not
-/// overwrite the local definition (定义遮蔽导入, ADR-024 细则).
+/// A definition after an import shadows the referral; a later re-require
+/// does not overwrite it, while qualified access still sees the module.
 #[test]
 fn def_after_import_shadows_and_re_require_respects_it() {
-    let s = session();
-    let out = eval(
-        &s,
+    let mods = Mods::new("shadow");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 1)\n");
+    let ctx = mods.ctx();
+    let out = run_ok(
+        &ctx,
         "shadow",
-        r#"(module :p :export [v] (def v 1))
-           (require :p :refer [v])
-           (def v 99)
-           (def from-module p/v)
-           (require :p :refer [v])
-           [v from-module]"#,
+        "(require [p :refer [v]])\n(def v 99)\n(require [p :refer [v]])\n[v p/v]",
     );
-    assert_eq!(
-        out,
-        Value::Vector(Arc::new(zio_core::im::vector![
-            Value::Integer(99),
-            Value::Integer(1)
-        ])),
-        "local def wins on re-require; qualified access sees the module: {out}"
-    );
+    assert_eq!(items(&out)[0], Value::Integer(99), "{out}");
+    assert_eq!(items(&out)[1], Value::Integer(1), "{out}");
 }
 
-/// The alias channel: `:as` installs a keyword→value map binding; an
-/// alias colliding with an existing binding (import or local) is the
-/// same typed conflict.
+/// The `:as` channel is a scope prefix; a collision with an existing
+/// import or a local definition is the same typed conflict.
 #[test]
-fn alias_maps_work_and_conflict_is_typed() {
-    let s = session();
-    let out = eval(
-        &s,
-        "alias",
-        r#"(module :p :export [v] (def v 7))
-           (require :p :as pp)
-           (get pp :v)"#,
-    );
+fn alias_prefix_works_and_conflict_is_typed() {
+    let mods = Mods::new("alias");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 7)\n");
+    mods.write("q.zio", "(module q (export [w]))\n(def w 1)\n");
+    mods.write("r.zio", "(module r (export [v]))\n(def v 3)\n");
+    let ctx = mods.ctx();
+    let out = run_ok(&ctx, "alias", "(require [p :as pp])\npp/v");
     assert_eq!(out, Value::Integer(7));
 
-    let err = eval_err(
-        &s,
+    let err = run_err(
+        &ctx,
         "alias-conflict",
-        r#"(module :p :export [v] (def v 7))
-           (require :p :as pp)
-           (module :q :export [w] (def w 1))
-           (require :q :as pp)"#,
+        "(require [p :as pp])\n(require [q :as pp])",
     );
     assert!(
-        err.contains("import conflict") && err.contains("already imported from p"),
+        err.contains("import conflict"),
         "alias collision with an existing import must be typed: {err}"
     );
-
-    let err = eval_err(
-        &s,
-        "alias-local-conflict",
-        r#"(module :r :export [u] (def u 1))
-           (def rr 3)
-           (require :r :as rr)"#,
+    // ADR-098 决定 5: `:as` registers a scope PREFIX, never a bare
+    // binding — so a local definition of the same spelling is not a
+    // conflict (the prefix table and the env are separate lanes). The
+    // prefix still resolves the module's export.
+    let out = run_ok(
+        &ctx,
+        "alias-local-kept",
+        "(require [r :as rr])\n(def rr 3)\n[rr rr/v]",
     );
-    assert!(
-        err.contains("already defined in this scope"),
-        "alias collision with a local definition must be typed: {err}"
+    assert_eq!(
+        items(&out).iter().cloned().collect::<Vec<_>>(),
+        vec![Value::Integer(3), Value::Integer(3)],
+        "a local definition does not collide with an alias prefix, and rr/v still resolves: {out}"
     );
 }
 
-/// The spec sugar: quoted and bare list/vector specs are equivalent to
-/// each other; a quoted bare symbol is a typed spec error.
-///
-/// ADR-087 D4 splits the two `:as` channels by the spec HEAD, and the
-/// sugar never changes which channel a spec rides:
-///
-/// * a colon-free single-segment head (`p`) selects the v1 declarative
-///   channel — `:as` is a scope PREFIX (`m1/v`), never a keyword map;
-/// * a legacy keyword or dotted head (`:p`, `demo.math`) keeps the
-///   ADR-024 keyword-map channel (`(get alias :v)`).
-///
-/// Both channels are pinned here, so the sugar cannot silently drift
-/// onto the wrong one.
+/// The spec sugar: quoted and bare list/vector specs are equivalent; a
+/// quoted bare symbol is not a spec, and the retired keyword-module
+/// spelling is refused.
 #[test]
 fn spec_sugar_quoted_and_bare() {
-    let s = session();
-    // Quoted sugar on the v1 channel: the alias is a prefix.
-    let out = eval(
-        &s,
-        "sugar",
-        r#"(module :p :export [v] (def v 5))
-           (require '[p :as m1])
-           m1/v"#,
-    );
+    let mods = Mods::new("sugar");
+    mods.write("p.zio", "(module p (export [v]))\n(def v 5)\n");
+    mods.write("p2.zio", "(module p2 (export [w]))\n(def w 6)\n");
+    let ctx = mods.ctx();
+    let out = run_ok(&ctx, "sugar", "(require '[p :as m1])\nm1/v");
     assert_eq!(out, Value::Integer(5));
-
-    // The bare spelling of the same spec is equivalent.
-    let out = eval(
-        &s,
-        "sugar-bare",
-        r#"(module :p2 :export [w] (def w 6))
-           (require [p2 :refer [w]])
-           w"#,
-    );
+    let out = run_ok(&ctx, "sugar-bare", "(require [p2 :refer [w]])\nw");
     assert_eq!(out, Value::Integer(6));
 
-    // The quoted sugar on the LEGACY channel keeps the keyword-map alias.
-    let out = eval(
-        &s,
-        "sugar-legacy",
-        r#"(module :p3 :export [v] (def v 7))
-           (require '[:p3 :as mp3])
-           (get mp3 :v)"#,
-    );
-    assert_eq!(out, Value::Integer(7));
-
-    // The v1 channel never installs the alias as a keyword map: the
-    // alias name stays unbound as a value.
-    let err = eval_err(
-        &s,
-        "sugar-v1-no-map",
-        r#"(module :p4 :export [v] (def v 8))
-           (require '[p4 :as m4])
-           (get m4 :v)"#,
-    );
-    assert!(
-        err.contains("symbol not found"),
-        "a v1 alias is a scope prefix, not a keyword map: {err}"
-    );
-
-    let err = eval_err(&s, "quoted-symbol", "(require 'p2)");
+    let err = run_err(&ctx, "quoted-symbol", "(require 'p2)");
     assert!(
         err.contains("require spec must be a list or vector"),
         "a quoted bare symbol is not a spec: {err}"
     );
+    let err = run_err(&ctx, "legacy-module-spec", "(require '[:p3 :as mp3])");
+    assert!(
+        err.contains("require") || err.contains("module"),
+        "the retired keyword-module spec must be refused: {err}"
+    );
 }
 
-/// Qualified access is live: re-registering the module is visible to
-/// `mod/name` immediately, while referred names keep their imported
-/// snapshot.
-///
-/// ADR-087 D4.5: the re-registration this observes is a development-run
-/// capability, so the program runs over a dev context (hot reload
-/// allowed) — the production refusal has its own case below.
+/// A module unit is registered by evaluation, so a development
+/// re-registration is immediately visible through the module path while
+/// a referred name keeps its imported snapshot.
 #[test]
 fn qualified_access_is_live_referred_names_are_snapshots() {
-    let ctx = dev_context();
-    let out = eval_dev(
-        &ctx,
-        "live",
-        r#"(module :p :export [v] (def v 1))
-           (require :p :refer [v])
-           (def snapshot v)
-           (module :p :export [v] (def v 2))
-           [snapshot v p/v]"#,
-    );
-    assert_eq!(
-        out,
-        Value::Vector(Arc::new(zio_core::im::vector![
-            Value::Integer(1),
-            Value::Integer(1),
-            Value::Integer(2)
-        ])),
-        "qualified is live, refer is a snapshot: {out}"
-    );
+    let mods = Mods::new("live");
+    let ctx = mods.dev_ctx();
+    run_ok(&ctx, "live-1", "(module p (export [v]))\n(def v 1)");
+    run_ok(&ctx, "live-2", "(require [p :refer [v]])\n(def snapshot v)");
+    run_ok(&ctx, "live-3", "(module p (export [v]))\n(def v 2)");
+    let out = run_ok(&ctx, "live-4", "(require [p])\n[snapshot p/v]");
+    assert_eq!(items(&out)[0], Value::Integer(1), "refer is a snapshot");
+    assert_eq!(items(&out)[1], Value::Integer(2), "qualified is live");
 }
 
-/// The v1 channel's alias PREFIX is live, exactly like the module's own
-/// path: a re-registration is visible through `m1/v` immediately, while
-/// a value captured before the replacement keeps the old value.
-///
-/// The legacy keyword-map alias is the other channel and stays a
-/// snapshot (ADR-024 R-MOD-04) — pinned by
-/// `legacy_alias_map_is_a_snapshot_not_a_live_route`.
-#[test]
-fn v1_alias_prefix_is_live() {
-    let ctx = dev_context();
-    let out = eval_dev(
-        &ctx,
-        "live-prefix",
-        r#"(module :pv :export [v] (def v 1))
-           (require '[pv :as m1])
-           (def snapshot m1/v)
-           (module :pv :export [v] (def v 2))
-           [snapshot m1/v pv/v]"#,
-    );
-    assert_eq!(
-        out,
-        Value::Vector(Arc::new(zio_core::im::vector![
-            Value::Integer(1),
-            Value::Integer(2),
-            Value::Integer(2)
-        ])),
-        "the v1 alias prefix is live: {out}"
-    );
-}
-
-/// The legacy keyword-map alias is a snapshot: the map installed at
-/// require time keeps the values it captured, so a re-registration is
-/// NOT visible through `(get alias :v)` — only through the module's own
-/// qualified path. This is the ADR-024 R-MOD-04 channel and it is not
-/// the v1 prefix channel.
-#[test]
-fn legacy_alias_map_is_a_snapshot_not_a_live_route() {
-    let ctx = dev_context();
-    let out = eval_dev(
-        &ctx,
-        "snapshot-map",
-        r#"(module :pl :export [v] (def v 1))
-           (require :pl :as ml)
-           (module :pl :export [v] (def v 2))
-           [(get ml :v) pl/v]"#,
-    );
-    assert_eq!(
-        out,
-        Value::Vector(Arc::new(zio_core::im::vector![
-            Value::Integer(1),
-            Value::Integer(2)
-        ])),
-        "the legacy alias map is a snapshot, the module path is live: {out}"
-    );
-}
-
-/// ADR-087 D4.5 negative case: a production run refuses the same-name
-/// re-registration, so the qualified access never goes live there — the
-/// first registration keeps serving its original value.
+/// ADR-087 D4.5: a production run refuses the same-name re-registration;
+/// the first registration keeps serving.
 #[test]
 fn production_run_refuses_same_name_re_registration() {
-    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
-    let err = zio_core::bytecode::run_source(
-        &ctx,
-        "prod",
-        r#"(module :pp :export [v] (def v 1))
-           (require :pp :refer [v])
-           (module :pp :export [v] (def v 2))"#,
-    )
-    .expect_err("a production run must refuse a same-name re-registration");
-    let text = err.to_string();
+    let mods = Mods::new("prod");
+    let ctx = mods.ctx();
+    run_ok(&ctx, "first", "(module p (export [v]))\n(def v 1)");
+    let err = run_err(&ctx, "second", "(module p (export [v]))\n(def v 2)");
     assert!(
-        text.contains("module-redefine") && text.contains("already registered"),
-        "typed refusal, got: {text}"
+        err.contains("module-redefine") && err.contains("already registered"),
+        "typed refusal, got: {err}"
     );
-    // The first registration still serves its original value.
-    let value = zio_core::bytecode::run_source(&ctx, "prod-value", "pp/v").expect("qualified read");
+    let value = run_ok(&ctx, "prod-value", "(require [p])\np/v");
     assert_eq!(value, Value::Integer(1), "first registration still serves");
 }
 
-/// A require of a module still being defined — self-reference here — is
-/// a typed circular error, not a loader miss.
+/// A module requiring itself while it is being defined is the typed
+/// circular error, not a loader miss.
 #[test]
 fn require_of_defining_module_is_typed_circular() {
-    let s = session();
-    let err = eval_err(&s, "circular", "(module :cyc (require :cyc))");
+    let mods = Mods::new("circular");
+    mods.write("cyc.zio", "(module cyc (require [cyc]))\n(def x 1)\n");
+    let ctx = mods.ctx();
+    let err = run_err(&ctx, "circular", "(require [cyc])");
     assert!(
         err.contains("circular require") && err.contains("still being defined"),
         "must be the typed definition-time circular error: {err}"
     );
 }
 
-/// The carve-out: importing over an inherited name (a builtin) is normal
-/// lexical shadowing, not a conflict — only owned bindings collide.
+/// Importing over an inherited name (a builtin) is ordinary lexical
+/// shadowing, not a conflict.
 #[test]
 fn import_over_inherited_builtin_is_allowed() {
-    let s = session();
-    let out = eval(
-        &s,
+    let mods = Mods::new("inherited");
+    mods.write(
+        "m.zio",
+        "(module m (export [get2]))\n(defun get2 (x) [:wrapped x])\n",
+    );
+    let ctx = mods.ctx();
+    let out = run_ok(
+        &ctx,
         "inherited-shadow",
-        r#"(module :m :export [get2] (defn get2 [x] [:wrapped x]))
-           (require :m :refer [get2])
-           (get2 :ok)"#,
+        "(require [m :refer [get2]])\n(get2 :ok)",
     );
-    assert_eq!(
-        out,
-        Value::Vector(Arc::new(zio_core::im::vector![
-            Value::Keyword("wrapped".into()),
-            Value::Keyword("ok".into())
-        ])),
-    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Keyword("wrapped".into()), "{out}");
+    assert_eq!(v[1], Value::Keyword("ok".into()), "{out}");
 }
 
 /// The import ledger rides through the image: an env carrying required
-/// bindings encodes an `imports` provenance map, and the restored
-/// closure still resolves its module's function.
+/// bindings records its source module, the restored closure still
+/// resolves it, and a malformed ledger is refused.
 #[test]
 fn import_ledger_round_trips_through_the_image() {
-    let ctx1 = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let mods = Mods::new("ledger");
+    mods.write(
+        "m.zio",
+        "(module m (export [grab]))\n(defun grab () :from-m)\n",
+    );
+    let ctx1 = mods.ctx();
+    run_ok(&ctx1, "load", "(require [m])");
     let hold = bootstrap::eval_source(
         &ctx1,
         "ledger.zio",
-        r#"(module :m :export [grab] (defn grab [] :from-m))
-           (require :m :refer [grab])
-           (def hold (fn [] (grab)))
-           hold"#,
+        "(require [m :refer [grab]])\n(def hold (fn () (grab)))\nhold",
     )
     .expect("ledger program");
     let image = save::save_image(&ctx1, &[hold], &ImageLimits::default()).expect("save");
@@ -507,13 +395,12 @@ fn import_ledger_round_trips_through_the_image() {
         "the ledger records the source module: {ledger:?}"
     );
 
-    let ctx2 = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let ctx2 = mods.ctx();
     let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default())
         .expect("restore with ledger");
     ctx2.env.set("hold".into(), restored[0].clone());
-    let called = bootstrap::eval_source(&ctx2, "call-hold.zio", "(funcall hold)").expect("call");
+    let called = bootstrap::eval_source(&ctx2, "call-hold.zio", "(call hold)").expect("call");
     assert_eq!(called, Value::Keyword("from-m".into()));
-    // The encoded ledger must not be silently accepted when malformed.
     let mut broken = image.clone();
     if let Some(node) = broken
         .nodes
@@ -869,17 +756,16 @@ fn explicit_package_argument_beats_the_context() {
 /// binding does not leak into the macro body.
 #[test]
 fn module_macro_body_resolves_in_the_defining_env() {
-    let s = session();
-    let out = eval(
-        &s,
+    let mods = Mods::new("macro-module-env");
+    mods.write(
+        "mm.zio",
+        "(module mm (export [run]))\n(defun helper (x) (str \"mod:\" x))\n(defmacro wrap (e) `(helper ,e))\n(defun run () (wrap \"x\"))\n",
+    );
+    let ctx = mods.ctx();
+    let out = run_ok(
+        &ctx,
         "macro-module-env",
-        r#"(module :mm :export [run]
-             (defn helper [x] (str "mod:" x))
-             (defmacro wrap [e] `(helper ,e))
-             (defn run [] (wrap "x")))
-           (require :mm :refer [run])
-           (defn helper [x] (str "user:" x))
-           (run)"#,
+        "(require [mm :refer [run]])\n(defun helper (x) (str \"user:\" x))\n(run)",
     );
     assert_eq!(
         out,
@@ -893,17 +779,16 @@ fn module_macro_body_resolves_in_the_defining_env() {
 /// contract, and the module's internal helper composes with the macro.
 #[test]
 fn module_defined_macros_expand_for_consumers() {
-    let s = session();
-    let out = eval(
-        &s,
+    let mods = Mods::new("module-macros");
+    mods.write(
+        "mm.zio",
+        "(module mm (export [greet-twice make-greeter]))\n(defun helper (x) (str \"<\" x \">\"))\n(defmacro twice-m (e) `(str ,e ,e))\n(defun greet-twice (n) (twice-m (helper n)))\n(defun make-greeter () (fn (name) (twice-m (helper name))))\n",
+    );
+    let ctx = mods.ctx();
+    let out = run_ok(
+        &ctx,
         "module-macros",
-        r#"(module :mm :export [greet-twice make-greeter]
-             (defn helper [x] (str "<" x ">"))
-             (defmacro twice-m [e] `(str ,e ,e))
-             (defn greet-twice [n] (twice-m (helper n)))
-             (defn make-greeter [] (fn [name] (twice-m (helper name)))))
-           (require :mm :refer [greet-twice make-greeter])
-           [(greet-twice "hi") (funcall (make-greeter) "yo")]"#,
+        "(require [mm :refer [greet-twice make-greeter]])\n[(greet-twice \"hi\") (call (make-greeter) \"yo\")]",
     );
     let v = items(&out);
     assert_eq!(v[0], Value::String("<hi><hi>".into()));

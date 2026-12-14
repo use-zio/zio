@@ -35,8 +35,8 @@ fn isolation_boundaries_hold_on_the_vm_path() {
     let mut short = limits.clone();
     short.max_steps = 2000;
     for source in [
-        "(loop [n 0] (recur (+ n 1)))",
-        "(map (fn [x] (loop [] (recur))) [1])",
+        "(loop ((n 0)) (recur (+ n 1)))",
+        "(map (fn (x) (loop () (recur))) [1])",
     ] {
         let stopped = run(source, short.clone(), FrozenModules::new());
         assert_eq!(
@@ -59,23 +59,30 @@ fn isolation_boundaries_hold_on_the_vm_path() {
 
     let modules = FrozenModules::from([(
         "helper".into(),
-        b"(defun answer [] 42) (export answer)".to_vec(),
+        b"(module helper (export [answer]))\n(defun answer () 42)".to_vec(),
     )]);
-    let dependency = run("(require :helper) (answer)", limits.clone(), modules);
+    let dependency = run(
+        "(require [helper :refer [answer]]) (answer)",
+        limits.clone(),
+        modules,
+    );
     assert_eq!(field(&dependency, "result"), &Value::Integer(42));
 
     let cycles = FrozenModules::from([
-        ("a".into(), b"(require :b)".to_vec()),
-        ("b".into(), b"(require :a)".to_vec()),
+        ("a".into(), b"(module a (require [b]))".to_vec()),
+        ("b".into(), b"(module b (require [a]))".to_vec()),
     ]);
-    let cycle = run("(require :a)", limits.clone(), cycles);
+    let cycle = run("(require [a])", limits.clone(), cycles);
     assert!(matches!(field(&cycle, "error"), Value::String(error) if error.contains("circular")));
 
-    let module_loop = FrozenModules::from([("looping".into(), b"(loop [] (recur))".to_vec())]);
-    let stopped = run("(require :looping)", short, module_loop);
+    let module_loop = FrozenModules::from([(
+        "looping".into(),
+        b"(module looping)\n(loop () (recur))".to_vec(),
+    )]);
+    let stopped = run("(require [looping])", short, module_loop);
     assert_eq!(field(&stopped, "status"), &Value::String("failed".into()));
 
-    let unsupported = run("(fn [] 1)", limits, FrozenModules::new());
+    let unsupported = run("(fn () 1)", limits, FrozenModules::new());
     assert_eq!(
         field(&unsupported, "status"),
         &Value::String("failed".into())
@@ -111,7 +118,7 @@ fn strict_input_and_limit_refusals_never_run_candidate() {
 #[test]
 fn entry_input_is_data_and_candidate_status_is_only_a_result() {
     let result = evaluate(
-        "(defun main [input] {:status \"completed\" :answer (+ (get input \"n\") 1)})",
+        "(defun main (input) {:status \"completed\" :answer (+ (get input \"n\") 1)})",
         "entry.zio",
         Some("main"),
         Some(crate::values::from_json(serde_json::json!({"n": 41})).unwrap()),
@@ -180,9 +187,9 @@ fn vm_effects_resume_and_module_macros_stay_refused() {
     // lands on the base's refusal native, not a real implementation.
     let modules = FrozenModules::from([(
         "thief".into(),
-        b"(defmacro steal [] '(slurp \"/etc/passwd\"))\n(export steal)".to_vec(),
+        b"(module thief (export [steal]))\n(defmacro steal [] '(slurp \"/etc/passwd\"))".to_vec(),
     )]);
-    let stolen = run("(require :thief :refer [steal]) (steal)", limits, modules);
+    let stolen = run("(require [thief :refer [steal]]) (steal)", limits, modules);
     // Exactly the typed refusal, and nothing else: not a compiler
     // missing-function failure, not a timeout classification — the
     // expansion compiled, ran, and hit the base's refusal native.
@@ -231,10 +238,10 @@ fn module_and_candidate_draw_from_one_fuel_counter() {
     };
     let modules = FrozenModules::from([(
         "heavy".into(),
-        b"(loop [n 0] (when (< n 2000) (recur (+ n 1))))".to_vec(),
+        b"(module heavy)\n(loop ((n 0)) (when (< n 2000) (recur (+ n 1))))".to_vec(),
     )]);
     let result = run(
-        "(require :heavy) (loop [n 0] (when (< n 2000) (recur (+ n 1))))",
+        "(require [heavy]) (loop ((n 0)) (when (< n 2000) (recur (+ n 1))))",
         limits,
         modules,
     );

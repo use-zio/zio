@@ -33,7 +33,8 @@ pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--roo
        \x20        read-only; never modifies external data; reports per resource\n       prepare   the only phase that expands, creates, imports or migrates; prints\n\
        \x20        the operation plan; destructive actions need --authorize-destructive\n       run       verify preconditions (read-only), restore, execute recovery hooks\n\
        \x20        (depends+order, step budget), then evaluate --eval (default: the\n\
-       \x20        first root, or the app entry); run never downloads or migrates\n       convert   one-time explicit legacy zio-image v1 → zioge repack; parses\n       \x20        and validates in isolation, never evaluates or grants\n       compile   compile PROGRAM to a portable module at -o\n";
+       \x20        first root, or the app entry); run never downloads or migrates\n       convert   one-time explicit legacy zio-image → zioge repack; parses\n\
+       \x20        and validates in isolation, never evaluates or grants\n       compile   compile PROGRAM to a portable module at -o\n";
 
 /// Entry for both subcommands; unknown subcommands are a usage error.
 pub fn run_image(argv: &[String]) -> Result<(), EvalError> {
@@ -220,7 +221,7 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         args.roots
             .iter()
             .map(|name| {
-                // ADR-087 D1: a defn name lives in the function slot, so
+                // ADR-087 D1: a defun name lives in the function slot, so
                 // a named function root is fetched from there when the
                 // name has no owned value. The value probe keeps its
                 // priority — a name bound in both slots saves the value,
@@ -277,6 +278,9 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
     if is_legacy {
         // The old extension remains writable only as the conversion
         // boundary: the graph is exactly what `zio image convert` reads.
+        // The container is legacy; the graph inside it keeps the current
+        // graph version, so a converted product is a repack and never a
+        // reinterpretation of an older graph.
         let image =
             save::save_named_image_with(&ctx, &roots, &ImageLimits::default(), args.strip_doc)?;
         let canonical = image.canonical()?;
@@ -457,14 +461,15 @@ fn inspect_command(argv: &[String]) -> Result<(), EvalError> {
         }
         return Ok(());
     }
-    // ADR-045 决定 7: the old format keeps no runtime track. Metadata
-    // inspection of a legacy graph is refused with the one-time
-    // conversion pointer instead of being served.
+    // ADR-045 决定 7: the legacy container keeps no runtime track.
+    // Metadata inspection of it is refused with the one-time conversion
+    // pointer instead of being served. The graph inside is parsed first
+    // so a malformed or unreadable file is refused on its own terms.
     let text = String::from_utf8(bytes)
         .map_err(|error| EvalError::custom(format!("image is not UTF-8: {error}")))?;
     let _ = wire::Image::parse(&text)?;
     Err(EvalError::custom(
-        "image inspect: legacy zio-image v1 graphs are no longer inspected; convert once with \
+        "image inspect: legacy zio-image graphs are no longer inspected; convert once with \
          `zio image convert OLD -o NEW.zioge` and inspect the zioge container",
     ))
 }
@@ -528,8 +533,8 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
     let bytes = std::fs::read(&args.image)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", args.image)))?;
     // Lean-build plain run: a ZIP container opens through the zioge
-    // manifest chain; a UTF-8 JSON text is the legacy zio-image v1
-    // graph, which keeps exactly one door — `zio image convert`.
+    // manifest chain; a UTF-8 JSON text is the legacy zio-image
+    // container, which keeps exactly one door — `zio image convert`.
     let image = if bytes.starts_with(b"PK\x03\x04") {
         zioge::open_zioge(bytes, &ImageLimits::default(), "image run")
             .map_err(|error| EvalError::custom(format!("image run: {error}")))?

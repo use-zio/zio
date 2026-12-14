@@ -13,7 +13,7 @@ A Zio program is a sequence of expressions; every expression evaluates to a valu
 Expected stdout:
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(println (let [x 2] (+ x 40)))
+(println (let ((x 2)) (+ x 40)))
 (println (if nil "yes" "no") (if 0 "yes" "no"))
 #+END_SRC
 #+RESULTS:
@@ -34,7 +34,7 @@ Expected stdout:
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (println '(+ 1 2))
-(println (let [x 3] `(+ ,x 1)))
+(println (let ((x 3)) `(+ ,x 1)))
 (println (eval '(+ 1 2)))
 #+END_SRC
 #+RESULTS:

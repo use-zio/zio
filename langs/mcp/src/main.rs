@@ -422,7 +422,7 @@ impl Server {
                     },
                     {
                         "name": "run",
-                        "description": "Run a still image by path in a fresh context (.zioge containers only; legacy zio-image v1 is refused with `zio image convert` guidance); returns the result envelope (value/error/output/events/fuel_spent/run_id), with stdout output captured into the envelope. stdout is protocol-only; remote restart is not supported.",
+                        "description": "Run a still image by path in a fresh context (.zioge containers only; legacy zio-image is refused with `zio image convert` guidance); returns the result envelope (value/error/output/events/fuel_spent/run_id), with stdout output captured into the envelope. stdout is protocol-only; remote restart is not supported.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {

@@ -5,7 +5,7 @@
 //! and makes `conj`/`into` type-preserving. This file pins the
 //! clauses that decision lists:
 //!
-//! 1. **The set is a value type.** `#{…}` reads as a set, prints as
+//! 1. **The set is a value type.** `#(…)` reads as a set, prints as
 //!    the reading form, `set?` answers on the type, `type` names it
 //!    `:set`, and equal sets are equal whatever order they were built
 //!    in.
@@ -71,42 +71,42 @@ fn expect_rejection(src: &str, needle: &str) {
 fn the_literal_reads_as_a_set_and_prints_back_as_one() {
     assert_values(&[
         // The reading form is the printing form.
-        ("(str #{1 2 3})", "\"#{1 2 3}\""),
-        ("(str #{:a :b})", "\"#{:a :b}\""),
-        ("(str #{})", "\"#{}\""),
+        ("(str #(1 2 3))", "\"#(1 2 3)\""),
+        ("(str #(:a :b))", "\"#(:a :b)\""),
+        ("(str #())", "\"#()\""),
         // Reading the printed form back gives the same set — the
         // round trip the clause names.
-        ("(= #{1 2 3} (eval (read-string \"#{1 2 3}\")))", "true"),
-        ("(= #{:a :b} (eval (read-string \"#{:a :b}\")))", "true"),
-        ("(= #{1 2 3} (eval (read-string (str #{1 2 3}))))", "true"),
+        ("(= #(1 2 3) (eval (read-string \"#(1 2 3)\")))", "true"),
+        ("(= #(:a :b) (eval (read-string \"#(:a :b)\")))", "true"),
+        ("(= #(1 2 3) (eval (read-string (str #(1 2 3)))))", "true"),
         // Members keep the order they were read in.
-        ("(str #{3 1 2})", "\"#{3 1 2}\""),
+        ("(str #(3 1 2))", "\"#(3 1 2)\""),
     ]);
 }
 
 #[test]
 fn the_set_has_its_own_type_and_predicate() {
     assert_values(&[
-        ("(set? #{1 2})", "true"),
+        ("(set? #(1 2))", "true"),
         ("(set? {:a 1})", "false"),
         ("(set? [1 2])", "false"),
-        ("(type #{1 2})", ":set"),
+        ("(type #(1 2))", ":set"),
         // A duplicate member is one member.
-        ("(count #{1 1 2})", "2"),
-        ("(count #{})", "0"),
+        ("(count #(1 1 2))", "2"),
+        ("(count #())", "0"),
     ]);
 }
 
 #[test]
 fn equal_sets_are_equal_in_any_order() {
     assert_values(&[
-        ("(= #{1 2 3} #{3 2 1})", "true"),
-        ("(= #{1 2} #{1 2 3})", "false"),
-        ("(= #{} #{})", "true"),
+        ("(= #(1 2 3) #(3 2 1))", "true"),
+        ("(= #(1 2) #(1 2 3))", "false"),
+        ("(= #() #())", "true"),
         // Equal sets make interchangeable hash-map keys.
-        ("(get (hash-map #{1 2} :found) #{2 1})", ":found"),
+        ("(get (hash-map #(1 2) :found) #(2 1))", ":found"),
         // A set is not a map any more — the map-backed set is gone.
-        ("(= #{:a} {:a true})", "false"),
+        ("(= #(:a) {:a true})", "false"),
     ]);
 }
 
@@ -116,9 +116,9 @@ fn equal_sets_are_equal_in_any_order() {
 fn conj_keeps_the_kind_of_every_collection() {
     assert_values(&[
         // set → set: the element joins the members.
-        ("(str (conj #{1 2} 3))", "\"#{1 2 3}\""),
+        ("(str (conj #(1 2) 3))", "\"#(1 2 3)\""),
         // Adding a member that is there changes nothing.
-        ("(str (conj #{1 2} 2))", "\"#{1 2}\""),
+        ("(str (conj #(1 2) 2))", "\"#(1 2)\""),
         // map → map: an entry is a [key value] pair, a map, or nil.
         // (A map prints in no defined order, so the entries are read
         // back rather than compared as text.)
@@ -140,25 +140,25 @@ fn conj_matrix_keeps_each_collection_kind_and_adds_one_item() {
         // Vector and list targets append the source collection as ONE item.
         ("(vector? (conj [] [1 2]))", "true"),
         ("(list? (first (conj [] '(1 2))))", "true"),
-        ("(set? (first (conj [] #{1 2})))", "true"),
+        ("(set? (first (conj [] #(1 2))))", "true"),
         ("(map? (first (conj [] {:a 1})))", "true"),
         ("(nil? (first (conj [] nil)))", "true"),
         ("(vector? (first (conj nil [1 2])))", "true"),
-        ("(set? (first (conj nil #{1 2})))", "true"),
+        ("(set? (first (conj nil #(1 2))))", "true"),
         ("(map? (first (conj nil {:a 1})))", "true"),
         ("(nil? (first (conj nil nil)))", "true"),
         // A set target also treats each source collection as one member.
-        ("(contains? (conj #{} [1 2]) [1 2])", "true"),
-        ("(contains? (conj #{} '(1 2)) '(1 2))", "true"),
-        ("(contains? (conj #{} #{1 2}) #{1 2})", "true"),
-        ("(contains? (conj #{} {:a 1}) {:a 1})", "true"),
-        ("(contains? (conj #{} nil) nil)", "true"),
+        ("(contains? (conj #() [1 2]) [1 2])", "true"),
+        ("(contains? (conj #() '(1 2)) '(1 2))", "true"),
+        ("(contains? (conj #() #(1 2)) #(1 2))", "true"),
+        ("(contains? (conj #() {:a 1}) {:a 1})", "true"),
+        ("(contains? (conj #() nil) nil)", "true"),
         // A map target consumes entry sources, including a two-item list.
         ("(get (conj {} '(:a 1)) :a)", "1"),
         ("(get (conj {} {:a 1}) :a)", "1"),
         ("(count (conj {} nil))", "0"),
     ]);
-    expect_rejection("(conj {} #{[:a 1]})", "type error");
+    expect_rejection("(conj {} #([:a 1]))", "type error");
 }
 
 #[test]
@@ -169,8 +169,8 @@ fn conj_no_longer_degrades_a_map_or_a_set_into_a_pair_vector() {
     assert_values(&[
         ("(vector? (conj {:a 1} [:b 2]))", "false"),
         ("(map? (conj {:a 1} [:b 2]))", "true"),
-        ("(vector? (conj #{1 2} 3))", "false"),
-        ("(set? (conj #{1 2} 3))", "true"),
+        ("(vector? (conj #(1 2) 3))", "false"),
+        ("(set? (conj #(1 2) 3))", "true"),
     ]);
     // An entry that is neither a pair, a map nor nil is a typed
     // refusal — not a pair vector.
@@ -189,10 +189,10 @@ fn into_keeps_the_target_kind_and_the_target_decides() {
         ("(str (into (list) [1 2]))", "\"(1 2)\""),
         ("(str (into [0] '(1 2)))", "\"[0 1 2]\""),
         // a set target takes elements as members.
-        ("(str (into #{} [1 2]))", "\"#{1 2}\""),
-        ("(str (into #{} #{1 2}))", "\"#{1 2}\""),
-        ("(str (into #{} '(1 2)))", "\"#{1 2}\""),
-        ("(str (into #{1} [2 1]))", "\"#{1 2}\""),
+        ("(str (into #() [1 2]))", "\"#(1 2)\""),
+        ("(str (into #() #(1 2)))", "\"#(1 2)\""),
+        ("(str (into #() '(1 2)))", "\"#(1 2)\""),
+        ("(str (into #(1) [2 1]))", "\"#(1 2)\""),
         // a map target takes entries: a map source merges its own,
         // a sequence source holds [key value] pairs.
         ("(get (into {} [[:a 1]]) :a)", "1"),
@@ -211,23 +211,23 @@ fn into_full_target_source_kind_matrix() {
         // Vector target: vector/list/set/nil sources accumulate elements.
         ("(vector? (into [] [1]))", "true"),
         ("(str (into [] '(1)))", "\"[1]\""),
-        ("(count (into [] #{1 2}))", "2"),
+        ("(count (into [] #(1 2)))", "2"),
         ("(str (into [] nil))", "\"[]\""),
         // List (nil) target: the same sources accumulate into a list.
         ("(list? (into nil [1]))", "true"),
         ("(str (into nil '(1)))", "\"(1)\""),
-        ("(count (into nil #{1 2}))", "2"),
+        ("(count (into nil #(1 2)))", "2"),
         ("(str (into nil nil))", "\"nil\""),
         // Set target: vector/list/set/nil sources contribute members.
-        ("(set? (into #{} [1]))", "true"),
-        ("(contains? (into #{} '(1)) 1)", "true"),
-        ("(contains? (into #{} #{1 2}) 2)", "true"),
-        ("(str (into #{} nil))", "\"#{}\""),
+        ("(set? (into #() [1]))", "true"),
+        ("(contains? (into #() '(1)) 1)", "true"),
+        ("(contains? (into #() #(1 2)) 2)", "true"),
+        ("(str (into #() nil))", "\"#()\""),
         // Map target: vector/list/set sources contribute pairs; a map
         // source merges entries, and nil is an empty source.
         ("(get (into {} [[:a 1]]) :a)", "1"),
         ("(get (into {} '((:a 1))) :a)", "1"),
-        ("(get (into {} #{[:a 1]}) :a)", "1"),
+        ("(get (into {} #([:a 1])) :a)", "1"),
         ("(get (into {} {:a 1}) :a)", "1"),
         ("(map? (into {} nil))", "true"),
     ]);
@@ -235,11 +235,11 @@ fn into_full_target_source_kind_matrix() {
     // sequential/set elements; map entries are not silently flattened.
     expect_rejection("(into [] {:a 1})", "into: from must be");
     expect_rejection("(into nil {:a 1})", "into: from must be");
-    expect_rejection("(into #{} {:a 1})", "into: from must be");
+    expect_rejection("(into #() {:a 1})", "into: from must be");
     // A map target validates entries from each sequential source kind.
     expect_rejection("(into {} [1])", "type error");
     expect_rejection("(into {} '(1))", "type error");
-    expect_rejection("(into {} #{1})", "type error");
+    expect_rejection("(into {} #(1))", "type error");
 }
 
 #[test]
@@ -257,14 +257,14 @@ fn into_refuses_a_source_the_target_cannot_read() {
 #[test]
 fn disj_removes_a_member_and_is_idempotent() {
     assert_values(&[
-        ("(str (disj #{1 2 3} 2))", "\"#{1 3}\""),
+        ("(str (disj #(1 2 3) 2))", "\"#(1 3)\""),
         // The absent member is idempotent: the set comes back as it
         // was.
-        ("(str (disj #{1 2 3} 9))", "\"#{1 2 3}\""),
-        ("(= (disj #{1 2 3} 9) #{1 2 3})", "true"),
-        ("(str (disj #{} 1))", "\"#{}\""),
+        ("(str (disj #(1 2 3) 9))", "\"#(1 2 3)\""),
+        ("(= (disj #(1 2 3) 9) #(1 2 3))", "true"),
+        ("(str (disj #() 1))", "\"#()\""),
         // Removing several members at once.
-        ("(str (disj #{1 2 3} 1 3))", "\"#{2}\""),
+        ("(str (disj #(1 2 3) 1 3))", "\"#(2)\""),
     ]);
     // `disj` is a set operation: a scalar is a typed refusal.
     expect_rejection("(disj 5 1)", "type error");
@@ -273,9 +273,9 @@ fn disj_removes_a_member_and_is_idempotent() {
 #[test]
 fn contains_answers_membership_for_a_set() {
     assert_values(&[
-        ("(contains? #{:a :b} :a)", "true"),
-        ("(contains? #{:a :b} :z)", "false"),
-        ("(contains? #{} :a)", "false"),
+        ("(contains? #(:a :b) :a)", "true"),
+        ("(contains? #(:a :b) :z)", "false"),
+        ("(contains? #() :a)", "false"),
         // The map and vector readings are unchanged.
         ("(contains? {:a 1} :a)", "true"),
         ("(contains? {:a nil} :a)", "true"),
@@ -283,7 +283,7 @@ fn contains_answers_membership_for_a_set() {
         ("(contains? [10 20] 2)", "false"),
     ]);
     // A set holds no associated values — `get` is not a set operation.
-    expect_rejection("(get #{:a} :a)", "contains?");
+    expect_rejection("(get #(:a) :a)", "contains?");
 }
 
 // ── 5. the default sort is one domain at a time ────────────────────
@@ -300,7 +300,7 @@ fn the_default_sort_orders_numbers_strings_and_keywords() {
         // keywords, by name.
         ("(str (sort [:b :a]))", "\"[:a :b]\""),
         // a set sorts like the vector of its members.
-        ("(str (sort #{3 1 2}))", "\"[1 2 3]\""),
+        ("(str (sort #(3 1 2)))", "\"[1 2 3]\""),
     ]);
 }
 
@@ -318,7 +318,7 @@ fn a_mixed_collection_has_no_default_order() {
         ("(str (sort #'< [3 1 2]))", "\"[1 2 3]\""),
         ("(str (sort #'> [3 1 2]))", "\"[3 2 1]\""),
         (
-            "(str (sort (fn [a b] (< (mod a 3) (mod b 3))) [3 6 1 4]))",
+            "(str (sort (fn (a b) (< (mod a 3) (mod b 3))) [3 6 1 4]))",
             "\"[3 6 1 4]\"",
         ),
     ]);
@@ -350,7 +350,7 @@ fn the_persistent_library_agrees_with_the_core_set() {
     // `disj`, and an absent member changes nothing.
     assert_eq!(
         value.to_string(),
-        "[\"#{1 2 3}\" \"#{1 2}\" true false \"#{1 3}\" false 3]",
+        "[\"#(1 2 3)\" \"#(1 2)\" true false \"#(1 3)\" false 3]",
         "libs/std/persistent.zio must mean the same thing as the core set"
     );
 }
@@ -367,5 +367,5 @@ fn a_set_survives_the_image_round_trip() {
         panic!("(set 1 2 3) must be a set, got {value}");
     };
     assert_eq!(set.len(), 3);
-    assert_eq!(value.to_string(), "#{1 2 3}");
+    assert_eq!(value.to_string(), "#(1 2 3)");
 }

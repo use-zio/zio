@@ -42,13 +42,13 @@ fn execute(ctx: &zio_core::context::EvalContext, module: &Value) -> Result<Value
 #[test]
 fn user_def_overrides_a_cached_native_between_executions() {
     let (ctx, _io) = context();
-    let unit = compile_unit(&ctx, "reads-get", "(defn f [] (get {:a 1} :a)) (f)");
+    let unit = compile_unit(&ctx, "reads-get", "(defun f () (get {:a 1} :a)) (f)");
     assert_eq!(execute(&ctx, &unit).unwrap(), Value::Integer(1));
 
     // The same artifact re-executes (cache warm on `get`), then the user
     // shadows `get`; the next execution must adopt the user binding.
     assert_eq!(execute(&ctx, &unit).unwrap(), Value::Integer(1));
-    run_unit(&ctx, "shadow", "(defn get [m k] :user-get)").unwrap();
+    run_unit(&ctx, "shadow", "(defun get (m k) :user-get)").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Keyword("user-get".into())
@@ -71,7 +71,7 @@ fn mid_execution_def_invalidates_warm_slots() {
     let unit = compile_unit(
         &ctx,
         "reads-v-warm",
-        "(defn f [] v) [(f) (f) (do (def v :b) :defined) (f) (f)]",
+        "(defun f () v) [(f) (f) (do (def v :b) :defined) (f) (f)]",
     );
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
@@ -92,7 +92,7 @@ fn mid_execution_def_invalidates_warm_slots() {
 fn set_global_bumps_generation_for_cached_reads() {
     let (ctx, _io) = context();
     run_unit(&ctx, "def-x", "(def x 1)").unwrap();
-    let unit = compile_unit(&ctx, "reads-x", "(defn f [] x) [(f) (f)]");
+    let unit = compile_unit(&ctx, "reads-x", "(defun f () x) [(f) (f)]");
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Vector(Arc::new(im::vector![Value::Integer(1), Value::Integer(1)]))
@@ -114,8 +114,8 @@ fn mid_execution_set_global_invalidates_warm_slots() {
     let unit = compile_unit(
         &ctx,
         "warm-set",
-        "(defn read-x [] x)\n\
-         (defn flip! [] (set! x (if (= x :before) :after :before)) x)\n\
+        "(defun read-x () x)\n\
+         (defun flip! () (set! x (if (= x :before) :after :before)) x)\n\
          [(read-x) (read-x) (flip!) (read-x) (flip!) (read-x)]",
     );
     assert_eq!(
@@ -137,14 +137,14 @@ fn mid_execution_set_global_invalidates_warm_slots() {
 fn require_refer_install_invalidates_cached_reads() {
     let io = Arc::new(BufferIoHost::with_files(vec![(
         "/contracts/slotmod.zio".into(),
-        "(defn pick [m] :module-pick) (export pick)".into(),
+        "(module slotmod (export [pick]))\n(defun pick (m) :module-pick)".into(),
     )]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
     let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
     io.clear_output();
 
-    let unit = compile_unit(&ctx, "reads-pick", "(defn f [] (pick {:a 1})) (f)");
+    let unit = compile_unit(&ctx, "reads-pick", "(defun f () (pick {:a 1})) (f)");
     // `pick` is not bound yet: the by-name path errors, and the cache must
     // keep taking that path (errors are never cached).
     let before = execute(&ctx, &unit).unwrap_err();
@@ -155,7 +155,7 @@ fn require_refer_install_invalidates_cached_reads() {
 
     // The refer installs `pick` into the user root; the same artifact now
     // resolves the module export.
-    run_unit(&ctx, "require", "(require :slotmod :refer [pick])").unwrap();
+    run_unit(&ctx, "require", "(require [slotmod :refer [pick]])").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Keyword("module-pick".into())
@@ -173,12 +173,12 @@ fn chain_depth_resolution_stays_distinct_per_scope() {
     let (ctx, _io) = context();
     // `inc` lives in the root function slot; the artifact warms a two-env
     // chain. A root defun of `inc` must shadow it.
-    let unit = compile_unit(&ctx, "reads-inc", "(defn f [n] (inc n)) [(f 1) (f 1)]");
+    let unit = compile_unit(&ctx, "reads-inc", "(defun f (n) (inc n)) [(f 1) (f 1)]");
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Vector(Arc::new(im::vector![Value::Integer(2), Value::Integer(2)]))
     );
-    run_unit(&ctx, "shadow-inc", "(defun inc [n] (- n 1))").unwrap();
+    run_unit(&ctx, "shadow-inc", "(defun inc (n) (- n 1))").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Vector(Arc::new(im::vector![Value::Integer(0), Value::Integer(0)]))
@@ -192,7 +192,7 @@ fn chain_depth_resolution_stays_distinct_per_scope() {
 fn redefinition_churn_keeps_results_exact() {
     let (ctx, _io) = context();
     run_unit(&ctx, "def-a", "(def v :a)").unwrap();
-    let unit = compile_unit(&ctx, "reads-v", "(defn f [] v) (f)");
+    let unit = compile_unit(&ctx, "reads-v", "(defun f () v) (f)");
     let churn = [(":a", ":b"), (":b", ":a"), (":a", ":c"), (":c", ":a")];
     for (expected, next) in churn {
         assert_eq!(
@@ -210,7 +210,7 @@ fn redefinition_churn_keeps_results_exact() {
 #[test]
 fn unresolved_names_keep_taking_the_by_name_path() {
     let (ctx, _io) = context();
-    let unit = compile_unit(&ctx, "reads-late", "(defn f [] late-binding) (f)");
+    let unit = compile_unit(&ctx, "reads-late", "(defun f () late-binding) (f)");
     assert!(execute(&ctx, &unit).is_err());
     assert!(execute(&ctx, &unit).is_err());
     run_unit(&ctx, "bind-late", "(def late-binding :now-bound)").unwrap();
@@ -227,7 +227,7 @@ fn unresolved_names_keep_taking_the_by_name_path() {
 fn wire_round_trip_rebuilds_slots_and_keeps_wire_name_form() {
     let (ctx, _io) = context();
     run_unit(&ctx, "def-x", "(def x 41)").unwrap();
-    let module = compile_unit(&ctx, "reads-x", "(defn f [] (+ x 1)) (f)");
+    let module = compile_unit(&ctx, "reads-x", "(defun f () (+ x 1)) (f)");
     let wire = bytecode::serialize_module(&module).unwrap();
     assert!(
         wire.contains("\"op\":\"global\",\"arg\":\"x\"")
@@ -262,7 +262,7 @@ fn compiler_bundle_still_compiles_and_runs_with_slots_active() {
     )
     .unwrap();
     assert_eq!(first, Value::Integer(2));
-    run_unit(&ctx, "shadow-map", "(defn map [& _] :user-map)").unwrap();
+    run_unit(&ctx, "shadow-map", "(defun map (&rest _) :user-map)").unwrap();
     let second = run_unit(
         &ctx,
         "macro-unit-2",

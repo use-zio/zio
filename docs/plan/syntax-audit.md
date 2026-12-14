@@ -212,7 +212,7 @@
 | `as->` | — | 无 | `core.zio` `defsyntax as->` | implemented-undocumented |
 | `when-let`、`if-let` | — | 无 | `core.zio` `defsyntax when-let`／`if-let` | implemented-undocumented |
 | `dotimes` | — | 无 | `core.zio` `defsyntax dotimes` | implemented-undocumented |
-| `dolist` | —（`zio/shape/cl` 方言宏） | 章 6 §6.x（CL 形状） | `libs/std/cl.zio` `defmacro dolist` | implemented+documented（Shape 面） |
+| `dolist` | —（`zio/shape/cl` 方言宏） | 章 6 §6.4（CL 形状） | `libs/zio/shape/cl.zio` `defsyntax dolist` | implemented+documented（Shape 面） |
 | `letfn` | R-EVAL-15 | 章 2／4 | `core.zio` `defmacro letfn`（展开为 `labels`） | implemented+documented |
 | `defstruct` | — | 无 | `core.zio` `defmacro defstruct` | implemented-undocumented |
 | `delay`、`cons-stream` | — | SICP 导读 | `core.zio` `defsyntax delay`、`cons-stream` | implemented+documented（导读） |

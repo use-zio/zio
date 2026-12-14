@@ -1,38 +1,37 @@
 ;; Native JavaScript interop, exercised end to end through the Zio
 ;; surface. Run with the interpreted executor:
-;;   zio --lib-dir . examples/interop/js.zio
+;;   zio --lib-dir libs examples/interop/js.zio
 ;;
 ;; The engine has no filesystem, network or process access — it only sees
 ;; what this program hands it, plus the one callback registered below.
 
-(require :libs.interop.js
-         :refer [new-engine eval call invoke on eval-property])
+(require [interop/js :refer [new-engine eval call invoke on eval-property]])
 ;; `get`/`put` are reached through the module's namespace: plain
 ;; :refer would shadow the natives this file also wants for its own
 ;; bookkeeping, and qualified access keeps both readable.
 
-(let [engine (new-engine)]
+(let ((engine (new-engine)))
 
   ;; Primitives cross by value, and stay exact above 2^53.
   (println "Math.max:" (eval engine "Math.max(3, 9, 4)"))
   (println "exact bigint:" (eval engine "9007199254740993n"))
 
   ;; Objects cross as opaque handles and mutate through the engine.
-  (let [point (eval engine "({ x: 1, y: 2 })")]
-    (libs.interop.js/put engine point "x" 10)
-    (println "mutated x:" (libs.interop.js/get engine point "x"))
+  (let ((point (eval engine "({ x: 1, y: 2 })")))
+    (interop/js/put engine point "x" 10)
+    (println "mutated x:" (interop/js/get engine point "x"))
     (println "whole object x:"
              (eval-property engine "({ x: 7 })" "x")))
 
   ;; A method reaches `this` through its receiver.
-  (let* [counter (eval engine
-                  "({ n: 0, bump() { this.n += 1; return this.n } })")
-        bump    (libs.interop.js/get engine counter "bump")]
+  (let* ((counter (eval engine
+                  "({ n: 0, bump() { this.n += 1; return this.n } })"))
+        (bump    (interop/js/get engine counter "bump")))
     (invoke engine counter bump)
     (println "after bump:" (invoke engine counter bump)))
 
   ;; A Zio callback called from JS, in both directions.
-  (on engine "hostDouble" (fn [n] (* n 2)))
+  (on engine "hostDouble" (fn (n) (* n 2)))
   (println "callback:" (eval engine "hostDouble(21)"))
 
   ;; A promise is a value, never awaited implicitly.

@@ -6,7 +6,7 @@
 ;; concepts-graph.json 里的 html 字段是服务端可信内容，逐字嵌入 <article>；
 ;; 其余一切插值（标题、id、路径、错误回显）都过 html--escape。
 
-(defn html--escape [s]
+(defun html--escape (s)
   ;; 顺序固定：先 & 再标签符，避免二次转义。
   (-> (str s)
       (str-replace "&" "&amp;")
@@ -29,17 +29,17 @@
 
 ;; 顶栏星球导览。star = 星图壳上下文（site--star-ctx 产物）；:modules
 ;; 缺失（星图未加载）时为空——页面照常可读。
-(defn html--planet-nav [star]
+(defun html--planet-nav (star)
   (str-join "\n"
-    (map (fn [m]
-           (let [mid (get m "id" "")]
+    (map (fn (m)
+           (let ((mid (get m "id" "")))
              (str "<li><a href=\"" (html--escape (get m "route" "/")) "\" data-star-id=\""
                   (html--escape mid) "\""
                   (if (= mid (get star :planet nil)) " aria-current=\"page\"" "")
                   ">" (html--escape (get m "title" "")) "</a></li>")))
          (get star :modules []))))
 
-(defn html--nav-search []
+(defun html--nav-search ()
   ;; 无 JS：原生表单 GET /search；有 JS：site-search 在输入时给即时结果
   ;; （浮层），回车仍提交到完整结果页。
   (str "<form class=\"nav-search\" role=\"search\" action=\"/search\" method=\"get\" data-site-search>\n"
@@ -49,13 +49,13 @@
        "<div class=\"nav-search-results\" data-site-search-results hidden></div>\n"
        "</form>\n"))
 
-(defn html--footer-nav [star]
+(defun html--footer-nav (star)
   (str-join "\n"
     (concat
-      (map (fn [m]
+      (map (fn (m)
              (str "<a href=\"" (html--escape (get m "route" "/")) "\">" (html--escape (get m "title" "")) "</a>"))
            (get star :modules []))
-      (map (fn [entry]
+      (map (fn (entry)
              (str "<a href=\"" (html--escape (get entry 0 "")) "\">" (html--escape (get entry 1 "")) "</a>"))
            html--footer-links))))
 
@@ -72,17 +72,17 @@
 
 ;; 页脚构建溯源行：占位串 "dev" 显式比较（占位串是真值），dirty 是三态。
 ;; info 来自打包期写入的 site-build-info.json（ADR-049 同一形状）。
-(defn html--provenance [info]
-  (let* [version (get info "version" "dev")
-         commit (get info "commit" "dev")
-         ref (get info "ref" "dev")
-         build-time (get info "build_time" "dev")
-         dirty (get info "dirty" "dev")
-         release (get info "release" false)
-         prerelease (get info "prerelease" false)
-         label (if (= release true)
+(defun html--provenance (info)
+  (let* ((version (get info "version" "dev"))
+         (commit (get info "commit" "dev"))
+         (ref (get info "ref" "dev"))
+         (build-time (get info "build_time" "dev"))
+         (dirty (get info "dirty" "dev"))
+         (release (get info "release" false))
+         (prerelease (get info "prerelease" false))
+         (label (if (= release true)
                  (if (= prerelease true) "预发布" "正式版")
-                 "开发版")]
+                 "开发版")))
     (str "<div class=\"container build-provenance\" aria-label=\"文档构建版本\">"
          "<span>文档对应此构建 · v" (html--escape version) " · " label "</span>"
          "<span>分支：" (html--escape
@@ -108,22 +108,22 @@
 ;; 导览）；带 :left 时 body 包进聚焦壳（左结构树 dock / 中内容 / 右目录与
 ;; 邻接；:right 为空时是两栏）——星图脚本与样式随壳常载，客户端对无
 ;; canvas 页面空转。
-(defn html--site-page [path info lang title description body scripts extra-css star]
-  (let* [commit-bust (let [c (get info "commit" "dev")]
-                       (if (or (= c "dev") (nil? c)) "?v=dev" (str "?v=" (subs c 0 12))))
-        scripts-tags (str-join "\n"
-                        (map (fn [src]
+(defun html--site-page (path info lang title description body scripts extra-css star)
+  (let* ((commit-bust (let ((c (get info "commit" "dev")))
+                       (if (or (= c "dev") (nil? c)) "?v=dev" (str "?v=" (subs c 0 12)))))
+        (scripts-tags (str-join "\n"
+                        (map (fn (src)
                                (str "<script type=\"module\" src=\"/_assets/" (html--escape src) commit-bust "\"></script>"))
-                             scripts))
-        css-tags (str-join "\n"
-                   (map (fn [href]
+                             scripts)))
+        (css-tags (str-join "\n"
+                   (map (fn (href)
                           (str "<link rel=\"stylesheet\" href=\"" (html--escape href) "\">"))
-                        extra-css))
-        left (get star :left nil)
-        right (get star :right "")
+                        extra-css)))
+        (left (get star :left nil))
+        (right (get star :right ""))
         ;; 右栏没有内容（星球落点页把入口列在正文里）→ 两栏壳，不出空的
         ;; 「关联」抽屉与按钮。
-        body2 (if (nil? left)
+        (body2 (if (nil? left)
                 body
                 (str "<div class=\"star-shell" (if (= right "") " star-shell-two" "") "\" data-star-current=\""
                      (html--escape (get star :current ""))
@@ -137,7 +137,7 @@
                      body
                      "\n</div>\n"
                      right
-                     "</div>\n"))]
+                     "</div>\n"))))
     (str "<!DOCTYPE html>\n"
          "<html lang=\"" (html--escape lang) "\">\n"
          "<head>\n"
@@ -148,7 +148,7 @@
          "<meta name=\"theme-color\" content=\"#F5F7FA\" media=\"(prefers-color-scheme: light)\">\n"
          "<meta name=\"theme-color\" content=\"#10151D\" media=\"(prefers-color-scheme: dark)\">\n"
          "<meta name=\"zt-base\" content=\"/\">\n"
-         "<meta name=\"zt-commit\" content=\"" (html--escape (or (let [c (get info "commit" "dev")] (if (= c "dev") "dev" (subs c 0 12))) "dev")) "\">\n"
+         "<meta name=\"zt-commit\" content=\"" (html--escape (or (let ((c (get info "commit" "dev"))) (if (= c "dev") "dev" (subs c 0 12))) "dev")) "\">\n"
          ;; JS 标记：有脚本时给 <html> 加 zt-js。只做增强的块（首页星空舞台、左栏
          ;; 缩略星图）没有脚本就整块不占位，见 star.css 的 html:not(.zt-js) 规则。
          "<script>document.documentElement.classList.add('zt-js');</script>\n"
@@ -215,7 +215,7 @@
 ;; 兼容入口：P7 面既有调用（会话/进度页）仍走 html--site-page；lang 语义
 ;; 不变，样式与导航为站点壳（顶栏星球导览，无三栏）。
 ;; ctx 只取 :build-info 与 :star-graph——页面内容仍由调用方传参。
-(defn html--page [ctx lang title description body]
+(defun html--page (ctx lang title description body)
   (html--site-page "/"
                    (or (get ctx :build-info nil) {})
                    lang
@@ -228,22 +228,22 @@
 
 ;; ── 内容索引访问（索引由 content.zio 建立） ─────────────────────────
 
-(defn html--ids-at [content ver]
+(defun html--ids-at (content ver)
   (get (get content :ids-at) ver nil))
 
-(defn html--versions-up-to [content ver]
+(defun html--versions-up-to (content ver)
   ;; 版本序里 ver 及其之前的前缀——继承解析只允许向早期版本回看。
-  (let* [versions (get content :versions [])
-        pos (content--index-of versions ver)]
+  (let* ((versions (get content :versions []))
+        (pos (content--index-of versions ver)))
     (if (< pos 0) [] (slice versions 0 (+ pos 1)))))
 
 ;; ── 切换器 ────────────────────────────────────────────────────────
 
 ;; 版本切换：目标版本的概念目录里有此 id 就给链接；没有就显式标注
 ;; 「该版本无此概念」——绝不静默回退。
-(defn html--version-switches [content ver lang id]
+(defun html--version-switches (content ver lang id)
   (str-join " · "
-    (map (fn [v]
+    (map (fn (v)
            (cond
              ((= v ver)
                (str "<span class=\"current\" data-current-version=\""
@@ -260,9 +260,9 @@
 
 ;; 语言切换：同概念另一语言有译文给链接；没有就显式标注「该语言无此翻译」
 ;; （计划 §8.3：回退语言必须显式标注）。判断走继承解析（≤ ver 的最近正文）。
-(defn html--lang-switches [content ver lang id]
+(defun html--lang-switches (content ver lang id)
   (str-join " · "
-    (map (fn [l]
+    (map (fn (l)
            (cond
              ((= l lang)
                (str "<span class=\"current\" data-current-lang=\""
@@ -276,11 +276,11 @@
          (get content :languages []))))
 
 ;; 概念间链接项：能解析就给链接；解析不了按原因标注（语言缺 or 版本缺）。
-(defn html--concept-ref [content ver lang target-id]
-  (let [resolved (content--resolve content ver lang target-id)]
+(defun html--concept-ref (content ver lang target-id)
+  (let ((resolved (content--resolve content ver lang target-id)))
     (cond
       ((not (nil? resolved))
-        (let [entry (get resolved :entry)]
+        (let ((entry (get resolved :entry)))
           (str "<a href=\"/v/" (html--escape ver) "/" (html--escape lang) "/concepts/"
                     ;; 路由一律用带结尾斜杠的规范形式（与星图节点、结构树一致）
                     (html--escape target-id) "/\">" (html--escape (get entry "title" target-id)) "</a>")))
@@ -293,22 +293,22 @@
 
 ;; 概念页底部关系的一组：标题 + 条目包在一个容器里（并排排版以组为单位）；
 ;; 没有条目时明说「无」。
-(defn html--relation-group [heading cls items]
+(defun html--relation-group (heading cls items)
   (str "<div class=\"relation-group\"><h2>" (html--escape heading) "</h2>\n"
        (if (empty? items)
          "<p>无</p>\n"
          (str "<ul class=\"" cls "\">\n" (str-join "\n" items) "\n</ul>\n"))
        "</div>\n"))
 
-(defn html--relation-list [content ver lang heading target-ids]
+(defun html--relation-list (content ver lang heading target-ids)
   (html--relation-group heading "relations"
-    (map (fn [t] (str "<li>" (html--concept-ref content ver lang t) "</li>")) target-ids)))
+    (map (fn (t) (str "<li>" (html--concept-ref content ver lang t) "</li>")) target-ids)))
 
 ;; 实验链接列表：当前语言有该实验条目就链接；没有就显式标注。
-(defn html--experiment-list [content ver lang exp-ids]
+(defun html--experiment-list (content ver lang exp-ids)
   (html--relation-group "相关实验" "experiments"
-    (map (fn [e]
-           (let [entry (get (get content :exp-index) (content--experiment-key lang e) nil)]
+    (map (fn (e)
+           (let ((entry (get (get content :exp-index) (content--experiment-key lang e) nil)))
              (if (nil? entry)
                (str "<li><span class=\"missing\" data-missing-lang>"
                     (html--escape e) "（该语言无此实验译文）</span></li>")
@@ -321,25 +321,25 @@
 
 ;; 概念页。<article> 逐字嵌入内容源的渲染 HTML；relations 派生前序/后续；
 ;; experiments 派生实验链接；继承概念（v2 沿用 v1 正文）带显式标注。
-(defn html--concept-page [ctx content ver lang resolved]
-  (let* [entry (get resolved :entry)
-         served-ver (get resolved :served-ver ver)
-         inherited (get resolved :inherited false)
-         id (get entry "id" "")
-         title (get entry "title" "")
-         base (str "/v/" ver "/" lang)
-         relations (get entry "relations" [])
-         prereqs (map (fn [r] (get r "target" ""))
-                      (filter (fn [r] (= (get r "kind" "") "prerequisite")) relations))
-         successors (content--successors content ver id)
-         planet-name (html--planet-name ctx "concepts" "构想")
+(defun html--concept-page (ctx content ver lang resolved)
+  (let* ((entry (get resolved :entry))
+         (served-ver (get resolved :served-ver ver))
+         (inherited (get resolved :inherited false))
+         (id (get entry "id" ""))
+         (title (get entry "title" ""))
+         (base (str "/v/" ver "/" lang))
+         (relations (get entry "relations" []))
+         (prereqs (map (fn (r) (get r "target" ""))
+                      (filter (fn (r) (= (get r "kind" "") "prerequisite")) relations)))
+         (successors (content--successors content ver id))
+         (planet-name (html--planet-name ctx "concepts" "构想"))
          ;; 不在图内的面（其他版本／语言）：面包屑的中段链到本面的构想落点。
-         crumbs (if (nil? (site--star-node (get ctx :star-graph nil)
+         (crumbs (if (nil? (site--star-node (get ctx :star-graph nil)
                                            (str base "/concepts/" id "/")))
                   (str "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a>"
                        " › <a href=\"" base "/concepts\">" (html--escape planet-name) "</a>"
                        " › <b>" (html--escape title) "</b></nav>\n")
-                  (site--crumbs ctx (str base "/concepts/" id "/") planet-name))]
+                  (site--crumbs ctx (str base "/concepts/" id "/") planet-name))))
     ;; 星图壳：v1/zh 概念在 star-graph 里有节点（右侧邻接=前置/相关/对照）；
     ;; 其他版本/语言不在图内，借同一星球的壳。原嵌套 <main> 一并剥掉（壳自身
     ;; 已提供 main）。标题、面包屑与正文容器同其它节点页：首页 › 构想 › 本概念。
@@ -376,7 +376,7 @@
 
 ;; 版本／语言不是默认面时在标题后标注；默认面不标——星图里只有默认面的节点，
 ;; 其它面借同一星球的壳，要让读者看得出自己在另一个面上。
-(defn html--face-label [content ver lang dotted]
+(defun html--face-label (content ver lang dotted)
   (if (and (= ver (get content :default-version "v1"))
            (= lang (get content :default-lang "zh")))
     ""
@@ -385,28 +385,28 @@
       (str "（" (html--escape ver) "/" (html--escape lang) "）"))))
 
 ;; 星图里某个一级星球的名字与摘要（缺图或缺节点时用兜底值）。
-(defn html--planet-name [ctx id fallback]
+(defun html--planet-name (ctx id fallback)
   (or (get (get (get (get ctx :star-graph nil) "nodes" {}) id nil) "title" nil) fallback))
 
-(defn html--planet-summary [ctx id]
+(defun html--planet-summary (ctx id)
   (or (get (get (get (get ctx :star-graph nil) "nodes" {}) id nil) "summary" nil) ""))
 
 ;; 概念列表页：列出该版本概念目录的全部 id（含继承概念）。它同时是星图里
 ;; 「构想」星球的落点（/v/v1/zh/concepts/）——标题与导语取星图的星球节点，
 ;; 星球直属的入口页（语言地图、概念版本映射）排在概念清单之前。入口页只来自
 ;; 图：其它版本／语言的面不在图内，那些面只有概念清单。
-(defn html--list-page [ctx content ver lang]
-  (let* [ids (or (html--ids-at content ver) [])
-         base (str "/v/" ver "/" lang)
-         name (html--planet-name ctx "concepts" "构想")
-         summary (html--planet-summary ctx "concepts")
-         star (get ctx :star-graph nil)
-         nodes (get star "nodes" {})
-         planet (site--star-node star (str base "/concepts/"))
-         entries (if (nil? planet)
+(defun html--list-page (ctx content ver lang)
+  (let* ((ids (or (html--ids-at content ver) []))
+         (base (str "/v/" ver "/" lang))
+         (name (html--planet-name ctx "concepts" "构想"))
+         (summary (html--planet-summary ctx "concepts"))
+         (star (get ctx :star-graph nil))
+         (nodes (get star "nodes" {}))
+         (planet (site--star-node star (str base "/concepts/")))
+         (entries (if (nil? planet)
                    []
-                   (filter (fn [kid] (= (get (get nodes kid nil) "kind" "") "page"))
-                           (get planet "children" [])))]
+                   (filter (fn (kid) (= (get (get nodes kid nil) "kind" "") "page"))
+                           (get planet "children" [])))))
     (html--site-page (str base "/concepts/") (get ctx :build-info {}) lang
       (str name (html--face-label content ver lang false) " — Zio")
       (str "Zio " name "：" summary "（" ver "/" lang "，共 " (count ids) " 个概念）")
@@ -421,7 +421,7 @@
            "<nav class=\"switches\" aria-label=\"版本与语言\">\n"
            "<p>版本："
            (str-join " · "
-             (map (fn [v]
+             (map (fn (v)
                     (if (= v ver)
                       (str "<span class=\"current\" data-current-version=\"" (html--escape v) "\">"
                            (html--escape v) "（当前）</span>")
@@ -431,7 +431,7 @@
            "</p>\n"
            "<p>语言："
            (str-join " · "
-             (map (fn [l]
+             (map (fn (l)
                     (if (= l lang)
                       (str "<span class=\"current\" data-current-lang=\"" (html--escape l) "\">"
                            (html--escape l) "（当前）</span>")
@@ -446,7 +446,7 @@
              ""
              (str "<section class=\"planet-volumes\" aria-label=\"入口\">\n"
                   (str-join "\n"
-                    (map (fn [kid]
+                    (map (fn (kid)
                            (site--planet-volume (get ctx :site nil) nodes
                                                 (assoc (get nodes kid nil) "children" [])))
                          entries))
@@ -454,14 +454,14 @@
            "<section class=\"doc-children\" aria-label=\"概念\">\n<h2>概念（" (count ids) "）</h2>\n"
            "<ol class=\"doc-child-list\">\n"
            (str-join "\n"
-             (map (fn [id]
-                    (let [resolved (content--resolve content ver lang id)]
+             (map (fn (id)
+                    (let ((resolved (content--resolve content ver lang id)))
                       (if (nil? resolved)
                         (str "<li><span class=\"missing\" data-missing-lang>"
                              (html--escape id) "（该语言无此翻译）</span></li>")
                         ;; 摘要取图上本面的节点——只有默认面在图里，其余面没有摘要。
                         ;; 「正文沿自」并进摘要行：清单项的第二格只放一个元素。
-                        (let [node (site--star-node star (str base "/concepts/" id "/"))]
+                        (let ((node (site--star-node star (str base "/concepts/" id "/"))))
                           (str "<li><a class=\"doc-child-link\" href=\"" base "/concepts/"
                                (html--escape id) "/\">"
                                (html--escape (get (get resolved :entry) "title" id)) "</a>"
@@ -483,16 +483,16 @@
 
 ;; 实验页：正文（含种子代码与逐步命令，已在 <pre><code> 里）+ 步骤总览表
 ;; （步骤 / 预期观察）。纯展示——执行走 /api/experiments。
-(defn html--experiment-page [ctx content ver lang entry]
-  (let* [exp-id (get entry "id" "")
-         title (get entry "title" "")
-         base (str "/v/" ver "/" lang)
-         concept-id (get entry "concept" "")
-         resolved (content--resolve content ver lang concept-id)
-         steps (get entry "steps" [])
-         planet-name (html--planet-name ctx "concepts" "构想")
+(defun html--experiment-page (ctx content ver lang entry)
+  (let* ((exp-id (get entry "id" ""))
+         (title (get entry "title" ""))
+         (base (str "/v/" ver "/" lang))
+         (concept-id (get entry "concept" ""))
+         (resolved (content--resolve content ver lang concept-id))
+         (steps (get entry "steps" []))
+         (planet-name (html--planet-name ctx "concepts" "构想"))
          ;; 不在图内的面（其他版本／语言）：面包屑逐段链到本面的构想落点与概念页。
-         crumbs (if (nil? (site--star-node (get ctx :star-graph nil)
+         (crumbs (if (nil? (site--star-node (get ctx :star-graph nil)
                                            (str base "/experiments/" exp-id "/")))
                   (str "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a>"
                        " › <a href=\"" base "/concepts\">" (html--escape planet-name) "</a>"
@@ -501,7 +501,7 @@
                          (str " › <a href=\"" base "/concepts/" (html--escape concept-id) "/\">"
                               (html--escape (get (get resolved :entry) "title" concept-id)) "</a>"))
                        " › <b>" (html--escape title) "</b></nav>\n")
-                  (site--crumbs ctx (str base "/experiments/" exp-id "/") title))]
+                  (site--crumbs ctx (str base "/experiments/" exp-id "/") title))))
     ;; 星图壳：实验页（zh 实验在 star-graph 有节点；其他语言不在图内）。
     (html--site-page (str base "/experiments/" exp-id "/") (get ctx :build-info {}) lang
       (str title (html--face-label content ver lang false) " — Zio")
@@ -526,7 +526,7 @@
            "<thead><tr><th>步骤</th><th>预期观察</th></tr></thead>\n"
            "<tbody>\n"
            (str-join "\n"
-             (map (fn [step]
+             (map (fn (step)
                     (str "<tr><td>" (html--escape (get step "title" "")) "</td>"
                          "<td>" (html--escape (get step "observation" "")) "</td></tr>"))
                   steps))
@@ -554,24 +554,24 @@
 ;; P7-d：步骤与标题取会话钉定的条目（创建时的挂载），不查当前内容——
 ;; 镜像切换后旧会话留在旧版本直到结束（步骤、观察语义均不静默升级）；
 ;; 页头展示钉定摘要。个性化页面（带本人观察）由调用方 no-store。
-(defn html--session-page [ctx record note]
-  (let* [safe (if (nil? note) {} note)
-         exp-id (get record :experiment "")
-         ver (get record :version "")
-         lang (get record :lang "")
-         entry (get record :entry nil)
-         steps (if (nil? entry) [] (get entry "steps" []))
-         numbering (range (count steps))
-         base (str "/v/" ver "/" lang)
-         result (get safe :result nil)
-         observation (if (nil? result) nil (get result "observation" nil))
-         rec (if (nil? result) nil (get result "record" nil))
-         value-text (if (nil? observation) "" (get observation "value_text" ""))
-         output-lines (if (nil? observation) [] (get observation "output" []))
-         error-kind (if (nil? observation) nil (get observation "error_kind" nil))
-         error-message (if (nil? observation) "" (get observation "error_message" ""))
-         exit-class (if (nil? rec) "" (get rec "exit_class" ""))
-         title (if (nil? entry) exp-id (get entry "title" exp-id))]
+(defun html--session-page (ctx record note)
+  (let* ((safe (if (nil? note) {} note))
+         (exp-id (get record :experiment ""))
+         (ver (get record :version ""))
+         (lang (get record :lang ""))
+         (entry (get record :entry nil))
+         (steps (if (nil? entry) [] (get entry "steps" [])))
+         (numbering (range (count steps)))
+         (base (str "/v/" ver "/" lang))
+         (result (get safe :result nil))
+         (observation (if (nil? result) nil (get result "observation" nil)))
+         (rec (if (nil? result) nil (get result "record" nil)))
+         (value-text (if (nil? observation) "" (get observation "value_text" "")))
+         (output-lines (if (nil? observation) [] (get observation "output" [])))
+         (error-kind (if (nil? observation) nil (get observation "error_kind" nil)))
+         (error-message (if (nil? observation) "" (get observation "error_message" "")))
+         (exit-class (if (nil? rec) "" (get rec "exit_class" "")))
+         (title (if (nil? entry) exp-id (get entry "title" exp-id))))
     (html--page ctx lang
       (str "会话 " (html--escape (get record :id "")) " — " (html--escape title))
       (str "Zio 实验会话（" (html--escape title) "，" (html--escape ver) "/" (html--escape lang) "）——无 JS 原生表单执行与观察")
@@ -607,14 +607,14 @@
                            "</dl>\n"
                            (if (> (count output-lines) 0)
                              (str "<h3>stdout</h3>\n<pre>\n"
-                               (str-join "\n" (map (fn [line] (html--escape line)) output-lines))
+                               (str-join "\n" (map (fn (line) (html--escape line)) output-lines))
                                "\n</pre>\n")
                              ""))))
                   "</section>\n"))
            "<section class=\"steps\" aria-label=\"步骤\">\n"
            "<h2>步骤</h2>\n"
            (str-join "\n"
-             (map (fn [step i]
+             (map (fn (step i)
                     ;; 步骤标题在内容源里自带「步骤 N：」，这里不再编号
                     (str "<div class=\"step\">\n"
                          "<h3>" (html--escape (get step "title" "")) "</h3>\n"
@@ -643,30 +643,30 @@
 ;; P7-b：访客自己的匿名会话进度页（GET /session）。进度记录随匿名会话
 ;; 存储，本页只渲染调用者本人记录（ctx :session）——他人进度天然不可见；
 ;; 会话标识脱敏展示（前 8 位），完整 sid 不落日志、不出现在他人页面。
-(defn html--progress-page [ctx session]
-  (let* [rec (if (nil? session) {} session)
-         sid (get rec :id "")
-         shown (if (> (count sid) 8) (str (subs sid 0 8) "…") sid)
-         progress (get rec :progress {})
-         cs (get progress :concepts {})
-         es (get progress :experiments {})
-         cs-ks (keys cs)
-         es-ks (keys es)
-         principal (oidc--principal-of rec)
-         email (if (nil? principal) "" (get principal :email ""))
-         sub (if (nil? principal) "" (get principal :sub ""))
-         who (cond
+(defun html--progress-page (ctx session)
+  (let* ((rec (if (nil? session) {} session))
+         (sid (get rec :id ""))
+         (shown (if (> (count sid) 8) (str (subs sid 0 8) "…") sid))
+         (progress (get rec :progress {}))
+         (cs (get progress :concepts {}))
+         (es (get progress :experiments {}))
+         (cs-ks (keys cs))
+         (es-ks (keys es))
+         (principal (oidc--principal-of rec))
+         (email (if (nil? principal) "" (get principal :email "")))
+         (sub (if (nil? principal) "" (get principal :sub "")))
+         (who (cond
                ((and (not (= email "")) (not (= sub ""))) (str email "（" sub "）"))
                ((not (= email "")) email)
                ((not (= sub "")) sub)
-               (else "匿名（未登录）"))
-         identity-row (if (nil? principal)
+               (else "匿名（未登录）")))
+         (identity-row (if (nil? principal)
                         (str "<dt>身份</dt><dd>" (html--escape who)
                              " · <a href=\"/auth/login\">登录</a></dd>\n")
                         (str "<dt>身份</dt><dd>" (html--escape who)
                              "</dd>\n"
                              "<form method=\"post\" action=\"/auth/logout\">"
-                             "<button type=\"submit\">退出登录</button></form>\n"))]
+                             "<button type=\"submit\">退出登录</button></form>\n"))))
     (html--page ctx "zh"
       "我的访问进度 — Zio"
       "匿名会话的阅读与执行进度（仅本人可见）"
@@ -686,8 +686,8 @@
              (str "<section class=\"progress\" aria-label=\"概念阅读进度\">\n"
                   "<h2>概念阅读</h2>\n<ul>\n"
                   (str-join "\n"
-                    (map (fn [k]
-                           (let [v (get cs k nil)]
+                    (map (fn (k)
+                           (let ((v (get cs k nil)))
                              (str "<li><code>" (html--escape k) "</code> — 版本 "
                                   (html--escape (str (get v :version "")))
                                   "（" (get v :last-at-ms 0) " ms）</li>")))
@@ -698,8 +698,8 @@
              (str "<section class=\"progress\" aria-label=\"实验执行进度\">\n"
                   "<h2>实验执行</h2>\n<ul>\n"
                   (str-join "\n"
-                    (map (fn [k]
-                           (let [v (get es k nil)]
+                    (map (fn (k)
+                           (let ((v (get es k nil)))
                              (str "<li><code>" (html--escape k) "</code> — 已运行 "
                                   (get v :runs 0) " 步，最近步骤 "
                                   (get v :last-step 0)

@@ -50,7 +50,7 @@ fn abort_delivery_composes_with_the_outer_layer_and_restores_it() {
 (def out\n\
   (with-layers [L]\n\
     (with-handler pong\n\
-      (fn [] [(describe 1) (perform :ping 7)]))))\n\
+      (fn () [(describe 1) (perform :ping 7)]))))\n\
 [(describe 1) out]\n"
     );
     let value = run_ok(&source);
@@ -83,7 +83,7 @@ fn resumed_delivery_composes_with_the_outer_layer_and_restores_it() {
 (def out\n\
   (with-layers [L]\n\
     (with-handler pong\n\
-      (fn [] [(list :before) (perform :ping 7)]))))\n\
+      (fn () [(list :before) (perform :ping 7)]))))\n\
 [(describe 1) out]\n"
     );
     let value = run_ok(&source);
@@ -100,7 +100,7 @@ fn resumed_delivery_composes_with_the_outer_layer_and_restores_it() {
 fn the_resumed_shape_without_an_outer_scope_stays_green() {
     let value = run_ok(
         r#"(def pong (handler (:ping (n) (resume (list :pong n)))))
-(def out (with-handler pong (fn [] [(list :before) (perform :ping 7)])))
+(def out (with-handler pong (fn () [(list :before) (perform :ping 7)])))
 out
 "#,
     );
@@ -140,7 +140,7 @@ out
     assert_eq!(format!("{handle}"), r#"(:pong 7)"#);
     let native = run_ok(
         r#"(def pong (handler (:ping (n) (list :pong n))))
-(def out (with-handler pong (fn [] [(list :before) (perform :ping 7)])))
+(def out (with-handler pong (fn () [(list :before) (perform :ping 7)])))
 out
 "#,
     );

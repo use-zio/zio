@@ -354,9 +354,17 @@ fn root_io_installer_takes_the_fallback_only_for_an_absent_library() {
     // child module is missing. That is the library being BROKEN, not
     // the library being absent: the child's not-found surfaces as a
     // real installation failure — no fallback, no prefix swallow.
+    // The shipped library's own header, plus one header require of a
+    // child module that is missing: the library resolves, its own
+    // dependency does not.
+    let broken = ZIO_IO_SOURCE.replacen(
+        "(module zio/io",
+        "(module zio/io (require [zio/io/helper])",
+        1,
+    );
     let host = Arc::new(BufferIoHost::with_files(vec![(
         "/mods/zio/io.zio".to_string(),
-        format!("{ZIO_IO_SOURCE}\n(require :zio.io.helper)\n"),
+        broken,
     )]));
     let roots = ModuleRoots::new_with_io(vec!["/mods".into()], host.as_ref()).unwrap();
     let ctx = language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).unwrap();
@@ -366,6 +374,33 @@ fn root_io_installer_takes_the_fallback_only_for_an_absent_library() {
         "the transitive dependency's not-found must surface, got: {error}"
     );
     assert!(ctx.root_io_handler().is_none());
+}
+
+#[test]
+fn bundled_io_uses_the_loaded_module_without_filesystem_module_roots() {
+    use zio_core::bundle::{Bundle, EntrySpec, run_payload_with};
+
+    let bundle = Bundle {
+        format: "zio-bundle".into(),
+        version: 2,
+        entry: EntrySpec::Source {
+            name: "bundle-io.zio".into(),
+            text: r#"(require [zio/io :as io])
+(io/with-file [out "/out.txt" :write]
+  (io/write-all out (bytes "payload stream")))"#
+                .into(),
+        },
+        modules: [("zio/io".into(), ZIO_IO_SOURCE.to_string())].into(),
+        build: None,
+    };
+    let host = Arc::new(BufferIoHost::new());
+    run_payload_with(
+        Arc::clone(&host) as Arc<dyn IoHost>,
+        &bundle.encode().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(host.read_file_bytes("/out.txt").unwrap(), b"payload stream");
 }
 
 #[test]
@@ -394,7 +429,7 @@ fn real_bridge_mints_a_context_owned_handle_that_refuses_foreign_use() {
         &ctx,
         "bridge-open",
         r#"
-(require :zio.io :refer [open-file write-all])
+(require [zio/io :refer [open-file write-all]])
 (def f (open-file "/log.txt" :write))
 (write-all f (bytes [98 114 105 100 103 101]))
 f
@@ -415,7 +450,7 @@ f
         &foreign,
         "foreign-use",
         r#"
-(require :zio.io :refer [StreamWrite])
+(require [zio/io :refer [StreamWrite]])
 (perform (make-instance StreamWrite :stream zio--foreign-file :bytes (bytes [120])))
 "#,
     )
@@ -471,7 +506,7 @@ fn lazy_gate_authorizes_only_the_loaded_module_committed_ioeffect() {
     // only), and the IO backend stays unassembled.
     let host = Arc::new(BufferIoHost::with_files(vec![(
         "/mods/zio/io.zio".to_string(),
-        "(def io--stub true)\n".to_string(),
+        "(module zio/io (export [io--stub]))\n(def io--stub true)\n".to_string(),
     )]));
     let roots = ModuleRoots::new_with_io(vec!["/mods".into()], host.as_ref()).unwrap();
     let ctx = language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).unwrap();
@@ -481,7 +516,7 @@ fn lazy_gate_authorizes_only_the_loaded_module_committed_ioeffect() {
         r#"
 (defclass IOEffect Effect ())
 (defclass FakeOpen IOEffect ((path :required true)))
-(require :zio.io)
+(require [zio/io])
 (perform (make-instance FakeOpen :path "/x.txt"))
 "#,
     )
@@ -502,7 +537,7 @@ fn lazy_gate_authorizes_only_the_loaded_module_committed_ioeffect() {
         &ctx,
         "same-name-hierarchy",
         r#"
-(require :zio.io :refer [IOEffect])
+(require [zio/io :refer [IOEffect]])
 (defclass MyIOEffect Effect ())
 (defclass MyOpen MyIOEffect ((path :required true)))
 (perform (make-instance MyOpen :path "/x.txt"))
@@ -511,4 +546,131 @@ fn lazy_gate_authorizes_only_the_loaded_module_committed_ioeffect() {
     .unwrap_err();
     assert_class(&error, "unhandled effect");
     assert!(ctx.root_io_handler().is_none());
+}
+
+// ── ADR-091 §2.1: the library's own `:atomic` write face ─────────────
+//
+// The shipped `zio.io` runs `:mode :atomic` as temp-file + rename
+// through the effect chain. Its ownership contract: the temp path is
+// acquired by the `:create-new` open, so a colliding file (a concurrent
+// writer's temp, or a leftover) is refused typed and NEVER removed;
+// the rename is the sole commit, and any pre-commit failure removes
+// only the temp this call created while the target keeps its bytes.
+
+/// The first `:atomic` write of a fresh module instance names its temp
+/// `<target>.zio-atomic-1` (the module-local monotonic counter), so
+/// pre-seeding that exact path is the deterministic collision.
+#[test]
+fn library_atomic_collision_refuses_and_never_deletes_the_colliding_file() {
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
+    use zio_core::bytecode::run_source;
+
+    let host = Arc::new(BufferIoHost::with_files(vec![
+        ("/mods/zio/io.zio".to_string(), ZIO_IO_SOURCE.to_string()),
+        ("/data.txt".to_string(), "original".to_string()),
+        ("/data.txt.zio-atomic-1".to_string(), "foreign".to_string()),
+    ]));
+    let roots = ModuleRoots::new_with_io(vec!["/mods".into()], host.as_ref()).unwrap();
+    let ctx = language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).unwrap();
+    let error = run_source(
+        &ctx,
+        "atomic-collision",
+        r#"
+(require [zio/io :refer [write-text]])
+(write-text "/data.txt" "replacement" :mode :atomic)
+"#,
+    )
+    .unwrap_err();
+    assert_class(&error, "already-exists");
+    // The colliding file keeps its bytes; the target keeps its bytes —
+    // the failed attempt owns nothing, so nothing may be removed.
+    assert_eq!(
+        host.read_file_bytes("/data.txt.zio-atomic-1").unwrap(),
+        b"foreign"
+    );
+    assert_eq!(host.read_file_bytes("/data.txt").unwrap(), b"original");
+}
+
+#[test]
+fn library_atomic_commit_is_the_rename_and_leaves_no_temp_behind() {
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
+    use zio_core::bytecode::run_source;
+
+    let host = Arc::new(BufferIoHost::with_files(vec![
+        ("/mods/zio/io.zio".to_string(), ZIO_IO_SOURCE.to_string()),
+        ("/data.txt".to_string(), "original".to_string()),
+    ]));
+    let roots = ModuleRoots::new_with_io(vec!["/mods".into()], host.as_ref()).unwrap();
+    let ctx = language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).unwrap();
+    run_source(
+        &ctx,
+        "atomic-commit",
+        r#"
+(require [zio/io :refer [write-text]])
+(write-text "/data.txt" "replacement" :mode :atomic)
+"#,
+    )
+    .unwrap();
+    assert_eq!(host.read_file_bytes("/data.txt").unwrap(), b"replacement");
+    // The temp name is consumed by the rename; no `.zio-atomic-*` file
+    // survives the commit.
+    assert!(!host.file_exists("/data.txt.zio-atomic-1").unwrap());
+}
+
+#[test]
+fn library_atomic_rename_refusal_cleans_the_temp_it_created() {
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
+    use zio_core::bytecode::run_source;
+
+    // The target path is a directory: the temp is created and written,
+    // then the rename refuses (invalid-input). The pre-commit failure
+    // must remove the temp this call created and leave the directory.
+    let host = Arc::new(BufferIoHost::with_files(vec![(
+        "/mods/zio/io.zio".to_string(),
+        ZIO_IO_SOURCE.to_string(),
+    )]));
+    host.make_dir("/dir", false).unwrap();
+    let roots = ModuleRoots::new_with_io(vec!["/mods".into()], host.as_ref()).unwrap();
+    let ctx = language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).unwrap();
+    let error = run_source(
+        &ctx,
+        "atomic-rename-refusal",
+        r#"
+(require [zio/io :refer [write-text]])
+(write-text "/dir" "replacement" :mode :atomic)
+"#,
+    )
+    .unwrap_err();
+    assert_class(&error, "invalid-input");
+    assert_eq!(host.stat_path("/dir").unwrap().kind, EntryKind::Directory);
+    assert!(!host.file_exists("/dir.zio-atomic-1").unwrap());
+}
+
+#[test]
+fn library_atomic_write_refusal_cleans_the_temp_it_created() {
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
+    use zio_core::bytecode::run_source;
+
+    // Quota sized to the module fixture plus the original target only:
+    // the temp's flush commit breaches, and the pre-commit failure must
+    // remove the temp while the original bytes stay byte-identical.
+    let module_bytes = ZIO_IO_SOURCE.len() as u64;
+    let host = Arc::new(BufferIoHost::with_quota(module_bytes + 8));
+    host.write_file_bytes("/mods/zio/io.zio", ZIO_IO_SOURCE.as_bytes())
+        .unwrap();
+    host.write_file_bytes("/data.txt", b"original").unwrap();
+    let roots = ModuleRoots::new_with_io(vec!["/mods".into()], host.as_ref()).unwrap();
+    let ctx = language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).unwrap();
+    let error = run_source(
+        &ctx,
+        "atomic-write-refusal",
+        r#"
+(require [zio/io :refer [write-text]])
+(write-text "/data.txt" "replacement" :mode :atomic)
+"#,
+    )
+    .unwrap_err();
+    assert_class(&error, "quota exceeded");
+    assert_eq!(host.read_file_bytes("/data.txt").unwrap(), b"original");
+    assert!(!host.file_exists("/data.txt.zio-atomic-1").unwrap());
 }

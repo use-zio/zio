@@ -8,23 +8,25 @@
 ;; abbreviations, permissive unknown flags or parser dependency.
 
 ;; (rill--has m key) — true when map m contains key, without relying on a contains? primitive.
-(defn rill--has [m key]
-  (> (count (filter (fn [k] (= k key)) (keys m))) 0))
+(module rill/cli (export [rill-parse rill-help rill-dispatch rill-run rill-grove-spec]))
+
+(defun rill--has (m key)
+  (> (count (filter (fn (k) (= k key)) (keys m))) 0))
 
 ;; (rill--options root selected) — merges the spec's global options with the selected
 ;; command's options; command options with the same :name override global ones.
-(defn rill--options [root selected]
-  (reduce (fn [out opt]
-            (vector-conj (apply #'vector (filter (fn [old] (not (= (get old :name nil) (get opt :name nil)))) out)) opt))
+(defun rill--options (root selected)
+  (reduce (fn (out opt)
+            (vector-conj (apply #'vector (filter (fn (old) (not (= (get old :name nil) (get opt :name nil)))) out)) opt))
           (get root :options []) (if (nil? selected) [] (get selected :options []))))
 
 ;; (rill--option options flag) — looks up an option by --long or -short form; errors on
 ;; unknown or ambiguous flags.
-(defn rill--option [options flag]
-  (let* [matches (filter (fn [opt]
+(defun rill--option (options flag)
+  (let* ((matches (filter (fn (opt)
                            (if (= flag (str "--" (get opt :name nil))) true
                              (if (nil? (get opt :short nil)) false
-                               (= flag (str "-" (get opt :short nil)))))) options)]
+                               (= flag (str "-" (get opt :short nil)))))) options)))
     (if (= (count matches) 1) (get matches 0)
       (if (= (count matches) 0) (error (str "invalid-input: unknown option " flag))
         (error (str "invalid-input: ambiguous option " flag))))))
@@ -32,24 +34,24 @@
 ;; (rill--value option raw) — coerces a raw argv string per the option's :type (:flag,
 ;; :string, :integer), enforces :min/:max for integers and :choices for any type.
 ;; Errors with invalid-input messages on coercion or range failures.
-(defn rill--value [option raw]
-  (let* [kind (get option :type :string)
-         value (cond
+(defun rill--value (option raw)
+  (let* ((kind (get option :type :string))
+         (value (cond
                  ((= kind :flag) true)
                  ((= kind :string) raw)
                  ((= kind :integer)
-                  (let* [n (try (json-parse raw)
-                             (catch any (error (str "invalid-input: --" (get option :name) " requires an integer"))))]
+                  (let* ((n (try (json-parse raw)
+                             (catch any (error (str "invalid-input: --" (get option :name) " requires an integer"))))))
                     (if (= (type n) :integer) n
                       (error (str "invalid-input: --" (get option :name) " requires an integer")))))
-                 (else (error "invalid-input: unsupported option type")))]
+                 (else (error "invalid-input: unsupported option type")))))
     (if (= kind :integer)
       (do (if (nil? (get option :min nil)) true
             (if (< value (get option :min nil)) (error (str "invalid-input: --" (get option :name) " is below minimum")) true))
           (if (nil? (get option :max nil)) true
             (if (> value (get option :max nil)) (error (str "invalid-input: --" (get option :name) " is above maximum")) true))) true)
     (if (nil? (get option :choices nil)) true
-      (if (= (count (filter (fn [choice] (= value choice)) (get option :choices nil))) 0)
+      (if (= (count (filter (fn (choice) (= value choice)) (get option :choices nil))) 0)
         (error (str "invalid-input: unsupported --" (get option :name) " value " value)) true))
     value))
 
@@ -58,19 +60,19 @@
 ;; --name=value, -short, --, -h/--help. Applies option :default values, enforces
 ;; :required options, rejects repeated flags and unexpected positionals. Errors carry
 ;; an "invalid-input: " prefix.
-(defn rill-parse [spec argv]
-  (loop [i 0 command nil selected nil values {} args [] help false positional false]
+(defun rill-parse (spec argv)
+  (loop ((i 0) (command nil) (selected nil) (values {}) (args []) (help false) (positional false))
     (if (= i (count argv))
-      (let* [options (rill--options spec selected)
-             with-defaults (reduce (fn [acc opt]
-                                     (let* [key (get opt :key (keyword (get opt :name nil)))]
+      (let* ((options (rill--options spec selected))
+             (with-defaults (reduce (fn (acc opt)
+                                     (let* ((key (get opt :key (keyword (get opt :name nil)))))
                                        (if (rill--has acc key) acc
                                          (if (rill--has opt :default) (put acc key (get opt :default)) acc))))
-                                   values options)]
+                                   values options)))
         (if help true
           (do (if (nil? command)
                 (if (> (count (keys (get spec :commands {}))) 0) (error "invalid-input: a command is required") true) true)
-              (map (fn [opt]
+              (map (fn (opt)
                      (if (get opt :required false)
                        (if (rill--has with-defaults (get opt :key (keyword (get opt :name nil)))) true
                          (error (str "invalid-input: --" (get opt :name nil) " is required"))) true)) options)
@@ -79,7 +81,7 @@
                   (error "invalid-input: unexpected positional arguments")) true)))
         {:command command :options with-defaults :args args :help help
          :spec spec :command-spec selected})
-      (let* [token (get argv i)]
+      (let* ((token (get argv i)))
         (if (string? token) true (error "invalid-input: argv entries must be strings"))
         (cond
           (positional (recur (+ i 1) command selected values (vector-conj args token) help true))
@@ -87,13 +89,13 @@
           ((if (= token "--help") true (= token "-h"))
            (recur (+ i 1) command selected values args true false))
           ((str-starts-with? token "-")
-           (let* [parts (str-split "=" token)
-                  flag (get parts 0)
-                  opt (rill--option (rill--options spec selected) flag)
-                  key (get opt :key (keyword (get opt :name nil)))
-                  is-flag (= (get opt :type :string) :flag)
-                  inline (> (count parts) 1)
-                  raw (if inline (rill--join "=" (slice parts 1 (count parts))) (get argv (+ i 1)))]
+           (let* ((parts (str-split "=" token))
+                  (flag (get parts 0))
+                  (opt (rill--option (rill--options spec selected) flag))
+                  (key (get opt :key (keyword (get opt :name nil))))
+                  (is-flag (= (get opt :type :string) :flag))
+                  (inline (> (count parts) 1))
+                  (raw (if inline (rill--join "=" (slice parts 1 (count parts))) (get argv (+ i 1)))))
              (if (rill--has values key) (error (str "invalid-input: repeated option " flag)) true)
              (if is-flag
                (if inline (error (str "invalid-input: flag " flag " does not take a value")) true)
@@ -102,7 +104,7 @@
              (recur (+ i (if is-flag 1 (if inline 1 2))) command selected
                     (put values key (rill--value opt raw)) args help false)))
           ((nil? command)
-           (let* [commands (get spec :commands {})]
+           (let* ((commands (get spec :commands {})))
              (if (> (count (keys commands)) 0)
                (if (rill--has commands token)
                  (recur (+ i 1) token (get commands token) values args help false)
@@ -111,23 +113,23 @@
           (else (recur (+ i 1) command selected values (vector-conj args token) help false)))))))
 
 ;; (rill--join separator parts) — variadic str-join over a collection of parts.
-(defn rill--join [separator parts]
+(defun rill--join (separator parts)
   (apply #'str-join (cons separator (apply #'list parts))))
 
 ;; (rill-help spec command) — renders a usage string for spec, or for one command when
 ;; given. Lists commands in :command-order (falls back to map key order, which is
 ;; undefined) and all options. Errors on an unknown command name.
-(defn rill-help [spec command]
-  (let* [selected (if (nil? command) nil (get (get spec :commands {}) command))]
+(defun rill-help (spec command)
+  (let* ((selected (if (nil? command) nil (get (get spec :commands {}) command))))
     (if (nil? command) true (if (nil? selected) (error "invalid-input: unknown help command") true))
     (str "Usage: " (get spec :name "program")
          (if (nil? command) (if (> (count (keys (get spec :commands {}))) 0) " <command>" "") (str " " command))
          " [options]\n" (get (if (nil? selected) spec selected) :summary "") "\n"
          (if (nil? command)
-           (rill--join "" (map (fn [name] (str "  " name "  " (get (get (get spec :commands {}) name) :summary "") "\n"))
+           (rill--join "" (map (fn (name) (str "  " name "  " (get (get (get spec :commands {}) name) :summary "") "\n"))
                               (get spec :command-order (keys (get spec :commands {}))))) "")
          "  -h, --help  Show help\n"
-         (rill--join "" (map (fn [opt]
+         (rill--join "" (map (fn (opt)
                               (str "  --" (get opt :name nil)
                                    (if (= (get opt :type :string) :flag) "" " VALUE")
                                    (if (get opt :required false) " (required)" "")
@@ -137,16 +139,16 @@
 ;; (rill-dispatch parsed handlers) — if parsed help, returns rill-help text; otherwise
 ;; calls the handler for parsed :command with the full parsed map. Errors when no
 ;; handler is registered.
-(defn rill-dispatch [parsed handlers]
+(defun rill-dispatch (parsed handlers)
   (if (get parsed :help)
     (rill-help (get parsed :spec) (get parsed :command))
-    (let* [handler (get handlers (get parsed :command))]
+    (let* ((handler (get handlers (get parsed :command))))
       (if (nil? handler) (error "invalid-input: command has no dispatch handler")
-        (funcall handler parsed)))))
+        (call handler parsed)))))
 
 ;; (rill-run spec handlers) — parses (host/argv) against spec and dispatches to handlers.
 ;; Requires the host argv binding.
-(defn rill-run [spec handlers]
+(defun rill-run (spec handlers)
   (rill-dispatch (rill-parse spec (host/argv)) handlers))
 
 ;; Real Grove command requirements, independent of its implementation.
@@ -179,9 +181,9 @@
 
 ;; (rill--required names) — copies the named rill-grove-options entries, each marked
 ;; :required true, as a command's option list.
-(defn rill--required [names]
-  (apply #'vector (map (fn [name]
-                       (put (get (filter (fn [opt] (= (get opt :name nil) name)) rill-grove-options) 0)
+(defun rill--required (names)
+  (apply #'vector (map (fn (name)
+                       (put (get (filter (fn (opt) (= (get opt :name nil) name)) rill-grove-options) 0)
                             :required true)) names)))
 
 ;; rill-grove-spec — the Grove CLI parse spec: 11 commands (demo…serve), global options
@@ -203,8 +205,7 @@
     "run" {:summary "Run a task through a model provider" :options (rill--required ["task" "provider-config"])}
     "serve" {:summary "Serve the product HTTP surface"}}})
 
-;; A module owns its exports: a bare `defn` is private to it. Without
-;; this a consumer's `(require :libs.rill.cli :refer [rill-parse ...])`
+;; A module owns its exports: a bare `defun` is private to it. Without
+;; this a consumer's `(require [rill/cli :refer [rill-parse ...]])`
 ;; finds nothing, and the failure says "does not export" rather than
 ;; naming the missing declaration.
-(export rill-parse rill-help rill-dispatch rill-run rill-grove-spec)

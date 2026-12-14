@@ -22,7 +22,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
@@ -48,7 +48,7 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str], cwd: &Path) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zio"));
         command.args(args).current_dir(cwd);
         command.env_remove("ZIO_PATH");
         command.env("ZIO_HOME", &self.home);
@@ -56,7 +56,7 @@ impl Sandbox {
         // Deep stdlib/module evaluation in a test thread default would
         // overflow; the CLI gets the same headroom CI gives it.
         command.env("RUST_MIN_STACK", "134217728");
-        command.output().expect("run zio-cli")
+        command.output().expect("run zio")
     }
 
     fn run_ok(&self, args: &[&str], cwd: &Path) -> String {
@@ -205,7 +205,7 @@ fn init_add_and_run_a_real_library_function() {
 
     // The real library loads from the pack root and its function runs.
     let script = sandbox.project.join("app.zio");
-    fs::write(&script, "(require :rill.cli :refer [rill-grove-spec]) (prn (count (get rill-grove-spec :command-order)))")
+    fs::write(&script, "(require [rill/cli :refer [rill-grove-spec]]) (prn (count (get rill-grove-spec :command-order)))")
         .expect("write script");
     let out = sandbox.run_ok(&[script.to_str().unwrap()], &sandbox.project);
     println!("# command: zio app.zio (require from the pack root, no ZIO_PATH)");
@@ -377,7 +377,7 @@ fn write_hostile_archive(path: &Path, escape: bool, symlink: bool) -> String {
     builder
         .append_data(&mut header, "PACK.zio", &pack_data[..])
         .expect("append PACK.zio");
-    let content = b"(defn ok [] 1)\n";
+    let content = b"(defun ok () 1)\n";
     if escape {
         // The tar crate refuses `..` paths at build time (its own
         // defense); this exercises OUR top-level whitelist instead —
@@ -696,7 +696,7 @@ fn pack_is_deterministic_and_installs_runnable_entries() {
     let script = sandbox.project.join("app.zio");
     fs::write(
         &script,
-        "(require :rill.cli :refer [rill-grove-spec]) (prn (count (get rill-grove-spec :command-order)))",
+        "(require [rill/cli :refer [rill-grove-spec]]) (prn (count (get rill-grove-spec :command-order)))",
     )
     .expect("write script");
     let out = sandbox.run_ok(&[script.to_str().unwrap()], &sandbox.project);
@@ -953,7 +953,7 @@ fn install_rejects_cache_grown_outside_the_manifest() {
     // An entry the archive never carried — not in the recorded
     // manifest, so the cache no longer equals the locked tree.
     let stray = cache_dir(&sandbox).join("stray.zio");
-    fs::write(&stray, "(defn stray [] 1)").expect("write stray entry");
+    fs::write(&stray, "(defun stray () 1)").expect("write stray entry");
 
     let out = sandbox.run_ok(&["pkg", "install"], &sandbox.project);
     assert!(
@@ -1312,11 +1312,11 @@ fn package_zio_authors_a_pack_that_installs_under_its_full_name() {
     let script = sandbox.project.join("app.zio");
     fs::write(
         &script,
-        "(require :zio.rill.cli :refer [rill-grove-spec]) (prn (count (get rill-grove-spec :command-order)))",
+        "(require [zio/rill/cli :refer [rill-grove-spec]]) (prn (count (get rill-grove-spec :command-order)))",
     )
     .expect("write script");
     let out = sandbox.run_ok(&[script.to_str().unwrap()], &sandbox.project);
-    println!("# command: zio app.zio (require :zio.rill.cli from the installed pack)");
+    println!("# command: zio app.zio (require [zio/rill/cli] from the installed pack)");
     assert!(out.contains("11"), "rill-grove-spec has 11 commands: {out}");
 }
 
@@ -1760,7 +1760,7 @@ fn seed_graph_registry(sandbox: &Sandbox) {
             ),
         )
         .expect("write PACK.zio");
-        fs::write(dir.join("core.zio"), "(defn one [] 1)\n").expect("write module");
+        fs::write(dir.join("core.zio"), "(defun one () 1)\n").expect("write module");
         let archive = sandbox.registry.join(format!(
             "pack-{}-{}.tar.gz",
             package.replace('/', "-"),
@@ -2079,7 +2079,7 @@ fn package_zio_authors_the_edition_and_dependency_edges() {
         "(package zio/authored\n  (version \"1.2.3\")\n  (edition 2)\n  (dependency zio/rill \"^0.5\")\n  (module authored.cli (source \"cli.zio\")))",
     )
     .expect("write package.zio");
-    fs::write(source.join("cli.zio"), "(defn hello [] \"hi\")\n").expect("write module");
+    fs::write(source.join("cli.zio"), "(defun hello () \"hi\")\n").expect("write module");
 
     let archive = sandbox.registry.join("pack-authored.tar.gz");
     let stdout = sandbox.run_ok(
@@ -2147,7 +2147,7 @@ fn seed_specs_registry(
             ),
         )
         .expect("write PACK.zio");
-        fs::write(dir.join("core.zio"), "(defn one [] 1)\n").expect("write module");
+        fs::write(dir.join("core.zio"), "(defun one () 1)\n").expect("write module");
         let archive = sandbox.registry.join(format!(
             "pack-{}-{}.tar.gz",
             package.replace('/', "-"),
@@ -2733,8 +2733,8 @@ fn js_foreign_require_runs_vendored_esm_on_the_default_cli_path() {
 (require [#js"@scope/kit" :as kit])
 (println (math/double 21))
 (def tick (math/makeCounter 10))
-(println (funcall tick))
-(println (funcall tick))
+(println (call tick))
+(println (call tick))
 (println math/label)
 (println (kit/greeting "zio"))
 "#,
@@ -2857,9 +2857,14 @@ fn js_foreign_module_header_require_shares_the_body_install() {
         sandbox.project.join("app.zio"),
         r#"(module app
   (require [#js"@scope/kit" :as kit])
-  (defn hi [] (kit/greeting "header"))
-  (export hi))
-;; The single-segment require rides the same v1 spec path; `:as` is a
+  (export [hi]))
+(defun hi () (kit/greeting "header"))
+"#,
+    )
+    .expect("write the module file");
+    fs::write(
+        sandbox.project.join("use-app.zio"),
+        r#";; The single-segment require rides the same v1 spec path; `:as` is a
 ;; scope prefix only — no bare name lands.
 (require [app :as m])
 (println (m/hi))
@@ -2867,8 +2872,8 @@ fn js_foreign_module_header_require_shares_the_body_install() {
     )
     .expect("write the module script");
 
-    let out = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
-    println!("# command: zio --grant js app.zio (foreign module-header require)");
+    let out = sandbox.run_ok(&["--grant", "js", "use-app.zio"], &sandbox.project);
+    println!("# command: zio --grant js use-app.zio (foreign module-header require)");
     assert_eq!(
         out.trim(),
         "hi header",
@@ -2878,9 +2883,13 @@ fn js_foreign_module_header_require_shares_the_body_install() {
     // `:as` never lands bare names on the single-segment spec path:
     // a self-contained plain module require, then the bare miss.
     fs::write(
+        sandbox.project.join("plain.zio"),
+        "(module plain (export [hi]))\n(defun hi () \"plain\")\n",
+    )
+    .expect("write the plain module");
+    fs::write(
         sandbox.project.join("bare.zio"),
-        "(module plain (defn hi [] \"plain\") (export [hi]))\n\
-         (require [plain :as m])\n\
+        "(require [plain :as m])\n\
          (println (m/hi))\n\
          (println hi)\n",
     )
@@ -2949,8 +2958,9 @@ fn js_foreign_require_refuses_ungranted_undeclared_missing_mismatched_and_refer(
         "an undeclared foreign require refuses by name: {out}"
     );
 
-    // An unsupported ecosystem: a foreign require outside the vendored
-    // js closure is a profile refusal, never a guessed loader.
+    // The Python face is a supported ecosystem with its own launcher
+    // grant, so the same require now refuses on the grant (and, with a
+    // grant, on the missing declaration) instead of on the ecosystem.
     fs::write(
         sandbox.project.join("py.zio"),
         "(require [#py\"somepkg\" :as somepkg])\n",
@@ -2958,9 +2968,27 @@ fn js_foreign_require_refuses_ungranted_undeclared_missing_mismatched_and_refer(
     .expect("write the py script");
     let out = sandbox.run_err(&["--grant", "js", "py.zio"], &sandbox.project);
     assert!(
-        out.contains("py") && out.contains("no native runtime require path"),
-        "an unsupported ecosystem refuses as a profile: {out}"
+        out.contains("py/somepkg") && out.contains("granted no Python interpreter"),
+        "an ungranted Python require refuses on the grant: {out}"
     );
+    if let Some(python) = python3() {
+        let python_arg = python.to_string_lossy().to_string();
+        let bridge_arg = py_bridge().to_string_lossy().to_string();
+        let out = sandbox.run_err(
+            &[
+                "--py-python",
+                &python_arg,
+                "--py-bridge",
+                &bridge_arg,
+                "py.zio",
+            ],
+            &sandbox.project,
+        );
+        assert!(
+            out.contains("py/somepkg") && out.contains("not a declared foreign dependency"),
+            "a granted but undeclared Python require refuses by name: {out}"
+        );
+    }
 
     // The retained artifact is gone: refused by name, no download.
     let lock = lockfile_text(&sandbox);
@@ -3003,4 +3031,574 @@ fn js_foreign_require_refuses_ungranted_undeclared_missing_mismatched_and_refer(
         out.contains(":refer") && out.contains("does not support"),
         "an unsupported :refer refuses typed: {out}"
     );
+}
+
+// ── Python package face: launcher-granted, lock-pinned, offline ──────
+
+/// A real vendored Python package: a gzip+tar archive whose tree carries
+/// `zio-py.json` (the module and the exports this face binds) plus the
+/// module itself. `declaration` is `None` for the "archive without a
+/// declaration" refusal case. Returns the archive's sha256 and its path.
+fn py_vendor_artifact(
+    sandbox: &Sandbox,
+    name: &str,
+    version: &str,
+    module: &str,
+    exports: &[&str],
+    body: &str,
+    declaration: bool,
+) -> (String, PathBuf) {
+    let staging = sandbox.registry.parent().unwrap().join("vendor-staging");
+    let dir = staging.join(format!("py-{name}-{version}"));
+    fs::create_dir_all(dir.join(module)).expect("create py vendor staging");
+    if declaration {
+        fs::write(
+            dir.join("zio-py.json"),
+            format!(
+                "{{\"module\":\"{module}\",\"exports\":[{}]}}\n",
+                exports
+                    .iter()
+                    .map(|export| format!("\"{export}\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        )
+        .expect("write zio-py.json");
+    }
+    fs::write(dir.join(module).join("__init__.py"), body).expect("write py module");
+    let file = sandbox
+        .registry
+        .join(format!("py-{}-{version}.tar.gz", name.replace('/', "-")));
+    let tar_gz = fs::File::create(&file).expect("create py vendor archive");
+    let encoder = GzEncoder::new(tar_gz, Compression::default());
+    let mut tar = Builder::new(encoder);
+    // One top-level directory, the shape a vendored tree already has: the
+    // loader accepts the root itself or exactly one such directory.
+    tar.append_dir_all("python", &dir)
+        .expect("write py vendor archive");
+    drop(tar);
+    let bytes = fs::read(&file).expect("read py vendor archive");
+    (sha256_bytes(&bytes), file)
+}
+
+/// Index the Python artifacts already staged in the registry's vendor
+/// directory under `:foreign :py`.
+fn seed_py_registry(sandbox: &Sandbox, specs: &[(&str, &str)]) {
+    let mut index = String::from("{:schema 1\n :packs\n {}\n");
+    if !specs.is_empty() {
+        index.push_str(" :foreign\n {:py\n  {");
+        for (name, version) in specs {
+            let file = sandbox
+                .registry
+                .join(format!("py-{}-{version}.tar.gz", name.replace('/', "-")));
+            let bytes = fs::read(&file).expect("read py vendor archive");
+            let sha = sha256_bytes(&bytes);
+            let archive = file.file_name().unwrap().to_string_lossy().to_string();
+            index.push_str(&format!(
+                "   \"{name}\"\n   {{:versions\n    {{\n    \"{version}\" {{:universal \
+                 {{:archive \"{archive}\" :sha256 \"{sha}\"}}}}\n    }}\n   }}\n"
+            ));
+        }
+        index.push_str("  }\n }\n");
+    }
+    index.push_str("}\n");
+    fs::write(sandbox.registry.join("packs.zio"), index).expect("write registry index");
+}
+
+/// A real interpreter for the launcher grant, or `None` so the test can
+/// skip instead of failing on a machine without one.
+fn python3() -> Option<PathBuf> {
+    [
+        "/usr/bin/python3",
+        "/usr/local/bin/python3",
+        "/opt/homebrew/bin/python3",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|path| path.is_file())
+}
+
+fn py_bridge() -> PathBuf {
+    workspace_root().join("contribs/python/bridge.py")
+}
+
+/// The retained Python artifact for a locked entry, under its digest.
+fn py_foreign_retained(
+    sandbox: &Sandbox,
+    package: &str,
+    version: &str,
+    integrity: &str,
+) -> PathBuf {
+    sandbox
+        .home
+        .join("archives")
+        .join("foreign")
+        .join("py")
+        .join(package)
+        .join(version)
+        .join(format!("{integrity}.tar.gz"))
+}
+
+/// Every staging directory still under `$ZIO_HOME/foreign/py` — the run
+/// must leave none behind.
+fn py_staging_residue(sandbox: &Sandbox) -> Vec<String> {
+    let root = sandbox.home.join("foreign").join("py");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".stage-"))
+        .collect()
+}
+
+const PY_MATH_BODY: &str =
+    "def double(n):\n    return n * 2\n\n\ndef total(items):\n    return sum(items)\n";
+
+/// The product path: a project pins `#py/<pkg>`, the lock retains the
+/// vendored tree by digest, the launcher grant names the interpreter and
+/// bridge, and the declared exports run through one owned session — then
+/// the whole thing replays with no registry at all.
+#[test]
+fn py_foreign_require_runs_a_pinned_package_offline() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-math",
+        "1.0.0",
+        "zpy_math",
+        &["double", "total"],
+        PY_MATH_BODY,
+        true,
+    );
+    seed_py_registry(&sandbox, &[("zpy-math", "1.0.0")]);
+    init_project(&sandbox);
+    let out = sandbox.run_ok(&["pkg", "add", "#py/zpy-math"], &sandbox.project);
+    println!("# command: zio pkg add #py/zpy-math");
+    assert!(out.contains("added #py/zpy-math 1.0.0"), "{out}");
+    let lock = lockfile_text(&sandbox);
+    assert!(
+        lock.contains(":py") && lock.contains(":zpy-math"),
+        "the lock pins the Python identity under :foreign :py: {lock}"
+    );
+    let integrity = lock_integrity(&lock, ":zpy-math");
+    assert!(
+        py_foreign_retained(&sandbox, "zpy-math", "1.0.0", &integrity).exists(),
+        "the Python artifact is retained under its digest"
+    );
+
+    let script = sandbox.project.join("app.zio");
+    fs::write(
+        &script,
+        r#"(require [#py"zpy-math" :as m])
+(println (m/double 21))
+(println (m/total [1 2 3]))
+"#,
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    let out = sandbox.run_ok(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    println!("# command: zio --py-python … --py-bridge … app.zio");
+    assert_eq!(out.lines().collect::<Vec<_>>(), vec!["42", "6"], "{out}");
+    assert!(
+        py_staging_residue(&sandbox).is_empty(),
+        "the private staging tree must be gone after the run: {:?}",
+        py_staging_residue(&sandbox)
+    );
+
+    // Offline: no registry, no re-download — the retained bytes are the
+    // whole source, and the lock is untouched.
+    let before = lockfile_text(&sandbox);
+    fs::remove_dir_all(&sandbox.registry).expect("remove the registry");
+    let out = sandbox.run_ok(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    assert_eq!(out.lines().collect::<Vec<_>>(), vec!["42", "6"], "{out}");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        before,
+        "the lock is byte-identical after an offline replay"
+    );
+}
+
+/// No launcher grant, no engine: the require refuses by name before any
+/// artifact is read.
+#[test]
+fn py_foreign_require_refuses_without_the_launcher_grant() {
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-math",
+        "1.0.0",
+        "zpy_math",
+        &["double"],
+        PY_MATH_BODY,
+        true,
+    );
+    seed_py_registry(&sandbox, &[("zpy-math", "1.0.0")]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#py/zpy-math"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        "(require [#py\"zpy-math\" :as m])\n(println (m/double 21))\n",
+    )
+    .expect("write the script");
+
+    let out = sandbox.run_err(&["app.zio"], &sandbox.project);
+    assert!(
+        out.contains("granted no Python interpreter and bridge"),
+        "an ungranted Python require refuses by name: {out}"
+    );
+    // A half grant is a launcher mistake, refused before the script runs.
+    let out = sandbox.run_err(
+        &["--py-python", "/usr/bin/python3", "app.zio"],
+        &sandbox.project,
+    );
+    assert!(
+        out.contains("must be granted together"),
+        "a half grant refuses typed: {out}"
+    );
+}
+
+/// The digest is the authority: bytes that do not re-hash to the lock
+/// never reach the interpreter.
+#[test]
+fn py_foreign_require_refuses_a_tampered_artifact() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-math",
+        "1.0.0",
+        "zpy_math",
+        &["double"],
+        PY_MATH_BODY,
+        true,
+    );
+    seed_py_registry(&sandbox, &[("zpy-math", "1.0.0")]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#py/zpy-math"], &sandbox.project);
+    let integrity = lock_integrity(&lockfile_text(&sandbox), ":zpy-math");
+    let retained = py_foreign_retained(&sandbox, "zpy-math", "1.0.0", &integrity);
+    fs::write(&retained, b"not the audited bytes").expect("tamper with the retained artifact");
+    fs::write(
+        sandbox.project.join("app.zio"),
+        "(require [#py\"zpy-math\" :as m])\n(println (m/double 21))\n",
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    let out = sandbox.run_err(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    assert!(
+        out.contains("hashes to") && out.contains("lock pins"),
+        "a digest mismatch refuses before execution: {out}"
+    );
+}
+
+/// A vendored Python tree with no `zio-py.json` has no declared module or
+/// export surface, so the face refuses instead of guessing from
+/// `dir(module)`.
+#[test]
+fn py_foreign_require_refuses_a_tree_without_a_declaration() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-math",
+        "1.0.0",
+        "zpy_math",
+        &[],
+        PY_MATH_BODY,
+        false,
+    );
+    seed_py_registry(&sandbox, &[("zpy-math", "1.0.0")]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#py/zpy-math"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        "(require [#py\"zpy-math\" :as m])\n(println (m/double 21))\n",
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    let out = sandbox.run_err(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    assert!(
+        out.contains("no zio-py.json"),
+        "an undeclared tree refuses by name: {out}"
+    );
+}
+
+/// A require the manifest never declared is not authorization, grant or
+/// not.
+#[test]
+fn py_foreign_require_refuses_an_undeclared_dependency() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-math",
+        "1.0.0",
+        "zpy_math",
+        &["double"],
+        PY_MATH_BODY,
+        true,
+    );
+    seed_py_registry(&sandbox, &[("zpy-math", "1.0.0")]);
+    init_project(&sandbox);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        "(require [#py\"zpy-math\" :as m])\n(println (m/double 21))\n",
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    let out = sandbox.run_err(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    assert!(
+        out.contains("not a declared foreign dependency"),
+        "an undeclared Python package refuses by name: {out}"
+    );
+}
+
+/// One-off real-package proof: repack an already-extracted official wheel
+/// through the same fixture channel and run it offline.
+///
+/// ```text
+/// curl -sSLO https://files.pythonhosted.org/packages/51/6e/7c6688d94e350c006f89f84e1c6af37a857f5d302bc7a3ddf917a4470948/more_itertools-10.0.0-py3-none-any.whl
+/// sha256sum more_itertools-10.0.0-py3-none-any.whl   # 928d514f…330f
+/// python3 -c "import zipfile; zipfile.ZipFile('more_itertools-10.0.0-py3-none-any.whl').extractall('/tmp/mt-site')"
+/// ZIO_PY_WHEEL_SITE=/tmp/mt-site cargo test -p zio-lang --test package_manager_contract py_real_more_itertools -- --ignored
+/// ```
+#[test]
+#[ignore = "one-off smoke: needs ZIO_PY_WHEEL_SITE (an extracted official wheel)"]
+fn py_real_more_itertools_repacked_runs_offline() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let Some(site) = std::env::var_os("ZIO_PY_WHEEL_SITE") else {
+        eprintln!("skip: ZIO_PY_WHEEL_SITE is unset (see the doc comment)");
+        return;
+    };
+    let site = PathBuf::from(site);
+    assert!(
+        site.join("more_itertools").is_dir(),
+        "the fixture must be an extracted more-itertools site tree: {}",
+        site.display()
+    );
+    let sandbox = Sandbox::fresh();
+    // Repack the real tree plus the declaration through the same channel.
+    let staging = sandbox.registry.parent().unwrap().join("vendor-staging");
+    let dir = staging.join("py-more-itertools-10.0.0");
+    fs::create_dir_all(&dir).expect("create repack staging");
+    copy_tree(&site.join("more_itertools"), &dir.join("more_itertools"));
+    fs::write(
+        dir.join("zio-py.json"),
+        "{\"module\":\"more_itertools\",\"exports\":[\"first\",\"last\",\"take\"]}\n",
+    )
+    .expect("write zio-py.json");
+    let file = sandbox.registry.join("py-more-itertools-10.0.0.tar.gz");
+    let tar_gz = fs::File::create(&file).expect("create repacked archive");
+    let encoder = GzEncoder::new(tar_gz, Compression::default());
+    let mut tar = Builder::new(encoder);
+    tar.append_dir_all("python", &dir)
+        .expect("repack the wheel tree");
+    drop(tar);
+    seed_py_registry(&sandbox, &[("more-itertools", "10.0.0")]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#py/more-itertools"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        r#"(require [#py"more-itertools" :as m])
+(println (m/first [10 20 30]))
+(println (m/take 2 [1 2 3 4 5]))
+(println (m/last [10 20 30]))
+"#,
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    fs::remove_dir_all(&sandbox.registry).expect("remove the registry");
+    let out = sandbox.run_ok(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        vec!["10", "[1 2]", "30"],
+        "the repacked official wheel runs offline: {out}"
+    );
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("create copy target");
+    for entry in fs::read_dir(from).expect("read copy source") {
+        let entry = entry.expect("copy entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("copy entry type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy file");
+        }
+    }
+}
+
+/// The declared entry module must resolve to the vendored bytes: a
+/// declaration naming a standard-library module (`os`) is refused by
+/// name, and the ambient module is never called — no ambient result is
+/// returned.
+#[test]
+fn py_foreign_require_refuses_a_stdlib_entry_module() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-os",
+        "1.0.0",
+        "os",
+        &["getcwd"],
+        "def getcwd():\n    return '/ambient'\n",
+        true,
+    );
+    seed_py_registry(&sandbox, &[("zpy-os", "1.0.0")]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#py/zpy-os"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        "(require [#py\"zpy-os\" :as m])\n(println (m/getcwd))\n",
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    let out = sandbox.run_err(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    assert!(
+        out.contains("does not resolve below the configured import roots"),
+        "a stdlib entry module must be refused by name: {out}"
+    );
+    assert!(
+        !out.contains("/ambient"),
+        "the ambient module must never be called: {out}"
+    );
+}
+
+/// The vendored package face carries Buffers through the same envelope: a
+/// pinned export sees `bytes`, and its `bytes` result comes back as a
+/// Buffer over the one owned session.
+#[test]
+fn py_foreign_require_carries_buffers_through_the_envelope() {
+    let Some(python) = python3() else {
+        eprintln!("skip: no python3 at the known absolute locations");
+        return;
+    };
+    let sandbox = Sandbox::fresh();
+    py_vendor_artifact(
+        &sandbox,
+        "zpy-bytes",
+        "1.0.0",
+        "zpy_bytes",
+        &["echo", "digest"],
+        "import hashlib\n\n\ndef echo(data):\n    return bytes(data)\n\n\n\
+         def digest(data):\n    return hashlib.sha256(data).digest()\n",
+        true,
+    );
+    seed_py_registry(&sandbox, &[("zpy-bytes", "1.0.0")]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#py/zpy-bytes"], &sandbox.project);
+    fs::write(
+        sandbox.project.join("app.zio"),
+        r#"(require [#py"zpy-bytes" :as m])
+(println (buffer->string (m/echo (bytes "hi"))))
+(println (buffer-length (m/digest (bytes "abc"))))
+"#,
+    )
+    .expect("write the script");
+    let python_arg = python.to_string_lossy().to_string();
+    let bridge_arg = py_bridge().to_string_lossy().to_string();
+    let out = sandbox.run_ok(
+        &[
+            "--py-python",
+            &python_arg,
+            "--py-bridge",
+            &bridge_arg,
+            "app.zio",
+        ],
+        &sandbox.project,
+    );
+    println!("# command: zio --py-python … --py-bridge … app.zio (buffers)");
+    assert_eq!(out.lines().collect::<Vec<_>>(), vec!["hi", "32"], "{out}");
 }

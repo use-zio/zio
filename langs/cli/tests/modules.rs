@@ -14,9 +14,9 @@ impl ModuleFixture {
         std::fs::create_dir_all(&dir).expect("create module fixture dir");
         std::fs::write(
             dir.join("mymath.zio"),
-            "(defn twice [x] (* 2 x))\n\
-             (defn hidden [x] x)\n\
-             (export twice)\n",
+            "(module mymath (export [twice]))\n\
+             (defun twice (x) (* 2 x))\n\
+             (defun hidden (x) x)\n",
         )
         .expect("write module file");
         ModuleFixture { dir }
@@ -25,11 +25,11 @@ impl ModuleFixture {
     fn run(&self, script: &str) -> (bool, String, String) {
         let script_path = self.dir.join("script.zio");
         std::fs::write(&script_path, script).expect("write script");
-        let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zio"))
             .arg(&script_path)
             .env("ZIO_PATH", &self.dir)
             .output()
-            .expect("run zio-cli");
+            .expect("run zio");
         (
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -49,22 +49,23 @@ fn file_modules_support_export_refer_and_qualified_access() {
     let fx = ModuleFixture::new();
 
     // Qualified access to an exported symbol
-    let (ok, out, err) = fx.run("(require :mymath)\n(println \"res:\" (mymath/twice 21))\n");
+    let (ok, out, err) = fx.run("(require [mymath])\n(println \"res:\" (mymath/twice 21))\n");
     assert!(ok, "qualified access failed: {out}{err}");
     assert!(out.contains("42"), "unexpected output: {out}");
 
     // :refer imports exported names unqualified
-    let (ok, out, err) = fx.run("(require :mymath :refer [twice])\n(println \"res:\" (twice 5))\n");
+    let (ok, out, err) =
+        fx.run("(require [mymath :refer [twice]])\n(println \"res:\" (twice 5))\n");
     assert!(ok, "refer failed: {out}{err}");
     assert!(out.contains("10"), "unexpected output: {out}");
 
     // Encapsulation: refer of a non-exported symbol is an error
-    let (ok, _out, err) = fx.run("(require :mymath :refer [hidden])\n");
+    let (ok, _out, err) = fx.run("(require [mymath :refer [hidden]])\n");
     assert!(!ok, "refer of non-exported symbol must fail");
     assert!(err.contains("does not export"), "unexpected error: {err}");
 
     // Encapsulation: qualified access to a non-exported symbol fails too
-    let (ok, _out, err) = fx.run("(require :mymath)\n(println (mymath/hidden 1))\n");
+    let (ok, _out, err) = fx.run("(require [mymath])\n(println (mymath/hidden 1))\n");
     assert!(!ok, "qualified access to non-exported symbol must fail");
     assert!(err.contains("symbol not found"), "unexpected error: {err}");
 
@@ -78,10 +79,10 @@ fn file_modules_support_export_refer_and_qualified_access() {
 
 #[test]
 fn language_cli_rejects_model_replay_option() {
-    let output = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zio"))
         .args(["--llm-replay", "recordings.zio"])
         .output()
-        .expect("run zio-cli");
+        .expect("run zio");
     assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("unknown option: --llm-replay"),

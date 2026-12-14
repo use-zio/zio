@@ -58,7 +58,7 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
 ;; Dangerous example, documentation only.
 ;;
 ;;   (set! query-touched 99)
-(defn query-danger [x] (set! query-touched x))
+(defun query-danger (x) (set! query-touched x))
 (defmacro query-macro [x] (do (set! query-touched 88) x))
 (describe-symbol 'query-danger)
 (describe-symbol 'query-macro)
@@ -87,12 +87,23 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
 
 #[test]
 fn module_queries_expose_only_owned_exports_and_distinguish_namespaces() {
-    let ctx = context();
-    run(
-        &ctx,
-        "(def query-scope 7) (module :query-scope (defn public [x] x) (defn secret [] 9) (export public))",
-    );
-    let result = run(&ctx, "(module-exports :query-scope)");
+    // ADR-098: an importable module is a file whose first form is the
+    // unique literal header; the query surface resolves it through the
+    // real loader, not an inline declaration.
+    let dir = std::env::temp_dir().join(format!("zio-query-module-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("module root");
+    std::fs::write(
+        dir.join("query-scope.zio"),
+        "(module query-scope (export [public]))\n\
+         (defun public (x) x)\n\
+         (defun secret () 9)\n",
+    )
+    .expect("module fixture");
+    let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
+    let ctx = language_context(roots).expect("bootstrap");
+    run(&ctx, "(def query-scope 7) (require [query-scope])");
+    let result = run(&ctx, "(module-exports 'query-scope)");
     let Value::Vector(exports) = field(&result, "exports") else {
         panic!("exports must be a vector")
     };
@@ -120,6 +131,7 @@ fn module_queries_expose_only_owned_exports_and_distinguish_namespaces() {
         run(&ctx, "(get (describe-symbol 'query-scope) :kind)"),
         keyword("value")
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -128,13 +140,13 @@ fn documentation_keeps_original_revision_across_redefinition_and_aliases() {
     eval_source(
         &ctx,
         "same.zio",
-        "(def unrelated-seed 0)\n;; Original π documentation.\n(defn π [x] x)\n(def saved-π #'π)",
+        "(def unrelated-seed 0)\n;; Original π documentation.\n(defun π (x) x)\n(def saved-π #'π)",
     )
     .unwrap();
     let old = run(&ctx, "(describe-symbol 'saved-π)");
     assert_eq!(field(&old, "documentation"), &keyword("available"));
     assert!(matches!(field(&old, "doc"), Value::String(text) if text.contains("Original π")));
-    eval_source(&ctx, "same.zio", "(defn π [y & more] y)").unwrap();
+    eval_source(&ctx, "same.zio", "(defun π (y &rest more) y)").unwrap();
     let new = run(&ctx, "(describe-symbol 'π)");
     let saved = run(&ctx, "(describe-symbol 'saved-π)");
     assert_eq!(field(&saved, "doc"), field(&old, "doc"));
@@ -158,10 +170,10 @@ fn search_is_sorted_paged_and_matches_docs_without_leaking_stale_metadata() {
     run(
         &ctx,
         r#"
-(defn qpage-c [] 3)
+(defun qpage-c () 3)
 ;; unique-query-needle
-(defn qpage-a [] 1)
-(defn qpage-b [] 2)
+(defun qpage-a () 1)
+(defun qpage-b () 2)
 "#,
     );
     let first = run(&ctx, "(apropos \"QPAGE-\" 0 2)");
@@ -231,7 +243,7 @@ fn unannotated_native_signature_is_unknown_not_zero_arity() {
 #[test]
 fn query_semantics_are_shared_by_ast_meta_and_explicit_vm() {
     let source = r#"
-(defn query-f [x & xs] x)
+(defun query-f (x &rest xs) x)
 (defmacro query-m [x] x)
 [(get (describe-symbol 'query-f) :kind)
  (get (describe-symbol 'query-f) :params)
@@ -275,7 +287,7 @@ fn help_uses_host_output_without_invoking_the_described_function() {
         .unwrap();
     let result = run(
         &ctx,
-        "(def unrelated-seed 0)\n;; Human-readable identity description.\n(defn query-help [x] (error \"must not run\"))\n(help 'query-help)",
+        "(def unrelated-seed 0)\n;; Human-readable identity description.\n(defun query-help (x) (error \"must not run\"))\n(help 'query-help)",
     );
     assert_eq!(result, Value::Nil);
     let text = output.get_output();
@@ -286,7 +298,7 @@ fn help_uses_host_output_without_invoking_the_described_function() {
 
 #[test]
 fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
-    let original = "(def unrelated-seed 0)\n;; Portable original documentation.\n(defn portable-q [x] x)\n(def saved-portable-q #'portable-q)";
+    let original = "(def unrelated-seed 0)\n;; Portable original documentation.\n(defun portable-q (x) x)\n(def saved-portable-q #'portable-q)";
     let producer = context();
     let module =
         zio_core::bytecode::compile_source(&producer, "portable-docs.zio", original).unwrap();
@@ -297,7 +309,7 @@ fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
     eval_source(
         &ctx,
         "portable-docs.zio",
-        ";; Replacement, not original.\n(defn portable-q [y] y)",
+        ";; Replacement, not original.\n(defun portable-q (y) y)",
     )
     .unwrap();
     let reader_calls = Rc::new(Cell::new(0));
@@ -332,7 +344,7 @@ fn enclosing_function_docs_are_not_taken_from_its_function_valued_body() {
     let ctx = context();
     run(
         &ctx,
-        "(def unrelated-seed 0)\n;; Outer factory documentation.\n(defn query-factory [] (fn [x] x))",
+        "(def unrelated-seed 0)\n;; Outer factory documentation.\n(defun query-factory () (fn (x) x))",
     );
     let outer = run(&ctx, "(describe-symbol 'query-factory)");
     assert!(matches!(field(&outer, "doc"), Value::String(doc) if doc.contains("Outer factory")));
@@ -347,21 +359,21 @@ fn plain_comment_docs_are_equivalent_and_headers_and_inner_functions_do_not_inhe
     let ctx = context();
     run(
         &ctx,
-        "(def doc-prefix 0)\n;; Plain documented function.\n;;   (plain-doc 2)\n(defn plain-doc [x] x)",
+        "(def doc-prefix 0)\n;; Plain documented function.\n;;   (plain-doc 2)\n(defun plain-doc (x) x)",
     );
     let plain = run(&ctx, "(describe-symbol 'plain-doc)");
     assert_eq!(field(&plain, "documentation"), &keyword("available"));
     assert!(matches!(field(&plain, "doc"), Value::String(doc) if doc.contains("Plain documented")));
     run(
         &ctx,
-        "(def unrelated-seed 0)\n;; Only outer factory.\n(defn factory-doc [] (fn [x] x))\n(def inner-doc (factory-doc))",
+        "(def unrelated-seed 0)\n;; Only outer factory.\n(defun factory-doc () (fn (x) x))\n(def inner-doc (factory-doc))",
     );
     let inner = run(&ctx, "(describe-symbol 'inner-doc)");
     assert_eq!(field(&inner, "doc"), &Value::Nil);
     eval_source(
         &ctx,
         "header.zio",
-        ";; File header, not symbol documentation.\n(defn header-only [x] x)",
+        ";; File header, not symbol documentation.\n(defun header-only (x) x)",
     )
     .unwrap();
     assert_eq!(
@@ -762,7 +774,7 @@ fn doc_primitive_prints_doc_text_examples_and_explicit_missing() {
     );
     output.clear_output();
     // Undocumented user function: explicit missing, never guessed.
-    eval_source(&ctx, "doc-missing.zio", "(defn doc-missing-fn [x] x)").unwrap();
+    eval_source(&ctx, "doc-missing.zio", "(defun doc-missing-fn (x) x)").unwrap();
     assert_eq!(run(&ctx, "(doc 'doc-missing-fn)"), Value::Nil);
     let text = output.get_output();
     assert!(text.contains("(doc-missing-fn x)"));
@@ -777,7 +789,7 @@ fn doc_primitive_prints_doc_text_examples_and_explicit_missing() {
 ;;
 ;;   (doc-with-fn 1)
 ;;   ;; => 1
-(defn doc-with-fn [x] x)"#,
+(defun doc-with-fn (x) x)"#,
     )
     .unwrap();
     assert_eq!(run(&ctx, "(doc 'doc-with-fn)"), Value::Nil);
@@ -838,7 +850,7 @@ fn defun_bindings_resolve_through_the_function_slot_with_source_docs() {
     // A defun defined in the session is describable with its source doc too.
     let defined = run(
         &ctx,
-        "(def unrelated-seed 0)\n;; (square x) — the square of x.\n(defun square [x] (* x x))\n(describe-symbol 'square)",
+        "(def unrelated-seed 0)\n;; (square x) — the square of x.\n(defun square (x) (* x x))\n(describe-symbol 'square)",
     );
     assert_eq!(field(&defined, "status"), &keyword("found"));
     assert_eq!(field(&defined, "documentation"), &keyword("available"));
@@ -869,7 +881,7 @@ fn migrated_doc_text_matches_the_pre_migration_baseline() {
         ),
         (
             "defstruct",
-            "(defstruct name field...) — defines a constructor and accessors.\nFields may be given as [x y] or (x y). Expands to (defun name [fields...])\nreturning {:x x :y y ...} plus (defun name-field [obj]) per field.",
+            "(defstruct name field...) — defines a constructor and accessors.\nFields may be given as [x y] or (x y). Expands to (defun name (fields...))\nreturning {:x x :y y ...} plus (defun name-field (obj)) per field.",
         ),
     ];
     for (name, expected) in cases {
@@ -906,7 +918,7 @@ fn doc_format_defaults_to_org_and_non_source_docs_stay_unknown() {
     eval_source(
         &ctx,
         "fmt-default.zio",
-        "(def fmt-default-seed 0)\n;; 会话内普通注释文档。\n(defun fmt-default-fn [x] x)",
+        "(def fmt-default-seed 0)\n;; 会话内普通注释文档。\n(defun fmt-default-fn (x) x)",
     )
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'fmt-default-fn)");
@@ -944,7 +956,7 @@ fn doc_format_file_header_declares_markdown_and_headers_never_leak_into_doc_text
 ;; 模块说明正文。
 
 ;; `fmt-md-fn` — 返回 **x** 的平方。
-(defun fmt-md-fn [x] (* x x))"#,
+(defun fmt-md-fn (x) (* x x))"#,
     )
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'fmt-md-fn)");
@@ -965,7 +977,7 @@ fn doc_format_block_header_overrides_the_file_default() {
     eval_source(
         &ctx,
         "fmt-block.zio",
-        "(def fmt-block-seed 0)\n;; #+DOC_FORMAT: markdown\n;; `fmt-block-fn` — **加粗** 正文。\n(defun fmt-block-fn [x] x)",
+        "(def fmt-block-seed 0)\n;; #+DOC_FORMAT: markdown\n;; `fmt-block-fn` — **加粗** 正文。\n(defun fmt-block-fn (x) x)",
     )
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'fmt-block-fn)");
@@ -980,7 +992,7 @@ fn doc_format_block_header_overrides_the_file_default() {
     eval_source(
         &ctx,
         "fmt-block-rev.zio",
-        ";; #+DOC_FORMAT: markdown\n;; 模块头正文。\n\n;; #+DOC_FORMAT: org\n;; 组织正文的定义文档。\n(defun fmt-block-rev-fn [x] x)",
+        ";; #+DOC_FORMAT: markdown\n;; 模块头正文。\n\n;; #+DOC_FORMAT: org\n;; 组织正文的定义文档。\n(defun fmt-block-rev-fn (x) x)",
     )
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'fmt-block-rev-fn)");
@@ -1002,7 +1014,7 @@ fn doc_format_unknown_value_is_a_typed_error_with_position() {
     eval_source(
         &ctx,
         "fmt-bad.zio",
-        ";; #+DOC_FORMAT: rst\n;; 文档正文。\n(defun fmt-bad-fn [x] x)",
+        ";; #+DOC_FORMAT: rst\n;; 文档正文。\n(defun fmt-bad-fn (x) x)",
     )
     .unwrap();
     let error =
@@ -1033,7 +1045,7 @@ fn doc_format_unknown_value_is_a_typed_error_with_position() {
     eval_source(
         &ctx,
         "fmt-bad-block.zio",
-        "(def fmt-bad-seed 0)\n;; 正文。\n;; #+DOC_FORMAT: asciidoc\n(defun fmt-bad-block-fn [x] x)",
+        "(def fmt-bad-seed 0)\n;; 正文。\n;; #+DOC_FORMAT: asciidoc\n(defun fmt-bad-block-fn (x) x)",
     )
     .unwrap();
     let error = eval_source(
@@ -1069,7 +1081,7 @@ fn retired_doc_prefix_no_longer_force_includes_file_header_blocks() {
         &ctx,
         "header-doc.zio",
         &format!(
-            ";; 模块说明：这是文件头，不是符号文档。\n{RETIRED_PREFIX}旧前缀也不再强制包含。\n(defn header-doc-fn [x] x)"
+            ";; 模块说明：这是文件头，不是符号文档。\n{RETIRED_PREFIX}旧前缀也不再强制包含。\n(defun header-doc-fn (x) x)"
         ),
     )
     .unwrap();
@@ -1081,7 +1093,7 @@ fn retired_doc_prefix_no_longer_force_includes_file_header_blocks() {
         &ctx,
         "doc-prefix-compat.zio",
         &format!(
-            "(def unrelated-seed 0)\n{RETIRED_PREFIX}(doc-prefix-compat-fn x) — 兼容旧写法的文档。\n(defun doc-prefix-compat-fn [x] x)"
+            "(def unrelated-seed 0)\n{RETIRED_PREFIX}(doc-prefix-compat-fn x) — 兼容旧写法的文档。\n(defun doc-prefix-compat-fn (x) x)"
         ),
     )
     .unwrap();
@@ -1102,7 +1114,7 @@ fn plain_comments_are_doc_and_empty_comment_lines_are_body() {
     eval_source(
         &ctx,
         "plain-doc.zio",
-        "(def plain-doc-seed 0)\n;; 普通注释就是文档：这一行紧邻定义。\n;;\n;; 空注释行之后仍有正文。\n(defun plain-doc-fn [x] x)",
+        "(def plain-doc-seed 0)\n;; 普通注释就是文档：这一行紧邻定义。\n;;\n;; 空注释行之后仍有正文。\n(defun plain-doc-fn (x) x)",
     )
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'plain-doc-fn)");

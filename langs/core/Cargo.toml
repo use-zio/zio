@@ -160,10 +160,12 @@ path = "tests/host_io_contract.rs"
 path = "tests/prelude_scope_contract.rs"
 
 [[test]]
+name = "async_fs_open_contract"
+path = "tests/async_fs_open_contract.rs"
+
+[[test]]
 name = "prelude_artifact"
 path = "tests/prelude_artifact.rs"
-
-
 
 [[bench]]
 name = "zio_bench"

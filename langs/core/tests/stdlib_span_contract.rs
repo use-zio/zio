@@ -85,18 +85,18 @@ fn user_raised_errors_keep_their_own_position() {
 }
 
 /// 用户回调经 stdlib 高阶函数（map）调用时，stdlib 内部的错误归到用户
-/// 侧。VM 权威面有逐帧源身份，精确到回调体内的调用位（line 1 col 17）；
+/// 侧。VM 权威面有逐帧源身份，精确到回调体内的调用位（line 1 col 18）；
 /// bootstrap 面的函数体经惰性编译上 VM、模块无源身份，错误落到外层
 /// 用户调用位（line 2 col 1）——两面都绝不指回 core.zio 内部（修复前
 /// 这里是 at line 227, col 11）。
 #[test]
 fn stdlib_error_inside_a_user_callback_names_the_callback_call_site() {
     let (ctx, _io) = context();
-    let src = "(defn probe [x] (nth [1 2] x))\n(map #'probe [5])\n";
+    let src = "(defun probe (x) (nth [1 2] x))\n(map #'probe [5])\n";
     for (face, result) in eval_on_faces(&ctx, src) {
         let error = result.unwrap_err().to_string();
         let expected = match face {
-            "bytecode" => "at line 1, col 17",
+            "bytecode" => "at line 1, col 18",
             _ => "at line 2, col 1",
         };
         assert!(

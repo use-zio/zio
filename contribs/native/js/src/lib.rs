@@ -28,7 +28,7 @@
 pub mod block;
 pub mod interop;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -89,6 +89,11 @@ impl Handle {
 }
 
 /// A Zio-shaped argument crossing into JS.
+///
+/// The composite forms are DATA, never source: a list crosses as a
+/// JS array and a plain map as a JS object whose keys are ordinary
+/// own properties. Nothing is ever spliced into a script, so a key
+/// like `__proto__` or a value like `"; evil()"` stays data.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsArg {
     Int(i64),
@@ -97,7 +102,66 @@ pub enum JsArg {
     String(String),
     Undefined,
     Null,
+    /// A handle of the realm the call happens in: the object it names
+    /// crosses as itself, so the JS side keeps identity — never a copy.
+    Handle(Handle),
+    /// A sequence: a JS array.
+    List(Vec<JsArg>),
+    /// A plain map: a JS object whose keys are own data properties.
+    Object(Vec<(String, JsArg)>),
 }
+
+/// How deep a composite argument may nest. A collection crossing the
+/// boundary is bounded so a pathological input cannot exhaust the
+/// engine's stack (the crossing is recursive) — the ceiling is far
+/// above any real payload and matches the reader's own nesting
+/// ceiling.
+pub const MAX_ARG_DEPTH: usize = 64;
+
+/// The `js/handle-json` renderer. It walks the value it renders, so a
+/// cycle is refused by name and a value nesting past the boundary
+/// ceiling is refused before it can exhaust the engine's stack; the
+/// text itself keeps `JSON.stringify`'s own semantics (functions and
+/// `undefined` members are omitted, an array hole is `null`).
+const JSON_HELPER: &str = r#"
+(function (value, maxDepth) {
+  var stack = [];
+  function walk(node, depth) {
+    if (depth > maxDepth) {
+      return "the value nests deeper than the JSON boundary allows (" + maxDepth + " levels)";
+    }
+    if (node === null || typeof node !== "object") {
+      return null;
+    }
+    if (stack.indexOf(node) >= 0) {
+      return "the value has a cycle: JSON has no finite form for it";
+    }
+    stack.push(node);
+    var problem = null;
+    if (Array.isArray(node)) {
+      for (var index = 0; index < node.length && problem === null; index += 1) {
+        problem = walk(node[index], depth + 1);
+      }
+    } else {
+      var keys = Object.keys(node);
+      for (var at = 0; at < keys.length && problem === null; at += 1) {
+        problem = walk(node[keys[at]], depth + 1);
+      }
+    }
+    stack.pop();
+    return problem;
+  }
+  var problem = walk(value, 0);
+  if (problem !== null) {
+    return { error: problem };
+  }
+  try {
+    return { ok: JSON.stringify(value) };
+  } catch (error) {
+    return { error: String(error && error.message ? error.message : error) };
+  }
+})
+"#;
 
 /// What came back from the engine.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +178,39 @@ pub enum JsOutcome {
     Handle(Handle),
 }
 
+/// The JS type behind a handle, as `js/handle-type` names it. The
+/// spelling is the boundary's own naming, not a `typeof` answer: an
+/// array is `:array`, and `:undefined` and `:null` stay distinct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandleType {
+    Undefined,
+    Null,
+    Boolean,
+    Number,
+    BigInt,
+    String,
+    Function,
+    Object,
+    Array,
+}
+
+impl HandleType {
+    /// The Zio keyword text, without the leading colon.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            HandleType::Undefined => "undefined",
+            HandleType::Null => "null",
+            HandleType::Boolean => "boolean",
+            HandleType::Number => "number",
+            HandleType::BigInt => "bigint",
+            HandleType::String => "string",
+            HandleType::Function => "function",
+            HandleType::Object => "object",
+            HandleType::Array => "array",
+        }
+    }
+}
+
 /// One JS realm plus the handles it owns.
 pub struct Engine {
     id: u64,
@@ -124,6 +221,12 @@ pub struct Engine {
     runtime: Runtime,
     context_lock: Mutex<()>,
     slots: Mutex<HashMap<u64, Persistent<JsValue<'static>>>>,
+    /// Slots released explicitly (`js/handle-release`): a later use is
+    /// named as a released handle, not as a slot that never existed.
+    released: Mutex<HashSet<u64>>,
+    /// The receiver each function handle was read from: a method called
+    /// through `js/handle-call` keeps the `this` JS reached it with.
+    receivers: Mutex<HashMap<u64, Handle>>,
     /// Content-addressed block cache: the same validated parameter
     /// signature and body compile exactly once per engine, and a
     /// loaded artifact joins the same cache.
@@ -158,6 +261,8 @@ impl Engine {
             context,
             context_lock: Mutex::new(()),
             slots: Mutex::new(HashMap::new()),
+            released: Mutex::new(HashSet::new()),
+            receivers: Mutex::new(HashMap::new()),
             blocks: Mutex::new(HashMap::new()),
             live: AtomicU64::new(0),
             deadline: Arc::new(Mutex::new(None)),
@@ -236,6 +341,17 @@ impl Engine {
             return Err(BoundaryError::new(format!(
                 "handle belongs to engine {} and cannot be used with engine {}",
                 handle.engine, self.id
+            )));
+        }
+        if self
+            .released
+            .lock()
+            .expect("released set")
+            .contains(&handle.slot)
+        {
+            return Err(BoundaryError::new(format!(
+                "the handle #js{}:{} was released",
+                handle.engine, handle.slot
             )));
         }
         let slot = self
@@ -371,7 +487,7 @@ impl Engine {
                 .clone();
             let mut call_args = rquickjs::function::Args::new(ctx.clone(), args.len());
             for arg in args {
-                let value = arg.to_js(ctx)?;
+                let value = arg.to_js_in(ctx, self)?;
                 call_args
                     .push_arg(value)
                     .map_err(|error| BoundaryError::new(format!("js argument refused: {error}")))?;
@@ -404,7 +520,7 @@ impl Engine {
                 .clone();
             let mut values: Vec<JsValue> = Vec::with_capacity(args.len());
             for arg in args {
-                values.push(arg.to_js(ctx)?);
+                values.push(arg.to_js_in(ctx, self)?);
             }
             let returned: JsValue = function
                 .call((
@@ -440,7 +556,7 @@ impl Engine {
                 unsafe { std::mem::transmute(function) };
             let mut call_args = rquickjs::function::Args::new(ctx.clone(), args.len());
             for arg in args {
-                let value = arg.to_js(ctx)?;
+                let value = arg.to_js_in(ctx, self)?;
                 call_args
                     .push_arg(value)
                     .map_err(|error| BoundaryError::new(format!("js argument refused: {error}")))?;
@@ -467,7 +583,20 @@ impl Engine {
             let value: JsValue = object
                 .get(name)
                 .map_err(|error| BoundaryError::new(format!("js property read failed: {error}")))?;
-            self.outcome(ctx, value)
+            let function = value.is_function();
+            let outcome = self.outcome(ctx, value)?;
+            if function {
+                // A member read off its receiver keeps that receiver: a
+                // later `js/handle-call` invokes the method the way JS
+                // reached it, not as a bare function of the same realm.
+                if let JsOutcome::Handle(member) = &outcome {
+                    self.receivers
+                        .lock()
+                        .expect("receiver map")
+                        .insert(member.slot(), handle);
+                }
+            }
+            Ok(outcome)
         })
     }
 
@@ -482,11 +611,165 @@ impl Engine {
                 .as_object()
                 .ok_or_else(|| BoundaryError::new("handle is not a JS object"))?
                 .clone();
-            let value = value.to_js(ctx)?;
+            let value = value.to_js_in(ctx, self)?;
             object
                 .set(name, value)
                 .map_err(|error| BoundaryError::new(format!("js property write failed: {error}")))
         })
+    }
+
+    /// The JS type behind a handle, as `js/handle-type` spells it.
+    pub fn handle_type(&self, handle: Handle) -> Result<HandleType> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        context.with(|ctx| {
+            let value = self.resolve(&ctx, handle)?;
+            Ok(if value.is_undefined() {
+                HandleType::Undefined
+            } else if value.is_null() {
+                HandleType::Null
+            } else if value.is_bool() {
+                HandleType::Boolean
+            } else if value.is_big_int() {
+                HandleType::BigInt
+            } else if value.is_number() {
+                HandleType::Number
+            } else if value.is_string() {
+                HandleType::String
+            } else if value.is_function() {
+                HandleType::Function
+            } else if value.is_array() {
+                HandleType::Array
+            } else {
+                HandleType::Object
+            })
+        })
+    }
+
+    /// The own enumerable string keys of an object or array, sorted: a
+    /// caller comparing two reads gets one stable order.
+    pub fn handle_keys(&self, handle: Handle) -> Result<Vec<String>> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        context.with(|ctx| {
+            let value = self.resolve(&ctx, handle)?;
+            let object = value
+                .as_object()
+                .ok_or_else(|| BoundaryError::new("handle is not a JS object"))?;
+            let mut keys: Vec<String> = object
+                .own_keys::<String>(rquickjs::Filter::default())
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|error| {
+                    BoundaryError::new(format!("cannot read the object keys: {error}"))
+                })?;
+            keys.sort();
+            Ok(keys)
+        })
+    }
+
+    /// The JSON text of a value. A cycle is refused by name, and the
+    /// depth ceiling is checked before `JSON.stringify` could exhaust
+    /// the engine's stack on a pathological value.
+    pub fn handle_json(&self, handle: Handle) -> Result<String> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        let context = &self.context;
+        context.with(|ctx| {
+            let ctx = &ctx;
+            let value = self.resolve(ctx, handle)?;
+            let helper: JsValue = ctx.eval(JSON_HELPER).map_err(|error| {
+                BoundaryError::new(format!("cannot render the value as JSON: {error}"))
+            })?;
+            let helper = helper
+                .as_function()
+                .cloned()
+                .ok_or_else(|| BoundaryError::new("cannot render the value as JSON"))?;
+            let rendered: JsValue =
+                helper
+                    .call((value, MAX_ARG_DEPTH as i32))
+                    .map_err(|error| {
+                        BoundaryError::new(format!("cannot render the value as JSON: {error}"))
+                    })?;
+            let rendered = rendered
+                .as_object()
+                .ok_or_else(|| BoundaryError::new("cannot render the value as JSON"))?;
+            let problem: Option<String> = rendered.get("error").map_err(|error| {
+                BoundaryError::new(format!("cannot render the value as JSON: {error}"))
+            })?;
+            if let Some(problem) = problem {
+                return Err(BoundaryError::new(problem));
+            }
+            rendered
+                .get::<_, Option<String>>("ok")
+                .map_err(|error| {
+                    BoundaryError::new(format!("cannot render the value as JSON: {error}"))
+                })?
+                .ok_or_else(|| BoundaryError::new("the value has no JSON text"))
+        })
+    }
+
+    /// Call a handle as a function. A function read off an object as a
+    /// member keeps its receiver: the call happens the way JS reached
+    /// the method, not as a bare function of the same realm.
+    pub fn call_handle(&self, handle: Handle, args: &[JsArg]) -> Result<JsOutcome> {
+        let receiver = self
+            .receivers
+            .lock()
+            .ok()
+            .and_then(|receivers| receivers.get(&handle.slot()).copied());
+        match receiver {
+            Some(receiver) => self.call_with_this(receiver, handle, args),
+            None => self.call(handle, args),
+        }
+    }
+
+    /// Release a handle now instead of at the engine's death. The slot
+    /// is freed immediately and a later use is refused by name as a
+    /// released handle, never resolved against a reused slot.
+    pub fn release(&self, handle: Handle) -> Result<()> {
+        let _serialized = self.context_lock.lock().map_err(poisoned)?;
+        if handle.engine != self.id {
+            return Err(BoundaryError::new(format!(
+                "handle belongs to engine {} and cannot be used with engine {}",
+                handle.engine, self.id
+            )));
+        }
+        if self
+            .released
+            .lock()
+            .expect("released set")
+            .contains(&handle.slot)
+        {
+            return Err(BoundaryError::new(format!(
+                "the handle #js{}:{} was released",
+                handle.engine, handle.slot
+            )));
+        }
+        let released = self.slots.lock().expect("slot map").remove(&handle.slot);
+        if released.is_none() {
+            return Err(BoundaryError::new(format!(
+                "handle {} is not live in engine {}",
+                handle.slot, self.id
+            )));
+        }
+        self.released
+            .lock()
+            .expect("released set")
+            .insert(handle.slot);
+        self.receivers
+            .lock()
+            .expect("receiver map")
+            .remove(&handle.slot);
+        Ok(())
+    }
+
+    /// Whether the caller already released this handle.
+    pub fn is_released(&self, handle: Handle) -> bool {
+        handle.engine == self.id
+            && self
+                .released
+                .lock()
+                .expect("released set")
+                .contains(&handle.slot)
     }
 
     /// Register a host closure as a JS function. It is synchronous:
@@ -562,17 +845,15 @@ impl Engine {
                         }
                     };
                     match callback(&converted) {
-                        Ok(JsArg::Int(value)) => JsValue::new_int(ctx.clone(), value as i32),
-                        Ok(JsArg::Float(value)) => JsValue::new_float(ctx.clone(), value),
-                        Ok(JsArg::Bool(value)) => JsValue::new_bool(ctx.clone(), value),
-                        Ok(JsArg::String(value)) => {
-                            match rquickjs::String::from_str(ctx.clone(), &value) {
-                                Ok(text) => text.into(),
-                                Err(_) => JsValue::new_undefined(ctx.clone()),
-                            }
-                        }
-                        Ok(JsArg::Undefined) => JsValue::new_undefined(ctx.clone()),
-                        Ok(JsArg::Null) => JsValue::new_null(ctx.clone()),
+                        // The return crosses through the same conversion
+                        // as an argument, so an exact integer stays
+                        // exact (a BigInt outside the safe range) and a
+                        // collection crosses as a real JS array or
+                        // object rather than being flattened.
+                        Ok(argument) => match argument.to_js(ctx) {
+                            Ok(value) => value,
+                            Err(_) => JsValue::new_undefined(ctx.clone()),
+                        },
                         Err(error) => {
                             if let Ok(mut slot) = failure.lock() {
                                 *slot = Some(error.message().to_string());
@@ -810,7 +1091,42 @@ impl Engine {
 }
 
 impl JsArg {
+    /// The conversion a host callback's return value takes: a callback
+    /// cannot mint a handle, so a handle-shaped argument is refused by
+    /// name instead of silently crossing as text.
     fn to_js<'a>(&self, ctx: &rquickjs::Ctx<'a>) -> Result<JsValue<'a>> {
+        self.to_js_at(ctx, 0, &|_: &rquickjs::Ctx<'a>,
+                                handle: Handle|
+         -> Result<JsValue<'a>> {
+            Err(BoundaryError::new(format!(
+                "a host callback cannot return the JS handle #js{}:{}",
+                handle.engine, handle.slot
+            )))
+        })
+    }
+
+    /// The conversion one engine's arguments take: a handle of that
+    /// same realm crosses as the object it names — identity preserved,
+    /// never a copy.
+    fn to_js_in<'a>(&self, ctx: &rquickjs::Ctx<'a>, engine: &Engine) -> Result<JsValue<'a>> {
+        self.to_js_at(ctx, 0, &|ctx, handle| engine.resolve(ctx, handle))
+    }
+
+    /// The recursive half of the conversions: `depth` bounds the
+    /// nesting so a pathological argument cannot exhaust the stack, and
+    /// `resolve` turns a handle into the value it names in the realm
+    /// being written to.
+    fn to_js_at<'a>(
+        &self,
+        ctx: &rquickjs::Ctx<'a>,
+        depth: usize,
+        resolve: &dyn Fn(&rquickjs::Ctx<'a>, Handle) -> Result<JsValue<'a>>,
+    ) -> Result<JsValue<'a>> {
+        if depth > MAX_ARG_DEPTH {
+            return Err(BoundaryError::new(format!(
+                "the argument nests deeper than the JS boundary allows ({MAX_ARG_DEPTH} levels)"
+            )));
+        }
         Ok(match self {
             JsArg::Int(value) => {
                 // Outside JS's exact integer range the value goes in as
@@ -834,6 +1150,47 @@ impl JsArg {
                 .into(),
             JsArg::Undefined => JsValue::new_undefined(ctx.clone()),
             JsArg::Null => JsValue::new_null(ctx.clone()),
+            JsArg::Handle(handle) => resolve(ctx, *handle)?,
+            JsArg::List(items) => {
+                let array = rquickjs::Array::new(ctx.clone()).map_err(|error| {
+                    BoundaryError::new(format!("cannot pass a list to JS: {error}"))
+                })?;
+                for (index, item) in items.iter().enumerate() {
+                    let value = item.to_js_at(ctx, depth + 1, resolve)?;
+                    array.set(index, value).map_err(|error| {
+                        BoundaryError::new(format!("cannot pass a list to JS: {error}"))
+                    })?;
+                }
+                array.into_value()
+            }
+            JsArg::Object(entries) => {
+                let object = rquickjs::Object::new(ctx.clone()).map_err(|error| {
+                    BoundaryError::new(format!("cannot pass a map to JS: {error}"))
+                })?;
+                for (key, item) in entries {
+                    let value = item.to_js_at(ctx, depth + 1, resolve)?;
+                    // `prop` DEFINES the property, it does not assign
+                    // it: an assignment would route a `__proto__` key
+                    // into the prototype setter and change the
+                    // object's shape instead of storing data. A
+                    // defined own property is plain data, exactly
+                    // like any other key — and the C_W_E flags make
+                    // it an ordinary enumerable member, so `Object.keys`
+                    // sees it like every other key.
+                    object
+                        .prop(
+                            key.as_str(),
+                            rquickjs::object::Property::from(value)
+                                .writable()
+                                .enumerable()
+                                .configurable(),
+                        )
+                        .map_err(|error| {
+                            BoundaryError::new(format!("cannot pass a map to JS: {error}"))
+                        })?;
+                }
+                object.into_value()
+            }
         })
     }
 }

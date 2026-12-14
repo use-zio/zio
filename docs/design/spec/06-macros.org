@@ -19,7 +19,7 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
 - 正文：=(defmacro name [params] body…)= 定义宏，回显
   =#<macro name (params)>=。宏是头位展开机制：调用点按*数据*取实参
   （不求值），宏体返回的 form 在调用点替换原 form 后继续求值。宏值
-  不是函数值：经 =funcall=/=apply= 调用宏值被拒绝而不展开
+  不是函数值：经 =call=/=apply= 调用宏值被拒绝而不展开
   （[[05-callables.org][R-CALL-03/04]]）；头位之外的名字解析不会把
   宏当函数找到（[[04-evaluation.org][R-EVAL-14]]）。=defmacro= 是
   *显式不卫生出口*（[[../adrs.org][ADR-061]] 决定 1）——它保留 L0

@@ -38,9 +38,7 @@ impl Root {
         fs::create_dir_all(dir.join("pkg")).expect("root dir");
         fs::write(
             dir.join("pkg/base.zio"),
-            "(module pkg/base (edition 1) (export [run tag])\n\
-             (defn run [x] (+ x 1))\n\
-             (def tag \"base-v1\")\n)",
+            "(module pkg/base (edition 1) (export [run tag]))\n(defun run (x) (+ x 1))\n(def tag \"base-v1\")",
         )
         .expect("write pkg/base.zio");
         let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
@@ -88,7 +86,7 @@ fn same_package_require_enables_qualified_access() {
     let root = Root::new("gated");
     let script = "\
 (require [pkg/base])
-(defn go [] (pkg/base/run 41))
+(defun go () (pkg/base/run 41))
 (go)";
     for (face, value) in [
         ("vm", root.run_vm("script", script)),
@@ -111,9 +109,8 @@ fn qualified_access_without_require_is_refused() {
         .expect("load pkg/base");
     // The gate bites when the qualified symbol is actually RESOLVED:
     // call the exported wrapper from outside.
-    let src = "\
-(module pkg/app (edition 1) (defn go [] (pkg/base/run 41)) (export [go]))
-(pkg/app/go)";
+    let src =
+        "(module pkg/app (edition 1) (export [go]))\n(defun go () (pkg/base/run 41))\n(pkg/app/go)";
     let err = root
         .run_ast("app", src)
         .expect_err("unrequired qualified access must fail");
@@ -147,10 +144,7 @@ fn refer_is_dual_slot_faithful() {
     let root = Root::new("dual");
     fs::write(
         root.dir.join("pkg/base.zio"),
-        "(module pkg/base (export [run tag])\n\
-         (defn run [x] (+ x 1))\n\
-         (defn tag [] :fn-slot)\n\
-         (def tag :value-slot)\n)",
+        "(module pkg/base (export [run tag]))\n(defun run (x) (+ x 1))\n(defun tag () :fn-slot)\n(def tag :value-slot)",
     )
     .expect("rewrite pkg/base.zio");
     let script = "(require [pkg/base :refer [run tag]]) [(run 1) (tag) tag]";
@@ -171,7 +165,7 @@ fn single_segment_vector_spec_is_declarative() {
     let root = Root::new("single");
     fs::write(
         root.dir.join("app.zio"),
-        "(module app (edition 1) (export [hi]) (defn hi [] \"app-v1\"))",
+        "(module app (edition 1) (export [hi]))\n(defun hi () \"app-v1\")",
     )
     .expect("write app.zio");
     let script = "(require [app :as m]) (m/hi)";
@@ -250,23 +244,51 @@ fn malformed_header_clauses_are_typed_errors() {
 #[test]
 fn empty_require_clause_is_the_empty_spec_list() {
     let root = Root::new("empty-require");
-    let src = "(module pkg/quiet (edition 1) (require []) (defn go [] 7) (export [go]))";
+    let src = "(module pkg/quiet (edition 1) (require []) (export [go]))\n(defun go () 7)";
     root.run_ast("quiet", src).expect("empty require clause");
     let script = "(require [pkg/quiet :refer [go]]) (go)";
     let value = root.run_vm("script", script).expect("use quiet module");
     assert_eq!(value, int(7));
 }
 
-/// Legacy shapes keep the pre-v1 behavior: keyword-named modules and the
-/// legacy `:export` clause still work on the production face.
+/// The legacy module shapes are REFUSED, not kept working (ADR-098
+/// 决定 1): the keyword-named module header and the legacy `:export`
+/// clause are retired spellings, and the flat `require` module-name
+/// form is retired too. Each refusal is typed and names what is
+/// wrong — never a silent re-interpretation.
 #[test]
-fn legacy_module_shapes_unchanged() {
+fn legacy_module_shapes_are_refused() {
     let root = Root::new("legacy");
-    let src = "(module :legacy.math :export [double] (defn double [x] (* 2 x)))";
-    root.run_vm("lib", src).expect("legacy module form");
-    let script = "(require :legacy.math :refer [double]) (double 21)";
-    let value = root.run_vm("script", script).expect("legacy require");
-    assert_eq!(value, int(42));
+    // The keyword-named header: the name must be a `/`-path.
+    let err = root
+        .run_vm(
+            "lib",
+            "(module :legacy.math :export [double] (defun double (x) (* 2 x)))",
+        )
+        .expect_err("the keyword module name must be refused");
+    assert!(
+        err.to_string().contains("keyword spelling is retired"),
+        "the keyword spelling is retired by name: {err}"
+    );
+    // The legacy `:export` clause inside the header: the header accepts
+    // only the literal declaration clauses.
+    let err = root
+        .run_vm("lib", "(module legacy/math :export [double])")
+        .expect_err("the legacy :export clause must be refused");
+    assert!(
+        err.to_string()
+            .contains("module declaration must be the file's first and only header form"),
+        "the retired :export clause is refused by the header rule: {err}"
+    );
+    // The flat require form: one `[path :as … :refer …]` spec only.
+    let err = root
+        .run_vm("script", "(require :legacy.math :refer [double])")
+        .expect_err("the flat require form must be refused");
+    assert!(
+        err.to_string()
+            .contains("the flat module-name form is retired"),
+        "the flat require form is retired by name: {err}"
+    );
 }
 
 /// `:rename` maps source → target: the local name resolves the export
@@ -314,9 +336,7 @@ fn refer_private_binding_is_refused() {
     let root = Root::new("private");
     fs::write(
         root.dir.join("pkg/base.zio"),
-        "(module pkg/base (export [run])\n\
-         (defn run [x] (+ x 1))\n\
-         (defn hidden [] :secret)\n)",
+        "(module pkg/base (export [run]))\n(defun run (x) (+ x 1))\n(defun hidden () :secret)",
     )
     .expect("rewrite pkg/base.zio");
     let err = root
@@ -344,8 +364,7 @@ fn alias_conflict_keeps_the_first_prefix() {
     let root = Root::new("alias-conflict");
     fs::write(
         root.dir.join("pkg/other.zio"),
-        "(module pkg/other (edition 1) (export [bump])\n\
-         (defn bump [x] (+ x 2))\n)",
+        "(module pkg/other (edition 1) (export [bump]))\n(defun bump (x) (+ x 2))",
     )
     .expect("write pkg/other.zio");
     let err = root
@@ -379,11 +398,7 @@ fn reexport_forwards_dependency_exports() {
     let root = Root::new("reexport");
     fs::write(
         root.dir.join("pkg/mid.zio"),
-        "(module pkg/mid (edition 1)\n\
-         (require [pkg/base])\n\
-         (reexport [pkg/base [run]])\n\
-         (defn own [] 1)\n\
-         (export [own])\n)",
+        "(module pkg/mid (edition 1) (require [pkg/base]) (reexport [pkg/base [run]]) (export [own]))\n(defun own () 1)",
     )
     .expect("write pkg/mid.zio");
     let script = "(require [pkg/mid :refer [run own]]) [(run 41) (own)]";
@@ -405,17 +420,17 @@ fn circular_require_is_typed_and_retryable() {
     let root = Root::new("circular");
     fs::write(
         root.dir.join("pkg/a.zio"),
-        "(module pkg/a (edition 1) (require [pkg/b]) (defn a [] 1))",
+        "(module pkg/a (edition 1) (require [pkg/b]))\n(defun a () 1)",
     )
     .expect("write pkg/a.zio");
     fs::write(
         root.dir.join("pkg/b.zio"),
-        "(module pkg/b (edition 1) (require [pkg/a]) (defn b [] 2))",
+        "(module pkg/b (edition 1) (require [pkg/a]))\n(defun b () 2)",
     )
     .expect("write pkg/b.zio");
     fs::write(
         root.dir.join("pkg/s.zio"),
-        "(module pkg/s (edition 1) (require [pkg/s]) (defn s [] 3))",
+        "(module pkg/s (edition 1) (require [pkg/s]))\n(defun s () 3)",
     )
     .expect("write pkg/s.zio");
     for attempt in 0..2 {
@@ -441,8 +456,7 @@ fn circular_require_is_typed_and_retryable() {
 #[test]
 fn vector_require_spec_is_a_header_clause_on_vm_face() {
     let root = Root::new("vec-spec");
-    let src = "(module pkg/vec (edition 1) (require [pkg/base])\
-               (defn go [] (pkg/base/run 41)) (export [go]))";
+    let src = "(module pkg/vec (edition 1) (require [pkg/base]) (export [go]))\n(defun go () (pkg/base/run 41))";
     root.run_vm("lib", src).expect("vector spec header");
     let value = root
         .run_vm("script", "(require [pkg/vec :refer [go]]) (go)")
@@ -476,7 +490,7 @@ fn member_slash_qualified_name_resolves() {
     let root = Root::new("member-slash");
     fs::write(
         root.dir.join("pkg/slash.zio"),
-        "(module pkg/slash (export [/]) (defn / [x y] (- x y)))",
+        "(module pkg/slash (export [/]))\n(defun / (x y) (- x y))",
     )
     .expect("write pkg/slash.zio");
     let value = root
@@ -550,12 +564,10 @@ fn shape_clause_requires_the_shape_surface() {
     fs::create_dir_all(root.dir.join("zio/shape")).expect("shape dir");
     fs::write(
         root.dir.join("zio/shape/cl.zio"),
-        "(module zio/shape/cl (edition 1) (export [when-shape])\n\
-         (defmacro when-shape [c t e] (list 'if c t e))\n)",
+        "(module zio/shape/cl (edition 1) (export [when-shape]))\n(defmacro when-shape [c t e] (list 'if c t e))",
     )
     .expect("write zio/shape/cl.zio");
-    let src = "(module pkg/shaped (edition 1) (shape cl)\
-               (defn go [] (when-shape true 1 2)) (export [go]))";
+    let src = "(module pkg/shaped (edition 1) (shape cl) (export [go]))\n(defun go () (when-shape true 1 2))";
     root.run_ast("shaped", src)
         .expect("shape module on AST face");
     let script = "(require [pkg/shaped :refer [go]]) (go)";
@@ -582,8 +594,7 @@ fn shape_clause_requires_the_shape_surface() {
 #[test]
 fn inline_require_single_spec_aliases_without_bare_pollution() {
     let root = Root::new("inline-single");
-    let src = "(module pkg/app (edition 1) (require [pkg/base :as b])\
-               (defn go [] (b/run 1)) (export [go]))";
+    let src = "(module pkg/app (edition 1) (require [pkg/base :as b]) (export [go]))\n(defun go () (b/run 1))";
     for (face, run) in [
         ("vm", root.run_vm("lib", src)),
         ("ast", root.run_ast_fresh("lib", src)),
@@ -601,8 +612,7 @@ fn inline_require_single_spec_aliases_without_bare_pollution() {
     // …but the bare `run` never entered the module scope: a module-local
     // function reading the bare name is a typed miss, even though the
     // dependency is loaded and aliased.
-    let src = "(module pkg/leak (edition 1) (require [pkg/base :as b])\
-               (defn leak [] run) (export [leak]))";
+    let src = "(module pkg/leak (edition 1) (require [pkg/base :as b]) (export [leak]))\n(defun leak () run)";
     for (face, run) in [
         ("vm", root.run_vm("leak-lib", src)),
         ("ast", root.run_ast_fresh("leak-lib", src)),
@@ -637,13 +647,10 @@ fn inline_require_multi_spec_installs_and_rolls_back() {
     let root = Root::new("inline-multi");
     fs::write(
         root.dir.join("pkg/other.zio"),
-        "(module pkg/other (edition 1) (export [bump])\n\
-         (defn bump [x] (+ x 2))\n)",
+        "(module pkg/other (edition 1) (export [bump]))\n(defun bump (x) (+ x 2))",
     )
     .expect("write pkg/other.zio");
-    let src = "(module pkg/multi (edition 1)\
-               (require [pkg/base :refer [run]] [pkg/other :refer [bump]])\
-               (defn go [] [(run 40) (bump 1)]) (export [go]))";
+    let src = "(module pkg/multi (edition 1) (require [pkg/base :refer [run]] [pkg/other :refer [bump]]) (export [go]))\n(defun go () [(run 40) (bump 1)])";
     root.run_vm("lib", src)
         .expect("multi-spec module on VM face");
     root.run_ast_fresh("lib", src)
@@ -734,13 +741,10 @@ fn inline_reexport_forwards_named_and_multiple_entries() {
     let root = Root::new("inline-reexport");
     fs::write(
         root.dir.join("pkg/other.zio"),
-        "(module pkg/other (edition 1) (export [bump])\n\
-         (defn bump [x] (+ x 2))\n)",
+        "(module pkg/other (edition 1) (export [bump]))\n(defun bump (x) (+ x 2))",
     )
     .expect("write pkg/other.zio");
-    let src = "(module pkg/mid (edition 1) (require [pkg/base] [pkg/other])\
-               (reexport [pkg/base [run]] [pkg/other [bump]])\
-               (defn own [] 1) (export [own]))";
+    let src = "(module pkg/mid (edition 1) (require [pkg/base] [pkg/other]) (reexport [pkg/base [run]] [pkg/other [bump]]) (export [own]))\n(defun own () 1)";
     root.run_vm("lib", src).expect("inline reexport on VM face");
     root.run_ast_fresh("lib", src)
         .expect("inline reexport on AST face");
@@ -778,10 +782,7 @@ fn shadow_gate_rejects_and_allows_module_definitions() {
     let root = Root::new("shadow");
     // The bad case: defn over an unshadowed import is refused, and the
     // body form AFTER the offending definition never runs.
-    let src = "(module pkg/bad (edition 1) (require [pkg/base :refer [run]])\
-               (def side 1)\
-               (defn run [] :local)\
-               (def ran :body-after-run))";
+    let src = "(module pkg/bad (edition 1) (require [pkg/base :refer [run]]))\n(def side 1)\n(defun run () :local)\n(def ran :body-after-run)";
     for (face, run) in [
         ("vm", root.run_vm("lib", src)),
         ("ast", root.run_ast("lib", src)),
@@ -812,18 +813,10 @@ fn shadow_gate_rejects_and_allows_module_definitions() {
     // definition is what the module exports.
     fs::write(
         root.dir.join("pkg/vals.zio"),
-        "(module pkg/vals (edition 1) (export [tag])\n\
-         (def tag \"imported\")\n)",
+        "(module pkg/vals (edition 1) (export [tag]))\n(def tag \"imported\")",
     )
     .expect("write pkg/vals.zio");
-    let src = "(module pkg/good (edition 1)\
-               (require [pkg/base :refer [run]] [pkg/vals :refer [tag]])\
-               (shadow [run tag])\
-               (def tag \"local\")\
-               (defn run [x] (+ x 100))\
-               (defmacro m [] 7)\
-               (defmacro tagm [] :macro-ok)\
-               (export [run tag m tagm]))";
+    let src = "(module pkg/good (edition 1) (require [pkg/base :refer [run]] [pkg/vals :refer [tag]]) (shadow [run tag]) (export [run tag m tagm]))\n(def tag \"local\")\n(defun run (x) (+ x 100))\n(defmacro m [] 7)\n(defmacro tagm [] :macro-ok)";
     for (face, run) in [
         ("vm", root.run_vm("good", src)),
         ("ast", root.run_ast_fresh("good", src)),
@@ -857,7 +850,7 @@ fn shadow_gate_covers_definition_kinds_and_spares_scripts() {
         ("defmacro", "(defmacro run [] 1)"),
         ("def", "(def run 1)"),
     ] {
-        let src = format!("(module pkg/k (edition 1) (require [pkg/base :refer [run]]) {form})");
+        let src = format!("(module pkg/k (edition 1) (require [pkg/base :refer [run]]))\n{form}");
         let err = root
             .run_vm("kinds", &src)
             .expect_err("{kind} over an unshadowed import must fail");
@@ -875,7 +868,7 @@ fn shadow_gate_covers_definition_kinds_and_spares_scripts() {
     let value = root
         .run_ast(
             "script",
-            "(require [pkg/base :refer [run]]) (defn run [x] (* x 3)) (run 14)",
+            "(require [pkg/base :refer [run]]) (defun run (x) (* x 3)) (run 14)",
         )
         .expect("script-level definition over an import is legal");
     assert_eq!(value, int(42));
@@ -888,9 +881,7 @@ fn probe_vm_module_def_leak() {
     fs::create_dir_all(dir.join("pkg")).expect("root dir");
     fs::write(
         dir.join("pkg/base.zio"),
-        "(module pkg/base (export [run tag])\n\
-         (defn run [x] (+ x 1))\n\
-         (def tag \"base-v1\")\n)",
+        "(module pkg/base (export [run tag]))\n(defun run (x) (+ x 1))\n(def tag \"base-v1\")",
     )
     .expect("write pkg/base.zio");
     let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
@@ -898,13 +889,7 @@ fn probe_vm_module_def_leak() {
     let run = |name: &str, src: &str| -> Result<Value, EvalError> {
         bytecode::run_source(&ctx, name, src)
     };
-    let lib = "(module pkg/good (edition 1)\
-               (require [pkg/base :refer [run tag]])\
-               (shadow [run tag])\
-               (def tag \"local\")\
-               (defn run [x] (+ x 100))\
-               (defmacro m [] 7)\
-               (export [run tag m]))";
+    let lib = "(module pkg/good (edition 1) (require [pkg/base :refer [run tag]]) (shadow [run tag]) (export [run tag m]))\n(def tag \"local\")\n(defun run (x) (+ x 100))\n(defmacro m [] 7)";
     run("lib", lib).expect("lib");
     for (what, src) in [
         ("m", "m"),

@@ -10,7 +10,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
+        .expect("zio package lives at langs/cli below workspace root")
         .to_path_buf()
 }
 
@@ -36,7 +36,7 @@ fn run_isolated(app: &Path, cwd: &Path) -> std::process::Output {
 fn bundled_source_app_runs_without_a_checkout() {
     let work = scratch("source");
     let app = work.join("app");
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .current_dir(workspace_root())
         .args([
             "build",
@@ -73,7 +73,7 @@ fn bundled_image_app_keeps_restored_state() {
     let work = scratch("image");
     let image = work.join("session.zioge");
     let app = work.join("img-app");
-    let save = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let save = Command::new(env!("CARGO_BIN_EXE_zio"))
         .current_dir(workspace_root())
         .args([
             "image",
@@ -90,12 +90,12 @@ fn bundled_image_app_keeps_restored_state() {
         String::from_utf8_lossy(&save.stderr)
     );
 
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .args(["build"])
         .arg(&image)
         .args(["--target", "native", "-o"])
         .arg(&app)
-        .args(["--entry", "(funcall (get root-0 :bump))"])
+        .args(["--entry", "(call (get root-0 :bump))"])
         .output()
         .expect("build runs");
     assert!(
@@ -113,7 +113,7 @@ fn bundled_image_app_keeps_restored_state() {
 fn damaged_payload_is_refused() {
     let work = scratch("corrupt");
     let app = work.join("app");
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .current_dir(workspace_root())
         .args([
             "build",
@@ -152,7 +152,7 @@ fn damaged_payload_is_refused() {
 fn browser_bundle_runs_through_the_wasm_engine() {
     let work = scratch("browser");
     let html = work.join("app.html");
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .current_dir(workspace_root())
         .args([
             "build",
@@ -211,7 +211,7 @@ fn wasi_ready() -> bool {
 }
 
 fn build_wasi(source: &Path, app: &Path, entry: Option<&str>) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zio"));
     command.current_dir(workspace_root()).args(["build"]);
     command.arg(source).args(["--target", "wasm-wasi", "-o"]);
     command.arg(app);
@@ -257,7 +257,7 @@ fn wasi_image_entry_keeps_restored_state() {
     }
     let work = scratch("wasi-image");
     let image = work.join("session.zioge");
-    let save = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let save = Command::new(env!("CARGO_BIN_EXE_zio"))
         .current_dir(workspace_root())
         .args([
             "image",
@@ -270,7 +270,7 @@ fn wasi_image_entry_keeps_restored_state() {
         .expect("save runs");
     assert!(save.status.success());
     let app = work.join("img.wasm");
-    let build = build_wasi(&image, &app, Some("(funcall (get root-0 :bump))"));
+    let build = build_wasi(&image, &app, Some("(call (get root-0 :bump))"));
     assert!(
         build.status.success(),
         "wasi image build failed: {}",
@@ -344,7 +344,7 @@ fn browser_only_dependencies_cannot_become_wasi_apps() {
     let work = scratch("wasi-refuse");
     let source = work.join("js-app.zio");
     std::fs::write(&source, "(println (js/eval \"1+1\"))\n").expect("write source");
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .args(["build"])
         .arg(&source)
         .args(["--target", "wasm-wasi", "-o"])
@@ -364,11 +364,11 @@ fn browser_only_dependencies_cannot_become_wasi_apps() {
 }
 
 #[test]
-fn undeclared_module_refuses_the_build() {
+fn missing_and_duplicate_modules_refuse_the_build() {
     let work = scratch("closure");
     let source = work.join("needs.zio");
-    std::fs::write(&source, "(require :absent :refer [thing])\n").expect("write source");
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    std::fs::write(&source, "(require [absent :refer [thing]])\n").expect("write source");
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .args(["build"])
         .arg(&source)
         .args(["--target", "native", "-o"])
@@ -382,6 +382,89 @@ fn undeclared_module_refuses_the_build() {
         "missing dependency was not named: {stderr}"
     );
     assert!(!work.join("app").exists(), "a refused build left an app");
+
+    let module = work.join("module.zio");
+    std::fs::write(
+        &module,
+        "(module demo/util (export [thing]))\n(defun thing () 42)\n",
+    )
+    .expect("write module");
+    std::fs::write(&source, "(require [demo/util :refer [thing]])\n(thing)\n")
+        .expect("write source with a declared dependency");
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
+        .arg("build")
+        .arg(&source)
+        .args([
+            "--module",
+            &format!("demo/util={}", module.display()),
+            "--module",
+            &format!("demo/util={}", module.display()),
+            "--target",
+            "native",
+            "-o",
+        ])
+        .arg(work.join("app"))
+        .output()
+        .expect("build runs");
+    assert!(
+        !build.status.success(),
+        "build accepted two aliases of one module"
+    );
+    assert!(String::from_utf8_lossy(&build.stderr).contains("duplicate bundled module"));
+    assert!(!work.join("app").exists(), "a refused build left an app");
+}
+
+/// The retired flat require spelling and a require carrying extra
+/// arguments are refused by the build itself: the dependency scan
+/// accepts exactly the one-spec shape the runtime installs, so a build
+/// never produces an artifact the runtime would refuse. Neither
+/// refusal leaves an app behind.
+#[test]
+fn a_flat_or_overloaded_require_refuses_the_build() {
+    let work = scratch("require-shape");
+    let source = work.join("app.zio");
+    let app = work.join("app");
+
+    // The flat spelling: the spec is the vector, never a bare name.
+    std::fs::write(&source, "(require demo/util :as u)\n").expect("write flat require");
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
+        .arg("build")
+        .arg(&source)
+        .args(["--target", "native", "-o"])
+        .arg(&app)
+        .output()
+        .expect("build runs");
+    assert!(
+        !build.status.success(),
+        "build accepted the flat require form"
+    );
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        stderr.contains("the flat module-name form is retired"),
+        "the flat require form was not named: {stderr}"
+    );
+    assert!(!app.exists(), "a refused build left an app");
+
+    // One spec per require: extra arguments are refused by name.
+    std::fs::write(&source, "(require [demo/util :as u] extra)\n")
+        .expect("write overloaded require");
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
+        .arg("build")
+        .arg(&source)
+        .args(["--target", "native", "-o"])
+        .arg(&app)
+        .output()
+        .expect("build runs");
+    assert!(
+        !build.status.success(),
+        "build accepted a require with extra arguments"
+    );
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        stderr.contains("extra arguments are refused"),
+        "the extra arguments were not named: {stderr}"
+    );
+    assert!(!app.exists(), "a refused build left an app");
 }
 
 #[test]
@@ -392,10 +475,10 @@ fn compiled_recovery_app_runs_without_a_checkout() {
     let app = work.join("app");
     std::fs::write(
         &source,
-        "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'fallback 42)))) (unwind-protect (error! 'oops) (println \"cleanup\"))) (fallback [v] v))",
+        "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (unwind-protect (error! 'oops) (println \"cleanup\"))) (fallback [v] v))",
     )
     .expect("write source");
-    let compile = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let compile = Command::new(env!("CARGO_BIN_EXE_zio"))
         .arg("compile")
         .arg(&source)
         .arg("-o")
@@ -407,7 +490,7 @@ fn compiled_recovery_app_runs_without_a_checkout() {
         "compile failed: {}",
         String::from_utf8_lossy(&compile.stderr)
     );
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .arg("build")
         .arg(&module)
         .args(["--target", "native", "-o"])
@@ -439,7 +522,7 @@ fn compiled_recovery_app_runs_without_a_checkout() {
 fn a_built_app_carries_its_build_provenance() {
     let work = scratch("provenance");
     let app = work.join("app");
-    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
         .current_dir(workspace_root())
         .args([
             "build",
@@ -490,7 +573,7 @@ fn source_date_epoch_pins_the_built_payload() {
     let mut stamps = Vec::new();
     for index in 0..2 {
         let app = work.join(format!("app{index}"));
-        let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zio"))
             .current_dir(workspace_root())
             .env("SOURCE_DATE_EPOCH", "1794900600")
             .args([
@@ -543,4 +626,169 @@ fn is_iso8601(value: &str) -> bool {
         && bytes[11..13].iter().all(u8::is_ascii_digit)
         && bytes[14..16].iter().all(u8::is_ascii_digit)
         && bytes[17..19].iter().all(u8::is_ascii_digit)
+}
+
+/// A payload with one source entry and the named modules, encoded the
+/// way `zio build` writes it.
+fn module_payload(entry: &str, modules: &[(&str, &str)]) -> String {
+    zio_core::bundle::Bundle {
+        format: "zio-bundle".to_string(),
+        version: zio_core::bundle::BUNDLE_VERSION,
+        entry: zio_core::bundle::EntrySpec::Source {
+            name: "app.zio".to_string(),
+            text: entry.to_string(),
+        },
+        modules: modules
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect(),
+        build: None,
+    }
+    .encode()
+    .expect("payload encodes")
+}
+
+/// `zio build --module` with headered module source units: each module
+/// keeps its own identity and imports, so the entry's `require` and the
+/// module's own `require` both resolve inside the payload.
+#[test]
+fn a_module_bundle_runs_with_its_own_imports() {
+    let work = scratch("module-bundle");
+    let mods = work.join("mods");
+    std::fs::create_dir_all(&mods).expect("modules dir");
+    std::fs::write(
+        mods.join("util.zio"),
+        "(module demo/util (export [twice]))\n(defun twice (x) (* 2 x))\n",
+    )
+    .expect("util module");
+    std::fs::write(
+        mods.join("app.zio"),
+        "(module demo/app (require [demo/util :refer [twice]]) (export [run]))\n\
+         (defun run () (twice 21))\n",
+    )
+    .expect("app module");
+    let entry = work.join("main.zio");
+    std::fs::write(
+        &entry,
+        "(require [demo/app :refer [run]])\n(println (run))\n",
+    )
+    .expect("entry");
+    let app = work.join("app");
+    let build = Command::new(env!("CARGO_BIN_EXE_zio"))
+        .arg("build")
+        .arg(&entry)
+        .args([
+            "--module",
+            &format!("demo/app={}", mods.join("app.zio").display()),
+            "--module",
+            &format!("demo/util={}", mods.join("util.zio").display()),
+            "--target",
+            "native",
+            "-o",
+        ])
+        .arg(&app)
+        .output()
+        .expect("build runs");
+    assert!(
+        build.status.success(),
+        "module bundle build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = run_isolated(&app, &work);
+    assert!(
+        run.status.success(),
+        "module bundle failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+}
+
+/// The IO library delivered as its own module source unit: its
+/// whole-file helper reaches the host's FS face with the authority the
+/// runtime armed (`host_files`), not the module-name map.
+#[test]
+fn a_headered_io_library_writes_through_the_host_face() {
+    use zio_core::io::IoHost;
+
+    let host = std::sync::Arc::new(zio_core::io::BufferIoHost::new());
+    let payload = module_payload(
+        "(require [zio/io :refer [write-text]])\n(write-text \"out.txt\" \"hello\")\n",
+        &[("zio.io", include_str!("../../../libs/zio/io.zio"))],
+    );
+    zio_core::bundle::run_payload_with(host.clone(), &payload, true).expect("bundle runs");
+    assert_eq!(host.read_file("out.txt").expect("host read"), "hello");
+}
+
+/// A second module form is not a module source unit: the library's own
+/// header is the only one, so wrapping the headered file in another
+/// module form is refused before any body runs.
+#[test]
+fn a_wrapped_io_library_is_refused() {
+    use zio_core::io::IoHost;
+
+    let host = std::sync::Arc::new(zio_core::io::BufferIoHost::new());
+    let wrapped = format!(
+        "(module zio/io (edition 1)\n{}\n)",
+        include_str!("../../../libs/zio/io.zio")
+    );
+    let payload = module_payload(
+        "(require [zio/io :refer [write-text]])\n(write-text \"out.txt\" \"wrapped\")\n",
+        &[("zio.io", &wrapped)],
+    );
+    let error = zio_core::bundle::run_payload_with(host.clone(), &payload, true)
+        .expect_err("a wrapped module form must be refused");
+    let text = format!("{error}");
+    assert!(
+        text.to_lowercase().contains("module"),
+        "the refusal must name the module surface: {text}"
+    );
+    assert!(
+        host.read_file("out.txt").is_err(),
+        "no body may run before the refusal: {text}"
+    );
+}
+
+/// The payload's module set is closed: a `require` of an undeclared
+/// name is refused even when the host grants real files, so a granted
+/// path can never add a module to a bundle.
+#[test]
+fn an_undeclared_module_is_refused_even_with_host_files() {
+    use zio_core::io::IoHost;
+
+    let host = std::sync::Arc::new(zio_core::io::BufferIoHost::new());
+    host.write_file("demo/extra.zio", "(def x 1)\n")
+        .expect("seed host file");
+    let payload = module_payload(
+        "(require [demo/app :refer [y]])\n(y)\n",
+        &[(
+            "demo.app",
+            "(module demo/app (require [demo/extra :refer [x]]) (export [y]))\n(defun y () x)\n",
+        )],
+    );
+    let error = zio_core::bundle::run_payload_with(host, &payload, true)
+        .expect_err("an undeclared module must not load");
+    assert!(
+        error.to_string().contains("demo.extra"),
+        "the refusal did not name the module: {error}"
+    );
+}
+
+/// A bundled module's bindings stay in its own env: the entry cannot
+/// call an export as a bare name without requiring it.
+#[test]
+fn a_bundled_module_does_not_define_names_in_the_entry_env() {
+    let payload = module_payload(
+        "(println (twice 21))\n",
+        &[(
+            "demo.util",
+            "(module demo/util (export [twice]))\n(defun twice (x) (* 2 x))\n",
+        )],
+    );
+    let host = std::sync::Arc::new(zio_core::io::BufferIoHost::new());
+    let error = zio_core::bundle::run_payload_with(host, &payload, false)
+        .expect_err("a bare module export must stay unbound");
+    assert!(
+        error.to_string().contains("twice"),
+        "the refusal did not name the symbol: {error}"
+    );
 }

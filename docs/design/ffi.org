@@ -30,7 +30,7 @@
 |---+---+---|
 | 绑定 | globalThis 直通，无句柄 | 引擎句柄（js/new 建） |
 | 面 | js/eval、js/prop、js/set、js/call、js/console-log、js/dom-set-text、点分 =js/<global.path>= 符号 | js/new、js/eval(engine,src)、js/call、js/call-this、js/get、js/set、js/on、js/eval-property |
-| 值 | 原语直映射、复合经 JSON 深转、JS 对象为 opaque =#<js-object>= | i64 内精确、BigInt 精确、非有限数拒绝、对象为 =#js<engine>:<slot>= 句柄 |
+| 值 | 原语直映射、复合经 JSON 深转、JS 对象为 opaque =#<js-object>= | i64 与 BigInt 保持精确。正规列表与向量入参转为数组，字符串键或关键字键的 Map 入参转为对象。JS 对象和数组返回为 =#js<engine>:<slot>= 句柄。 |
 
 统一两族是 ZIO-030/031 的设计工作（同一 =js/eval= 在两族签名冲突，不能在此战役里强行翻面）；两族各自的真实边界由合同测试与 feature-matrix 声明。
 
@@ -38,11 +38,13 @@
 
 | 语言 | 面 | 状态 |
 |---+---+---|
-| Rust | crates.io =zio-core=：=language_context(roots)= + =eval_source=，或 harness =Session= | 发布面随 tag 自动发布 |
+| Rust | crates.io =zio-core=：=language_context(roots)= + =eval_source=，harness =Session= 提供独立运行，=ModuleSession= 保留已装载制品的模块状态 | 发布面随 tag 自动发布 |
 | JS | npm =@lszio/zio-core=（wasm 引擎）：=ZioSession=（eval/eval_capture/eval_json/run_bundle） | 发布面随 tag 自动发布 |
 | Python | =zio-lang=（pyo3）：=zio.eval(source)=、=zio.Session=（eval/eval_capture/reset）、=zio.ZioError= | 本战役交付；PyPI 发布面为后续工作 |
 
 反向面默认零授权：ModuleRoots 空、CapabilitySet 空——语言面完整、能力面为零（fail-closed 默认形状）。需要能力由嵌入者显式授予。
+
+Rust =ModuleSession= 按 =.zioc= 声明的模块和导出名装载、调用。同一线程可重复调用已装载的导出，模块状态随会话保留，每次装载和调用独立扣减预算。装载失败回退模块注册，关闭释放会话持有的上下文和资源。已经交给 Rust 调用方的值随其自身所有权存活。
 
 * 与路线图的关系
 

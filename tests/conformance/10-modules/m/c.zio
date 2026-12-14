@@ -1,0 +1,2 @@
+;; 004 的夹具：头部 require 自己，装载即报 circular require。
+(module m/c (require [m/c]))

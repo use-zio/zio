@@ -36,7 +36,7 @@ fn zioge_roundtrip_preserves_closures_and_shared_state() {
     let module = bytecode::compile_source(
         &ctx,
         "counters.zio",
-        "(def c1 ((fn [start] (fn [amount] (+ start amount))) 10))",
+        "(def c1 ((fn (start) (fn (amount) (+ start amount))) 10))",
     )
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();
@@ -52,7 +52,7 @@ fn zioge_roundtrip_preserves_closures_and_shared_state() {
     assert_eq!(roots.len(), 1);
     ctx2.env.set("c1".to_string(), roots[0].clone());
     // The restored closure still computes.
-    let out = bootstrap::eval_source(&ctx2, "use.zio", "(funcall c1 7)").unwrap();
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(call c1 7)").unwrap();
     assert_eq!(out, Value::Integer(17));
 }
 
@@ -93,7 +93,7 @@ fn saves_are_deterministic_and_manifest_emission_is_stable() {
     let root = bootstrap::eval_source(
         &ctx,
         "det.zio",
-        "{:b [1 \"x\" {:z true}] :a (list 2 1) :c ((fn [k] (fn [x] (+ x k))) 4)}",
+        "{:b [1 \"x\" {:z true}] :a (list 2 1) :c ((fn (k) (fn (x) (+ x k))) 4)}",
     )
     .unwrap();
     let named = vec![("root".to_string(), root)];
@@ -172,7 +172,7 @@ fn tampered_payloads_fail_closed_on_digest() {
 #[test]
 fn app_images_declare_entry_and_env_images_refuse_it() {
     let ctx = context();
-    let entry_fn = bootstrap::eval_source(&ctx, "e.zio", "(fn [] 42)").unwrap();
+    let entry_fn = bootstrap::eval_source(&ctx, "e.zio", "(fn () 42)").unwrap();
     let named = vec![("main".to_string(), entry_fn)];
     let app_spec = SaveSpec {
         kind: Some(ImageKind::App),
@@ -283,13 +283,13 @@ fn restored_modules_answer_doc_queries_without_source_checkout() {
     let module_path = dir.join("helpers.zio");
     std::fs::write(
         &module_path,
-        ";; Module helpers.\n;; #+DOC_FORMAT: org\n\n;; (twice x)\n;; Doubles the value.\n(defun twice [x] (* 2 x))\n(export twice)\n",
+        ";; Module helpers.\n;; #+DOC_FORMAT: org\n\n(module helpers (export [twice]))\n\n;; (twice x)\n;; Doubles the value.\n(defun twice (x) (* 2 x))\n",
     )
     .expect("write module");
     let ctx =
         bootstrap::language_context(bootstrap::ModuleRoots::new(vec![dir.clone()]).expect("roots"))
             .expect("bootstrap");
-    bootstrap::eval_source(&ctx, "q.zio", "(require :helpers)").expect("require");
+    bootstrap::eval_source(&ctx, "q.zio", "(require [helpers])").expect("require");
 
     let bytes = save_zioge(
         &ctx,
@@ -334,7 +334,7 @@ fn unnamed_compiled_functions_restore_by_fn_index() {
     let module = bytecode::compile_source(
         &ctx,
         "anon.zio",
-        "(def make (fn [] (fn [x] (* x 2)))) (def g (funcall make))",
+        "(def make (fn () (fn (x) (* x 2)))) (def g (call make))",
     )
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();
@@ -360,7 +360,7 @@ fn unnamed_compiled_functions_restore_by_fn_index() {
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &limits()).expect("unnamed restore");
     ctx2.env.set("g".to_string(), roots[0].clone());
-    let out = bootstrap::eval_source(&ctx2, "use.zio", "(funcall g 21)").unwrap();
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(call g 21)").unwrap();
     assert_eq!(out, Value::Integer(42));
 }
 
@@ -408,7 +408,7 @@ fn native_binding_requirements_are_recorded_and_enforced() {
     let ctx = context();
     // sqrt is a native binding: the image declares it, a context without
     // it cannot restore.
-    let root = bootstrap::eval_source(&ctx, "r.zio", "(fn [x] (sqrt x))").unwrap();
+    let root = bootstrap::eval_source(&ctx, "r.zio", "(fn (x) (sqrt x))").unwrap();
     let bytes = save_zioge(
         &ctx,
         &[("root".to_string(), root.clone())],
@@ -473,13 +473,17 @@ fn extra_entries_carry_digests_and_name_rules() {
 
 #[test]
 fn legacy_images_convert_explicitly_and_round_trip() {
-    // The legacy v1 graph (bare JSON) converts once, explicitly, and the
+    // The legacy container (bare JSON) converts once, explicitly, and the
     // product restores to the same behavior. Conversion never evaluates.
+    //
+    // The container is legacy; the graph inside it is not. The writer
+    // emits the current graph version, and the conversion repacks that
+    // graph byte-identically — it never rewrites a version.
     let ctx = context();
     let module = bytecode::compile_source(
         &ctx,
         "counters.zio",
-        "(def c ((fn [start] (fn [amount] (+ start amount))) 10))",
+        "(def c ((fn (start) (fn (amount) (+ start amount))) 10))",
     )
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();
@@ -488,10 +492,22 @@ fn legacy_images_convert_explicitly_and_round_trip() {
         zio_core::image::save::save_named_image(&ctx, &[("c".to_string(), root)], &limits())
             .unwrap();
     assert_eq!(legacy.header.format, "zio-image");
+    assert_eq!(
+        legacy.header.format_version,
+        zio_core::image::wire::FORMAT_VERSION,
+        "the legacy container carries the current graph version"
+    );
     let legacy_text = legacy.canonical().unwrap();
 
     let bytes = convert_legacy(&legacy_text, &limits(), "convert").expect("convert");
     let product = open_zioge(bytes, &limits(), "converted").unwrap();
+    // The conversion is a repack: the graph travels byte-identically, so
+    // the converted product carries the same graph version as the source.
+    assert_eq!(
+        product.graph.header.format_version,
+        zio_core::image::wire::FORMAT_VERSION,
+        "converted graph carries the current graph version"
+    );
     assert_eq!(product.graph, legacy, "converted graph is byte-identical");
     assert_eq!(product.manifest.kind, ImageKind::Env);
 
@@ -499,8 +515,28 @@ fn legacy_images_convert_explicitly_and_round_trip() {
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &limits()).expect("restore");
     ctx2.env.set("c".to_string(), roots[0].clone());
-    let out = bootstrap::eval_source(&ctx2, "use.zio", "(funcall c 5)").unwrap();
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(call c 5)").unwrap();
     assert_eq!(out, Value::Integer(15));
+}
+
+#[test]
+fn the_conversion_boundary_refuses_a_pre_switch_graph() {
+    // A graph from before the ADR-096/097/098 switch is never repacked:
+    // reading it under the current semantics would reinterpret it. It
+    // must be re-exported by the release that wrote it.
+    let ctx = context();
+    let root = bootstrap::eval_source(&ctx, "r.zio", "[1]").unwrap();
+    let mut legacy =
+        zio_core::image::save::save_named_image(&ctx, &[("r".to_string(), root)], &limits())
+            .unwrap();
+    legacy.header.format_version = zio_core::image::wire::LEGACY_FORMAT_VERSION;
+    let legacy_text = legacy.canonical().unwrap();
+    let error = convert_legacy(&legacy_text, &limits(), "convert").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("format version 1") && message.contains("not readable"),
+        "a pre-switch graph must be refused by version: {message}"
+    );
 }
 
 #[test]

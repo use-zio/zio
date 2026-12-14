@@ -131,8 +131,8 @@ fn a_local_macro_definition_expands_inside_its_block_and_vanishes_after_it() {
 #[test]
 fn a_local_macro_expands_inside_a_function_compiled_in_the_block() {
     let source = r#"
-(def probe (with-syntax [(:macro (defmacro m [] (list 'quote 3)))] (fn [] (m))))
-(funcall probe)
+(def probe (with-syntax [(:macro (defmacro m [] (list 'quote 3)))] (fn () (m))))
+(call probe)
 "#;
     let value = run_ok(source);
     assert_eq!(
@@ -148,9 +148,9 @@ fn a_local_macro_expands_inside_a_function_compiled_in_the_block() {
 #[test]
 fn a_local_hygienic_definition_expands_and_keeps_its_definition_site() {
     let source = r#"
-(defn helper [x] (* x 10))
+(defun helper (x) (* x 10))
 (with-syntax [(:macro (defsyntax local-times10 () ((_ e) (helper e))))]
-  (flet ((helper [x] (* x 1000))) (local-times10 4)))
+  (flet ((helper (x) (* x 1000))) (local-times10 4)))
 "#;
     let value = run_ok(source);
     assert_eq!(
@@ -188,8 +188,8 @@ fn two_local_specs_of_one_kind_in_one_block_take_the_later_one() {
     let source = r#"
 (defmacro first-m [] (list 'quote 1))
 (defmacro second-m [] (list 'quote 2))
-(defn helper [x] (* x 10))
-(defn helper2 [x] (* x 100))
+(defun helper (x) (* x 10))
+(defun helper2 (x) (* x 100))
 (with-syntax [(:macro m first-m) (:macro m second-m)
               (:alias h helper) (:alias h helper2)]
   (list (m) (h 1)))
@@ -228,10 +228,10 @@ fn a_local_macro_binding_covers_an_existing_plain_macro() {
 #[test]
 fn a_local_macro_binding_keeps_the_hygienic_macros_definition_site() {
     let source = r#"
-(defn helper [x] (* x 10))
+(defun helper (x) (* x 10))
 (defsyntax times10 () ((_ e) (helper e)))
 (with-syntax [(:macro hygienic-alias times10)]
-  (flet ((helper [x] (* x 1000))) (hygienic-alias 4)))
+  (flet ((helper (x) (* x 1000))) (hygienic-alias 4)))
 "#;
     let value = run_ok(source);
     assert_eq!(
@@ -267,9 +267,9 @@ fn a_local_macro_binding_shadows_the_units_own_macro_and_gives_it_back() {
 #[test]
 fn a_local_alias_targets_the_assembly_point_binding_not_the_use_site() {
     let source = r#"
-(defn helper [x] (* x 10))
+(defun helper (x) (* x 10))
 (with-syntax [(:alias my-helper helper)]
-  (flet ((helper [x] (* x 1000))) (my-helper 4)))
+  (flet ((helper (x) (* x 1000))) (my-helper 4)))
 "#;
     let value = run_ok(source);
     assert_eq!(
@@ -284,10 +284,10 @@ fn a_local_alias_targets_the_assembly_point_binding_not_the_use_site() {
 #[test]
 fn a_local_alias_is_shadowed_by_a_use_site_binding() {
     let source = r#"
-(defn helper [x] (* x 10))
+(defun helper (x) (* x 10))
 (with-syntax [(:alias my-helper helper)]
   (list (my-helper 4)
-        (flet ((my-helper [x] (* x 1000))) (my-helper 4))))
+        (flet ((my-helper (x) (* x 1000))) (my-helper 4))))
 "#;
     let value = run_ok(source);
     assert_eq!(
@@ -304,7 +304,7 @@ fn a_local_alias_is_shadowed_by_a_use_site_binding() {
 fn a_local_alias_resolves_in_the_slot_its_target_lives_in() {
     let source = r#"
 (def answer 42)
-(defn helper [x] (* x 10))
+(defun helper (x) (* x 10))
 (with-syntax [(:alias my-answer answer) (:alias my-helper helper)]
   (list my-answer (my-helper 4)))
 "#;
@@ -325,7 +325,7 @@ fn a_local_alias_resolves_in_the_slot_its_target_lives_in() {
 fn a_local_macro_does_not_reach_an_already_compiled_function() {
     let source = r#"
 (defmacro m [] (list 'quote 1))
-(defn before [] (m))
+(defun before () (m))
 (def inside (with-syntax [(:macro (defmacro m [] (list 'quote 2)))] (m)))
 (list (before) inside (m))
 "#;
@@ -353,11 +353,7 @@ impl Root {
         fs::create_dir_all(dir.join("pkg")).expect("root dir");
         fs::write(
             dir.join("pkg/ext.zio"),
-            "(module pkg/ext (edition 1) (export [twice times10 run])\n\
-             (defn hidden [x] (* x 10))\n\
-             (defmacro twice [x] (list '+ x x))\n\
-             (defsyntax times10 () ((_ e) (hidden e)))\n\
-             (defn run [] (times10 4)))\n",
+            "(module pkg/ext (edition 1) (export [twice times10 run]))\n(defun hidden (x) (* x 10))\n(defmacro twice [x] (list '+ x x))\n(defsyntax times10 () ((_ e) (hidden e)))\n(defun run () (times10 4))\n",
         )
         .expect("write pkg/ext.zio");
         let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
@@ -390,7 +386,7 @@ fn a_local_macro_binding_covers_an_imported_macro() {
             "use",
             "(list (with-syntax [(:macro local-twice twice)] (local-twice 21))\
                     (with-syntax [(:macro local-times10 times10)]\
-                      (flet ((hidden [x] (* x 1000))) (local-times10 4))))",
+                      (flet ((hidden (x) (* x 1000))) (local-times10 4))))",
         )
         .expect("the local bindings must compile");
     assert_eq!(
@@ -458,7 +454,7 @@ fn a_compile_error_inside_the_block_does_not_leak_the_local_lane() {
 fn the_assembly_syntax_clause_captures_its_local_lanes_at_the_definition() {
     let setup = r#"
 (defmacro m [] (list 'quote 1))
-(defn helper [x] (* x 10))
+(defun helper (x) (* x 10))
 (defassembly A (:syntax [(:macro local-m m) (:alias local-helper helper)]))
 (defmacro m [] (list 'quote 2))
 "#;
@@ -508,7 +504,7 @@ fn the_assembly_tags_clause_carries_tags_only() {
 #[test]
 fn the_tags_named_macro_and_alias_are_still_tags() {
     let source = r#"
-(defun h [tag params body spans] (list 'quote :ok))
+(defun h (tag params body spans) (list 'quote :ok))
 (list (with-syntax [(:macro h)] #macro< x >#)
       (with-syntax [(:alias h)] #alias< y >#))
 "#;
@@ -558,7 +554,7 @@ fn a_malformed_local_spec_is_a_typed_compile_refusal() {
     // The alias target must be a name.
     assert_spec_refused("(:alias local-h 42)", &["alias"]);
     // A local definition must be a defmacro / defsyntax form.
-    assert_spec_refused("(:macro (defn f [] 1))", &["macro"]);
+    assert_spec_refused("(:macro (defun f () 1))", &["macro"]);
     // Only :macro carries a local definition: a :alias spec with a
     // list second item is refused, and the diagnostic names a kind —
     // never the legacy "spec must be (tag handler)" text.

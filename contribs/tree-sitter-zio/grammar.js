@@ -1,16 +1,20 @@
-// This is Zio reader syntax, not Clojure: #(...) is a vector.
+// This is Zio reader syntax, not Clojure: [ ] is a vector, { } is a map,
+// #( … ) is a set and #{Class :k v} is an object-construction form (ADR-097).
 const atom = /[^\s()[\]{}'"#;]+/;
 module.exports = grammar({
   name: 'zio',
   extras: $ => [/\s/, $.comment],
   rules: {
     source_file: $ => repeat($._form),
-    _form: $ => choice($.list, $.vector, $.dispatch_vector, $.set, $.map,
+    _form: $ => choice($.list, $.vector, $.set, $.object, $.map,
       $.quote, $.string, $.character, $.number, $.boolean, $.nil, $.keyword, $.symbol),
     list: $ => seq('(', repeat($._form), ')'),
     vector: $ => seq('[', repeat($._form), ']'),
-    dispatch_vector: $ => seq('#', '(', repeat($._form), ')'),
-    set: $ => seq('#', '{', repeat($._form), '}'),
+    set: $ => seq('#', '(', repeat($._form), ')'),
+    // Object construction: `#{ClassName :key expr …}`. Shape checks (class
+    // required, keyword keys, duplicate keys) are reader diagnostics; retain
+    // forms while typing.
+    object: $ => seq('#', '{', repeat($._form), '}'),
     // Pair validity is a reader diagnostic. Retain all forms while typing an odd map.
     map: $ => seq('{', repeat($._form), '}'),
     quote: $ => seq("'", $._form),

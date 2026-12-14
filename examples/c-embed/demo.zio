@@ -1,0 +1,17 @@
+;; Example module for the C embedding SDK (examples/c-embed).
+;;
+;; Compile it to a portable artifact:
+;;   cargo run -p zio-lang -- compile examples/c-embed/demo.zio -o /tmp/demo.zioc
+(module embed/demo
+  (export [add echo-text echo-bytes big echo-big call-host bump count spin]))
+
+(def counter (make-cell 0))
+(defun add (a b) (+ a b))
+(defun echo-text (s) s)
+(defun echo-bytes (b) b)
+(defun big () 123456789012345678901234567890)
+(defun echo-big (n) n)
+(defun call-host (f x) (call f x))
+(defun bump () (cell-set! counter (+ (cell-get counter) 1)))
+(defun count () (cell-get counter))
+(defun spin () (spin))

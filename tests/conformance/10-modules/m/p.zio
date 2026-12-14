@@ -1,0 +1,6 @@
+(module m/p (export [a b]))
+(def a 1)
+(def b 2)
+
+;; 夹具直接执行时回显末形式的值；nil 让夹具自身无输出。
+nil

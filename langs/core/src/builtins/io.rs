@@ -356,8 +356,10 @@ pub fn do_load(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
     };
     let resolved = resolve_builtin_path(&path, engine)?;
     let source = engine.io().read_file(&resolved.to_string_lossy())?;
-    // The loaded file runs on the same compiled per-form path as every
-    // other source unit (ADR-021): run_source registers the text in the
+    // The loaded file runs on the SCRIPT face (ADR-098): `load` splices
+    // text and never establishes a module identity, so a module header is
+    // refused before any side effect. Everything else stays the compiled
+    // per-form path (ADR-021): run_source registers the text in the
     // SourceMap and the frontend reader parses it, so spans attribute to
     // the file, and each top-level form compiles only after the previous
     // form's defs — a `(load ...)` or in-file `defmacro` is installed by
@@ -380,7 +382,7 @@ pub fn do_load(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
     // load boundaries.
     let prev_source_dir = engine.source_dir();
     engine.set_source_dir(resolved.parent().map(|dir| dir.to_path_buf()));
-    let result = crate::bytecode::run_source(engine, &resolved.to_string_lossy(), &source);
+    let result = crate::bytecode::run_script_source(engine, &resolved.to_string_lossy(), &source);
     engine.set_source_dir(prev_source_dir);
     result
 }

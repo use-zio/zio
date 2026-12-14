@@ -13,10 +13,12 @@
 ;; and map conventions below stay this library's own (list → prepend,
 ;; map → one [k v] entry).
 
+(module std/persistent (export [conj pop peek merge contains? disj]))
+
 ;; (conj coll x) → collection with x added: vector → append, map →
 ;; (put coll k v) from a [k v] entry, list → prepend, set → the set
 ;; with x as a member (ADR-069: the core's set clause).
-(defn conj [coll x]
+(defun conj (coll x)
   (if (set? coll)
     (set-conj coll x)
     (if (vector? coll)
@@ -28,7 +30,7 @@
 
 ;; (pop coll) → collection without its last/first element:
 ;; vector drops the tail, list drops the head, other values pass through.
-(defn pop [coll]
+(defun pop (coll)
   (if (vector? coll)
     (slice coll 0 (dec (count coll)))
     (if (list? coll)
@@ -36,7 +38,7 @@
       coll)))
 
 ;; (peek coll) → last element of a vector or first of a list, else nil.
-(defn peek [coll]
+(defun peek (coll)
   (if (vector? coll)
     (get coll (dec (count coll)))
     (if (list? coll)
@@ -45,10 +47,10 @@
 
 ;; (merge & maps) → map — left-to-right key merge; later maps override
 ;; earlier ones; non-map arguments are ignored.
-(defn merge [& maps]
-  (reduce (fn [acc m]
+(defun merge (&rest maps)
+  (reduce (fn (acc m)
             (if (map? m)
-              (reduce-kv (fn [a k v] (put a k v)) acc m)
+              (reduce-kv (fn (a k v) (put a k v)) acc m)
               acc))
           {} maps))
 
@@ -56,7 +58,7 @@
 ;; still counts as present — the same rule the core uses) or the set
 ;; holds item as a member (ADR-069).
 ;; The set literal #{...} and (set ...) come from the bootstrap stdlib.
-(defn contains? [coll item]
+(defun contains? (coll item)
   (if (set? coll)
     (set-contains? coll item)
     (if (map? coll)
@@ -65,9 +67,9 @@
 
 ;; (disj s & items) → set with each item removed; a member that is not
 ;; there changes nothing (ADR-069: the absent key is idempotent).
-(defn disj [s & items]
+(defun disj (s &rest items)
   (if (set? s)
-    (reduce (fn [acc item] (set-disj acc item)) s items)
+    (reduce (fn (acc item) (set-disj acc item)) s items)
     (if (map? s)
       (apply #'dissoc (cons s items))
       s)))

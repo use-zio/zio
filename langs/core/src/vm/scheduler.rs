@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 // ADR-076/077: riscv32imc (ESP32-C3) has no 64-bit atomics in std; on
@@ -55,13 +56,13 @@ pub(crate) const FUTURE_DEREF_OP: &str = "future-deref";
 /// ordinary natives hold no RunState or resume. This is the seam
 /// ADR-091's `%scheduler-park-io!` sits on; it is a scheduler channel,
 /// not a user-facing API.
-///
-/// HONEST BOUNDARY: there is NO background host completion queue yet —
-/// no reactor thread, no Waker, no cross-thread delivery; the ADR-091
-/// async host queue is future work (roadmap M1). The completion is a
-/// synchronous native call on the VM thread, between two `run!` calls,
-/// which is why every refusal here is a plain same-thread table lookup.
 pub(crate) const PARK_OP: &str = "park";
+
+/// ADR-091 §3.3: the synthetic op an asynchronous host FS request parks
+/// under. Unlike a generic `park`, the perform point has ALREADY
+/// submitted the host request. Only this internal op adopts its VM-minted
+/// identity, which rides the park as its first argument.
+pub(crate) const HOST_IO_OP: &str = "zio/host-io";
 
 /// ADR-092 L0: the default size of one fiber turn's soft reduction
 /// slice, in reductions (function calls + loop back edges). A pure
@@ -84,6 +85,12 @@ pub(crate) struct WaitEntry {
     pub(crate) label: Value,
     /// The fiber token the parked fiber sits under.
     pub(crate) fiber: u64,
+    /// ADR-091 §3.3: this wait is an asynchronous host operation whose
+    /// label IS the request identity the backend completes. The driver
+    /// reconciles the backend's pending set against these, so a
+    /// cancellation that never reached the backend still stops the
+    /// driver from blocking on it.
+    pub(crate) host: bool,
 }
 
 /// One parked or queued fiber activation.
@@ -120,6 +127,15 @@ pub(crate) struct Fiber {
     /// ADR-091 §3.3: the pure result delivered by `wait_resolve` — the
     /// value the perform point resumes with.
     pub(crate) deliver: Option<Value>,
+    /// ADR-091 §3.3: the typed error a host operation resolved the wait
+    /// with. The wake raises it at the suspension point inside the
+    /// restored dynamic chain, so a `try`/`catch` in the fiber catches
+    /// it exactly like a synchronous host refusal.
+    pub(crate) deliver_error: Option<EvalError>,
+    /// ADR-091 §3.3: the request identity whose completion this fiber
+    /// received but has not adopted yet (cancelled between the wake and
+    /// the resume). The cancellation unwind disposes the minted handle.
+    pub(crate) deliver_host_open: Option<u64>,
     /// ADR-088 §5.1: set when the fiber is harvested by a cancellation.
     /// Its next (and only) activation is the cancellation unwind: the
     /// suspended activation's extents end innermost-first, exactly once.
@@ -201,6 +217,7 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) fn next_request_id() -> u64 {
     NEXT_REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
+
 /// ADR-067/ADR-088 §5.1: the fiber identity counter — PROCESS-wide, not
 /// per-scheduler. A fiber's identity is what extent ownership (the
 /// `:once` × `:deny` owner check) and the self-deref deadlock check
@@ -295,11 +312,20 @@ impl SchedulerState {
     /// is validated BEFORE any mutation, so a refused resolve leaves
     /// the table exactly as it was.
     pub(crate) fn wait_resolve(&mut self, request: u64, value: Value) -> Result<(), String> {
+        self.resolve_wait(request, value, false)
+    }
+
+    fn resolve_wait(&mut self, request: u64, value: Value, host: bool) -> Result<(), String> {
         let Some(entry) = self.waits.get(&request) else {
             return Err(format!(
                 "wait request {request} is not live on this scheduler; resolving a consumed, cancelled, foreign, or unknown request is refused (ADR-091 §3.3)"
             ));
         };
+        if entry.host != host {
+            return Err(format!(
+                "wait request {request} is owned by a different completion source"
+            ));
+        }
         let token = entry.fiber;
         let Some(fiber) = self.fibers.get_mut(&token) else {
             // Invariant: a live request always has its fiber. Leave the
@@ -307,9 +333,40 @@ impl SchedulerState {
             return Err(format!("wait request {request} lost its fiber"));
         };
         fiber.deliver = Some(value);
+        fiber.deliver_host_open = host.then_some(request);
         self.waits.remove(&request);
         self.ready.push_back(token);
         Ok(())
+    }
+
+    /// ADR-091 §3.3: resolve a parked host operation with a TYPED error.
+    /// The request is consumed exactly like a value resolution (no
+    /// tombstone), and the wake raises the error at the suspension point
+    /// inside the restored dynamic chain instead of delivering a value.
+    fn wait_resolve_err(&mut self, request: u64, error: EvalError) -> Result<(), String> {
+        let Some(entry) = self.waits.get(&request).filter(|entry| entry.host) else {
+            return Err(format!(
+                "wait request {request} is not live on this scheduler; resolving a consumed, cancelled, foreign, or unknown request is refused (ADR-091 §3.3)"
+            ));
+        };
+        let token = entry.fiber;
+        let Some(fiber) = self.fibers.get_mut(&token) else {
+            return Err(format!("wait request {request} lost its fiber"));
+        };
+        fiber.deliver = None;
+        fiber.deliver_error = Some(error);
+        self.waits.remove(&request);
+        self.ready.push_back(token);
+        Ok(())
+    }
+
+    /// The request identities of THIS scheduler's live host waits — the
+    /// set the backend's pending work is reconciled against.
+    pub(crate) fn live_host_requests(&self) -> Vec<u64> {
+        self.waits
+            .iter()
+            .filter_map(|(&request, entry)| entry.host.then_some(request))
+            .collect()
     }
 
     /// ADR-091 §3.3: cancel a parked wait. The fiber is harvested
@@ -437,6 +494,8 @@ impl SchedulerState {
                 waiting: None,
                 wait_request: None,
                 deliver: None,
+                deliver_error: None,
+                deliver_host_open: None,
                 cancelled: false,
                 cancel_reason: None,
                 preempted: false,
@@ -454,18 +513,11 @@ impl SchedulerState {
     }
 }
 
-thread_local! {
-    /// ADR-067: the scheduler instance counter.
-    static NEXT_SCHEDULER_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
-}
+static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::new(1);
 
-/// ADR-067: the scheduler's instance identity.
-fn next_scheduler_id() -> u64 {
-    NEXT_SCHEDULER_ID.with(|counter| {
-        let id = counter.get();
-        counter.set(id + 1);
-        id
-    })
+/// Owners are unique even when two VM threads use the same host backend.
+pub(crate) fn next_scheduler_id() -> u64 {
+    NEXT_SCHEDULER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 thread_local! {
@@ -562,6 +614,14 @@ thread_local! {
     static SLICE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// A park can capture the fiber's VM frames, but cannot retain a native caller's stack.
+pub(crate) fn in_fiber_root_loop() -> bool {
+    SLICE_DEPTH.with(|slot| {
+        let root = slot.get();
+        root != 0 && root == crate::vm::engine::run_loop_depth()
+    })
+}
+
 /// ADR-092 L0: charge one reduction against the current fiber's soft
 /// slice. The VM dispatch loop calls this at the two points the ADR
 /// names — a function call and a loop back edge. Returns true when the
@@ -591,10 +651,7 @@ pub(crate) fn charge_reduction() -> bool {
         // activation returns to its root loop, where the next
         // reduction point preempts.
         remaining == 1
-    }) && SLICE_DEPTH.with(|slot| {
-        let root = slot.get();
-        root != 0 && root == crate::vm::engine::run_loop_depth()
-    })
+    }) && in_fiber_root_loop()
 }
 
 /// The outcome of one fiber activation step. Internal to the driver:
@@ -616,6 +673,7 @@ pub(crate) enum Step {
         deadline: Option<Instant>,
         scope: Option<u64>,
         wait_label: Option<Value>,
+        host_request: Option<u64>,
     },
     /// ADR-067: the fiber parked on a future's delivery (a `deref`
     /// park). Unlike a perform park, the fiber is NOT re-queued: the
@@ -642,7 +700,7 @@ pub(crate) enum Step {
 pub(crate) fn run_fiber(
     engine: &dyn crate::context::EvalEngine,
     sched: &Rc<RefCell<SchedulerState>>,
-    fiber: Fiber,
+    mut fiber: Fiber,
 ) -> Result<Step, EvalError> {
     // Publish the scheduler for the activation: the Perform arm's
     // no-handler path resolves ops through it.
@@ -694,7 +752,7 @@ pub(crate) fn run_fiber(
     let result = if let Some(entry) = fiber.entry {
         engine::call_value(entry, Vec::new(), engine)
     } else if let Some(snapshot) = &fiber.snapshot {
-        let snapshot = if fiber.preempted {
+        if fiber.preempted {
             // ADR-092 L0: a reduction yield resumes at the captured
             // safe point with NO delivered value — the interrupted
             // instruction re-executes with the operand stack exactly
@@ -705,20 +763,27 @@ pub(crate) fn run_fiber(
                 Some(values) if !values.is_empty() => crate::mvalues::set((*values).clone()),
                 _ => crate::mvalues::clear(),
             }
-            snapshot.clone()
+            engine::run_loop_resumed(engine, snapshot)
         } else if fiber.waiting.is_some() {
             // ADR-067: a deref park resumes at the call site itself — the
             // native re-reads the future's state (delivered / failed /
             // cancelled) — so nothing is pushed onto the captured stack
             // (a perform park pushes the op's resolution value instead).
-            snapshot.clone()
+            engine::run_loop_resumed(engine, snapshot)
+        } else if let Some(error) = fiber.deliver_error.take() {
+            // ADR-091 §3.3: a host operation failed. The typed error is
+            // raised at the suspension point INSIDE the restored dynamic
+            // chain, so a `try`/`catch` in the fiber catches it exactly
+            // like a synchronous host refusal — never a value sentinel.
+            engine::resume_snapshot_raising(engine, snapshot, error)
         } else {
             // ADR-091 §3.3: a `park` wake delivers the resolution value
             // the VM thread resolved the request with (Nil for the ops
             // that carry no result, like `sleep` and `yield`).
-            engine::resume_snapshot_with(snapshot, fiber.deliver.clone().unwrap_or(Value::Nil))
-        };
-        engine::run_loop_resumed(engine, &snapshot)
+            let resumed =
+                engine::resume_snapshot_with(snapshot, fiber.deliver.clone().unwrap_or(Value::Nil));
+            engine::run_loop_resumed(engine, &resumed)
+        }
     } else {
         Err(EvalError::custom(
             "scheduler fiber has neither entry nor snapshot",
@@ -786,7 +851,15 @@ pub(crate) fn run_fiber(
             // decided) at the perform point, BEFORE the take-down —
             // nothing here can fail any more, so no cleanup obligation
             // is ever lost to a post-take-down validation error.
-            let wait_label = if op == PARK_OP {
+            let host_request = if op == HOST_IO_OP {
+                let Some(Value::Integer(request)) = args.iter().next() else {
+                    unreachable!("the VM host park carries its request identity");
+                };
+                Some(*request as u64)
+            } else {
+                None
+            };
+            let wait_label = if op == PARK_OP || host_request.is_some() {
                 Some(args.iter().next().cloned().unwrap_or(Value::Nil))
             } else {
                 None
@@ -796,6 +869,7 @@ pub(crate) fn run_fiber(
                 deadline,
                 scope,
                 wait_label,
+                host_request,
             })
         }
         Err(other) => Err(other),
@@ -810,7 +884,12 @@ pub(crate) fn run_quiescent(
     sched: &Rc<RefCell<SchedulerState>>,
 ) -> Result<usize, EvalError> {
     let mut completed = 0usize;
+    let fs = engine.async_fs();
+    let net = engine.async_net();
+    let procs = engine.async_proc();
+    let wake = engine.io_wake();
     loop {
+        let wake_checkpoint = wake.as_deref().map(crate::io::IoWake::checkpoint);
         // 0. A cancellation unwind queued by a harvest (ADR-088 §5.1):
         // the fiber's extents close exactly once, before any other
         // fiber takes a turn.
@@ -819,8 +898,27 @@ pub(crate) fn run_quiescent(
             run_one(engine, sched, id)?;
             continue;
         }
-        // 1. A ready fiber (spawn order, or a yielded fiber's next turn).
-        let next_ready = sched.borrow_mut().ready.pop_front();
+        // Only this VM thread can complete a parked activation.
+        if drain_host_completions(engine, sched, fs.as_deref(), net.as_ref(), procs.as_ref()) {
+            continue;
+        }
+        let next_ready = {
+            let mut state = sched.borrow_mut();
+            let SchedulerState { ready, timers, .. } = &mut *state;
+            // A compute fiber can keep the ready queue nonempty indefinitely.
+            // Admit due timer wakes at the tail so they get the same turns.
+            if !timers.is_empty() {
+                let now = Instant::now();
+                timers.retain(|(at, id)| {
+                    if *at > now {
+                        return true;
+                    }
+                    ready.push_back(*id);
+                    false
+                });
+            }
+            ready.pop_front()
+        };
         if let Some(id) = next_ready {
             // A fiber that FAILS must not abort the driver before the
             // harvested fibers close their extents: the queued
@@ -840,42 +938,29 @@ pub(crate) fn run_quiescent(
             }
             continue;
         }
-        // 2. A due timer; block until the earliest one fires when nothing
-        // else is runnable. The clock is consulted only when timers
-        // exist — wasm32's std time panics, and this loop runs for every
-        // fiber step even without any timer in play.
-        let due = {
-            let mut s = sched.borrow_mut();
-            if s.timers.is_empty() {
-                None
-            } else {
-                let now = Instant::now();
-                let idx = s
-                    .timers
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (at, _))| *at <= now)
-                    .map(|(i, _)| i);
-                idx.map(|i| s.timers.swap_remove(i).1)
-            }
-        };
-        if let Some(id) = due {
-            // Same discipline as the ready branch: a failing fiber must
-            // not abandon the harvested fibers' cleanup obligations.
-            match run_one(engine, sched, id) {
-                Ok(true) => completed += 1,
-                Ok(false) => {}
-                Err(error) => {
-                    drain_cancellations(engine, sched)?;
-                    return Err(fold_recorded_failures(sched, Some(error))
-                        .expect("the surfaced error is present"));
-                }
+
+        let earliest = sched.borrow().timers.iter().map(|(at, _)| *at).min();
+        let owner = sched.borrow().id;
+        let waiting_fs = fs.as_ref().filter(|backend| backend.has_pending(owner));
+        let waiting_net = net.as_ref().filter(|backend| backend.has_pending(owner));
+        let waiting_proc = procs.as_ref().filter(|backend| backend.has_pending(owner));
+        if waiting_fs.is_some() || waiting_net.is_some() || waiting_proc.is_some() {
+            let bound = std::time::Duration::from_millis(50);
+            let timeout = earliest.map_or(bound, |at| {
+                bound.min(at.saturating_duration_since(Instant::now()))
+            });
+            if let Some((wake, checkpoint)) = wake.as_ref().zip(wake_checkpoint) {
+                wake.wait(checkpoint, timeout);
+            } else if let Some(backend) = waiting_net {
+                backend.wait(owner, timeout);
+            } else if let Some(backend) = waiting_fs {
+                backend.wait(owner, timeout);
+            } else if let Some(backend) = waiting_proc {
+                backend.wait(owner, timeout);
             }
             continue;
         }
-
         // 3. Nothing runnable now — wait for the earliest timer, if any.
-        let earliest = sched.borrow().timers.iter().map(|(at, _)| *at).min();
         match earliest {
             Some(at) => {
                 let wait = at.saturating_duration_since(Instant::now());
@@ -901,6 +986,110 @@ pub(crate) fn run_quiescent(
         Some(report) => Err(report),
         None => Ok(completed),
     }
+}
+
+/// Reconcile cancelled waits and expire deadlines before publishing results.
+fn drain_host_completions(
+    engine: &dyn crate::context::EvalEngine,
+    sched: &Rc<RefCell<SchedulerState>>,
+    fs: Option<&dyn crate::io::AsyncFsHost>,
+    net: Option<&Arc<dyn crate::io::AsyncNetHost>>,
+    procs: Option<&Arc<dyn crate::io::AsyncProcHost>>,
+) -> bool {
+    if fs.is_none() && net.is_none() && procs.is_none() {
+        return false;
+    }
+    let (owner, live) = {
+        let scheduler = sched.borrow();
+        (scheduler.id, scheduler.live_host_requests())
+    };
+    let mut delivered = false;
+    if let Some(backend) = fs {
+        backend.reconcile(owner, &live);
+        for request in backend.poll_expired(owner) {
+            let error = EvalError::custom("backend-failed: io request deadline exceeded");
+            delivered |= sched.borrow_mut().wait_resolve_err(request, error).is_ok();
+        }
+        delivered |= deliver_host_outcomes(
+            engine,
+            sched,
+            backend.poll(owner),
+            |outcome| crate::hostio::open_outcome_value(engine, outcome),
+            crate::hostio::dispose_open_outcome,
+        );
+    }
+    if let Some(backend) = net {
+        backend.reconcile(owner, &live);
+        for request in backend.poll_expired(owner) {
+            delivered |= sched
+                .borrow_mut()
+                .wait_resolve_err(request, crate::hostnet::timeout())
+                .is_ok();
+        }
+        delivered |= deliver_host_outcomes(
+            engine,
+            sched,
+            backend.poll(owner),
+            |outcome| crate::hostnet::outcome_value(engine, backend, outcome),
+            |outcome| crate::hostnet::dispose(backend.as_ref(), outcome),
+        );
+    }
+    if let Some(backend) = procs {
+        backend.reconcile(owner, &live);
+        for request in backend.poll_expired(owner) {
+            delivered |= sched
+                .borrow_mut()
+                .wait_resolve_err(request, crate::hostproc::timeout())
+                .is_ok();
+        }
+        delivered |= deliver_host_outcomes(
+            engine,
+            sched,
+            backend.poll(owner),
+            |outcome| crate::hostproc::outcome_value(engine, backend, outcome),
+            |outcome| crate::hostproc::dispose(backend.as_ref(), outcome),
+        );
+    }
+    delivered
+}
+
+fn deliver_host_outcomes<T>(
+    engine: &dyn crate::context::EvalEngine,
+    sched: &Rc<RefCell<SchedulerState>>,
+    completed: Vec<(u64, T)>,
+    convert: impl Fn(T) -> Result<Value, EvalError>,
+    dispose: impl Fn(T),
+) -> bool {
+    let mut delivered = false;
+    for (request, outcome) in completed {
+        let host_wait = sched
+            .borrow()
+            .waits
+            .get(&request)
+            .is_some_and(|entry| entry.host);
+        if !host_wait {
+            dispose(outcome);
+            continue;
+        }
+        match convert(outcome) {
+            Ok(value) => {
+                let resolution = sched
+                    .borrow_mut()
+                    .resolve_wait(request, value.clone(), true);
+                if resolution.is_ok() {
+                    delivered = true;
+                } else {
+                    crate::hostio::dispose_delivered_open(engine, &value);
+                }
+            }
+            Err(error) => {
+                if sched.borrow_mut().wait_resolve_err(request, error).is_ok() {
+                    delivered = true;
+                }
+            }
+        }
+    }
+    delivered
 }
 
 /// Fold the scheduler's recorded cancellation-cleanup failures under
@@ -935,7 +1124,11 @@ fn drain_cancellations(
     engine: &dyn crate::context::EvalEngine,
     sched: &Rc<RefCell<SchedulerState>>,
 ) -> Result<(), EvalError> {
-    while let Some(id) = sched.borrow_mut().cancelling.pop_front() {
+    loop {
+        let next = sched.borrow_mut().cancelling.pop_front();
+        let Some(id) = next else {
+            break;
+        };
         if let Err(error) = run_one(engine, sched, id)
             && !matches!(error, EvalError::FiberCancelled { .. })
         {
@@ -988,22 +1181,22 @@ fn run_one(
             deadline,
             scope,
             wait_label,
+            host_request,
         }) => {
-            // Only the GENERIC park buys a wait-table identity: a
-            // `sleep`/`yield` has a deadline or a turn, not a request a
-            // host can complete, so it never enters the wait table and
-            // never consumes a request id. The identity is
-            // PROCESS-wide (next_request_id), so a request id names one
-            // request in every scheduler: handing it to the wrong
-            // scheduler is a plain "not live" refusal, never a wrong
-            // request's completion.
+            // Generic parks get a fresh request identity. Host parks keep the
+            // identity already submitted at the perform point. Sleep and yield
+            // never enter the wait table.
             let request = match wait_label {
                 Some(label) => {
-                    let request = next_request_id();
-                    sched
-                        .borrow_mut()
-                        .waits
-                        .insert(request, WaitEntry { label, fiber: id });
+                    let request = host_request.unwrap_or_else(next_request_id);
+                    sched.borrow_mut().waits.insert(
+                        request,
+                        WaitEntry {
+                            label,
+                            fiber: id,
+                            host: host_request.is_some(),
+                        },
+                    );
                     Some(request)
                 }
                 None => None,
@@ -1026,6 +1219,8 @@ fn run_one(
                     // a cancellation releases the wait record too.
                     wait_request: request,
                     deliver: None,
+                    deliver_error: None,
+                    deliver_host_open: None,
                     cancelled: false,
                     cancel_reason: None,
                     preempted: false,
@@ -1065,6 +1260,8 @@ fn run_one(
                     waiting: None,
                     wait_request: None,
                     deliver: None,
+                    deliver_error: None,
+                    deliver_host_open: None,
                     cancelled: false,
                     cancel_reason: None,
                     preempted: true,
@@ -1098,6 +1295,8 @@ fn run_one(
                     waiting: Some(cell.clone()),
                     wait_request: None,
                     deliver: None,
+                    deliver_error: None,
+                    deliver_host_open: None,
                     cancelled: false,
                     cancel_reason: None,
                     preempted: false,
@@ -1150,6 +1349,15 @@ fn run_cancel(
     // starts from its own publication.
     let previous_scope =
         CURRENT_SCOPE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), fiber.scope));
+    // ADR-091 §3.3: a completion this fiber received but never adopted
+    // (cancelled between the wake and the resume) closes its descriptor
+    // exactly once — the unclaimed-delivery half of the ownership
+    // contract, decided on the VM thread like every other outcome.
+    if fiber.deliver_host_open.is_some()
+        && let Some(value) = &fiber.deliver
+    {
+        crate::hostio::dispose_delivered_open(engine, value);
+    }
     let reason = fiber
         .cancel_reason
         .clone()

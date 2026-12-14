@@ -17,18 +17,41 @@ just bench                    # full-size control-group run, JSONL to benchmarks
 just bench SCALE=0.00001      # shrunk run for contract/CI purposes
 ```
 
-`tools/bench.sh` builds `zio-cli` in release mode, **verifies each
+`tools/bench.sh` builds `zio` in release mode, **verifies each
 workload's printed result before any timing is recorded**, and takes
-three external wall-clock samples per workload (fresh process each:
-bootstrap + compile + execute). A workload process failing, printing a
-wrong result, or producing an unparseable time aborts the run with a
-non-zero exit and never leaves a half-written artifact. The output is a
-fresh snapshot of its own run; it is not a comparison target and must
-not be read as one. The former `tools/record-vm-baseline.sh` and its
-contract scripts were retired in the M0 cleanup — the Zio control row
-of `bench.sh` (`zio-vm-perform`) is the same compile→VM surface, so
-one runner now serves both; superseded baselines stay verbatim in
-[history/](history/README.md).
+**one external wall-clock sample per workload per run** (fresh process
+each: bootstrap + compile + execute). Re-run the command for more
+samples; each run writes its own file — `--output PATH` truncates that
+path at start, so one file holds exactly one run's records and a
+repeated path never mixes two runs. A workload process failing,
+printing a wrong result, or producing an unparseable time aborts the
+run with a non-zero exit and never leaves a half-written artifact. The
+output is a fresh snapshot of its own run; it is not a comparison
+target and must not be read as one. The former
+`tools/record-vm-baseline.sh` and its contract scripts were retired in
+the M0 cleanup — the Zio control row of `bench.sh` (`zio-vm-perform`)
+is the same compile→VM surface, so one runner now serves both;
+superseded baselines stay verbatim in [history/](history/README.md).
+
+## `tools/bench.sh --domains` — Zio seven-domain baseline
+
+Runs one verified workload per domain of
+[plan/benchmarks.md](../docs/plan/benchmarks.md) against the release
+binary built by `cargo build --locked --release -p zio-lang` (always
+re-checked; a failed build is a failed run, never a reason to reuse an
+older binary). The binary comes from `CARGO_TARGET_DIR` when set (a
+relative value resolves against the repo root, like the build's cwd),
+so an artifact from another target directory is never used. Domains:
+startup, compile, function call, dispatch, allocation, GC, file and
+stdout I/O. The compile workload's pre-check (two byte-identical
+compiles under a timeout) is compared with the timed artifact, and
+`io_stdout`'s payload — line 2 of the same captured stdout — is
+checked before the run is called completed (no second process, no
+extra file, no extra timing; a mismatch is the ordinary `invalid`
+path). The same `RESULT`/status contract as the control group applies;
+non-time domain units (heap cells, collections, bytes) travel as
+`METRIC <workload> <key> <value>` lines and land in the JSONL `note`
+as `key=value` — they are never reported as time.
 
 ## `tools/bench.sh` — cross-language control group
 

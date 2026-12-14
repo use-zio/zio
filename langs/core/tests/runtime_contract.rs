@@ -207,7 +207,7 @@ fn bootstrap_installs_the_core_standard_library() {
 #[test]
 fn stdlib_assembly_failure_is_an_error_not_a_warning() {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
-    let err = zio_core::bootstrap::bootstrap_source(&ctx, "broken.zio", "(defn")
+    let err = zio_core::bootstrap::bootstrap_source(&ctx, "broken.zio", "(defun")
         .expect_err("a half-parsed stdlib must fail the bootstrap");
     assert!(
         err.to_string().contains("broken.zio"),
@@ -261,12 +261,15 @@ fn nested_require_shares_source_registration() {
     let fx = Fixture::new("nested");
     fx.write(
         "outer.zio",
-        "(require :inner :refer [double])\n(defn twice [x] (double x))\n(export twice)\n",
+        "(module outer (require [inner :refer [double]]) (export [twice]))\n(defun twice (x) (double x))\n",
     );
-    fx.write("inner.zio", "(defn double [x] (* 2 x))\n(export double)\n");
+    fx.write(
+        "inner.zio",
+        "(module inner (export [double]))\n(defun double (x) (* 2 x))\n",
+    );
 
     let ctx = language_context(fx.roots()).expect("bootstrap");
-    let value = eval_source(&ctx, "script.zio", "(require :outer)\n(outer/twice 21)")
+    let value = eval_source(&ctx, "script.zio", "(require [outer])\n(outer/twice 21)")
         .expect("outer must load");
     assert_eq!(value.to_string(), "42");
 
@@ -274,12 +277,12 @@ fn nested_require_shares_source_registration() {
     // a runtime error inside it names the module file, not the script.
     fx.write(
         "boom.zio",
-        "(defn fail [] (undefined-name))\n(export fail)\n",
+        "(module boom (export [fail]))\n(defun fail () (undefined-name))\n",
     );
-    let err = eval_source(&ctx, "script.zio", "(require :boom)\n(boom/fail)")
+    let err = eval_source(&ctx, "script.zio", "(require [boom])\n(boom/fail)")
         .expect_err("undefined symbol inside module must fail");
     let span = expect_span(&err);
-    assert_eq!(span.line, 1, "error must point at the module body");
+    assert_eq!(span.line, 2, "error must point at the module body");
     // The resolver registers the canonical path (ModuleRoots::new
     // canonicalizes the roots it is given). macOS symlinks /var into
     // /private/var, so the expectation is canonicalized too rather than
@@ -300,15 +303,19 @@ fn required_module_loads_sibling_source() {
     let fx = Fixture::new("sibling_load");
     fx.write(
         "nested/api.zio",
-        "(load \"helper.zio\")\n(defn answer [] (double 21))\n(export answer)\n",
+        "(module nested/api (require [nested/helper :refer [double]]) (export [answer]))\n\
+         (defun answer () (double 21))\n",
     );
-    fx.write("nested/helper.zio", "(defn double [x] (* 2 x))\n");
+    fx.write(
+        "nested/helper.zio",
+        "(module nested/helper (export [double]))\n(defun double (x) (* 2 x))\n",
+    );
 
     let ctx = language_context(fx.roots()).expect("bootstrap");
     let value = eval_source(
         &ctx,
         "script.zio",
-        "(require :nested.api)\n(nested.api/answer)",
+        "(require [nested/api])\n(nested/api/answer)",
     )
     .expect("required module must be able to load a sibling");
     assert_eq!(value.to_string(), "42");
@@ -325,7 +332,7 @@ fn loaded_source_loads_its_own_sibling_before_cwd() {
     let fx = Fixture::new("load_sibling");
     fx.write(
         "pkgdir/numeric.zio",
-        "(load \"vector.zio\")\n(defn numa-sum [xs] (apply #'+ xs))\n",
+        "(load \"vector.zio\")\n(defun numa-sum (xs) (apply #'+ xs))\n",
     );
     fx.write("pkgdir/vector.zio", "(def vector--tag \"sibling\")\n");
 
@@ -368,34 +375,46 @@ fn expect_span(err: &EvalError) -> zio_core::span::Span {
 #[test]
 fn granted_roots_reject_a_module_escaping_them() {
     let fx = Fixture::new("escape");
-    fx.write("allowed/ok.zio", "(defn one [] 1)\n(export one)\n");
     fx.write(
-        "outside/secret.zio",
-        "(defn leak [] :secret)\n(export leak)\n",
+        "allowed/ok.zio",
+        "(module allowed/ok (export [one]))\n(defun one () 1)\n",
     );
-    std::os::unix::fs::symlink(
-        fx.dir.join("outside").join("secret.zio"),
-        fx.dir.join("allowed").join("leak.zio"),
+    // The target lives OUTSIDE the granted root: the symlink is the only
+    // route to it, so only the canonicalized-roots check can refuse the
+    // load. Its header names the module it is loaded as, so the refusal
+    // cannot come from the path-identity check instead.
+    let outside = std::env::temp_dir().join(format!("zio_runtime_{}_outside", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).expect("outside dir");
+    std::fs::write(
+        outside.join("secret.zio"),
+        "(module leak (export [leak]))\n(defun leak () :secret)\n",
     )
-    .expect("symlink escape fixture");
+    .expect("outside module");
+    std::os::unix::fs::symlink(outside.join("secret.zio"), fx.dir.join("leak.zio"))
+        .expect("symlink escape fixture");
 
     let ctx = language_context(fx.roots()).expect("bootstrap");
-    let err = eval_source(&ctx, "script.zio", "(require :leak)")
+    let err = eval_source(&ctx, "script.zio", "(require [leak])")
         .expect_err("a symlink out of the granted roots must be refused");
     assert!(
         err.to_string().contains("granted roots"),
         "unexpected error: {err}"
     );
+    let _ = std::fs::remove_dir_all(&outside);
 }
 
 #[test]
 fn ungranted_module_is_not_found() {
     let fx = Fixture::new("ungranted");
-    fx.write("allowed/kept.zio", "(defn one [] 1)\n(export one)\n");
+    fx.write(
+        "allowed/kept.zio",
+        "(module allowed/kept (export [one]))\n(defun one () 1)\n",
+    );
     let empty = Fixture::new("empty_roots");
 
     let ctx = language_context(empty.roots()).expect("bootstrap");
-    let err = eval_source(&ctx, "script.zio", "(require :kept)")
+    let err = eval_source(&ctx, "script.zio", "(require [kept])")
         .expect_err("a module outside every granted root must be refused");
     assert!(
         err.to_string().contains("module not found"),
@@ -412,7 +431,7 @@ fn syntax_bridge_round_trips_spans_and_origins() {
     use zio_core::syntax::{Origin, SyntaxNode};
 
     let sm = Arc::new(zio_core::span::SourceMap::new());
-    let id = sm.register("prog.zio".into(), "(defn f [x] (g x))".into());
+    let id = sm.register("prog.zio".into(), "(defun f (x) (g x))".into());
     let span = zio_core::span::Span::new(
         id,
         zio_core::span::BytePos(0),
@@ -422,9 +441,9 @@ fn syntax_bridge_round_trips_spans_and_origins() {
     );
     let form = Sexp::List(
         im::Vector::from(vec![
-            Sexp::Symbol("defn".into(), Some(span)),
+            Sexp::Symbol("defun".into(), Some(span)),
             Sexp::Symbol("f".into(), Some(span)),
-            Sexp::Vector(
+            Sexp::List(
                 im::Vector::from(vec![Sexp::Symbol("x".into(), Some(span))]),
                 Some(span),
             ),
@@ -624,17 +643,24 @@ fn virtual_require_shares_io_cache_cycles_and_cleans_failures() {
     let io = Arc::new(BufferIoHost::with_files(vec![
         (
             "/modules/inner.zio".into(),
-            "(println \"loaded\") (def answer 42) (export answer)".into(),
+            "(module inner (export [answer]))\n(println \"loaded\") (def answer 42)".into(),
         ),
         (
             "/modules/outer.zio".into(),
-            "(require :inner) (def result answer) (export result)".into(),
+            "(module outer (require [inner :refer [answer]]) (export [result]))\n(def result answer)"
+                .into(),
         ),
-        ("/modules/a.zio".into(), "(require :b)".into()),
-        ("/modules/b.zio".into(), "(require :a)".into()),
-        ("/modules/bad.zio".into(), "(missing)".into()),
-        ("/modules/hidden.zio".into(), "(def secret 7)".into()),
-        ("/modules/inherited.zio".into(), "(export inc)".into()),
+        ("/modules/a.zio".into(), "(module a (require [b]))".into()),
+        ("/modules/b.zio".into(), "(module b (require [a]))".into()),
+        ("/modules/bad.zio".into(), "(module bad)\n(missing)".into()),
+        (
+            "/modules/hidden.zio".into(),
+            "(module hidden)\n(def secret 7)".into(),
+        ),
+        (
+            "/modules/inherited.zio".into(),
+            "(module inherited (export [inc]))".into(),
+        ),
     ]));
     let roots = ModuleRoots::new_with_io(vec!["/modules".into()], io.as_ref()).unwrap();
     let ctx = language_context_with_io(roots, io.clone()).unwrap();
@@ -642,26 +668,29 @@ fn virtual_require_shares_io_cache_cycles_and_cleans_failures() {
         eval_source(
             &ctx,
             "main",
-            "(require :outer) (require :inner) outer/result"
+            "(require [outer]) (require [inner]) outer/result"
         )
         .unwrap(),
         Value::Integer(42)
     );
     assert_eq!(io.get_output(), "loaded\n");
-    assert!(eval_source(&ctx, "main", "(require :a)").is_err());
+    assert!(eval_source(&ctx, "main", "(require [a])").is_err());
     assert!(ctx.modules.borrow().loading_stack.is_empty());
-    assert!(eval_source(&ctx, "main", "(require :bad)").is_err());
+    assert!(eval_source(&ctx, "main", "(require [bad])").is_err());
     assert!(ctx.modules.borrow().loading_stack.is_empty());
-    io.write_file("/modules/bad.zio", "(def fixed 9) (export fixed)")
-        .unwrap();
+    io.write_file(
+        "/modules/bad.zio",
+        "(module bad (export [fixed]))\n(def fixed 9)",
+    )
+    .unwrap();
     assert_eq!(
-        eval_source(&ctx, "main", "(require :bad) bad/fixed").unwrap(),
+        eval_source(&ctx, "main", "(require [bad]) bad/fixed").unwrap(),
         Value::Integer(9)
     );
-    assert!(eval_source(&ctx, "main", "(require :hidden :refer [secret])").is_err());
+    assert!(eval_source(&ctx, "main", "(require [hidden :refer [secret]])").is_err());
     assert!(eval_source(&ctx, "main", "hidden/secret").is_err());
-    assert!(eval_source(&ctx, "main", "(require :inherited)").is_err());
-    assert!(eval_source(&ctx, "main", "(require :../secret)").is_err());
+    assert!(eval_source(&ctx, "main", "(require [inherited])").is_err());
+    assert!(eval_source(&ctx, "main", "(require [../secret])").is_err());
 }
 
 // ── reader literals: sets and quasiquote ──────────────────────────
@@ -673,24 +702,24 @@ fn set_literal_is_a_set_value_from_the_bootstrap() {
     // set is a value type of its own now: membership is `contains?`,
     // and the printed form is the reading form.
     for (src, expected) in [
-        ("(count #{1 2 3})", "3"),
-        ("(count #{1 1 2})", "2"),
-        ("(contains? #{:a :b} :a)", "true"),
-        ("(contains? #{:a :b} :z)", "false"),
-        ("(set? #{:a :b})", "true"),
-        ("(type #{:a :b})", ":set"),
-        ("(str #{})", "\"#{}\""),
-        ("(str #{1 2})", "\"#{1 2}\""),
+        ("(count #(1 2 3))", "3"),
+        ("(count #(1 1 2))", "2"),
+        ("(contains? #(:a :b) :a)", "true"),
+        ("(contains? #(:a :b) :z)", "false"),
+        ("(set? #(:a :b))", "true"),
+        ("(type #(:a :b))", ":set"),
+        ("(str #())", "\"#()\""),
+        ("(str #(1 2))", "\"#(1 2)\""),
         // Set equality is order-insensitive: the same members are the
         // same set, however the literal was written.
-        ("(= #{1 2 3} #{3 2 1})", "true"),
-        ("(= #{1 2} #{1 2 3})", "false"),
+        ("(= #(1 2 3) #(3 2 1))", "true"),
+        ("(= #(1 2) #(1 2 3))", "false"),
     ] {
         let value = run(src).unwrap_or_else(|e| panic!("{src} failed: {e}"));
         assert_eq!(value.to_string(), expected, "{src} produced {value}");
     }
     // A set holds no associated values: `get` is not a set operation.
-    let error = run("(get #{:a :b} :a)").expect_err("get on a set must be refused");
+    let error = run("(get #(:a :b) :a)").expect_err("get on a set must be refused");
     assert!(
         error.to_string().contains("contains?"),
         "the refusal must point at contains?: {error}"
@@ -701,7 +730,7 @@ fn set_literal_is_a_set_value_from_the_bootstrap() {
 fn quasiquote_evaluates_unquote_and_splices() {
     for (src, expected) in [
         ("(str `(a b))", "\"(a b)\""),
-        ("(let [x 5] (str `(a ,x)))", "\"(a 5)\""),
+        ("(let ((x 5)) (str `(a ,x)))", "\"(a 5)\""),
         ("(str `(,@(list 1 2) 3))", "\"(1 2 3)\""),
         ("(str `[0 ,@(vector :a)])", "\"[0 :a]\""),
         ("(get `{:k ,(+ 2 2)} :k)", "4"),
@@ -767,37 +796,37 @@ fn threading_splices_inline_caller_data_verbatim() {
         // parameter — the corrupted expansion (fn [[1 2 3]] …) used to
         // die in destructuring validation.
         (
-            "(->> [1 2 3] (map #'inc) (map (fn [x] (* x x))))",
+            "(->> [1 2 3] (map #'inc) (map (fn (x) (* x x))))",
             "(4 9 16)",
         ),
         // First-step inline fn.
-        ("(->> [1 2 3] (map (fn [x] (* x x))))", "(1 4 9)"),
+        ("(->> [1 2 3] (map (fn (x) (* x x))))", "(1 4 9)"),
         // -> and call steps with inline fns.
-        ("(-> 3 ((fn [x] (* x x))))", "9"),
-        ("(-> 3 (call (fn [x y] (* x y)) 5))", "15"),
-        ("(->> [1 2 3] (call (fn [xs] (reduce #'+ 0 xs))))", "6"),
+        ("(-> 3 ((fn (x) (* x x))))", "9"),
+        ("(-> 3 (call (fn (x y) (* x y)) 5))", "15"),
+        ("(->> [1 2 3] (call (fn (xs) (reduce #'+ 0 xs))))", "6"),
         // cond->>/cond-> share the expansion path; their template temp
         // spelling (g) must not corrupt a caller fn parameter named g.
         (
-            "(cond->> [1 2 3] true (map #'inc) true (map (fn [g] (* g g))))",
+            "(cond->> [1 2 3] true (map #'inc) true (map (fn (g) (* g g))))",
             "(4 9 16)",
         ),
-        ("(cond-> [1 2 3] true ((fn [g] (reduce #'+ 0 g))))", "6"),
+        ("(cond-> [1 2 3] true ((fn (g) (reduce #'+ 0 g))))", "6"),
         // Caller binding names reused inside as->/dotimes bodies keep
         // their spelling: a caller (fn [x] …) shadows the threaded name
         // instead of being rewritten to it.
-        ("(as-> [1 2 3] x (map (fn [x] (* x x)) x))", "(1 4 9)"),
+        ("(as-> [1 2 3] x (map (fn (x) (* x x)) x))", "(1 4 9)"),
         (
             "(do (defvar acc nil) \
-             (dotimes [i 3] (set! acc (cons ((fn [i] (* i 10)) i) acc))) \
+             (dotimes [i 3] (set! acc (cons ((fn (i) (* i 10)) i) acc))) \
              acc)",
             "(20 10 0)",
         ),
         // The threaded value is evaluated exactly once.
         (
             "(do (defvar bumps 0) \
-             (defun bumped [] (set! bumps (+ bumps 1)) [1 2 3]) \
-             [(->> (bumped) (map #'inc) (map (fn [x] (* x x)))) bumps])",
+             (defun bumped () (set! bumps (+ bumps 1)) [1 2 3]) \
+             [(->> (bumped) (map #'inc) (map (fn (x) (* x x)))) bumps])",
             "[(4 9 16) 1]",
         ),
     ] {

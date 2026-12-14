@@ -7,6 +7,7 @@ use crate::pkg::parse_constraint;
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode::run_source;
 use zio_core::reader::reader::read_package_manifest;
+use zio_core::sexp::Sexp;
 use zio_core::syntax::SyntaxNode;
 use zio_core::value::Value;
 
@@ -173,6 +174,43 @@ pub(crate) struct PackFile {
     pub archive: PathBuf,
     /// Path relative to the package root.
     pub source: PathBuf,
+    /// The module header rewrite the archived copy needs, when the
+    /// source writes the authoring spelling instead of the installed
+    /// module path. `None` ships the source bytes unchanged.
+    pub header: Option<HeaderRewrite>,
+}
+
+/// The installed module path written over a module header's local
+/// spelling in the archive copy of the source (the declared source file
+/// itself is never modified).
+pub(crate) struct HeaderRewrite {
+    /// Byte range of the header's name symbol, from the reader.
+    pub start: usize,
+    pub end: usize,
+    /// The spelling the reader produced at that range.
+    pub from: String,
+    /// The installed module path to write there (`zio/rill/cli`).
+    pub to: String,
+}
+
+impl HeaderRewrite {
+    /// Apply the rewrite to the source text, guarding the byte range so
+    /// a source edited between scanning and packing is refused rather
+    /// than spliced at a stale offset.
+    pub(crate) fn apply(&self, text: &str) -> Result<String, String> {
+        if text.get(self.start..self.end) != Some(self.from.as_str()) {
+            return Err(format!(
+                "module header moved between packing scan and archive: expected {:?} at bytes {}..{}",
+                self.from, self.start, self.end
+            ));
+        }
+        Ok(format!(
+            "{}{}{}",
+            &text[..self.start],
+            self.to,
+            &text[self.end..]
+        ))
+    }
 }
 
 /// The archive file set derived from `package.zio`.
@@ -195,7 +233,8 @@ pub(crate) struct PackSource {
 /// the distribution manifest `PACK.zio`, so `pkg install`, the lock and
 /// the extractor's entry policy stay unchanged. A module lands at the
 /// namespace path its declared name implies: `(module rill.cli)` ships
-/// as `zio/rill/cli.zio` and resolves through `(require :zio.rill.cli)`.
+/// as `zio/rill/cli.zio`, its header rewritten to the installed path
+/// `zio/rill/cli` in the archived copy.
 pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
     let manifest_path = dir.join("package.zio");
     let label = manifest_path.display().to_string();
@@ -204,7 +243,7 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
     let mut version = None;
     let mut edition = 1u64;
     let mut deps = BTreeMap::new();
-    let mut files: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    let mut files: BTreeMap<PathBuf, (PathBuf, Option<HeaderRewrite>)> = BTreeMap::new();
     for child in vector_field(&manifest, "children")? {
         match string_field(child, "declaration")? {
             "version" => {
@@ -220,7 +259,12 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
                     Some(source) => relative_path(&source, &label, child)?,
                     None => relative.clone(),
                 };
-                insert_pack_file(&mut files, &package, &label, child, &relative, &source)?;
+                let installed = Path::new(&package).join(&relative);
+                let header =
+                    module_header_rewrite(dir, &label, child, module, &source, &installed)?;
+                insert_pack_file(
+                    &mut files, &package, &label, child, &relative, &source, header,
+                )?;
             }
             "script" => {
                 let script = argument_at(child, 1)?;
@@ -232,6 +276,7 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
                     child,
                     &relative.clone(),
                     &relative,
+                    None,
                 )?;
             }
             "edition" => {
@@ -279,7 +324,7 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
     // Check every declared source before the packer creates its output
     // file: a typo must not leave a truncated archive behind.
     let mut declared = Vec::with_capacity(files.len());
-    for (archive, source) in files {
+    for (archive, (source, header)) in files {
         let full = dir.join(&source);
         match fs::metadata(&full) {
             Ok(metadata) if metadata.is_file() => {}
@@ -296,7 +341,11 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
                 ));
             }
         }
-        declared.push(PackFile { archive, source });
+        declared.push(PackFile {
+            archive,
+            source,
+            header,
+        });
     }
     Ok(PackSource {
         name: package,
@@ -383,16 +432,17 @@ fn relative_path(path: &str, label: &str, node: &Value) -> Result<PathBuf, Strin
 }
 
 fn insert_pack_file(
-    files: &mut BTreeMap<PathBuf, PathBuf>,
+    files: &mut BTreeMap<PathBuf, (PathBuf, Option<HeaderRewrite>)>,
     package: &str,
     label: &str,
     node: &Value,
     relative: &Path,
     source: &Path,
+    header: Option<HeaderRewrite>,
 ) -> Result<(), String> {
     let archive = Path::new(package).join(relative);
     if files
-        .insert(archive.clone(), source.to_path_buf())
+        .insert(archive.clone(), (source.to_path_buf(), header))
         .is_some()
     {
         return Err(diagnostic(
@@ -402,4 +452,109 @@ fn insert_pack_file(
         ));
     }
     Ok(())
+}
+
+/// The module path a packed archive file installs as:
+/// `zio/rill/cli.zio` → `zio/rill/cli`.
+fn installed_module_path(archive: &Path) -> String {
+    archive
+        .with_extension("")
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Decide the header rewrite one declared module source needs.
+///
+/// ADR-098: an importable module file's header names the path it is
+/// installed under. A source may write the manifest's module name
+/// (`rill/cli`, from `(module rill.cli …)`) or already the installed
+/// path (`zio/rill/cli`); the authoring spelling is rewritten to the
+/// installed path in the ARCHIVED copy, the installed path is kept
+/// verbatim, and any other header is refused. The declared source file
+/// is never modified, and the header itself is validated by the
+/// language's own declaration parser.
+fn module_header_rewrite(
+    dir: &Path,
+    label: &str,
+    node: &Value,
+    declared: &str,
+    source: &Path,
+    installed: &Path,
+) -> Result<Option<HeaderRewrite>, String> {
+    let full = dir.join(source);
+    let text = fs::read_to_string(&full).map_err(|error| {
+        format!(
+            "{label}: cannot read declared module source {}: {error}",
+            full.display()
+        )
+    })?;
+    // The rewrite splices a byte range the reader recorded: the located
+    // reader must produce spans, or the header cannot be rewritten.
+    let forms =
+        zio_core::reader::reader::read_program_with_source(&text, zio_core::span::SourceId(0))
+            .map_err(|error| {
+                diagnostic(
+                    label,
+                    node,
+                    &format!(
+                        "cannot read declared module source {}: {error}",
+                        full.display()
+                    ),
+                )
+            })?;
+    // A source that does not open with a module header has nothing to
+    // rewrite: it ships unchanged and the language's own loader decides
+    // whether it is importable.
+    let Some(first) = forms.first() else {
+        return Ok(None);
+    };
+    if !zio_core::module::is_module_header_form(first) {
+        return Ok(None);
+    }
+    let Sexp::List(items, _) = first else {
+        unreachable!("is_module_header_form checked the list shape");
+    };
+    let args: Vec<Sexp> = items.iter().skip(1).cloned().collect();
+    // A header that IS present is held to the language's own rule: a
+    // malformed declaration, a retired name spelling or a wrapped body
+    // is refused rather than silently archived.
+    zio_core::module::parse_module_declaration(&args)
+        .map_err(|error| diagnostic(label, node, &error.to_string()))?;
+    let (name, span) = match items.get(1) {
+        Some(Sexp::Symbol(name, Some(span))) => (name.clone(), *span),
+        _ => {
+            return Err(diagnostic(
+                label,
+                node,
+                &format!(
+                    "declared module source {} has no readable header name position; cannot rewrite it to {installed:?}",
+                    full.display()
+                ),
+            ));
+        }
+    };
+    let installed = installed_module_path(installed);
+    let written = zio_core::module::module_path_segments(&name);
+    if written == zio_core::module::module_path_segments(&installed) {
+        return Ok(None);
+    }
+    if written != zio_core::module::module_path_segments(declared) {
+        return Err(diagnostic(
+            label,
+            node,
+            &format!(
+                "declared module source {} names module {name:?}, which is neither \
+                 the manifest module {declared:?} nor its installed path {installed:?}",
+                full.display()
+            ),
+        ));
+    }
+    Ok(Some(HeaderRewrite {
+        start: span.start.0,
+        end: span.end.0,
+        from: name,
+        to: installed,
+    }))
 }

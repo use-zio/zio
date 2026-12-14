@@ -95,13 +95,13 @@ fn uninitialized_binding_is_a_catchable_named_category() {
 
 #[test]
 fn parallel_let_initializers_still_read_the_outer_binding() {
-    assert_value("(def x 7) (let [x x] x)", Value::Integer(7));
+    assert_value("(def x 7) (let ((x x)) x)", Value::Integer(7));
 }
 
 #[test]
 fn function_bodies_can_reference_definitions_initialized_later() {
     assert_value(
-        "(defn call-later [] (later))\n(defn later [] 42)\n(call-later)",
+        "(defun call-later () (later))\n(defun later () 42)\n(call-later)",
         Value::Integer(42),
     );
 }
@@ -110,7 +110,7 @@ fn function_bodies_can_reference_definitions_initialized_later() {
 fn a_pending_local_value_in_head_position_is_uninitialized_before_lisp2_rejection() {
     for face in FACES {
         let ctx = context();
-        expect_uninitialized(run(face, &ctx, "(let [] (f) (defn f [] 1))"), "f");
+        expect_uninitialized(run(face, &ctx, "(let () (f) (defun f () 1))"), "f");
     }
 }
 
@@ -139,7 +139,7 @@ fn defvar_initializer_reads_its_pending_binding() {
 fn local_definition_initializer_does_not_fall_back_to_an_outer_value() {
     for face in FACES {
         let ctx = context();
-        expect_uninitialized(run(face, &ctx, "(let [x 1] (let [] (def x x)))"), "x");
+        expect_uninitialized(run(face, &ctx, "(let ((x 1)) (let () (def x x)))"), "x");
     }
 }
 
@@ -183,6 +183,6 @@ fn a_redefinition_initializer_reads_the_pending_binding_not_the_old_value() {
 fn a_scope_local_forward_reference_is_pending_not_missing() {
     for face in FACES {
         let ctx = context();
-        expect_uninitialized(run(face, &ctx, "(let [] (def a b) (def b 1))"), "b");
+        expect_uninitialized(run(face, &ctx, "(let () (def a b) (def b 1))"), "b");
     }
 }

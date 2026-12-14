@@ -4,16 +4,29 @@
 //! or a separate execution surface just to pass the staged compiler checks.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::value::Value;
 
-struct NoInterpretedFrontend(Arc<zio_core::span::SourceMap>);
+struct NoInterpretedFrontend {
+    source_map: Arc<zio_core::span::SourceMap>,
+    executing_program: AtomicBool,
+}
+
+impl NoInterpretedFrontend {
+    fn new(ctx: &zio_core::context::EvalContext) -> Self {
+        Self {
+            source_map: ctx.source_map.clone(),
+            executing_program: AtomicBool::new(false),
+        }
+    }
+}
 
 impl zio_core::observer::Observer for NoInterpretedFrontend {
     fn on_event(&self, event: &zio_core::observer::Event) {
         if let Some(span) = event.span {
-            let name = self.0.source_name(span.source_id);
+            let name = self.source_map.source_name(span.source_id);
             assert!(
                 !matches!(
                     name.as_str(),
@@ -25,7 +38,7 @@ impl zio_core::observer::Observer for NoInterpretedFrontend {
                         | "analyze.zio"
                         | "declare.zio"
                 ) && !name.starts_with("<zio-interpreter/")
-                    && name != "trivial.zio",
+                    && (name != "trivial.zio" || self.executing_program.load(Ordering::Relaxed)),
                 "compiled frontend reentered Stage 0 AST: {event:?} in {name}"
             );
         }
@@ -76,7 +89,7 @@ fn the_embedded_hof_artifact_is_the_canonical_compile_of_the_embedded_source() {
         canonical,
         zio_core::hof_artifact_wire(),
         "embedded hof artifact drifted from its source; regenerate with \
-         `cd langs/core/assets/std && cargo run -p zio-cli -- compile hof.zio -o hof.wire.json`"
+         `cd langs/core/assets/std && cargo run -p zio-lang -- compile hof.zio -o hof.wire.json`"
     );
 }
 
@@ -94,29 +107,30 @@ fn the_compiled_compiler_compiles_programs() {
     let portable = bytecode::deserialize_module(&bytecode::serialize_module(&stage1).unwrap())
         .expect("portable compiler");
     bytecode::install_compiled_compiler(&ctx, &portable).expect("install fresh stage 1");
-    ctx.attach_observer(Arc::new(NoInterpretedFrontend(ctx.source_map.clone())));
+    let observer = Arc::new(NoInterpretedFrontend::new(&ctx));
+    ctx.attach_observer(observer.clone());
 
     for (label, program, expected) in [
-        ("defn", "(defn sq [x] (* x x)) (sq 7)", Value::Integer(49)),
-        ("let*", "(let* [a 1 b 2] (+ a b))", Value::Integer(3)),
+        ("defun", "(defun sq (x) (* x x)) (sq 7)", Value::Integer(49)),
+        ("let*", "(let* ((a 1) (b 2)) (+ a b))", Value::Integer(3)),
         (
             "condition/restart/cleanup",
-            "(let [n 0] (restart-case (with-handlers ((oops (fn [c] (invoke-restart 'fallback 40)))) (unwind-protect (error! 'oops) (set! n (+ n 2)))) (fallback [v] (+ v n))))",
+            "(let ((n 0)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 40)))) (unwind-protect (error! 'oops) (set! n (+ n 2)))) (fallback [v] (+ v n))))",
             Value::Integer(42),
         ),
         (
             "loop/recur",
-            "(loop [n 0 acc 1] (if (< n 5) (recur (+ n 1) (* acc 2)) acc))",
+            "(loop ((n 0) (acc 1)) (if (< n 5) (recur (+ n 1) (* acc 2)) acc))",
             Value::Integer(32),
         ),
         (
             "closure",
-            "(defn mk [k] (fn [x] (+ x k))) (funcall (mk 10) 5)",
+            "(defun mk (k) (fn (x) (+ x k))) (call (mk 10) 5)",
             Value::Integer(15),
         ),
         (
             "vector",
-            "#(1 2 3)",
+            "[1 2 3]",
             Value::Vector(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::Integer(2),
@@ -150,11 +164,14 @@ fn the_compiled_compiler_compiles_programs() {
     ] {
         let module = bytecode::compile_source(&ctx, "trivial.zio", program)
             .unwrap_or_else(|error| panic!("compiled compiler failed on {label}: {error}"));
+        // The VM reports caught conditions against the program during execution.
+        observer.executing_program.store(true, Ordering::Relaxed);
         let actual = bytecode::execute_module(&ctx, &module)
             .unwrap_or_else(|error| panic!("compiled program failed on {label}: {error}"));
+        observer.executing_program.store(false, Ordering::Relaxed);
         assert_eq!(actual, expected, "{label}");
     }
-    let source = "(def label \"中\")\n(defn broken []\n  (/ 1 0))\n(broken)";
+    let source = "(def label \"中\")\n(defun broken ()\n  (/ 1 0))\n(broken)";
     let ast_ctx = context();
     let ast_error = bootstrap::eval_source(&ast_ctx, "locations.zio", source).unwrap_err();
     let module = bytecode::compile_source(&ctx, "locations.zio", source).unwrap();
@@ -218,10 +235,10 @@ fn the_compiled_compiler_compiles_programs() {
     // Stage-0 interpreted helpers must not serve compiled-compiler calls:
     // borrowing them would evaluate compiler.zio on the AST, which the
     // observer rejects. Attach it here as well as the main test context.
-    fresh.attach_observer(Arc::new(NoInterpretedFrontend(fresh.source_map.clone())));
+    fresh.attach_observer(Arc::new(NoInterpretedFrontend::new(&fresh)));
     if bytecode::install_compiled_compiler(&fresh, &incomplete).is_ok() {
         assert!(
-            bytecode::compile_source(&fresh, "missing.zio", "(fn [x] x)").is_err(),
+            bytecode::compile_source(&fresh, "missing.zio", "(fn (x) x)").is_err(),
             "missing compiled helper fell back to the interpreted frontend"
         );
     }
@@ -234,14 +251,14 @@ fn compiled_and_interpreted_agree_on_behavior() {
     // self-consistent can still be wrong.
     let ctx = context();
     let program = r#"
-        (defn classify [n] (cond ((< n 0) :neg) ((= n 0) :zero) (else :pos)))
-        (defn total [xs] (loop [i 0 acc 0]
+        (defun classify (n) (cond ((< n 0) :neg) ((= n 0) :zero) (else :pos)))
+        (defun total (xs) (loop ((i 0) (acc 0))
           (if (>= i (count xs)) acc (recur (+ i 1) (+ acc (nth xs i))))))
-        (defn make-adder [k] (fn [x] (+ x k)))
+        (defun make-adder (k) (fn (x) (+ x k)))
         {:labels (map #'classify [-1 0 1])
          :sum (total [1 2 3 4])
-         :closure (funcall (make-adder 10) 5)
-         :nested {:a [1 #(2 3)]}}
+         :closure (call (make-adder 10) 5)
+         :nested {:a [1 [2 3]]}}
     "#;
     let expected = bytecode::execute_module(
         &ctx,

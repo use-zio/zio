@@ -5,37 +5,45 @@
 ;; No datasets, objectives, teachers or application orchestration is hidden here.
 ;; Results from the JSON backend have STRING keys; tensor-ref normalizes them.
 
+(module numa/tensor
+  (export [tensor-start tensor-close tensor-call tensor-ref tensor-create tensor-full
+           tensor-kernel tensor-unary tensor-binary tensor-matmul tensor-linear
+           tensor-reduce tensor-reshape tensor-transpose tensor-value tensor-info
+           tensor-freeze tensor-assign tensor-drop tensor-backward tensor-grad
+           tensor-zero-grad tensor-adam tensor-step tensor-drop-optimizer tensor-seed
+           tensor-sample tensor-state-export tensor-state-import]))
+
 ;; (tensor-start config) — starts a tensor backend with config via the
 ;; host bindings; returns an opaque backend handle.
-(defn tensor-start [config] (host/tensor-start config))
+(defun tensor-start (config) (host/tensor-start config))
 ;; (tensor-close backend) — closes a backend opened by tensor-start.
-(defn tensor-close [backend] (host/tensor-close backend))
+(defun tensor-close (backend) (host/tensor-close backend))
 
 ;; (tensor-call backend operation) — sends an operation map to the
 ;; backend over the RPC v1 contract; errors when operation is not a map.
-(defn tensor-call [backend operation]
+(defun tensor-call (backend operation)
   (if (map? operation) (host/tensor-call backend operation)
     (error "invalid-input: tensor operation must be a map")))
 
 ;; (tensor-ref tensor) — normalizes a tensor reference: strings pass
 ;; through, maps yield the "tensor"/:tensor key; anything else is an
 ;; invalid-input error. Needed because JSON backend results use string keys.
-(defn tensor-ref [tensor]
+(defun tensor-ref (tensor)
   (if (string? tensor) tensor
     (if (map? tensor)
-      (let* [name (get tensor "tensor" (get tensor :tensor))]
+      (let* ((name (get tensor "tensor" (get tensor :tensor))))
         (if (string? name) name (error "invalid-input: expected tensor descriptor")))
       (error "invalid-input: expected tensor reference"))))
 
 ;; (tensor-create backend out data shape dtype requires-grad) — creates
 ;; tensor `out` from data with the given shape and dtype.
-(defn tensor-create [backend out data shape dtype requires-grad]
+(defun tensor-create (backend out data shape dtype requires-grad)
   (tensor-call backend {:op "create" :out out :data data :shape shape
                         :dtype dtype :requires_grad requires-grad}))
 
 ;; (tensor-full backend out shape value dtype requires-grad) — creates
 ;; tensor `out` filled with value in the given shape and dtype.
-(defn tensor-full [backend out shape value dtype requires-grad]
+(defun tensor-full (backend out shape value dtype requires-grad)
   (tensor-call backend {:op "full" :out out :shape shape :value value
                         :dtype dtype :requires_grad requires-grad}))
 
@@ -43,74 +51,74 @@
 ;; dispatch: sends {:op op :out out :inputs refs} merged over attributes,
 ;; where inputs are normalized via tensor-ref. Attributes cannot override
 ;; op, out or inputs.
-(defn tensor-kernel [backend op out inputs attributes]
+(defun tensor-kernel (backend op out inputs attributes)
   ;; Attributes cannot replace the selected operation, output or inputs.
   (tensor-call backend (put (put (put attributes :op op) :out out)
                             :inputs (apply #'vector (map tensor-ref inputs)))))
 
 ;; (tensor-unary backend op out input) — element-wise unary kernel on
 ;; one input tensor.
-(defn tensor-unary [backend op out input]
+(defun tensor-unary (backend op out input)
   (tensor-kernel backend op out [input] {}))
 
 ;; (tensor-binary backend op out left right) — element-wise binary
 ;; kernel over two input tensors.
-(defn tensor-binary [backend op out left right]
+(defun tensor-binary (backend op out left right)
   (tensor-kernel backend op out [left right] {}))
 
 ;; (tensor-matmul backend out left right) — matrix multiply of left
 ;; and right into out.
-(defn tensor-matmul [backend out left right]
+(defun tensor-matmul (backend out left right)
   (tensor-binary backend "matmul" out left right))
 
 ;; (tensor-linear backend out input weight bias) — affine layer
 ;; input·weight (+ bias when bias is non-nil) into out.
-(defn tensor-linear [backend out input weight bias]
+(defun tensor-linear (backend out input weight bias)
   (tensor-kernel backend "linear" out (if (nil? bias) [input weight] [input weight bias]) {}))
 
 ;; (tensor-reduce backend op out input dim keepdim) — reduction kernel
 ;; (e.g. sum/max) over input, optionally restricted to dim and keeping
 ;; or dropping that dimension per keepdim.
-(defn tensor-reduce [backend op out input dim keepdim]
+(defun tensor-reduce (backend op out input dim keepdim)
   (tensor-kernel backend op out [input]
                  (if (nil? dim) {:keepdim keepdim} {:dim dim :keepdim keepdim})))
 
 ;; (tensor-reshape backend out input shape) — reshapes input to shape.
-(defn tensor-reshape [backend out input shape]
+(defun tensor-reshape (backend out input shape)
   (tensor-kernel backend "reshape" out [input] {:shape shape}))
 
 ;; (tensor-transpose backend out input dim0 dim1) — transposes input,
 ;; swapping dimensions dim0 and dim1.
-(defn tensor-transpose [backend out input dim0 dim1]
+(defun tensor-transpose (backend out input dim0 dim1)
   (tensor-kernel backend "transpose" out [input] {:dim0 dim0 :dim1 dim1}))
 
 ;; (tensor-value backend input) — the concrete data values of input.
-(defn tensor-value [backend input]
+(defun tensor-value (backend input)
   (tensor-call backend {:op "value" :input (tensor-ref input)}))
 
 ;; (tensor-info backend input) — metadata (shape, dtype, grad status)
 ;; of input.
-(defn tensor-info [backend input]
+(defun tensor-info (backend input)
   (tensor-call backend {:op "info" :input (tensor-ref input)}))
 
 ;; (tensor-freeze backend input frozen) — marks input frozen (or
 ;; unfrozen) so gradient tracking skips it.
-(defn tensor-freeze [backend input frozen]
+(defun tensor-freeze (backend input frozen)
   (tensor-call backend {:op "freeze" :input (tensor-ref input) :frozen frozen}))
 
 ;; (tensor-assign backend input data) — overwrites input's data in place.
-(defn tensor-assign [backend input data]
+(defun tensor-assign (backend input data)
   (tensor-call backend {:op "assign" :input (tensor-ref input) :data data}))
 
 ;; (tensor-drop backend inputs) — releases the referenced tensors from
 ;; the backend.
-(defn tensor-drop [backend inputs]
+(defun tensor-drop (backend inputs)
   (tensor-call backend {:op "drop" :inputs (apply #'vector (map tensor-ref inputs))}))
 
 ;; (tensor-backward backend loss gradient retain-graph) — backpropagates
 ;; from loss; gradient optionally seeds the loss gradient, and
 ;; retain-graph keeps the graph for further backward passes.
-(defn tensor-backward [backend loss gradient retain-graph]
+(defun tensor-backward (backend loss gradient retain-graph)
   (tensor-call backend
                (if (nil? gradient)
                  {:op "backward" :input (tensor-ref loss) :retain_graph retain-graph}
@@ -118,46 +126,46 @@
                   :retain_graph retain-graph})))
 
 ;; (tensor-grad backend out input) — stores input's gradient in out.
-(defn tensor-grad [backend out input]
+(defun tensor-grad (backend out input)
   (tensor-call backend {:op "grad" :out out :input (tensor-ref input)}))
 
 ;; (tensor-zero-grad backend inputs) — zeroes the gradients of the
 ;; referenced tensors.
-(defn tensor-zero-grad [backend inputs]
+(defun tensor-zero-grad (backend inputs)
   (tensor-call backend {:op "zero-grad" :inputs (apply #'vector (map tensor-ref inputs))}))
 
 ;; (tensor-adam backend name parameters config) — creates an Adam
 ;; optimizer named `name` over the referenced parameters with config
 ;; options (e.g. learning rate) merged in.
-(defn tensor-adam [backend name parameters config]
+(defun tensor-adam (backend name parameters config)
   (tensor-call backend (put (put (put config :op "adam-create") :name name)
                             :parameters (apply #'vector (map tensor-ref parameters)))))
 
 ;; (tensor-step backend optimizer) — applies one Adam update step.
-(defn tensor-step [backend optimizer]
+(defun tensor-step (backend optimizer)
   (tensor-call backend {:op "adam-step" :optimizer optimizer}))
 
 ;; (tensor-drop-optimizer backend optimizer) — releases the optimizer
 ;; and its state from the backend.
-(defn tensor-drop-optimizer [backend optimizer]
+(defun tensor-drop-optimizer (backend optimizer)
   (tensor-call backend {:op "adam-drop" :optimizer optimizer}))
 
 ;; (tensor-seed backend seed) — seeds the backend's random generator
 ;; (used by sampling ops).
-(defn tensor-seed [backend seed]
+(defun tensor-seed (backend seed)
   (tensor-call backend {:op "seed" :seed seed}))
 
 ;; (tensor-sample backend operation out attributes) — runs a sampling
 ;; operation writing into out; attributes are merged under the op/out keys.
-(defn tensor-sample [backend operation out attributes]
+(defun tensor-sample (backend operation out attributes)
   (tensor-call backend (put (put attributes :op operation) :out out)))
 
 ;; (tensor-state-export backend) — exports the backend's full tensor
 ;; state as a serializable value.
-(defn tensor-state-export [backend]
+(defun tensor-state-export (backend)
   (tensor-call backend {:op "state-export"}))
 
 ;; (tensor-state-import backend state strict) — imports state produced
 ;; by tensor-state-export; strict mode rejects partial/unknown entries.
-(defn tensor-state-import [backend state strict]
+(defun tensor-state-import (backend state strict)
   (tensor-call backend {:op "state-import" :state state :strict strict}))

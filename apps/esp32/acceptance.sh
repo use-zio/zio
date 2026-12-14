@@ -12,7 +12,7 @@
 #
 # Usage:  apps/esp32/acceptance.sh
 # Env:
-#   ZIO_CLI      zio CLI binary (default <repo>/target/release/zio-cli)
+#   ZIO_CLI      zio CLI binary (default <repo>/target/release/zio)
 #   WORK         output dir (default /tmp/zio-esp32-acceptance)
 #
 # Outputs in $WORK: fixture.zioc (the single shared artifact),
@@ -29,7 +29,7 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$APP_DIR/../.." && pwd)"
 # Normalize user-supplied relative paths BEFORE any cd: a relative
 # ZIO_CLI/WORK must resolve against the caller's cwd, not the app dir.
-ZIO="${ZIO_CLI:-$REPO_ROOT/target/release/zio-cli}"
+ZIO="${ZIO_CLI:-$REPO_ROOT/target/release/zio}"
 ZIO="$(realpath -m -- "$ZIO")"
 WORK="$(realpath -m -- "${WORK:-/tmp/zio-esp32-acceptance}")"
 
@@ -75,7 +75,7 @@ const [glue, bin, wirePath] = process.argv.slice(2);
 const { initSync, ZioSession } = await import(glue);
 initSync({ module: readFileSync(bin) });
 const wire = readFileSync(wirePath, 'utf8');
-const payload = JSON.stringify({ format: 'zio-bundle', version: 1,
+const payload = JSON.stringify({ format: 'zio-bundle', version: 2,
   entry: { kind: 'module', name: 'fixture.zio', json: wire }, modules: {} });
 console.log('WASM-RESULT:', new ZioSession().run_bundle(payload));
 EOF

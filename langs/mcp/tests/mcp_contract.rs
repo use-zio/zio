@@ -291,7 +291,7 @@ fn cancel_stops_a_running_eval_over_the_wire() {
             "arguments": {
                 "session_id": session_id,
                 "name": "burn",
-                "source": "(defn loop-forever () (loop-forever)) (loop-forever)",
+                "source": "(defun loop-forever () (loop-forever)) (loop-forever)",
             },
         }),
     );
@@ -361,7 +361,7 @@ fn cancel_with_wrong_or_stale_run_id_does_not_stop_the_inflight_run() {
             "arguments": {
                 "session_id": session_id,
                 "name": "burn",
-                "source": "(defn f (n) (if (= n 0) 42 (f (- n 1)))) (f 200000)",
+                "source": "(defun f (n) (if (= n 0) 42 (f (- n 1)))) (f 200000)",
             },
         }),
     );
@@ -534,7 +534,7 @@ fn pause_and_resume_round_trip_over_the_wire() {
             "arguments": {
                 "session_id": session_id,
                 "name": "burn",
-                "source": "(def i (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n))) i",
+                "source": "(def i (loop ((n 0)) (if (< n 5000000) (recur (+ n 1)) n))) i",
             },
         }),
     );
@@ -891,7 +891,7 @@ fn experiment_cancel_over_the_wire() {
             "name": "experiment_run",
             "arguments": {
                 "experiment_id": experiment_id,
-                "source": "(defn spin () (spin)) (spin)",
+                "source": "(defun spin () (spin)) (spin)",
             }
         }),
     );
@@ -953,7 +953,7 @@ fn experiment_step_timeout_over_the_wire() {
         "experiment_run",
         json!({
             "experiment_id": experiment_id,
-            "source": "(defn spin () (spin)) (spin)",
+            "source": "(defun spin () (spin)) (spin)",
         }),
     );
     assert_eq!(

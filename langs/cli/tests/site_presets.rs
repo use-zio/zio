@@ -12,11 +12,11 @@ fn workspace_root() -> PathBuf {
 fn run_program_source(name: &str, source: &str) -> Output {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::write(&path, source).expect("write program to tmpdir");
-    Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+    Command::new(env!("CARGO_BIN_EXE_zio"))
         .arg(&path)
         .current_dir(workspace_root())
         .output()
-        .expect("run zio-cli on program")
+        .expect("run zio on program")
 }
 
 /// Mirrors the REPL presets in apps/site/src/scripts-repl.js (`presets`). eval_zio in wasm.rs
@@ -31,7 +31,7 @@ fn site_repl_presets() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         (
             "site-syntax-rules.zio",
-            "(def x 1)\n(def y 2)\n(defmacro swap! (syntax-rules () (((swap! a b) (let [tmp a] (set! a b) (set! b tmp))))))\n(swap! x y)\n(list x y)\n",
+            "(def x 1)\n(def y 2)\n(defmacro swap! (syntax-rules () (((swap! a b) (let ((tmp a)) (set! a b) (set! b tmp))))))\n(swap! x y)\n(list x y)\n",
             "(2 1)",
         ),
         (

@@ -10,7 +10,7 @@ Zio 以 S-expression、代码即数据、词法闭包和宏组织程序；以 ZO
 
 ```lisp
 (println "Hello, Zio!")
-(defn square [x] (* x x))
+(defun square (x) (* x x))
 (println (square 7))
 ```
 
@@ -31,7 +31,7 @@ zio                 # 交互会话
 从源码运行：
 
 ```sh
-cargo run -p zio-cli -- hello.zio
+cargo run -p zio-lang -- hello.zio
 ```
 
 安装渠道、版本、平台与发行边界见[发行说明](docs/plan/release.md)；发行归档统一命名为 `<component>-<version>-<target>.<ext>`（校验文件为 `<archive>.sha256`），不从语言设计目标推导安装包能力。

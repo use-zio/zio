@@ -1,0 +1,17 @@
+;; acc/count — module: count a file's bytes in chunks.
+;;
+;; The file is opened once and read in chunks; a zero-length chunk is
+;; EOF. The result carries both totals: the byte count proves the
+;; whole file was seen, the chunk count proves it was seen in pieces.
+(module acc/count
+  (require [zio/io :refer [with-file read-chunk]])
+  (export [count-file]))
+
+(defun count-file (path chunk-bytes)
+  (with-file [s path :read]
+    (loop ((n 0) (c 0))
+      (let ((chunk (read-chunk s chunk-bytes)))
+        (if (= 0 (buffer-length chunk))
+          {:bytes n :chunks c}
+          (recur (+ n (buffer-length chunk)) (+ c 1)))))))
+

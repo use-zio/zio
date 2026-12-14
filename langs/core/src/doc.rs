@@ -108,12 +108,12 @@ pub fn from_payload(value: &serde_json::Value) -> Option<Doc> {
 ///
 /// The table is closed: a def form outside it (`defpackage`, `require`,
 /// `export`, `defsyntax`) keeps its documentation in the syntax layer
-/// only, and evaluation never lifts it.
+/// only, and evaluation never lifts it. ADR-096 S2 retired `defn`; the
+/// only named function form is `defun`.
 pub fn lifts_doc(name: &str) -> bool {
     matches!(
         name,
         "def"
-            | "defn"
             | "defun"
             | "defmacro"
             | "defvar"

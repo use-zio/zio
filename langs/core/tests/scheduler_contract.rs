@@ -39,9 +39,9 @@ fn sleep_parks_the_fiber_and_the_wake_resumes_the_perform_point() {
     // (nil for S2's built-in sleep); the body continues from the perform
     // point and its value flows out of scheduler-run!.
     let value = vm_value(
-        "(let [sched (scheduler-new)
-               out (make-cell nil)]
-           (scheduler-spawn! sched (fn []
+        "(let ((sched (scheduler-new))
+               (out (make-cell nil)))
+           (scheduler-spawn! sched (fn ()
              (cell-set! out (do (perform 'sleep 10) :resumed))))
            (scheduler-run! sched)
            [(cell-get out)])",
@@ -56,14 +56,14 @@ fn yield_lets_other_spawned_fibers_interleave() {
     // Two fibers each perform twice with a yield between; the trace shows
     // the cooperative round-robin: A1 B1 A2 B2.
     let value = vm_value(
-        "(let [sched (scheduler-new)
-               log (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let ((sched (scheduler-new))
+               (log (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :a1))
              (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :a2))))
-           (scheduler-spawn! sched (fn []
+           (scheduler-spawn! sched (fn ()
              (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :b1))
              (perform 'yield)
@@ -90,8 +90,8 @@ fn yield_lets_other_spawned_fibers_interleave() {
 #[test]
 fn scheduler_registration_does_not_match_keyword_operation_ids() {
     let value = vm_value(
-        "(let [sched (scheduler-new)]
-           (scheduler-spawn! sched (fn [] (perform :yield)))
+        "(let ((sched (scheduler-new)))
+           (scheduler-spawn! sched (fn () (perform :yield)))
            (try (scheduler-run! sched) (catch any *error*)))",
     );
     let text = format!("{value:?}");
@@ -104,8 +104,8 @@ fn unregistered_perform_still_raises_unhandled_effect() {
     // The scheduler exists but `boom` is not registered: the typed error
     // survives (the domain split is not weakened by the scheduler).
     let value = vm_value(
-        "(let [sched (scheduler-new)]
-           (try (do (scheduler-spawn! sched (fn [] (perform 'boom 1)))
+        "(let ((sched (scheduler-new)))
+           (try (do (scheduler-spawn! sched (fn () (perform 'boom 1)))
                     (scheduler-run! sched))
                 (catch any *error*)))",
     );
@@ -121,9 +121,9 @@ fn handle_still_wins_when_a_scheduler_is_present() {
     // A matching handle resolves the perform inline; the scheduler never
     // parks anything (the chains stay independent).
     let value = vm_value(
-        "(let [sched (scheduler-new)
-               out (make-cell nil)]
-           (scheduler-spawn! sched (fn []
+        "(let ((sched (scheduler-new))
+               (out (make-cell nil)))
+           (scheduler-spawn! sched (fn ()
              (cell-set! out (handle (perform 'sleep 5) ('sleep (ms) (resume [:inline ms]))))))
            (scheduler-run! sched)
            [(cell-get out)])",
@@ -145,11 +145,11 @@ fn perform_without_any_scheduler_is_still_a_typed_error() {
 #[test]
 fn scheduler_run_completes_all_spawned_fibers_and_counts_them() {
     let value = vm_value(
-        "(let [sched (scheduler-new)
-               done (make-cell 0)]
-           (scheduler-spawn! sched (fn [] (cell-set! done (+ (cell-get done) 1))))
-           (scheduler-spawn! sched (fn [] (cell-set! done (+ (cell-get done) 10))))
-           (scheduler-spawn! sched (fn [] (perform 'yield) (cell-set! done (+ (cell-get done) 100))))
+        "(let ((sched (scheduler-new))
+               (done (make-cell 0)))
+           (scheduler-spawn! sched (fn () (cell-set! done (+ (cell-get done) 1))))
+           (scheduler-spawn! sched (fn () (cell-set! done (+ (cell-get done) 10))))
+           (scheduler-spawn! sched (fn () (perform 'yield) (cell-set! done (+ (cell-get done) 100))))
            [(scheduler-run! sched) (cell-get done)])",
     );
     // 3 fibers ran (run! returns the fiber count); the effects all landed.
@@ -161,9 +161,9 @@ fn scheduler_run_completes_all_spawned_fibers_and_counts_them() {
 #[test]
 fn cancel_token_flips_is_cancelled_and_stops_the_fiber() {
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               token (scheduler-token sched)
-               log (make-cell [])]
+        "(let* ((sched (scheduler-new))
+               (token (scheduler-token sched))
+               (log (make-cell [])))
            (scheduler-cancel! sched token)
            [(scheduler-cancelled? sched token)
             (scheduler-cancelled? sched (scheduler-token sched))])",
@@ -183,8 +183,8 @@ fn fiber_errors_surface_through_scheduler_run() {
     // A fiber that raises a typed error surfaces it when run! reaches it —
     // the error is not swallowed by the scheduler.
     let value = vm_value(
-        "(let [sched (scheduler-new)]
-           (scheduler-spawn! sched (fn [] (error! 'fiber-boom \"inside\")))
+        "(let ((sched (scheduler-new)))
+           (scheduler-spawn! sched (fn () (error! 'fiber-boom \"inside\")))
            (try (scheduler-run! sched) (catch any *error*)))",
     );
     let text = format!("{value:?}");
@@ -199,12 +199,12 @@ fn dynamic_wind_extent_survives_the_park_and_resumes_inside() {
     // when the fiber actually leaves the extent (after the wake), not at
     // the park (ADR-032 freeze, ADR-043 决定 6).
     let value = vm_value(
-        "(let [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (perform 'sleep 5) (cell-set! trace (vector-conj (cell-get trace) :body)))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :after))))))
+        "(let ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (perform 'sleep 5) (cell-set! trace (vector-conj (cell-get trace) :body)))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :after))))))
            (scheduler-run! sched)
            (cell-get trace))",
     );
@@ -231,11 +231,11 @@ fn dynamic_wind_extent_survives_the_park_and_resumes_inside() {
 #[test]
 fn scope_cancellation_propagates_down_the_subtree() {
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               root (scope-new sched 0)
-               child (scope-new sched root)
-               leaf (scope-new sched child)
-               cousin (scope-new sched 0)]
+        "(let* ((sched (scheduler-new))
+               (root (scope-new sched 0))
+               (child (scope-new sched root))
+               (leaf (scope-new sched child))
+               (cousin (scope-new sched 0)))
            (scope-cancel! sched child)
            [(scope-cancelled? sched child)
             (scope-cancelled? sched leaf)
@@ -258,15 +258,15 @@ fn fibre_inside_a_cancelled_scope_is_harvested() {
     // long sleep: the victim is harvested (dropped from the timers) and
     // never resumes.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               scope (scope-new sched 0)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (scope (scope-new sched 0))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (cell-set! trace (vector-conj (cell-get trace) :enter))
              (perform 'sleep 1000)
              (cell-set! trace (vector-conj (cell-get trace) :never))))
-           (scheduler-spawn! sched (fn []
+           (scheduler-spawn! sched (fn ()
              (perform 'sleep 10)
              (scope-cancel! sched scope)))
            [(scheduler-run! sched) (cell-get trace)])",
@@ -284,12 +284,12 @@ fn cancellation_inside_a_wind_extent_still_runs_the_after_thunk() {
     // The cancel point sits inside the wind extent: the after thunk runs
     // on the cancellation unwind (ADR-043 decision 8, 交互一).
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               scope (scope-new sched 0)
-               trace (make-cell [])]
-           (dynamic-wind (fn [] (scope-enter! sched scope))
-                         (fn [] (scope-cancel! sched scope))
-                         (fn [] (scope-exit! sched scope)
+        "(let* ((sched (scheduler-new))
+               (scope (scope-new sched 0))
+               (trace (make-cell [])))
+           (dynamic-wind (fn () (scope-enter! sched scope))
+                         (fn () (scope-cancel! sched scope))
+                         (fn () (scope-exit! sched scope)
                                 (cell-set! trace (vector-conj (cell-get trace) :after))))
            (cell-get trace))",
     );
@@ -299,9 +299,9 @@ fn cancellation_inside_a_wind_extent_still_runs_the_after_thunk() {
 #[test]
 fn scope_exit_removes_the_subtree() {
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               root (scope-new sched 0)
-               child (scope-new sched root)]
+        "(let* ((sched (scheduler-new))
+               (root (scope-new sched 0))
+               (child (scope-new sched root)))
            (scope-exit! sched child)
            [(scope-cancelled? sched child)
             (scope-cancelled? sched root)])",
@@ -355,12 +355,12 @@ fn handle_does_not_grant_uninjected_capabilities() {
 #[test]
 fn park_wake_delivers_the_resolution_value_into_the_perform_point() {
     let value = vm_value(
-        "(let [sched (scheduler-new)
-               out (make-cell nil)]
-           (scheduler-spawn! sched (fn []
+        "(let ((sched (scheduler-new))
+               (out (make-cell nil)))
+           (scheduler-spawn! sched (fn ()
              (cell-set! out (perform 'park \"req-1\"))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-resolve! sched req 42))
            (scheduler-run! sched)
            (cell-get out))",
@@ -378,14 +378,14 @@ fn cancel_before_complete_closes_the_extent_exactly_once_and_refuses_the_late_re
     // the cancellation unwind; the late resolve is refused (the released
     // activation cannot be resumed); a duplicate cancel is idempotent.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (perform 'park \"w1\"))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (perform 'park \"w1\"))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              [(scheduler-wait-cancel! sched req)
               (do (scheduler-run! sched) (cell-get trace))
               (try (do (scheduler-wait-resolve! sched req :late) :resolved)
@@ -419,15 +419,15 @@ fn complete_before_cancel_leaves_the_finished_fiber_alone() {
     // extent normally (one exit), and the later cancel finds nothing to
     // harvest — no second cleanup, no resume of a dead fiber.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace)
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace)
                                      (perform 'park \"w2\"))))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              [(scheduler-wait-resolve! sched req :value)
               (scheduler-run! sched)
               (cell-get trace)
@@ -448,10 +448,10 @@ fn complete_before_cancel_leaves_the_finished_fiber_alone() {
 #[test]
 fn resolve_after_resolve_is_refused_and_cancel_after_resolve_is_a_no_op() {
     let value = vm_value(
-        "(let [sched (scheduler-new)]
-           (scheduler-spawn! sched (fn [] (perform 'park \"w3\")))
+        "(let ((sched (scheduler-new)))
+           (scheduler-spawn! sched (fn () (perform 'park \"w3\")))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              [(do (scheduler-wait-resolve! sched req 1) :first-ok)
               (try (do (scheduler-wait-resolve! sched req 2) :second-ok)
                    (catch any :refused))
@@ -479,18 +479,18 @@ fn late_completion_after_a_scope_cancellation_is_dropped_and_cleanup_ran_once() 
     // closes the extent exactly once; the late delivery finds no live
     // fiber — the waiter never resumes and nothing runs a second cleanup.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               scope (scope-new sched 0)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (scope (scope-new sched 0))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (dynamic-wind
-               (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-               (fn [] (cell-set! trace (vector-conj (cell-get trace)
-                        (deref (future-call (fn []
+               (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+               (fn () (cell-set! trace (vector-conj (cell-get trace)
+                        (deref (future-call (fn ()
                           (perform 'sleep 20) :late))))))
-               (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
-           (scheduler-spawn! sched (fn []
+               (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+           (scheduler-spawn! sched (fn ()
              (perform 'sleep 5)
              (scope-cancel! sched scope)))
            (scheduler-run! sched)
@@ -517,14 +517,14 @@ fn two_parks_with_the_same_label_get_distinct_request_ids() {
     // separable — the first resolve wakes exactly one fiber, and the
     // second request is still live afterwards.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               out (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (out (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (cell-set! out (vector-conj (cell-get out) (perform 'park \"same\")))))
-           (scheduler-spawn! sched (fn []
+           (scheduler-spawn! sched (fn ()
              (cell-set! out (vector-conj (cell-get out) (perform 'park \"same\")))))
            (scheduler-run! sched)
-           (let [reqs (scheduler-wait-requests sched)]
+           (let ((reqs (scheduler-wait-requests sched)))
              [(count reqs)
               (if (= (count reqs) 2) (not= (first reqs) (second reqs)) :same-id)
               (scheduler-wait-resolve! sched (first reqs) :first)
@@ -555,11 +555,11 @@ fn a_request_id_from_another_scheduler_is_refused() {
     // scheduler's request (the old per-scheduler counter made the same
     // number mean different requests on different schedulers).
     let value = vm_value(
-        "(let* [a (scheduler-new)
-               b (scheduler-new)]
-           (scheduler-spawn! a (fn [] (perform 'park \"x\")))
+        "(let* ((a (scheduler-new))
+               (b (scheduler-new)))
+           (scheduler-spawn! a (fn () (perform 'park \"x\")))
            (scheduler-run! a)
-           (let [req (first (scheduler-wait-requests a))]
+           (let ((req (first (scheduler-wait-requests a))))
              [(try (do (scheduler-wait-resolve! b req 1) :resolved)
                    (catch any :refused))
               (count (scheduler-wait-requests a))]))",
@@ -582,10 +582,10 @@ fn a_consumed_request_leaves_the_live_table() {
     // without bound and a late completion is refused by the same
     // lookup.
     let value = vm_value(
-        "(let* [sched (scheduler-new)]
-           (scheduler-spawn! sched (fn [] (perform 'park \"r\")))
+        "(let* ((sched (scheduler-new)))
+           (scheduler-spawn! sched (fn () (perform 'park \"r\")))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              [(scheduler-wait-resolve! sched req 1)
               (scheduler-run! sched)
               (count (scheduler-wait-requests sched))
@@ -606,7 +606,7 @@ fn a_consumed_request_leaves_the_live_table() {
 #[test]
 fn an_unknown_request_id_is_refused_without_touching_the_table() {
     let value = vm_value(
-        "(let [sched (scheduler-new)]
+        "(let ((sched (scheduler-new)))
            [(try (do (scheduler-wait-resolve! sched 999999 1) :resolved)
                  (catch any :refused))
             (try (do (scheduler-wait-cancel! sched 999999) :cancelled)
@@ -629,17 +629,17 @@ fn a_cleanup_that_tries_to_suspend_during_the_cancellation_is_refused() {
     // typed, the outer extent still closes exactly once, and the
     // cancelled program does not continue.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (perform 'park \"p\"))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (perform 'park \"p\"))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))
                                  (try (perform 'park \"in-cleanup\")
                                       (catch any (cell-set! trace
                                                    (vector-conj (cell-get trace) :refused))))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
            (scheduler-run! sched)
            (cell-get trace))",
@@ -662,13 +662,13 @@ fn a_cancelled_fiber_cannot_catch_its_own_cancellation() {
     // `(catch any ...)` inside the cancelled body must not swallow it
     // and let the program continue.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (try (perform 'park \"c\")
                   (catch any (cell-set! trace (vector-conj (cell-get trace) :caught))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
            (scheduler-run! sched)
            (cell-get trace))",
@@ -681,6 +681,29 @@ fn a_cancelled_fiber_cannot_catch_its_own_cancellation() {
 }
 
 #[test]
+fn a_failing_fiber_drains_its_queued_cancellation_before_returning() {
+    let value = vm_value(
+        r#"(let ((sched (scheduler-new)) (closed (make-cell 0)))
+          (scheduler-spawn! sched (fn ()
+            (unwind-protect (perform 'park "resource")
+              (cell-set! closed (+ (cell-get closed) 1)))))
+          (scheduler-spawn! sched (fn ()
+            (scheduler-wait-cancel! sched (first (scheduler-wait-requests sched)))
+            (error! 'driver-failure "failing fiber")))
+          (let ((failed (try (do (scheduler-run! sched) false) (catch any true))))
+            [failed (cell-get closed) (count (scheduler-wait-requests sched))]))"#,
+    );
+    assert_eq!(
+        value,
+        Value::Vector(std::sync::Arc::new(zio_core::im::vector![
+            Value::Boolean(true),
+            Value::Integer(1),
+            Value::Integer(0),
+        ])),
+    );
+}
+
+#[test]
 fn a_scope_cancel_after_the_resolve_but_before_the_fiber_runs_still_wins() {
     // The window between the resolve and the fiber's next activation is
     // real: the resolve consumed the request and queued the fiber, but
@@ -689,17 +712,17 @@ fn a_scope_cancel_after_the_resolve_but_before_the_fiber_runs_still_wins() {
     // extents close exactly once, and the delivered value never reaches
     // the program (the wake raced the cancellation and lost).
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               scope (scope-new sched 0)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (scope (scope-new sched 0))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace)
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace)
                                      (perform 'park \"q\"))))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              [(scheduler-wait-resolve! sched req :delivered)
               (scope-cancel! sched scope)
               (scheduler-run! sched)
@@ -726,15 +749,15 @@ fn a_cleanup_failure_during_the_cancellation_keeps_the_double_report() {
     // program must not continue.
     let error = vm_eval(
         "sc",
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (perform 'park \"f\"))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (perform 'park \"f\"))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))
                                  (error! 'boom \"cleanup-failed\")))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
            (scheduler-run! sched)
            (cell-get trace))",
@@ -762,12 +785,12 @@ fn a_sleep_with_a_bad_argument_is_refused_at_the_perform_point() {
     // close; it never parks with no deadline and no wait request (the
     // driver would re-queue such a fiber forever).
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
-             (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (perform 'sleep \"soon\"))
-                           (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))))))
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
+             (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+                           (fn () (perform 'sleep \"soon\"))
+                           (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))))))
            (try (scheduler-run! sched)
                 (catch any (cell-set! trace (vector-conj (cell-get trace) :caught))))
            (cell-get trace))",
@@ -792,18 +815,18 @@ fn a_cleanup_that_tries_to_sleep_during_the_cancellation_is_refused() {
     // the extent closes once and no wait is registered. A post-take-down
     // refusal would freeze the half-unwound fiber and lose both.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (dynamic-wind
-               (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-               (fn [] (perform 'park \"sleep-cleanup\"))
-               (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
+               (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+               (fn () (perform 'park \"sleep-cleanup\"))
+               (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))
                      (try (perform 'sleep 10)
                           (catch any (cell-set! trace
                                        (vector-conj (cell-get trace) :sleep-refused))))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
            (scheduler-run! sched)
            [(cell-get trace) (count (scheduler-wait-requests sched))])",
@@ -830,19 +853,19 @@ fn a_cleanup_that_derefs_an_undelivered_future_during_the_cancellation_is_refuse
     // during the unwind it must be refused before any slice is captured,
     // so the cleanup's catch still runs and the extent closes once.
     let value = vm_value(
-        "(let* [sched (scheduler-new)
-               trace (make-cell [])]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+               (trace (make-cell [])))
+           (scheduler-spawn! sched (fn ()
              (dynamic-wind
-               (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-               (fn [] (perform 'park \"deref-cleanup\"))
-               (fn [] (cell-set! trace (vector-conj (cell-get trace) :exit))
-                     (let [pending (future-call (fn [] (perform 'park \"never\")))]
+               (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
+               (fn () (perform 'park \"deref-cleanup\"))
+               (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))
+                     (let ((pending (future-call (fn () (perform 'park \"never\")))))
                        (try (deref pending)
                             (catch any (cell-set! trace
                                          (vector-conj (cell-get trace) :deref-refused)))))))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
            (scheduler-run! sched)
            (cell-get trace))",
@@ -867,16 +890,16 @@ fn a_fibers_own_catch_cannot_swallow_the_folded_cancellation() {
     // the wrapper pops past every catch table and reaches the host.
     let error = vm_eval(
         "sc",
-        "(let [sched (scheduler-new)]
-           (scheduler-spawn! sched (fn []
+        "(let ((sched (scheduler-new)))
+           (scheduler-spawn! sched (fn ()
              (try
                (dynamic-wind
-                 (fn [] nil)
-                 (fn [] (perform 'park \"folded\"))
-                 (fn [] (error! 'boom \"cleanup-failed\")))
+                 (fn () nil)
+                 (fn () (perform 'park \"folded\"))
+                 (fn () (error! 'boom \"cleanup-failed\")))
                (catch any (error! 'boom \"swallowed-the-cancellation\")))))
            (scheduler-run! sched)
-           (let [req (first (scheduler-wait-requests sched))]
+           (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
            (scheduler-run! sched))",
     )
@@ -901,27 +924,27 @@ fn a_sibling_cancellation_unwind_still_runs_after_a_broken_cleanup() {
     // siblings still queued for cancellation.
     let error = vm_eval(
         "sc",
-        "(let* [sched (scheduler-new)
-              scope (scope-new sched 0)]
-           (scheduler-spawn! sched (fn []
+        "(let* ((sched (scheduler-new))
+              (scope (scope-new sched 0)))
+           (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (dynamic-wind
-               (fn [] nil)
-               (fn [] (perform 'park \"broken\"))
-               (fn [] (error! 'boom \"cleanup-a-ran\")))))
-           (scheduler-spawn! sched (fn []
+               (fn () nil)
+               (fn () (perform 'park \"broken\"))
+               (fn () (error! 'boom \"cleanup-a-ran\")))))
+           (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (dynamic-wind
-               (fn [] nil)
-               (fn [] (perform 'park \"suspending\"))
-               (fn [] (try (perform 'park \"in-cleanup\")
+               (fn () nil)
+               (fn () (perform 'park \"suspending\"))
+               (fn () (try (perform 'park \"in-cleanup\")
                            (catch any (error! 'boom \"cleanup-b-refused\")))))))
-           (scheduler-spawn! sched (fn []
+           (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (dynamic-wind
-               (fn [] nil)
-               (fn [] (perform 'park \"quiet\"))
-               (fn [] (error! 'boom \"cleanup-c-ran\")))))
+               (fn () nil)
+               (fn () (perform 'park \"quiet\"))
+               (fn () (error! 'boom \"cleanup-c-ran\")))))
            (scheduler-run! sched)
            (scope-cancel! sched scope)
            (scheduler-run! sched))",
@@ -941,7 +964,7 @@ fn a_failed_cleanup_does_not_linger_into_a_later_run() {
     // later `run!` of the SAME scheduler never reports the stale cleanup
     // failure again.
     let value = vm_value(
-        "(do (def sched (scheduler-new)) (def trace (make-cell [])) (scheduler-spawn! sched (fn [] (dynamic-wind (fn [] nil) (fn [] (perform 'park \"boom\")) (fn [] (error! 'boom \"cleanup-failed\"))))) (scheduler-run! sched) (def req (first (scheduler-wait-requests sched))) (scheduler-wait-cancel! sched req) (scheduler-spawn! sched (fn [] (error! 'boom \"plain-failure\"))) (try (scheduler-run! sched) (catch any err (cell-set! trace (vector-conj (cell-get trace) (get err :message))))) (try (scheduler-run! sched) (catch any (cell-set! trace (vector-conj (cell-get trace) :second-failure)))) (cell-get trace))",
+        "(do (def sched (scheduler-new)) (def trace (make-cell [])) (scheduler-spawn! sched (fn () (dynamic-wind (fn () nil) (fn () (perform 'park \"boom\")) (fn () (error! 'boom \"cleanup-failed\"))))) (scheduler-run! sched) (def req (first (scheduler-wait-requests sched))) (scheduler-wait-cancel! sched req) (scheduler-spawn! sched (fn () (error! 'boom \"plain-failure\"))) (try (scheduler-run! sched) (catch any err (cell-set! trace (vector-conj (cell-get trace) (get err :message))))) (try (scheduler-run! sched) (catch any (cell-set! trace (vector-conj (cell-get trace) :second-failure)))) (cell-get trace))",
     );
     let text = format!("{value:?}");
     assert!(
@@ -971,12 +994,11 @@ fn a_cancellation_unwind_runs_its_cleanup_under_the_harvested_fibers_scope() {
         "(do\
         (def sched (scheduler-new))\
         (def scope-a (scope-new sched 0))\
-        (scheduler-spawn! sched (fn []\
-        (scope-enter! sched scope-a)\
+        (scheduler-spawn! sched (fn ()(scope-enter! sched scope-a)\
         (dynamic-wind\
-        (fn [] nil)\
-        (fn [] (perform 'park \"a\"))\
-        (fn [] (future-call (fn [] (perform 'park \"spawned\")))))))\
+        (fn () nil)\
+        (fn () (perform 'park \"a\"))\
+        (fn () (future-call (fn () (perform 'park \"spawned\")))))))\
         (scheduler-run! sched)\
         (scope-cancel! sched scope-a)\
         (scheduler-run! sched)\

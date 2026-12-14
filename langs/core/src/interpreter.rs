@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use im::{HashMap, Vector, vector};
+use im::{Vector, vector};
 
 use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
@@ -355,7 +355,7 @@ imeta!(
     ENV_META,
     &["op"],
     Some("args"),
-    "interpreter/env (op & args) — 关键字分发的环境机制操作：root/new/get/owned/lookup/lookup-fn/lookup-callable/get-callable/set 等。\n  环境句柄是不透明整数，只能由本族原语产生，勿手工构造。"
+    "interpreter/env (op & args) — 关键字分发的环境机制操作：root/new/get/owned/lookup/lookup-fn/lookup-prelude-fn/lookup-callable/get-callable/set 等。\n  环境句柄是不透明整数，只能由本族原语产生，勿手工构造。\n  lookup-prelude-fn 只读链路最外层的 prelude 根（模块体的 live-env 回退用），不经过用户 root 也不走限定名。"
 );
 imeta!(
     CALLABLE_INFO_META,
@@ -560,7 +560,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
             "read-string",
             "load",
             "apply",
-            "funcall",
+            "call",
             "map",
             "filter",
             "reduce",
@@ -1183,7 +1183,7 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         // compiler's compile-time test for "is there a global defun of
         // this name" decides local-slot vs global-fn emission for local
         // heads.
-        "lookup-fn" => {
+        "lookup-fn" | "lookup-prelude-fn" => {
             // Arity 3 is the plain probe; arity 4 carries an explicit
             // prelude-hide flag (ADR-087 prelude 定制) — the compile
             // face's mask table rides THIS flag into the same gated
@@ -1204,9 +1204,30 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             // compile face's explicit flag. Both filter only the shared
             // base env at the walk's outermost frame.
             let hide = env.prelude_hides_from(name) || explicit_hide;
+            if op == "lookup-prelude-fn" {
+                // ADR-098 决定 3: the module body's live-env fallback
+                // reads the PRELUDE TIER only — the outermost env of the
+                // chain — never the user root and never a qualified
+                // module name. The prelude mask still applies: a masked
+                // name drops out here too.
+                let prelude = crate::special::module_forms::prelude_env(engine);
+                let value = prelude.get_fn_gated(name, hide);
+                return Ok(Value::Vector(Arc::new(vector![
+                    Value::Boolean(value.is_some()),
+                    value.unwrap_or(Value::Nil)
+                ])));
+            }
             let value = env
                 .get_fn_gated(name, hide)
-                .or_else(move || root.get_fn_gated(name, hide))
+                .or_else(|| {
+                    // ADR-098 决定 3: a module body never reaches the
+                    // requiring scope's private bindings through the
+                    // engine root. The probe runs only on the miss leg.
+                    if env.in_module_scope() {
+                        return None;
+                    }
+                    root.get_fn_gated(name, hide)
+                })
                 .or_else(|| {
                     crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name)
                 });
@@ -1221,13 +1242,21 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             arity(args, 3)?;
             let name = string(&args[2])?;
             let root = engine.env();
+            // ADR-098 决定 3: the engine-root walk stops at the module's
+            // own visible face — one probe for both walks.
+            let in_module = env.in_module_scope();
             let value = env
                 .get_fn(name)
                 .or_else({
                     // ADR-087 prelude 定制: same root-walk gate as
                     // `lookup-fn`.
                     let hide = env.prelude_hides_from(name);
-                    move || root.get_fn_gated(name, hide)
+                    move || {
+                        if in_module {
+                            return None;
+                        }
+                        root.get_fn_gated(name, hide)
+                    }
                 })
                 .or_else(|| {
                     crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name)
@@ -1261,13 +1290,21 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 return Err(crate::hygiene::defsite_capture_conflict(&name));
             }
             let root = engine.env();
+            // ADR-098 决定 3: inside a module body the engine-root walk
+            // is closed — the requiring scope's private bindings are not
+            // a tier the module may see.
+            let in_module = env.in_module_scope();
             if let Some(value) = env.get_fn_checked(name)? {
                 return Ok(value);
             }
             // ADR-087 prelude 定制: the root walk re-enters the prelude
             // tier behind the module env that owns the mask.
-            if let Some(value) = root.get_fn_checked_gated(name, env.prelude_hides_from(name))? {
-                return Ok(value);
+            if !in_module {
+                if let Some(value) =
+                    root.get_fn_checked_gated(name, env.prelude_hides_from(name))?
+                {
+                    return Ok(value);
+                }
             }
             if let Some(value) =
                 crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name)
@@ -1275,9 +1312,10 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 return Ok(value);
             }
             if env.get_checked(name)?.is_some()
-                || root
-                    .get_checked_gated(name, env.prelude_hides_from(name))?
-                    .is_some()
+                || (!in_module
+                    && root
+                        .get_checked_gated(name, env.prelude_hides_from(name))?
+                        .is_some())
             {
                 Err(EvalError::head_value_hint(name))
             } else if crate::special::is_special_form_name(name) {
@@ -1891,14 +1929,6 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
     minimum(args, 2)?;
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
-        "begin-defining" => {
-            arity(args, 3)?;
-            // ADR-083 决议 1: the meta face marks a module body mid-definition
-            // exactly like the AST/VM faces, so `require` of this name inside
-            // the body is the shared circular error, never a loader miss.
-            engine.begin_module_definition(&module_name(string(&args[2])?)?)?;
-            Ok(Value::Nil)
-        }
         "end-defining" => {
             arity(args, 3)?;
             engine.end_module_definition(&module_name(string(&args[2])?)?);
@@ -1949,78 +1979,28 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
             engine.register_module(module);
             Ok(Value::Nil)
         }
+        // R-MOD-13 / ADR-087 D4.3: one require spec `[path :as alias
+        // :refer [names]]` installs through the SAME declarative parser
+        // and transactional install the AST and VM faces run — the meta
+        // face keeps no second resolution path.
         "require" => {
             arity(args, 3)?;
-            let name = module_name(string(&args[2])?)?;
-            // ADR-024 细则循环政策 (ADR-083 决议 1/2): a module
-            // mid-definition is not loadable on any face — this catches
-            // self-reference and definition-time cycles with the same typed
-            // message the AST face raises, never a misleading loader miss.
-            if engine.is_module_defining(&name) {
-                return Err(EvalError::custom(format!(
-                    "circular require: module {} is still being defined",
-                    name.join(".")
-                )));
-            }
-            let module = if let Some(module) = engine.find_module(&name) {
-                module
-            } else {
-                let loaded = engine.call_loader(&name, "", &env).ok_or_else(|| {
-                    EvalError::custom(format!(
-                        "module not found: {} (no module loader configured)",
-                        name.join(".")
-                    ))
-                })??;
-                loaded.validate_exports()?;
-                engine.register_module(loaded.clone());
-                loaded
-            };
-            module.validate_exports()?;
-            let mut exports = HashMap::new();
-            for name in &module.exports {
-                exports.insert(
-                    Value::String(name.clone()),
-                    module
-                        .exported(name)
-                        .ok_or_else(|| EvalError::symbol_not_found(name))?,
-                );
-            }
-            Ok(map([
-                // ADR-083 决议 3: the display name rides back so the
-                // evaluator installs imports with do_require's exact
-                // provenance source.
-                ("name", Value::String(module.display_name())),
-                ("exports", Value::Map(exports)),
-                (
-                    "names",
-                    Value::Vector(Arc::new(
-                        module.exports.iter().cloned().map(Value::String).collect(),
-                    )),
-                ),
-                (
-                    "function-names",
-                    Value::Vector(Arc::new(
-                        module
-                            .exports
-                            .iter()
-                            .filter(|name| module.env.get_fn_owned(name).is_some())
-                            .cloned()
-                            .map(Value::String)
-                            .collect(),
-                    )),
-                ),
-                ("env", state.retain_env(&module.env)),
-            ]))
+            let spec = crate::module::parse_require_spec(&crate::macros::value_to_sexp(&args[2])?)?;
+            let mut scope = env
+                .module_scope()
+                .map(|scope| (*scope).clone())
+                .unwrap_or_default();
+            crate::special::module_forms::install_require_spec(&spec, &mut scope, &env, engine)?;
+            env.set_module_scope(scope);
+            Ok(Value::Nil)
         }
-        // R-MOD-13 v1: the meta face's module header — the SAME
-        // declarative parse and install the AST and VM faces run
-        // (parse_header_clauses + install_require_spec +
-        // install_prelude_mask), so a v1 header's requires, shadow and
-        // prelude mask land in the module env before the body runs, and
-        // the header's export surface rides back to the register. The
-        // module is marked defining across the install (ADR-083 决议 1),
-        // and a failed install ends the definition so a retry starts
-        // clean — the same discipline do_module_v1 applies.
+        // R-MOD-13 v1 / ADR-098 决定 1-3: the meta face's module header —
+        // the SAME `open_module` the AST and VM faces run, so the module
+        // env hangs under the prelude tier (never the submitting scope),
+        // the header's requires/shadow/prelude/reexports install before
+        // the body, and the export surface rides back for the register.
+        // The caller's env handle is part of the mechanism shape and is
+        // deliberately unused: a module never inherits it.
         "install-scope" => {
             arity(args, 4)?;
             let name = module_name(string(&args[2])?)?;
@@ -2030,45 +2010,12 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                 datums.push(crate::macros::value_to_sexp(value)?);
             }
             let header = crate::module::parse_header_clauses(&datums)?;
-            engine.begin_module_definition(&name)?;
-            let mut scope = crate::module::ModuleScope {
-                module: Some(name.join(".")),
-                ..Default::default()
-            };
-            let mut reexported: Vec<String> = Vec::new();
-            if let Err(error) = (|| -> Result<(), EvalError> {
-                for spec in &header.requires {
-                    crate::special::module_forms::install_require_spec(
-                        spec, &mut scope, &env, engine,
-                    )?;
-                }
-                scope.shadow.extend(header.shadow.iter().cloned());
-                crate::special::module_forms::install_prelude_mask(&header, &mut scope, engine)?;
-                // ADR-087 R-MOD-13: the header's reexports install into the
-                // module env BEFORE the body and join the export surface —
-                // the same order and union do_module_v1 applies, so the
-                // meta face's v1 header never marks a partially-supported
-                // grammar.
-                for reexport in &header.reexports {
-                    reexported.extend(crate::special::module_forms::install_reexport(
-                        &env, reexport, engine,
-                    )?);
-                }
-                env.set_module_scope(scope);
-                Ok(())
-            })() {
-                engine.end_module_definition(&name);
-                return Err(error);
-            }
-            let mut exports = header.exports.clone();
-            for name in reexported {
-                if !exports.contains(&name) {
-                    exports.push(name);
-                }
-            }
-            Ok(Value::Vector(Arc::new(
-                exports.into_iter().map(Value::String).collect(),
-            )))
+            let (module_env, exports) =
+                crate::special::module_forms::open_module(engine, &name, &header)?;
+            Ok(Value::Vector(Arc::new(vector![
+                state.retain_env(&module_env),
+                Value::Vector(Arc::new(exports.into_iter().map(Value::String).collect())),
+            ])))
         }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter module operation",
@@ -2474,6 +2421,10 @@ impl EvalEngine for RootEngine<'_> {
         self.underlying.assemble_root_io_handler(op)
     }
 
+    fn ensure_host_stream_class(&self) -> Result<Option<Value>, EvalError> {
+        self.underlying.ensure_host_stream_class()
+    }
+
     fn compiler_env(&self) -> Option<Gc<Env>> {
         self.underlying.compiler_env()
     }
@@ -2497,6 +2448,10 @@ impl EvalEngine for MetaEngine<'_> {
 
     fn assemble_root_io_handler(&self, op: &Value) -> Result<Option<Value>, EvalError> {
         self.underlying.assemble_root_io_handler(op)
+    }
+
+    fn ensure_host_stream_class(&self) -> Result<Option<Value>, EvalError> {
+        self.underlying.ensure_host_stream_class()
     }
 
     fn compiler_env(&self) -> Option<Gc<Env>> {

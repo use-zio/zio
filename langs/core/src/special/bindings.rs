@@ -4,7 +4,7 @@ use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::patterns::{
-    compose_body, dispatcher_function, expand_fn_params, is_clause_list,
+    compose_body, dispatcher_function, is_branch_form, parse_param_table,
 };
 use crate::special::{FormDoc, TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
@@ -40,81 +40,19 @@ pub fn do_def(
     Ok(TailResult::Value(val))
 }
 
-// ── defn ──────────────────────────────────────────────────────────
-
-pub fn do_defn(
-    args: &[Sexp],
-    doc: &FormDoc,
-    env: &Gc<Env>,
-    _engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    let name = match &args.first() {
-        Some(Sexp::Symbol(s, _)) => s.clone(),
-        Some(other) => {
-            return Err(EvalError::invalid_form(format!(
-                "defn requires a symbol, got {}",
-                other.kind()
-            )));
-        }
-        None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
-    };
-    // ADR-087 定义处卫生: a lane key is never a bindable name — refused
-    // before any install, same contract as the VM's DefineFn guard.
-    crate::hygiene::check_defsite_binder(&name, None)?;
-    // R-MOD-13 遮蔽登记: the unified user-definition gate — a module
-    // top-level defn over an unshadowed import is refused before the
-    // install (both the dispatcher and single-arity branches share it).
-    env.check_definition_shadow(&name)?;
-    if args.len() >= 2 && is_clause_list(&args[1]) {
-        let fn_val = dispatcher_function(&args[1..], env)?;
-        crate::doc::set_value_documentation(&fn_val, doc.clone());
-        env.set_fn(name, fn_val.clone());
-        return Ok(TailResult::Value(fn_val));
-    }
-    if args.len() < 3 {
-        return Err(EvalError::wrong_arg_count_min(3, args.len()));
-    }
-    let parsed = expand_fn_params(&args[1])?;
-    let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
-    let fn_val = Value::Function(Gc::new(Function {
-        params: parsed.params,
-        rest_param: parsed.rest_param,
-        body,
-        env: env.clone(),
-        compiled: None,
-        doc: Default::default(),
-    }));
-    crate::doc::set_value_documentation(&fn_val, doc.clone());
-    env.set_fn(name, fn_val.clone());
-    Ok(TailResult::Value(fn_val))
-}
-
 // ── fn ────────────────────────────────────────────────────────────
 
 pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
     if args.is_empty() {
-        return Err(EvalError::invalid_form("fn requires at least params"));
+        return Err(EvalError::invalid_form("fn requires a parameter table"));
     }
-    // Multi-arity clauses: `(fn ([x] …) ([x y] …))`. Every argument is a
-    // clause; `(fn ([x] A))` is a one-clause multi-arity function.
-    if is_clause_list(&args[0]) {
+    // Multi-branch form (ADR-097 决定 1): the parameter position's first
+    // item is itself a paren table, so every argument is one branch.
+    if is_branch_form(&args[0]) {
         return dispatcher_function(args, env).map(TailResult::Value);
     }
-    // ADR-044 L1 增补注: a paren list with a symbol head is the CL
-    // lambda-list shape (&optional/&rest/&key) — the same dispatch defun
-    // uses. Plain symbol lists desugar to the same positional params they
-    // had before; `&optional`/`&rest`/`&key` now work instead of binding
-    // literal names.
-    let parsed = match &args[0] {
-        Sexp::List(..) => crate::special::patterns::expand_lambda_list(&args[0])?,
-        _ => expand_fn_params(&args[0])?,
-    };
-    let body_forms: Vec<Sexp> = if args.len() == 1 {
-        // (fn []) with no body is allowed, body is nil
-        Vec::new()
-    } else {
-        args[1..].to_vec()
-    };
+    let parsed = parse_param_table(&args[0], false)?;
+    let body_forms: Vec<Sexp> = args[1..].to_vec();
     let body = compose_body(&parsed.wrap, body_forms)?;
     Ok(TailResult::Value(Value::Function(Gc::new(Function {
         params: parsed.params,
@@ -254,10 +192,11 @@ pub fn do_defsyntax(
 
 // ── defun (ADR-044 Lisp-2) ────────────────────────────────────────
 
-/// `(defun name [params] body…)` — binds the function namespace. The
-/// vector, multi-arity, and CL lambda-list forms share the parameter
-/// expansion machinery. `defn` is its permanent spelling alias. Read a
-/// named function with `#'name` / `(function name)`.
+/// `(defun name (params) body…)` — binds the function namespace. The
+/// parameter position is a parenthesized table (ADR-096 决定 3); when its
+/// first item is itself a paren table the form is the multi-branch shape
+/// and every sibling form after the name is one branch (ADR-097 A1).
+/// Read a named function with `#'name` / `(function name)`.
 pub fn do_defun(
     args: &[Sexp],
     doc: &FormDoc,
@@ -279,7 +218,7 @@ pub fn do_defun(
     crate::hygiene::check_defsite_binder(&name, None)?;
     // R-MOD-13 遮蔽登记: the unified user-definition gate.
     env.check_definition_shadow(&name)?;
-    if args.len() >= 2 && is_clause_list(&args[1]) {
+    if args.len() >= 2 && is_branch_form(&args[1]) {
         let fn_val = dispatcher_function(&args[1..], env)?;
         // ADR-080: the attached doc lifts onto the function value.
         crate::doc::set_value_documentation(&fn_val, doc.clone());
@@ -289,13 +228,7 @@ pub fn do_defun(
     if args.len() < 3 {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
-    // ADR-044 B3: a paren single lambda-list is CL syntax (&optional /
-    // &rest / &key); a vector is the zio shape. Both desugar into the
-    // same FnParams machinery.
-    let parsed = match &args[1] {
-        Sexp::List(..) => crate::special::patterns::expand_lambda_list(&args[1])?,
-        _ => expand_fn_params(&args[1])?,
-    };
+    let parsed = parse_param_table(&args[1], false)?;
     let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
     let fn_val = Value::Function(Gc::new(Function {
         params: parsed.params,
@@ -314,7 +247,7 @@ pub fn do_defun(
 // ── function (ADR-044) ────────────────────────────────────────────
 
 /// `(function x)` / `#'x` reads only the function namespace. Function-valued
-/// variables remain in the value namespace and require explicit `funcall`.
+/// variables remain in the value namespace and require explicit `call`.
 pub fn do_function(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -377,11 +310,8 @@ pub fn do_function(
         }
         Some(expr @ Sexp::List(list, _)) => {
             // Only an anonymous function form is a function expression;
-            // anything else would silently compile as a call. `lambda` is
-            // the CL-style alias of `fn` (ADR-044 L1 增补注) and reads the
-            // same way here.
-            if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == "fn" || head == "lambda")
-            {
+            // anything else would silently compile as a call.
+            if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == "fn") {
                 crate::eval::eval_in_env(expr, engine, env).map(TailResult::Value)
             } else {
                 // ADR-087 D6: #'(. obj … member) — the bound-method face.
@@ -405,7 +335,7 @@ pub fn do_function(
             }
         }
         Some(other) => Err(EvalError::invalid_form(format!(
-            "function requires a symbol or a lambda expression, got {}",
+            "function requires a symbol or a (fn …) expression, got {}",
             other.kind()
         ))),
         None => Err(EvalError::wrong_arg_count_min(1, args.len())),
@@ -471,23 +401,15 @@ fn do_flet_labels(
         // ADR-087 定义处卫生: a lane key is never a bindable name — the
         // flet/labels scope must never shadow a defsite lane key.
         crate::hygiene::check_defsite_binder(&name, None)?;
-        // ADR-044 L1 增补注: the same three-state param dispatch as defun —
-        // clause list → multi-arity dispatcher, paren list → CL
-        // lambda-list (&optional/&rest/&key), vector → the fn machinery.
-        // Previously vector-only; the paren lambda-list belongs to every
-        // named-binding form, not just defun.
-        let fn_val = if is_clause_list(&forms[1]) {
-            // labels: the dispatcher captures the labels scope, so clause
-            // bodies self/mutually recurse through the slots at call time;
-            // flet: captures the outer scope (CL isolation). Same split as
-            // the single-arity closures below.
-            let clauses: Vec<Sexp> = forms.iter().skip(1).cloned().collect();
-            dispatcher_function(&clauses, &closure_env)?
+        // ADR-097 决定 3: a spec is `(name param-table body…)`; when the
+        // parameter position's first item is itself a paren table, the
+        // spec is the multi-branch shape and its following forms are the
+        // additional branches (each branch carries its own body).
+        let fn_val = if is_branch_form(&forms[1]) {
+            let branches: Vec<Sexp> = forms.iter().skip(1).cloned().collect();
+            dispatcher_function(&branches, &closure_env)?
         } else {
-            let parsed = match &forms[1] {
-                Sexp::List(..) => crate::special::patterns::expand_lambda_list(&forms[1])?,
-                _ => expand_fn_params(&forms[1])?,
-            };
+            let parsed = parse_param_table(&forms[1], false)?;
             let body = compose_body(&parsed.wrap, forms.iter().skip(2).cloned().collect())?;
             Value::Function(Gc::new(Function {
                 params: parsed.params,

@@ -89,7 +89,7 @@ fn log_of(value: &Value) -> Vec<String> {
 /// combination order is captured as data, not inferred from the result.
 const LOG: &str = "\
 (def log (make-cell []))
-(defn note [x] (cell-set! log (vector-conj (cell-get log) x)))\n";
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))\n";
 
 // ── 辨别实验：改变两个实参的类组合，采集真实方法次序 ─────────────
 
@@ -108,10 +108,10 @@ fn two_argument_combinations_collect_the_real_method_order() {
 (defmethod pick ((s Shape) (f Solid)) :shape-solid)
 (defmethod pick ((s Circle) (f Solid)) :circle-solid)
 
-(defn sh [] (make-instance 'Shape))
-(defn ci [] (make-instance 'Circle))
-(defn fi [] (make-instance 'Fill))
-(defn so [] (make-instance 'Solid))
+(defun sh () (make-instance 'Shape))
+(defun ci () (make-instance 'Circle))
+(defun fi () (make-instance 'Fill))
+(defun so () (make-instance 'Solid))
 
 [(pick (ci) (so)) (pick (ci) (fi)) (pick (sh) (so)) (pick (sh) (fi))]"
     ));
@@ -268,8 +268,8 @@ fn around_wraps_the_whole_body_and_can_skip_it() {
 (defclass Circle (Shape) ())
 
 (defgeneric paint (x))
-(defmethod paint :around ((x Shape)) (note :around-shape-enter) (let [v (call-next-method)] (note :around-shape-exit) v))
-(defmethod paint :around ((x Circle)) (note :around-circle-enter) (let [v (call-next-method)] (note :around-circle-exit) v))
+(defmethod paint :around ((x Shape)) (note :around-shape-enter) (let ((v (call-next-method))) (note :around-shape-exit) v))
+(defmethod paint :around ((x Circle)) (note :around-circle-enter) (let ((v (call-next-method))) (note :around-circle-exit) v))
 (defmethod paint ((x Shape)) (note :primary-shape) :base)
 (defmethod paint ((x Circle)) (note :primary-circle) :circle)
 
@@ -842,7 +842,7 @@ fn a_slot_write_is_visible_through_every_alias() {
          (def alias c)\n\
          (def via-closure (fn () (slot-value c :x)))\n\
          (set-slot! c :x 42)\n\
-         [(slot-value c :x) (slot-value alias :x) (funcall via-closure)\n\
+         [(slot-value c :x) (slot-value alias :x) (call via-closure)\n\
           (eq? c alias) (eq? c (make-instance 'C))]");
     let Value::Vector(items) = &v else {
         panic!("expected the observation vector, got {v:?}");
