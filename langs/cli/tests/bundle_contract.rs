@@ -179,9 +179,7 @@ fn browser_bundle_runs_through_the_wasm_engine() {
     // call the page makes.
     let wasm_dir = workspace_root().join("apps/site/public/wasm");
     if !wasm_dir.join("zio.js").is_file() || !wasm_dir.join("zio.wasm").is_file() {
-        eprintln!(
-            "skipping browser bundle contract: wasm engine not built (run just build-wasm)"
-        );
+        eprintln!("skipping browser bundle contract: wasm engine not built (run just build-wasm)");
         return;
     }
     let harness = Command::new("node")
