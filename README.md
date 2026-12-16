@@ -49,9 +49,9 @@ cargo run -p zio-lang -- hello.zio
 ## 组成与边界
 
 - `langs/`：语言、编译器、运行时与工具链。
-- `libs/`：内置包——std（持久集合/datalog/protocol/entity/pipeline）、numa（数值/向量/张量）、rill（CLI 解析）与 interop（JS 互操作包装）；只收领域中立词汇，领域包归各自仓库。
-- `contribs/`：可信宿主、外部引擎、传输、编辑器、npm 打包适配（`contribs/node/`）与发行打包适配（`contribs/packaging/`：Homebrew、Guix、pacman、nfpm）。
-- `apps/`：语言站点和应用消费者。
+- `libs/`：内置包——std（持久集合/datalog/protocol/entity/pipeline）、numa（数值/向量/张量）、rill（CLI 解析）、interop（JS 互操作包装）、zio（io/http/proc/shape 基础库）、pkg（包清单）、plugins（工作进程协议）；只收领域中立词汇，领域包归各自仓库。完整归属见[仓库结构与模块归属](docs/design/repository-structure.org)。
+- `contribs/`：可信宿主、外部引擎、传输、绑定与适配——`native/{host,js,py,proc,c-embed}`、`language-server`、`python`、`tensor`、`platforms/esp32`（平台目标探测）、`editors`、`tree-sitter-zio`、npm 打包适配（`contribs/node/`）与发行打包适配（`contribs/packaging/`：Homebrew、Guix、pacman、nfpm）。完整清单见[仓库结构与模块归属](docs/design/repository-structure.org)。
+- `apps/`：站点（`site/`）、Zio 应用宿主（`server/`）与自举 LSP 源码（`lsp/main.zio`）。
 
 GC、数值、IO、Trace 等机制通过明确合同组合；Zio 自身承担越来越多的前端、库和策略。模块化不要求活动堆热切换 GC，也不要求全部值装箱或全部机制用同一种实现语言。
 

@@ -192,10 +192,10 @@ Integer (i64)  ⊂  BigInt (任意精度整数)  ⊂  Rational (精确有理数)
 Error: type error: expected exact integer; bigint arithmetic does not mix with floats, got float
 #+END_SRC
 
-** 1.3.3 整数商与 JSON 有理数（已采纳目标，ADR-087 决定 3；未落地）
+** 1.3.3 整数商与 JSON 有理数（ADR-087 决定 3）
 
-- =(quot a b)=：截断整数商（向零截断，与 =rem= 配对满足 =(+ (* (quot a b) b) (rem a b)) = a=），尚未落地。
-- =json-stringify= 对 =Rational= 的规范处理与 =json-parse :key-fn= 同步尚未落地。
+- =(quot a b)=：截断整数商（向零截断，与 =rem= 配对满足 =(+ (* (quot a b) b) (rem a b)) = a=）。
+- =json-stringify= 对 =Rational= 按 ADR-087 决定 3 编码为标签对象并可精确读回（equality_v1_contract.rs）；=json-parse :key-fn= 尚未落地。
 
 * 1.4 持久化不可变集合
 

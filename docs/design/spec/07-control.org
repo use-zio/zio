@@ -18,7 +18,7 @@
 - 正文：=(do form …)= 顺序求值各 form，返回最后一个的值；=(do)= 返回
   nil。循环体等多表达式位置用 =do= 打包。*=begin=/*=progn= *不存在*：
   实测 =(begin 1 2)= → =symbol not found: begin=，序列形式只有 =do=。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/control.rs:52-59（do_do）；langs/core/src/special/mod.rs:65-128（注册表无 begin）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -31,7 +31,7 @@
   无条件子句）在 [[04-evaluation.org][R-EVAL-02/03]] 定义，本章不重复。
   控制流面补充：=if= 缺 else 且条件为假时*继续顺序执行*（不提前退出）；
   =cond= 无命中返回 nil，不报错。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/control.rs:11-48（do_if）、:113-146（do_cond）
 - 合同测试：04 章用例覆盖
 - 验证用例：待补用例
@@ -45,7 +45,7 @@
   nil。这是特殊形式语义，与 core.zio 中同名*函数*绑定（非短路）不同
   ——头位 =and=/=or= 永远走特殊形式（[[04-evaluation.org][R-EVAL-01]]
   分发先于函数查找）。最后操作数是尾位置（R-EVAL-09）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/control.rs:63-86（do_and）、:88-109（do_or）
 - 合同测试：04 章用例覆盖
 - 验证用例：待补用例
@@ -61,7 +61,7 @@
   定义，本章不重复。控制流面补充：=recur= 是*唯一的*循环重启记法；
   循环无内置 break/continue，提前退出靠 =if= 分支收尾、escape 续体
   （VM 面 =call-cc=）或抛条件。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/letloop.rs:130-177（do_loop）、:179-196（do_recur）
 - 合同测试：04 章用例 + let_loop_tail_contract.rs 覆盖
 - 验证用例：待补用例
@@ -101,7 +101,7 @@
   严格 Lisp-2 下头位不接受帧层值绑定）。同理，=handle= 子句的 =resume=
   是协议提供的*函数值*（值命名空间），调用它须用 =call=
   （=(call resume …)=）——与 CL 的 handler 续延同一纪律。当前 S1/S2 另提供普通函数 =(resume k val)=，其定界投递为单值。
-- 适用：core 0.7.x（现状）
+- 适用：core / 全 profile；Edition 1（现状）
 - 实现锚点：langs/core/src/special/mod.rs:130-146（AST 面拒绝）；langs/core/src/vm/convert.rs:582/606-607/616-621（编译面）；langs/core/src/vm/engine.rs:1315（CallCC）、:1538（Perform）、:2004-2025（DynamicWind/End）
 - 合同测试：langs/core/tests/continuation_contract.rs::ast_surface_rejects_callcc_with_a_typed_error
 - 验证用例：待补用例
@@ -121,7 +121,7 @@
   unwind-protect cleanup 共用 =WithCleanupError= 折叠，restart transfer
   的 cause 保留原始 condition。编译器不合并两栈帧。错误路径行为见
   [[11-errors.org][R-ERR-07]]，本章不重复。
-- 适用：core 0.7.x（现状）
+- 适用：core / 全 profile；Edition 1（现状）
 - 实现锚点：langs/core/src/vm/engine.rs（VmDynamicState unwind、run_cleanup_fns、combine_cleanup_failure）
 - 合同测试：dynamic_wind_contract.rs（18 条，含五行逃逸义务矩阵）；condition_restart_contract.rs row5/row6；termination_priority_contract.rs
 - 验证用例：uncaught 内外层 after 顺序、handler rethrow、try catch 顺序、after 内预算耗尽、restart 与 unwind-protect 双报同形
@@ -138,13 +138,13 @@
   （VM 面 escape；以 =call= 调用续体是控制转移，见
   [[05-callables.org][R-CALL-03]]）。=unwind-protect= 保证③④路径上
   的清理（R-ERR-07）。不存在 return/throw 特殊形式。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/condition.rs:82-103（signal-condition!/error!）；langs/core/src/special/mod.rs:65-128（注册表无 return/throw）
 - 合同测试：condition_restart_contract.rs
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-050]]（多值不改变返回边界）
 
-*** R-CTRL-08 v1.0 统一控制流内核与可配置 Extent 帧（ADR-087 合同及其修订）
+*** R-CTRL-08 统一控制流内核与可配置 Extent 帧（ADR-087 合同及其修订）
 
 - 级别：必须。[[../adrs.org][ADR-087]] 决定 2 中的 Extent、Fluid 和宏化方向继续适用；效应文法、恢复、清理及 Extent 双轴表面以 R-CTRL-09 与 [[../adrs.org::#adr-088][ADR-088]] 为准。
 - 正文：VM 动态帧（=DynFrame=）收敛为 3 种正交原语：①*=EffectHandler=*
@@ -158,7 +158,7 @@
   迁入 =core.zio= 字节码以消除 S1 原生回调阻断。=try=/=catch=/=finally=、
   =with-handlers=、=restart-case=、=unwind-protect=、=block=/=return-from=、
   =generator=/=yield=、=await= 全部由宏与普通函数构建。
-- 适用：core 1.0（判词；0.7.x 现状见 R-CTRL-05..07）
+- 适用：core / 全 profile；Edition 1（判词；现行条款见 R-CTRL-05..07）
 - 实现锚点：待落地（langs/core/src/vm/engine.rs、assets/compiler/compiler.zio、assets/std/core.zio）
 - 合同测试：待补合同（effect_kernel_v1_contract.rs + extent_policy_contract.rs + control_macros_contract.rs）
 - 相关决定：[[../adrs.org][ADR-087]]（决定 2）；[[../adrs.org][ADR-063]]；[[../adrs.org][ADR-043]]
@@ -168,7 +168,7 @@
 :CUSTOM_ID: r-ctrl-09
 :END:
 
-- 级别：必须（[[file:../adrs.org::#adr-088][ADR-088]] 已采纳的目标合同）。现行标签化形式与运行示例见 [[file:../../book/03-control-effects-errors.org][手册第 3 章]]。
+- 级别：必须（[[file:../adrs.org::#adr-088][ADR-088]] 已采纳合同）。现行标签化形式与运行示例见 [[file:../../book/03-control-effects-errors.org][手册第 3 章]]。
 - =(handler clause...)= 依源序在构造处求值操作选择器一次。安装 =(with-handler h thunk)= 时初始化独立 =&state=，再执行 thunk。主体首位的 =(handle body clause...)= 具有同一求值顺序。操作参数接受纯 CL 括号与向量形式，空列表原始语法节点有别于字面 =nil=，参数表不混入续体修饰标记。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（参数 =initform= 中不可见），取一等续体句柄用 =#'resume=；需要显式单次线性契约时用子句头 =(&once op-expr params form+)=。元子句为 =&result=、=&else=、=&shallow=、=&state=。
 - 状态只在子句词法范围可见，初值用构造点词法环境且互不可见。=set!= 按卫生绑定身份解析。状态闭包在同源恢复分支引用对应状态槽，离开该分支沿用自己的词法捕获。子句对自身状态槽的修改留在当前激活槽中，每次恢复从中分叉独立分支槽，逃逸 =#'resume= 捕获逃逸时刻状态种子；普通可变词法槽跨恢复共享。
 - 操作身份类别为关键字、符号、词法标签及合法 ZOS 实例。类仅作选择器，实例首参须单参且继承 =Effect=。内层 Prompt 优先；同层实例按 CPL 判定匹配后取书写最前者，未命中再用本层 =&else=，其形参接收原 op 与 payload 列表。条件及重启见 [[file:11-errors.org::#r-err-09][R-ERR-09]]。

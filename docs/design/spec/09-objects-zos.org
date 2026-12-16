@@ -28,7 +28,7 @@
   =(defclass name …)= 本身在环境里把名字绑到类对象（实测裸类名
   =A= 回显 =#<A>=）。类重定义（同名再 =defclass=）对既有实例的
   生效时点的迁移机制已裁决（见 R-ZOS-06 与 ADR-068）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/zos_forms.rs:15-140（do_defclass：3 参、槽解析、占位超类、C3）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -42,13 +42,13 @@
   号，与值交替出现。=(slot-value instance slot)= 读槽，slot 用
   keyword 或符号。实测 =(defclass Point () ((x) (y)))= →
   =(make-instance Point :x 1 :y 2)= → =(slot-value p :x)= → =1=。
-  *具名对象构造读法*（[[../adrs.org::#adr-097][ADR-097]] 目标合同）：
+  *具名对象构造读法*（[[../adrs.org::#adr-097][ADR-097]]）：
   =#{Class :k v}= 与 =(make-instance Class :k v …)= 等义（实参从左至右各
   求值一次），并遵守类的初始化与权限协议（未绑定槽、只读槽、类级权限与
   普通构造一致）；但*只在构造语法检查阶段*拒绝重复键、空对象、奇数个元素与
   非 keyword 键；**普通 =make-instance= 调用不受此约束**——同一 initarg
   重复出现仍是后者覆盖前者（R-ZOS-08）。
-- 适用：core（ADR-097 目标合同；切换前为现行合同）
+- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
 - 实现锚点：langs/core/src/builtins/zos_access.rs（make_instance_fn、slot_value_fn：138-160 区段；注册 :377-441）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -88,7 +88,7 @@
   类别 =type-error=，消息给出 =defgeneric= 指引）。**内建／宿主泛型函数
   的扩展点默认关闭**——将来若引入内建泛型函数，其扩展点必须逐个显式
   开放（白名单式）。
-- 适用：core 0.8.x
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/zos_forms.rs（do_defgeneric 值槽；do_defmethod qualifier 解析与目标解析）、langs/core/src/zos/gf.rs（resolve_method_target、add_method 清派发缓存、歧义检测）、langs/core/src/error.rs（GenericFunctionNotFound／NotAGenericFunction）
 - 合同测试：amop_contract.rs（六条三面：跨模块扩展可见／缓存失效／在途固定／歧义／目标解析两形态／内建扩展点预留）
 - 验证用例：待补用例
@@ -112,7 +112,7 @@
   泛型侧反射读到的**方法集是全局的**：=generic-function-methods= 列出
   该泛型函数当前的全部方法，包括别的模块追加的（[[../adrs.org][ADR-081]]
   决定 3 的可见性条款）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/zos_access.rs:370-375（value_to_class_ref 只收 Object）、:46-58（class-of doc）、:83-93（CPL doc 的 find-class 错误示例）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -131,7 +131,7 @@
   的共享槽允许首次绑定一次）之后拒绝 =set-slot!= 与构造覆写，报类型化
   =read-only= 错误（可按 =type-error= 捕获）。
   =setf= 泛化位置与 =with-slots= 仍不存在；不得把「当前只读」写进依赖它的程序。
-- 适用：core 0.8.x
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/zos_access.rs（set_slot_fn 注册与 make-instance 的共享槽守门）；langs/core/src/zos/class.rs（write_instance_slot / readonly_slot_error / read_instance_slot 的作用域分派）
 - 合同测试：langs/core/tests/zos_contract.rs（set_slot_*、readonly_*、class_scope_*）；langs/core/tests/update_class_contract.rs（三面一致性）
 - 验证用例：待补用例
@@ -157,7 +157,7 @@
   版本，被触达后升级。
   =(defclass name …)= 对**已存在**的类名是*无迁移*的重定义：兼容的
   diff 直接提交，不兼容的 diff 报错并指向 =update-class=。
-- 适用：core 0.8.x
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/zos/class.rs（diff／提交／迁移／版本钉）、langs/core/src/zos/object.rs（ClassIdentity／ClassVersion／MigrationPlan）、langs/core/src/special/zos_forms.rs（do_defclass／do_update_class）、langs/core/src/zos/apply.rs（分派触达与版本钉）
 - 合同测试：update_class_contract.rs（10 条三面：不兼容回滚／惰性升级／迁移函数入参／迁移失败形态／在途固定／提交可见／类型变更需迁移／名字在作用域内外同指一个逻辑类）；zos_contract.rs（提交后实例升级、观察后按提交版本分派、元数据反映提交版本）
 - 验证用例：待补用例
@@ -177,7 +177,7 @@
   不到泛型函数 → 类型化错误，并区分「不存在」与「存在但不是泛型
   函数」两种形态（后者给指引）。**内建/宿主泛型函数的扩展点默认关闭**
   ——将来若引入内建泛型函数，其可扩展清单必须逐个显式开放。
-- 适用：core 0.8.x
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/zos_forms.rs（do_defmethod 的目标解析与 add_method 调用）；langs/core/src/zos/gf.rs（add_method 追加并清缓存、dispatch 快照与歧义拒绝）
 - 合同测试：amop_contract.rs（六条三面：跨模块扩展 / 缓存失效 / 在途固定 / 歧义 / 目标解析两形态 / 内建扩展点预留）
 - 验证用例：待补用例
@@ -188,9 +188,9 @@
 - 级别：必须（基线已落地 [[../adrs.org][ADR-085]]；决定 1、2、7、9 已由 [[../adrs.org::#adr-093][ADR-093]] 修订，只读写入与 =:init= 惰性跳过由 [[../adrs.org::#adr-089][ADR-089]] 补齐）
 - 正文：*类型判定入口唯一*——判断「值是否属于某类型」只有两个合法
   入口：①类身份 + 继承链（is-a：值所属类等于目标类，或其 C3 继承链
-  含目标类）；②行为协议（=defprotocol= / =satisfies?=——0.8.x Tier1 基线未引入，M1 起随 R-ZOS-11 / ADR-093 正式启用，不得与 =is-a= 混用）。
-  *动态基底与渐进演进*：0.8.x 基线为纯动态类型，无静态返回类型，条件表达式
-  的分支类型在无声明约束时仍允许返回不同类的值；M1–M4 起通过 R-ZOS-11（ADR-093）
+  含目标类）；②行为协议（=defprotocol= / =satisfies?=——当前基线未引入，随 R-ZOS-11 / ADR-093 正式启用，不得与 =is-a= 混用）。
+  *动态基底与渐进演进*：当前基线为纯动态类型，无静态返回类型，条件表达式
+  的分支类型在无声明约束时仍允许返回不同类的值；后续通过 R-ZOS-11（ADR-093）
   叠加零语法侵入的一等类型代数、可选渐进静态检查与编译器特化（默认 =typecheck :off=，动态基底不变）。*槽协议
   五态*：不存在 → 读报类型化错误 =slot not found=；**存在未绑定** →
   读得 =UninitializedBinding{name, definition_site}=（与
@@ -198,7 +198,7 @@
   nil → 正常读出；只读 → 读正常、写报类型化错误（=set-slot!= 已随 R-ZOS-10 落地兑现）；被拒 → 读报类型化错误（载体未达，随槽级授权设施兑现）。
   *initform / :init 与 initarg / :arg*：实例槽默认式在**实例创建时**求值（不在定义
   时），求值失败 → 构造原子失败，不留半初始化实例；同一 initarg 重复出现 → 后者覆盖前者；initarg 指向不存在的槽 → 类型化错误。按 R-ZOS-10（ADR-089），显式传入匹配 =:arg= 时跳过 =:init= 不求值（消除无谓副作用），=:scope :class= 类共享槽的 =:init= 在类完成时仅求值一次且失败原子回滚。*「重复键拒绝」不改变本规则*：它只在 =#{Class :k v}= 构造语法的检查阶段适用（R-ZOS-02、ADR-097），普通 =make-instance= 调用仍是后者覆盖前者。
-- 适用：core 0.8.x
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/zos/object.rs（SlotDefinition 的未绑定表示与契约注释）；langs/core/src/builtins/zos_access.rs（slot_value_fn 的未绑定读法）；langs/core/src/special/zos_forms.rs（do_defclass 解析 initform、make_instance 求值与覆盖次序）
 - 合同测试：待补合同（新建 type_hierarchy_contract.rs 七条）
 - 验证用例：待补用例
@@ -215,7 +215,7 @@
   =sizeof(Value)=。读取经 =(documentation x)=（描述面另给结构化字段），
   写入经 =(set-documentation x doc)=。归附规则见
   [[00-conventions.org][00 章注释归附制]]。
-- 适用：core 0.8.x
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/zos/gf.rs（GenericFunction.doc / Method.doc）、langs/core/src/zos/object.rs（Class.doc / SlotDefinition.doc）、langs/core/src/module.rs（Module.doc）
 - 合同测试：langs/core/tests/docstring_contract.rs（defclass 的类 doc 与槽 doc；defgeneric 的通用合同与 defmethod 的方法限制）
 - 验证用例：待补用例
@@ -288,7 +288,7 @@
   （如 =IOStream=、=TCPSocket=、=HTTPRequest=）；书写细则见
   [[01-notation.org::*书写风格约定][01 章「书写风格约定」]]（R-NOTA-16），
   决定依据见 [[../adrs.org::#adr-089][ADR-089]] 决定 4。
-- 适用：core（ADR-089 目标合同）
+- 适用：core / 全 profile；Edition 1（ADR-089）
 - 实现锚点：精简槽语法与 =set-slot!= 基线已落地（langs/core/src/zos/object.rs 的 SlotScope／Class::shared／ObjectHeader.identity+persistent_id、langs/core/src/zos/class.rs 的 read/write_instance_slot、seed_shared_slots、diff_slots 的 Rescoped 守门与 bind_slot_accessors、langs/core/src/value.rs 的 O(1) 共享克隆与唯一身份、langs/core/src/image/{mod,restore}.rs 的身份 intern 与有效视图编码、langs/core/src/special/zos_forms.rs 的槽选项解析、langs/core/src/builtins/zos_access.rs 的 make_instance_fn／set_slot_fn、langs/core/assets/interpreter/evaluator.zio 的 zi-e-slot）；AMOP 协议族、元类与 Layer 装配仍待落地（langs/core/assets/compiler/compiler.zio 无需改动——类指令直接携带定义 form）
 - 合同测试：langs/core/tests/zos_contract.rs（精简槽语法、五态、共享槽、readonly/required）；langs/core/tests/update_class_contract.rs（共享槽迁移与三面一致性）；langs/core/tests/image_contract.rs（实例身份、别名与还原）；langs/core/tests/face_support.rs（三面对象按可观测状态比对）；AMOP/Layer 合同待补（zos_amop_layer_contract.rs）
 - 验证用例：待补用例
@@ -311,7 +311,7 @@
   =(the T expr)= 提供渐进静态检查（含 Occurrence Typing、可判定 =:effects= 闭环——
   未写为开放放行、显式闭合对开放调用保守拒绝且扣除仅覆盖静态已知 =handle= 并计入子句/=&result=/浅处理二次外泄，以及绑定类型/类/协议纪元的传递不可变容器 O(1) 类型证人缓存）
   与编译器特化依据（拆箱严格保持 [[03-numbers.org][R-NUM-03]] 溢出类型化错误等价，去虚化消费 R-ZOS-10 完整失效合同）。
-- 适用：core（ADR-093 目标合同，分 Stage 1–3 随 M1–M4 落地）
+- 适用：core / 全 profile；Edition 1（ADR-093，分 Stage 1–3 随 M1–M4 落地）
 - 实现锚点：待落地（langs/core/src/zos/、langs/core/assets/compiler/、contribs/language-server/）
 - 合同测试：待补合同（type_system_contract.rs）
 - 验证用例：待补用例

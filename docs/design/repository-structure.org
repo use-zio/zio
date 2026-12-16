@@ -12,15 +12,16 @@
 |---|---|---|
 | =langs/= | 语言核心 =zio-core=、WASI 运行时 =zio-wasi=、CLI =zio-lang=（bin =zio=）、执行服务 =zio-mcp= | 一等语言仓库代码；可以依赖核心，不得被核心反向依赖 |
 | =libs/= | 随工具链发布的 Zio 包：=std=、=numa=、=rill=、=interop=、=zio=、=pkg=、=plugins= | 运行期经 =require= / =--lib-dir= 装载；不是 cargo 依赖，不得自行授予能力 |
-| =contribs/= | 可信宿主与外语适配：=native/{host,js,py,proc}=、=language-server=、=python=、=tensor=、=platforms/esp32=（平台目标探测）、=editors=、=tree-sitter-zio=、=node=、=packaging= | 承载外语引擎、传输、平台目标探测、编辑器与发行模板；提供机制，不注入语言语义 |
+| =contribs/= | 可信宿主与外语适配：=native/{host,js,py,proc,c-embed}=、=language-server=、=python=、=tensor=、=platforms/esp32=（平台目标探测）、=editors=、=tree-sitter-zio=、=node=、=packaging= | 承载外语引擎、传输、绑定、平台目标探测、编辑器与发行模板；提供机制，不注入语言语义 |
 | =apps/= | =server=（Zio 应用宿主）、=site=（站点及其 Dockerfile/compose/构建与部署脚本）、=lsp/main.zio=（自举 LSP 源码） | 语言仓库自己的消费者与工具实现；不得成为核心的反向依赖 |
 | =tools/= | 构建、打包、验证、基准与项目状态脚本 | 只产出发行物与报告；不进入运行时产物 |
 | =docs/= | =design/=（语义与架构）、=book/=（语法手册）、=plan/=（路线图与证据） | 职责见 [[index.org][设计索引]]；进度只进 =plan/= |
+| =backlog/= | =backlog.md= 管理的可执行任务板（=tasks/=、=archive/=、=config.yml=） | 任务清单与文档修订入口；不替代 =plan/= 的权威证据 |
 | =examples/= | 可运行示例与 =manifest.tsv= | 面向读者的用法示例，不是库的替代实现 |
 | =benchmarks/= | 基准方法与历史记录 | 只存测量合同与结果，不放优化实现 |
 | =registry/= | =packs.zio= 与只读索引占位 | 部署数据；与 [[registry.org][Registry 托管]] 的 /registry 内容一致 |
 | =tests/conformance/= | 跨实现一致性语料 | 语言合同语料，不是某个 crate 的私有测试 |
-| 根文件 | =Cargo.toml=、=Dockerfile.zio=、=justfile=、=DESIGN.md= | =DESIGN.md= 是站点 UI 设计系统锁，不是语言设计文档 |
+| 根文件 | =Cargo.toml=、=Cargo.lock=、=justfile=、=README.md=、=AGENTS.md=、=CHANGELOG.md=、=DESIGN.md=、=Dockerfile.zio=、=skills-lock.json= | =DESIGN.md= 是站点 UI 设计系统锁，不是语言设计文档 |
 
 ** 主体架构与边界
 
@@ -41,6 +42,7 @@ flowchart TB
     js["zio-js"]
     py["zio-py"]
     proc["zio-proc"]
+    embed["zio-c-embed<br/>C 嵌入 SDK (ADR-094)"]
     lspb["zio-lsp bootstrap"]
     pywheel["python wheel"]
     tensor["tensor 后端"]
@@ -77,6 +79,7 @@ flowchart TB
   py --> proc
   lspb --> core
   pywheel --> core
+  embed --> core
   libs -. "require / --lib-dir" .-> core
   packaging -. "装配发行树" .-> cli
 #+END_SRC
@@ -94,6 +97,7 @@ flowchart TB
 | =zio-lang= | =langs/cli= | =zio-core= + 可选 =zio-host=/=zio-js=/=zio-py= | 产品入口：REPL、脚本、启动器 |
 | =zio-mcp= | =langs/mcp= | =zio-core=、=zio-host= | stdio JSON-RPC 执行服务 |
 | =zio-lsp= | =contribs/language-server= | =zio-core= | 自举前的 LSP 参考实现与合同测试 |
+| =zio-c-embed= | =contribs/native/c-embed= | =zio-core= | C 嵌入 SDK（ADR-094）：头文件、静态库与外部 C 宿主示例 |
 | =zio-host= | =contribs/native/host= | =zio-core=、=zio-proc= | 平台与 tensor 机制，按授权面开放 |
 | =zio-js= | =contribs/native/js= | =zio-core= | 嵌入式 JS 引擎绑定 |
 | =zio-py= | =contribs/native/py= | =zio-core=、=zio-proc= | Python sidecar NDJSON 桥 |

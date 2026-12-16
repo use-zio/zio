@@ -13,8 +13,8 @@
 ;; ── nif — numeric if ──────────────────────────────────────────
 
 (println "=== nif macro (number sign check) ===")
-;; quasiquote (`) writes the template directly; ~ evaluates a hole,
-;; ~@ splices a list into the template.
+;; quasiquote (`) writes the template directly; , evaluates a hole,
+;; ,@ splices a list into the template.
 (defmacro nif [expr pos zero neg]
   `(let ((n ,expr))
      (cond

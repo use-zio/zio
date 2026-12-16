@@ -7,7 +7,7 @@
 
 ## Tokens
 
-单源 `groiz/design-system/tokens.css`（三层：--zt-* primitive → 语义 --bg/--text/--border/--accent/--status → 组件 --button/--card/--ph）。全表与规则：zio-eco-docs/docs/design-system/tokens.md。禁止原始色值/字面 font-family（令牌块除外）。
+单源 `apps/groiz/design-system/tokens.css`（三层：--zt-* primitive → 语义 --bg/--text/--border/--accent/--status → 组件 --button/--card/--ph）。全表与规则：`apps/groiz/design-system/design-tokens.md`。禁止原始色值/字面 font-family（令牌块除外）。
 
 ## Themes
 

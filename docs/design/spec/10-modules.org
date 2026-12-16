@@ -1,132 +1,134 @@
 #+TITLE: Zio 语言规范 · 10 模块
-#+DESCRIPTION: module/require/export、导入冲突、限定名、循环依赖、模块路径解析、load 与模块的分工、defpackage 与脚本授权面。
+#+DESCRIPTION: 唯一文件头 module、require/export/reexport、导入冲突、限定名、循环依赖、模块路径解析、load 与模块的分工、defpackage 与脚本授权面。
 #+ORDER: 20
 
 * 本章范围
 
-本章规定模块系统：模块定义（=module=）、导出（=:export= 与 =export=）、
-导入（=require= 的 =:refer=/:as=）、限定名、循环依赖、文件模块的路径
-解析与根序、=load= 与模块的分工、=defpackage= 与包的关系，以及脚本
-授权面的现状缺口。包清单与包身份的内容在 [[../packages.org]] 与
+本章规定模块系统：唯一文件头模块（=module=）、导出与再导出（=export=／=reexport=）、
+导入（=require= 的路径 spec 与 =:as=／=:refer=／=:rename=／=:exclude=）、限定名、
+循环依赖、文件模块的路径解析与根序、=load= 与模块的分工、=defpackage= 与包的关系，
+以及脚本授权面。包清单与包身份的内容在 [[../packages.org]] 与
 [[../adrs.org][ADR-055]]，本章不重复。
 
-术语说明：语言只有 =module=/=require=/=export= 三个记法；=provide=
+术语说明：语言只有 =module=／=require=／=export=／=reexport= 四个记法；=provide=
 （CL 记法）在实现与设计文档中均不存在，本章按实际实现写。
 
-* 代际与历史范围
+* 现行合同范围
 
-本章条款并存两个时代的口径。R-MOD-01..13 多数条款描述现行（0.7.x／开发
-基线）行为；与 v1.0 目标形态冲突的旧拼写或旧形态——包裹式 =module= 头
-（R-MOD-03）、点分模块名 =:a.b= 与旧导入面 =:refer=/:as=
-（R-MOD-01/04/05/06）、=load= 与模块的旧分工（R-MOD-09）、以及重注册的
-旧宽松语义（R-MOD-01）——*按历史保留*，不改写、不删除，作为旧行为与
-缺陷修复轨迹的证据；未与目标形态冲突的条款照旧有效（如 R-MOD-11 的授权
-面、R-MOD-07 的循环拒绝）。v1.0 运行面以 R-MOD-13（声明式模块头）与
-R-MOD-14（文件头唯一字面形式、脚本与交互边界、重定义与可见性）为准。
+全章按 Edition 1 的现行模块合同编写：可导入源文件的唯一文件头
+=(module <path> clauses…)=，其后同级顶层 form 是模块体；全 =/= 路径、零映射，
+点分模块名 =:a.b= 与包裹式 =module= 头、无头顶层 =export= 均为已退役的旧形态
+（ADR-096／097／098 一次性切换），不是兼容入口。旧行为与缺陷修复轨迹保留在
+git 历史，不在本章恢复别名或双解析器。
 
 * 模块定义
 
-*** R-MOD-01 module 形式与注册
+*** R-MOD-01 唯一文件头模块与注册
 
 - 级别：必须
-- 正文：=(module :a.b clause … body …)= 定义名为 =a.b= 的模块。名字是
-  keyword 或 symbol、按 =.= 分段；=:export= 子句只能紧跟名字之后；
-  body 在*新的子环境*求值。模块定义完成即注册进模块表；同名重注册
-  替换旧模块且即刻可见（旧引用别名不自动跟随）。*重注册边界*
-  （ADR-087 D4.5 修订，v1 起）：替换语义仅开发运行（REPL、
-  =--watch=）保留；正式运行在运行新 body 前类型化拒绝（文案
-  =module-redefine: module {name} is already registered; …=），嵌套
-  重定义同样拒绝；装载器装载的模块文件豁免——身份去重归装载器，
-  不同锁定身份（包主版本）合法重入其书写名。body 内自引用
-  =require= 同名模块是类型化错误（文案 =circular require: module {name}
-  is still being defined=）。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/module_forms.rs:14-108（do_module）、:99-108（构造+validate+register）、:227-232（自引用检测）；langs/core/src/module.rs（register=remove+push）；langs/core/src/eval.rs（ModuleRegistry::begin_module_definition 的 D4.5 重注册门）；langs/core/tests/module_reregister_contract.rs（合同）
-- 合同测试：待补用例（推荐 tests/conformance/10-modules/）
-- 验证用例：待补用例（重注册后 require 得新值）
-- 相关决定：[[../adrs.org][ADR-055]]（包/模块关系）
+- 正文：可导入源文件的*第一形式*必须是唯一的字面模块头
+  =(module <path> clauses…)=，其后同一层级的顶层 form 直到 EOF 是模块体。
+  =require=／=export=／=reexport= 声明只出现在头部，不得出现在模块体中。
+  头部形状错误——包裹式（模块体写在 =module= 括号内）、第二个头、嵌套声明
+  （模块头出现在局部绑定或函数定义体内）、错位（模块头出现在模块体后段）、
+  表达式位置、宏展开生成——一律在求值模块体之前类型化拒绝。=quote= 的数据
+  不算声明，不被扫描。模块头子句全部是静态字面量，按需出现：
+  =(edition 1)=、=(shape cl)=、=(typecheck :off|:warn|:strict)=、
+  =(safety :strict|:boundary|:trust)=、=(require …)=、=(prelude …)=、
+  =(shadow [...])=、=(export [...])=、=(reexport …)=。
+  模块定义完成即按身份注册；同名重注册仅在开发模式（REPL／=--watch=）
+  允许，正式运行在求值新模块体之前类型化拒绝（=module-redefine: …=），
+  嵌套重定义同样拒绝；装载器按锁定身份去重的文件加载豁免。
+  模块体内自引用 require 该模块是类型化错误（=circular require: module {name}
+  is still being defined=）。无头文件只作脚本或交互输入，不是可导入模块；
+  模块文件路径必须与其头部声明的名字吻合（路径即路径）。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/module.rs:1905,2103,2117,2128（头形状与路径拒绝）；langs/core/src/special/module_forms.rs:23（表达式位置拒绝）；langs/core/assets/compiler/compiler.zio:3531,4889（编译面同判定）；langs/core/src/eval.rs（ModuleRegistry::begin_module_definition 的重注册门）
+- 合同测试：langs/cli/tests/module_surface_contract.rs::header_form_is_the_only_module_surface、::repeated_require_loads_the_module_body_once、::header_without_clauses_is_a_module_with_an_empty_export_surface、::quoted_module_form_is_data_not_a_declaration、::wrapped_module_form_is_rejected_statically、::second_module_header_is_rejected_statically、::nested_module_header_is_rejected_statically、::module_declarations_in_the_body_are_rejected_statically、::macro_generated_module_header_is_rejected_statically、::module_declaration_inside_an_expression_is_rejected、::headerless_file_is_not_an_importable_module、::module_file_must_match_its_declared_name；langs/core/tests/module_reregister_contract.rs
+- 验证用例：待补用例（tests/conformance/10-modules/）
+- 相关决定：[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org::#adr-096][ADR-096]]；[[../adrs.org][ADR-055]]
 
 *** R-MOD-02 导出面
 
 - 级别：必须
-- 正文：模块的导出面是 =:export= 声明与 body 内 =(export name …)= 调用
-  收集结果的并集。导出名必须是本模块环境自己的绑定（函数槽或值槽，
-  见 [[04-evaluation.org][R-EVAL-12]]），继承来的名字不可导出——否则
-  类型化错误 =module {name} export {sym} is not an owned binding=。
-  不在导出面上的名字从模块外不可见（含经 =:refer= 显式点名，见
-  R-MOD-04 的错误形态）。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/module_forms.rs:39-73（:export 子句）、:89-97（(export …) 合并）、:115-152（do_export）；langs/core/src/module.rs:43-56（validate_exports）、:58-66（exported）
-- 合同测试：待补合同
-- 验证用例：待补用例（未导出名 (module :m.h (def hidden 9) (export shown)) → symbol not found: hidden）
-- 相关决定：无（现行合同）
+- 正文：模块的导出面只由头部 =(export […])= 与 =(reexport …)= 声明：
+  导出名必须是本模块拥有的绑定（函数槽、值槽或宏；双槽保真），继承来的名字
+  不可导出，否则类型化错误 =module {name} export {sym} is not an owned binding=。
+  默认私有：只有显式导出的自有绑定对外可见，=reexport= 须显式列出；
+  模块体内写 =(export …)= 是头部声明位置错误（R-MOD-01）。
+  不在导出面上的名字从模块外不可见（含经 =:refer= 显式点名，见 R-MOD-04）。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/module.rs（validate_exports、exported）；langs/core/src/special/module_forms.rs（模块头 export/reexport 子句处理）
+- 合同测试：langs/cli/tests/module_surface_contract.rs::header_without_clauses_is_a_module_with_an_empty_export_surface、::import_surface_is_explicit；langs/core/tests/module_v1_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-055]]；[[../adrs.org::#adr-098][ADR-098]]
 
-*** R-MOD-03 文件模块的导出形态（FIX-MOD-1 已修，2026-11-27）
+*** R-MOD-03 唯一文件头与路径即路径（替代旧包裹式与无头导出）
 
-- 级别：必须（两形态同必须）
-- 正文：经模块装载器加载的文件支持两种等价导出形态：①普通文件
-  （无包裹 =module= 形态）顶层 =(export name …)= 调用声明导出面；
-  ②文件内 =(module :demo.util :export [double] …)= 包裹形态，导出面
-  为 =:export= 子句与体内 =(export …)= 调用的并集，与内联 =module=
-  完全一致（=(demo.util/double 21)= → =42=）。*已修缺陷 FIX-MOD-1*
-  （2026-11-27）：包裹形态曾被装载器用「只含顶层 =(export …)= 调用」
-  的空导出合成模块同名覆盖（=ModuleTable::register= 是 remove+push），
-  require 后引用报 =module demo.util does not export owned binding
-  double=。修复后装载器在文件求值结束、构造合成模块之前先查共享模
-  块表：文件自身已注册同名模块（包裹形态路径）则直接复用，不再覆盖；
-  其自有子 env 拥有导出绑定、导出面已被包裹形态校验。:refer/别名
-  map/限定名三路引用均可用。
-- 适用：core 0.7.x
-- 实现锚点：langs/core/src/bootstrap.rs:210-228（loader 复用文件自注册模块）；langs/core/src/special/module_forms.rs:39-73（:export 子句收集）
-- 合同测试：langs/core/tests/vm_loader_contract.rs::file_module_wrapped_export_form_exports_like_inline（:refer/限定名/体内 export/:as/重复 require 五路）；::plain_file_top_level_export_convention_still_works（普通文件形态不回退）
-- 验证用例：待补用例（目录 tests/conformance/10-modules/ 现有用例均为单文件内联；跨文件 require 以合同测试为准）
-- 相关决定：无（缺陷跟踪 FIX-MOD-1 已关闭）
+- 级别：必须
+- 正文：文件模块只有唯一文件头一个形态。旧包裹式
+  =(module path … body …)=、头部之后的第二个 =module=、体内散落的
+  =require=／=export=／=reexport=、以及无头文件顶层写 =(export …)=
+  都在模块体求值之前类型化拒绝（文案见 =langs/core/src/module.rs:1905/2103/2117/2128=）。
+  文件路径必须与头部声明名吻合，不吻合的加载被拒
+  （=module header declares … but the file is loaded as …=）；无头文件不是
+  可导入模块（=not an importable module=）。旧拼法与旧形态不保留别名或回退。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/module.rs:1905（首形式与包裹式）、:2103（第二头）、:2117（体内声明）、:2128（表达式位置）
+- 合同测试：langs/cli/tests/module_surface_contract.rs::wrapped_module_form_is_rejected_statically、::second_module_header_is_rejected_statically、::nested_module_header_is_rejected_statically、::module_declarations_in_the_body_are_rejected_statically、::headerless_file_is_not_an_importable_module、::module_file_must_match_its_declared_name
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-098][ADR-098]]（FIX-MOD-1 的旧包裹形态已随 ADR-098 退役）
 
 * 导入
 
-*** R-MOD-04 require 与 :refer / :as
+*** R-MOD-04 require 与 :as / :refer / :rename / :exclude
 
 - 级别：必须
-- 正文：=(require :a.b)= 把导出面展开导入当前环境（每个导出名各建一个
-  绑定）。=(require :a.b :refer [x y])= 只导入点名；不在导出面的点名
-  是类型化错误（=module a.b does not export owned binding x=）。
-  =(require :a.b :as alias)= 把别名绑定为*关键字 map*=（=alias= 不是
-  命名空间）：=(get alias :x)= 取导出值，未导出名不在 map 里。=require=
-  的模块已装载时直接用缓存，不重新求值文件。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/module_forms.rs:203-354（do_require）、:256-286/:328-337（:refer）、:338-350（:as）、:327（空导出面）、:330-335（不在导出面错误）
-- 合同测试：待补合同
-- 验证用例：待补用例（:as → (get p :a)；:refer 越点名报错）
-- 相关决定：[[../adrs.org][ADR-055]]
+- 正文：=require= 的每个 spec 形如
+  =[path :as alias :refer [x y] :rename {old new} :exclude [...]]=，可重复多行。
+  模块的 =require= 只在头部，并对模块体内自第一个 form 起可见；
+  无头脚本可在顶层 =require=。=(require [path :as u])= 只建立别名前缀
+  =u/t=，绝不向当前作用域倾倒裸名；裸名必须显式写 =:refer [x y]= 或
+  =:refer :all=，=:refer= 可配 =:exclude= 与 =:rename=。=:refer= 点名不在
+  导出面的名字是类型化错误；=:as= 别名不是关键字 map。双槽按 R-MOD-13
+  保真导入到各自槽位。已装载模块的重复 require 幂等且不重新求值模块体；
+  模块体内再写 require 是头部声明位置错误（R-MOD-01）。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/special/module_forms.rs（do_require 与 require spec 解析）；langs/core/src/module.rs（加载缓存与身份去重）
+- 合同测试：langs/cli/tests/module_surface_contract.rs::header_form_is_the_only_module_surface、::repeated_require_loads_the_module_body_once、::import_surface_is_explicit、::module_does_not_see_undeclared_modules；langs/core/tests/module_v1_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-055]]；[[../adrs.org::#adr-098][ADR-098]]
 
 *** R-MOD-05 导入冲突
 
 - 级别：必须
-- 正文：两个不同来源的模块向同一环境安装同名绑定是类型化错误（文案
+- 正文：两个不同来源的模块向同一环境安装同名裸绑定是类型化错误（文案
   =import conflict: requiring {source} would install {key}, but {key}
   is already imported from {from}; use :as or a narrower :refer=）；
   本地已有同名绑定时首次 =require= 同样冲突（=…already defined in
   this scope…=）。冲突不静默遮蔽。同一来源重复 require 幂等；再次
-  require 时被本地定义遮蔽的导入名按遮蔽处理、不覆盖。
-- 适用：core，全版本
+  require 时被本地定义遮蔽的导入名按遮蔽处理、不覆盖。导入给的是导入时
+  的绑定快照；模块重新注册后需要新值须重新 require 或走限定名。
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/env.rs:220-260（set_imported 分支与文案）
 - 合同测试：待补合同
 - 验证用例：待补用例（两个模块导出同名 → import conflict）
-- 相关决定：[[../adrs.org][ADR-024]]（细节则）
+- 相关决定：[[../adrs.org][ADR-024]]
 
 *** R-MOD-06 限定名
 
 - 级别：必须
-- 正文：=name.part= 形式的符号在求值时按「已 require 且注册中的模块
-  =name= 的导出 =part=」解析；解析器取最后一个 =/= 前的段作模块名。
-  模块未 require（或不存在）、=part= 不在导出面时按普通未绑定符号
-  报 =symbol not found: name/part=。限定名与 =:refer= 导入的裸名可
-  并存，指向同一导出值。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/module_forms.rs:359-367（resolve_qualified）；langs/core/src/special/bindings.rs:238-292（do_function 解析序中 module_forms::resolve_qualified）
-- 合同测试：待补合同
-- 验证用例：待补用例（内联 (module :m.q :export [n] …) → (m.q/n)）
-- 相关决定：无（现行合同）
+- 正文：限定名使用 =/= 路径：表达式位置按*最后一个 =/=* 切出成员名
+  （=(cli/run args)= 读函数槽；值位 =cli/label= 读值槽；=(m//= …)= 表示
+  模块 =m= 的 =/= 成员；单 =/= 是除法）。限定名遵守 Lisp-2 双槽，只解析
+  本文件已 =require= 的别名或完整模块路径，禁止绕过 =require= 直读全局
+  模块表。模块未 require（或不存在）、=part= 不在导出面时按普通未绑定符号
+  报 =symbol not found=。限定名与 =:refer= 导入的裸名指向同一导出绑定。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/special/module_forms.rs（resolve_qualified／路径切分）；langs/core/src/special/bindings.rs（do_function 解析序）
+- 合同测试：langs/cli/tests/module_surface_contract.rs::module_does_not_see_undeclared_modules；langs/core/tests/module_v1_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-098][ADR-098]]
 
 *** R-MOD-07 循环依赖
 
@@ -134,7 +136,7 @@ R-MOD-14（文件头唯一字面形式、脚本与交互边界、重定义与可
 - 正文：模块求值期自引用是类型化错误（R-MOD-01）。文件级循环
   （a.zio require b、b require a）由装载器的路径栈检测，报
   =circular require detected: {a} → {b}=。模块图必须是 DAG。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/module.rs:147-156（begin_loading 路径栈）
 - 合同测试：待补合同
 - 验证用例：待补用例（两文件互 require）
@@ -145,18 +147,18 @@ R-MOD-14（文件头唯一字面形式、脚本与交互边界、重定义与可
 *** R-MOD-08 模块路径与根序
 
 - 级别：必须
-- 正文：模块名 =a.b.c= 映射到模块根下 =a/b/c.zio=（=.zio= 后缀强制，
-  不是 =a.b.c.zio= 文件名平铺）；名字含 =/=\=:= 或空段是 =invalid module
-  name=。模块根按序：=--lib-dir=/=ZIO_PATH= 显式根 → =zio.lock= 锁定
-  包根 → 进程 CWD 追加；解析路径 canonicalize 后必须仍在授予根内
-  （symlink 逃逸拒绝，=module {p} resolves outside the granted roots=，
-  路径规范见 [[../adrs.org][ADR-046]]）；所有根都未命中报 =module not
-  found: {name} (searched the granted roots only)=。文件模块在新的子
-  环境求值一次、缓存注册；求值期当前 source 目录切到模块目录（影响
-  R-LIB-11 的 =load= 相对解析），结束后恢复。
-- 适用：core，全版本
+- 正文：模块路径用 =/= 分隔且与文件路径零映射：模块名 =app/util= 对应
+  模块根下 =app/util.zio=；空段或非法字符按 =invalid module name= 拒绝。
+  与头部声明名不吻合的文件被拒（R-MOD-03）。模块根按序：
+  =--lib-dir=／=ZIO_PATH= 显式根 → =zio.lock= 锁定包根 → 进程 CWD 追加；
+  解析路径 canonicalize 后必须仍在授予根内（symlink 逃逸拒绝，=module {p}
+  resolves outside the granted roots=，路径规范见 [[../adrs.org][ADR-046]]）；
+  所有根都未命中报 =module not found: {name} (searched the granted roots only)=。
+  文件模块在新的子环境求值一次、缓存注册；求值期当前 source 目录切到模块目录
+  （影响 R-LIB-11 的 =load= 相对解析），结束后恢复。
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/bootstrap.rs:77-129（resolve_with_io）、:179-235（loader）、:219（source_dir）；langs/cli/src/main.rs:45-59（language_roots 根序）
-- 合同测试：待补合同
+- 合同测试：langs/cli/tests/module_surface_contract.rs::module_file_must_match_its_declared_name
 - 验证用例：待补用例（--lib-dir + demo/util.zio 布局）
 - 相关决定：[[../adrs.org][ADR-046]]、[[../packages.org]]（包根）
 
@@ -165,10 +167,11 @@ R-MOD-14（文件头唯一字面形式、脚本与交互边界、重定义与可
 - 级别：必须
 - 正文：=load=（[[12-stdlib.org][R-LIB-11]]）是*文本拼接*：逐顶层 form
   在引擎根环境求值，无导出面、无隔离、副作用直入全局，每次调用重新
-  求值。=module=/=require= 是*隔离*：子环境 + 导出面 + 缓存。跨文件
-  复用用模块；一次性脚本拼装用 load。两者不可混用的典型错误：把
-  =(export …)= 写在被 =load= 的文件里（export 面只由模块装载器消费）。
-- 适用：core，全版本
+  求值；=load= 不建立模块身份，被 load 过的文件不因此成为可导入模块。
+  =module=/=require= 是*隔离*：子环境 + 导出面 + 缓存。跨文件复用用模块；
+  一次性脚本拼装用 load。=export=／=require= 只属于模块头，写在被 load 的
+  脚本里是头部声明位置错误（R-MOD-01），脚本无导出面。
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/io.rs:301-345（do_load）；langs/core/src/bootstrap.rs:179-235（loader）
 - 合同测试：待补合同
 - 验证用例：待补用例（load 相对路径按 source_dir）
@@ -184,8 +187,9 @@ R-MOD-14（文件头唯一字面形式、脚本与交互边界、重定义与可
   uses :{use}, but no package with that name is registered=）。同名重
   声明铸*新*包身份并携带旧 interned 集：旧对象存活但不再注册（ADR-024
   细则 2）。包与模块是两套设施：包管符号身份（intern），模块管代码
-  装载；包清单内容见 [[../packages.org]]。
-- 适用：core，全版本
+  装载；包清单内容见 [[../packages.org]]。defpackage 系列的目标是退役，
+  迁移另行决定，不在当前 Edition 内移除。
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/zos_forms.rs:396 起（do_defpackage）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -202,100 +206,89 @@ R-MOD-14（文件头唯一字面形式、脚本与交互边界、重定义与可
 - 合同测试：=langs/cli/tests/script_grants_contract.rs= 和 =langs/cli/tests/io_tcp_contract.rs=。
 - 相关决定：[[../adrs.org][ADR-083]]（决定 6）、[[../adrs.org][ADR-084]]（能力授予唯一化）
 
-*** R-MOD-12 两种模块形态的两执行面等价（已裁决·落地中）
+*** R-MOD-12 唯一文件头模块的三面等价与包/模块边界
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-083]]，Wave D 第二项）
-- 正文：内联 =(module :a.b clause … body …)= 与文件模块（顶层
-  =defun= + =(export name)=）**都是一等形态**，且任何形态在 AST/meta/
-  VM 三面的可观察行为必须一致——分叉是缺陷不是方言。*静默失效一律
-  禁止*：任何形态在某执行面「什么都没发生」（导出面空、限定调用
-  symbol not found、module-exports 空）都属缺陷；补齐前 VM 路径遇
-  内联 module 必须显式类型化错误而非静默跳过。*现状分叉事实*：内联
-  module 在 AST 求值面正常，在 VM 生产路径（=run_source=，CLI 脚本
-  默认路径）下导出面为空、限定调用报 symbol not found（use-zio/zio#53）；
-  根因是 zc 编译面发射 =[:module]= 指令而 VM 执行器无该指令处理。
-  *导出面合同*（R-MOD-02 现状即合同）：导出面 = =:export= 子句 ∪
-  =(export name …)= 调用；导出名必须自有绑定，继承名不可导出；未导出
-  名从模块外不可见（含 =:refer= 显式点名）。*注册语义*（R-MOD-01
-  现状即合同）：定义完成即注册，同名重注册替换旧模块且即刻可见，旧
-  引用别名不自动跟随（v1 起按 R-MOD-13 / ADR-087 D4.5 收窄：重注册
-  仅开发模式允许，正式运行拒绝）。*包与模块边界*（R-MOD-10）：包管符号身份
+- 级别：必须（[[../adrs.org][ADR-083]]；[[../adrs.org::#adr-098][ADR-098]]）
+- 正文：唯一文件头模块在 AST／meta／VM 三面的可观察行为必须一致——
+  导出面、限定访问、重复 require 幂等与拒绝形态一致，分叉是缺陷不是方言。
+  *静默失效一律禁止*：任何形态在某执行面「什么都没发生」（导出面空、
+  限定调用 symbol not found、module-exports 空）都属缺陷，不得作为兼容行为。
+  *导出面合同*（R-MOD-02）：头部 =export=／=reexport= 声明，导出名必须自有
+  绑定，未导出名从模块外不可见。*包与模块边界*（R-MOD-10）：包管符号身份
   （intern），模块管代码装载，两者不合并、不互相代理。
-- 适用：core 0.8.x
-- 实现锚点：langs/core/src/special/module_forms.rs（do_module、do_export）；langs/core/src/module.rs（ModuleTable、validate_exports、exported）；langs/core/assets/compiler/compiler.zio（zc-module 发射 [:module]）；langs/core/src/vm/engine.rs（待补 [:module] 指令处理）
-- 合同测试：待补合同（新建 module_contract.rs 八条，含「两面等价」双面用例）
-- 验证用例：tests/conformance/10-modules/（现 5 条；R-MOD-06/07/08/09 各补至少一条）
-- 相关决定：[[../adrs.org][ADR-083]]（module 合同冻结）；[[../adrs.org][ADR-021]]（唯一权威纪律）
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/module.rs（ModuleTable、validate_exports、exported）；langs/core/src/special/module_forms.rs（模块头与 require）；langs/core/assets/compiler/compiler.zio（zc-module 编译面）
+- 合同测试：langs/cli/tests/module_surface_contract.rs；langs/core/tests/module_v1_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-083]]；[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org][ADR-021]]
 
-*** R-MOD-13 v1.0 全 / 路径、声明式模块头、双槽导入与遮蔽（已裁决·落地中）
+*** R-MOD-13 全 / 路径、声明式模块头、双槽导入与遮蔽
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 4、5）
+- 级别：必须（[[../adrs.org][ADR-087]] 决定 4、5；[[../adrs.org::#adr-098][ADR-098]]）
 - 正文：*全 / 路径统一*：包（=zio/rill=）、模块（=zio/rill/cli=，与
   文件路径 =zio/rill/cli.zio= 零映射）、成员（=zio/rill/cli/run= 或
   别名 =cli/run=）统一用 =/=，淘汰点分模块名 =:a.b=。表达式位置按
   *最后一个 =/=* 切出成员名（单 =/= 为除法，=m//= 为模块 =m= 的 =/=）；
   限定名遵守 Lisp-2 且只解析本文件已 =require= 的别名或完整模块路径
-  （禁止绕过 =require= 查全局 =ModuleTable=）。同包自引用同时支持
-  相对路径（=./util=、=../common=，禁止越过当前包根，内联模块拒绝）
-  与包根锚定（=self/config=）。*声明式无冒号模块头*：=(module M (edition 1)
-  (shape cl) (typecheck :off|:warn|:strict) (safety :strict|:boundary|:trust)
-  (require …) (shadow […]) (export […]) (reexport …))= 仅接受
-  字面量、不求值（其中 =typecheck= 默认 =:off=、=safety= 默认 =:boundary=，由 [[../adrs.org::#adr-093][ADR-093]] 登记）。*导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式
-  声明，支持 =:exclude=/=:rename=；导出名连同函数槽/值槽/宏一并导出，
-  导入各自落回对应槽；=defsyntax= 自由标识符按定义模块卫生解析；新增
-  =::kw= / =::alias/kw= 命名空间关键字。*遮蔽优先级*：词法绑定 > 模块
-  顶层定义（遮蔽 prelude 允许、未列 =shadow= 给警告；与显式导入冲突
-  报错）> 显式 =:refer= > Shape 导出 > prelude。*退役与边界*：=defpackage=
-  系列移出 v1.0 核心；同名模块重注册仅在开发模式（REPL/=--watch=）允许，
-  正式运行报错；模块唯一身份为 =(包名, 主版本, sha256, 模块路径)=。
-- 适用：core 1.0（判词；0.7.x 现状见 R-MOD-01..12）
-- 实现锚点：待落地（langs/core/src/special/module_forms.rs、module.rs、env.rs、hygiene.rs、reader/reader.rs）
-- 合同测试：待补合同（module_v1_contract.rs + hygiene_defsite_contract.rs）
-- 相关决定：[[../adrs.org][ADR-087]]（决定 4、5）；[[../adrs.org][ADR-083]]；[[../packages.org]]
+  （禁止绕过 =require= 查全局 =ModuleTable=）。同包自引用支持相对路径
+  （=./util=、=../common=，禁止越过当前包根）与包根锚定（=self/config=）。
+  *声明式模块头*：=(module M (edition 1) (shape cl) (typecheck :off|:warn|:strict)
+  (safety :strict|:boundary|:trust) (require …) (prelude …) (shadow […])
+  (export […]) (reexport …))= 仅接受字面量、不求值（其中 =typecheck= 默认
+  =:off=、=safety= 默认 =:boundary=，由 [[../adrs.org::#adr-093][ADR-093]] 登记）。
+  *导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式声明，支持
+  =:exclude=／=:rename=；导出名连同函数槽/值槽/宏一并导出，导入各自落回
+  对应槽；=defsyntax= 自由标识符按定义模块卫生解析；新增 =::kw= 与
+  =::alias/kw= 命名空间关键字（=::ready= 读作 canonical =/= 路径，
+  quoted 容器内同样展开，顶层脚本裸 =::foo= 类型化拒绝）。
+  *遮蔽优先级*：词法绑定 > 模块顶层定义（遮蔽 prelude 允许、未列 =shadow=
+  给警告；与显式导入冲突报错）> 显式 =:refer= > Shape 导出 > prelude。
+  *身份与边界*：同名模块重注册仅在开发模式（REPL／=--watch=）允许，
+  正式运行报错；模块唯一身份为 =(包名, 主版本, sha256, 模块路径)=；
+  =defpackage= 系列目标为退役，另行决定。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/module.rs（路径与身份、头子句解析）；langs/core/src/special/module_forms.rs；langs/core/src/special/bindings.rs（双槽导入）；langs/core/src/hygiene.rs（defsyntax 定义位）；langs/core/src/reader/reader.rs（命名空间关键字）
+- 合同测试：langs/core/tests/module_v1_contract.rs；langs/cli/tests/module_identity_contract.rs；langs/core/tests/syntax_object_hygiene_contract.rs；langs/cli/tests/module_surface_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-087]]（决定 4、5）；[[../adrs.org][ADR-083]]；[[../adrs.org::#adr-098][ADR-098]]；[[../packages.org]]
 
 * 文件头、脚本与交互
 
-*** R-MOD-14 文件头唯一字面形式、脚本与交互边界、重定义与可见性（v1.0 权威目标）
+*** R-MOD-14 文件头唯一字面形式、脚本与交互边界、重定义与可见性
 
 - 级别：必须
 - 稳定性：稳定
-- 正文：*文件头唯一字面*：可导入源文件的*第一形式*必须是唯一的字面模块
-  头 =(module M (require [app/util :as u]) (export [run]))=，其后同一层级
-  的顶层形式直到 EOF 是模块体。模块的 =require=/=export=/=reexport=
-  声明*只在头部*，不得出现在模块体中。头部的形状错误——包裹式（模块体
-  写在 =module= 的括号内，而不是同层级的后续顶层形式）、第二个头、嵌套
-  声明（模块头出现在局部绑定或函数定义体内）、错位（模块头出现在模块体
-  中段）——一律*在执行模块体之前*拒绝。有效的模块声明不得由宏生成（宏
-  展开产生的模块头不是模块头）；=quote= 的数据不算声明，不被扫描。模块
-  声明不能嵌在表达式中（如 =(f (module M …))= 拒绝），模块体本身可以有
-  普通表达式。*无头文件*只作脚本或交互输入，不是可导入模块；=load=
-  （R-MOD-09）不绕过这条——=load= 只做文本拼接，不建立模块身份，被
-  =load= 过的文件不因此成为可导入模块。*脚本与交互*：脚本可在顶层
-  =require=（脚本无模块头）；REPL 持久会话以*显式 require 文件*引入
-  模块，REPL 中直接提交裸 =module= 形式一律拒绝，不改变会话状态；宿主
-  可提交有明确结束边界的*完整模块源单元*，按文件合同处理。*可见性*：
-  模块只能看见 prelude、显式声明的依赖与自身定义，不捕获 REPL 私有绑定。
-  默认私有：只有头中显式 =export= 的自有绑定对外可见，=reexport= 须
-  显式列出；=:as= 只登记别名、不落裸名，=:refer= 须显式点名或显式写
-  =:refer :all=，完整限定名同样须先 =require=；函数槽、值槽与宏按
-  R-MOD-13 的双槽保真规则导入导出。*路径与身份*：=/= 是路径分隔符，不是
-  词法嵌套；模块文件路径必须与其头部声明的名字吻合；对锁定包还须与锁定
-  身份（包名、主版本、sha256、模块路径，见 [[../packages.org]]）吻合，
-  不得越出包根；没有隐式的父模块／子模块导入。*重定义与缓存*：复用
-  ADR-087 与 R-MOD-13——缓存按身份键；正式运行时同一身份的重复定义在
-  执行体之前拒绝（嵌套重定义同样拒绝），不同锁定主版本可以同名；重复
-  =require= 幂等；开发模式（REPL、=--watch=）的重载*成功后才替换*原
-  注册，失败保留原注册，不回滚已发生的外部副作用，已取得的引用不自动
-  跟随更新，且不扩大任何授权。*循环与授权*：R-MOD-07 的循环拒绝保留；
-  授权根与锁定身份不得被进程 CWD 绕过（根序与逃逸拒绝见 R-MOD-08）。
-- 适用：core 1.0（权威目标形态；现行行为与旧形态见 R-MOD-01..13）
-- 实现锚点：待落地（langs/core/src/module.rs、special/module_forms.rs、bootstrap.rs、interpreter.rs、reader/reader.rs）
-- 合同测试：待补合同
-- 验证用例：待补用例（tests/conformance/10-modules/）
-- 相关决定：[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org::#adr-087][ADR-087]] 决定 4、5；[[../adrs.org::#adr-083][ADR-083]]
+- 正文：*文件头唯一字面*：可导入源文件的第一形式必须是唯一的字面模块头
+  =(module M (require [app/util :as u]) (export [run]))=，其后同一层级
+  的顶层形式直到 EOF 是模块体。模块的 =require=／=export=／=reexport=
+  声明只在头部，不得出现在模块体中。头部的形状错误——包裹式、第二个头、
+  嵌套声明、错位、表达式位置——一律在执行模块体之前拒绝。有效的模块声明
+  不得由宏生成；=quote= 的数据不算声明，不被扫描。*无头文件*只作脚本或
+  交互输入，不是可导入模块；=load=（R-MOD-09）只做文本拼接，不建立模块
+  身份，被 load 过的文件不因此成为可导入模块。*脚本与交互*：脚本可在顶层
+  =require=（脚本无模块头）；REPL 持久会话以显式 require 文件引入模块，
+  REPL 中直接提交裸 =module= 形式一律拒绝，不改变会话状态；宿主可提交
+  有明确结束边界的完整模块源单元，按文件合同处理。*可见性*：模块只能看见
+  prelude、显式声明的依赖与自身定义，不捕获 REPL 私有绑定；默认私有，
+  只有头部显式 =export= 的自有绑定对外可见，=reexport= 须显式列出；
+  =:as= 只登记别名、不落裸名，=:refer= 须显式点名或显式 =:refer :all=，
+  完整限定名同样须先 =require=；函数槽、值槽与宏按 R-MOD-13 的双槽保真
+  规则导入导出。*路径与身份*：=/= 是路径分隔符，不是词法嵌套；模块文件
+  路径必须与头部声明名吻合，对锁定包还须与锁定身份（包名、主版本、sha256、
+  模块路径，见 [[../packages.org]]）吻合，不得越出包根；没有隐式的父模块／
+  子模块导入。*重定义与缓存*：缓存按身份键；正式运行时同一身份的重复定义
+  在执行体之前拒绝（嵌套重定义同样拒绝），不同锁定主版本可以同名；重复
+  =require= 幂等；开发模式（REPL、=--watch=）的重载*成功后才替换*原注册，
+  失败保留原注册，不回滚已发生的外部副作用，已取得的引用不自动跟随更新，
+  且不扩大任何授权。*循环与授权*：R-MOD-07 的循环拒绝保留；授权根与锁定
+  身份不得被进程 CWD 绕过。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/module.rs:1905,2103,2117,2128；langs/core/src/special/module_forms.rs:23；langs/core/src/bootstrap.rs（loader）；langs/core/assets/compiler/compiler.zio:3531,4889
+- 合同测试：langs/cli/tests/module_surface_contract.rs（文件头与交互边界全套）；langs/core/tests/module_v1_contract.rs
+- 验证用例：tests/conformance/10-modules/
+- 相关决定：[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org::#adr-087][ADR-087]] 决定 4、5；[[../adrs.org][ADR-083]]
 
 * 已知缺陷
 
-- *待补用例*：R-MOD-01/02/04/05/06/07/08/09 各至少一条（目录
-  tests/conformance/10-modules/；R-MOD-03/11 按现状钉住）。
-  （FIX-MOD-1 已于 2026-11-27 修复关闭，见 R-MOD-03。）
+- *待补用例*：R-MOD-01/02/04/06/07/08/09/12 各至少一条（目录
+  tests/conformance/10-modules/；R-MOD-03/11/14 按现状以合同测试钉住）。

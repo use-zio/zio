@@ -21,7 +21,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 级别：必须
 - 正文：只有 =nil= 与 =false= 为假，其余一切值为真——包括 =0=、=0.0=、
   =\"\"=、空表 =nil= 之外的空集合、空 vector。真值判定不区分类型。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/value.rs:1091-1093（is_truthy）
 - 合同测试：bindings_semantics_contract.rs；runtime_contract.rs
 - 验证用例：tests/conformance/04-evaluation/003-zero-is-truthy.zio（=0= 为真）
@@ -33,7 +33,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 正文：=(if test then else?)= 恰好 2 或 3 个操作数（否则 wrong-arg-count）；
   =test= 求值后按 R-EVAL-01 判定；被取分支在调用者的尾位置求值；缺 =else=
   且 test 为假时返回 =nil=。未取分支不求值、不产生观测。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/control.rs:11-48（do_if；分支观测 L26-40）
 - 合同测试：control.rs 内嵌 test_if_true/test_if_false/test_if_no_else；runtime_contract.rs
 - 验证用例：待补用例
@@ -45,7 +45,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 正文：=(do form…)= 顺序求值每个 form，返回最后一个的值；最后一个 form
   继承 =do= 的尾位置。*begin 不是 zio 的序列形式*——=begin= 是普通符号，
   =(begin 1 2)= 是对未绑定名的调用错误。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/control.rs:52-59（do_do → eval_last_body）；special/mod.rs（注册表无 "begin"）
 - 合同测试：control.rs 内嵌 test_do_sequence
 - 验证用例：待补用例
@@ -59,7 +59,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   全真/全假时返回最后一个值。=cond= 顺序测试各子句，取第一个真子句的
   body（最后一个 form 在尾位置）；=else= 子句无条件命中；无子句命中返回
   =nil=；子句必须是至少一元素的非空 list。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/control.rs:63-109（and/or）、:113-146（cond）
 - 合同测试：control.rs 内嵌 test_and_short_circuit/test_or_short_circuit/test_cond
 - 验证用例：待补用例
@@ -79,7 +79,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   见 [[../adrs.org][ADR-051]]）。绑定槽必须是符号或
   解构 pattern。形态错误（绑定槽非符号/pattern、缺 bindings、缺 body）
   在*任何* initializer 求值前拒绝。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/letloop.rs:12-90（do_let；Phase A :56-60、Phase B :62-88、形态先行 :33-54）
 - 合同测试：bindings_semantics_contract.rs::let_binds_in_parallel_seeing_the_outer_binding、::initializer_closures_capture_the_outer_environment
 - 验证用例：tests/conformance/04-evaluation/002-let-parallel-bindings.zio（=(let ((x 1) (y x)) y)= 报 symbol not found）
@@ -92,7 +92,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   绑定*的子环境求值。解构 pattern 展开为符号绑定 + =%= 前缀临时提取
   绑定，展开后仍走 =let*= 同一路径（编译面与 meta 面共享同一语义）。
   仅符号绑定时零额外检查开销。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/letloop.rs:92-126（do_let_star；顺序注释 :98-104）
 - 合同测试：bindings_semantics_contract.rs::let_star_binds_sequentially、::destructuring_patterns_work_in_both_shapes、::grouped_shape_is_the_primary_surface
 - 验证用例：tests/conformance/04-evaluation/001-letstar-sequential.zio（=y= 看到 =x=）
@@ -116,7 +116,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   （否则 wrong-arg-count），语义是把参数重新绑定为下一轮的绑定值并
   继续循环。loop body 求值产生普通值时 loop 退出并返回该值。recur 的
   参数表达式自身不在尾位置（recur 中再 recur 是 invalid form）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/letloop.rs:130-177（do_loop）、:179-196（do_recur）
 - 合同测试：bindings_semantics_contract.rs::loop_keeps_parallel_entry_and_the_strict_symbol_contract；let_loop_tail_contract.rs::loop_recur_still_iterates_after_the_fix
 - 验证用例：待补用例
@@ -135,7 +135,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   函数尾位由 loop 帧记录（=:real-tail=）并在发尾调用前检查；非 loop
   上下文默认为真，行为不变。三语义面（bootstrap/interpreter/bytecode）
   必须一致。
-- 适用：core，全版本（编译面修复随 let_loop_tail_contract 引入）
+- 适用：core / 全 profile；Edition 1（编译面修复随 let_loop_tail_contract 引入）
 - 实现锚点：langs/core/assets/compiler/compiler.zio:525-570（zc-let 记录 :real-tail）、:681-693（zc-call-op 第二道门）
 - 合同测试：let_loop_tail_contract.rs（全套：2/3/4/5 绑定、let/let*、def 初始化器、实参位置、多表达式 body、recur 迭代保真；::let_binding_value_with_three_variable_loop_keeps_subsequent_body 为最小复现）
 - 验证用例：tests/conformance/04-evaluation/004-loop-in-let-initializer.zio（由 conformance 维护方登记）
@@ -165,7 +165,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   进入时其定义集合已知，同名先被预留，故作用域内前向引用读到的是
   =UninitializedBinding=。重定义的初始化式读到自己——无论顶层还是作用域
   ——都是 pending（旧值已被 pending 取代）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/env.rs（pending/get_checked）；langs/core/src/special/bindings.rs（AST）；langs/core/src/vm/engine.rs、vm/types.rs、vm/wire.rs 与 compiler/analyze.zio/compiler.zio（VM）；langs/core/src/interpreter.rs 与 assets/interpreter/evaluator.zio（meta）
 - 合同测试：uninitialized_binding_contract.rs（三面）；toolchain_contract.rs（局部前向声明与闭包）；cl_compat_contract.rs（defvar 族）
 - 验证用例：自读报 UninitializedBinding；定义后读成功；缺名仍报 SymbolNotFound；未初始化类别可被 catch；并行 let 仍读外层
@@ -187,11 +187,11 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   *拼写面*：=lambda= 退出核心表面（[[../adrs.org::#adr-096][ADR-096]]
   决定 2），切换后核心匿名函数拼写只有 =fn=；=lambda= 曾是 =fn= 的永久
   别名（[[../adrs.org][ADR-044]] L1 增补注），该口径只作历史指针。
-- 适用：core，全版本（参数面另有 ADR-097 目标合同，见 R-CALL-05..07）
+- 适用：core / 全 profile；Edition 1（参数面见 R-CALL-05..07）
 - 实现锚点：langs/core/src/special/bindings.rs:80-112（do_fn；lambda-list 展开 :94-97）
 - 合同测试：bindings_semantics_contract.rs::initializer_closures_capture_the_outer_environment；lambda_list_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 2；[[../adrs.org::#adr-097][ADR-097]]（参数面目标合同，细则见 R-CALL-05..07）
+- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 2；[[../adrs.org::#adr-097][ADR-097]]（参数面细则见 R-CALL-05..07）
 
 *** R-EVAL-12 defun 的命名空间（随 ADR-087 修订，随 ADR-096 改写拼写面）
 
@@ -212,13 +212,13 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   向量参数表、向量多 arity 子句表与括号 CL lambda-list 三态，已由
   [[../adrs.org::#adr-097][ADR-097]] 与 [[../adrs.org::#adr-096][ADR-096]]
   决定 3 清退，只作历史指针；本章不宣告切换已执行。
-- 适用：core，全版本（函数槽绑定随 ADR-087 Phase 1 生效；参数面目标合同见 R-CALL-05..07）
+- 适用：core / 全 profile；Edition 1（函数槽绑定随 ADR-087 Phase 1 生效；参数面见 R-CALL-05..07）
 - 实现锚点：langs/core/src/special/bindings.rs:45-85（do_defn →
   set_fn）、:251-297（do_defun → set_fn）
 - 合同测试：lisp2_pure_contract.rs::defn_and_defgeneric_install_function_slot_bindings；
   lisp2_contract.rs；lambda_list_contract.rs；multi_arity_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org][ADR-087]]（决定 1）；[[../adrs.org::#adr-096][ADR-096]] 决定 1、2；[[../adrs.org::#adr-097][ADR-097]]（参数面目标合同，细则见 R-CALL-05..07）
+- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org][ADR-087]]（决定 1）；[[../adrs.org::#adr-096][ADR-096]] 决定 1、2；[[../adrs.org::#adr-097][ADR-097]]（参数面，细则见 R-CALL-05..07）
 
 
 *** R-EVAL-13 function / #' 解析顺序
@@ -234,7 +234,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   [[../adrs.org::#adr-096][ADR-096]] 决定 4 是 =call=；=funcall= 退出
   核心表面，只作历史指针）。=(function (fn …))= 求值该
   匿名函数；=function= 作用于其他 list 形态是 invalid form。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/bindings.rs:303-346（do_function；
   特殊形式提示 :316-322、统一文案 :323 起）
 - 合同测试：lisp2_pure_contract.rs；lisp2_contract.rs；
@@ -262,7 +262,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   值时报 =HeadValueHint= 类型化拒绝，值可调用与否不再放行；其后
   依次限定模块 → wasm 符号 → 未命中。上段「头位严格 Lisp-2」即
   现行语义。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/bindings.rs:388-405（flet/labels）、:302-383（do_flet_labels）；special/mod.rs:42-68（分发先于调用）；langs/core/src/eval.rs（头位严格解析）；langs/core/src/vm/engine.rs（VM 面头位解析）；langs/core/src/error.rs（HeadValueHint）
 - 合同测试：lisp2_contract.rs（flet/labels 函数槽面）；lisp2_strict_head_contract.rs（头位严格 Lisp-2 19 测：头位函数 / 值槽 × funcall / 同名值槽提示 / 宏展开内头位 / #' 与遮蔽）
 - 验证用例：待补用例
@@ -281,13 +281,13 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   =do_flet_labels=、编译面 assets/compiler/compiler.zio =zc-flet-labels=、
   元求值面 assets/interpreter/evaluator.zio）。ADR-086 的函数槽归属结论不变，
   只是该结论改由 =labels= 表达。
-- 适用：core，全版本
-- 实现锚点：langs/core/assets/std/core.zio:604-633（切换前的 letfn 宏展开为 labels + 形状检查；目标合同下该宏退场）
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/assets/std/core.zio:604-633（letfn 的 labels 展开与形状检查）
 - 合同测试：langs/core/tests/stdlib_surface_contract.rs（切换前现状：头位调用/互递归/空 specs/#' 读法/值读拒绝/形状拒绝；同文件含编译面端到端例）
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 5（letfn 退场）；[[../adrs.org][ADR-086]]（letfn 绑函数命名空间，历史指针）；[[../adrs.org][ADR-059]]（决定 7 的 letfn 子句由 ADR-086 取代，历史指针）；[[../adrs.org][ADR-072]]（严格 Lisp-2 头位解析）；[[../adrs.org][ADR-044]]（Lisp-2 与 #' 读法）
 
-*** R-EVAL-16 v1.0 彻底 Lisp-2 与 18 核心特殊形式（已裁决·落地中）
+*** R-EVAL-16 彻底 Lisp-2 与 18 核心特殊形式（ADR-087／ADR-096）
 
 - 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 1、7）
 - 正文：*彻底 Lisp-2*（取代 [[../adrs.org][ADR-044]] 决定 2 的值槽回退）：
@@ -310,7 +310,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   条数，也不是首版发行门。VM 的原语与指令集属于实现选择。收敛表面不削减
   语义义务：完整多次续体、ZOS 对象与分派、清理次序以及跨宿主回调边界
   全部保留。
-- 适用：core 1.0（判词；决定 1 的 Phase 1 已落地，现行基线见 R-EVAL-12..14）
+- 适用：core / 全 profile；Edition 1（判词；现行基线见 R-EVAL-12..14）
 - 实现锚点：Phase 1 已落地（langs/core/src/eval.rs:408-439 eval_head
   严格 Lisp-2、langs/core/src/special/bindings.rs、
   langs/core/src/vm/engine.rs、assets/std/core.zio、
@@ -325,7 +325,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - *已裁决并已实现运行期合同（[[../adrs.org][ADR-062]]，2026-11-30）*：Env pending 状态、AST/meta/VM 三面 UninitializedBinding 读错误、定义点 span、defvar 条件初始化、VM begin-definition op 与 wire/compiler 配对、catch 类别 `uninitialized-binding` 均已集成主 checkout；`uninitialized_binding_contract.rs` 10 条与相关 toolchain/try-catch 合同定向通过。编译器警告级「定义前读取」静态诊断仍依赖诊断通道，按 ADR-062 分阶段排期；运行期条款 R-EVAL-10 已升级为必须级。
 - *已裁决并已实现（[[../adrs.org][ADR-072]]，ADR-059 L01；2026-11-29 实现已集成主 checkout，待合并）*：头位解析采纳严格
   Lisp-2——头位只查函数命名空间，值槽中的函数值须 =call=/=apply=
-  显式调用（目标合同的高阶调用入口是 =call=，见
+  显式调用（现行合同的高阶调用入口是 =call=，见
   [[../adrs.org::#adr-096][ADR-096]] 决定 4；=funcall= 是切换前的拼写，
   只作历史指针），头位查不到函数时类型化报错并提示值槽同名值，不再静默回退；
   迁移三步已完成（盘点→全仓显式高阶调用→摘回退），R-EVAL-14 的

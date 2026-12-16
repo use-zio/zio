@@ -27,7 +27,7 @@
   =let= 等）在头位分发上先于函数查找，core.zio 的同名 =def= 只进值槽、
   不改变头位语义（[[04-evaluation.org][R-EVAL-14]]）。stdlib 定义同样
   受 Lisp-2 约束：值位引用 stdlib 函数须 =#'=。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/bootstrap.rs:246（stdlib 装载）；langs/core/assets/std/core.zio:330-338（stdlib filter）、:821-827（str-join）
 - 合同测试：stdlib_surface_contract.rs::every_new_surface_name_resolves
 - 验证用例：待补用例（stdlib filter 类型保持 vs native map 返回 list）
@@ -43,14 +43,14 @@
   number of key-value arguments=），同键后对胜；=set= 构造 Set——运行时是
   独立 Set 值类型，不是 map（[[../adrs.org][ADR-069]]）。Set
   相等按成员且与迭代序无关；相等 Set 作 map 键可互换。
-  *Set 的读取与打印读法*：ADR-097 目标合同下 set 的读法与打印读法都是
-  =#(...)=（唯一 set 读法）；*切换前*现行读法与打印读法都是 =#{...}=——
-  该拼法在目标合同里让位给具名对象构造读法（[[01-notation.org][R-NOTA-04]]）。
-  目标合同不保留旧拼法别名，也不做兼容猜测。
+  *Set 的读取与打印读法*：ADR-097 合同下 set 的读法与打印读法都是
+  =#(...)=（唯一 set 读法）；旧拼法 =#{...}= 已退役——
+  该拼法已让位给具名对象构造读法（[[01-notation.org][R-NOTA-04]]）。
+  现行合同不保留旧拼法别名，也不做兼容猜测。
   =(range end)= 与 =(range start end)= 返回 vector，元素数超过
   10,000,000 截断到该上限。=(slice coll start end)= 索引夹取到
   [0, count]，nil 输入 → nil，返回类型与输入相同。
-- 适用：core（[[../adrs.org::#adr-097][ADR-097]]）
+- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
 - 实现锚点：langs/core/src/builtins/collections.rs（set/hash-map/range/slice）；langs/core/src/value.rs（Set 相等与哈希）；langs/core/src/reader/mod.rs（Set 字面量）；langs/core/src/value.rs:1405-1418（Set 打印，切换前为 =#{...}=）
 - 合同测试：collections_set_contract.rs（Set 读写、类型、相等/哈希、image 往返）；collection_keys_contract.rs
 - 验证用例：Set 读写往返；无序相等和哈希键命中；image 往返
@@ -62,7 +62,7 @@
 - 正文：map 的键序（=keys=、=vals=、打印、迭代）是*未定义*的，且不保证
   程序间一致（实测 =(keys {:a 1 :b 2})= → =[:b :a]=）。依赖 map 迭代
   顺序的程序没有可移植性；需要顺序时显式 =(sort (keys m))=。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs:893-914（keys/vals，注释 unordered）
 - 合同测试：collection_keys_contract.rs（跨宽度键命中，不测顺序）
 - 验证用例：待补用例（顺序无关断言）
@@ -79,7 +79,7 @@
   =(first nil)=→nil、=(rest nil)=→nil、=(filter pred nil)=→nil、
   =(reduce f init nil)=→init、=(every? pred nil)=→true、=(sort nil)=→nil、
   =(take n nil)==(drop n nil)=→nil。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs:799-843（get_fn）、:845-858（count_fn）、:695-721（reduce_fn）；langs/core/assets/std/core.zio:171-174（first）、:188-191（rest）、:220-231（nth）、:251-254（every?）
 - 合同测试：stdlib_surface_contract.rs::min_and_max_pick_by_the_existing_numeric_ordering（收缩先例）
 - 验证用例：待补用例（(get {:a 1} :zz) 报 key not found）
@@ -95,7 +95,7 @@
   =(conj coll x)= 保持目标种类：list/vector 尾加单个值，Set 加一个成员，
   map 合并 pair、map 或 nil；nil 目标按空 list 处理。=(unique coll)= 保序
   保留首次出现并返回 vector。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs（elements/conj/into/unique）；libs/std/persistent.zio（Set 操作对齐）
 - 合同测试：collections_set_contract.rs（conj/into 完整种类矩阵）；cl_pair_contract.rs（list 形状）
 - 验证用例：vector/list/Set/map 目标与 vector/list/Set/map/nil 来源矩阵；拒绝不可读来源和非 pair map 条目
@@ -113,7 +113,7 @@
   =(reduce f init coll)= 恰三参、左折叠。高阶函数都是*急切*的，本章
   没有惰性序列：core.zio 的 =delay=/=force= 流原语是显式闭包记忆化
   （core.zio:869-907），不是隐式惰性。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs:630-663（map_fn）、:665-693（filter_fn）、:695-721（reduce_fn）；langs/core/assets/std/core.zio:295-338（take/drop/filter）
 - 合同测试：cl_pair_contract.rs::mapcar_maps_corresponding_elements
 - 验证用例：待补用例（map 返回 list；filter 类型保持）
@@ -126,7 +126,7 @@
   （=a<b= 式布尔）；排序稳定；nil → nil；显式比较器经调用。默认排序支持
   同质的数值、字符串（Unicode 标量值序）和关键字（名称序）；混合默认排序域
   类型化拒绝。=(sort > [3 1 2])= → =[3 2 1]=。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs（sort_fn）
 - 合同测试：stdlib_surface_contract.rs、collections_set_contract.rs
 - 验证用例：同质数字/字符串/关键字默认排序；混域拒绝；显式比较器排序
@@ -144,7 +144,7 @@
   且第二参为 list/vector）；=(str-join s …)= 变参直接拼接（native 版，
   无分隔符）。大小写：=str-upper=/=string-upcase=、=str-lower= 双名
   并存（别名层）。=(count s)= 是字符数（=(count "héllo")= → 5）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/strings.rs:33-53（str_split，参数序）、:411-440（subs）、:460-565（注册面）；langs/core/assets/std/core.zio:821-827（str-join 分派）
 - 合同测试：stdlib_surface_contract.rs::number_and_string_convert_round_trip
 - 验证用例：待补用例（(str-split "," "a,b,c") → ["a" "b" "c"]）
@@ -157,7 +157,7 @@
   =(prn …)= 以可读形式打印（字符串带引号，集合按打印语法，见
   [[02-values.org][R-VAL-08]]）；=(read-line)= 读一行、错误或 EOF 返回
   nil。打印不得假定为可重读的（显示形式）。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/io.rs:192-248（print/println/prn/pprint/read-line）
 - 合同测试：runtime_contract.rs
 - 验证用例：待补用例
@@ -177,7 +177,7 @@
   =slurp error: …=／=spit error: …=。镜像资源 =(resource-slurp name)=
   与 =(resource-list)= 走镜像资源面（非文件系统、无能力门、
   resource-list 返回排序条目名 vector）。
-- 适用：core，全版本；授权范围见 [[../plugins.org]] 与 [[../adrs.org][ADR-046]]
+- 适用：core / 全 profile；Edition 1；授权范围见 [[../plugins.org]] 与 [[../adrs.org][ADR-046]]
 - 实现锚点：langs/core/src/builtins/io.rs:363-434（slurp/spit/bytes）、:353-360（is_typed_io_signal）、:440-461（resource）、:463-546（注册面）
 - 合同测试：runtime_contract.rs；image_contract.rs（buffer）
 - 验证用例：待补用例（spit 覆盖语义）
@@ -225,7 +225,7 @@
   nil）；相对路径先按当前 source 目录解析、回退进程 CWD；load 成功后
   当前 source 目录切到被载文件目录，求值结束（无论成败）恢复。
   load 与 require 的分工见 [[10-modules.org][R-MOD-09]]。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/io.rs:261-271（read_string）、:277-345（resolve_builtin_path、do_load）
 - 合同测试：待补合同（load 语义目前无独立合同测试）
 - 验证用例：待补用例
@@ -250,7 +250,7 @@
   (=json-serialize: …=)。往返实测 =(json-parse (json-stringify
   {:a [1 2] :b "x"}))= 恢复等值结构，=(json-parse (json-stringify
   1/2))= 精确恢复 =1/2=。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/json.rs:43-130（to_json）、:161-216（from_json）、:241-251（注册）
 - 合同测试：equality_v1_contract.rs（json_stringify_encodes_rationals_as_tagged_values、json_rational_tag_is_strict_canonical_and_lossless）
 - 验证用例：待补用例
@@ -264,7 +264,7 @@
 - 正文：=(now-ms)= 返回 Unix 纪元毫秒（Integer）；系统钟早于纪元是
   类型化错误。=(monotonic-ms)= 的原点是*进程内第一次读取*（首调返回
   0，实测），此后单调不减；它不做跨进程、跨启动或与墙钟对齐的承诺。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/time.rs:51（MONOTONIC_ORIGIN）、:54-62（now_ms）、:66-72（monotonic_ms）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -277,7 +277,7 @@
   =(rand-int bound)= 返回 [0,bound) 整数、bound≤0 拒绝。实现是
   xorshift64*、系统时钟播种——**序列不承诺跨版本、跨进程稳定**，测试
   与程序不得依赖具体序列，只可依赖值域与分布自由度。
-- 适用：core，全版本
+- 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:1395-1455（rand/rand-int，播种）
 - 合同测试：待补合同（值域断言）
 - 验证用例：待补用例
@@ -289,14 +289,13 @@
   FIX-LIB-1（ADR-069，2026-11-28）*：实测 =(conj {:a 1} [:b 2])= →
   =[[:a 1] [:b 2]]=、=(conj #{1 2} 3)= → =[[1 true] [2 true] 3]]=——
   返回 pair 向量而非 map/set，与读法 #{…} 的 set 语义不连贯（记录中的
-  =#{…}= 是切换前的 set 拼法；ADR-097 目标合同下 set 读法为 =#()=，
+  =#{…}= 是切换前的 set 拼法；现行 set 读法为 =#()=，
   =#{…}= 让位给具名对象构造）。*判词*：
   采纳独立 Set 值类型（ADR-058 L05 收编）+ =conj=/=into= 类型保持 +
   补 =disj=/=set?= + 默认 =sort= 同质全序（数值/字符串/关键字各自内部
-  可排、混合类型化拒绝）；落地前现行合同（降级 pair vector）继续有效
-  且保留本条缺陷记录，落地后升级为必须级条款（锚点 collections.rs
-  注册面；持久化 set 的 conj/disj 在 libs/std/persistent.zio 收敛为
-  同一语义合同）。
+  可排、混合类型化拒绝）。现行合同已按判词落地：=conj=/=into= 保型、
+  =disj=/=set?= 与同质排序各有合同（collections_set_contract.rs）；
+  持久化 set 的 conj/disj 在 libs/std/persistent.zio 收敛为同一语义。
 - *VERIFY-LIB-2（stdlib 错误的 span 归属）→ 已修 FIX-LIB-2
   （2026-11-27）*：实测 =(nth [1 2] 5)= 错误 span 曾指 core.zio 内部
   （=at line 227, col 11=，nth 的 =error= 调用位），不是用户脚本行。

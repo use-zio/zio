@@ -110,10 +110,10 @@ profile 差异必须可探查。profile 定义见 [[../glossary.org]]；嵌入�
   范不冻结任何 MCU profile；在它通过实跑验收之前，任何文档或实现
   不得把 ESP32 写成已支持 target。
 - 适用：—
-- 实现锚点：docs/plan/feature-matrix.md:55（Planned 行）；docs/plan/v0.8-program.md:16（⑥ 线现状）
+- 实现锚点：docs/plan/feature-matrix.md:63（Planned 行）；contribs/platforms/esp32/（平台目标探测）
 - 合同测试：无
 - 验证用例：无
-- 相关决定：docs/plan/v0.8-program.md（ZIO-033）
+- 相关决定：docs/plan/feature-matrix.md（ZIO-033 行）；迁移记录见 `backlog/tasks/task-19`
 
 * 待核实
 

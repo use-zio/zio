@@ -25,7 +25,7 @@
   类型化错误 =deref: promise not delivered (sync runtime cannot
   block)=；非 future/promise 实参报 =expected future or promise=
   类错误。
-- 适用：core，全版本（同步占位面）
+- 适用：core / 全 profile；Edition 1（同步占位面）
 - 实现锚点：langs/core/src/builtins/concurrency.rs:142-145（promise_fn）、:147-163（deliver_fn）、:165-187（deref_fn）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -51,7 +51,7 @@
   故 thunk 错误在 =future-call= **当场**浮现（沿用 FIX-CONC-1 的三面合同
   「thunk 求值错误就是本次调用的错误」）——降级面不存在第二个观察点，
   「deref 重抛同一错误」一句**只对并发面成立**。
-- 适用：core 0.8.x（并发面已落地；降级面 core 0.7.x 同步占位合同继续有效）
+- 适用：core / 全 profile；Edition 1（并发面已落地；降级面同步占位合同继续有效）
 - 实现锚点：langs/core/src/builtins/concurrency.rs:142（future_call_fn）、:225（deref_fn）；langs/core/src/vm/scheduler.rs:206（spawn_future）、:33（FUTURE_DEREF_OP 派发臂）、langs/core/src/value.rs:333（FutureCell）、langs/core/src/error.rs:188/:196（FuturePark / FutureDeadlock 变体）
 - 合同测试：langs/core/tests/future_contract.rs（13 条：交付值 / 降级面同值 / deref park 不展开 extent / 失败重抛 / scope 取消取消 future 并唤醒 waiter / 自 deref 类型化死锁 / 跨纤程非死锁 / 跨调度器不 park / 降级面急切与重抛 / promise 原语不变）；langs/core/tests/concurrency_contract.rs（6 测试：三面 deref⇒42、def 过的编译面 thunk、错误即调用错误、带参 arity、promise/deliver/deref 不回退、未交付报错）
 - 验证用例：tests/conformance/08-concurrency/006-future-call-deref.zio
@@ -68,7 +68,7 @@
   空时 =recv!= 返回 nil（不阻塞）。成功 =(send! c v)= 返回 nil。
   未来并发化后「满/空」语义（阻塞、背压、关闭协议）另定；当前
   没有通道关闭原语。
-- 适用：core 0.7.x（同步占位）
+- 适用：core / 全 profile；Edition 1（同步占位）
 - 实现锚点：langs/core/src/builtins/concurrency.rs:189-205（chan_fn）、:207-219（send_fn）、:221-230（recv_fn）、:1-20（头注释两差异）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -86,7 +86,7 @@
   返回完成次数（实测空调度器 =0=、一个纤程 =1=）。*无抢占*：run!
   之间纤程不动；run! 内部没有 fuel/步数上限，死循环纤程会挂死
   run!，只能靠外层 =--timeout-ms=／=--step-limit= 兜底。
-- 适用：core，全版本（同步占位面）
+- 适用：core / 全 profile；Edition 1（同步占位面）
 - 实现锚点：langs/core/src/builtins/scheduler.rs:219-229（scheduler_run）；langs/core/src/vm/scheduler.rs:247-340（run_quiescent：FIFO/park 回队/无上限）；langs/core/src/builtins/scheduler.rs:51-56（doc「协作式，无抢占」）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -103,7 +103,7 @@
   =(scope-enter! s id)=/=scope-exit!=／=(scope-cancel! s id)=/
   =(scope-cancelled? s id)= 提供按 id 的作用域取消
   （=scope-enter!=／=scope-exit!= 恰 2 参：句柄+整数 id）。
-- 适用：core，全版本（同步占位面）
+- 适用：core / 全 profile；Edition 1（同步占位面）
 - 实现锚点：langs/core/src/builtins/scheduler.rs:243-256（scheduler_cancel）、:317-331（scope_enter）、注册 :357-399
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -119,7 +119,7 @@
   （[[../adrs.org][ADR-064]]：终止优先、清理耗剩余预算、失败并入
   单层双报）；程序不
   得依赖「run! 会兜住纤程错误」。
-- 适用：core 0.7.x（现状）
+- 适用：core / 全 profile；Edition 1（现状）
 - 实现锚点：langs/core/src/builtins/scheduler.rs:227（run_quiescent 直接 ? 透传错误）
 - 合同测试：待补合同
 - 验证用例：待补用例
@@ -135,7 +135,7 @@
   （默认 100000）、=--depth-limit=（默认 100000），超限报
   =execution stopped: …= 并以非零退出。并发正式化后 fuel、deadline、
   递归深度必须分别记账（执行外架合同 §8/§9），不得相互替代。
-- 适用：core + CLI，全版本
+- 适用：core + CLI；Edition 1
 - 实现锚点：langs/cli/src/main.rs（--timeout-ms/--step-limit/--depth-limit 默认值）；langs/core/src/vm/scheduler.rs:247-340（无内部预算）
 - 合同测试：待补合同
 - 验证用例：待补用例
