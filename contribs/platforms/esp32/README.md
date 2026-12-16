@@ -1,4 +1,4 @@
-# Zio ESP32-C3 firmware
+# Zio ESP32-C3 platform target probe
 
 在 ESP32-C3 上启动 `zio-core`，在**同一条字节码 VM**上执行一个预编译模块。
 固件不带源码路径：`build.rs` 在主机侧用完整编译器（`zio-core` 以
@@ -9,7 +9,7 @@ build-dependency 进入构建）把共享 fixture [`fixture.zio`](fixture.zio)
 引擎走的是同一条 VM 路径。`zio compile fixture.zio` 与本构建脚本
 （同名同源码，同 `compile_source` + `serialize_module` 调用）可产出
 逐字节相同的 wire——验收时以 `cmp` 实测为准，实测 digest 记录在
-[平台矩阵 §4.1](../../docs/plan/platforms.md)。串口应输出：
+[平台矩阵 §4.1](../../../docs/plan/platforms.md)。串口应输出：
 
 ```
 ZIO-ESP32 boot
@@ -29,7 +29,7 @@ ZIO-ESP32 ok
   `language_context` 在启动时分配 192 KiB 的 reader/token 缓冲失败。
   运行时源码求值与编译器是 **profile 能力，不是平台方言**：设备执行的
   wire 字节码与 host/WASM 完全同一份 VM 语义，只是这台设备不装配源码求值面。
-  运行记录与状态口径见 [平台矩阵 §4.1](../../docs/plan/platforms.md)；
+  运行记录与状态口径见 [平台矩阵 §4.1](../../../docs/plan/platforms.md)；
   本文件不承载实测状态。
 - VM 任务当前配置 32 KiB 独立栈（历史轮实测 main task 默认 3,584 字节
   承载不了当时的 AST 求值器）。这是**当前配置值**，不是实测的 VM 最小
@@ -46,7 +46,7 @@ ZIO-ESP32 ok
 ### 主机 + WASM（一条命令，失败即退出）
 
 ```bash
-apps/esp32/acceptance.sh
+contribs/platforms/esp32/acceptance.sh
 ```
 
 `zio compile fixture.zio` 产出唯一制品并记录 sha256；native bundle 与
@@ -62,22 +62,22 @@ FAIL，不静默跳过。产物（含 digest）默认在 `/tmp/zio-esp32-accepta
 abort/reboot，未走到 fixture 输出：fixture 固件在 QEMU 上当前失败。
 ESP32 仍未验证、不受支持，被有意推迟；不做超出观察阶段的归因。
 下面流程留作本机复跑证据：从**仓库根目录**按下面顺序执行，每步都
-有断言；构建+比对放在子 shell 里，后续镜像命令的 `apps/esp32/target`
-相对路径回到仓库根才成立：
+有断言；构建+比对放在子 shell 里，后续镜像命令的
+`contribs/platforms/esp32/target` 相对路径回到仓库根才成立：
 
 ```bash
 export PATH="$RISCV32_ESP_ELF/bin:$HOME/.cargo/bin:$PATH"
 . "$IDF_PATH/export.sh"
 
-# 1-2. 构建固件并逐字节比对（子 shell：进 apps/esp32，出来仍在仓库根）。
+# 1-2. 构建固件并逐字节比对（子 shell：进 contribs/platforms/esp32，出来仍在仓库根）。
 (
-  cd apps/esp32
+  cd contribs/platforms/esp32
   touch fixture.zio   # 保证本次构建确实重跑 build.rs 并生成新 wire
   CARGO_TARGET_DIR="$PWD/target" cargo +nightly build --release -Zbuild-std=std,panic_abort
 
   # 从**本次构建**取 build.rs 的 OUT_DIR 产物，与 zio compile 的制品
   # 逐字节比对（必须在 boot 前完成）。
-  ../../target/release/zio compile fixture.zio -o /tmp/fixture.zioc
+  ../../../target/release/zio compile fixture.zio -o /tmp/fixture.zioc
   WIRE=$(find target -path '*build/zio-esp32-*/out/esp_app_module.json' -newer fixture.zio | head -1)
   [ -n "$WIRE" ] || { echo "no fresh build.rs wire found"; exit 1; }
   cmp /tmp/fixture.zioc "$WIRE"
@@ -109,13 +109,13 @@ tr -d '\r' < /tmp/qemu-serial.log \
 ```bash
 export PATH="$RISCV32_ESP_ELF/bin:$HOME/.cargo/bin:$PATH"
 . "$IDF_PATH/export.sh"
-cd apps/esp32
+cd contribs/platforms/esp32
 CARGO_TARGET_DIR="$PWD/target" \
   cargo +nightly build --release -Zbuild-std=std,panic_abort
-cd ../..
+cd ../../..
 ```
 
-产物：`apps/esp32/target/riscv32imc-esp-espidf/release/zio-esp32`。
+产物：`contribs/platforms/esp32/target/riscv32imc-esp-espidf/release/zio-esp32`。
 
 ## 生成可启动镜像
 
@@ -123,7 +123,7 @@ cd ../..
 `libespidf.bin`（增量重链接不会自动重跑 esp-idf-sys 的打包步骤）。
 
 ```bash
-ELF="apps/esp32/target/riscv32imc-esp-espidf/release/zio-esp32"
+ELF="contribs/platforms/esp32/target/riscv32imc-esp-espidf/release/zio-esp32"
 esptool.py --chip esp32c3 elf2image \
   --flash_mode dio --flash_freq 80m --flash_size 4MB \
   -o /tmp/zio-esp32-app.bin "$ELF"
@@ -133,7 +133,7 @@ python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
   /tmp/zio-esp32-partition-table.bin
 
 # 启动器与实际构建的 ESP-IDF 产物；路径以本机 target 为准。
-BOOTLOADER=$(find apps/esp32/target -path '*esp-idf-sys*/out/build/bootloader/bootloader.bin' | head -1)
+BOOTLOADER=$(find contribs/platforms/esp32/target -path '*esp-idf-sys*/out/build/bootloader/bootloader.bin' | head -1)
 
 esptool.py --chip esp32c3 merge_bin \
   --flash_mode dio --flash_freq 80m --flash_size 4MB --fill-flash-size 4MB \
@@ -159,7 +159,7 @@ qemu-system-riscv32 -M esp32c3 -nographic \
 ```bash
 espflash flash --flash-size 4mb \
   --partition-table "$IDF_PATH/components/partition_table/partitions_singleapp_large.csv" \
-  apps/esp32/target/riscv32imc-esp-espidf/release/zio-esp32
+  contribs/platforms/esp32/target/riscv32imc-esp-espidf/release/zio-esp32
 espflash monitor
 ```
 

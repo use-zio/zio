@@ -10,8 +10,8 @@
 #   * the riscv32-esp-elf toolchain (crosstool-NG esp-16.2.0_20261109 or
 #     the espup-prebuilt equivalent) and `ldproxy`, both on PATH.
 #   * for an elf (not just the zio-core rlib): an installed ESP-IDF SDK
-#     (~1.5GB) plus an esp-idf-sys application crate; see
-#     docs/design/drafts/esp32-milestone-a.md.
+#     (~1.5GB) plus the ESP32 platform probe crate under
+#     contribs/platforms/esp32; see docs/design/drafts/esp32-milestone-a.md.
 #
 # Build the compile gate (rlib + std, linker never reached):
 #   PATH="$HOME/.cargo/bin:$RISCV32_ESP_ELF/bin:$PATH" \

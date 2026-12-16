@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-platform acceptance for the shared fixture (apps/esp32/fixture.zio),
+# Cross-platform acceptance for the shared fixture (contribs/platforms/esp32/fixture.zio),
 # HOST-VERIFIED SCOPE ONLY: one wire artifact, executed byte-for-byte on
 # native and on the shipped WASM engine. Both steps fail closed when their
 # prerequisites are missing.
@@ -8,9 +8,9 @@
 # be verified without the ESP-IDF SDK + Espressif QEMU, absent on this
 # machine). The manual, reproducible QEMU procedure — including the
 # byte-for-byte comparison against THIS build's build.rs output and the
-# full stdout assertion — lives in apps/esp32/README.md ("QEMU 手动流程").
+# full stdout assertion — lives in contribs/platforms/esp32/README.md ("QEMU 手动流程").
 #
-# Usage:  apps/esp32/acceptance.sh
+# Usage:  contribs/platforms/esp32/acceptance.sh
 # Env:
 #   ZIO_CLI      zio CLI binary (default <repo>/target/release/zio)
 #   WORK         output dir (default /tmp/zio-esp32-acceptance)
@@ -26,9 +26,9 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$APP_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$APP_DIR/../../.." && pwd)"
 # Normalize user-supplied relative paths BEFORE any cd: a relative
-# ZIO_CLI/WORK must resolve against the caller's cwd, not the app dir.
+# ZIO_CLI/WORK must resolve against the caller's cwd, not the platform dir.
 ZIO="${ZIO_CLI:-$REPO_ROOT/target/release/zio}"
 ZIO="$(realpath -m -- "$ZIO")"
 WORK="$(realpath -m -- "${WORK:-/tmp/zio-esp32-acceptance}")"
@@ -61,8 +61,8 @@ assert_output "$WORK/native-stdout.txt" 3 :macro-ok :macro-ok 42
 note "native output exact match"
 
 # ── 3. WASM (shipped engine, ZioSession.run_bundle) ───────────────────
-WASM_GLUE="$REPO_ROOT/apps/site/public/wasm/zio_core.js"
-WASM_BIN="$REPO_ROOT/apps/site/public/wasm/zio_core.wasm"
+WASM_GLUE="$REPO_ROOT/apps/site/public/wasm/zio.js"
+WASM_BIN="$REPO_ROOT/apps/site/public/wasm/zio.wasm"
 [ -f "$WASM_GLUE" ] && [ -f "$WASM_BIN" ] \
   || fail "shipped WASM engine missing under apps/site/public/wasm (build it first)"
 note "wasm bundle run"

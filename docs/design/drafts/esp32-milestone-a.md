@@ -134,10 +134,10 @@ ldproxy 只有在 esp-idf-sys 的 build 脚本注入 `--ldproxy-linker` 参数�
 
 里程碑 A 的「只差 ESP-IDF」已补齐。ESP-IDF v5.5、nightly `rust-src`、
 riscv32-esp-elf 16.2 与 Espressif QEMU 安装后，仓库内新增
-[`apps/esp32`](../../../apps/esp32)，不再依赖旧 `/tmp` 骨架：
+[`contribs/platforms/esp32`](../../../contribs/platforms/esp32)，不再依赖旧 `/tmp` 骨架：
 
 - `zio-core` debug rlib：63 MB（含 debuginfo），`riscv32imc-esp-espidf`。
-- `apps/esp32` release ELF：约 2.4 MB；`esptool.py elf2image` app bin 约
+- `contribs/platforms/esp32` release ELF：约 2.4 MB；`esptool.py elf2image` app bin 约
   1.3 MB，放入 4 MB flash 的 factory 分区（内置 `partitions_singleapp_large.csv`，
   1500K = 1.5 MiB；早前记录误写为 2.9 MB，已更正）。
 - QEMU 命令：
@@ -171,7 +171,7 @@ ZIO-ESP32 ok
 份 VM/字节码**，ESP32 不再有独立的 AST 求值器路径：
 
 - 固件构建面：`build.rs` 以 `zio-core` build-dependency 在主机侧把共享
-  fixture（见 [`apps/esp32/fixture.zio`](../../../apps/esp32/fixture.zio)）
+  fixture（见 [`contribs/platforms/esp32/fixture.zio`](../../../contribs/platforms/esp32/fixture.zio)）
   经完整编译器编译成规范 wire JSON，原子写入 `OUT_DIR`——构建产物，
   不提交生成物；主机编译失败即固件构建失败。构建脚本不需要 ESP 硬件
   或网络。
@@ -181,6 +181,6 @@ ZIO-ESP32 ok
   `eval::eval_in_context`；运行时源码求值/编译器是 **profile 能力**，
   不是平台方言——设备只是不装配该 profile。
 - 跨平台验收面：native 与 WASM 消费逐字节相同的 wire，由
-  [`apps/esp32/acceptance.sh`](../../../apps/esp32/acceptance.sh)
+  [`contribs/platforms/esp32/acceptance.sh`](../../../contribs/platforms/esp32/acceptance.sh)
   固定；QEMU/实板记录只进 [平台矩阵 §4.1](../../plan/platforms.md)，
   本文件不再承载运行台账。

@@ -1,10 +1,10 @@
-# ESP32-C3 (riscv32imc) cross-build configuration for the Zio firmware app.
+# ESP32-C3 (riscv32imc) cross-build configuration for the Zio ESP32 platform target/probe.
 #
-# This file is app-local: the repo's own `.cargo/config.toml` only
-# carries the compile-only gate for `zio-core`. The firmware needs the
-# full ESP-IDF link line (ldproxy, the IDF linker scripts, the IDF
-# libraries), and that configuration belongs to the app, not to the
-# language core.
+# This file is target-local: the repo's own `.cargo/config.toml` only
+# carries the compile-only gate for `zio-core`. The firmware probe needs
+# the full ESP-IDF link line (ldproxy, the IDF linker scripts, the IDF
+# libraries), and that configuration belongs to the platform target, not
+# to the language core.
 #
 # Prerequisites (this file cannot install them):
 #   * rustup nightly with rust-src:
@@ -18,7 +18,7 @@
 # written here: this file is tracked, and a tracked file must not name
 # one developer's `/tmp` checkout. The build command is:
 #
-#   cd apps/esp32
+#   cd contribs/platforms/esp32
 #   PATH="$RISCV32_ESP_ELF/bin:$HOME/.cargo/bin:$PATH" \
 #   IDF_PATH="$IDF_PATH" \
 #   CARGO_TARGET_DIR="$PWD/target" \
@@ -26,12 +26,12 @@
 #
 # `IDF_PATH` points at the ESP-IDF checkout; `CARGO_TARGET_DIR` keeps the
 # firmware build out of the host workspace's `target/`. The build MUST
-# run with `apps/esp32` as the current directory: cargo discovers
-# `.cargo/config.toml` from the current directory, not from
+# run with `contribs/platforms/esp32` as the current directory: cargo
+# discovers `.cargo/config.toml` from the current directory, not from
 # `--manifest-path`.
 #
-# The app is its own cargo workspace (see its `Cargo.toml`), so the
-# firmware build never takes part in the host workspace's lockfile,
+# The platform probe is its own cargo workspace (see its `Cargo.toml`), so
+# the firmware build never takes part in the host workspace's lockfile,
 # members or gates.
 
 [build]
@@ -52,9 +52,9 @@ build-std = ["std", "panic_abort"]
 [env]
 # `embuild` derives the workspace directory from the path of the cargo
 # target directory, which is wrong when `CARGO_TARGET_DIR` points
-# outside the app: it would then look for `sdkconfig.defaults`,
+# outside the probe: it would then look for `sdkconfig.defaults`,
 # the optional `partitions.csv` and the root crate in the wrong place,
-# and `cargo metadata` would fail. The app IS its own workspace, so the
+# and `cargo metadata` would fail. The probe IS its own workspace, so the
 # current directory (this config's parent) is the answer. The empty
 # `relative = true` value is the form `embuild` documents: it resolves
 # to the current directory and stays machine-independent.
