@@ -122,7 +122,7 @@ test-self-host-raw:
 # 发布一致性断言：版本同步点 + WASM 引擎身份 + release CLI 在位
 release-consistency:
     bash tools/bump-version.sh --check
-    node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio_core.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version, 'shipped wasm engine version must match the workspace version'); console.log('release consistency ok');"
+    node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version, 'shipped wasm engine version must match the workspace version'); console.log('release consistency ok');"
     test -x target/release/zio
 
 # ── contribs 独立门禁（M0 起与默认快速门禁解耦） ────────────────────
@@ -140,14 +140,15 @@ test-contribs: test-python test-tensor
 
 # ── 专项构建 ─────────────────────────────────────────────────────────
 
-# 重建浏览器 WASM 产物（页面加载的引擎，改 langs/core 后必须重建并提交）
+# 重建浏览器 WASM 产物（页面加载的引擎；编译产物，不入库）
 build-wasm:
-    ./tools/build-wasm.sh
+    ./apps/site/scripts/build-wasm.sh
 
-# WASM 门禁：构建引擎 + 版本身份断言 + npm 合同
+# WASM 门禁：构建引擎 + 版本身份断言 + 浏览器合同 + npm 合同
 test-wasm:
-    ./tools/build-wasm.sh
-    node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio_core.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version); console.log('engine build-info identity ok');"
+    ./apps/site/scripts/build-wasm.sh
+    node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version); console.log('engine build-info identity ok');"
+    env RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test bundle_contract browser_bundle_runs_through_the_wasm_engine
     node --test contribs/node/zio/package-contract.test.mjs
     node --test contribs/node/zio-core/build-info.test.mjs
 

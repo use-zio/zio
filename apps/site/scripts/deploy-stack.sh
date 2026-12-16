@@ -3,8 +3,8 @@
 # deploy（deployment.md「部署与域名绑定」的自动化入口；zio/zio-dev 两栈
 # 同一 compose 文件、不同域名）。
 #
-#   STACK_NAME=zio STACK_BRANCH=main bash tools/deploy-stack.sh     # 钉分支+部署
-#   STACK_NAME=zio-dev bash tools/deploy-stack.sh                   # 仅重部署（不改分支）
+#   STACK_NAME=zio STACK_BRANCH=main bash apps/site/scripts/deploy-stack.sh     # 钉分支+部署
+#   STACK_NAME=zio-dev bash apps/site/scripts/deploy-stack.sh                   # 仅重部署（不改分支）
 #
 # 端点形状（2026-11-20 实测）：tRPC，头 x-api-key，GET 的 ?input= 与 POST 的
 # body 都要包一层 {"json":...}——不包则 400 "expected object, received undefined"。
@@ -14,7 +14,7 @@ api="${DOKPLOY_API_URL:?DOKPLOY_API_URL is required, e.g. https://dokploy.lszio.
 token="${DOKPLOY_API_TOKEN:?DOKPLOY_API_TOKEN is required}"
 stack="${STACK_NAME:?STACK_NAME is required, e.g. zio}"
 branch="${STACK_BRANCH:-}"
-compose_file="${STACK_COMPOSE_FILE:-docker-compose.dokploy.yml}"
+compose_file="${STACK_COMPOSE_FILE:-apps/site/docker-compose.dokploy.yml}"
 
 post() { # post <procedure> <json-body>
   curl -sS --fail-with-body -X POST "$api/api/trpc/$1" \

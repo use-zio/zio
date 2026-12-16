@@ -2,7 +2,7 @@
 # is expose-only because host ports are global while Dokploy compose projects
 # are not — several stacks share this host. Pair the two files for local
 # end-to-end verification:
-#   docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up
+#   docker compose -f apps/site/docker-compose.dokploy.yml -f apps/site/docker-compose.local.yml up
 # An uncommon high port: dev machines commonly hold 8080.
 services:
   site:

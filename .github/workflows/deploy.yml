@@ -23,4 +23,4 @@ jobs:
           DOKPLOY_API_TOKEN: ${{ secrets.DOKPLOY_API_TOKEN }}
           STACK_NAME: ${{ inputs.stack }}
           STACK_BRANCH: ${{ inputs.branch }}
-        run: bash tools/deploy-stack.sh
+        run: bash apps/site/scripts/deploy-stack.sh

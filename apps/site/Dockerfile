@@ -1,5 +1,5 @@
 # The SSR site image (S2): a zioge app container served by the zio runtime,
-# replacing the static Astro/nginx pipeline (docker-compose.dokploy.yml).
+# replacing the static Astro/nginx pipeline (apps/site/docker-compose.dokploy.yml).
 # Four stages:
 #   1. runtime   — zio + zio-experiment-runner from a clean checkout
 #   2. assets    — dist-zio content/asset build (bun)
@@ -7,8 +7,8 @@
 #   4. serve     — runtime + packed container, listens on :80
 #
 # The packed container carries every content JSON and static asset in its
-# resource region (tools/build-site-zioge.sh), so serving needs no web-root
-# and no checkout: statics--serve reads the resource region first.
+# resource region (apps/site/scripts/build-site-zioge.sh), so serving needs
+# no web-root and no checkout: statics--serve reads the resource region first.
 FROM rust:1-slim AS runtime-build
 # zio-js binds QuickJS through rquickjs with the `bindgen` feature, so
 # libclang is a build dependency of zio, not an optional tool.
@@ -23,6 +23,27 @@ COPY libs libs
 COPY examples examples
 RUN cargo build --release -p zio-lang -p zio-host
 
+# ── wasm: browser engine built from langs/core ─────────────────────
+# The bundle is a compiler output, not a source file; the site image builds
+# it here instead of reading a committed copy.
+FROM rust:1-slim AS wasm-build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add wasm32-unknown-unknown \
+ && cargo install wasm-bindgen-cli --version 0.2.126 --locked
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY langs langs
+COPY contribs contribs
+COPY libs libs
+COPY examples examples
+COPY apps/site/scripts/build-wasm.sh apps/site/scripts/build-wasm.sh
+# Provenance: the .git directory travels with the context (ADR-049), so the
+# engine stamp names the same commit as the site build-info below.
+COPY .git .git
+RUN mkdir -p apps/site/public/wasm && bash apps/site/scripts/build-wasm.sh
+
 # ── dist-zio: content graphs + bundled client assets ────────────────
 FROM oven/bun:1 AS assets-build
 # bun:1 is debian-slim: no git. Install it once, before anything that busts
@@ -34,6 +55,7 @@ WORKDIR /build/apps/site
 COPY apps/site/package.json apps/site/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/site ./
+COPY --from=wasm-build /src/apps/site/public/wasm /build/apps/site/public/wasm
 # build-site-graph.mjs reads the org corpus from apps/site/content/ (already
 # inside the COPY above) plus the reference sources: lib .zio sources, the
 # embedded stdlib assets and the repo's own zio tooling.
@@ -91,11 +113,11 @@ COPY --from=runtime-build /src/target/release/zio /usr/local/bin/zio
 ENV ZIO_CLI=/usr/local/bin/zio
 WORKDIR /pack
 COPY apps/server ./apps/server
-# The script resolves its repo root from its own location (<root>/tools/),
+# The script resolves its repo root from its own location (<root>/apps/site/scripts/),
 # so keep that layout: root=/pack, apps/server beside it.
-COPY tools/build-site-zioge.sh /pack/tools/build-site-zioge.sh
+COPY apps/site/scripts/build-site-zioge.sh /pack/apps/site/scripts/build-site-zioge.sh
 COPY --from=assets-build /build/apps/site/dist-zio /pack/dist-zio
-RUN chmod +x /pack/tools/build-site-zioge.sh && /pack/tools/build-site-zioge.sh \
+RUN chmod +x /pack/apps/site/scripts/build-site-zioge.sh && /pack/apps/site/scripts/build-site-zioge.sh \
       --site-dist /pack/dist-zio -o /opt/site.zioge
 
 # ── serve: runtime + packed site container ──────────────────────────

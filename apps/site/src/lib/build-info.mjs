@@ -49,14 +49,14 @@ const ARCH_NAMES = {
 // 规则，两边对账时读到的是同一件事。
 const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
 // 构建写出的文件不算工作树脏：它们是构建的产物，不是构建的输入（身份文件、
-// 站点构建期刷新的发行快照 fetch-release.mjs、build-wasm.sh 写的 wasm 同理）。
+// 站点构建期刷新的发行快照 fetch-release.mjs、apps/site/scripts/build-wasm.sh 写的 wasm 同理）。
 const BUILD_WRITTEN_FILES = [
   IDENTITY_FILE,
   'apps/site/src/data/release-latest.json',
-  'apps/site/public/wasm/zio_core.wasm',
-  'apps/site/public/wasm/zio_core.js',
-  'apps/site/public/wasm/zio_core.d.ts',
-  'apps/site/public/wasm/zio_core.wasm.d.ts',
+  'apps/site/public/wasm/zio.wasm',
+  'apps/site/public/wasm/zio.js',
+  'apps/site/public/wasm/zio.d.ts',
+  'apps/site/public/wasm/zio.wasm.d.ts',
 ];
 
 export function getBuildInfo(root, env = process.env) {

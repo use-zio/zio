@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # ── Rebuild the site's WASM engine from langs/core ───────────────
-# The playground loads apps/site/public/wasm/zio_core.js (wasm-bindgen `web`
+# The playground loads apps/site/public/wasm/zio.js (wasm-bindgen `web`
 # glue), and the asset build copies public/ verbatim into dist-zio/. The
-# bundle is committed, so a stale bundle means the page silently runs an old
-# engine.
+# bundle is a generated build artifact (ignored by git), so run this before
+# a local site build; the site Dockerfile runs it in its wasm-build stage.
 # Run this after any langs/core/src or langs/core/assets/std/core.zio change.
 # Requires: rustup target wasm32-unknown-unknown, wasm-bindgen-cli.
-# Usage: ./tools/build-wasm.sh
+# Usage: ./apps/site/scripts/build-wasm.sh
 
-cd "$(dirname "$0")/.."
+SITE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$SITE_ROOT/../.." && pwd)"
+WASM_DIR="$SITE_ROOT/public/wasm"
+cd "$REPO_ROOT"
 
 # The engine states which build produced it (ADR-049): the page that loads
 # this wasm reads the stamp out of the module itself. A release pipeline
@@ -46,22 +49,17 @@ echo "wasm build stamp: commit=$ZIO_BUILD_COMMIT ref=$ZIO_BUILD_REF time=$ZIO_BU
 
 cargo rustc --locked -p zio-core --lib --target wasm32-unknown-unknown \
   --release --features wasm --crate-type cdylib
-wasm-bindgen --target web \
+mkdir -p "$WASM_DIR"
+wasm-bindgen --target web --out-name zio \
   target/wasm32-unknown-unknown/release/zio_core.wasm \
-  --out-dir apps/site/public/wasm
+  --out-dir "$WASM_DIR"
 
-# wasm-bindgen emits the module as <out-name>_bg.wasm; issue #33 unifies the
-# public name onto zio_core.wasm (breaking: no legacy alias is kept). The glue
-# is patched to match so the delivered file set stays self-consistent: the
-# no-arg init() fallback fetches the renamed module (the site loader and the
-# browser harness pass module_or_path explicitly and never hit the fallback,
-# but npm consumers calling init() do). The "./zio_core_bg.js" import-object
-# key inside the glue is the wasm module's own import namespace — it is baked
-# into the binary and must NOT be renamed, hence the .wasm suffix in the
-# pattern.
-WASM_DIR=apps/site/public/wasm
-mv "$WASM_DIR/zio_core_bg.wasm" "$WASM_DIR/zio_core.wasm"
-mv "$WASM_DIR/zio_core_bg.wasm.d.ts" "$WASM_DIR/zio_core.wasm.d.ts"
-perl -pi -e 's/zio_core_bg\.wasm/zio_core.wasm/g' "$WASM_DIR/zio_core.js"
+# wasm-bindgen emits zio.js, zio.d.ts, zio_bg.wasm and zio_bg.wasm.d.ts.
+# The public browser artifact is zio.js/zio.d.ts/zio.wasm/zio.wasm.d.ts;
+# the internal import-object key './zio_bg.js' is baked into the wasm
+# module's own import namespace and must NOT be renamed.
+mv "$WASM_DIR/zio_bg.wasm" "$WASM_DIR/zio.wasm"
+mv "$WASM_DIR/zio_bg.wasm.d.ts" "$WASM_DIR/zio.wasm.d.ts"
+perl -pi -e 's/zio_bg\.wasm/zio.wasm/g; s/zio_core\.wasm/zio.wasm/g; s/zio_core\.d\.ts/zio.d.ts/g' "$WASM_DIR/zio.js"
 
-echo "apps/site/public/wasm updated"
+echo "$WASM_DIR updated"

@@ -28,8 +28,8 @@ import { getBuildInfo } from '../src/lib/build-info.mjs';
 const siteRoot = fileURLToPath(new URL('../', import.meta.url));
 const dist = join(siteRoot, 'dist-zio');
 
-// _assets 先清后建：Bun.build 不清理 outdir，陈旧 chunk 会累积进部署物。
-rmSync(join(dist, '_assets'), { recursive: true, force: true });
+// dist-zio 每次从头生成：清掉旧 chunk、旧 wasm 文件名和旧数据，避免陈旧产物随资源区发布。
+rmSync(dist, { recursive: true, force: true });
 mkdirSync(join(dist, '_assets'), { recursive: true });
 mkdirSync(join(dist, 'data'), { recursive: true });
 

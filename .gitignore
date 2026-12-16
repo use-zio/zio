@@ -22,8 +22,10 @@ __pycache__/
 /.agents/skills/*
 !/.agents/skills/architect/
 
-# Astro build output and deps. apps/site/public/wasm is deliberately tracked:
-# the committed wasm bundle is what the page loads (tools/build-wasm.sh).
+# Site build output and deps. The browser WASM engine in public/wasm is a
+# generated build artifact (apps/site/scripts/build-wasm.sh); it is rebuilt
+# locally and by the site image, never committed.
+apps/site/public/wasm/
 apps/site/node_modules/
 apps/site/dist/
 apps/site/dist-zio/

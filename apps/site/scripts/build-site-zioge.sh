@@ -7,7 +7,7 @@ set -euo pipefail
 # host/resource-bytes before falling back to a host web-root).
 #
 #   bun scripts/build-assets.mjs          # produce apps/site/dist-zio first
-#   tools/build-site-zioge.sh -o /tmp/site.zioge
+#   apps/site/scripts/build-site-zioge.sh -o /tmp/site.zioge
 #   ZIO_APP_ENTRY=main zio --app /tmp/site.zioge \
 #     --app-bind 127.0.0.1:8099 --app-root /tmp/app-root
 #
@@ -21,9 +21,10 @@ set -euo pipefail
 # (langs/core/src/archive.rs) allow all of these — reserved prefixes are
 # only snapshot/ and hooks/.
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+site_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$site_root/../.." && pwd)"
 output="/tmp/zio-site.zioge"
-site_dist="$root/apps/site/dist-zio"
+site_dist="$site_root/dist-zio"
 # ZIO_CLI overrides the runtime binary — the Docker pack stage has zio on
 # PATH instead of a repo-local target/release.
 zio_bin="${ZIO_CLI:-$root/target/release/zio}"
@@ -52,7 +53,7 @@ for required in \
   data/symbols.json \
   data/concepts-graph.json \
   data/site-build-info.json \
-  wasm/zio_core.wasm; do
+  wasm/zio.wasm; do
   if [[ ! -f "$site_dist/$required" ]]; then
     printf 'missing %s in site dist %s\n' "$required" "$site_dist" >&2
     exit 1

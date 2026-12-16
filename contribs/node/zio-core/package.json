@@ -16,13 +16,13 @@
     "compiler"
   ],
   "type": "module",
-  "main": "zio_core.js",
-  "types": "zio_core.d.ts",
+  "main": "zio.js",
+  "types": "zio.d.ts",
   "files": [
-    "zio_core.js",
-    "zio_core.d.ts",
-    "zio_core.wasm",
-    "zio_core.wasm.d.ts",
+    "zio.js",
+    "zio.d.ts",
+    "zio.wasm",
+    "zio.wasm.d.ts",
     "build-info.json"
   ],
   "scripts": {

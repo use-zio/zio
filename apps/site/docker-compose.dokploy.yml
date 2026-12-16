@@ -8,8 +8,8 @@
 services:
   site:
     build:
-      context: .
-      dockerfile: Dockerfile.zio-site
+      context: ../..
+      dockerfile: apps/site/Dockerfile
     restart: unless-stopped
     expose:
       - "80"

@@ -347,8 +347,8 @@ bump_mode() {
 
   printf '\nreminder:\n'
   printf '  - CHANGELOG.md needs a section for %s\n' "$new"
-  printf '  - if langs/ changed, re-run tools/build-wasm.sh and commit\n'
-  printf '    apps/site/public/wasm/ (the committed bundle must not be stale)\n'
+  printf '  - if langs/ changed, rebuild the wasm bundle with\n'
+  printf '    apps/site/scripts/build-wasm.sh (build output is not committed)\n'
 }
 
 # ── Entry point ──────────────────────────────────────────────────

@@ -34,7 +34,7 @@ ZIO_APP_ENTRY=main target/debug/zio \
 ### 从交付物启动（无 checkout，§11.4-1）
 
 ```sh
-tools/build-site-zioge.sh -o /tmp/p7a-site.zioge     # 打包 app 镜像（含概念图与静态资源）
+apps/site/scripts/build-site-zioge.sh -o /tmp/p7a-site.zioge     # 打包 app 镜像（含概念图与静态资源）
 target/release/zio \
   --app /tmp/p7a-site.zioge \
   --app-bind 127.0.0.1:8080 \
@@ -144,7 +144,7 @@ cargo build -p zio-lang -p zio-host --bin zio --bin zio-experiment-runner
 node apps/server/selfcheck.mjs
 ```
 
-默认模式从源码和临时 web-root 启动。镜像模式使用 `tools/build-site-zioge.sh`
+默认模式从源码和临时 web-root 启动。镜像模式使用 `apps/site/scripts/build-site-zioge.sh`
 打包，将 runtime 与 runner 暂存到镜像所在目录，主实例仅依赖产物和显式 app-root，
 直接从镜像读内容和静态资源。本地验证用 `node apps/server/selfcheck.mjs --image` 启动镜像模式。两种模式均经真实 HTTP 验证 SSR、版本／语言、独立
 runner 执行、步骤间状态、重置和关闭；镜像模式另外逐字节比对 PNG。OIDC 的辅助

@@ -1,5 +1,5 @@
 // Single place where the WASM engine is loaded. A relative
-// './wasm/zio_core.js' silently breaks from any page not served from the site
+// './wasm/zio.js' silently breaks from any page not served from the site
 // root (the agent page did exactly that), so the URL is built absolute from
 // the documented base prefix. All pages importing this get one loader, one
 // URL.
@@ -36,7 +36,7 @@ export async function loadEngine(): Promise<ZioSession> {
     ? new URL(self.location.href).searchParams.get('v')
     : document.querySelector('meta[name="zt-commit"]')?.getAttribute('content') ?? null;
   const bust = commit ? `?v=${commit.slice(0, 12)}` : '?v=dev';
-  const mod = await import(/* @vite-ignore */ `${base}/wasm/zio_core.js${bust}`);
-  await mod.default(`${base}/wasm/zio_core.wasm${bust}`);
+  const mod = await import(/* @vite-ignore */ `${base}/wasm/zio.js${bust}`);
+  await mod.default(`${base}/wasm/zio.wasm${bust}`);
   return new mod.ZioSession();
 }

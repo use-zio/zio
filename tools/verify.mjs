@@ -200,8 +200,8 @@ const ARTIFACTS = [
   'target/release/zio',
   'target/lsp-selftest/bin/zio-lsp',
   'target/mcp-selftest/bin/zio-mcp',
-  'apps/site/public/wasm/zio_core.wasm',
-  'apps/site/public/wasm/zio_core.js',
+  'apps/site/public/wasm/zio.wasm',
+  'apps/site/public/wasm/zio.js',
   'contribs/node/zio-core/build-info.json',
 ];
 
