@@ -42,81 +42,67 @@ mod source_unit;
 
 // ── Context setup ───────────────────────────────────────────────
 
-/// Module roots the language entry point is allowed to load from,
-/// paired with the package resolution graph the same project lock
-/// yields (ADR-087 D4/D5).
-///
-/// The explicit `--lib-dir`/`ZIO_PATH` roots come first; the process
-/// CWD is appended last so a local script tree still works. Both are
-/// real paths — no ambient "searched the CWD and also ZIO_PATH" inside
-/// the core, and no symlink out of a granted root.
-///
-/// The flat roots stay the filesystem authority only. Which pack a
-/// `require` means is decided by the graph's declared dependency edges:
-/// a pack reachable only because its root is granted is not a
-/// dependency, and the flat order never picks a resolution.
+fn source_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// A lock selects module identities. Cache directories never become plain
+/// search roots or application file grants.
+fn project_graph(project: &Path) -> Result<Rc<PackageGraph>, EvalError> {
+    let locked = pkg::locked_graph(project).map_err(EvalError::custom)?;
+    let mut packs = std::collections::BTreeMap::new();
+    for (key, pack) in locked.packs {
+        let root = pack.root.canonicalize().map_err(|error| {
+            EvalError::custom(format!(
+                "locked pack {key} is not materialized at {}: {error}",
+                pack.root.display()
+            ))
+        })?;
+        packs.insert(
+            key.clone(),
+            PackageNode {
+                key,
+                package: pack.package,
+                major: pack.major,
+                sha256: pack.sha256,
+                root,
+                deps: pack.deps,
+            },
+        );
+    }
+    Ok(Rc::new(PackageGraph {
+        packs,
+        roots: locked.roots,
+        foreign: locked
+            .foreign
+            .into_iter()
+            .map(|entry| ForeignPin {
+                ecosystem: entry.ecosystem,
+                package: entry.name,
+                version: entry.version,
+                integrity: entry.integrity,
+            })
+            .collect(),
+        project_root: locked.project_root,
+    }))
+}
+
 fn language_parts(
+    project: &Path,
     explicit: &[PathBuf],
 ) -> Result<(ModuleRoots, Option<Rc<PackageGraph>>), EvalError> {
-    let mut roots: Vec<PathBuf> = explicit.to_vec();
+    let graph = project_graph(project)?;
+    let mut roots = explicit.to_vec();
+    roots.push(project.to_path_buf());
     if let Some(paths) = std::env::var_os("ZIO_PATH") {
         roots.extend(std::env::split_paths(&paths));
     }
-    let mut graph: Option<Rc<PackageGraph>> = None;
-    // Locked packs from a project zio.lock become granted roots — the
-    // same mechanism as --lib-dir, nothing new. A corrupt lockfile fails
-    // the run rather than silently dropping the roots it names.
-    if let Ok(cwd) = std::env::current_dir() {
-        let locked = pkg::locked_graph(&cwd).map_err(EvalError::custom)?;
-        roots.extend(locked.packs.values().map(|pack| pack.root.clone()));
-        roots.push(cwd.clone());
-        // The same lock, queryable as a resolution graph: identity
-        // triple per pack, alias → lock-key edges, the manifest's own
-        // roots. The project root anchors `self/…` when the run starts
-        // in a project; a bare script without either file is granted no
-        // package root and never gets one guessed.
-        let mut packs = std::collections::BTreeMap::new();
-        for (key, pack) in locked.packs {
-            let root = pack.root.canonicalize().map_err(|error| {
-                EvalError::custom(format!(
-                    "locked pack {key} is not materialized at {}: {error}",
-                    pack.root.display()
-                ))
-            })?;
-            packs.insert(
-                key.clone(),
-                PackageNode {
-                    key,
-                    package: pack.package,
-                    major: pack.major,
-                    sha256: pack.sha256,
-                    root,
-                    deps: pack.deps,
-                },
-            );
-        }
-        let project_root = if cwd.join("zio.pkg").exists() || cwd.join("zio.lock").exists() {
-            cwd.canonicalize().ok()
-        } else {
-            None
-        };
-        graph = Some(Rc::new(PackageGraph {
-            packs,
-            roots: locked.roots,
-            foreign: locked
-                .foreign
-                .iter()
-                .map(|entry| ForeignPin {
-                    ecosystem: entry.ecosystem.clone(),
-                    package: entry.name.clone(),
-                    version: entry.version.clone(),
-                    integrity: entry.integrity.clone(),
-                })
-                .collect(),
-            project_root,
-        }));
+    if graph.project_root.is_none() && project != Path::new(".") {
+        roots.push(PathBuf::from("."));
     }
-    Ok((ModuleRoots::new(roots)?, graph))
+    Ok((ModuleRoots::new(roots)?, Some(graph)))
 }
 
 /// Build the REPL/script evaluation context. The context owns the
@@ -141,7 +127,7 @@ fn repl_ctx_from(parts: (ModuleRoots, Option<Rc<PackageGraph>>)) -> Result<EvalC
 }
 
 fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
-    let (roots, graph) = language_parts(&[])?;
+    let (roots, graph) = language_parts(Path::new("."), &[])?;
     let ctx = Rc::new(repl_ctx_from((roots, graph.clone()))?);
     // ADR-087 D4.3/D6: the same lock the graph came from arms the
     // native runtime path for scoped foreign module requires.
@@ -224,14 +210,8 @@ fn script_ctx(
     py: Option<foreign_require::PyGrant>,
     net: Option<zio_host::transport::NetPolicy>,
 ) -> Result<Rc<EvalContext>, EvalError> {
-    let mut roots = extra_roots.to_vec();
-    if let Some(parent) = Path::new(path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-    {
-        roots.push(parent.to_path_buf());
-    }
-    let (roots, graph) = language_parts(&roots)?;
+    let project = source_directory(Path::new(path));
+    let (roots, graph) = language_parts(project, extra_roots)?;
     // ADR-091 §3.1 script-run assembly, injected at construction so the
     // module loader profile captures the same host the run-time face
     // exposes: the stream face (print/stdin/cwd) and the legacy text/
@@ -248,17 +228,7 @@ fn script_ctx(
     // the first IO perform refuses typed (fail-closed).
     #[cfg(feature = "host-platform")]
     let ctx = {
-        // The authorization root is the script's own directory; a bare
-        // filename runs against the process CWD, which is that
-        // directory in every real invocation.
-        let script_dir = match Path::new(path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            Some(parent) => std::fs::canonicalize(parent),
-            None => std::env::current_dir(),
-        }
-        .map_err(|error| {
+        let script_dir = project.canonicalize().map_err(|error| {
             EvalError::custom(format!(
                 "cannot resolve script authorization root {path}: {error}"
             ))
@@ -337,7 +307,7 @@ fn parse_script_grants(spec: &str) -> Result<CapabilitySet, EvalError> {
             Some(bit) => grants = grants.union(&CapabilitySet::with(bit)),
             None => {
                 return Err(EvalError::custom(format!(
-                    "invalid-input: unknown --grant {name} (known: argv, exit)"
+                    "invalid-input: unknown --grant {name} (known: argv, exit, js, net)"
                 )));
             }
         }
@@ -784,25 +754,15 @@ fn string_vector(values: &[String]) -> Value {
 /// The roots handed to `HostPolicy` are canonicalized inside `install`,
 /// so a symlink pointing out of the store is refused at the moment it
 /// is used rather than trusted because it looked local at startup.
-fn app_context(launch: &AppLaunch, extra_roots: &[PathBuf]) -> Result<EvalContext, EvalError> {
-    // The application's own directory is the first root: a Zio app
-    // `load`s its siblings by relative path, so without this it cannot
-    // see the files it ships with. The process CWD is deliberately not
-    // added — `language_roots` appends it, and an app launched from
-    // outside its own tree should resolve modules against the tree it
-    // was installed into, not against wherever the shell happened to
-    // be.
-    // Launcher-explicit module roots (`--lib-dir`/`ZIO_PATH`) come
-    // first, so an app can load the standard libraries the same way a
-    // script does; the app's own tree follows.
-    let mut roots: Vec<PathBuf> = extra_roots.to_vec();
-    if let Some(path) = &launch.entry_path {
-        if let Some(parent) = Path::new(path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            roots.push(parent.to_path_buf());
-        }
+fn app_context(
+    launch: &AppLaunch,
+    extra_roots: &[PathBuf],
+    entry: &Path,
+    graph: Option<Rc<PackageGraph>>,
+) -> Result<EvalContext, EvalError> {
+    let mut roots = extra_roots.to_vec();
+    if graph.is_some() {
+        roots.push(source_directory(entry).to_path_buf());
     }
     for share in &launch.app_share {
         roots.push(share.clone());
@@ -813,26 +773,21 @@ fn app_context(launch: &AppLaunch, extra_roots: &[PathBuf]) -> Result<EvalContex
     if let Some(data_root) = launch.data_root() {
         roots.push(data_root.to_path_buf());
     }
-    // `language_roots` would also read `ZIO_PATH` and the CWD; the app
-    // gets exactly the roots named here, so a stray `ZIO_PATH` cannot
-    // widen what an installed application loads.
-    #[allow(unused_mut)]
-    let mut ctx = make_ctx((ModuleRoots::new(roots)?, None))?;
+    // Installed applications receive only launcher roots, never ZIO_PATH.
 
     // The host platform is an engine family, not the language surface: a
     // binary built without it refuses the app path instead of running the
     // application with a silently reduced capability set.
     #[cfg(not(feature = "host-platform"))]
-    {
-        let _ = &launch;
-        let _ = &ctx;
+    let ctx: EvalContext = {
+        let _ = (roots, graph);
         return Err(EvalError::custom(
             "capability-denied: --app requires a zio build with the host-platform feature",
         ));
-    }
+    };
 
     #[cfg(feature = "host-platform")]
-    {
+    let ctx = {
         let mut policy = zio_host::HostPolicy {
             argv: std::env::args().skip(1).collect(),
             network: true,
@@ -899,16 +854,21 @@ fn app_context(launch: &AppLaunch, extra_roots: &[PathBuf]) -> Result<EvalContex
         // refusal instead of a silent in-memory write.
         let mounts = zio_host::external_mounts(&policy)?;
         let files = Arc::new(zio_core::vfs::VfsHost::new_mount_only(mounts)?);
-        ctx.io = Arc::new(zio_core::hostio::ScopedFsHost::new(
-            Arc::new(zio_core::io::StdIoHost),
-            files.clone(),
-        ));
+        let ctx = zio_core::bootstrap::language_context_with_io_and_graph(
+            ModuleRoots::new(roots)?,
+            Arc::new(zio_core::hostio::ScopedFsHost::new(
+                Arc::new(zio_core::io::StdIoHost),
+                files.clone(),
+            )),
+            graph,
+        )?;
         ctx.set_async_fs(zio_host::disk::DiskQueue::new(
             files,
             zio_host::disk::DiskConfig::default(),
         )?);
         zio_host::install(&ctx, policy)?;
-    }
+        ctx
+    };
 
     // The py/ family is its own engine grant, independent of the host
     // platform: naming both the interpreter and the bridge installs the
@@ -941,18 +901,53 @@ fn run_app(
     launch: &AppLaunch,
     argv: &[String],
     extra_roots: &[PathBuf],
+    grants: &CapabilitySet,
 ) -> Result<Value, EvalError> {
     let path = launch
         .entry_path
         .as_ref()
         .ok_or_else(|| EvalError::custom("invalid-input: --app requires a path"))?;
-    let ctx = app_context(launch, extra_roots)?;
+    let entry_path = Path::new(path);
     // §11.4-1: an app-kind .zioge container starts from the deliverable —
     // no source tree, no web root on disk; content and static resources
     // serve through the container's own resource region (host/resource-*).
-    if Path::new(path).extension().and_then(|e| e.to_str()) == Some("zioge") {
-        return run_app_image(launch, Path::new(path), argv, ctx);
+    if entry_path.extension().and_then(|e| e.to_str()) == Some("zioge") {
+        let ctx = app_context(launch, extra_roots, entry_path, None)?;
+        return run_app_image(launch, entry_path, argv, ctx);
     }
+    let project = launch
+        .app_root
+        .as_deref()
+        .unwrap_or_else(|| source_directory(entry_path));
+    let graph = project_graph(project)?;
+    let ctx = Rc::new(app_context(
+        launch,
+        extra_roots,
+        entry_path,
+        Some(graph.clone()),
+    )?);
+    // Only the explicitly granted `JsEngine` bit crosses into the source
+    // application: the script-face grants (argv, exit, net) belong to the
+    // script surface, and an application host grants its own. The bit is
+    // set before the source runs, because the grant is what the foreign
+    // loader re-checks at the require.
+    if grants.contains(Capability::JsEngine) {
+        ctx.set_capabilities(CapabilitySet::with(Capability::JsEngine));
+        // The engine is registered only when the grant is there: an
+        // application that was not granted the JS face never sees its
+        // entry symbols.
+        #[cfg(feature = "js-engine")]
+        zio_js::interop::register(Rc::clone(&ctx));
+    }
+    let py = launch
+        .py_python
+        .as_ref()
+        .zip(launch.py_bridge.as_ref())
+        .map(|(python, bridge)| foreign_require::PyGrant {
+            python: python.clone(),
+            bridge: bridge.clone(),
+        });
+    foreign_require::install(&ctx, &graph, py);
     let source = std::fs::read_to_string(path)
         .map_err(|error| EvalError::custom(format!("cannot read {path}: {error}")))?;
     // Through the same entry point a script uses, so an app is compiled
@@ -976,7 +971,7 @@ fn run_app(
             ctx.source_dir.borrow()
         );
     }
-    zio_core::bytecode::run_source(&ctx, path, &source)?;
+    zio_core::bytecode::run_source(&*ctx, path, &source)?;
 
     let entry = std::env::var("ZIO_APP_ENTRY").map_err(|_| {
         EvalError::custom(
@@ -991,7 +986,7 @@ fn run_app(
     let args = vec![string_vector(argv), launch.config(argv)];
     // Same trampoline as `call_entry`: an entry body ending in a call
     // surfaces as TailCall, and into_value would panic on the normal case.
-    zio_core::bytecode::call_value(function, args, &ctx)
+    zio_core::bytecode::call_value(function, args, &*ctx)
 }
 
 /// ADR-045 §11.4-1: start an app-kind `.zioge` from the deliverable.
@@ -1200,6 +1195,9 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20                 ADR-087 D4.3/D6); default: no grants — host/argv,\n\
        \x20                 host/exit and foreign requires refuse with\n\
        \x20                 capability-denied)\n\
+       \x20                 --grant js also arms an --app source launch (same\n\
+       \x20                 lock, same vendored bytes); the script-face grants\n\
+       \x20                 (argv, exit, net) are not handed to an application\n\
        \x20                 --py-python PATH --py-bridge PATH: the launcher grant that\n\
        \x20                 arms pure-Python package requires (#py\"pkg\"); the lock pins\n\
        \x20                 the vendored tree and zio-py.json declares its module and\n\
@@ -1556,7 +1554,11 @@ fn main() {
     // other deliberately grants none, so neither may silently fall
     // through to the plain script runner.
     if launch.entry_path.is_some() {
-        let value = run_app(&launch, &app_argv, &extra_roots);
+        let value = run_app(&launch, &app_argv, &extra_roots, &grants);
+        // The run is over: the Python trees it staged go now, on every
+        // exit path — a successful launch and a failed one alike.
+        #[cfg(feature = "py-bridge")]
+        foreign_require::cleanup_staging();
         match value {
             Ok(value) if value != Value::Nil => println!("{value}"),
             Ok(_) => {}

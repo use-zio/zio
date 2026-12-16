@@ -842,6 +842,134 @@ fn install_reconciles_manifest_changes_and_frozen_refuses_drift() {
     sandbox.run_ok(&["pkg", "install", "--frozen"], &sandbox.project);
 }
 
+/// `pkg verify` audits the graph the lock claims, not only the cache:
+/// a lock that does not answer the manifest is refused by name, the
+/// refusal never rewrites the lock, and the per-pack audit stays in
+/// place beside it.
+#[test]
+fn verify_refuses_a_lock_that_does_not_answer_the_manifest() {
+    let sandbox = Sandbox::fresh();
+    seed_rill_registry(&sandbox, None);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "rill@0.5.0"], &sandbox.project);
+    let healthy = lockfile_text(&sandbox);
+
+    // A root the lock does not answer at all: the lock is empty, the
+    // manifest declares rill. No cache is involved, so only a graph
+    // check can catch it.
+    let empty = "{:schema 2 :packs {}}";
+    fs::write(sandbox.project.join("zio.lock"), empty).unwrap();
+    let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    println!("# command: zio pkg verify --offline (root missing from the lock)");
+    assert!(
+        error.contains("rill") && error.contains("missing from zio.lock"),
+        "verify names the root the lock does not answer: {error}"
+    );
+    assert_eq!(lockfile_text(&sandbox), empty, "verify never rewrites");
+
+    // A node in the lock that no root reaches: an orphan the graph
+    // check names even though the pack itself is cached and intact.
+    let orphan = r#"{:schema 2
+ :packs
+ {"retired@0"
+  {:version "0.1.0"
+   :sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+   :edition 1
+   :deps {}}}}
+"#;
+    fs::write(sandbox.project.join("zio.lock"), orphan).unwrap();
+    let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    println!("# command: zio pkg verify --offline (orphan node in the lock)");
+    assert!(
+        error.contains("retired@0") && error.contains("unreachable"),
+        "verify names the unreachable node: {error}"
+    );
+    assert_eq!(lockfile_text(&sandbox), orphan, "verify never rewrites");
+
+    // A locked version that no longer satisfies the manifest's
+    // constraint: the identity is intact, the answer is not.
+    let drifted = healthy.replace(":version \"0.5.0\"", ":version \"0.4.0\"");
+    assert_ne!(drifted, healthy, "the drift must change the lock");
+    fs::write(sandbox.project.join("zio.lock"), &drifted).unwrap();
+    let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+    println!("# command: zio pkg verify --offline (locked version off-constraint)");
+    assert!(
+        error.contains("rill") && error.contains("does not satisfy"),
+        "verify names the unsatisfied constraint: {error}"
+    );
+    assert_eq!(lockfile_text(&sandbox), drifted, "verify never rewrites");
+
+    // The healthy lock verifies again: the graph check refuses only
+    // drift, never the healthy graph.
+    fs::write(sandbox.project.join("zio.lock"), &healthy).unwrap();
+    sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
+}
+
+/// A frozen install refuses the same graph drift a verify reports, and
+/// refuses it BEFORE anything is materialized: the cache keeps no
+/// trace of the refused install and the lock stays byte-identical.
+#[test]
+fn frozen_refuses_graph_drift_before_it_materializes_anything() {
+    let sandbox = Sandbox::fresh();
+    seed_rill_registry(&sandbox, None);
+    init_project(&sandbox);
+    let manifest = sandbox.project.join("zio.pkg");
+
+    // A root the lock does not answer: refused before the cache is
+    // touched at all.
+    fs::write(&manifest, r#"{:schema 1 :deps {:rill "^0.5"}}"#).unwrap();
+    let empty = "{:schema 2 :packs {}}";
+    fs::write(sandbox.project.join("zio.lock"), empty).unwrap();
+    let error = sandbox.run_err(&["pkg", "install", "--frozen"], &sandbox.project);
+    println!("# command: zio pkg install --frozen (root missing from the lock)");
+    assert!(
+        error.contains("rill") && error.contains("--frozen"),
+        "frozen names the root the lock does not answer: {error}"
+    );
+    assert!(!sandbox.home.join("packs/rill").exists());
+    assert_eq!(
+        lockfile_text(&sandbox),
+        empty,
+        "a refused install writes nothing"
+    );
+
+    // The same drift in the foreign section: a leaf the manifest
+    // declares and the lock does not answer.
+    fs::write(&manifest, "{:schema 1 :deps {\"#js/lodash-es\" \"^4.17\"}}").unwrap();
+    let no_foreign = "{:schema 2 :packs {} :foreign {:js {}}}";
+    fs::write(sandbox.project.join("zio.lock"), no_foreign).unwrap();
+    let error = sandbox.run_err(&["pkg", "install", "--frozen"], &sandbox.project);
+    println!("# command: zio pkg install --frozen (foreign leaf missing from the lock)");
+    assert!(
+        error.contains("--frozen") && error.contains("#js/lodash-es"),
+        "frozen names the foreign leaf the lock does not answer: {error}"
+    );
+    assert_eq!(
+        lockfile_text(&sandbox),
+        no_foreign,
+        "a refused install writes nothing"
+    );
+}
+
+#[test]
+fn locked_pack_keys_cannot_escape_the_cache_or_drop_their_major() {
+    let sandbox = Sandbox::fresh();
+    init_project(&sandbox);
+    for key in ["../outside@1", "/outside@1", "outside", "outside@01"] {
+        let lock = format!(
+            r#"{{:schema 2 :packs {{"{key}" {{:version "1.0.0" :sha256 "{}"}}}}}}"#,
+            "0".repeat(64)
+        );
+        fs::write(sandbox.project.join("zio.lock"), &lock).unwrap();
+        let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
+        assert!(
+            error.contains("package name") || error.contains("pack key"),
+            "{error}"
+        );
+        assert_eq!(lockfile_text(&sandbox), lock);
+    }
+}
+
 // ── 7. list reflects the three states ───────────────────────────
 
 #[test]
@@ -1163,12 +1291,22 @@ fn verify_rejects_a_retained_archive_forged_to_match_the_cache() {
     let forged_sidecar = sidecar.replace(&original_sha, &forged_sha);
     assert_ne!(forged_sidecar, sidecar, "forgery must change the sidecar");
     fs::write(cache.join(CACHE_INTEGRITY), forged_sidecar).expect("forge sidecar");
+    let error = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    assert!(error.contains("rill/cli.zio modified"), "{error}");
     // ...and replace the retained archive the lock sha points at.
     let retained = sandbox
         .home
         .join(format!("archives/rill/0.5.0/{sha}.tar.gz"));
     fs::copy(&forged_archive, &retained).expect("forge retained archive");
 
+    let error = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    assert!(error.contains("retained archive hashes to"), "{error}");
     let error = sandbox.run_err(&["pkg", "verify", "--offline"], &sandbox.project);
     println!("# command: zio pkg verify --offline (tree+sidecar+archive forged together)");
     assert!(
@@ -1183,6 +1321,8 @@ fn verify_rejects_a_retained_archive_forged_to_match_the_cache() {
         error.contains("pkg install"),
         "verify points at the repair command: {error}"
     );
+    sandbox.run_ok(&["pkg", "install"], &sandbox.project);
+    sandbox.run_ok(&["pkg", "verify", "--offline"], &sandbox.project);
 }
 
 // ── package.zio as the authoring manifest (P06, ADR-055) ────────
@@ -1760,7 +1900,20 @@ fn seed_graph_registry(sandbox: &Sandbox) {
             ),
         )
         .expect("write PACK.zio");
-        fs::write(dir.join("core.zio"), "(defun one () 1)\n").expect("write module");
+        let body = if *package == "graph/lib2" {
+            "(module graph/lib2/core (reexport [graph/base/core [major]]))\n".to_string()
+        } else {
+            format!(
+                "(module graph/base/core (export [major]))\n(defun major () {})\n",
+                version.split('.').next().unwrap()
+            )
+        };
+        fs::write(dir.join("core.zio"), body).expect("write module");
+        fs::write(
+            dir.join("wrong.zio"),
+            "(module graph/other)\n(error \"body ran\")",
+        )
+        .unwrap();
         let archive = sandbox.registry.join(format!(
             "pack-{}-{}.tar.gz",
             package.replace('/', "-"),
@@ -1796,6 +1949,163 @@ fn project_deps_with_edition(sandbox: &Sandbox, deps: &str, edition: Option<u64>
         format!("{{:schema 1 :name \"graph-app\"{edition} :deps {deps}}}\n"),
     )
     .expect("write manifest");
+}
+
+#[test]
+fn bundle_resolves_each_importer_offline_and_rejects_substitutions() {
+    let sandbox = Sandbox::fresh();
+    seed_graph_registry(&sandbox);
+    project_deps_with_edition(
+        &sandbox,
+        r#"{:old {:package "graph/lib2" :version "^2.0"}
+            :new {:package "graph/lib2" :version "^3.0"}}"#,
+        Some(2),
+    );
+    let project = &sandbox.project;
+    sandbox.run_ok(&["pkg", "install"], project);
+    fs::remove_dir_all(&sandbox.registry).unwrap();
+    let dir = project.parent().unwrap();
+    let entry = project.join("main.zio");
+    let build = [
+        "build",
+        "project/main.zio",
+        "--target",
+        "native",
+        "-o",
+        "app",
+    ];
+    for (path, cause) in [
+        ("graph/lib2/core", "majors"),
+        ("graph/base/core@1", "declared dependency"),
+        ("graph/lib2/wrong@2", "graph/other"),
+    ] {
+        fs::write(&entry, format!("(require [{path} :as x])")).unwrap();
+        let error = sandbox.run_err(&build, dir);
+        assert!(
+            error.contains(cause) && !error.contains("body ran"),
+            "{error}"
+        );
+        assert!(!dir.join("app").exists());
+    }
+    // Loading the child through its parent must not authorize a direct import.
+    fs::write(&entry, "(require [graph/lib2/core@2 :as a])\n(require [graph/base/core@1 :as leak])\n(println (leak/major))").unwrap();
+    let denied = sandbox.run_err(&["main.zio"], project);
+    assert!(denied.contains("declared dependency"), "{denied}");
+    fs::write(&entry, "(require [graph/lib2/core@2 :refer [major] :rename {major first-major}])\n(require [graph/lib2/core@3 :as b])\n(+ (* 10 (first-major)) (b/major))").unwrap();
+    fs::write(
+        dir.join("fake.zio"),
+        "(module graph/lib2/core)\n(error \"fake\")",
+    )
+    .unwrap();
+    let mut spoof = build.to_vec();
+    spoof.extend(["--module", "graph/lib2/core=fake.zio"]);
+    let error = sandbox.run_err(&spoof, dir);
+    assert!(error.contains("graph/lib2/core"), "{error}");
+    assert!(!dir.join("app").exists());
+    sandbox.run_ok(&build, dir);
+    sandbox.run_ok(
+        &["compile", "project/main.zio", "-o", "project/main.zioc"],
+        dir,
+    );
+    fs::remove_file(&entry).unwrap();
+    sandbox.run_ok(
+        &[
+            "build",
+            "project/main.zioc",
+            "--target",
+            "native",
+            "-o",
+            "compiled",
+        ],
+        dir,
+    );
+    fs::remove_dir_all(project).unwrap();
+    fs::remove_dir_all(&sandbox.home).unwrap();
+    for app in ["app", "compiled"] {
+        let run = Command::new(dir.join(app))
+            .env_clear()
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{app}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "12");
+    }
+}
+
+#[test]
+fn bundle_loads_relative_and_root_anchored_imports_once() {
+    let sandbox = Sandbox::fresh();
+    project_deps(&sandbox, "{}");
+    let project = &sandbox.project;
+    fs::create_dir(project.join("demo")).unwrap();
+    fs::write(
+        project.join("demo/value.zio"),
+        "(module demo/value (export [n]))\n(println \"loaded\")\n(def n 21)",
+    )
+    .unwrap();
+    fs::write(
+        project.join("demo/top.zio"),
+        "(module demo/top (require [./value :as v]) (export [answer]))\n(defun answer () v/n)",
+    )
+    .unwrap();
+    fs::write(
+        project.join("main.zio"),
+        "(require [self/demo/top :as t])\n(require [demo/value :as v])\n(+ v/n (t/answer))",
+    )
+    .unwrap();
+    fs::write(
+        project.join("fake.zio"),
+        "(module demo/value (export [n]))\n(def n 0)",
+    )
+    .unwrap();
+    let rejected = sandbox.run_err(
+        &[
+            "build",
+            "main.zio",
+            "--module",
+            "demo/value=fake.zio",
+            "--target",
+            "native",
+            "-o",
+            "../app",
+        ],
+        project,
+    );
+    assert!(
+        rejected.contains("cannot override project module demo/value"),
+        "{rejected}"
+    );
+    assert!(!project.parent().unwrap().join("app").exists());
+    sandbox.run_ok(
+        &[
+            "build",
+            "main.zio",
+            "--module",
+            "demo/value=demo/value.zio",
+            "--target",
+            "native",
+            "-o",
+            "../app",
+        ],
+        project,
+    );
+    let dir = project.parent().unwrap();
+    fs::remove_dir_all(project).unwrap();
+    let output = Command::new(dir.join("app"))
+        .env_clear()
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "loaded\n42");
 }
 
 #[test]
@@ -1975,6 +2285,17 @@ fn frozen_offline_consumes_the_schema2_graph_and_refuses_drift() {
     project_deps(&sandbox, r#"{"graph/lib2" "^2.0"}"#);
     sandbox.run_ok(&["pkg", "install"], &sandbox.project);
     let lock = lockfile_text(&sandbox);
+
+    // Same child and reachability, but the importing pack never declared this alias.
+    let renamed = lock.replace(":deps {\"graph/base\" ", ":deps {\"substitute\" ");
+    assert_ne!(renamed, lock);
+    fs::write(sandbox.project.join("zio.lock"), &renamed).unwrap();
+    let error = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
+    assert!(error.contains("edges disagree"), "{error}");
+    assert_eq!(lockfile_text(&sandbox), renamed);
 
     // A dangling edge — the graph points outside the lock — is a
     // broken lock, not a silent success.
@@ -2773,6 +3094,88 @@ fn js_foreign_require_runs_vendored_esm_on_the_default_cli_path() {
         out.contains("42") && out.contains("hi zio"),
         "the vendored path is offline self-sufficient: {out}"
     );
+
+    // The same lock arms an --app launch, and only with the explicit JS
+    // grant: a source application without it refuses before running.
+    let app_entry = sandbox.project.join("app-entry.zio");
+    fs::write(
+        &app_entry,
+        "(require [#js\"mathkit\" :as math])\n\
+         (defun start (argv config) (math/double 21))\n",
+    )
+    .expect("write app entry");
+    let mut app = Command::new(env!("CARGO_BIN_EXE_zio"));
+    app.current_dir(&sandbox.home)
+        .env_remove("ZIO_PATH")
+        .env("ZIO_HOME", &sandbox.home)
+        .env("ZIO_REGISTRY", &sandbox.registry)
+        .env("RUST_MIN_STACK", "134217728")
+        .env("ZIO_APP_ENTRY", "start")
+        .arg("--app")
+        .arg(&app_entry)
+        .arg("--app-root")
+        .arg(&sandbox.project);
+    let denied = app.output().expect("run ungranted app");
+    assert!(!denied.status.success(), "ungranted JS app must refuse");
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("capability-denied") || stderr.contains("JsEngine"),
+        "the refusal names the missing grant: {stderr}"
+    );
+    let allowed = app
+        .args(["--grant", "js"])
+        .output()
+        .expect("run granted app");
+    assert!(
+        allowed.status.success(),
+        "granted JS app failed: {}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&allowed.stdout).trim(),
+        "42",
+        "the app runs the pinned JS module"
+    );
+}
+
+/// A managed package function's composite return crosses as a handle and
+/// passes directly back into another wrapper function — including nested
+/// in a Zio vector — with JS identity preserved, and the whole path
+/// replays offline from the retained artifact alone.
+#[test]
+fn js_foreign_require_passes_composite_return_handles_between_exports_offline() {
+    let sandbox = Sandbox::fresh();
+    esm_vendor_artifact(
+        &sandbox,
+        "wrapkit",
+        "1.0.0",
+        "let kept = null;\n\
+         export function makeArray() { kept = [1, 2, 3]; return kept; }\n\
+         export function singleton(value) { return [value]; }\n\
+         export function only(items) { return items[0]; }\n\
+         export function same(value) { return value === kept; }\n",
+    );
+    seed_foreign_registry(&sandbox, &[("wrapkit", "1.0.0", true)]);
+    init_project(&sandbox);
+    sandbox.run_ok(&["pkg", "add", "#js/wrapkit"], &sandbox.project);
+    let script = sandbox.project.join("app.zio");
+    fs::write(
+        &script,
+        r#"(require [#js"wrapkit" :as w])
+(println (w/same (w/makeArray)))
+(println (w/same (w/only (w/singleton (w/makeArray)))))
+(println (w/same (w/only [(w/makeArray)])))
+"#,
+    )
+    .expect("write the script");
+    let expected = vec!["true", "true", "true"];
+    let first = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
+    assert_eq!(first.lines().collect::<Vec<_>>(), expected, "{first}");
+
+    fs::remove_dir_all(&sandbox.registry).expect("remove the registry");
+    fs::remove_dir_all(foreign_cache(&sandbox, "wrapkit")).expect("drop the materialized tree");
+    let offline = sandbox.run_ok(&["--grant", "js", "app.zio"], &sandbox.project);
+    assert_eq!(offline.lines().collect::<Vec<_>>(), expected, "{offline}");
 }
 
 /// Only the lock-pinned bytes are accepted: a legacy materialized cache
@@ -3236,6 +3639,40 @@ fn py_foreign_require_runs_a_pinned_package_offline() {
         &sandbox.project,
     );
     assert_eq!(out.lines().collect::<Vec<_>>(), vec!["42", "6"], "{out}");
+    #[cfg(feature = "host-platform")]
+    {
+        fs::write(
+            &script,
+            "(require [#py\"zpy-math\" :as m])\n(defun start (argv config) (m/double 21))",
+        )
+        .unwrap();
+        let mut app = Command::new(env!("CARGO_BIN_EXE_zio"));
+        app.current_dir(&sandbox.home)
+            .env("ZIO_HOME", &sandbox.home)
+            .env("ZIO_APP_ENTRY", "start")
+            .arg("--app")
+            .arg(&script)
+            .arg("--app-root")
+            .arg(&sandbox.project);
+        let denied = app.output().unwrap();
+        assert!(!denied.status.success());
+        assert!(
+            String::from_utf8_lossy(&denied.stderr).contains("granted no Python"),
+            "{denied:?}"
+        );
+        let run = app
+            .args([
+                "--app-py-python",
+                &python_arg,
+                "--app-py-bridge",
+                &bridge_arg,
+            ])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+        assert!(py_staging_residue(&sandbox).is_empty());
+    }
     assert_eq!(
         lockfile_text(&sandbox),
         before,

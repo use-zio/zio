@@ -690,7 +690,7 @@ fn classify(err: &EvalError) -> String {
             if message.starts_with("artifact declares no module") {
                 return "module-not-found".into();
             }
-            if message.starts_with("artifact is not UTF-8") {
+            if message.starts_with("artifact is not UTF-8") || message.starts_with("deserialize:") {
                 return "load-error".into();
             }
             if message.starts_with("execution stopped: step ceiling")

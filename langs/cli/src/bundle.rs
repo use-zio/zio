@@ -5,13 +5,13 @@
 //! wasm engine. Entry parsing, the module manifest and the payload
 //! format are shared — the only difference is the shell around it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use zio_core::bundle::{Bundle, EntrySpec, browser_html};
+use zio_core::bundle::{Bundle, BundlePack, BundlePackages, EntrySpec, browser_html};
 use zio_core::error::EvalError;
-use zio_core::module::module_path_segments;
+use zio_core::module::{PackageGraph, Resolution, module_path_segments};
 
 /// Startup hook: when this binary carries a bundle, run it. A plain
 /// runtime returns None and the normal argument handling continues.
@@ -54,7 +54,7 @@ fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
     let mut target = None;
     let mut entry = None;
     let mut modules = Vec::new();
-    let mut glue = "./zio_core.js".to_string();
+    let mut glue = "./zio.js".to_string();
     let mut strip_doc = false;
     let mut index = 0;
     while index < argv.len() {
@@ -124,24 +124,113 @@ fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
     })
 }
 
-/// Refuse a dependency a bundled module names but the bundle does not
-/// declare: the build fails here instead of at the first run.
-fn check_dependencies(
-    files: &[(String, crate::source_unit::SourceFile)],
-    declared: &BTreeSet<Vec<String>>,
-) -> Result<(), EvalError> {
-    for (name, file) in files {
-        for path in file.dependencies(&format!("module {name}"))? {
-            if !declared.contains(&path) {
-                let spelling = path.join("/");
-                return Err(EvalError::invalid_form(format!(
-                    "module {name:?} requires {spelling}, which the bundle does not declare; \
-                     add --module {spelling}=PATH"
-                )));
+fn module_source(
+    name: &str,
+    path: &Path,
+) -> Result<(String, crate::source_unit::SourceFile), EvalError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", path.display())))?;
+    let file = crate::source_unit::read(&text, name)?;
+    let Some(decl) = file.module() else {
+        return Err(EvalError::invalid_form(format!(
+            "build: module {name:?} has no module header; a headerless file is a script, not an importable module"
+        )));
+    };
+    if decl.path != name {
+        return Err(EvalError::invalid_form(format!(
+            "build: module {name:?} declares {:?}; a module file's header must name the path it is bundled under",
+            decl.path
+        )));
+    }
+    Ok((text, file))
+}
+
+/// Resolve against the importing file's edges before deduplicating by identity.
+/// Only project modules and the reached pack sources enter the payload.
+fn collect_dependencies(
+    graph: &PackageGraph,
+    explicit: &[(String, PathBuf)],
+    modules: &mut BTreeMap<String, String>,
+    mut pending: Vec<(PathBuf, crate::source_unit::SourceFile)>,
+) -> Result<Option<BundlePackages>, EvalError> {
+    let mut packages = BundlePackages {
+        roots: graph.roots.clone(),
+        packs: graph
+            .packs
+            .iter()
+            .map(|(key, pack)| {
+                (
+                    key.clone(),
+                    BundlePack {
+                        package: pack.package.clone(),
+                        major: pack.major,
+                        sha256: pack.sha256.clone(),
+                        deps: pack.deps.clone(),
+                        modules: BTreeMap::new(),
+                    },
+                )
+            })
+            .collect(),
+    };
+    while let Some((source, file)) = pending.pop() {
+        let label = source.to_string_lossy();
+        for path in file.dependencies(&label)? {
+            let resolution = graph.resolve(
+                &path,
+                Some(
+                    source
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new(".")),
+                ),
+                file.module().is_some(),
+                &zio_core::io::StdIoHost,
+            )?;
+            let (name, file_path, target) = match resolution {
+                Resolution::Plain(_) => {
+                    if modules.contains_key(&path) {
+                        continue;
+                    }
+                    return Err(EvalError::invalid_form(format!(
+                        "{label:?} requires {path}, which the bundle does not declare; add --module {path}=PATH"
+                    )));
+                }
+                Resolution::Graph(resolved) => {
+                    let id = resolved.identity;
+                    let target = if id.sha256.is_empty() {
+                        if let Some((_, path)) = explicit.iter().find(|(name, _)| name == &id.path)
+                            && path.canonicalize().map_err(|error| {
+                                EvalError::custom(format!("{}: {error}", path.display()))
+                            })? != resolved.file
+                        {
+                            return Err(EvalError::invalid_form(format!(
+                                "build: --module cannot override project module {} required by {label}",
+                                id.path
+                            )));
+                        }
+                        &mut *modules
+                    } else {
+                        let key = format!("{}@{}", id.package, id.major);
+                        &mut packages
+                            .packs
+                            .get_mut(&key)
+                            .ok_or_else(|| {
+                                EvalError::custom(format!("build: missing locked package {key}"))
+                            })?
+                            .modules
+                    };
+                    (id.path, resolved.file, target)
+                }
+            };
+            if target.contains_key(&name) {
+                continue;
             }
+            let (text, child) = module_source(&name, &file_path)?;
+            target.insert(name, text);
+            pending.push((file_path, child));
         }
     }
-    Ok(())
+    Ok(graph.project_root.is_some().then_some(packages))
 }
 
 pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
@@ -173,8 +262,17 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
     };
 
     let mut modules = BTreeMap::new();
-    let mut declared = BTreeSet::new();
-    let mut bundled: Vec<(String, crate::source_unit::SourceFile)> = Vec::new();
+    let project = crate::source_directory(&args.input);
+    let graph = if matches!(
+        args.input.extension().and_then(|ext| ext.to_str()),
+        Some("zio" | "zioc")
+    ) || !args.modules.is_empty()
+    {
+        crate::project_graph(project)?
+    } else {
+        Default::default()
+    };
+    let mut pending = Vec::new();
     for (name, path) in &args.modules {
         if name.contains(':') || name.contains('.') {
             return Err(EvalError::invalid_form(format!(
@@ -182,36 +280,26 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
                  the keyword and dotted spellings are retired — write it as app/util"
             )));
         }
-        let segments = module_path_segments(name);
-        if !declared.insert(segments.clone()) {
+        if name.is_empty() || module_path_segments(name).join("/") != *name || name.contains('\\') {
+            return Err(EvalError::invalid_form(format!(
+                "build: invalid module path {name:?}"
+            )));
+        }
+        if modules.contains_key(name) {
             return Err(EvalError::invalid_form(format!(
                 "build: duplicate bundled module {name:?}"
             )));
         }
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            EvalError::custom(format!("cannot read {}: {error}", path.display()))
-        })?;
-        // A bundled module is an importable module: its file opens with
-        // the unique literal header, and that header names the path the
-        // bundle ships it under. A headerless file is a script.
-        let file = crate::source_unit::read(&text, &format!("module {name}"))?;
-        match file.module() {
-            Some(decl) if decl.segments == segments => {}
-            Some(decl) => {
-                return Err(EvalError::invalid_form(format!(
-                    "build: module {name:?} declares {:?}; \
-                     a module file's header must name the path it is bundled under",
-                    decl.path
-                )));
-            }
-            None => {
-                return Err(EvalError::invalid_form(format!(
-                    "build: module {name:?} has no module header; \
-                     a headerless file is a script, not an importable module"
-                )));
-            }
+        if !matches!(
+            graph.resolve(name, None, false, &zio_core::io::StdIoHost)?,
+            Resolution::Plain(_)
+        ) {
+            return Err(EvalError::invalid_form(format!(
+                "build: --module cannot override locked module {name}"
+            )));
         }
-        bundled.push((name.clone(), file));
+        let (text, file) = module_source(name, path)?;
+        pending.push((path.clone(), file));
         modules.insert(name.clone(), text);
     }
 
@@ -219,15 +307,7 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
         Some("zio") => {
             let text = input_text()?;
             let file = crate::source_unit::read(&text, &input_name)?;
-            for path in file.dependencies(&input_name)? {
-                if !declared.contains(&path) {
-                    let spelling = path.join("/");
-                    return Err(EvalError::invalid_form(format!(
-                        "{input_name:?} requires {spelling}, which the bundle does not declare; \
-                         add --module {spelling}=PATH"
-                    )));
-                }
-            }
+            pending.push((args.input.clone(), file));
             EntrySpec::Source {
                 name: input_name.clone(),
                 text,
@@ -236,7 +316,13 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
         Some("zioc") => {
             let text = input_text()?;
             // Prove the module is portable here, not at first run.
-            zio_core::bytecode::deserialize_module(&text)?;
+            let module = zio_core::bytecode::deserialize_artifact(&text)?;
+            if let Some(source) = module.source_text() {
+                pending.push((
+                    args.input.clone(),
+                    crate::source_unit::read(source, &input_name)?,
+                ));
+            }
             // ADR-080 `--strip-doc`: the artifact keeps the
             // documentation slots but not their text.
             let text = if args.strip_doc {
@@ -286,7 +372,7 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
             )));
         }
     };
-    check_dependencies(&bundled, &declared)?;
+    let packages = collect_dependencies(&graph, &args.modules, &mut modules, pending)?;
 
     // The payload carries the provenance of the build that produced it:
     // version, source ref and build time. The compile-time stamp wins
@@ -303,6 +389,7 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
         version: zio_core::bundle::BUNDLE_VERSION,
         entry,
         modules,
+        packages,
         build,
     }
     .encode()?;
@@ -402,43 +489,15 @@ fn write_wasi_app(payload: &str, input_name: &str, output: &Path) -> Result<(), 
     for (name, text) in &bundle.modules {
         refuse_browser_only("module", name, text, &format!("module {name}"))?;
     }
-    let exe = std::env::current_exe()
-        .map_err(|error| EvalError::custom(format!("cannot locate the runtime: {error}")))?;
-    // target/debug/zio -> the workspace root, without a checkout
-    // path baked into the command.
-    let root = exe
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or_else(|| EvalError::custom("cannot locate the workspace root"))?
-        .to_path_buf();
-    let payload_file =
-        std::env::temp_dir().join(format!("zio-wasi-payload-{}.json", std::process::id()));
-    std::fs::write(&payload_file, payload.as_bytes())
-        .map_err(|error| EvalError::custom(format!("cannot stage the payload: {error}")))?;
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = std::process::Command::new(cargo)
-        .current_dir(&root)
-        .args([
-            "build",
-            "--release",
-            "-p",
-            "zio-wasi",
-            "--target",
-            "wasm32-wasip1",
-        ])
-        .env("ZIO_WASI_PAYLOAD", &payload_file)
-        .status()
-        .map_err(|error| EvalError::custom(format!("cannot build the WASI runtime: {error}")))?;
-    let _ = std::fs::remove_file(&payload_file);
-    if !status.success() {
-        return Err(EvalError::custom(
-            "the WASI runtime build failed; ensure the wasm32-wasip1 target is installed (rustup target add wasm32-wasip1)",
-        ));
+    if let Some(packages) = &bundle.packages {
+        for pack in packages.packs.values() {
+            for (name, text) in &pack.modules {
+                refuse_browser_only("module", name, text, &format!("module {name}"))?;
+            }
+        }
     }
-    let built = root.join("target/wasm32-wasip1/release/zio-wasi.wasm");
-    let bytes = std::fs::read(&built)
-        .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", built.display())))?;
+    let template = wasi_template()?;
+    let bytes = inject_wasi_payload(&template, payload.as_bytes())?;
     std::fs::write(output, &bytes).map_err(|error| {
         EvalError::custom(format!("cannot write {}: {error}", output.display()))
     })?;
@@ -449,6 +508,341 @@ fn write_wasi_app(payload: &str, input_name: &str, output: &Path) -> Result<(), 
         payload.len()
     );
     Ok(())
+}
+
+const WASI_TEMPLATE_REL: &str = "wasi/zio-wasi-template.wasm";
+const WASI_PAYLOAD_SLOT: [u8; 24] = *b"ZIOPAYLD\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+/// The WASI runtime template: shipped beside the installed binary
+/// (`share/zio/wasi/`) or, in a checkout, built from `langs/wasi`.
+/// An installed tree never invokes cargo; only a checkout falls back to it.
+fn wasi_template() -> Result<Vec<u8>, EvalError> {
+    let exe = std::env::current_exe()
+        .map_err(|error| EvalError::custom(format!("cannot locate the runtime: {error}")))?;
+    let mut candidates = Vec::new();
+    if let Some(prefix) = exe.parent().and_then(Path::parent) {
+        candidates.push(prefix.join("share/zio").join(WASI_TEMPLATE_REL));
+    }
+    if let Some(paths) = std::env::var_os("ZIO_PATH") {
+        for root in std::env::split_paths(&paths) {
+            candidates.push(root.join(WASI_TEMPLATE_REL));
+        }
+    }
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return std::fs::read(candidate).map_err(|error| {
+                EvalError::custom(format!("cannot read {}: {error}", candidate.display()))
+            });
+        }
+    }
+    if let Some(root) = exe
+        .ancestors()
+        .skip(1)
+        .take(4)
+        .find(|dir| dir.join("langs/wasi/Cargo.toml").is_file())
+    {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .current_dir(root)
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "-p",
+                "zio-wasi",
+                "--target",
+                "wasm32-wasip1",
+            ])
+            .status()
+            .map_err(|error| {
+                EvalError::custom(format!("cannot build the WASI runtime: {error}"))
+            })?;
+        if !status.success() {
+            return Err(EvalError::custom(
+                "the WASI runtime build failed; ensure the wasm32-wasip1 target is installed (rustup target add wasm32-wasip1)",
+            ));
+        }
+        let built = root.join("target/wasm32-wasip1/release/zio-wasi.wasm");
+        return std::fs::read(&built).map_err(|error| {
+            EvalError::custom(format!("cannot read {}: {error}", built.display()))
+        });
+    }
+    let looked = candidates
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(EvalError::custom(format!(
+        "WASI runtime template not found (looked at {looked}); install zio with its share/zio/wasi resource"
+    )))
+}
+
+fn wasm_leb_u32(bytes: &[u8], pos: &mut usize, what: &str) -> Result<u32, EvalError> {
+    let mut value = 0u32;
+    for shift in (0..35).step_by(7) {
+        let byte = *bytes
+            .get(*pos)
+            .ok_or_else(|| EvalError::custom(format!("WASI runtime template: truncated {what}")))?;
+        *pos += 1;
+        value |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(EvalError::custom(format!(
+        "WASI runtime template: overlong {what}"
+    )))
+}
+
+fn wasm_write_leb_u32(out: &mut Vec<u8>, mut value: u32) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn wasm_write_sleb_i32(out: &mut Vec<u8>, mut value: i32) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        let done = (value == 0 && byte & 0x40 == 0) || (value == -1 && byte & 0x40 != 0);
+        if done {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn wasm_const_offset(bytes: &[u8], pos: &mut usize) -> Result<u32, EvalError> {
+    if bytes.get(*pos) != Some(&0x41) {
+        return Err(EvalError::custom(
+            "WASI runtime template: unsupported data segment offset",
+        ));
+    }
+    *pos += 1;
+    let mut value = 0i32;
+    let mut shift = 0;
+    loop {
+        let byte = *bytes.get(*pos).ok_or_else(|| {
+            EvalError::custom("WASI runtime template: truncated data segment offset")
+        })?;
+        *pos += 1;
+        value |= i32::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+            if shift < 32 && byte & 0x40 != 0 {
+                value |= -1 << shift;
+            }
+            break;
+        }
+        if shift >= 35 {
+            return Err(EvalError::custom(
+                "WASI runtime template: overlong data segment offset",
+            ));
+        }
+    }
+    if bytes.get(*pos) != Some(&0x0b) {
+        return Err(EvalError::custom(
+            "WASI runtime template: bad data segment offset expression",
+        ));
+    }
+    *pos += 1;
+    if value < 0 {
+        return Err(EvalError::custom(
+            "WASI runtime template: negative data segment offset",
+        ));
+    }
+    Ok(value as u32)
+}
+
+/// Patch the template's fixed payload slot (offset, length, checksum) and
+/// append the payload as a new active data segment above the template's
+/// initial memory. The runtime reserves that region with a leaked
+/// allocation from `__heap_base` before any other allocation, so the
+/// allocator never hands the payload's bytes out.
+fn inject_wasi_payload(template: &[u8], payload: &[u8]) -> Result<Vec<u8>, EvalError> {
+    if template.len() < 8 || &template[..4] != b"\0asm" || template[4..8] != [1, 0, 0, 0] {
+        return Err(EvalError::custom(
+            "WASI runtime template is not a wasm module",
+        ));
+    }
+    let mut sections: Vec<(u8, &[u8])> = Vec::new();
+    let mut pos = 8;
+    while pos < template.len() {
+        let id = template[pos];
+        pos += 1;
+        let size = wasm_leb_u32(template, &mut pos, "section size")? as usize;
+        let end = pos
+            .checked_add(size)
+            .filter(|end| *end <= template.len())
+            .ok_or_else(|| EvalError::custom("WASI runtime template: section out of bounds"))?;
+        sections.push((id, &template[pos..end]));
+        pos = end;
+    }
+    let data_content = sections
+        .iter()
+        .find(|(id, _)| *id == 11)
+        .map(|(_, content)| *content)
+        .ok_or_else(|| EvalError::custom("WASI runtime template has no data section"))?;
+    let memory_content = sections
+        .iter()
+        .find(|(id, _)| *id == 5)
+        .map(|(_, content)| *content)
+        .ok_or_else(|| EvalError::custom("WASI runtime template has no memory section"))?;
+
+    let mut mem_cursor = 0;
+    let memory_count = wasm_leb_u32(memory_content, &mut mem_cursor, "memory count")?;
+    if memory_count != 1 {
+        return Err(EvalError::custom(
+            "WASI runtime template: expected one memory",
+        ));
+    }
+    let memory_flags = wasm_leb_u32(memory_content, &mut mem_cursor, "memory flags")?;
+    if memory_flags & !1 != 0 {
+        return Err(EvalError::custom(
+            "WASI runtime template: unsupported memory limits",
+        ));
+    }
+    let template_min_pages = wasm_leb_u32(memory_content, &mut mem_cursor, "memory minimum")?;
+    let max_pages = if memory_flags & 1 != 0 {
+        Some(wasm_leb_u32(
+            memory_content,
+            &mut mem_cursor,
+            "memory maximum",
+        )?)
+    } else {
+        None
+    };
+    if mem_cursor != memory_content.len() {
+        return Err(EvalError::custom(
+            "WASI runtime template: trailing memory section bytes",
+        ));
+    }
+
+    let mut cursor = 0;
+    let segment_count = wasm_leb_u32(data_content, &mut cursor, "data segment count")?;
+    let segments_start = cursor;
+    let mut patched = data_content.to_vec();
+    let mut slot_at = None;
+    for _ in 0..segment_count {
+        let flags = wasm_leb_u32(data_content, &mut cursor, "data segment flags")?;
+        let len = match flags {
+            0 => {
+                let _ = wasm_const_offset(data_content, &mut cursor)?;
+                wasm_leb_u32(data_content, &mut cursor, "data segment length")? as usize
+            }
+            1 => wasm_leb_u32(data_content, &mut cursor, "data segment length")? as usize,
+            2 => {
+                let memory = wasm_leb_u32(data_content, &mut cursor, "data segment memory")?;
+                if memory != 0 {
+                    return Err(EvalError::custom(
+                        "WASI runtime template: data segment targets another memory",
+                    ));
+                }
+                let _ = wasm_const_offset(data_content, &mut cursor)?;
+                wasm_leb_u32(data_content, &mut cursor, "data segment length")? as usize
+            }
+            _ => {
+                return Err(EvalError::custom(format!(
+                    "WASI runtime template: unsupported data segment flags {flags}"
+                )));
+            }
+        };
+        let start = cursor;
+        let end = start
+            .checked_add(len)
+            .filter(|end| *end <= data_content.len())
+            .ok_or_else(|| {
+                EvalError::custom("WASI runtime template: data segment out of bounds")
+            })?;
+        cursor = end;
+        if let Some(found) = patched[start..end]
+            .windows(WASI_PAYLOAD_SLOT.len())
+            .position(|window| window == WASI_PAYLOAD_SLOT)
+        {
+            if slot_at.is_some() {
+                return Err(EvalError::custom(
+                    "WASI runtime template: duplicate payload slot",
+                ));
+            }
+            slot_at = Some(start + found);
+        }
+    }
+    if cursor != data_content.len() {
+        return Err(EvalError::custom(
+            "WASI runtime template: trailing data section bytes",
+        ));
+    }
+    let slot_at =
+        slot_at.ok_or_else(|| EvalError::custom("WASI runtime template: missing payload slot"))?;
+    let payload_len =
+        u32::try_from(payload.len()).map_err(|_| EvalError::custom("WASI payload is too large"))?;
+    // wasm-ld's __heap_end marks the template's initial memory end: the
+    // initial heap stops there and later growth starts at the module's
+    // current memory end. Placing the payload one page above that end
+    // puts it between the initial heap and the raised memory minimum; the
+    // runtime verifies the invariant before decoding the payload.
+    let initial_memory = u64::from(template_min_pages) * 65536;
+    let offset = u32::try_from(initial_memory + 65536)
+        .map_err(|_| EvalError::custom("WASI runtime template memory is too large"))?;
+    if offset > i32::MAX as u32 {
+        return Err(EvalError::custom(
+            "WASI runtime template: data region exceeds wasm32 address space",
+        ));
+    }
+    let end = offset
+        .checked_add(payload_len)
+        .ok_or_else(|| EvalError::custom("WASI payload is too large"))?;
+    patched[slot_at + 8..slot_at + 12].copy_from_slice(&offset.to_le_bytes());
+    patched[slot_at + 12..slot_at + 16].copy_from_slice(&payload_len.to_le_bytes());
+    let checksum = zio_core::bundle::fnv1a(payload);
+    patched[slot_at + 16..slot_at + 24].copy_from_slice(&checksum.to_le_bytes());
+    let required_pages = end.div_ceil(65536);
+
+    let min_pages = template_min_pages.max(required_pages);
+    if max_pages.is_some_and(|max| max < min_pages) {
+        return Err(EvalError::custom(
+            "WASI payload exceeds the runtime template's memory limit",
+        ));
+    }
+    let mut memory_out = Vec::new();
+    wasm_write_leb_u32(&mut memory_out, 1);
+    wasm_write_leb_u32(&mut memory_out, memory_flags);
+    wasm_write_leb_u32(&mut memory_out, min_pages);
+    if let Some(max) = max_pages {
+        wasm_write_leb_u32(&mut memory_out, max);
+    }
+
+    let mut data_out = Vec::with_capacity(patched.len() + payload.len() + 16);
+    wasm_write_leb_u32(&mut data_out, segment_count + 1);
+    data_out.extend_from_slice(&patched[segments_start..]);
+    wasm_write_leb_u32(&mut data_out, 0);
+    data_out.push(0x41);
+    wasm_write_sleb_i32(&mut data_out, offset as i32);
+    data_out.push(0x0b);
+    wasm_write_leb_u32(&mut data_out, payload_len);
+    data_out.extend_from_slice(payload);
+
+    let mut out = Vec::with_capacity(template.len() + payload.len() + 16);
+    out.extend_from_slice(&template[..8]);
+    for (id, content) in sections {
+        let original = content;
+        let content: &[u8] = match id {
+            5 => &memory_out,
+            11 => &data_out,
+            _ => original,
+        };
+        out.push(id);
+        wasm_write_leb_u32(&mut out, content.len() as u32);
+        out.extend_from_slice(content);
+    }
+    Ok(out)
 }
 
 fn write_native_app(runtime: &[u8], payload: &str, output: &Path) -> Result<(), EvalError> {

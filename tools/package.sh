@@ -18,11 +18,18 @@
 #   DIR/share/zio/...      stdlib, libraries, toolchain sources, docs, tools
 #   DIR/share/zio/grammar  Tree-sitter grammar and queries
 #   DIR/share/zio/registry the pack registry index
+#   DIR/share/zio/wasi/zio-wasi-template.wasm prebuilt WASI runtime template
 #   DIR/share/tensor/      the tensor backend resource
 #   DIR/manifest.json      components with checksums and build provenance
 # lsp and mcp stage one binary plus DIR/manifest.json, nothing else: those
 # tools are released on their own tag families, never inside the language
 # archive.
+# c-embed stages the C embedding SDK (ADR-094):
+#   DIR/include/zio.h     the published C header
+#   DIR/lib/libzio_embed.a the static library (zio_embed.lib on Windows)
+#   DIR/examples/host.c   an external C host program
+#   DIR/examples/demo.zio the module that program loads
+#   DIR/manifest.json     components with checksums and build provenance
 #
 # Environment (CLI --version wins over ZIO_BUILD_VERSION):
 #   ZIO_BUILD_VERSION  version the artifact declares; defaults to the
@@ -197,16 +204,20 @@ write_manifest() {
 # ── Build the binary ──────────────────────────────────────────────
 rm -rf "$OUT"
 
-# The C embedding SDK stages a header, one library and the manifest — no
-# binary and no share tree (ADR-094).
+# The C embedding SDK stages a header, one library, the example sources an
+# external host needs, and the manifest — no binary and no share tree
+# (ADR-094). The examples travel with the SDK so a consumer that
+# downloaded only this archive can compile, link and run a C host.
 if [ "$COMPONENT" = "c-embed" ]; then
-  mkdir -p "$OUT/include" "$OUT/lib"
+  mkdir -p "$OUT/include" "$OUT/lib" "$OUT/examples"
   build_args=("c-embed" -o "$OUT/lib/$STATICLIB" "--profile" "$PROFILE")
   if [ -n "$TRIPLE" ]; then
     build_args+=("--target" "$TRIPLE")
   fi
   bash "$ROOT/tools/build.sh" "${build_args[@]}"
   cp "$ROOT/contribs/native/c-embed/include/zio.h" "$OUT/include/zio.h"
+  cp "$ROOT/contribs/native/c-embed/probe/host.c" "$OUT/examples/host.c"
+  cp "$ROOT/examples/c-embed/demo.zio" "$OUT/examples/demo.zio"
   write_manifest
   echo
   echo "packaged zio-c-embed to $OUT"
@@ -295,6 +306,17 @@ if [ -f "$ROOT/registry/packs.zio" ]; then
   mkdir -p "$OUT/share/zio/registry"
   cp "$ROOT/registry/packs.zio" "$OUT/share/zio/registry/packs.zio"
 fi
+
+# Prebuilt WASI runtime template: `zio build --target wasm-wasi`
+# patches the application payload into this module, so an installed CLI
+# needs neither a checkout nor a Rust toolchain to build WASI apps.
+echo "==> staging the WASI runtime template"
+if ! cargo build --locked --release -p zio-wasi --target wasm32-wasip1; then
+  die "cannot build the WASI runtime template; install the target with: rustup target add wasm32-wasip1"
+fi
+mkdir -p "$OUT/share/zio/wasi"
+cp "$ROOT/target/wasm32-wasip1/release/zio-wasi.wasm" \
+  "$OUT/share/zio/wasi/zio-wasi-template.wasm"
 
 find "$OUT/share/zio" -name '*.rs' -delete
 

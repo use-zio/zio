@@ -889,3 +889,100 @@ fn native_cli_denies_path_outside_granted_root() {
     assert!(ok, "denial contract failed: {out}{err}");
     expect_lines("denied", &out, &["true", "false", "denied", "denied"]);
 }
+
+/// ADR-091 §2.2: a short write reports progress, and `write-all` keeps
+/// submitting until the whole buffer is written; zero progress and an
+/// out-of-window count are refused; an error after some progress keeps
+/// `:written` / `:requested` on the Error payload. A short read is
+/// delivered as-is and the caller's loop reaches EOF.
+#[test]
+fn native_cli_short_read_write_progress_and_structured_errors() {
+    let cli = Cli::new();
+    let (ok, out, err) = cli.run(
+        r#"(require [zio/io :refer [with-file write-all read-chunk StreamRead StreamWrite]])
+(def calls 0)
+
+(with-file [w "in.txt" :write] (write-all w (bytes "abcdef")))
+(println "short-read:"
+  (handle
+    (with-file [f "in.txt" :read]
+      (loop ((chunks 0) (total 0))
+        (let ((c (read-chunk f 16)))
+          (if (= 0 (buffer-length c))
+            (list chunks total)
+            (recur (+ chunks 1) (+ total (buffer-length c)))))))
+    (StreamRead (ev)
+      (resume (perform (make-instance StreamRead
+                       :stream (slot-value ev :stream)
+                       :max-bytes 2
+                       :timeout-ms (slot-value ev :timeout-ms)))))))
+
+(set! calls 0)
+(println "short-write:"
+  (handle
+    (with-file [f "short.txt" :write]
+      (write-all f (bytes "abcdefghij")))
+    (StreamWrite (ev)
+      (set! calls (+ calls 1))
+      (resume (min 3 (buffer-length (slot-value ev :bytes)))))))
+(println "short-write-calls:" calls)
+
+(println "zero-progress:"
+  (try
+    (handle
+      (with-file [f "zero.txt" :write]
+        (write-all f (bytes "abc")))
+      (StreamWrite (ev) (resume 0)))
+    (catch any e (get e :message))))
+
+(println "over-report:"
+  (try
+    (handle
+      (with-file [f "over.txt" :write]
+        (write-all f (bytes "abc")))
+      (StreamWrite (ev) (resume 99)))
+    (catch any e (get e :message))))
+
+(set! calls 0)
+(println "partial-failure:"
+  (try
+    (handle
+      (with-file [f "partial.txt" :write]
+        (write-all f (bytes "abcde")))
+      (StreamWrite (ev)
+        (set! calls (+ calls 1))
+        (if (= calls 1)
+          (resume 2)
+          (error! 'StreamClosed "disk full"))))
+    (catch Error e
+      (list (slot-value e :message) (slot-value e :data)))
+    (catch any e (list :any (get e :message)))))
+"#,
+    );
+    assert!(ok, "short transfer contract failed: {out}{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 6, "unexpected output: {out}");
+    assert_eq!(
+        lines[0], "short-read: (3 6)",
+        "short reads kept feeding: {out}"
+    );
+    assert_eq!(lines[1], "short-write: 10", "write-all wrote all: {out}");
+    assert_eq!(
+        lines[2], "short-write-calls: 4",
+        "progress was submitted: {out}"
+    );
+    assert!(
+        lines[3].contains("stream write made no progress after 0 of 3 bytes"),
+        "zero progress is refused: {out}"
+    );
+    assert!(
+        lines[4].contains("stream write reported 99 bytes outside a 3-byte window"),
+        "out-of-window progress is refused: {out}"
+    );
+    assert!(
+        lines[5].contains("stream write failed after 2 of 5 bytes")
+            && lines[5].contains(":written 2")
+            && lines[5].contains(":requested 5"),
+        "partial failure keeps progress and the original error: {out}"
+    );
+}

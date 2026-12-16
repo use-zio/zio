@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use zio_core::error::EvalError;
-use zio_core::module::{ModuleDeclaration, SourceUnit, module_path_segments, scan_source_unit};
+use zio_core::module::{ModuleDeclaration, SourceUnit, scan_source_unit};
 use zio_core::sexp::Sexp;
 
 pub use zio_core::module::is_module_header_form as is_module_form;
@@ -36,17 +36,18 @@ impl SourceFile {
     }
 
     /// The module paths this file declares as dependency edges: the
-    /// header `require` clause for a module, the top-level `require`
+    /// header `require` and `reexport` clauses for a module, the top-level `require`
     /// forms for a script. A foreign dependency is pinned by the lock
     /// file, not by the bundle's module set, so it is not an edge.
-    pub fn dependencies(&self, label: &str) -> Result<BTreeSet<Vec<String>>, EvalError> {
+    pub fn dependencies(&self, label: &str) -> Result<BTreeSet<String>, EvalError> {
         let mut paths = BTreeSet::new();
         if let Some(decl) = self.module() {
             for spec in &decl.header.requires {
                 if spec.foreign.is_none() {
-                    paths.insert(module_path_segments(&spec.path));
+                    paths.insert(spec.path.clone());
                 }
             }
+            paths.extend(decl.header.reexports.iter().map(|spec| spec.path.clone()));
             return Ok(paths);
         }
         for form in &self.forms {
@@ -68,7 +69,7 @@ impl SourceFile {
 fn collect_script_require(
     form: &Sexp,
     label: &str,
-    paths: &mut BTreeSet<Vec<String>>,
+    paths: &mut BTreeSet<String>,
 ) -> Result<(), EvalError> {
     let Sexp::List(items, _) = form else {
         return Ok(());
@@ -80,7 +81,7 @@ fn collect_script_require(
     let spec = zio_core::module::parse_require_args(&args)
         .map_err(|error| EvalError::invalid_form(format!("{label}: {error}")))?;
     if spec.foreign.is_none() {
-        paths.insert(module_path_segments(&spec.path));
+        paths.insert(spec.path);
     }
     Ok(())
 }

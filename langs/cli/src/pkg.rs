@@ -702,12 +702,17 @@ fn read_lock_value(value: &Data, path: &Path) -> Result<LockFile, String> {
                 // the bare package and the major rides on the version.
                 let (package, major) = match split_pack_key(key) {
                     Ok(parts) => parts,
+                    Err(error) if lock.schema >= 2 => return Err(format!("{what}: {error}")),
                     Err(_) => {
                         let parsed = parse_version(&version)
                             .map_err(|error| format!("{what}: pack \"{key}\": {error}"))?;
                         (key.clone(), parsed.0)
                     }
                 };
+                check_pack_name(&package)?;
+                if lock.schema >= 2 && *key != pack_key(&package, major) {
+                    return Err(format!("{what}: noncanonical pack key {key}"));
+                }
                 if major != parse_version(&version)?.0 {
                     return Err(format!(
                         "{what}: pack \"{key}\" declares version {version} but its key pins major {major}"
@@ -965,19 +970,85 @@ pub struct LockedGraph {
     /// Manifest alias -> lock key, for the roots the project declared.
     pub roots: BTreeMap<String, String>,
     pub foreign: Vec<ForeignLock>,
+    /// The canonical project root, when this path owns a project. A
+    /// project with no lock still has one — `self/…` anchors there.
+    pub project_root: Option<PathBuf>,
 }
 
+/// The locked graph of one project, audited before it is handed to the
+/// language layer.
+///
+/// Every refusal here happens BEFORE any code runs: a missing pack, a
+/// digest that does not match the cache, an edge that dangles, a
+/// dependency the lock does not answer, or a project tree that
+/// shadows a locked package root. A runtime that resolves against a
+/// damaged lock resolves against a fiction.
 pub fn locked_graph(project: &Path) -> Result<LockedGraph, String> {
+    let has_lock = project.join(LOCK).try_exists().map_err(|e| e.to_string())?;
+    let has_manifest = project
+        .join(MANIFEST)
+        .try_exists()
+        .map_err(|e| e.to_string())?;
     let mut graph = LockedGraph {
         packs: BTreeMap::new(),
         roots: BTreeMap::new(),
         foreign: Vec::new(),
+        project_root: None,
     };
-    if !project.join(LOCK).exists() {
+    // A project root is a project even with no lock: `self/…` anchors
+    // there, and the pack graph is simply empty.
+    if has_lock || has_manifest {
+        graph.project_root = Some(
+            project
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", project.display()))?,
+        );
+    }
+    if !has_lock {
+        // A manifest that declares dependencies without a lock is a
+        // project whose identity is unknown: resolving it against
+        // whatever the cache happens to hold would be a guess.
+        if has_manifest {
+            let deps = manifest_deps(project)?;
+            if !deps.is_empty() {
+                return Err(format!(
+                    "{MANIFEST} declares dependencies but {LOCK} is missing; run `zio pkg install`"
+                ));
+            }
+        }
         return Ok(graph);
     }
     let lock = read_lock(project)?;
+    require_manifest(project)?;
+    let (roots, foreign) = partition_roots(&manifest_deps(project)?)?;
+    let problems = validate_pack_roots(&lock, &roots, manifest_edition(project)?)?;
+    if let Some(problem) = problems.first() {
+        return Err(problem.clone());
+    }
+    for (alias, spec) in roots {
+        graph.roots.insert(alias, dep_key(&spec)?);
+    }
+    for (alias, ecosystem, package, spec) in foreign {
+        let (version, _) = lock
+            .foreign
+            .get(&ecosystem)
+            .and_then(|m| m.get(&package))
+            .ok_or_else(|| format!("{MANIFEST} dependency {alias} is missing from {LOCK}"))?;
+        if !constraint_matches(
+            &parse_constraint(&spec.constraint)?,
+            &parse_version(version)?,
+        ) {
+            return Err(format!(
+                "{alias}: locked version {version} does not satisfy {}",
+                spec.constraint
+            ));
+        }
+    }
     for (key, pack) in &lock.packs {
+        // The cache is the lock's materialization: missing, damaged or
+        // disagreeing with the lock's own edges is a refusal, not a
+        // degraded run.
+        audit_locked_pack(key, pack, &lock)?;
         graph.packs.insert(
             key.clone(),
             LockedPack {
@@ -989,12 +1060,16 @@ pub fn locked_graph(project: &Path) -> Result<LockedGraph, String> {
             },
         );
     }
-    if project.join(MANIFEST).exists() {
-        for (alias, spec) in manifest_deps(project)? {
-            let key = dep_key(&spec)?;
-            if graph.packs.contains_key(&key) {
-                graph.roots.insert(alias, key);
-            }
+    // A directory in the project tree named like a locked package is a
+    // same-name forgery: the loader would have two roots for one
+    // identity, and the project one is the one the program wrote.
+    for (key, pack) in &lock.packs {
+        let forged = project.join(&pack.package);
+        if forged.exists() {
+            return Err(format!(
+                "{key}: the project root holds {} which shadows the locked package root",
+                forged.display()
+            ));
         }
     }
     for (ecosystem, names) in &lock.foreign {
@@ -1442,11 +1517,8 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
 // anchor: the sidecar lives inside the same writable cache as the
 // tree, so a writer can rewrite both. The sidecar detects *accidents*
 // cheaply (an edit that does not also rewrite the manifest, a
-// half-copied tree, a planted symlink). `pkg verify` detects *intent*:
-// it hashes the retained archive against the lock, then extracts that
-// retained archive and compares every file against the cache — a tree,
-// sidecar and retained archive forged to agree with each other still
-// cannot pass while the lockfile pins the real bytes.
+// half-copied tree, a planted symlink). Before reuse, compare the
+// scanned hashes with the archive pinned by the lock as well.
 
 const CACHE_INTEGRITY: &str = ".zio-integrity.zio";
 
@@ -1491,10 +1563,12 @@ fn scan_tree(
         } else if meta.is_dir() {
             dirs.push(rel);
             scan_tree(base, &path, files, dirs, links)?;
-        } else {
+        } else if meta.is_file() {
             let sha256 = sha256_file(&path)?;
             let exec = is_executable(&meta);
             files.insert(rel, (sha256, exec));
+        } else {
+            return Err(format!("non-regular cache entry {rel}"));
         }
     }
     Ok(())
@@ -1587,11 +1661,44 @@ fn read_integrity(cache: &Path) -> Result<CacheIntegrity, String> {
     })
 }
 
+fn check_pack_name(name: &str) -> Result<(), String> {
+    if name.contains(['\\', ':', '@']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
+        return Err(format!("invalid package name {name:?}"));
+    }
+    Ok(())
+}
+
+// Hash exactly the compressed bytes consumed by the bounded tar reader.
+struct ArchiveReader {
+    file: File,
+    digest: Sha256,
+}
+
+impl Read for ArchiveReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.file.read(buf)?;
+        self.digest.update(&buf[..count]);
+        Ok(count)
+    }
+}
+
 /// Why a cache directory does not count as the locked tree, or None
 /// when it does: sidecar present and readable, bound to the expected
 /// archive sha, every recorded file present/unmodified/same exec bit,
 /// no symlink, nothing extra, same directory shape.
-fn cache_mismatch(cache: &Path, expected_archive_sha: &str) -> Result<Option<String>, String> {
+fn cache_mismatch(
+    cache: &Path,
+    name: &str,
+    version: &str,
+    expected_archive_sha: &str,
+) -> Result<Option<String>, String> {
+    check_pack_name(name)?;
+    if expected_archive_sha.contains(['/', '\\', ':']) {
+        return Err(format!("invalid archive digest for {name} {version}"));
+    }
+    if cache.is_symlink() || cache.join(CACHE_INTEGRITY).is_symlink() {
+        return Ok(Some("symlink in cache or integrity manifest".into()));
+    }
     let integrity = match read_integrity(cache) {
         Ok(integrity) => integrity,
         Err(error) => {
@@ -1634,6 +1741,51 @@ fn cache_mismatch(cache: &Path, expected_archive_sha: &str) -> Result<Option<Str
     if dirs != integrity.dirs {
         return Ok(Some("directory shape changed".to_string()));
     }
+    let retained = retained_archive_path(name, version, expected_archive_sha);
+    if !retained.is_file() || retained.is_symlink() {
+        return Ok(Some("no retained archive for verification".into()));
+    }
+    let mut archive = ArchiveReader {
+        file: File::open(&retained).map_err(|error| format!("{}: {error}", retained.display()))?,
+        digest: Sha256::new(),
+    };
+    let comparison = zio_core::archive_tar::visit_tar_gz(
+        &mut archive,
+        &pack_entry_allow(name),
+        &Default::default(),
+        "locked pack",
+        |path, file| {
+            let Some((contents, mode)) = file else {
+                return Ok(());
+            };
+            let rel = path.to_string_lossy();
+            let Some((sha, executable)) = files.remove(rel.as_ref()) else {
+                return Err(zio_core::error::EvalError::custom(format!("missing {rel}")));
+            };
+            if executable != (cfg!(unix) && mode & 0o111 != 0)
+                || sha != format!("{:x}", Sha256::digest(contents))
+            {
+                return Err(zio_core::error::EvalError::custom(format!(
+                    "file {rel} modified"
+                )));
+            }
+            Ok(())
+        },
+    );
+    // Tar can stop before the gzip trailer or on a mismatching entry.
+    std::io::copy(&mut archive, &mut std::io::sink()).map_err(|error| error.to_string())?;
+    let actual = format!("{:x}", archive.digest.finalize());
+    if actual != expected_archive_sha {
+        return Ok(Some(format!(
+            "retained archive hashes to {actual}, lock pins {expected_archive_sha}"
+        )));
+    }
+    if let Err(error) = comparison {
+        return Ok(Some(error.to_string()));
+    }
+    if let Some(rel) = files.keys().next() {
+        return Ok(Some(format!("unlisted entry {rel}")));
+    }
     Ok(None)
 }
 
@@ -1672,10 +1824,7 @@ fn pack_entry_allow(name: &str) -> impl Fn(&Path) -> Result<(), zio_core::error:
 }
 
 /// Extract a pack archive into `staging` and check the laid-down
-/// PACK.zio agrees with the request. Shared by install (which then
-/// adds the sidecar and publishes) and verify (which needs the
-/// expected tree the retained archive produces). Takes any reader so
-/// a downloaded archive never needs a temporary file on disk.
+/// PACK.zio agrees with the request before publishing the tree.
 fn extract_pack_archive<R: Read>(
     archive: R,
     name: &str,
@@ -1771,14 +1920,8 @@ fn unpack(
     archive_sha256: &str,
 ) -> Result<PathBuf, String> {
     let final_dir = packs_dir().join(name).join(version);
-    if cache_mismatch(&final_dir, archive_sha256)?.is_none() {
-        // Already cached and intact: the checksum gate ran at first
-        // install, and the lockfile pins the identity — reuse. The
-        // retained archive must agree with the lock too, or `verify`
-        // would find the cache healthy and the authority forged.
-        if retain_archive(archive, name, version, archive_sha256).is_ok() {
-            return Ok(final_dir);
-        }
+    if cache_mismatch(&final_dir, name, version, archive_sha256)?.is_none() {
+        return Ok(final_dir);
     }
     // Disqualified (damaged, foreign, or pre-integrity): rebuild from
     // the verified archive. The rebuild IS the migration for legacy
@@ -1906,7 +2049,7 @@ fn resolve_and_install(
     let (registry, location) = load_registry(project)?;
     let (version, archive_ref) = find_archive(&registry, name, &constraint)?;
     let cache = packs_dir().join(name).join(&version);
-    match cache_mismatch(&cache, &archive_ref.sha256)? {
+    match cache_mismatch(&cache, name, &version, &archive_ref.sha256)? {
         None => return Ok((version, archive_ref.sha256)),
         Some(reason) if offline => {
             return Err(offline_cache_refusal(name, &version, &cache, &reason));
@@ -1941,7 +2084,7 @@ fn materialize_locked(
     announce: bool,
 ) -> Result<bool, String> {
     let cache = packs_dir().join(package).join(version);
-    match cache_mismatch(&cache, sha256)? {
+    match cache_mismatch(&cache, package, version, sha256)? {
         None => {
             if announce {
                 println!("{package} {version}: cached");
@@ -2660,6 +2803,152 @@ fn cmd_update(project: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The graph facts a lock must hold to answer the manifest: every root
+/// answered by a node satisfying its constraint, every node reachable
+/// from a root, no edge pointing outside the lock, and no node
+/// declaring an edition the project does not accept.
+///
+/// Every disagreement is returned, not just the first: a caller that
+/// reports (verify) shows the whole drift, and a caller that refuses
+/// (a frozen install) takes the first. A malformed constraint or
+/// version is a manifest/lock error rather than a drift, and comes
+/// back as the error itself.
+fn validate_pack_roots(
+    lock: &LockFile,
+    roots: &BTreeMap<String, DepSpec>,
+    accepted_edition: u64,
+) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    for (alias, spec) in roots {
+        let key = dep_key(spec)?;
+        let Some(pack) = lock.packs.get(&key) else {
+            problems.push(format!(
+                "{alias}: dependency {key} ({}) is missing from {LOCK}; run `zio pkg install`",
+                spec.constraint
+            ));
+            continue;
+        };
+        if !constraint_matches(
+            &parse_constraint(&spec.constraint)?,
+            &parse_version(&pack.version)?,
+        ) {
+            problems.push(format!(
+                "{alias}: locked version {} does not satisfy {}; run `zio pkg install`",
+                pack.version, spec.constraint
+            ));
+        }
+    }
+    let (reachable, dangling) = walk_from_roots(lock, roots)?;
+    if let Some(key) = dangling.first() {
+        problems.push(format!(
+            "dependency edge points at {key} which is not in {LOCK}; run `zio pkg install`"
+        ));
+    }
+    for (key, pack) in &lock.packs {
+        if !reachable.contains(key) {
+            problems.push(format!(
+                "{key} is in {LOCK} but unreachable from {MANIFEST}; run `zio pkg install`"
+            ));
+        }
+        if pack.edition > accepted_edition {
+            problems.push(format!(
+                "pack {} {} declares edition {} but the project accepts edition {accepted_edition}; run `zio pkg install`",
+                pack.package, pack.version, pack.edition
+            ));
+        }
+    }
+    Ok(problems)
+}
+
+/// One disagreement between the manifest's foreign references and the
+/// lock's `:foreign` section. Foreign leaves answer the manifest the
+/// way packs do, so the graph facts a frozen install refuses on and a
+/// verify reports are the same facts — named, so a refusal can say
+/// which one broke.
+enum ForeignDrift {
+    /// The lock does not answer a declared foreign reference.
+    Missing { alias: String },
+    /// The locked version no longer satisfies the declared constraint.
+    Constraint {
+        alias: String,
+        version: String,
+        constraint: String,
+    },
+    /// The lock records a foreign leaf the manifest does not declare.
+    Orphan { ecosystem: String, name: String },
+}
+
+impl ForeignDrift {
+    /// The refusal both `--frozen` and `verify` speak.
+    fn message(&self) -> String {
+        match self {
+            ForeignDrift::Missing { alias } => {
+                format!("{alias}: dependency is missing from {LOCK}; run `zio pkg install`")
+            }
+            ForeignDrift::Constraint {
+                alias,
+                version,
+                constraint,
+            } => format!(
+                "{alias}: locked version {version} does not satisfy {constraint}; run `zio pkg install`"
+            ),
+            ForeignDrift::Orphan { ecosystem, name } => format!(
+                "foreign {ecosystem}/{name} is in {LOCK} but not in {MANIFEST}; run `zio pkg install`"
+            ),
+        }
+    }
+}
+
+/// Reconcile the manifest's foreign references against the lock's
+/// `:foreign` section: every declared reference must be answered by
+/// the lock with a version satisfying its constraint, and every locked
+/// leaf must be declared.
+///
+/// Every disagreement is returned, so a caller that reports (verify)
+/// sees them all and a caller that refuses (a frozen install) can
+/// take the first. A malformed constraint is a manifest error rather
+/// than a drift, and comes back as the error itself.
+fn foreign_drift(
+    lock: &LockFile,
+    foreign_roots: &[(String, String, String, DepSpec)],
+) -> Result<Vec<ForeignDrift>, String> {
+    let mut drifts = Vec::new();
+    let mut declared: BTreeSet<(String, String)> = BTreeSet::new();
+    for (alias, ecosystem, package, spec) in foreign_roots {
+        let constraint = parse_constraint(&spec.constraint)
+            .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
+        declared.insert((ecosystem.clone(), package.clone()));
+        let Some((version, _integrity)) = lock
+            .foreign
+            .get(ecosystem)
+            .and_then(|names| names.get(package))
+        else {
+            drifts.push(ForeignDrift::Missing {
+                alias: alias.clone(),
+            });
+            continue;
+        };
+        if !constraint_matches(&constraint, &parse_version(version)?) {
+            drifts.push(ForeignDrift::Constraint {
+                alias: alias.clone(),
+                version: version.clone(),
+                constraint: spec.constraint.clone(),
+            });
+        }
+    }
+    for (ecosystem, names) in &lock.foreign {
+        for name in names.keys() {
+            if !declared.contains(&(ecosystem.clone(), name.clone())) {
+                drifts.push(ForeignDrift::Orphan {
+                    ecosystem: ecosystem.clone(),
+                    name: name.clone(),
+                });
+            }
+        }
+    }
+    Ok(drifts)
+}
+
 fn cmd_install(project: &Path, args: &[String]) -> Result<(), String> {
     let offline = args.iter().any(|a| a == "--offline");
     let frozen = args.iter().any(|a| a == "--frozen");
@@ -2680,56 +2969,16 @@ fn cmd_install(project: &Path, args: &[String]) -> Result<(), String> {
         // install changes nothing on disk.
         let accepted_edition = manifest_edition(project)?;
         let (pack_roots, foreign_roots) = partition_roots(&roots)?;
-        for pack in lock.packs.values() {
-            if pack.edition > accepted_edition {
-                return Err(format!(
-                    "--frozen: pack {} {} declares edition {} but the project accepts edition {accepted_edition}; run `zio pkg install`",
-                    pack.package, pack.version, pack.edition
-                ));
-            }
+        // The graph the lock claims must answer the manifest BEFORE
+        // anything is materialized: a lock whose roots are missing,
+        // whose nodes are unreachable, or whose foreign leaves drift
+        // from the manifest is broken, and refusing it here keeps the
+        // promise that a refused install changes nothing on disk.
+        if let Some(problem) = validate_pack_roots(&lock, &pack_roots, accepted_edition)?.first() {
+            return Err(format!("--frozen: {problem}"));
         }
-        // The lock must already answer the manifest: every declared
-        // dependency present at a satisfying version, every entry
-        // reachable over the recorded edges, nothing dangling. Nothing
-        // is re-resolved and the lock is never rewritten.
-        for (alias, spec) in &pack_roots {
-            let constraint = parse_constraint(&spec.constraint)
-                .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
-            let matching: Vec<&LockPack> = lock
-                .packs
-                .values()
-                .filter(|pack| pack.package == spec.package)
-                .collect();
-            let covered = matching.iter().any(|pack| {
-                parse_version(&pack.version)
-                    .map(|version| constraint_matches(&constraint, &version))
-                    == Ok(true)
-            });
-            if !covered {
-                let detail = match matching.first() {
-                    Some(pack) => format!(
-                        "locked version {} does not satisfy {}",
-                        pack.version, spec.constraint
-                    ),
-                    None => format!("dependency is missing from {LOCK}"),
-                };
-                return Err(format!(
-                    "--frozen: {alias}: {detail}; run `zio pkg install`"
-                ));
-            }
-        }
-        let (reachable, dangling) = walk_from_roots(&lock, &pack_roots)?;
-        if let Some(key) = dangling.first() {
-            return Err(format!(
-                "--frozen: dependency edge points at {key} which is not in {LOCK}; run `zio pkg install`"
-            ));
-        }
-        for key in lock.packs.keys() {
-            if !reachable.contains(key) {
-                return Err(format!(
-                    "--frozen: {key} is in {LOCK} but unreachable from {MANIFEST}; run `zio pkg install`"
-                ));
-            }
+        if let Some(drift) = foreign_drift(&lock, &foreign_roots)?.first() {
+            return Err(format!("--frozen: {}", drift.message()));
         }
         let mut registry = None;
         for (key, pack) in &lock.packs {
@@ -2742,23 +2991,12 @@ fn cmd_install(project: &Path, args: &[String]) -> Result<(), String> {
                 &mut registry,
                 true,
             )?;
-            // The pack is the authority for its own edition: the lock's
-            // recorded edition must agree with the PACK.zio that was
-            // just installed, and the pack's edition must be one the
-            // project accepts. A frozen install refuses both instead of
-            // installing on a lock that lies about what it pins.
-            let cache = packs_dir().join(&pack.package).join(&pack.version);
-            let meta = read_pack_meta(&cache, &pack.package, &pack.version)?;
+            let meta = audit_pack_metadata(pack, &lock)
+                .map_err(|error| format!("--frozen: {key} {}: {error}", pack.version))?;
             if meta.edition > accepted_edition {
                 return Err(format!(
                     "--frozen: pack {} {} declares edition {} but the project accepts edition {accepted_edition}; run `zio pkg install`",
                     pack.package, pack.version, meta.edition
-                ));
-            }
-            if lock.schema >= 2 && meta.edition != pack.edition {
-                return Err(format!(
-                    "--frozen: {key} {}: lock pins edition {}, {PACK_MANIFEST} declares {}; run `zio pkg install`",
-                    pack.version, pack.edition, meta.edition
                 ));
             }
         }
@@ -2766,28 +3004,16 @@ fn cmd_install(project: &Path, args: &[String]) -> Result<(), String> {
         // and the frozen promise is identical: the retained artifact
         // must already hash to the locked integrity, and nothing is
         // written.
-        let mut declared_foreign: BTreeSet<(String, String)> = BTreeSet::new();
-        for (alias, ecosystem, package, spec) in &foreign_roots {
-            let constraint = parse_constraint(&spec.constraint)
-                .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
-            declared_foreign.insert((ecosystem.clone(), package.clone()));
+        for (_, ecosystem, package, _) in &foreign_roots {
             let Some((version, integrity)) = lock
                 .foreign
                 .get(ecosystem)
                 .and_then(|names| names.get(package))
             else {
-                return Err(format!(
-                    "--frozen: {alias}: dependency is missing from {LOCK}; run `zio pkg install`"
-                ));
+                // Unreachable: the drift check above refused every
+                // declared leaf the lock does not answer.
+                continue;
             };
-            let parsed =
-                parse_version(version).map_err(|error| format!("--frozen: {alias}: {error}"))?;
-            if !constraint_matches(&constraint, &parsed) {
-                return Err(format!(
-                    "--frozen: {alias}: locked version {version} does not satisfy {}; run `zio pkg install`",
-                    spec.constraint
-                ));
-            }
             let retained = foreign_artifact_path(ecosystem, package, version, integrity);
             match sha256_file(&retained) {
                 Ok(actual) if actual == *integrity => {}
@@ -2799,15 +3025,6 @@ fn cmd_install(project: &Path, args: &[String]) -> Result<(), String> {
                 Err(reason) => {
                     return Err(format!(
                         "--frozen: foreign {ecosystem}/{package} {version}: {reason}; run `zio pkg install`"
-                    ));
-                }
-            }
-        }
-        for (ecosystem, names) in &lock.foreign {
-            for name in names.keys() {
-                if !declared_foreign.contains(&(ecosystem.clone(), name.clone())) {
-                    return Err(format!(
-                        "--frozen: foreign {ecosystem}/{name} is in {LOCK} but not in {MANIFEST}; run `zio pkg install`"
                     ));
                 }
             }
@@ -3055,23 +3272,67 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `zio pkg verify` — audit the lock against the cache, never the
-/// network. Offline by default: `--offline` is accepted for
-/// explicitness; it takes no other flag (verify reads no registry).
-///
-/// Three checks per locked pack, escalating in strength:
-/// 1. the integrity sidecar: every file's sha256 and exec bit, the
-///    directory shape, nothing extra, no symlinks — catches accidents
-///    (a half-copied tree, an edited file, a planted link);
-/// 2. the retained archive's own sha256, compared against the lock —
-///    the retained copy lives in writable $ZIO_HOME just like the
-///    cache, so it anchors a tree only while it still hashes to the
-///    bytes the lock pins;
-/// 3. that archive extracted into a temporary tree and compared
-///    against the cache file by file — content equality between the
-///    locked bytes and what is actually installed. An attacker who
-///    edits tree and sidecar fails step 3; one who also rewrites the
-///    retained archive fails step 2 unless they can change the lock.
+fn audit_pack_metadata(pack: &LockPack, lock: &LockFile) -> Result<PackMeta, String> {
+    let cache = packs_dir().join(&pack.package).join(&pack.version);
+    let meta = read_pack_meta(&cache, &pack.package, &pack.version)?;
+    if lock.schema < 2 {
+        return Ok(meta);
+    }
+    if meta.edition != pack.edition {
+        return Err(format!(
+            "lock pins edition {}, {PACK_MANIFEST} declares {}",
+            pack.edition, meta.edition
+        ));
+    }
+    if meta.deps.len() != pack.deps.len() {
+        return Err(format!(
+            "lock edges disagree with {PACK_MANIFEST} dependencies"
+        ));
+    }
+    for (alias, spec) in &meta.deps {
+        let child = dep_key(spec)?;
+        if pack.deps.get(alias) != Some(&child) {
+            return Err(format!(
+                "lock edges disagree with {PACK_MANIFEST} dependency {alias}"
+            ));
+        }
+        let target = lock
+            .packs
+            .get(&child)
+            .ok_or_else(|| format!("edge {alias} points at {child} which is not in {LOCK}"))?;
+        if !constraint_matches(
+            &parse_constraint(&spec.constraint)?,
+            &parse_version(&target.version)?,
+        ) {
+            return Err(format!(
+                "{child} {} does not satisfy {PACK_MANIFEST} constraint {}",
+                target.version, spec.constraint
+            ));
+        }
+    }
+    Ok(meta)
+}
+
+fn audit_locked_pack(key: &str, pack: &LockPack, lock: &LockFile) -> Result<(), String> {
+    let name = &pack.package;
+    let version = &pack.version;
+    let cache = packs_dir().join(name).join(version);
+    if !cache.exists() {
+        return Err(format!(
+            "{key} {version}: not in the cache — run `zio pkg install`"
+        ));
+    }
+    if let Some(reason) = cache_mismatch(&cache, name, version, &pack.sha256)? {
+        return Err(format!(
+            "{key} {version}: {reason} — run `zio pkg install` to repair"
+        ));
+    }
+    audit_pack_metadata(pack, lock)
+        .map(|_| ())
+        .map_err(|reason| format!("{key} {version}: {reason}"))
+}
+
+/// Audit the lock against the cache without registry or network access.
 fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
     // verify is offline by construction: nothing below reads the
     // registry or the network. --offline exists so scripts can say so
@@ -3084,119 +3345,35 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
     }
     require_manifest(project)?;
     let lock = read_lock(project)?;
-    if lock.packs.is_empty() && lock.foreign.is_empty() {
+    // The graph the lock claims must answer the manifest: every root
+    // answered by a node satisfying its constraint, every node
+    // reachable, no edge pointing outside the lock, and every foreign
+    // leaf declared. A lock that drifts from the manifest is a broken
+    // lock, and a verify that only looked at the cache would call it
+    // healthy — so the drift is reported alongside the per-pack
+    // audit, never instead of it.
+    let mut failures: Vec<String> = Vec::new();
+    let (pack_roots, foreign_roots) = partition_roots(&manifest_deps(project)?)?;
+    failures.extend(validate_pack_roots(
+        &lock,
+        &pack_roots,
+        manifest_edition(project)?,
+    )?);
+    for drift in foreign_drift(&lock, &foreign_roots)? {
+        failures.push(drift.message());
+    }
+    // An empty lock answers an empty manifest: a project that declares
+    // nothing has nothing to verify. An empty lock that leaves a
+    // declared root unanswered is a drift, and the refusal above has
+    // already named it.
+    if lock.packs.is_empty() && lock.foreign.is_empty() && failures.is_empty() {
         println!("nothing locked");
         return Ok(());
     }
-    let mut failures: Vec<String> = Vec::new();
     for (key, pack) in &lock.packs {
-        let name = &pack.package;
-        let version = &pack.version;
-        let sha256 = &pack.sha256;
-        let cache = packs_dir().join(name).join(version);
-        if !cache.exists() {
-            failures.push(format!(
-                "{key} {version}: not in the cache — run `zio pkg install`"
-            ));
-            continue;
-        }
-        if let Some(reason) = cache_mismatch(&cache, sha256)? {
-            failures.push(format!(
-                "{key} {version}: {reason} — run `zio pkg install` to repair"
-            ));
-            continue;
-        }
-        // Sidecar says the tree matches itself. Now compare the tree
-        // against what the retained, checksum-verified archive yields.
-        // The retained copy is the authority, so it must first prove it
-        // is the archive the lock pins: cache directory, sidecar and
-        // retained archive all live in writable user directories, and
-        // without this check a writer could forge all three together.
-        let retained = retained_archive_path(name, version, sha256);
-        if !retained.exists() {
-            failures.push(format!(
-                "{key} {version}: no retained archive for verification — run `zio pkg install` to repair"
-            ));
-            continue;
-        }
-        match sha256_file(&retained) {
-            Ok(actual) if actual == *sha256 => {}
-            Ok(actual) => {
-                failures.push(format!(
-                    "{key} {version}: retained archive hashes to {actual}, lock pins {sha256} — run `zio pkg install` to repair"
-                ));
-                continue;
-            }
-            Err(reason) => {
-                failures.push(format!("{key} {version}: {reason}"));
-                continue;
-            }
-        }
-        let staging = cache.with_file_name(format!("{version}.verify-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&staging);
-        let audit = (|| -> Result<(), String> {
-            fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-            extract_pack_archive(
-                File::open(&retained).map_err(|e| e.to_string())?,
-                name,
-                version,
-                &staging,
-            )?;
-            compare_trees(&staging, &cache, name, version)
-        })();
-        let _ = fs::remove_dir_all(&staging);
-        if let Err(reason) = audit {
-            failures.push(format!(
-                "{key} {version}: {reason} — run `zio pkg install` to repair"
-            ));
-            continue;
-        }
-        // The bytes match the lock. Now the GRAPH must match the pack:
-        // the recorded edition and dependency edges against what the
-        // audited PACK.zio actually declares (the cached tree is
-        // byte-identical to the retained archive, so this holds the
-        // lock against the pack the lock claims to come from).
-        for (alias, child) in &pack.deps {
-            if !lock.packs.contains_key(child) {
-                failures.push(format!(
-                    "{key} {version}: edge \"{alias}\" points at {child} which is not in {LOCK}"
-                ));
-            }
-        }
-        if lock.schema >= 2 {
-            match read_pack_meta(&cache, name, version) {
-                Ok(meta) => {
-                    if meta.edition != pack.edition {
-                        failures.push(format!(
-                            "{key} {version}: lock pins edition {}, {PACK_MANIFEST} declares {}",
-                            pack.edition, meta.edition
-                        ));
-                    }
-                    let mut declared = BTreeMap::new();
-                    for (alias, spec) in &meta.deps {
-                        match dep_key(spec) {
-                            Ok(child) => {
-                                declared.insert(alias.clone(), child);
-                            }
-                            Err(error) => {
-                                failures.push(format!("{key} {version}: {error}"));
-                            }
-                        }
-                    }
-                    if declared != pack.deps {
-                        failures.push(format!(
-                            "{key} {version}: lock edges disagree with {PACK_MANIFEST} dependencies"
-                        ));
-                    }
-                }
-                Err(reason) => failures.push(format!("{key} {version}: {reason}")),
-            }
-        }
-        if !failures
-            .iter()
-            .any(|failure| failure.starts_with(&format!("{key} ")))
-        {
-            println!("{key} {version}: ok");
+        match audit_locked_pack(key, pack, &lock) {
+            Ok(()) => println!("{key} {}: ok", pack.version),
+            Err(reason) => failures.push(reason),
         }
     }
     // Foreign leaves are verified the same self-sufficient way: the
@@ -3261,77 +3438,6 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
     } else {
         Err(failures.join("\n"))
     }
-}
-
-/// Compare the expected tree (from the retained archive) against the
-/// cache tree, ignoring pkg-owned files. The retained archive's sha256
-/// gate above already ran against the lock; this is the content
-/// equality check.
-fn compare_trees(expected: &Path, actual: &Path, name: &str, version: &str) -> Result<(), String> {
-    let walk = |dir: &Path, out: &mut Vec<PathBuf>| -> Result<(), String> {
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(current) = stack.pop() {
-            for entry in fs::read_dir(&current).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                let path = entry.path();
-                if fs::symlink_metadata(&path)
-                    .map_err(|e| e.to_string())?
-                    .is_dir()
-                {
-                    stack.push(path);
-                } else {
-                    out.push(path);
-                }
-            }
-        }
-        Ok(())
-    };
-    let mut expected_files = Vec::new();
-    let mut actual_files = Vec::new();
-    walk(expected, &mut expected_files)?;
-    walk(actual, &mut actual_files)?;
-    let rel = |base: &Path, path: &Path| {
-        path.strip_prefix(base)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
-    };
-    let mut expected_set: BTreeMap<String, String> = BTreeMap::new();
-    for path in &expected_files {
-        let name_rel = rel(expected, path);
-        if name_rel == CACHE_INTEGRITY {
-            continue;
-        }
-        expected_set.insert(name_rel, sha256_file(path)?);
-    }
-    let mut actual_set: BTreeMap<String, String> = BTreeMap::new();
-    for path in &actual_files {
-        let name_rel = rel(actual, path);
-        if name_rel == CACHE_INTEGRITY {
-            continue;
-        }
-        actual_set.insert(name_rel, sha256_file(path)?);
-    }
-    if expected_set != actual_set {
-        let mut diffs: Vec<String> = Vec::new();
-        for rel_path in expected_set.keys() {
-            if !actual_set.contains_key(rel_path) {
-                diffs.push(format!("missing {rel_path}"));
-            }
-        }
-        for rel_path in actual_set.keys() {
-            if !expected_set.contains_key(rel_path) {
-                diffs.push(format!("unlisted entry {rel_path}"));
-            } else if expected_set[rel_path] != actual_set[rel_path] {
-                diffs.push(format!("file {rel_path} modified"));
-            }
-        }
-        return Err(format!(
-            "cache differs from the retained archive ({}): {}",
-            format_args!("{name} {version}"),
-            diffs.join(", ")
-        ));
-    }
-    Ok(())
 }
 
 // ── Deterministic packing ───────────────────────────────────────
@@ -3620,7 +3726,7 @@ fn global_add(args: &[String]) -> Result<(), String> {
         let (registry, location) = load_registry(None)?;
         let (version, archive_ref) = find_archive(&registry, &name, &Constraint::Any)?;
         let cache = packs_dir().join(&name).join(&version);
-        match cache_mismatch(&cache, &archive_ref.sha256)? {
+        match cache_mismatch(&cache, &name, &version, &archive_ref.sha256)? {
             None => (version, archive_ref.sha256),
             Some(_) if offline => {
                 return Err(format!(
@@ -3671,7 +3777,7 @@ fn global_install(args: &[String]) -> Result<(), String> {
     let packs = read_global_lock()?;
     for (name, (version, sha256)) in &packs {
         let cache = packs_dir().join(name).join(version);
-        match cache_mismatch(&cache, sha256)? {
+        match cache_mismatch(&cache, name, version, sha256)? {
             None => {
                 println!("{name} {version}: cached");
                 continue;

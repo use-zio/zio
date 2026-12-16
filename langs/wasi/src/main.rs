@@ -1,8 +1,9 @@
 // The WASI runtime — the only target that depends on nothing but WASI
 // imports. It never opens the browser `wasm` feature, so no js-sys or
-// globalThis ends up in the module. The payload is compiled in per
-// application (WASI gives a module no way to read its own file), which
-// is what makes the artifact a single self-contained .wasm.
+// globalThis ends up in the module. The application payload is injected
+// into a reserved data segment by `zio build --target wasm-wasi`, since
+// WASI gives a module no way to read its own file; that keeps the
+// artifact a single self-contained .wasm.
 //
 // File authority is descriptor-relative, like the native host's openat
 // boundary: walk every path component from an ambient preopen down to
@@ -16,11 +17,90 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use zio_core::bundle::run_payload_with;
+use zio_core::bundle::{fnv1a, run_payload_with};
 use zio_core::error::EvalError;
 use zio_core::io::{EntryKind, EntryMeta, HostStream, IoHost, OpenMode, StreamPos};
 
-include!(concat!(env!("OUT_DIR"), "/payload.rs"));
+// wasm-ld defines the initial allocator heap as [__heap_base, __heap_end).
+// `zio build --target wasm-wasi` raises the module's initial memory to
+// cover the payload placed above __heap_end, so the only other place the
+// allocator can draw from is memory.grow, whose base is the current
+// memory end, at or above payload_end.
+unsafe extern "C" {
+    static __heap_base: u8;
+    static __heap_end: u8;
+}
+
+/// Filled by `zio build --target wasm-wasi` with the payload's linear
+/// memory offset, length and FNV-1a checksum. Kept as initialized data
+/// so the CLI can find the marker and patch this same-sized slot
+/// without rebuilding.
+#[used]
+static PAYLOAD_SLOT: [u8; 24] = *b"ZIOPAYLD\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+#[derive(Clone, Copy)]
+struct PayloadSlot {
+    offset: usize,
+    len: usize,
+    checksum: u64,
+}
+
+fn payload_slot() -> PayloadSlot {
+    let slot = std::ptr::addr_of!(PAYLOAD_SLOT) as *const u8;
+    let mut meta = [0u8; 16];
+    // Volatile: the bytes are changed in the wasm data segment, so the
+    // compiler must not fold the template's zeros into the binary.
+    for (index, byte) in meta.iter_mut().enumerate() {
+        *byte = unsafe { std::ptr::read_volatile(slot.add(8 + index)) };
+    }
+    PayloadSlot {
+        offset: u32::from_le_bytes([meta[0], meta[1], meta[2], meta[3]]) as usize,
+        len: u32::from_le_bytes([meta[4], meta[5], meta[6], meta[7]]) as usize,
+        checksum: u64::from_le_bytes([
+            meta[8], meta[9], meta[10], meta[11], meta[12], meta[13], meta[14], meta[15],
+        ]),
+    }
+}
+
+/// Fail closed if the injected payload overlaps the allocator's heap.
+/// wasi-libc's allocator starts with [__heap_base, __heap_end) and grows
+/// only through memory.grow, whose returned base is the current linear
+/// memory end (at or above payload_end once initial memory covers it);
+/// the payload lives in the gap above __heap_end, so no allocation can
+/// return addresses inside it.
+fn verify_payload_region(slot: PayloadSlot) {
+    if slot.len == 0 {
+        return;
+    }
+    let heap_base = std::ptr::addr_of!(__heap_base) as usize;
+    let heap_end = std::ptr::addr_of!(__heap_end) as usize;
+    let mem_end = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            core::arch::wasm32::memory_size(0) * 65536
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            usize::MAX
+        }
+    };
+    let payload_end = slot.offset.checked_add(slot.len);
+    if heap_base > heap_end
+        || slot.offset < heap_end
+        || !payload_end.is_some_and(|end| end <= mem_end)
+    {
+        eprintln!("zio-wasi: the injected payload overlaps the runtime heap");
+        std::process::exit(2);
+    }
+}
+
+fn payload_text(slot: PayloadSlot) -> &'static str {
+    if slot.len == 0 {
+        return "";
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(slot.offset as *const u8, slot.len) };
+    std::str::from_utf8(bytes).expect("WASI payload is UTF-8")
+}
 
 #[link(wasm_import_module = "wasi_snapshot_preview1")]
 unsafe extern "C" {
@@ -1129,10 +1209,17 @@ impl IoHost for WasiIoHost {
 }
 
 fn main() {
-    if PAYLOAD.is_empty() {
+    let slot = payload_slot();
+    verify_payload_region(slot);
+    let payload = payload_text(slot);
+    if payload.is_empty() {
         eprintln!(
             "zio-wasi: this build carries no payload (build it with `zio build --target wasm-wasi`)"
         );
+        std::process::exit(2);
+    }
+    if fnv1a(payload.as_bytes()) != slot.checksum {
+        eprintln!("zio-wasi: the injected payload was corrupted before it was read");
         std::process::exit(2);
     }
     let mut grants = Vec::new();
@@ -1162,7 +1249,12 @@ fn main() {
         grants,
         preopens: read_preopens(),
     });
-    match run_payload_with(host, PAYLOAD, true) {
+    let result = run_payload_with(host, payload, true);
+    if fnv1a(payload.as_bytes()) != slot.checksum {
+        eprintln!("zio-wasi: the injected payload was overwritten while the app ran");
+        std::process::exit(2);
+    }
+    match result {
         Ok(value) => {
             if !value.is_empty() && value != "nil" {
                 println!("{value}");

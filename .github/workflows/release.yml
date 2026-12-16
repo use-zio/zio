@@ -13,6 +13,12 @@ name: Release
 # releases carry one binary and its manifest per archive and are never marked
 # as the repository's latest release.
 #
+# The language release carries the C embedding SDK as a second, independent
+# archive per target (`zio-c-embed-<version>-<target>`); it has no tag family
+# of its own (ADR-094, R3). Each SDK archive is verified on its own runner by
+# an external C host that compiles and links against the unpacked archive
+# alone.
+#
 # A workflow_dispatch run is always a rehearsal: it validates and assembles the
 # same assets but publishes no GitHub Release.
 
@@ -172,6 +178,10 @@ jobs:
       # archive is `zio-<version>-<target>`; a tool archive is
       # `zio-<component>-<version>-<target>`. The staging directory, the
       # archive, and the checksum sidecar all share that basename.
+      #
+      # The language release carries a second, independent archive: the C
+      # embedding SDK, `zio-c-embed-<version>-<target>`. It has no tag
+      # family of its own — it rides the language release's tag.
       - name: Resolve archive name
         id: artifact
         shell: bash
@@ -182,20 +192,29 @@ jobs:
         run: |
           if [ "$COMPONENT" = core ]; then
             echo "name=zio-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
+            echo "sdk_name=zio-c-embed-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
           else
             echo "name=zio-$COMPONENT-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
+            echo "sdk_name=" >> "$GITHUB_OUTPUT"
           fi
 
+      # `musl-tools` gives the musl-gcc driver; `musl-dev` gives the
+      # static libc archives a C host links against. A static Rust
+      # library needs both, and the C host probe links one.
       - name: Install musl toolchain
         if: matrix.musl
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
+          sudo apt-get install -y --no-install-recommends musl-tools musl-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Add the WASI target for the packaged runtime template
+        if: needs.plan.outputs.component == 'core'
+        shell: bash
+        run: rustup target add wasm32-wasip1
       # The staging assertion and the LSP probe are Python on every platform.
       - uses: actions/setup-python@v5
         with:
@@ -222,6 +241,57 @@ jobs:
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
           ZIO_BUILD_TARGET: ${{ matrix.target }}
         run: ./tools/package.sh "$COMPONENT" -o "dist/$ARCHIVE" --profile release --target "$TARGET"
+
+      # The C embedding SDK is a second, independent artifact of the
+      # language release (ADR-094): its own tree, its own archive, its own
+      # checksum. It is built for the SAME target as the language archive
+      # above — a cross-target SDK would not link on this runner.
+      - name: Build and stage the C embedding SDK
+        if: needs.plan.outputs.component == 'core'
+        shell: bash
+        env:
+          SDK_ARCHIVE: ${{ steps.artifact.outputs.sdk_name }}
+          TARGET: ${{ matrix.target }}
+          ZIO_BUILD_VERSION: ${{ needs.plan.outputs.version }}
+          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
+          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
+          ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
+          ZIO_BUILD_TARGET: ${{ matrix.target }}
+        run: ./tools/package.sh c-embed -o "dist/$SDK_ARCHIVE" --profile release --target "$TARGET"
+
+      - name: Verify the staged SDK tree
+        if: needs.plan.outputs.component == 'core'
+        shell: bash
+        env:
+          SDK_ARCHIVE: ${{ steps.artifact.outputs.sdk_name }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          tree = Path('dist') / os.environ['SDK_ARCHIVE']
+          library = 'lib/zio_embed.lib' if os.name == 'nt' else 'lib/libzio_embed.a'
+          payload = ['include/zio.h', 'examples/host.c', 'examples/demo.zio', library]
+          expected = sorted(payload + ['manifest.json'])
+          files = sorted(str(p.relative_to(tree)) for p in tree.rglob('*') if p.is_file())
+          assert files == expected, files
+          manifest = json.loads((tree / 'manifest.json').read_text(encoding='utf-8'))
+          assert manifest['name'] == 'zio-c-embed', manifest
+          assert manifest['version'] == os.environ['VERSION'], manifest
+          assert manifest['ref'] == os.environ['TAG'], manifest
+          assert manifest['commit'] == os.environ['COMMIT'], manifest
+          assert manifest['target'] == os.environ['TARGET'], manifest
+          staged = [c['path'] for c in manifest['components']]
+          assert sorted(staged) == sorted(payload), staged
+          # The SDK carries no executable and no share tree.
+          assert not [p for p in staged if p.startswith('bin/')], staged
+          PY
 
       - name: Verify the staged tree is one tool and its manifest
         if: needs.plan.outputs.component != 'core'
@@ -291,7 +361,8 @@ jobs:
           # resources travel with it and no tool binary does.
           for required in ['share/zio/std/core.zio', 'share/zio/grammar/grammar.js',
                            'share/zio/registry/packs.zio', 'share/zio/examples',
-                           'share/zio/libs', 'manifest.json']:
+                           'share/zio/libs', 'share/zio/wasi/zio-wasi-template.wasm',
+                           'manifest.json']:
               assert (archive / required).exists(), required
           cli_bin = archive / 'bin' / f'zio{suffix}'
           assert cli_bin.is_file(), cli_bin
@@ -377,11 +448,118 @@ jobs:
               ;;
           esac
 
+      # The SDK archive is a second asset of the language release: its own
+      # tar/zip and its own checksum sidecar, named after the SDK tree.
+      - name: Package SDK archive and checksum
+        if: needs.plan.outputs.component == 'core'
+        shell: bash
+        env:
+          SDK_ARCHIVE: ${{ steps.artifact.outputs.sdk_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          case "${{ matrix.os }}" in
+            windows*)
+              powershell.exe -NoProfile -Command "Compress-Archive -Path '$SDK_ARCHIVE' -DestinationPath 'assets/$SDK_ARCHIVE.zip' -Force"
+              cd assets
+              sha256sum "$SDK_ARCHIVE.zip" > "$SDK_ARCHIVE.zip.sha256"
+              ;;
+            *)
+              tar -czf "assets/$SDK_ARCHIVE.tar.gz" "$SDK_ARCHIVE"
+              cd assets
+              shasum -a 256 "$SDK_ARCHIVE.tar.gz" > "$SDK_ARCHIVE.tar.gz.sha256"
+              ;;
+          esac
+
+      # The external host check runs against the ARCHIVE, not the staged
+      # tree: the archive is what a consumer downloads, so the header, the
+      # library and the example program must come out of it. The language
+      # archive of the SAME version and target supplies the CLI that
+      # compiles the module; the two manifests must agree on both.
+      - name: External C host against the released SDK archive
+        if: needs.plan.outputs.component == 'core'
+        shell: bash
+        env:
+          SDK_ARCHIVE: ${{ steps.artifact.outputs.sdk_name }}
+          CLI_ARCHIVE: ${{ steps.artifact.outputs.name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "${{ matrix.os }}" in
+            windows*)
+              sdk="dist/assets/$SDK_ARCHIVE.zip"
+              cli="dist/assets/$CLI_ARCHIVE.zip"
+              ;;
+            *)
+              sdk="dist/assets/$SDK_ARCHIVE.tar.gz"
+              cli="dist/assets/$CLI_ARCHIVE.tar.gz"
+              ;;
+          esac
+          [ -f "$sdk" ] || { echo "missing $sdk" >&2; exit 1; }
+          [ -f "$cli" ] || { echo "missing $cli" >&2; exit 1; }
+          bash tools/c-embed-archive-probe.sh "$sdk" "$cli"
+      # The SDK is linked by a C host, so the archive must actually link
+      # on its own target: a musl SDK needs musl-gcc, and glibc's cc
+      # cannot link a musl-built static library. The probe picks the
+      # compiler from the SDK manifest; this step proves the toolchain
+      # the probe needs is present before the probe runs.
+      - name: Verify the musl SDK links with musl-gcc
+        if: needs.plan.outputs.component == 'core' && matrix.musl
+        shell: bash
+        env:
+          SDK_ARCHIVE: ${{ steps.artifact.outputs.sdk_name }}
+        run: |
+          set -euo pipefail
+          command -v musl-gcc >/dev/null 2>&1 || {
+            echo "musl-gcc is missing on this runner" >&2
+            exit 1
+          }
+          tree="dist/$SDK_ARCHIVE"
+          printf '#include "zio.h"\nint main(void){return (int)zio_embed_abi_version();}\n' \
+            > "$RUNNER_TEMP/link-check.c"
+          musl-gcc -std=c11 -I "$tree/include" "$RUNNER_TEMP/link-check.c" \
+            "$tree/lib/libzio_embed.a" -lpthread -ldl -lm -o "$RUNNER_TEMP/link-check"
+          "$RUNNER_TEMP/link-check"
+
+      - name: Build the locked CLI project from a clean install
+        if: needs.plan.outputs.component == 'core' && matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          ARCHIVE: ${{ steps.artifact.outputs.name }}
+        working-directory: dist/assets
+        run: |
+          set -euo pipefail
+          sha256sum -c "$ARCHIVE.tar.gz.sha256"
+          tar -xzf "$ARCHIVE.tar.gz" -C "$RUNNER_TEMP"
+          tree="$RUNNER_TEMP/$ARCHIVE"
+          bash "$tree/share/zio/examples/acceptance/cli-tool/run.sh" "$tree" "$RUNNER_TEMP/delivery"
+
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.component == 'core' && matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          name: cli-delivery
+          path: ${{ runner.temp }}/delivery
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ steps.artifact.outputs.name }}
           path: dist/assets
           if-no-files-found: error
+
+  standalone:
+    name: Run the delivered CLI without a checkout
+    needs: [plan, native]
+    if: needs.plan.outputs.component == 'core'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-delivery
+      - run: |
+          set -euo pipefail
+          chmod +x count
+          env -i ./count > actual
+          cmp expected actual
 
   wasm:
     name: Build standalone WASM payload
@@ -400,10 +578,10 @@ jobs:
       - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
       - name: Build and stage WASM payload
         run: |
-          ./tools/build-wasm.sh
+          ./apps/site/scripts/build-wasm.sh
           mkdir -p dist/zio-wasm
-          cp apps/site/public/wasm/zio_core.js apps/site/public/wasm/zio_core.d.ts \
-            apps/site/public/wasm/zio_core.wasm apps/site/public/wasm/zio_core.wasm.d.ts dist/zio-wasm/
+          cp apps/site/public/wasm/zio.js apps/site/public/wasm/zio.d.ts \
+            apps/site/public/wasm/zio.wasm apps/site/public/wasm/zio.wasm.d.ts dist/zio-wasm/
         env:
           ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
@@ -417,9 +595,9 @@ jobs:
 
   github-release:
     name: Assemble GitHub Release
-    needs: [plan, native, wasm]
-    # `wasm` is skipped for tool releases, so the dependency check is explicit.
-    if: always() && needs.plan.result == 'success' && needs.native.result == 'success' && (needs.plan.outputs.component != 'core' || needs.wasm.result == 'success')
+    needs: [plan, native, wasm, standalone]
+    # Tool releases skip the language-only jobs.
+    if: always() && needs.plan.result == 'success' && needs.native.result == 'success' && (needs.plan.outputs.component != 'core' || (needs.wasm.result == 'success' && needs.standalone.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -435,8 +613,14 @@ jobs:
           ref: ${{ needs.plan.outputs.commit }}
       - uses: actions/download-artifact@v4
         with:
+          pattern: 'native-*'
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.component == 'core'
+        with:
+          name: wasm
+          path: dist
 
       - name: Check archive checksums
         working-directory: dist
@@ -505,7 +689,7 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           set -euo pipefail
-          test -f dist/zio_core.wasm
+          test -f dist/zio.wasm
           printf 'Zio browser engine %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' "$VERSION" "$TAG" "$COMMIT" > dist/zio-wasm-NOTICE.txt
           node <<'JS'
           const fs = require('node:fs');
@@ -584,6 +768,55 @@ jobs:
             commit: process.env.COMMIT, build_time: process.env.BUILD_TIME, artifacts };
           fs.writeFileSync('dist/release-info.json', JSON.stringify(info, null, 2) + '\n');
           JS
+
+      # The SDK archives ride the language release: each carries the
+      # header, the target's static library, the example host program and
+      # its module, and the manifest — no binary, no share tree.
+      - name: Check every SDK archive carries the SDK tree
+        if: needs.plan.outputs.component == 'core'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          version = os.environ['VERSION']
+          archives = sorted(Path('dist').glob(f'zio-c-embed-{version}-*.tar.gz')) \
+              + sorted(Path('dist').glob(f'zio-c-embed-{version}-*.zip'))
+          expected_archives = {p.name.replace('zio-', 'zio-c-embed-', 1)
+                               for p in Path('dist').glob(f'zio-{version}-*')
+                               if p.name.endswith(('.tar.gz', '.zip'))}
+          assert archives and {p.name for p in archives} == expected_archives, archives
+          for path in archives:
+              name = path.name
+              if name.endswith('.zip'):
+                  with zipfile.ZipFile(path) as bundle:
+                      members = sorted(m for m in bundle.namelist() if not m.endswith('/'))
+                      prefix = name[: -len('.zip')]
+                      manifest = json.loads(bundle.read(f'{prefix}/manifest.json'))
+                  library = f'{prefix}/lib/zio_embed.lib'
+              else:
+                  with tarfile.open(path) as bundle:
+                      members = sorted(m.name for m in bundle.getmembers() if m.isfile())
+                      prefix = name[: -len('.tar.gz')]
+                      manifest = json.load(bundle.extractfile(f'{prefix}/manifest.json'))
+                  library = f'{prefix}/lib/libzio_embed.a'
+              expected = sorted([f'{prefix}/include/zio.h', f'{prefix}/examples/host.c',
+                                 f'{prefix}/examples/demo.zio', library,
+                                 f'{prefix}/manifest.json'])
+              assert members == expected, (name, members)
+              assert prefix == f"zio-c-embed-{version}-{manifest['target']}", name
+              assert manifest['name'] == 'zio-c-embed', (name, manifest)
+              assert manifest['version'] == version, (name, manifest)
+              assert manifest['ref'] == os.environ['TAG'], (name, manifest)
+              assert manifest['commit'] == os.environ['COMMIT'], (name, manifest)
+              assert manifest['profile'] == 'release', (name, manifest)
+              assert not [p for p in members if '/bin/' in p], (name, members)
+          print(f'{len(archives)} SDK archives verified')
+          PY
 
       # ── Tool releases only ─────────────────────────────────────────
       # Every tool archive carries exactly one binary and its manifest.

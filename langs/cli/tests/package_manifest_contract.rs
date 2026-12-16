@@ -106,6 +106,45 @@ fn checks_target_profiles_and_capabilities_without_building() {
 }
 
 #[test]
+fn check_and_pack_reject_the_second_singleton_at_its_source_location() {
+    let project = Project::new("duplicates");
+    for (first, second, diagnostic) in [
+        (
+            "(edition 1)",
+            "(edition 2)",
+            "duplicate edition declaration",
+        ),
+        (
+            "(version \"1.0.0\")",
+            "(version \"1.0.1\")",
+            "duplicate version declaration",
+        ),
+        (
+            "(target web (io browser))",
+            "(target web (io browser))",
+            "duplicate target `web`",
+        ),
+    ] {
+        let source = format!("(package zio/rill\n  {first}\n  {second})");
+        let check = project.check(&source, None);
+        let pack = Command::new(env!("CARGO_BIN_EXE_zio"))
+            .args(["pkg", "pack", ".", "-o", "out.tar.gz"])
+            .current_dir(&project.0)
+            .output()
+            .unwrap();
+        for output in [check, pack] {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "accepted {source}");
+            assert!(
+                error.contains("package.zio:3:4") && error.contains(diagnostic),
+                "{error}"
+            );
+        }
+        assert!(!project.0.join("out.tar.gz").exists());
+    }
+}
+
+#[test]
 fn rejects_unknown_and_executable_forms_with_source_locations() {
     let project = Project::new("invalid");
     let output = project.check("(package zio/rill\n  (mystery []))", None);

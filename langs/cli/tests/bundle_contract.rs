@@ -178,11 +178,17 @@ fn browser_bundle_runs_through_the_wasm_engine() {
     // the web-target glue plus the module bytes, then the same session
     // call the page makes.
     let wasm_dir = workspace_root().join("apps/site/public/wasm");
+    if !wasm_dir.join("zio.js").is_file() || !wasm_dir.join("zio.wasm").is_file() {
+        eprintln!(
+            "skipping browser bundle contract: wasm engine not built (run just build-wasm)"
+        );
+        return;
+    }
     let harness = Command::new("node")
         .current_dir(workspace_root())
         .arg("langs/cli/tests/browser-harness.mjs")
-        .arg(wasm_dir.join("zio_core.js"))
-        .arg(wasm_dir.join("zio_core.wasm"))
+        .arg(wasm_dir.join("zio.js"))
+        .arg(wasm_dir.join("zio.wasm"))
         .arg(&html)
         .output()
         .expect("node harness runs");
@@ -337,6 +343,310 @@ fn wasi_file_access_needs_preopen_and_grant() {
         String::from_utf8_lossy(&granted_run.stdout).trim(),
         "granted payload"
     );
+}
+
+fn build_wasi_template() -> PathBuf {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .current_dir(workspace_root())
+        .args([
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            "zio-wasi",
+            "--target",
+            "wasm32-wasip1",
+        ])
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "building the WASI runtime template failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    workspace_root().join("target/wasm32-wasip1/release/zio-wasi.wasm")
+}
+
+fn test_leb_u32(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut value = 0u32;
+    let mut shift = 0;
+    loop {
+        let byte = bytes[*pos];
+        *pos += 1;
+        value |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return value;
+        }
+        shift += 7;
+    }
+}
+
+fn test_sleb_i32(bytes: &[u8], pos: &mut usize) -> i32 {
+    let mut value = 0i32;
+    let mut shift = 0;
+    loop {
+        let byte = bytes[*pos];
+        *pos += 1;
+        value |= i32::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+            if shift < 32 && byte & 0x40 != 0 {
+                value |= -1 << shift;
+            }
+            return value;
+        }
+    }
+}
+
+/// Parse a built .wasm and return the injected payload segment, checking
+/// that every section is well formed, the memory covers the payload, and
+/// the payload slot points at the segment.
+fn wasi_injected_payload(wasm: &[u8]) -> &[u8] {
+    const SLOT: &[u8] = b"ZIOPAYLD";
+    assert!(
+        wasm.len() >= 8 && &wasm[..8] == b"\0asm\x01\0\0\0",
+        "not a wasm module"
+    );
+    let mut sections = Vec::new();
+    let mut pos = 8;
+    while pos < wasm.len() {
+        let id = wasm[pos];
+        pos += 1;
+        let size = test_leb_u32(wasm, &mut pos) as usize;
+        let end = pos + size;
+        assert!(end <= wasm.len(), "section {id} out of bounds");
+        sections.push((id, &wasm[pos..end]));
+        pos = end;
+    }
+    let memory = sections
+        .iter()
+        .find(|(id, _)| *id == 5)
+        .map(|(_, content)| *content)
+        .expect("memory section");
+    let mut mem = 0;
+    assert_eq!(test_leb_u32(memory, &mut mem), 1);
+    let flags = test_leb_u32(memory, &mut mem);
+    let min_pages = test_leb_u32(memory, &mut mem);
+    if flags & 1 != 0 {
+        let _ = test_leb_u32(memory, &mut mem);
+    }
+    assert_eq!(mem, memory.len(), "trailing memory section bytes");
+    let data = sections
+        .iter()
+        .find(|(id, _)| *id == 11)
+        .map(|(_, content)| *content)
+        .expect("data section");
+    let mut cursor = 0;
+    let count = test_leb_u32(data, &mut cursor);
+    let mut segments = Vec::new();
+    for _ in 0..count {
+        let flags = test_leb_u32(data, &mut cursor);
+        assert_eq!(flags, 0, "unexpected data segment flags");
+        assert_eq!(data[cursor], 0x41);
+        cursor += 1;
+        let offset = i64::from(test_sleb_i32(data, &mut cursor));
+        assert_eq!(data[cursor], 0x0b);
+        cursor += 1;
+        let len = test_leb_u32(data, &mut cursor) as usize;
+        let end = cursor + len;
+        assert!(end <= data.len(), "data segment out of bounds");
+        segments.push((offset, &data[cursor..end]));
+        cursor = end;
+    }
+    assert_eq!(cursor, data.len(), "trailing data section bytes");
+    let (offset, len, checksum) = segments
+        .iter()
+        .find_map(|(_, bytes)| {
+            let at = bytes
+                .windows(SLOT.len())
+                .position(|window| window == SLOT)?;
+            let meta = &bytes[at + 8..at + 24];
+            let offset = i32::from_le_bytes(meta[..4].try_into().unwrap()) as i64;
+            let len = u32::from_le_bytes(meta[4..8].try_into().unwrap()) as usize;
+            let checksum = u64::from_le_bytes(meta[8..16].try_into().unwrap());
+            Some((offset, len, checksum))
+        })
+        .expect("payload slot was not patched");
+    assert!(
+        u64::from(min_pages) * 65536 >= (offset + len as i64) as u64,
+        "runtime memory does not cover the injected payload"
+    );
+    let injected = segments
+        .iter()
+        .find(|(segment_offset, bytes)| *segment_offset == offset && bytes.len() == len)
+        .map(|(_, bytes)| *bytes)
+        .expect("injected payload data segment");
+    assert_eq!(
+        zio_core::bundle::fnv1a(injected),
+        checksum,
+        "payload slot checksum does not match the injected segment"
+    );
+    injected
+}
+
+/// Run a WASI app with whichever runner is available: wasmtime when
+/// installed (the release contract runner), otherwise Node's
+/// `node:wasi` preview1 support. Returns None when neither exists.
+fn run_wasi(app: &Path, cwd: &Path) -> Option<std::process::Output> {
+    let has_wasmtime = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    if has_wasmtime {
+        return Some(
+            Command::new("wasmtime")
+                .current_dir(cwd)
+                .arg("run")
+                .arg(app)
+                .output()
+                .expect("wasmtime runs"),
+        );
+    }
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    if has_node {
+        const SCRIPT: &str = r#"import { WASI } from 'node:wasi';
+import { readFile } from 'node:fs/promises';
+const app = process.argv[1];
+const wasi = new WASI({ version: 'preview1', args: ['app'] });
+const module = await WebAssembly.compile(await readFile(app));
+const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi.wasiImport });
+wasi.start(instance);
+"#;
+        return Some(
+            Command::new("node")
+                .current_dir(cwd)
+                .args(["--input-type=module", "-e", SCRIPT])
+                .arg(app)
+                .output()
+                .expect("node runs"),
+        );
+    }
+    None
+}
+
+#[test]
+fn installed_wasi_build_needs_no_checkout_or_cargo() {
+    let work = scratch("wasi-installed");
+    let tree = work.join("tree");
+    let bin_dir = tree.join("bin");
+    let resource_dir = tree.join("share/zio/wasi");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    std::fs::create_dir_all(&resource_dir).expect("resource dir");
+    let exe_name = if cfg!(windows) { "zio.exe" } else { "zio" };
+    let installed = bin_dir.join(exe_name);
+    std::fs::copy(env!("CARGO_BIN_EXE_zio"), &installed).expect("copy zio");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&installed).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&installed, permissions).expect("chmod zio");
+    }
+    let template = build_wasi_template();
+    std::fs::copy(&template, resource_dir.join("zio-wasi-template.wasm"))
+        .expect("copy wasi template");
+
+    let source = work.join("hello.zio");
+    std::fs::write(&source, "(println (inc 41))\n").expect("write source");
+    let app = work.join("app.wasm");
+    let empty_bin = work.join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).expect("empty bin");
+    let build = Command::new(&installed)
+        .current_dir(&work)
+        .env_clear()
+        .env("PATH", &empty_bin)
+        .env("CARGO", work.join("no-cargo"))
+        .args(["build"])
+        .arg(&source)
+        .args(["--target", "wasm-wasi", "-o"])
+        .arg(&app)
+        .output()
+        .expect("installed zio runs");
+    assert!(
+        build.status.success(),
+        "installed wasi build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm = std::fs::read(&app).expect("built wasm");
+    let payload = wasi_injected_payload(&wasm);
+    let payload_text = std::str::from_utf8(payload).expect("payload is UTF-8");
+    assert!(
+        payload_text.contains("(println (inc 41))"),
+        "injected payload lost the source: {payload_text}"
+    );
+    let root = workspace_root();
+    let root_text = root.to_string_lossy();
+    assert!(
+        !wasm
+            .windows(root_text.len())
+            .any(|window| window == root_text.as_bytes()),
+        "built wasm leaked the checkout path"
+    );
+
+    match run_wasi(&app, &work) {
+        Some(run) => {
+            assert!(
+                run.status.success(),
+                "wasi runner failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).trim(),
+                "42",
+                "unexpected wasi output"
+            );
+        }
+        None => eprintln!("skipping wasi execution: neither wasmtime nor node on PATH"),
+    }
+}
+
+#[test]
+fn wasi_payload_survives_heap_allocations() {
+    let work = scratch("wasi-large-payload");
+    let fill = "x".repeat(16_000);
+    let source = work.join("large.zio");
+    std::fs::write(
+        &source,
+        format!(
+            ";; {fill}\n(def xs (map (fn (i) i) (range 20000)))\n(println (length xs))\n(println 42)\n"
+        ),
+    )
+    .expect("write source");
+    let app = work.join("large.wasm");
+    let build = build_wasi(&source, &app, None);
+    assert!(
+        build.status.success(),
+        "large wasi build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm = std::fs::read(&app).expect("built wasm");
+    let payload = wasi_injected_payload(&wasm);
+    assert!(
+        payload.len() > 16_000,
+        "payload too small: {}",
+        payload.len()
+    );
+    match run_wasi(&app, &work) {
+        Some(run) => {
+            assert!(
+                run.status.success(),
+                "large wasi run failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).trim(),
+                "20000\n42",
+                "unexpected large wasi output"
+            );
+        }
+        None => eprintln!("skipping wasi execution: neither wasmtime nor node on PATH"),
+    }
 }
 
 #[test]
@@ -642,6 +952,7 @@ fn module_payload(entry: &str, modules: &[(&str, &str)]) -> String {
             .iter()
             .map(|(name, text)| (name.to_string(), text.to_string()))
             .collect(),
+        packages: None,
         build: None,
     }
     .encode()

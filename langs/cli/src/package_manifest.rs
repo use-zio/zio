@@ -116,20 +116,12 @@ fn diagnostic(path: &str, node: &Value, message: &str) -> String {
 }
 
 fn check_targets(path: &str, manifest: &Value) -> Result<(), String> {
-    let mut names = std::collections::HashSet::new();
     for target in vector_field(manifest, "children")? {
         if string_field(target, "declaration")? != "target" {
             continue;
         }
         let name = argument(target)?;
         IOProfile::from_target(name).map_err(|message| diagnostic(path, target, &message))?;
-        if !names.insert(name) {
-            return Err(diagnostic(
-                path,
-                target,
-                &format!("duplicate target `{name}`"),
-            ));
-        }
         let children = vector_field(target, "children")?;
         let mut profile = None;
         for child in children {
@@ -246,12 +238,7 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
     let mut files: BTreeMap<PathBuf, (PathBuf, Option<HeaderRewrite>)> = BTreeMap::new();
     for child in vector_field(&manifest, "children")? {
         match string_field(child, "declaration")? {
-            "version" => {
-                if version.is_some() {
-                    return Err(diagnostic(&label, child, "duplicate version declaration"));
-                }
-                version = Some(argument(child)?.to_string());
-            }
+            "version" => version = Some(argument(child)?.to_string()),
             "module" => {
                 let module = argument(child)?;
                 let relative = module_path(&package, &label, child, module)?;
@@ -284,12 +271,7 @@ pub(crate) fn pack_source(dir: &Path) -> Result<PackSource, String> {
                 // (`:integer`); what arrives here is its text.
                 let raw = argument_at(child, 0)?;
                 match raw.parse::<u64>() {
-                    Ok(number) if number >= 1 => {
-                        if edition != 1 {
-                            return Err(diagnostic(&label, child, "duplicate edition declaration"));
-                        }
-                        edition = number;
-                    }
+                    Ok(number) if number >= 1 => edition = number,
                     _ => {
                         return Err(diagnostic(&label, child, "edition expects an integer >= 1"));
                     }

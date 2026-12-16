@@ -197,3 +197,104 @@ fn native_cli_async_fsopen_user_forwarding_keeps_the_synchronous_fallback() {
     assert!(ok, "the forwarding run failed: {out}{err}");
     expect_lines("async-forward", &out, &["9"]);
 }
+
+/// The REAL read lane (ADR-091 §3.3): the file is opened OUTSIDE the
+/// scheduler — the synchronous face, so no `FSOpen` appears in this
+/// transcript — and the scheduler fiber reads it through the
+/// `read-chunk` generic. The read parks on the disk worker queue, the
+/// sibling fiber of the SAME VM keeps running while the read is
+/// outstanding, and the read delivers the REAL bytes when it returns.
+#[test]
+fn native_cli_async_read_chunk_parks_and_delivers_real_bytes() {
+    let cli = Cli::new();
+    std::fs::write(cli.dir.join("data.txt"), b"payload").expect("seed file");
+    let (ok, out, err) = cli.run(
+        r#"(require [zio/io :refer [open-file read-chunk close]])
+(def f (open-file "data.txt" :read))
+(def s (scheduler-new))
+(def progress 0)
+(scheduler-spawn! s (fn ()
+  (let ((chunk (read-chunk f 64)))
+    (println (if (= progress 1) "progress-ok" "progress-missed"))
+    (println (buffer-length chunk))
+    (println (buffer->string chunk)))))
+(scheduler-spawn! s (fn () (set! progress 1) (println "B-ran")))
+(scheduler-run! s)
+(close f)
+(println (count (scheduler-wait-requests s)))
+"#,
+    );
+    assert!(ok, "the async read failed: {out}{err}");
+    // The sibling fiber is ahead of the parked reader in the ready
+    // queue, so its progress is a FIXED order: the read cannot return
+    // before the sibling ran.
+    expect_lines(
+        "async-read",
+        &out,
+        &["B-ran", "progress-ok", "7", "payload", "0"],
+    );
+    assert_eq!(
+        std::fs::read(cli.dir.join("data.txt")).expect("seed file"),
+        b"payload"
+    );
+}
+
+/// The REAL write lane: the file is opened outside the scheduler (the
+/// synchronous face, no `FSOpen` in this transcript) and the scheduler
+/// fiber writes it through the `write-all` generic. The write parks on
+/// the disk worker queue, the sibling fiber of the SAME VM runs while
+/// the write is outstanding, and the bytes land on disk.
+#[test]
+fn native_cli_async_write_all_parks_and_writes_real_bytes() {
+    let cli = Cli::new();
+    let (ok, out, err) = cli.run(
+        r#"(require [zio/io :refer [open-file write-all close]])
+(def f (open-file "out.txt" :write))
+(def s (scheduler-new))
+(def progress 0)
+(scheduler-spawn! s (fn ()
+  (println (write-all f (bytes "hi")))
+  (println (if (= progress 1) "progress-ok" "progress-missed"))))
+(scheduler-spawn! s (fn () (set! progress 1) (println "B-ran")))
+(scheduler-run! s)
+(close f)
+(println (count (scheduler-wait-requests s)))
+"#,
+    );
+    assert!(ok, "the async write failed: {out}{err}");
+    expect_lines("async-write", &out, &["B-ran", "2", "progress-ok", "0"]);
+    assert_eq!(
+        std::fs::read(cli.dir.join("out.txt")).expect("written bytes"),
+        b"hi"
+    );
+}
+
+/// A DIRECT file-path operation (no stream, no open) through the same
+/// VM: `file-exists?` and `stat` are FS effects that park on the disk
+/// worker queue. The sibling fiber of the SAME VM runs before the
+/// parked path op answers, and the answer is the REAL one — the file
+/// exists and its size is the size on disk.
+#[test]
+fn native_cli_async_path_op_parks_and_delivers_the_real_answer() {
+    let cli = Cli::new();
+    std::fs::write(cli.dir.join("data.txt"), b"payload").expect("seed file");
+    let (ok, out, err) = cli.run(
+        r#"(require [zio/io :refer [file-exists? stat]])
+(def s (scheduler-new))
+(def progress 0)
+(scheduler-spawn! s (fn ()
+  (println (if (file-exists? "data.txt") "exists" "missing"))
+  (println (get (stat "data.txt") :size))
+  (println (if (= progress 1) "progress-ok" "progress-missed"))))
+(scheduler-spawn! s (fn () (set! progress 1) (println "B-ran")))
+(scheduler-run! s)
+(println (count (scheduler-wait-requests s)))
+"#,
+    );
+    assert!(ok, "the async path op failed: {out}{err}");
+    expect_lines(
+        "async-path-op",
+        &out,
+        &["B-ran", "exists", "7", "progress-ok", "0"],
+    );
+}

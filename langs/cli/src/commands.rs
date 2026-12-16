@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(feature = "host-platform"))]
 use std::sync::Arc;
 
+#[cfg(not(feature = "host-platform"))]
 use zio_core::bootstrap::ModuleRoots;
 #[cfg(not(feature = "host-platform"))]
 use zio_core::bootstrap::language_context_with_io;
@@ -590,17 +591,10 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
 /// bootstrap as the script runner, module roots taken from the program's
 /// directory plus ZIO_PATH.
 fn script_context(program: &str) -> Result<EvalContext, EvalError> {
-    let mut roots = Vec::new();
-    if let Some(parent) = Path::new(program)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-    {
-        roots.push(parent.to_path_buf());
-    }
-    if let Some(paths) = std::env::var_os("ZIO_PATH") {
-        roots.extend(std::env::split_paths(&paths));
-    }
-    zio_core::bootstrap::language_context(ModuleRoots::new(roots)?)
+    let project = crate::source_directory(Path::new(program));
+    let ctx = crate::make_ctx(crate::language_parts(project, &[])?)?;
+    *ctx.source_dir.borrow_mut() = Some(project.to_path_buf());
+    Ok(ctx)
 }
 
 /// `zio compile PROGRAM -o OUT`: compile a program to a portable module
