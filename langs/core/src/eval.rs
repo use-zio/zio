@@ -1183,17 +1183,7 @@ mod tests {
     use crate::env::Env;
     use im::vector;
 
-    use crate::error::ReaderError;
-    // Shared minimal test reader (docs/plan/history/audit-remediation.md R3): one
-    // implementation for the eval/control/letloop unit tests.
-    use crate::testing::{test_read_tokens, test_tokenize};
-
-    fn test_read(input: &str) -> Result<Sexp, ReaderError> {
-        let tokens = test_tokenize(input);
-        let mut tokens = tokens.into_iter().peekable();
-        let (sexp, _) = test_read_tokens(&mut tokens)?;
-        Ok(sexp)
-    }
+    use crate::reader::reader::read as test_read;
 
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
@@ -1666,6 +1656,7 @@ mod tests {
         eval_in_context(&stdlib, &ctx).unwrap();
 
         for (input, expected) in [
+            ("(apply #'+ [10 20])", Value::Integer(30)),
             ("(nth (list 10 20 30) 1)", Value::Integer(20)),
             ("(last (list 10 20 30))", Value::Integer(30)),
             ("(nth (list 10 20 30) 99)", Value::Nil),

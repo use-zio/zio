@@ -21,8 +21,14 @@ bash tools/package.sh c-embed -o /tmp/zio-c-embed-pkg
 ```
 DIR/include/zio.h
 DIR/lib/libzio_embed.a
+DIR/examples/host.c
+DIR/examples/demo.zio
 DIR/manifest.json
 ```
+
+`examples/` holds the external host program and the module it loads, so
+a consumer who downloaded only the SDK archive can compile, link and run
+a C host.
 
 ## Run the example by hand
 
@@ -59,6 +65,30 @@ The packaged tree works the same way:
 cc -std=c11 -I /tmp/zio-c-embed-pkg/include examples/c-embed/main.c \
   /tmp/zio-c-embed-pkg/lib/libzio_embed.a -lpthread -ldl -lm -o /tmp/embed-demo
 ```
+
+## The release probe
+
+`contribs/native/c-embed/probe/host.c` is the external host the release
+runs: it compiles and links against the unpacked SDK archive alone and
+checks the published ABI end to end — the version query, the refusal of
+an incompatible caller, an unknown grant bit, the load, a failed load
+that commits nothing, calls and their structured errors, the
+size-negotiated result, the default zero-grant session, two isolated
+sessions, the foreign-thread refusal, the idempotent release and the
+idempotent close.
+
+```sh
+# The tree the SDK archive unpacks to.
+bash tools/c-embed-probe.sh <sdk-tree> <artifact.zioc>
+
+# The released archives themselves: the SDK archive and the language
+# archive of the same version and target.
+bash tools/c-embed-archive-probe.sh <sdk-archive.tar.gz|zip> <cli-archive.tar.gz|zip>
+```
+
+The archive probe refuses archives whose manifests disagree on version
+or target: a host that links an SDK built for another target is a
+cross-target mix, not a release check.
 
 ## ABI notes
 

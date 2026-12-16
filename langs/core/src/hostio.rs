@@ -324,7 +324,12 @@ pub(crate) fn begin_async_host_op(
         {
             return Ok(Some(request));
         }
-        return crate::hostnet::begin(engine, &module.env, op, owner);
+        if let Some(request) = crate::hostnet::begin(engine, &module.env, op, owner)? {
+            return Ok(Some(request));
+        }
+        // The remaining FS face (the path operations and the file
+        // stream's read/write) rides the SAME disk queue as the open.
+        return begin_async_fs_op(engine, &module.env, op, owner);
     }
     let Some(backend) = engine.async_fs() else {
         return Ok(None);
@@ -364,6 +369,237 @@ pub(crate) fn begin_async_host_op(
     let request = crate::vm::scheduler::next_request_id();
     backend.submit_open(owner, request, &path, mode)?;
     Ok(Some(request))
+}
+
+/// Submit one NON-open FS operation (the path operations and the file
+/// stream's read/write) to the disk queue before the fiber frame comes
+/// down. `Ok(None)` means the op is not an FS op this lane serves —
+/// the caller keeps the synchronous root-handler face.
+///
+/// The stream operations resolve the handle from THIS context's
+/// registry BEFORE the submission: registry membership IS the
+/// capability, and the resolved `HostStream` is pure host data the
+/// worker may carry. No Zio value, no GC handle and no continuation
+/// crosses the thread boundary.
+fn begin_async_fs_op(
+    engine: &dyn EvalEngine,
+    module_env: &Gc<Env>,
+    op: &Value,
+    owner: u64,
+) -> Result<Option<u64>, EvalError> {
+    let Some(backend) = engine.async_fs() else {
+        return Ok(None);
+    };
+    if !backend.supports_fs_ops() {
+        // The backend serves only the open: the other FS operations
+        // keep the SYNCHRONOUS root-handler face.
+        return Ok(None);
+    }
+    let request = match fs_op_of(engine, module_env, op)? {
+        Some(request) => request,
+        None => return Ok(None),
+    };
+    let identity = crate::vm::scheduler::next_request_id();
+    backend.submit_op(owner, identity, request)?;
+    Ok(Some(identity))
+}
+
+/// The FS request an op names, or `None` when the op is not one of
+/// the FS operations this lane serves.
+///
+/// The class check comes FIRST: an op this lane does not serve must
+/// DECLINE (`Ok(None)`), never raise. The perform point then keeps the
+/// SYNCHRONOUS root-handler face, and an unrelated effect — a user
+/// handler's own op, a process op — is never disturbed by this lane.
+fn fs_op_of(
+    engine: &dyn EvalEngine,
+    module_env: &Gc<Env>,
+    op: &Value,
+) -> Result<Option<crate::io::HostFsOp>, EvalError> {
+    use crate::io::HostFsOp;
+    // The FAMILY check comes first — two lookups instead of eight. An op
+    // outside the FS families is declined without touching the host.
+    if !is_io_instance(op, module_env, "FSEffect")
+        && !is_io_instance(op, module_env, "StreamEffect")
+    {
+        return Ok(None);
+    }
+    let stat = is_io_instance(op, module_env, "FSStat");
+    let exists = is_io_instance(op, module_env, "FSExists");
+    let list_dir = is_io_instance(op, module_env, "FSListDir");
+    let mkdir = is_io_instance(op, module_env, "FSMkdir");
+    let remove = is_io_instance(op, module_env, "FSRemove");
+    let rename = is_io_instance(op, module_env, "FSRename");
+    let read = is_io_instance(op, module_env, "StreamRead");
+    let write = is_io_instance(op, module_env, "StreamWrite");
+    if !(stat || exists || list_dir || mkdir || remove || rename || read || write) {
+        // A member of an FS family this lane does not serve (a flush, a
+        // seek, a close): DECLINE, never raise.
+        return Ok(None);
+    }
+    // The op IS one of this lane's ops, so it is an effect instance by
+    // construction — the downcast can only fail on a broken runtime.
+    let instance = match op {
+        Value::Object(object) => object
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+            .ok_or_else(|| {
+                EvalError::custom("invalid-input: an FS op is not a ZOS instance cell")
+            })?,
+        other => {
+            return Err(EvalError::custom(format!(
+                "invalid-input: an FS op must be an instance, got {}",
+                other.value_type()
+            )));
+        }
+    };
+    crate::zos::class::ensure_migrated(instance, engine)?;
+    let slot = |name: &str| -> Result<Value, EvalError> {
+        crate::zos::class::read_instance_slot(instance, name)
+    };
+    // The shape refusals name the SAME bridge native the synchronous
+    // face uses, so a malformed op reads identically on both lanes.
+    let path =
+        |name: &str, what: &str| -> Result<String, EvalError> { path_of(&slot(name)?, what) };
+    let recursive = |name: &str, what: &str| -> Result<bool, EvalError> {
+        match slot(name)? {
+            Value::Boolean(value) => Ok(value),
+            other => Err(EvalError::custom(format!(
+                "invalid-input: {what} needs a boolean recursive flag, got {}",
+                other.value_type()
+            ))),
+        }
+    };
+    if stat {
+        return Ok(Some(HostFsOp::Stat {
+            path: path("path", "%host-stat")?,
+        }));
+    }
+    if exists {
+        return Ok(Some(HostFsOp::Exists {
+            path: path("path", "%host-exists")?,
+        }));
+    }
+    if list_dir {
+        return Ok(Some(HostFsOp::ListDir {
+            path: path("path", "%host-list-dir")?,
+        }));
+    }
+    if mkdir {
+        return Ok(Some(HostFsOp::MakeDir {
+            path: path("path", "%host-mkdir")?,
+            recursive: recursive("recursive", "%host-mkdir")?,
+        }));
+    }
+    if remove {
+        return Ok(Some(HostFsOp::Remove {
+            path: path("path", "%host-remove")?,
+            recursive: recursive("recursive", "%host-remove")?,
+        }));
+    }
+    if rename {
+        // ADR-091 §2.1 `:atomic`: the rename IS the unique commit point
+        // of `io--write-atomic`. Its pre-commit cleanup owns the temp
+        // path and runs on the SYNCHRONOUS lane (a cleanup must never
+        // park — see the perform point's refusal). Parking the rename
+        // would put the commit point behind a suspension, so a
+        // cancellation between the write and the rename could leave
+        // the temp file owned by nobody. The rename therefore DECLINES
+        // this lane and keeps the synchronous face: the commit point
+        // stays exactly where the contract puts it.
+        return Ok(None);
+    }
+    // The stream operations: only a FILE stream rides this lane. A TCP
+    // or TLS stream belongs to the network substrate, and a stream this
+    // context does not own is refused by the registry lookup — the
+    // same membership check the synchronous bridge makes.
+    let stream_value = slot("stream")?;
+    let handle = match &stream_value {
+        Value::Object(object) => object
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+            .ok_or_else(|| {
+                EvalError::custom("invalid-input: a stream op needs a stream instance")
+            })?,
+        other => {
+            return Err(EvalError::custom(format!(
+                "invalid-input: a stream op needs a stream instance, got {}",
+                other.value_type()
+            )));
+        }
+    };
+    crate::zos::class::ensure_migrated(handle, engine)?;
+    let handle_value = crate::zos::class::read_instance_slot(handle, "handle")?;
+    let what = if read { "%host-read" } else { "%host-write" };
+    let stream = live_stream(&handle_value, what, engine)?;
+    if stream.tcp_handle().is_some() {
+        // A TCP/TLS stream belongs to the network substrate, not the
+        // disk queue: the lane declines and the network face keeps it.
+        return Ok(None);
+    }
+    if read {
+        let max_bytes = read_limit(&slot("max-bytes")?)?;
+        let timeout = timeout_of(&slot("timeout-ms")?)?;
+        return Ok(Some(HostFsOp::Read {
+            stream,
+            max_bytes,
+            timeout,
+        }));
+    }
+    let bytes = write_bytes(&slot("bytes")?, usize::MAX)?;
+    let timeout = timeout_of(&slot("timeout-ms")?)?;
+    Ok(Some(HostFsOp::Write {
+        stream,
+        bytes,
+        timeout,
+    }))
+}
+/// Mint the PUBLIC result a parked FS operation resumes with — the
+/// SAME shape the root handler's synchronous clause returns. A refusal
+/// comes back as the TYPED error the scheduler raises at the
+/// suspension point (never a value sentinel).
+pub(crate) fn fs_op_outcome_value(outcome: crate::io::HostFsOpOutcome) -> Result<Value, EvalError> {
+    use crate::io::HostFsOpOutcome;
+    match outcome {
+        HostFsOpOutcome::Stat(meta) => {
+            let kind = match meta.kind {
+                EntryKind::File => Value::Keyword("file".into()),
+                EntryKind::Directory => Value::Keyword("directory".into()),
+                EntryKind::Other => Value::Keyword("other".into()),
+            };
+            // The keys are freshly minted `:keyword` values used as inert
+            // identifiers here and never mutated, so hashing them cannot
+            // change behind the map.
+            #[allow(clippy::mutable_key_type)]
+            let mut object = HashMap::new();
+            object.insert(Value::Keyword("kind".into()), kind);
+            object.insert(
+                Value::Keyword("size".into()),
+                Value::Integer(meta.size as i64),
+            );
+            object.insert(
+                Value::Keyword("readonly".into()),
+                Value::Boolean(meta.readonly),
+            );
+            object.insert(
+                Value::Keyword("mtime-ms".into()),
+                meta.modified_ms.map(Value::Integer).unwrap_or(Value::Nil),
+            );
+            Ok(Value::Map(im::HashMap::from(object)))
+        }
+        HostFsOpOutcome::Exists(exists) => Ok(Value::Boolean(exists)),
+        HostFsOpOutcome::ListDir(names) => Ok(Value::Vector(Arc::new(
+            names
+                .into_iter()
+                .map(Value::String)
+                .collect::<Vec<_>>()
+                .into(),
+        ))),
+        HostFsOpOutcome::Done => Ok(Value::Nil),
+        HostFsOpOutcome::Read(bytes) => Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(bytes)))),
+        HostFsOpOutcome::Write(written) => Ok(Value::Integer(written as i64)),
+        HostFsOpOutcome::Failed { class, message } => Err(typed_open_error(class, &message)),
+    }
 }
 
 /// Mint the PUBLIC result the parked `FSOpen` perform resumes with — the

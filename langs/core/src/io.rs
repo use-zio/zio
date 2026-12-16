@@ -162,6 +162,77 @@ pub enum HostOpenOutcome {
     },
 }
 
+/// One asynchronous FS request that is NOT an open — pure host data.
+///
+/// The disk queue carries the whole FS face: the path operations
+/// (`FSStat` / `FSExists` / `FSListDir` / `FSMkdir` / `FSRemove` /
+/// `FSRename`) name a path, and the file stream's read/write name an
+/// ALREADY-AUTHORIZED stream handle. A handle is host data too
+/// (`HostStream` is `Send + Sync`), so no Zio value, no GC handle and
+/// no continuation crosses the thread boundary: the VM thread resolves
+/// the handle from its own registry (membership IS the capability)
+/// before the request is submitted, and the worker only moves bytes.
+#[derive(Clone)]
+pub enum HostFsOp {
+    /// `FSStat` — the metadata of one path.
+    Stat { path: String },
+    /// `FSExists` — whether one path exists.
+    Exists { path: String },
+    /// `FSListDir` — the direct child names of one directory.
+    ListDir { path: String },
+    /// `FSMkdir` — create one directory.
+    MakeDir { path: String, recursive: bool },
+    /// `FSRemove` — remove one file or directory.
+    Remove { path: String, recursive: bool },
+    // ADR-091 §2.1 `:atomic`: the rename is the UNIQUE commit point of
+    // `io--write-atomic`, and the commit point never sits behind a
+    // suspension. The async lane therefore DECLINES the rename — it
+    // keeps the synchronous face, exactly like the `:create-new` open
+    // that acquires the temp file.
+    /// `StreamRead` on a file stream — the bytes read (empty is EOF).
+    /// `timeout` is the op's own `:timeout-ms`: a host whose stream
+    /// implements a deadline honours it here exactly as the synchronous
+    /// bridge does; a file stream that has no deadline ignores it.
+    Read {
+        stream: Arc<dyn HostStream>,
+        max_bytes: usize,
+        timeout: Option<std::time::Duration>,
+    },
+    /// `StreamWrite` on a file stream — the bytes written.
+    Write {
+        stream: Arc<dyn HostStream>,
+        bytes: Vec<u8>,
+        timeout: Option<std::time::Duration>,
+    },
+}
+
+/// One finished asynchronous FS request that is NOT an open — pure
+/// host data. The variant decides the public value the parked perform
+/// resumes with, so the synchronous and the asynchronous lane deliver
+/// the SAME shape.
+#[derive(Debug)]
+pub enum HostFsOpOutcome {
+    /// `FSStat` — the metadata record.
+    Stat(EntryMeta),
+    /// `FSExists`.
+    Exists(bool),
+    /// `FSListDir` — the child names, sorted by the host.
+    ListDir(Vec<String>),
+    /// `FSMkdir` / `FSRemove` — the operation succeeded.
+    Done,
+    /// `StreamRead` — the bytes read.
+    Read(Vec<u8>),
+    /// `StreamWrite` — the bytes written.
+    Write(u64),
+    /// A typed refusal. `class` is the error-class prefix the substrate
+    /// already emits (`artifact-unavailable`, `already-exists`,
+    /// `capability-denied`, `invalid-input`, `backend-failed`, …).
+    Failed {
+        class: &'static str,
+        message: String,
+    },
+}
+
 /// The host's asynchronous FS backend (ADR-091 §3.3, ADR-092 L1).
 ///
 /// Implementations own their worker threads and their completion
@@ -182,8 +253,31 @@ pub trait AsyncFsHost: Send + Sync {
         mode: OpenMode,
     ) -> Result<(), EvalError>;
 
+    /// Whether this backend serves the NON-open FS operations (the
+    /// path operations and the file stream's read/write). A backend
+    /// that does not keeps the SYNCHRONOUS root-handler face for those
+    /// operations — the lane declines instead of refusing, so a host
+    /// with a partial disk queue never breaks the script face.
+    fn supports_fs_ops(&self) -> bool {
+        false
+    }
+    /// Submit one NON-open FS request (the path operations and the
+    /// file stream's read/write) for `owner`. Same contract as
+    /// [`AsyncFsHost::submit_open`]: a refusal is synchronous and is
+    /// reported at the suspension point — the fiber does NOT park.
+    fn submit_op(&self, _owner: u64, _request: u64, _op: HostFsOp) -> Result<(), EvalError> {
+        Err(EvalError::custom(
+            "backend-failed: the disk worker queue does not serve FS operations",
+        ))
+    }
+
     /// Take every finished request of `owner`, oldest first.
     fn poll(&self, owner: u64) -> Vec<(u64, HostOpenOutcome)>;
+
+    /// Take every finished NON-open request of `owner`, oldest first.
+    fn poll_ops(&self, _owner: u64) -> Vec<(u64, HostFsOpOutcome)> {
+        Vec::new()
+    }
 
     /// Whether `owner` still owns unfinished work.
     fn has_pending(&self, owner: u64) -> bool;

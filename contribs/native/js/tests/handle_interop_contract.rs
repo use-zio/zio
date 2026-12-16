@@ -32,6 +32,22 @@ export function sameArray(value) {
   return value === kept;
 }
 
+export function singleton(value) {
+  return [value];
+}
+
+export function only(items) {
+  return items[0];
+}
+
+export function box(value) {
+  return { held: value };
+}
+
+export function heldOf(container) {
+  return container.held;
+}
+
 export function typeOf(object, key) {
   return typeof object[key];
 }
@@ -127,6 +143,92 @@ fn a_vendored_array_crosses_as_a_handle_and_passes_back_by_identity() {
     // The handle crossed back INTO the vendored realm as the same array,
     // not as a copy and not as text.
     assert_eq!(value[4], Value::Boolean(true));
+}
+
+#[test]
+fn a_composite_return_handle_passes_directly_back_into_another_wrapper() {
+    let ctx = context();
+    vendored(&ctx);
+    let value = run(
+        &ctx,
+        r#"
+        (let* ((xs (makeArray))
+               (pair (singleton xs))
+               (back (only pair))
+               (holder (box xs))
+               (inner (heldOf holder)))
+          [(sameArray back)
+           (sameArray inner)
+           (sameArray (js/handle-get holder "held"))])
+        "#,
+    )
+    .expect("evaluates");
+    let value = items(value);
+    assert_eq!(
+        value,
+        vec![
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(true),
+        ],
+        "the object kept inside a composite return crosses back as itself"
+    );
+}
+
+#[test]
+fn a_handle_nested_in_a_zio_collection_crosses_back_by_identity() {
+    let ctx = context();
+    vendored(&ctx);
+    let value = run(
+        &ctx,
+        r#"
+        (let* ((xs (makeArray))
+               (pair (singleton xs)))
+          [(sameArray (only [xs]))
+           (sameArray (only (only [pair])))
+           (sameArray (heldOf {:held xs}))])
+        "#,
+    )
+    .expect("evaluates");
+    let value = items(value);
+    assert_eq!(
+        value,
+        vec![
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(true),
+        ],
+        "a handle nested in a vector or map is the very object it names"
+    );
+}
+
+#[test]
+fn a_nested_foreign_or_released_handle_is_refused_by_name() {
+    let ctx = context();
+    vendored(&ctx);
+    let error = run(
+        &ctx,
+        r#"
+        (let* ((e (js/new 0))
+               (xs (js/eval e "[1, 2, 3]")))
+          (only [xs]))
+        "#,
+    )
+    .expect_err("a foreign handle nested in a vector is refused");
+    assert!(
+        error.to_string().contains("cannot cross into engine"),
+        "{error}"
+    );
+    let error = run(
+        &ctx,
+        r#"
+        (let* ((xs (makeArray))
+               (_ (js/handle-release xs)))
+          (only [xs]))
+        "#,
+    )
+    .expect_err("a released handle nested in a vector is refused");
+    assert!(error.to_string().contains("released"), "{error}");
 }
 
 #[test]

@@ -144,6 +144,8 @@ pub struct LoadProfile {
     roots: ModuleRoots,
     source_map: Arc<SourceMap>,
     io: Arc<dyn IoHost>,
+    // Bundles resolve source only in their sealed tree, even with host file grants.
+    module_io: Arc<dyn IoHost>,
     modules: std::rc::Rc<std::cell::RefCell<crate::module::ModuleTable>>,
     meta_scope: std::rc::Rc<std::cell::Cell<usize>>,
     /// The installing context's private compiler env (WP-02). Every
@@ -170,6 +172,7 @@ impl LoadProfile {
         LoadProfile {
             roots,
             source_map,
+            module_io: Arc::clone(&io),
             io,
             modules: std::rc::Rc::new(std::cell::RefCell::new(crate::module::ModuleTable::new())),
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
@@ -177,6 +180,11 @@ impl LoadProfile {
             packages: None,
             foreign_loader: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
+    }
+
+    pub(crate) fn with_module_io(mut self, io: Arc<dyn IoHost>) -> Self {
+        self.module_io = io;
+        self
     }
 
     /// Share the installing context's compiler env with every module
@@ -250,10 +258,30 @@ impl LoadProfile {
         if let Some(module) = self.modules.borrow().find(mod_name).cloned() {
             return Ok(module);
         }
-        let path = self.roots.resolve_with_io(&name_str, self.io.as_ref())?;
+        let path = self
+            .roots
+            .resolve_with_io(&name_str, self.module_io.as_ref())?;
         self.modules.borrow_mut().begin_loading(&path)?;
         let result = self.load_module_file(mod_name, &path, parent_env);
         self.modules.borrow_mut().end_loading(&path);
+        // A subsequent self/ or relative import of this project file is the same load.
+        if result.is_ok()
+            && let Some(root) = self.packages.as_ref().and_then(|g| g.project_root.as_ref())
+            && path
+                == root
+                    .join(mod_name.iter().collect::<PathBuf>())
+                    .with_extension("zio")
+        {
+            self.modules.borrow_mut().register_identity(
+                crate::module::ModuleIdentity {
+                    package: root.to_string_lossy().into_owned(),
+                    major: 0,
+                    sha256: String::new(),
+                    path: mod_name.join("/"),
+                },
+                mod_name,
+            );
+        }
         // The file's own header registered the module under this name
         // during the load; publishing it again here would re-enter the
         // same-name gate for no reason.
@@ -290,8 +318,8 @@ impl LoadProfile {
             // Only the resolved display name and the identity tuple
             // survive the load.
             table.remove(&written);
-            table.register_identity(resolved.identity.clone(), &module.name);
             table.register_with_identity(module.clone(), Some(&resolved.identity));
+            table.register_identity(resolved.identity.clone(), &module.name);
         }
         result
     }
@@ -310,7 +338,7 @@ impl LoadProfile {
         parent_env: &Gc<Env>,
     ) -> Result<Module, EvalError> {
         let label = path.to_string_lossy().to_string();
-        let source = self.io.read_file(&label)?;
+        let source = self.module_io.read_file(&label)?;
         let forms = crate::reader::reader::read_program(&source)
             .map_err(|error| error.into_eval(&label))?;
         let unit = crate::module::scan_source_unit(&forms)?;
@@ -383,7 +411,7 @@ impl LoadProfile {
                 &query.path,
                 query.source_dir.as_deref(),
                 query.file_backed,
-                profile.io.as_ref(),
+                profile.module_io.as_ref(),
             )? {
                 crate::module::Resolution::Plain(segments) => {
                     profile.load_by_name(&segments, &query.parent_env)
@@ -437,7 +465,7 @@ impl LoadProfile {
         }
         Ok(self
             .roots
-            .probe_with_io(&mod_name.join("."), self.io.as_ref())?
+            .probe_with_io(&mod_name.join("."), self.module_io.as_ref())?
             .is_some())
     }
 

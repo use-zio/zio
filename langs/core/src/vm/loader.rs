@@ -504,7 +504,7 @@ fn compiler_import_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Val
                 };
                 let selected = names.unwrap_or_else(|| module.exports.clone());
                 for name in selected {
-                    push_landed_claim(&module, &name, &mut pairs);
+                    push_landed_claim(&module, &name, &name, &mut pairs);
                 }
             }
         }
@@ -518,7 +518,12 @@ fn compiler_import_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Val
 /// slot only — the NAME claims either way, matching the runtime
 /// fallback skip. An earlier spec wins the name, matching the runtime
 /// import-conflict order.
-fn push_landed_claim(module: &crate::module::Module, name: &str, pairs: &mut Vec<Value>) {
+fn push_landed_claim(
+    module: &crate::module::Module,
+    source: &str,
+    name: &str,
+    pairs: &mut Vec<Value>,
+) {
     if pairs
         .iter()
         .any(|v| matches!(v, Value::String(s) if s == name))
@@ -526,7 +531,7 @@ fn push_landed_claim(module: &crate::module::Module, name: &str, pairs: &mut Vec
         return;
     }
     pairs.push(Value::String(name.to_string()));
-    pairs.push(module.env.get_fn_owned(name).unwrap_or(Value::Nil));
+    pairs.push(module.env.get_fn_owned(source).unwrap_or(Value::Nil));
 }
 
 /// Push the claims one require spec lands into the compile-time pair
@@ -551,8 +556,8 @@ fn collect_spec_claims(
     else {
         return;
     };
-    for name in spec.landing_names(&module.exports) {
-        push_landed_claim(&module, &name, pairs);
+    for (source, target) in spec.landing_names(&module.exports) {
+        push_landed_claim(&module, source, target, pairs);
     }
 }
 
@@ -1190,10 +1195,14 @@ pub fn serialize_module_with_strip_doc(module: &Value) -> Result<String, EvalErr
 /// validation: constant kind whitelist, max constant count, max code length,
 /// max function count, max instruction arity. Anything malformed fails closed.
 pub fn deserialize_module(text: &str) -> Result<Value, EvalError> {
+    Ok(artifact_to_value(&deserialize_artifact(text)?))
+}
+
+/// Validate the wire module without materializing a language-level value.
+pub fn deserialize_artifact(text: &str) -> Result<ModuleArtifact, EvalError> {
     let wire: WireModule =
         serde_json::from_str(text).map_err(|e| EvalError::custom(format!("deserialize: {e}")))?;
-    let artifact = ModuleArtifact::from_wire(&wire)?;
-    Ok(artifact_to_value(&artifact))
+    ModuleArtifact::from_wire(&wire)
 }
 
 /// Three-stage self-build of the frontend bundle. Stage 1 is the

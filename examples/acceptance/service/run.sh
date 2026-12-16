@@ -4,9 +4,10 @@
 #   examples/acceptance/service/run.sh <packaged-tree>
 #
 # The tree is what `tools/package.sh core -o DIR` stages: DIR/bin/zio and
-# DIR/share/zio/libs. The TLS fixtures come from the checkout's
-# test-only fixture directory (contribs/native/host/tests/fixtures/tls);
-# they are staged into the app's granted data root before the run.
+# DIR/share/zio/libs. The TLS fixtures are test-only input the checkout
+# owns; an archive run stages them beside this script, so the unpacked
+# tree is self-sufficient, and a checkout run still finds them in the
+# repository's fixture directory.
 set -euo pipefail
 
 TREE="${1:?usage: run.sh <packaged-tree>}"
@@ -14,7 +15,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 ZIO="$TREE/bin/zio"
 LIBS="$TREE/share/zio/libs"
-FIXTURES="$ROOT/contribs/native/host/tests/fixtures/tls"
+FIXTURES="$HERE/tls"
+if [ ! -f "$FIXTURES/ca-cert.pem" ]; then
+  FIXTURES="$ROOT/contribs/native/host/tests/fixtures/tls"
+fi
 
 [ -x "$ZIO" ] || { echo "service: missing executable $ZIO" >&2; exit 1; }
 [ -f "$LIBS/zio/http.zio" ] || { echo "service: missing libraries at $LIBS" >&2; exit 1; }

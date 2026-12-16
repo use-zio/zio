@@ -2075,13 +2075,25 @@ thread_local! {
 }
 
 /// The revision an in-flight call pinned for this identity, if any.
+///
+/// TWO sources, the outermost wins: the interpreted generic-function
+/// path's thread-local [`VersionPin`] (as before) and — when no
+/// thread-local pin is live — the VM's current dynamic chain, which
+/// carries the method scopes (ADR-068 决定 2 on the in-frame dispatch
+/// path). The chain query needs no thread-local state of its own, so an
+/// interleaved fiber never reads another fiber's pin, and a captured
+/// scope stays pinned after its own frame was restored.
 pub fn pinned_version(identity: &ClassIdentityRef) -> Option<u64> {
-    PINS.with(|pins| {
+    let pinned = PINS.with(|pins| {
         pins.borrow()
             .iter()
             .find(|(pinned, _)| ptr_eq(pinned, identity))
             .map(|(_, version)| *version)
-    })
+    });
+    if pinned.is_some() {
+        return pinned;
+    }
+    crate::vm::engine::outermost_method_pin(identity)
 }
 
 /// A pinned revision, released when the guard drops.

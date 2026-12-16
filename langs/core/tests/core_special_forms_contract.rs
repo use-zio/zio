@@ -112,6 +112,7 @@ const DISPATCH_ARMS: &[&str] = &[
     "module",
     "require",
     "export",
+    "reexport",
     "defclass",
     "update-class",
     "defgeneric",
@@ -139,6 +140,70 @@ const DISPATCH_ARMS: &[&str] = &[
     "defassembly",
     "zio--assembly-frame",
 ];
+
+/// Registered arms parsed from `special_form_handler` itself, so a new
+/// arm cannot be added without updating `DISPATCH_ARMS` and the help
+/// table (the literal list above alone cannot notice an unlisted arm).
+fn registry_arm_names() -> Vec<&'static str> {
+    let source = include_str!("../src/special/mod.rs");
+    let start = source
+        .find("pub fn special_form_handler")
+        .expect("special_form_handler must exist");
+    let tail = source[start..]
+        .find("_ => return None,")
+        .expect("special_form_handler must end its match");
+    let body = &source[start..start + tail];
+    let mut names = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with('"') {
+            continue;
+        }
+        let rest = &trimmed[1..];
+        let end = rest.find('"').expect("arm name must be closed");
+        if rest[end + 1..].trim_start().starts_with("=>") {
+            names.push(&rest[..end] as &'static str);
+        }
+    }
+    names
+}
+
+#[test]
+fn registry_dispatch_arms_match_mirror_and_help_table() {
+    let registry = registry_arm_names();
+    let mut unique = registry.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        registry.len(),
+        "special_form_handler has duplicate arm names"
+    );
+
+    let mut mirrored = DISPATCH_ARMS.to_vec();
+    mirrored.sort_unstable();
+    assert_eq!(
+        mirrored, unique,
+        "DISPATCH_ARMS must list exactly the arms registered in special_form_handler"
+    );
+
+    let mut help = SPECIAL_FORMS
+        .iter()
+        .map(|info| info.name)
+        .collect::<Vec<_>>();
+    help.sort_unstable();
+    assert_eq!(
+        help, unique,
+        "SPECIAL_FORMS must carry exactly one row per registered dispatch arm"
+    );
+
+    for name in &registry {
+        assert!(
+            is_special_form_name(name),
+            "registered arm {name:?} must dispatch"
+        );
+    }
+}
 
 /// Dispatch arms deliberately absent from the public help table, each
 /// with the surface that owes the entry.

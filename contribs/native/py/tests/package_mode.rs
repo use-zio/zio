@@ -88,6 +88,14 @@ def bump():
 
 def echo(*args):
     return list(args)
+
+
+def pack(n):
+    return {"n": n, "blob": bytes([n % 256]) * 2, "items": [n, n + 1]}
+
+
+def unpack(payload):
+    return [payload["n"], len(payload["blob"]), payload["blob"][0], payload["items"][1]]
 "#,
     )
     .expect("write probe module");
@@ -374,6 +382,47 @@ fn existing_install_keeps_the_app_mode_semantics() {
         panic!("py/close must be a native function");
     };
     close.call(&[], &ctx).expect("py/close still closes");
+}
+
+/// A composite result carrying a binary envelope and an exact i64 crosses
+/// back as a Zio map and can be handed straight to another export on the
+/// same session without flattening or rounding.
+#[test]
+fn a_composite_result_with_bytes_and_i64_passes_back_into_another_export() {
+    if !require_python() {
+        return;
+    }
+    let root = probe_root("composite");
+    write_probe_module(&root);
+    let package = PyPackage::start(policy_with_root(&root), "zpm_probe").expect("package session");
+    let big = 1_i64 << 60;
+    let packed = package
+        .call("pack", vec![Value::Integer(big)])
+        .expect("composite call");
+    assert!(
+        matches!(&packed, Value::Map(entries)
+            if matches!(entries.get(&Value::String("blob".into())), Some(Value::Buffer(_)))),
+        "the nested bytes result is a Buffer, got {packed:?}"
+    );
+    let unpacked = package
+        .call("unpack", vec![packed])
+        .expect("pass composite back");
+    assert_eq!(
+        unpacked,
+        Value::Vector(Arc::new(
+            [
+                Value::Integer(big),
+                Value::Integer(2),
+                Value::Integer((big % 256) as i64),
+                Value::Integer(big + 1),
+            ]
+            .into_iter()
+            .collect()
+        )),
+        "the i64 and nested bytes survive the round trip"
+    );
+    package.close().expect("close");
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// One-off real-package smoke, never run by `cargo test` by default:

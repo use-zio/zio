@@ -925,6 +925,278 @@ fn a_required_shared_slot_is_satisfied_by_its_bound_value() {
     assert_eq!(v, Value::Integer(1));
 }
 
+// ── 同 VM 纤程内的泛型方法 perform：让出/睡眠、组合次序与 handler 恢复 ──
+//
+// A generic method that performs `yield`/`sleep` inside the SAME VM
+// fiber must suspend the WHOLE fiber (ADR-043 S2 freeze semantics):
+// the sibling fibers run while the method is parked, and the method
+// body continues from the perform point when the fiber wakes. The
+// method combination's own order (:around → :before → the primary
+// chain → :after) must survive that suspension, an outer handler must
+// still be able to resume a perform raised INSIDE a method, and the
+// in-flight call must keep the class revision it resolved while a
+// sibling observes the committed one.
+
+/// The fiber-level observation skeleton: the fibers note into one
+/// cell, so the interleaving is captured as data, not inferred from
+/// the returned value.
+const FIBER_LOG: &str = "\
+(def log (make-cell []))
+(defun note (x) (cell-set! log (vector-conj (cell-get log) x)))\n";
+
+/// The position of `:token` in a logged trace — a panic naming the
+/// missing entry keeps the failure readable.
+fn at(log: &[String], token: &str) -> usize {
+    log.iter()
+        .position(|entry| entry == &format!(":{token}"))
+        .unwrap_or_else(|| panic!("the trace has no :{token}: {log:?}"))
+}
+
+/// One generic method, one parked perform and two fibers: the first
+/// fiber calls the method through `call`, the second is the sibling
+/// that must run while the first is parked. The result is the trace
+/// vector and the value the method delivered to the fiber.
+fn fiber_call_source(call: &str, perform: &str) -> String {
+    format!(
+        "{FIBER_LOG}\
+(defclass Animal () ())
+(defgeneric speak (x))
+(defmethod speak ((x Animal))
+  (note :method-enter)
+  {perform}
+  (note :method-exit)
+  :animal)
+(defun via-caller () (speak (make-instance 'Animal)))
+(def sched (scheduler-new))
+(def result (make-cell nil))
+(scheduler-spawn! sched (fn ()
+  (note :f1-start)
+  (cell-set! result {call})
+  (note :f1-end)))
+(scheduler-spawn! sched (fn ()
+  (note :f2-start)
+  (note :f2-end)))
+(scheduler-run! sched)
+[(cell-get log) (cell-get result)]"
+    )
+}
+
+#[test]
+fn a_generic_method_yield_lets_the_sibling_fiber_run_before_the_method_resumes() {
+    let v = run(&fiber_call_source(
+        "(speak (make-instance 'Animal))",
+        "(perform 'yield)",
+    ));
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation pair, got {v:?}");
+    };
+    let log = log_of(items.iter().next().expect("log"));
+    assert!(
+        at(&log, "method-enter") < at(&log, "f2-start")
+            && at(&log, "f2-start") < at(&log, "f2-end")
+            && at(&log, "f2-end") < at(&log, "method-exit"),
+        "the sibling fiber runs to completion while the method is parked: {log:?}"
+    );
+}
+
+#[test]
+fn a_generic_method_sleep_suspends_the_fiber_and_the_method_continues_after_the_wake() {
+    let v = run(&fiber_call_source(
+        "(speak (make-instance 'Animal))",
+        "(perform 'sleep 1)",
+    ));
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation pair, got {v:?}");
+    };
+    let log = log_of(items.iter().next().expect("log"));
+    assert!(
+        at(&log, "method-enter") < at(&log, "f2-start")
+            && at(&log, "f2-start") < at(&log, "f2-end")
+            && at(&log, "f2-end") < at(&log, "method-exit"),
+        "the parked method resumes after the sibling fiber ran: {log:?}"
+    );
+}
+
+#[test]
+fn the_direct_the_indirect_and_the_applied_call_reach_the_same_method_body() {
+    // All call faces must land in the same method body and park
+    // at the same point — the suspension is a property of the perform,
+    // not of the call form.
+    for call in [
+        "(speak (make-instance 'Animal))",
+        "(via-caller)",
+        "(call #'speak (make-instance 'Animal))",
+        "(apply #'speak [(make-instance 'Animal)])",
+    ] {
+        let v = run(&fiber_call_source(call, "(perform 'yield)"));
+        let Value::Vector(items) = &v else {
+            panic!("expected the observation pair, got {v:?}");
+        };
+        let log = log_of(items.iter().next().expect("log"));
+        assert!(
+            at(&log, "method-enter") < at(&log, "f2-start")
+                && at(&log, "f2-end") < at(&log, "method-exit"),
+            "{call}: the method body parks and resumes around the sibling: {log:?}"
+        );
+        assert_eq!(items.get(1), Some(&kw("animal")), "{call}: {v:?}");
+        assert_eq!(log.last().map(String::as_str), Some(":f1-end"), "{call}");
+    }
+}
+
+#[test]
+fn a_parked_generic_call_keeps_its_revision_while_a_sibling_observes_the_commit() {
+    // The commit lands in the sibling fiber while the first fiber is
+    // parked: the sibling's fresh instance sees the new revision, and
+    // the parked call keeps the revision it resolved when it dispatched
+    // (ADR-068 决定 2: 在途版本固定).
+    let v = run(&format!(
+        "{FIBER_LOG}\
+(defclass C () ((v :initarg :v)))
+(def seen (make-cell []))
+(defgeneric g (x))
+(defmethod g ((x C))
+  (cell-set! seen (vector-conj (cell-get seen) (class-slots x)))
+  (perform 'yield)
+  (cell-set! seen (vector-conj (cell-get seen) (class-slots x))))
+(def sched (scheduler-new))
+(scheduler-spawn! sched (fn () (g (make-instance 'C :v 1))))
+(scheduler-spawn! sched (fn ()
+  (update-class C () ((v :initarg :v) (label :initarg :label))
+    {{:label (fn (old) (get old :v))}})
+  (cell-set! seen (vector-conj (cell-get seen) (class-slots (make-instance 'C :v 2))))))
+(scheduler-run! sched)
+(cell-get seen)"
+    ));
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation vector, got {v:?}");
+    };
+    assert_eq!(
+        value_list(items.iter().next().expect("the pre-yield observation")),
+        vec!["v"],
+        "the parked call resolved the old revision: {v:?}"
+    );
+    let after = items
+        .iter()
+        .skip(1)
+        .map(|item| value_list(item))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        after,
+        vec![vec!["v", "label"], vec!["v"]],
+        "the sibling fiber observes the committed revision while the parked \
+call keeps the one it resolved: {v:?}"
+    );
+}
+
+#[test]
+fn the_fiber_continues_after_a_generic_method_perform_and_receives_its_value() {
+    let v = run(&fiber_call_source(
+        "(speak (make-instance 'Animal))",
+        "(perform 'yield)",
+    ));
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation pair, got {v:?}");
+    };
+    assert_eq!(
+        log_of(items.iter().next().expect("log")),
+        vec![
+            ":f1-start",
+            ":method-enter",
+            ":f2-start",
+            ":f2-end",
+            ":method-exit",
+            ":f1-end",
+        ],
+        "the fiber continues after the parked method returns: {v:?}"
+    );
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&kw("animal")),
+        "the method's value reaches the fiber's call site: {v:?}"
+    );
+}
+
+#[test]
+fn the_around_before_after_and_call_next_method_order_survives_the_perform() {
+    let v = run(&format!(
+        "{FIBER_LOG}\
+(defclass Animal () ())
+(defclass Dog (Animal) ())
+(defgeneric speak (x))
+(defmethod speak :around ((x Animal))
+  (note :around-enter)
+  (let ((v (call-next-method)))
+    (note :around-exit)
+    v))
+(defmethod speak :before ((x Animal)) (note :before))
+(defmethod speak ((x Dog))
+  (note :primary-enter)
+  (perform 'yield)
+  (note :primary-exit)
+  (call-next-method))
+(defmethod speak ((x Animal))
+  (note :next-body)
+  :animal)
+(defmethod speak :after ((x Animal)) (note :after))
+(def sched (scheduler-new))
+(scheduler-spawn! sched (fn ()
+  (note :f1-start)
+  (speak (make-instance 'Dog))
+  (note :f1-end)))
+(scheduler-spawn! sched (fn ()
+  (note :f2-start)
+  (note :f2-end)))
+(scheduler-run! sched)
+(cell-get log)"
+    ));
+    assert_eq!(
+        log_of(&v),
+        vec![
+            ":f1-start",
+            ":around-enter",
+            ":before",
+            ":primary-enter",
+            ":f2-start",
+            ":f2-end",
+            ":primary-exit",
+            ":next-body",
+            ":after",
+            ":around-exit",
+            ":f1-end",
+        ],
+        "the method combination's order survives the suspension: {v:?}"
+    );
+}
+
+#[test]
+fn an_outer_handler_can_resume_a_perform_raised_inside_a_generic_method() {
+    let v = run(&format!(
+        "{FIBER_LOG}\
+(defclass Animal () ())
+(defgeneric speak (x))
+(defmethod speak ((x Animal))
+  (note :method-enter)
+  (perform 'yield)
+  (note :method-exit)
+  :animal)
+(def result
+  (handle (speak (make-instance 'Animal))
+          (:on yield [] k
+            (note :handled)
+            (resume k :delivered))))
+[(cell-get log) result]"
+    ));
+    let Value::Vector(items) = &v else {
+        panic!("expected the observation pair, got {v:?}");
+    };
+    assert_eq!(
+        log_of(items.iter().next().expect("log")),
+        vec![":method-enter", ":handled", ":method-exit"],
+        "the outer handler resumes the method's perform: {v:?}"
+    );
+    assert_eq!(items.iter().nth(1), Some(&kw("animal")));
+}
+
 // ── helpers ──────────────────────────────────────────────────────
 
 fn kw(name: &str) -> Value {

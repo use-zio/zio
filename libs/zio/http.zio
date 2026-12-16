@@ -6,9 +6,9 @@
 ;;
 ;; 客户端：
 ;;   (http-request method url &key (headers {}) (body nil) (timeout-ms 30000))
-;;   url 形状 http://host[:port]/path?query 或 https://…。https 在
-;;   tcp-connect 之后需要 tls-connect，本切片尚未绑定 TLS，因此返回
-;;   具名 typed 错误（消息含 tls-unavailable）。
+;;   url 形状 http://host[:port]/path?query 或 https://…。https 经
+;;   tls-connect 绑定（证书根与授权按 :tls 选项）；缺授权或证书
+;;   验证失败返回具名 typed 错误。
 ;;   v1 客户端恒发 Connection: close；关闭响应正文即关闭连接。
 ;;   响应 map：{:status <int> :reason <str> :version <str>
 ;;              :headers <map 小写字符串->字符串> :body <HTTPBody>}

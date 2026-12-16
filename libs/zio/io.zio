@@ -24,7 +24,11 @@
 ;;
 ;; 合同：
 ;; - read-chunk 返回 Buffer，长度 0 表示 EOF；
-;; - write-all 返回实际写入字节数；
+;; - write-all 返回实际写入字节数；宿主/用户 handler 可以短写（本次
+;;   提交只写了一部分），FileStream 按实际写入推进、重复提交直到整块
+;;   写完——只提交一次不算全写；零进度（还有字节待写却报告 0）与越界
+;;   （报告的字节数超出本次提交的窗口）一律拒绝；部分写后失败保留已写
+;;   进度与原错误（结构化面见 FileStream 写循环一节）；
 ;; - write-line 把行文本按 UTF-8 编码、末尾追加一个 LF，一次 write-all
 ;;   写入并返回写入字节数（含 LF；0 长度文本返回 1）；
 ;; - close 幂等；已关闭流上的任何操作发出 StreamClosed 条件；
@@ -574,7 +578,7 @@
   (io--require-buffer buf "tcp-write-chunk")
   (perform (make-instance StreamWrite :stream s :bytes buf :timeout-ms timeout-ms)))
 
-(defun io--tcp-window (buf start size)
+(defun io--write-window (buf start size)
   (if (and (= start 0) (= size (buffer-length buf)))
     buf
     (let ((part (bytes size)))
@@ -592,7 +596,7 @@
       (if (= sent size)
         sent
         (let* ((count (min 16384 (- size sent)))
-               (written (tcp-write-chunk s (io--tcp-window buf sent count))))
+               (written (tcp-write-chunk s (io--write-window buf sent count))))
           (if (= written 0)
             (error! 'StreamClosed (str "TCP write stopped after " sent " bytes"))
             (recur (+ sent written))))))))
@@ -603,6 +607,40 @@
     (do (perform (make-instance StreamClose :stream s))
         (set-slot! s :closed true)
         nil)))
+
+;; StreamWrite 只报告一次传输。未写入任何字节时保留原错误，部分
+;; 成功后把已确认的字节数和原错误一起交给调用方。
+(defun io--write-chunk (s chunk window sent size)
+  (let ((written (perform (make-instance StreamWrite :stream s :bytes chunk))))
+    (cond
+      ((not (= (type written) :integer))
+       (error! 'StreamArgument "stream write reported a non-integer progress"))
+      ((or (< written 0) (> written window))
+       (error! 'StreamArgument (str "stream write reported " written
+                                    " bytes outside a " window "-byte window")))
+      ((= written 0)
+       (error! 'StreamClosed (str "stream write made no progress after " sent
+                                  " of " size " bytes")))
+      (else written))))
+
+(defun io--write-loop (s buf)
+  (let ((size (buffer-length buf)))
+    (loop ((sent 0))
+      (if (= sent size)
+        sent
+        (let* ((window (min 16384 (- size sent)))
+               (chunk (io--write-window buf sent window))
+               (written
+                 (if (= sent 0)
+                   (io--write-chunk s chunk window sent size)
+                   (try (io--write-chunk s chunk window sent size)
+                        (catch any e
+                          (error (make-instance 'Error
+                                   :message (str "stream write failed after " sent
+                                                 " of " size " bytes: " (get e :message))
+                                   :data {:written sent :requested size
+                                          :reason (get e :message) :cause e})))))))
+          (recur (+ sent written)))))))
 
 ;; ── FileStream：宿主独占资源流（ADR-091 资源层）──────────────────
 ;; 由根级 HostIOHandler 在 FSOpen 命中时构造：:handle 是私有
@@ -627,7 +665,7 @@
 (defmethod write-all ((s FileStream) buf)
   (io--ensure-open s)
   (io--require-buffer buf "FileStream write-all")
-  (perform (make-instance StreamWrite :stream s :bytes buf)))
+  (io--write-loop s buf))
 
 (defmethod flush ((s FileStream))
   (io--ensure-open s)

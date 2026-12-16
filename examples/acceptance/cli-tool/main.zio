@@ -3,19 +3,62 @@
 ;; A multi-module application: the entry plus two headerless modules
 ;; (acc/count and acc/echo), each with its own `(export …)`.
 ;;
+;; The file's top level prints the pure results, so the standalone
+;; artifact (runtime + payload, no source, no project, no cache, no
+;; checkout) proves what it carries. `main` is the entry the authorized
+;; `--app` run calls, and it does the real I/O:
 ;; (a) stream-counts a 1 MiB file in 64 KiB chunks (acc/count);
 ;; (b) echoes bytes through an authorized /usr/bin/cat child in app mode
 ;;     (acc/echo) — the process backend is the launcher's, the child
 ;;     runs in the jail the launcher granted;
 ;; (c) an atomic write whose target is a directory: the write fails,
 ;;     the bytes already under that directory stay intact, and no
-;;     `.zio-atomic-*` temporary is left behind.
+;;     `.zio-atomic-*` temporary is left behind;
+;; (d) an atomic write cancelled at the rename boundary: the writer
+;;     never returns, and the target keeps the bytes it had before.
 ;;
 ;; The launcher grants: the app root (read), the data root (read+write,
 ;; `(get config :root)`) and the share (read).
-(require [acc/count :refer [count-file]])
-(require [acc/echo :refer [echo-through]])
-(require [zio/io :refer [write-bytes]])
+(require [self/acc/count :refer [count-file count-stream]])
+(require [self/acc/echo :refer [echo-through]])
+(require [zio/io :refer [MemoryStream close write-all write-bytes FSRename]])
+(require [zio/accept/util :refer [report]])
+
+;; Both entry paths count the same UTF-8 bytes and observe the closed
+;; stream: the pure path runs first, so the sealed artifact prints the
+;; same two lines the authorized run does.
+(let ((s (make-instance MemoryStream)))
+  (write-all s (bytes "zio语言"))
+  (println (report (count-stream s 4)))
+  (close s)
+  (println (restart-case
+             (with-handlers ((StreamClosed (fn (c) (invoke-restart 'closed))))
+               (count-stream s 4))
+             (closed [] :stream-closed))))
+
+;; Stop the writer immediately before or after the host rename. A sibling
+;; cancels the scope only once the writer has reached that boundary.
+(defun cancel-at-rename (path commit)
+  (write-bytes path (bytes "old"))
+  (def scheduler (scheduler-new))
+  (def scope (scope-new scheduler 0))
+  (def parked false)
+  (def returned false)
+  (scheduler-spawn! scheduler (fn ()
+    (scope-enter! scheduler scope)
+    (handle
+      (write-bytes path (bytes "complete replacement") :mode :atomic)
+      (FSRename (request)
+        (do (if commit (perform request))
+            (set! parked true)
+            (perform 'sleep 5000)
+            (resume nil))))
+    (set! returned true)))
+  (scheduler-spawn! scheduler (fn ()
+    (loop () (if parked nil (do (perform 'yield) (recur))))
+    (scope-cancel! scheduler scope)))
+  (scheduler-run! scheduler)
+  (and parked (not returned)))
 
 (defun main (argv config)
   (def root (get config :root))
@@ -24,8 +67,7 @@
   ;; (a) The 1 MiB fixture lives under the app root, which the
   ;; launcher granted for reading.
   (def counted (count-file (str app-root "/payload.bin") 65536))
-  (println "count-bytes:" (get counted :bytes))
-  (println "count-chunks:" (get counted :chunks))
+  (println (report counted))
 
   ;; (b) The child's stdin and stdout carry the payload.
   (def payload "streamed through an authorized cat")
@@ -44,4 +86,15 @@
           "unexpected-success")
       (catch any e (get e :message))))
   (println "atomic-failed:" (not (str-contains? outcome "unexpected-success")))
-  (println "atomic-error:" outcome))
+  (println "atomic-error:" outcome)
+
+  ;; (d) The cancel lands at the rename boundary: before the commit the
+  ;; target keeps its old bytes; after the commit the replacement stands.
+  (println "cancel-before:" (cancel-at-rename (str root "/before.txt") false))
+  (println "cancel-after:" (cancel-at-rename (str root "/after.txt") true))
+
+  nil)
+
+;; The top level ends in nil: the sealed artifact's exit value is nil, so
+;; the standalone run prints exactly the pure results above.
+nil

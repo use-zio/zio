@@ -4,21 +4,16 @@
 //! JSON. Files the program reaches live inside the payload; nothing
 //! outside the bundle is reachable, and no authority is stored.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::bootstrap::{ModuleRoots, language_context_with_io};
-use crate::context::EvalContext;
-use crate::env::Env;
+use crate::bootstrap::{LoadProfile, ModuleRoots, language_context_with_io};
 use crate::error::EvalError;
-use crate::gc::Gc;
 use crate::io::{EntryKind, EntryMeta, HostStream, IoHost, OpenMode};
-use crate::module::{Module, ModuleTable};
-use crate::span::SourceMap;
+use crate::module::{PackageGraph, PackageNode, module_path_segments};
 
 pub const MAGIC: &[u8; 8] = b"ZIOBNDL1";
 /// The binary footer layout version: magic, version, payload bounds,
@@ -65,6 +60,23 @@ pub enum EntrySpec {
     },
 }
 
+/// Portable lock edges and only the module sources reached by the build.
+/// No cache paths, credentials or host grants travel with the package.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct BundlePackages {
+    pub roots: BTreeMap<String, String>,
+    pub packs: BTreeMap<String, BundlePack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BundlePack {
+    pub package: String,
+    pub major: u64,
+    pub sha256: String,
+    pub deps: BTreeMap<String, String>,
+    pub modules: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Bundle {
     pub format: String,
@@ -74,6 +86,8 @@ pub struct Bundle {
     pub entry: EntrySpec,
     /// Declared modules, name -> source text.
     pub modules: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages: Option<BundlePackages>,
     /// Provenance of the build that produced this payload (version, source
     /// ref, build time). Optional so a payload written before the stamp
     /// existed still decodes — an older artifact is not a corrupt one.
@@ -166,115 +180,27 @@ pub fn read_payload(exe: &[u8]) -> Result<Option<String>, EvalError> {
         .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))
 }
 
-/// The payload's declared modules as the one source a `require` inside
-/// the bundle resolves from. The loader is closed: a name the payload
-/// does not declare is a typed not-found even when `host_files` lets
-/// the program's own file reads reach the host, so a granted path can
-/// never add a module to a bundle. Each module is evaluated in its own
-/// child env with its own scope and export collection — the same
-/// identity and surface a file load gives it — never in the entry's
-/// root env.
-#[derive(Clone)]
-struct BundleModules {
-    /// Display name (`.`-joined segments) -> source text.
-    sources: BTreeMap<String, String>,
-    io: Arc<dyn IoHost>,
-    source_map: Arc<SourceMap>,
-    modules: Rc<RefCell<ModuleTable>>,
-    compiler_env: Gc<Env>,
-    /// ADR-087 D4.3/D6: the host's foreign-loader slot, shared with
-    /// every module the bundle loads. A bundle that never arms it stays
-    /// unarmed: a foreign require without a grant refuses by name.
-    foreign_loader: crate::context::ForeignLoaderSlot,
-}
-
-impl BundleModules {
-    fn loader(&self) -> Box<crate::context::ModuleLoader> {
-        let modules = self.clone();
-        Box::new(move |name, _source, parent_env| modules.load(name, parent_env))
-    }
-
-    /// Load one declared module under the file contract (ADR-098): the
-    /// text must start with the unique literal module header, and that
-    /// header must name the module it is loaded as. A headerless or
-    /// misnamed payload is refused BEFORE its body runs. The header
-    /// registers the module itself — this loader publishes nothing and
-    /// keeps no synthetic record.
-    fn load(&self, name: &[String], parent_env: &Gc<Env>) -> Result<Module, EvalError> {
-        if let Some(module) = self.modules.borrow().find(name).cloned() {
-            return Ok(module);
-        }
-        let display = name.join(".");
-        // The declared module set is CLOSED: a name the payload does not
-        // declare is a typed not-found, and no granted path adds one.
-        let Some(text) = self.sources.get(&display) else {
-            return Err(EvalError::custom(format!(
-                "module not found: {display} (the bundle declares no such module)"
-            )));
-        };
-        let label = format!("{display}.zio");
-        let forms =
-            crate::reader::reader::read_program(text).map_err(|error| error.into_eval(&label))?;
-        let unit = crate::module::scan_source_unit(&forms)?;
-        let Some(declaration) = unit.module else {
-            return Err(EvalError::custom(format!(
-                "{label}: not an importable module — a bundle module starts with the unique literal module header (ADR-098)"
-            )));
-        };
-        if declaration.segments != name {
-            return Err(EvalError::custom(format!(
-                "{label}: module header declares {} but the bundle loads it as {} (ADR-098 路径即路径)",
-                declaration.path, display
+fn mount_modules(
+    files: &mut Vec<(String, String)>,
+    root: &std::path::Path,
+    modules: BTreeMap<String, String>,
+) -> Result<(), EvalError> {
+    for (name, text) in modules {
+        let parts = module_path_segments(&name);
+        if parts.is_empty()
+            || name.contains(['\\', ':'])
+            || (name != parts.join("/") && name != parts.join("."))
+        {
+            return Err(EvalError::invalid_form(format!(
+                "invalid bundled module {name:?}"
             )));
         }
-        let path = std::path::PathBuf::from(&label);
-        self.modules.borrow_mut().begin_loading(&path)?;
-        let result = (|| {
-            // Same visibility and identity as a file load: the module env
-            // hangs under the prelude tier, never the requiring env.
-            let module_env = Gc::new(Env::new(Some(prelude_root(parent_env.clone()))));
-            let mut ctx = EvalContext::with_shared_modules_and_compiler(
-                module_env,
-                self.loader(),
-                Arc::clone(&self.io),
-                Arc::clone(&self.source_map),
-                self.modules.clone(),
-                Some(self.compiler_env.clone()),
-            );
-            ctx.module_file.set(true);
-            // The load shares the host's foreign-loader slot: a header's
-            // foreign require resolves where the host granted it, and an
-            // unarmed slot refuses by name.
-            ctx.foreign_loader = self.foreign_loader.clone();
-            crate::bytecode::run_source(&ctx, &label, text)?;
-            // The header registered the module; that record IS the
-            // module. Keep the SourceId this load registered for the
-            // payload text (frozen images / doc queries).
-            let source_id = ctx.source_map.get_latest_id(&label);
-            let mut table = self.modules.borrow_mut();
-            let module = table.find_mut(&declaration.segments).ok_or_else(|| {
-                EvalError::custom(format!(
-                    "{label}: module {} did not register; its header must be the first form (ADR-098)",
-                    declaration.path
-                ))
-            })?;
-            if module.source.is_none() {
-                module.source = source_id;
-            }
-            Ok(module.clone())
-        })();
-        self.modules.borrow_mut().end_loading(&path);
-        result
+        let path = root
+            .join(parts.iter().collect::<std::path::PathBuf>())
+            .with_extension("zio");
+        files.push((path.to_string_lossy().into_owned(), text));
     }
-}
-
-/// The prelude tier a bundle module env hangs under: the outermost env
-/// of the requiring chain (ADR-098 决定 3), matching the file loader.
-fn prelude_root(mut env: Gc<Env>) -> Gc<Env> {
-    while let Some(parent) = env.parent() {
-        env = parent;
-    }
-    env
+    Ok(())
 }
 
 /// Run a bundle payload against `io` as the whole authority the program
@@ -300,28 +226,54 @@ pub fn run_payload_with(
         host_files,
     });
     let ctx = language_context_with_io(ModuleRoots::empty(), Arc::clone(&host))?;
-    let sources = BundleModules {
-        sources: bundle
-            .modules
-            .iter()
-            .map(|(name, text)| {
-                (
-                    crate::module::module_path_segments(name).join("."),
-                    text.clone(),
-                )
-            })
-            .collect(),
-        io: Arc::clone(&host),
-        source_map: Arc::clone(&ctx.source_map),
-        modules: ctx.modules.clone(),
-        compiler_env: ctx.compiler_env.clone(),
-        foreign_loader: ctx.foreign_loader.clone(),
-    };
-    *ctx.loader.borrow_mut() = Some(sources.loader());
-    // Every declared module is loaded before the entry, so a broken
-    // module refuses the run even when the entry never requires it.
-    for name in bundle.modules.keys() {
-        sources.load(&crate::module::module_path_segments(name), &ctx.env)?;
+    let project = std::path::PathBuf::from("/project");
+    let mut files = Vec::new();
+    let names: Vec<_> = bundle
+        .modules
+        .keys()
+        .map(|name| module_path_segments(name))
+        .collect();
+    mount_modules(&mut files, &project, bundle.modules)?;
+    let mut graph = PackageGraph::default();
+    if let Some(packages) = bundle.packages {
+        graph.project_root = Some(project.clone());
+        graph.roots = packages.roots;
+        for (key, pack) in packages.packs {
+            if key != format!("{}@{}", pack.package, pack.major) {
+                return Err(EvalError::invalid_form(format!(
+                    "invalid bundled lock key {key}"
+                )));
+            }
+            let root = std::path::PathBuf::from(format!("/packs/{}", graph.packs.len()));
+            mount_modules(&mut files, &root, pack.modules)?;
+            graph.packs.insert(
+                key.clone(),
+                PackageNode {
+                    key,
+                    root,
+                    package: pack.package,
+                    major: pack.major,
+                    sha256: pack.sha256,
+                    deps: pack.deps,
+                },
+            );
+        }
+    }
+    let code = Arc::new(crate::io::BufferIoHost::with_files(files));
+    let roots = ModuleRoots::new_with_io(vec![project], code.as_ref())?;
+    let profile = LoadProfile::new(roots, Arc::clone(&ctx.source_map), host)
+        .with_module_io(code)
+        .with_package_graph(Rc::new(graph))
+        .with_modules(ctx.modules.clone())
+        .with_compiler_env(ctx.compiler_env.clone())
+        .with_foreign_loader(ctx.foreign_loader.clone());
+    let loader = profile.loader();
+    *ctx.loader.borrow_mut() = Some(profile.loader());
+    ctx.set_path_loader(profile.path_loader());
+    // Preserve eager validation for explicitly declared project modules.
+    // Pack modules load through their importer's edges, never as project roots.
+    for name in names {
+        loader(&name, "bundle", &ctx.env)?;
     }
     let value = match &bundle.entry {
         EntrySpec::Source { name, text } => crate::bytecode::run_source(&ctx, name, text)?,
@@ -692,6 +644,7 @@ mod tests {
                 text: "(+ 1 2)".to_string(),
             },
             modules: BTreeMap::new(),
+            packages: None,
             build: None,
         }
         .encode()
@@ -731,6 +684,7 @@ mod tests {
                 .iter()
                 .map(|(name, text)| (name.to_string(), text.to_string()))
                 .collect(),
+            packages: None,
             build: None,
         }
         .encode()

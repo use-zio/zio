@@ -26,26 +26,15 @@ pub fn try_apply(
     Some(apply_generic_function(gf_obj, args, engine))
 }
 
-fn apply_generic_function(
+fn resolve_methods(
     gf_obj: &GFObject,
-    args: Vec<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
+) -> Result<(std::rc::Rc<DispatchResult>, Vec<ClassRef>), EvalError> {
     let arg_classes: Vec<ClassRef> = args
         .iter()
         .map(|value| value_class_ref(value, engine))
         .collect::<Result<Vec<_>, _>>()?;
-    // ADR-068 决定 2: the resolved revisions are pinned for the whole
-    // call — a commit during the call does not change what the in-flight
-    // call sees.
-    let _pins: Vec<crate::zos::class::VersionPin> = arg_classes
-        .iter()
-        .filter_map(|class| {
-            class.version.as_ref().map(|version| {
-                crate::zos::class::VersionPin::push(&version.identity, version.number)
-            })
-        })
-        .collect();
     let dispatch = {
         let gf = &*gf_obj.gf;
         // ADR-089 决定 2: the active layer snapshot is read once at
@@ -55,11 +44,9 @@ fn apply_generic_function(
         let layers = engine.active_layers();
         gf.dispatch(&arg_classes, layers.as_deref())?
     };
-    let gf_name = gf_obj.gf.name.clone();
-
-    let arg_names = arg_classes.iter().map(|c| &c.name).collect::<Vec<_>>();
-
     if dispatch.primary.is_empty() {
+        let gf_name = &gf_obj.gf.name;
+        let arg_names = arg_classes.iter().map(|c| &c.name).collect::<Vec<_>>();
         if dispatch.around.is_empty() {
             // No applicable methods?
             return Err(EvalError::custom(format!(
@@ -72,10 +59,161 @@ fn apply_generic_function(
             "no primary method for {gf_name} with args {arg_names:?}: only around/before/after methods apply"
         )));
     }
+    Ok((dispatch, arg_classes))
+}
 
+fn terminal(gf_name: String) -> NativeFn {
+    NativeFn::new(
+        "__no_next_method__",
+        move |_: &[Value], _: &dyn EvalEngine| {
+            Err(EvalError::custom(format!(
+                "no next method available: the most general primary of {gf_name} was already called"
+            )))
+        },
+    )
+}
+
+/// The env that owns the installed method-combination combinator.
+///
+/// The lookup mirrors the INSTALL site exactly: [`crate::hof::install`]
+/// binds `core--combine-methods` through
+/// [`crate::bootstrap::base_env`], which is the user root's PARENT. A
+/// lookup that walked further out would miss the combinator whenever a
+/// host supplies a deeper env chain than the runtime's own, and the
+/// dispatch would silently fall back to the native path.
+///
+/// The base env sits BELOW the user root (WP-02), so a user definition
+/// of the same name can never shadow the installed combinator.
+fn base_env_of(engine: &dyn EvalEngine) -> Gc<Env> {
+    let root = engine.env();
+    match root.parent_handle() {
+        Some(parent) => parent.clone(),
+        // A parentless root IS its own base — the same fallback
+        // `bootstrap::base_env` uses.
+        None => root.clone(),
+    }
+}
+
+/// Bind `*next-method*` for one method body.
+///
+/// The binding rides a FRESH env over the method's own env, so the
+/// method body reads its own `*next-method*` and never an outer one
+/// (the terminal refusal must not be masked by a lexical chain).
+fn bind_next(method: &crate::value::Function, next: Value) -> Value {
+    let mut body = method.clone();
+    body.env = Gc::new(Env::new(Some(method.env.clone())));
+    body.env.set("*next-method*".into(), next);
+    Value::Function(Gc::new(body))
+}
+
+/// Compiled methods must enter the caller's VM loop. Only the lexical
+/// binding of *next-method* needs host access to a closure's environment.
+///
+/// The returned `Vec<ClassRef>` is the resolved dispatch snapshot: the
+/// caller PINS those revisions for the whole call (ADR-068 决定 2), so
+/// a commit during the call cannot change what the in-flight call
+/// sees. The pin is the caller's because only the caller owns the
+/// call's lifetime.
+///
+/// `Ok(None)` means "this object has no VM-frame method path" — the
+/// caller keeps the native dispatch ([`apply_generic_function`]).
+pub(crate) fn vm_method(
+    obj: &dyn ZosObject,
+    args: &mut Vec<Value>,
+    engine: &dyn EvalEngine,
+) -> Result<Option<(Value, Vec<ClassRef>)>, EvalError> {
+    let Some(gf) = obj.as_any().downcast_ref::<GFObject>() else {
+        return Ok(None);
+    };
+    let (plan, classes) = resolve_methods(gf, args, engine)?;
+    let terminal = Value::NativeFunction(Arc::new(terminal(gf.gf.name.clone())));
+    if plan.primary.len() == 1
+        && plan.before.is_empty()
+        && plan.after.is_empty()
+        && plan.around.is_empty()
+    {
+        // The single-primary fast path needs no combinator: the method
+        // body itself is the callee, and its `*next-method*` is the
+        // terminal (a native, so both faces can call it).
+        let body = &plan.primary[0].body;
+        return Ok(body
+            .compiled
+            .as_ref()
+            .map(|_| (bind_next(body, terminal), classes)));
+    }
+    // The combinator path dispatches the method bodies as Zio closures,
+    // so every method in the plan must be a compiled body. A plan with
+    // an uncompiled method keeps the native dispatch — the native chain
+    // runs an interpreted body through the AST face, where the
+    // `call-next-method` special form reads `*next-method*` as the
+    // native it was given.
+    let all_compiled = plan
+        .around
+        .iter()
+        .chain(plan.before.iter())
+        .chain(plan.primary.iter())
+        .chain(plan.after.iter())
+        .all(|m| m.body.compiled.is_some());
+    if !all_compiled {
+        return Ok(None);
+    }
+    let base = base_env_of(engine);
+    // `get_fn` mirrors the install verification in `crate::hof::install`
+    // (`base.get_fn(name)`) — the same lookup, the same scope.
+    let Some(combine) = base.get_fn("core--combine-methods") else {
+        return Ok(None);
+    };
+    let methods = |group: &[Gc<Method>]| {
+        Value::Vector(Arc::new(
+            group
+                .iter()
+                .map(|m| Value::Function(m.body.clone()))
+                .collect(),
+        ))
+    };
+    let bind = NativeFn::new(
+        "__bind_next_method__",
+        |values: &[Value], _: &dyn EvalEngine| {
+            let [Value::Function(body), next] = values else {
+                return Err(EvalError::invalid_form("invalid method chain"));
+            };
+            Ok(bind_next(body, next.clone()))
+        },
+    );
+    let original = Value::Vector(Arc::new(std::mem::take(args).into_iter().collect()));
+    *args = vec![
+        methods(&plan.around),
+        methods(&plan.before),
+        methods(&plan.primary),
+        methods(&plan.after),
+        original,
+        Value::NativeFunction(Arc::new(bind)),
+        terminal,
+    ];
+    Ok(Some((combine, classes)))
+}
+
+fn apply_generic_function(
+    gf_obj: &GFObject,
+    args: Vec<Value>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let (dispatch, arg_classes) = resolve_methods(gf_obj, &args, engine)?;
+
+    // ADR-068 决定 2: the resolved revisions are pinned for the whole
+    // call — a commit during the call does not change what the in-flight
+    // call sees.
+    let _pins: Vec<crate::zos::class::VersionPin> = arg_classes
+        .iter()
+        .filter_map(|class| {
+            class.version.as_ref().map(|version| {
+                crate::zos::class::VersionPin::push(&version.identity, version.number)
+            })
+        })
+        .collect();
     // Build the method combination chain from innermost to outermost.
     // The innermost step: execute :before → :primary chain → :after
-    let primary_step = build_primary_combination(&dispatch, &args, &gf_name)?;
+    let primary_step = build_primary_combination(&dispatch, &args, &gf_obj.gf.name)?;
 
     // Wrap in :around methods (outermost → innermost)
     let chain = if dispatch.around.is_empty() {
@@ -109,17 +247,7 @@ fn build_primary_combination(
     // Innermost: the most general primary has no next. Bind an explicit
     // terminal so `call-next-method` there reports exhaustion instead of
     // leaking an outer `*next-method*` through the lexical env chain.
-    let mut chain: NativeFn = {
-        let gf_name = gf_name.to_string();
-        NativeFn::new(
-            "__no_next_method__",
-            move |_: &[Value], _: &dyn EvalEngine| -> Result<Value, EvalError> {
-                Err(EvalError::custom(format!(
-                    "no next method available: the most general primary of {gf_name} was already called"
-                )))
-            },
-        )
-    };
+    let mut chain = terminal(gf_name.to_string());
     // Wrap primaries from the most general to the most specific: each
     // invocation binds `*next-method*` to the rest of the chain.
     for m in primary.iter().rev() {
@@ -129,14 +257,11 @@ fn build_primary_combination(
         chain = NativeFn::new(
             "__primary_method__",
             move |_: &[Value], engine: &dyn EvalEngine| -> Result<Value, EvalError> {
-                let env = Gc::new(Env::new(Some(method.body.env.clone())));
-                env.set(
-                    "*next-method*".into(),
+                let body = bind_next(
+                    &method.body,
                     Value::NativeFunction(Arc::new(prev_chain.clone())),
                 );
-                let mut body = (*method.body).clone();
-                body.env = env;
-                crate::bytecode::call_value(Value::Function(Gc::new(body)), args.clone(), engine)
+                crate::bytecode::call_value(body, args.clone(), engine)
             },
         );
     }
@@ -183,14 +308,11 @@ fn build_around_wrappers(
         chain = NativeFn::new(
             "__around_method__",
             move |_: &[Value], engine: &dyn EvalEngine| -> Result<Value, EvalError> {
-                let env = Gc::new(Env::new(Some(method.body.env.clone())));
-                env.set(
-                    "*next-method*".into(),
+                let body = bind_next(
+                    &method.body,
                     Value::NativeFunction(Arc::new(prev_chain.clone())),
                 );
-                let mut body = (*method.body).clone();
-                body.env = env;
-                crate::bytecode::call_value(Value::Function(Gc::new(body)), args.clone(), engine)
+                crate::bytecode::call_value(body, args.clone(), engine)
             },
         );
     }

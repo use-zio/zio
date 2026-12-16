@@ -124,3 +124,59 @@
       (if (and (vector? c) (> (count c) 0))
         (recur (rest c) (call f acc (first c)))
         acc))))
+
+;; Build the next-method chain inside out. Each thunk keeps the arguments
+;; and the dispatch snapshot, even if a method suspends or calls next twice.
+;;
+;; ORDER: `methods` is the dispatch plan's order — most specific first
+;; (the GF plan sorts by CPL precedence). The chain therefore enters
+;; methods[0] first and reaches the least specific one last, each level's
+;; *next-method* being the thunk of the NEXT level. The LAST level's next
+;; is `next` — the terminal, whose refusal names the exhausted GF.
+;;
+;; CAPTURE: the chain thunk is built INSIDE the loop body, so each level's
+;; `body` binding is the level's OWN — a level's *next-method* never sees a
+;; sibling's body, and a method that suspends or calls next twice resumes
+;; against the same snapshot.
+;;
+;; VALUE: the chain returns whatever the entered method returns; the
+;; `args` spread is the ORIGINAL argument list, so every level sees the
+;; same arguments.
+(defun core--method-chain (methods next args bind)
+  (loop ((i (- (count methods) 1)) (inner next))
+    (if (< i 0)
+      inner
+      (let ((body (call bind (get methods i) inner)))
+        (recur (- i 1) (fn () (apply body args)))))))
+
+;; The standard method combination: :around → :before → :primary chain →
+;; :after.
+;;
+;; ORDER: `around` is outermost-first (the most specific around wraps the
+;; rest); `before` runs most-specific-first; the primary chain runs
+;; most-specific-first, each primary reaching the next through
+;; call-next-method; `after` runs least-specific-first. :before/:after run
+;; ONCE around the whole chain — a call-next-method inside the primary
+;; chain does not re-run them, and they are not cleanup guarantees (a
+;; non-local exit skips them).
+;;
+;; VALUE: the :before and :after methods' own return values are DISCARDED
+;; (they are qualifiers, not producers). The combination's value is the
+;; PRIMARY chain's value — the around method returns it, since the around
+;; method's own value is whatever its body returns.
+;;
+;; ERROR: a failing :before, primary or :after method propagates the
+;; error out of the combination; the methods after the failing one do not
+;; run. A failing :before skips the primary chain AND the :after methods.
+(defun core--combine-methods (around before primary after args bind terminal)
+  (let* ((run (core--method-chain primary terminal args bind))
+         (group (fn ()
+                  (loop ((i 0))
+                    (if (< i (count before))
+                      (do (apply (get before i) args) (recur (+ i 1)))))
+                  (let ((result (call run)))
+                    (loop ((i (- (count after) 1)))
+                      (if (>= i 0)
+                        (do (apply (get after i) args) (recur (- i 1)))))
+                    result))))
+    (call (core--method-chain around group args bind))))

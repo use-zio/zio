@@ -82,6 +82,25 @@
   (loop ((i 0))
     (if (= i (count items)) false
       (if (= (get items i) value) true (recur (+ i 1))))))
+;; A lambda-list keyword (`&rest`, `&optional`, `&key`) is a MARKER, not
+;; a binder: it never renames and never enters a scope. The Rust
+;; hygiene layer's introduce_param_table reads the same rule — without
+;; it a macro-generated `defun` lowers to a parameter table the
+;; compiler refuses ("unknown lambda-list keyword &rest__hyg_1").
+(defun zi--expand-marker? (node)
+  (and (= (get node :kind) :symbol)
+       (str-starts-with? (get node :value) "&")))
+;; A `(name initform)` pair slot — the shape under `&optional`/`&key`.
+(defun zi--expand-pair-slot? (node)
+  (and (= (get node :kind) :list) (= (count (get node :children)) 2)))
+;; The multi-branch parameter form (ADR-097 A1): the slot is a list
+;; whose first member is itself a table — a paren list, or the empty
+;; table `()` (which reads as nil).
+(defun zi--expand-branch-list? (node)
+  (and (= (get node :kind) :list)
+       (> (count (get node :children)) 0)
+       (let ((first (get (get node :children) 0)))
+         (or (= (get first :kind) :list) (= (get first :kind) :nil)))))
 
 (defun zi--expand-binding (bindings text last?)
   (loop ((i 0) (found nil))
@@ -162,10 +181,10 @@
       (let ((result (zi--expand-template (get items i) bindings literals names scope)))
         (recur (+ i 1) (get result 1) (vector-conj out (get result 0)))))))
 
-(defun zi--expand-binders (items pairs? bindings literals renames scope)
+(defun zi--expand-binders (items bindings literals renames scope)
   (loop ((i 0) (names renames) (inner scope) (out []))
     (if (= i (count items)) [out names inner]
-      (if (if pairs? (= (mod i 2) 0) true)
+      (if (= (mod i 2) 0)
         (let ((result (zi--expand-binder (get items i) bindings literals names inner)))
           (recur (+ i 1) (get result 1) (get result 2) (vector-conj out (get result 0))))
         (let ((result (zi--expand-template (get items i) bindings literals names inner)))
@@ -189,16 +208,18 @@
               (vector-conj out (put pair :children [(get b 0) (get v 0)]))))
           (let ((r (zi--expand-template pair bindings literals names inner)))
             (recur (+ i 1) (get r 1) inner (vector-conj out (get r 0)))))))))
-(defun zi--expand-binding-form (node index pairs? bindings literals renames scope leading)
+(defun zi--expand-binding-form (node index bindings literals renames scope leading)
   (let* ((items (get node :children))
          (binder (get items index))
          (result
            (cond
-             ((and pairs? (zi--expand-paired? binder))
+             ((zi--expand-paired? binder)
                (let ((r (zi--expand-pair-binders (get binder :children) bindings literals renames scope)))
                  [(put binder :children (get r 0)) (get r 1) (get r 2)]))
              ((or (= (get binder :kind) :vector) (= (get binder :kind) :list))
-               (let ((r (zi--expand-binders (get binder :children) pairs? bindings literals renames scope)))
+               ;; The flat `loop` section `[i 0 acc 0]`: even slots bind,
+               ;; odd slots are init expressions.
+               (let ((r (zi--expand-binders (get binder :children) bindings literals renames scope)))
                  [(put binder :children (get r 0)) (get r 1) (get r 2)]))
              (else
                (let ((r (zi--expand-template binder bindings literals renames scope)))
@@ -207,6 +228,101 @@
     [(put node :children
        (reduce #'vector-conj (vector-conj leading (get result 0)) (get body 0)))
      (get body 1)]))
+;; ── parameter tables (ADR-096 S3) ─────────────────────────────────
+;; A parameter table is NOT a binding section: a lambda-list marker
+;; (`&rest`, `&optional`, `&key`) is a MARKER, never a binder, and a
+;; `(name initform)` pair binds the name while the initform is code.
+;; The Rust hygiene layer reads the same rule (introduce_param_table);
+;; without it a macro-generated `defun` lowers to a table the compiler
+;; refuses ("unknown lambda-list keyword &rest__hyg_1").
+(defun zi--expand-param-slot (node bindings literals renames scope)
+  (cond
+    ((zi--expand-marker? node) [node renames scope])
+    ((zi--expand-pair-slot? node)
+      (let* ((xs (get node :children))
+             (b (zi--expand-binder (get xs 0) bindings literals renames scope))
+             (v (zi--expand-template (get xs 1) bindings literals (get b 1) (get b 2))))
+        [(put node :children [(get b 0) (get v 0)]) (get v 1) (get b 2)]))
+    (else (zi--expand-binder node bindings literals renames scope))))
+(defun zi--expand-param-table (table bindings literals renames scope)
+  (if (or (= (get table :kind) :vector) (= (get table :kind) :list))
+    (let ((r (loop ((i 0) (names renames) (inner scope) (out []))
+              (if (= i (count (get table :children))) [out names inner]
+                (let ((s (zi--expand-param-slot (get (get table :children) i)
+                                bindings literals names inner)))
+                  (recur (+ i 1) (get s 1) (get s 2)
+                    (vector-conj out (get s 0))))))))
+      [(put table :children (get r 0)) (get r 1) (get r 2)])
+    (let ((r (zi--expand-template table bindings literals renames scope)))
+      [(get r 0) (get r 1) scope])))
+;; One `(params body…)` branch (ADR-097 A1): the table binds inside
+;; the branch only, so two branches may bind the same name.
+(defun zi--expand-branch (branch bindings literals renames outer)
+  (if (= (get branch :kind) :list)
+    (let* ((parts (get branch :children)))
+      (if (> (count parts) 0)
+        (let* ((t (zi--expand-param-table (get parts 0) bindings literals renames outer))
+               (body (zi--expand-template-items parts 1 bindings literals (get t 1) (get t 2))))
+          [(put branch :children (reduce #'vector-conj [(get t 0)] (get body 0)))
+           (get body 1)])
+        (let ((r (zi--expand-template branch bindings literals renames outer)))
+          [(get r 0) (get r 1)])))
+    (let ((r (zi--expand-template branch bindings literals renames outer)))
+      [(get r 0) (get r 1)])))
+;; The multi-branch form: the params slot and every following sibling
+;; are branches.
+(defun zi--expand-branches (items start bindings literals renames scope)
+  (loop ((i start) (names renames) (out []))
+    (if (= i (count items)) [out names]
+      (let ((r (zi--expand-branch (get items i) bindings literals names scope)))
+        (recur (+ i 1) (get r 1) (vector-conj out (get r 0)))))))
+;; A `fn`/`defun` form: either a single parameter table or the
+;; multi-branch form.
+(defun zi--expand-function-form (node index leading bindings literals renames scope)
+  (let* ((items (get node :children)))
+    (if (zi--expand-branch-list? (get items index))
+      (let ((b (zi--expand-branches items index bindings literals renames scope)))
+        [(put node :children (reduce #'vector-conj leading (get b 0))) (get b 1)])
+      (let* ((t (zi--expand-param-table (get items index) bindings literals renames scope))
+             (body (zi--expand-template-items items (+ index 1) bindings literals
+                        (get t 1) (get t 2))))
+        [(put node :children
+           (reduce #'vector-conj (vector-conj leading (get t 0)) (get body 0)))
+         (get body 1)]))))
+;; The flet/labels spec names join the scope — every spec body for
+;; `labels`, every spec body after the specs for `flet` (CL isolation).
+(defun zi--expand-spec-names (specs bindings literals renames scope)
+  (loop ((i 0) (names renames) (inner scope))
+    (if (or (= (get specs :kind) :list) (= (get specs :kind) :vector))
+      (if (= i (count (get specs :children))) [names inner]
+        (let* ((spec (get (get specs :children) i))
+               (parts (if (= (get spec :kind) :list) (get spec :children) [])))
+          (if (= (count parts) 0)
+            (recur (+ i 1) names inner)
+            (let ((r (zi--expand-binder (get parts 0) bindings literals names inner)))
+              (recur (+ i 1) (get r 1) (get r 2))))))
+      [names scope])))
+;; One `(name params-or-branches body…)` flet/labels spec.
+(defun zi--expand-local-fn-spec (spec bindings literals renames outer)
+  (if (= (get spec :kind) :list)
+    (let* ((parts (get spec :children)))
+      (if (< (count parts) 2)
+        (let ((r (zi--expand-template spec bindings literals renames outer)))
+          [(get r 0) (get r 1)])
+        (let* ((r0 (zi--expand-binder (get parts 0) bindings literals renames outer))
+               (inner (get r0 2))
+               (rest
+                 (if (zi--expand-branch-list? (get parts 1))
+                   (zi--expand-branches parts 1 bindings literals (get r0 1) inner)
+                   (let* ((t (zi--expand-param-table (get parts 1) bindings literals
+                                  (get r0 1) inner))
+                          (body (zi--expand-template-items parts 2 bindings literals
+                                     (get t 1) (get t 2))))
+                     [(reduce #'vector-conj [(get t 0)] (get body 0)) (get body 1)]))))
+          [(put spec :children (reduce #'vector-conj [(get r0 0)] (get rest 0)))
+           (get rest 1)])))
+    (let ((r (zi--expand-template spec bindings literals renames outer)))
+      [(get r 0) (get r 1)])))
 
 (defun zi--expand-template-repeat (pattern bindings literals renames)
   (if (= (get pattern :kind) :symbol)
@@ -232,16 +348,50 @@
               (if (= (get head :kind) :symbol) (get head :value) nil))))
     (cond
       ((and (>= (count items) 2) (zi--expand-member? ["let" "let*" "loop"] op))
-        (zi--expand-binding-form node 1 true bindings literals renames scope [head]))
+        (zi--expand-binding-form node 1 bindings literals renames scope [head]))
       ((and (>= (count items) 2) (zi--expand-member? ["def" "defmacro"] op))
         (let* ((r (zi--expand-binder (get items 1) bindings literals renames scope))
                (body (zi--expand-template-items items 2 bindings literals (get r 1) scope)))
           [(put node :children (reduce #'vector-conj [head (get r 0)] (get body 0))) (get body 1)]))
       ((and (>= (count items) 3) (= op "defun"))
         (let ((r (zi--expand-binder (get items 1) bindings literals renames scope)))
-          (zi--expand-binding-form node 2 false bindings literals (get r 1) (get r 2) [head (get r 0)])))
+          (zi--expand-function-form node 2 [head (get r 0)] bindings literals
+            (get r 1) (get r 2))))
       ((and (>= (count items) 2) (= op "fn"))
-        (zi--expand-binding-form node 1 false bindings literals renames scope [head]))
+        (zi--expand-function-form node 1 [head] bindings literals renames scope))
+      ((and (>= (count items) 2) (zi--expand-member? ["flet" "labels"] op))
+        ;; ADR-097 A3: the spec names join the scope — `labels` before
+        ;; the bodies (mutual recursion), `flet` after them (CL
+        ;; isolation). Each spec's own parameter table is scoped to its
+        ;; body.
+        (let* ((specs (get items 1))
+               (introduced
+                 (if (= op "labels")
+                   (zi--expand-spec-names specs bindings literals renames scope)
+                   [renames scope]))
+               (names (get introduced 0))
+               (inner (get introduced 1))
+               (expanded
+                 (if (or (= (get specs :kind) :list) (= (get specs :kind) :vector))
+                   (loop ((i 0) (ns names) (acc []))
+                     (if (= i (count (get specs :children))) [acc ns]
+                       (let ((r (zi--expand-local-fn-spec (get (get specs :children) i)
+                                       bindings literals ns inner)))
+                         (recur (+ i 1) (get r 1) (vector-conj acc (get r 0))))))
+                   [nil names]))
+               (specs-out (get expanded 0))
+               (names (get expanded 1))
+               ;; `flet` isolates: the spec names become visible to the
+               ;; form's BODY only after the spec bodies are expanded.
+               (body-names
+                 (if (= op "flet")
+                   (get (zi--expand-spec-names specs bindings literals names scope) 0)
+                   names))
+               (body
+                 (zi--expand-template-items items 2 bindings literals body-names inner)))
+          [(put node :children (reduce #'vector-conj [head
+             (put specs :children specs-out)] (get body 0)))
+           (get body 1)]))
       (else
         (loop ((i 0) (names renames) (out []))
           (if (>= i (count items)) [(put node :children out) names]
@@ -493,6 +643,67 @@
                        (let ((r (zi--hyg-resolve pair rens inner)))
                          (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))))
     [(put pairs-node :children (get step 0)) (get step 1) inner]))
+;; ── parameter tables (ADR-096 S3 / ADR-097 A1) ─────────────────────
+;; A lambda-list marker (`&rest`, `&optional`, `&key`) is a MARKER: it
+;; never renames and never enters a scope. A `(name initform)` pair
+;; binds the name while the initform is code. The Rust hygiene layer
+;; reads the same rule (introduce_param_table) — without it a
+;; hygienic macro that generates a `defun` with a rest parameter
+;; lowers to a table the compiler refuses ("unknown lambda-list
+;; keyword &rest__hyg_1").
+(defun zi--hyg-param-slot (node renames scope)
+  (cond
+    ((zi--expand-marker? node) [node renames scope])
+    ((zi--expand-pair-slot? node)
+      (let* ((xs (get node :children))
+             (b (zi--hyg-introduce (get xs 0) renames scope))
+             (v (zi--hyg-resolve (get xs 1) (get b 1) (get b 2))))
+        [(put node :children [(get b 0) (get v 0)]) (get v 1) (get b 2)]))
+    (else (zi--hyg-introduce node renames scope))))
+(defun zi--hyg-resolve-param-table (table renames scope)
+  (if (or (= (get table :kind) :vector) (= (get table :kind) :list))
+    (let* ((children (get table :children))
+           (inner (vector-conj scope {}))
+           (step (loop ((i 0) (out []) (rens renames))
+                   (if (>= i (count children)) [out rens]
+                     (let ((r (zi--hyg-param-slot (get children i) rens inner)))
+                       (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))
+      [(put table :children (get step 0)) (get step 1) inner])
+    (let ((r (zi--hyg-resolve table renames scope)))
+      [(get r 0) (get r 1) scope])))
+;; One `(params body…)` branch: the table binds inside the branch only.
+(defun zi--hyg-resolve-branch (branch renames scope)
+  (if (= (get branch :kind) :list)
+    (let* ((parts (get branch :children)))
+      (if (> (count parts) 0)
+        (let* ((t (zi--hyg-resolve-param-table (get parts 0) renames scope))
+               (body (zi--hyg-resolve-items (zi--hyg-tail parts 1) (get t 1) (get t 2))))
+          [(put branch :children (reduce #'vector-conj [(get t 0)] (get body 0)))
+           (get body 1)])
+        (let ((r (zi--hyg-resolve branch renames scope)))
+          [(get r 0) (get r 1)])))
+    (let ((r (zi--hyg-resolve branch renames scope)))
+      [(get r 0) (get r 1)])))
+;; The multi-branch form: the params slot and every following sibling
+;; are branches.
+(defun zi--hyg-resolve-branches (items start renames scope)
+  (loop ((i start) (rens renames) (out []))
+    (if (= i (count items)) [out rens]
+      (let ((r (zi--hyg-resolve-branch (get items i) rens scope)))
+        (recur (+ i 1) (get r 1) (vector-conj out (get r 0)))))))
+;; A `fn`/`defun` form: either a single parameter table or the
+;; multi-branch form.
+(defun zi--hyg-resolve-function-form (node index leading renames scope)
+  (let* ((children (get node :children)))
+    (if (zi--expand-branch-list? (get children index))
+      (let ((b (zi--hyg-resolve-branches children index renames scope)))
+        [(put node :children (reduce #'vector-conj leading (get b 0))) (get b 1)])
+      (let* ((t (zi--hyg-resolve-param-table (get children index) renames scope))
+             (body (zi--hyg-resolve-items (zi--hyg-tail children (+ index 1))
+                        (get t 1) (get t 2))))
+        [(put node :children
+           (reduce #'vector-conj (vector-conj leading (get t 0)) (get body 0)))
+         (get body 1)]))))
 
 ;; Resolve a sequence of sibling nodes; returns [nodes renames].
 (defun zi--hyg-resolve-items (items renames scope)
@@ -543,20 +754,17 @@
                          (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
                          (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
                     [(put node :children new-children) (get body 1)])))
-              ;; (fn (p1 p2 …) body…) — params bind for the form.
+              ;; (fn (p1 p2 …) body…) — params bind for the form; a
+              ;; multi-branch slot gives each branch its own table.
               ((and op (= op "fn") (>= (count children) 2))
-                (let* ((r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope false))
-                       (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
-                       (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
-                  [(put node :children new-children) (get body 1)]))
+                (zi--hyg-resolve-function-form node 1 [(get children 0)] renames scope))
               ;; (defun name (params…) body…) — name and params bind for
               ;; the form.
               ((and op (= op "defun") (>= (count children) 3))
                 (let* ((r0 (zi--hyg-introduce (get children 1) renames (vector-conj scope {})))
-                       (r1 (zi--hyg-resolve-binder-vector (get children 2) (get r0 1) (get r0 2) false))
-                       (body (zi--hyg-resolve-items (zi--hyg-tail children 3) (get r1 1) (get r0 2)))
-                       (new-children (reduce #'vector-conj [(get children 0) (get r0 0) (get r1 0)] (get body 0))))
-                  [(put node :children new-children) (get body 1)]))
+                       (r1 (zi--hyg-resolve-function-form node 2
+                              [(get children 0) (get r0 0)] (get r0 1) (get r0 2))))
+                  [(get r1 0) (get r1 1)]))
               ;; (def/defmacro/defsyntax name value...) — the defined
               ;; name is NOT visible to its own value expression.
               ((and op (or (= op "def") (= op "defmacro") (= op "defsyntax")) (>= (count children) 2))

@@ -11,7 +11,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use zio_core::hostio::ScopedFsHost;
-use zio_core::io::{AsyncFsHost, HostOpenOutcome, IoHost, OpenMode, StdIoHost};
+use zio_core::io::{
+    AsyncFsHost, HostFsOp, HostFsOpOutcome, HostOpenOutcome, IoHost, OpenMode, StdIoHost,
+};
 use zio_host::disk::{DiskConfig, DiskQueue};
 
 /// Count requests that reach the authorized filesystem host.
@@ -152,7 +154,7 @@ fn queue_refuses_registration_when_bounded_and_reports_it_typed() {
         DiskConfig {
             workers: 1,
             queue_depth: 1,
-            open_timeout: None,
+            timeout: None,
         },
     )
     .expect("queue");
@@ -270,7 +272,7 @@ fn queue_expiry_closes_the_abandoned_stream_without_publishing_it() {
         DiskConfig {
             workers: 1,
             queue_depth: 4,
-            open_timeout: Some(Duration::from_millis(30)),
+            timeout: Some(Duration::from_millis(30)),
         },
     )
     .expect("queue");
@@ -450,7 +452,7 @@ fn queue_keeps_a_request_booked_until_its_completion_is_consumed() {
         DiskConfig {
             workers: 1,
             queue_depth: 4,
-            open_timeout: None,
+            timeout: None,
         },
     )
     .expect("queue");
@@ -504,7 +506,7 @@ fn queue_discards_a_reconciled_completion_and_closes_its_descriptor() {
         DiskConfig {
             workers: 1,
             queue_depth: 4,
-            open_timeout: None,
+            timeout: None,
         },
     )
     .expect("queue");
@@ -551,7 +553,7 @@ fn queue_settles_every_accepted_request_when_the_pool_shuts_down() {
         DiskConfig {
             workers: 1,
             queue_depth: 4,
-            open_timeout: None,
+            timeout: None,
         },
     )
     .expect("queue");
@@ -617,5 +619,471 @@ fn queue_settles_every_accepted_request_when_the_pool_shuts_down() {
     for stream in host.streams() {
         assert!(stream.is_closed(), "no descriptor may leak past a teardown");
     }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+// ── The NON-open FS lane ────────────────────────────────────────────
+//
+// The path operations and the file stream's read/write ride the SAME
+// bounded pool as the open. These tests pin the lane's own contract:
+//
+// - the path operations go through the SAME authorized host the
+//   synchronous bridge calls — the capability check only moved threads;
+// - the read/write carry an ALREADY-AUTHORIZED stream handle, and the
+//   bytes really move;
+// - a request that was ABANDONED while it still sat in the queue never
+//   reaches the host: a queued mutation must not happen at all;
+// - an unrelated op is never disturbed by the lane.
+
+/// A host that records every FS-op call it serves, so a test can prove
+/// which operations reached the authorized boundary.
+struct RecordingHost {
+    inner: Arc<dyn IoHost>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl RecordingHost {
+    fn new(inner: Arc<dyn IoHost>) -> Arc<Self> {
+        Arc::new(RecordingHost {
+            inner,
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn record(&self, call: &str) {
+        self.calls.lock().unwrap().push(call.to_string());
+    }
+}
+
+impl IoHost for RecordingHost {
+    fn print(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.print(msg)
+    }
+    fn println(&self, msg: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.println(msg)
+    }
+    fn read_line(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_line()
+    }
+    fn current_dir(&self) -> Result<String, zio_core::error::EvalError> {
+        self.inner.current_dir()
+    }
+    fn read_file(&self, path: &str) -> Result<String, zio_core::error::EvalError> {
+        self.inner.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &str) -> Result<(), zio_core::error::EvalError> {
+        self.inner.write_file(path, data)
+    }
+    fn file_exists(&self, path: &str) -> Result<bool, zio_core::error::EvalError> {
+        self.inner.file_exists(path)
+    }
+    fn open_file(
+        &self,
+        path: &str,
+        mode: OpenMode,
+    ) -> Result<Arc<dyn zio_core::io::HostStream>, zio_core::error::EvalError> {
+        self.record(&format!("open {path}"));
+        self.inner.open_file(path, mode)
+    }
+    fn stat_path(&self, path: &str) -> Result<zio_core::io::EntryMeta, zio_core::error::EvalError> {
+        self.record(&format!("stat {path}"));
+        self.inner.stat_path(path)
+    }
+    fn list_dir(&self, path: &str) -> Result<Vec<String>, zio_core::error::EvalError> {
+        self.record(&format!("list {path}"));
+        self.inner.list_dir(path)
+    }
+    fn make_dir(&self, path: &str, recursive: bool) -> Result<(), zio_core::error::EvalError> {
+        self.record(&format!("mkdir {path}"));
+        self.inner.make_dir(path, recursive)
+    }
+    fn remove_path(&self, path: &str, recursive: bool) -> Result<(), zio_core::error::EvalError> {
+        self.record(&format!("remove {path}"));
+        self.inner.remove_path(path, recursive)
+    }
+    fn rename_path(&self, from: &str, to: &str) -> Result<(), zio_core::error::EvalError> {
+        self.record(&format!("rename {from} -> {to}"));
+        self.inner.rename_path(from, to)
+    }
+}
+
+/// The path operations ride the same queue and reach the SAME
+/// authorized host: the capability check only moved threads.
+#[test]
+fn queue_serves_the_path_operations_through_the_authorized_boundary() {
+    let root = temp_root("fs-ops");
+    std::fs::write(root.join("a.txt"), b"payload").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let host = RecordingHost::new(files);
+    let queue = DiskQueue::new(host.clone(), DiskConfig::default()).expect("queue");
+
+    queue
+        .submit_op(
+            1,
+            1,
+            HostFsOp::Stat {
+                path: "a.txt".into(),
+            },
+        )
+        .expect("submit stat");
+    queue
+        .submit_op(
+            1,
+            2,
+            HostFsOp::Exists {
+                path: "a.txt".into(),
+            },
+        )
+        .expect("submit exists");
+    queue
+        .submit_op(
+            1,
+            3,
+            HostFsOp::Exists {
+                path: "gone.txt".into(),
+            },
+        )
+        .expect("submit missing exists");
+    queue
+        .submit_op(
+            1,
+            4,
+            HostFsOp::MakeDir {
+                path: "sub".into(),
+                recursive: true,
+            },
+        )
+        .expect("submit mkdir");
+    queue
+        .submit_op(1, 5, HostFsOp::ListDir { path: ".".into() })
+        .expect("submit list");
+    queue.wait(1, Duration::from_secs(5));
+
+    let mut completions = Vec::new();
+    while completions.len() < 5 {
+        queue.wait(1, Duration::from_secs(5));
+        let batch = queue.poll_ops(1);
+        assert!(!batch.is_empty(), "timed out with FS ops still pending");
+        completions.extend(batch);
+    }
+    assert_eq!(completions.len(), 5, "every FS op completed");
+    let mut by_request: std::collections::HashMap<u64, HostFsOpOutcome> =
+        completions.into_iter().collect();
+    match by_request.remove(&1).expect("stat") {
+        HostFsOpOutcome::Stat(meta) => {
+            assert_eq!(meta.size, 7, "the stat reports the real size");
+        }
+        other => panic!("the stat must report metadata, got {other:?}"),
+    }
+    assert!(
+        matches!(by_request.remove(&2), Some(HostFsOpOutcome::Exists(true))),
+        "an existing path answers true"
+    );
+    assert!(
+        matches!(by_request.remove(&3), Some(HostFsOpOutcome::Exists(false))),
+        "a missing path answers false, not a refusal"
+    );
+    assert!(
+        matches!(by_request.remove(&4), Some(HostFsOpOutcome::Done)),
+        "the mkdir succeeded"
+    );
+    match by_request.remove(&5).expect("list") {
+        HostFsOpOutcome::ListDir(names) => {
+            assert!(names.contains(&"a.txt".to_string()), "the listing is real");
+        }
+        other => panic!("the list must report names, got {other:?}"),
+    }
+    assert!(!queue.has_pending(1), "the consumed requests are settled");
+    // The operations really reached the authorized host.
+    let calls = host.calls();
+    assert!(calls.iter().any(|call| call == "stat a.txt"));
+    assert!(calls.iter().any(|call| call == "mkdir sub"));
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A path operation the host refuses crosses the thread as a TYPED
+/// class — the same class the synchronous bridge raises.
+#[test]
+fn queue_reports_a_refused_path_operation_typed() {
+    let root = temp_root("fs-refusal");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let queue = DiskQueue::new(files, DiskConfig::default()).expect("queue");
+    queue
+        .submit_op(
+            1,
+            1,
+            HostFsOp::Stat {
+                path: "missing.txt".into(),
+            },
+        )
+        .expect("submit");
+    queue.wait(1, Duration::from_secs(5));
+    let completions = queue.poll_ops(1);
+    assert_eq!(completions.len(), 1);
+    match &completions[0].1 {
+        HostFsOpOutcome::Failed { class, message } => {
+            assert_eq!(*class, "artifact-unavailable", "the refusal is typed");
+            assert!(!message.is_empty(), "the refusal carries its detail");
+        }
+        other => panic!("a missing path must refuse, got {other:?}"),
+    }
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The read/write carry an ALREADY-AUTHORIZED stream handle: the bytes
+/// really move, and the handle is the capability.
+#[test]
+fn queue_moves_bytes_through_the_authorized_stream_handle() {
+    let root = temp_root("fs-stream");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let queue = DiskQueue::new(files, DiskConfig::default()).expect("queue");
+    let stream = queue_host_stream(&root);
+
+    queue
+        .submit_op(
+            1,
+            1,
+            HostFsOp::Write {
+                stream: stream.clone(),
+                bytes: b"hello".to_vec(),
+                timeout: None,
+            },
+        )
+        .expect("submit write");
+    queue.wait(1, Duration::from_secs(5));
+    let completions = queue.poll_ops(1);
+    assert_eq!(completions.len(), 1);
+    match &completions[0].1 {
+        HostFsOpOutcome::Write(written) => assert_eq!(*written, 5),
+        other => panic!("the write must report its count, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(root.join("s.txt")).expect("written bytes"),
+        b"hello"
+    );
+
+    // The same handle reads the bytes back — rewind to the start first.
+    stream
+        .seek(zio_core::io::StreamPos::Start(0))
+        .expect("rewind before read");
+    queue
+        .submit_op(
+            1,
+            2,
+            HostFsOp::Read {
+                stream: stream.clone(),
+                max_bytes: 16,
+                timeout: None,
+            },
+        )
+        .expect("submit read");
+    queue.wait(1, Duration::from_secs(5));
+    let completions = queue.poll_ops(1);
+    assert_eq!(completions.len(), 1);
+    match &completions[0].1 {
+        HostFsOpOutcome::Read(bytes) => assert_eq!(bytes, b"hello"),
+        other => panic!("the read must report its bytes, got {other:?}"),
+    }
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A real authorized stream over the temp root, opened through the same
+/// authority the pool's worker uses.
+fn queue_host_stream(root: &std::path::Path) -> Arc<dyn zio_core::io::HostStream> {
+    let files = zio_host::authority_file_host(root).expect("authority host");
+    files
+        .open_file("s.txt", OpenMode::ReadWrite)
+        .expect("open the stream")
+}
+
+/// The lane's cancellation contract: a request ABANDONED while it still
+/// sat in the queue never reaches the host. A queued mutation must not
+/// happen at all — the cancellation promised it would not.
+#[test]
+fn queue_drops_a_cancelled_queued_mutation_before_it_reaches_the_host() {
+    let root = temp_root("fs-cancel");
+    std::fs::write(root.join("target.txt"), b"original").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let gate = Arc::new(Gate::default());
+    // The FIRST request holds the single worker at the gate; the second
+    // — the mutation under test — stays buffered in the channel.
+    let host = GatedHost::new(files, Arc::clone(&gate));
+    let queue = DiskQueue::new(
+        host.clone(),
+        DiskConfig {
+            workers: 1,
+            queue_depth: 4,
+            timeout: None,
+        },
+    )
+    .expect("queue");
+
+    queue
+        .submit_open(1, 1, "target.txt", OpenMode::Read)
+        .expect("submit the gating open");
+    queue
+        .submit_op(
+            1,
+            2,
+            HostFsOp::Remove {
+                path: "target.txt".into(),
+                recursive: false,
+            },
+        )
+        .expect("submit the queued mutation");
+
+    // The queued mutation is cancelled: the VM thread stops owning it.
+    // The live open keeps its booking, so the owner still has work.
+    queue.reconcile(1, &[1]);
+    assert!(queue.has_pending(1), "the live open is still outstanding");
+
+    // Let the worker through: it takes the queued mutation next and MUST
+    // find it unclaimed — the file must survive untouched.
+    gate.release();
+    queue.wait(1, Duration::from_secs(5));
+    let completions = queue.poll_ops(1);
+    assert!(
+        completions.is_empty(),
+        "a cancelled request never publishes a completion"
+    );
+    let opens = queue.poll(1);
+    assert_eq!(opens.len(), 1, "the live open still completes");
+    assert!(
+        !queue.has_pending(1),
+        "after consuming the live open nothing is outstanding"
+    );
+    assert!(
+        root.join("target.txt").exists(),
+        "a cancelled queued removal never reaches the filesystem"
+    );
+    assert_eq!(
+        std::fs::read(root.join("target.txt")).expect("the file survives"),
+        b"original"
+    );
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// An EXPIRED request that still sits in the queue never reaches the
+/// host either — the deadline is the same promise the reconciliation
+/// makes.
+#[test]
+fn queue_drops_an_expired_queued_mutation_before_it_reaches_the_host() {
+    let root = temp_root("fs-expiry");
+    std::fs::write(root.join("target.txt"), b"original").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let gate = Arc::new(Gate::default());
+    let host = GatedHost::new(files, Arc::clone(&gate));
+    let queue = DiskQueue::new(
+        host.clone(),
+        DiskConfig {
+            workers: 1,
+            queue_depth: 4,
+            timeout: Some(Duration::from_millis(30)),
+        },
+    )
+    .expect("queue");
+
+    queue
+        .submit_open(1, 1, "target.txt", OpenMode::Read)
+        .expect("submit the gating open");
+    queue
+        .submit_op(
+            1,
+            2,
+            HostFsOp::Remove {
+                path: "target.txt".into(),
+                recursive: false,
+            },
+        )
+        .expect("submit the queued mutation");
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        queue.poll_expired(1).len(),
+        2,
+        "both requests passed their deadline"
+    );
+
+    gate.release();
+    queue.wait(1, Duration::from_secs(5));
+    assert!(
+        root.join("target.txt").exists(),
+        "an expired queued removal never reaches the filesystem"
+    );
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The two lanes are independent: a completion of one is never taken by
+/// the other, and each is CONSUMED exactly once.
+#[test]
+fn queue_keeps_the_open_lane_and_the_fs_lane_apart() {
+    let root = temp_root("fs-lanes");
+    std::fs::write(root.join("a.txt"), b"payload").expect("seed file");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let queue = DiskQueue::new(files, DiskConfig::default()).expect("queue");
+    queue
+        .submit_open(1, 1, "a.txt", OpenMode::Read)
+        .expect("submit open");
+    queue
+        .submit_op(
+            1,
+            2,
+            HostFsOp::Exists {
+                path: "a.txt".into(),
+            },
+        )
+        .expect("submit exists");
+    queue.wait(1, Duration::from_secs(5));
+
+    // The open lane yields ONLY the open; the FS lane yields ONLY the FS
+    // op. A mixed poll would deliver an op under the wrong identity.
+    let opens = queue.poll(1);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].0, 1);
+    let ops = queue.poll_ops(1);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].0, 2);
+    assert!(queue.poll(1).is_empty(), "a completion is consumed once");
+    assert!(
+        queue.poll_ops(1).is_empty(),
+        "a completion is consumed once"
+    );
+    queue.shutdown();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A teardown settles the FS-op lane too: a request the pool ACCEPTED
+/// gets a terminal refusal, so the VM thread never waits forever.
+#[test]
+fn queue_settles_the_fs_lane_when_the_pool_shuts_down() {
+    let root = temp_root("fs-shutdown");
+    let files = zio_host::authority_file_host(&root).expect("authority host");
+    let queue = DiskQueue::new(files, DiskConfig::default()).expect("queue");
+    queue
+        .submit_op(
+            1,
+            1,
+            HostFsOp::Stat {
+                path: "a.txt".into(),
+            },
+        )
+        .expect("submit");
+    queue.shutdown();
+    let completions = queue.poll_ops(1);
+    assert_eq!(completions.len(), 1, "the accepted request is settled");
+    match &completions[0].1 {
+        HostFsOpOutcome::Failed { class, .. } => assert_eq!(
+            *class, "backend-failed",
+            "a settled request is refused, typed"
+        ),
+        other => panic!("a request the pool closed must not deliver, got {other:?}"),
+    }
+    assert!(!queue.has_pending(1));
     std::fs::remove_dir_all(&root).ok();
 }

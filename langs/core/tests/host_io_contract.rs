@@ -391,6 +391,7 @@ fn bundled_io_uses_the_loaded_module_without_filesystem_module_roots() {
                 .into(),
         },
         modules: [("zio/io".into(), ZIO_IO_SOURCE.to_string())].into(),
+        packages: None,
         build: None,
     };
     let host = Arc::new(BufferIoHost::new());

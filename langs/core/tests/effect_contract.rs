@@ -1787,3 +1787,79 @@ fn nested_shallow_once_chain_declines_at_the_innermost_level() {
          List([Symbol(\"only\"), List([Keyword(\"finished\"), Keyword(\"end\")], None)], None)])"
     );
 }
+
+// ── 18. remaining indirect perform surfaces (TASK-8) ──────────────────────
+
+/// ADR-088 §5.1: an exit hook runs as an ordinary frame of the same VM
+/// loop, so a `perform` inside `dynamic-wind`'s `after` thunk reaches the
+/// enclosing prompt's clause. A RESUMED clause transfers back at the
+/// perform point in the hook: the hook's remaining forms run and the
+/// body's delivered value is preserved. Covers the normal exit and the
+/// error-unwind path (the hook resumes, then the original error still
+/// surfaces to the enclosing catch).
+#[test]
+fn perform_inside_a_wind_after_hook_resumes_and_keeps_the_body_delivery() {
+    let normal = vm_value(
+        "(do
+           (def log (make-cell []))
+           (def note (fn (x) (cell-set! log (conj (cell-get log) x)) nil))
+           (def out
+             (handle
+               (dynamic-wind
+                 (fn () (call note :before))
+                 (fn () (do (call note :body) :body-value))
+                 (fn () (do (call note :after-enter)
+                            (perform 'cleanup 1)
+                            (call note :after-exit))))
+               ('cleanup (x) (do (call note :clause) (resume (+ x 10))))))
+           [(cell-get log) out])",
+    );
+    assert_eq!(
+        format!("{normal:?}"),
+        "Vector([Vector([Keyword(\"before\"), Keyword(\"body\"), Keyword(\"after-enter\"), \
+         Keyword(\"clause\"), Keyword(\"after-exit\")]), Keyword(\"body-value\")])"
+    );
+
+    let unwind = vm_value(
+        "(do
+           (def log (make-cell []))
+           (def note (fn (x) (cell-set! log (conj (cell-get log) x)) nil))
+           (def out
+             (try
+               (handle
+                 (dynamic-wind
+                   (fn () (call note :before))
+                   (fn () (do (call note :body) (error 'boom)))
+                   (fn () (do (call note :after-enter)
+                              (perform 'cleanup 1)
+                              (call note :after-exit))))
+                 ('cleanup (x) (do (call note :clause) (resume (+ x 10)))))
+               (catch any e (do (call note :caught) :caught))))
+           [(cell-get log) out])",
+    );
+    assert_eq!(
+        format!("{unwind:?}"),
+        "Vector([Vector([Keyword(\"before\"), Keyword(\"body\"), Keyword(\"after-enter\"), \
+         Keyword(\"clause\"), Keyword(\"after-exit\"), Keyword(\"caught\")]), \
+         Keyword(\"caught\")])"
+    );
+}
+
+/// ADR-043 S1 boundary: a native Rust callback face (here `sort`'s
+/// comparator) runs in a nested call loop whose frame chain cannot reach
+/// the enclosing handle exit, so a `perform` raised inside it is the
+/// typed S1 refusal. The compiled HOFs (map/reduce/filter) were lifted
+/// to Zio (S6b); `sort` and the other native callback faces keep this
+/// documented boundary.
+#[test]
+fn perform_inside_a_native_callback_face_is_the_typed_s1_boundary() {
+    let error = vm_eval(
+        "sort-callback",
+        "(handle (sort (fn (a b) (perform 'cmp 1)) [3 1 2]) ('cmp (x) :never))",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("cannot reach its handle exit"),
+        "a native callback's perform must be the typed S1 refusal: {error}"
+    );
+}

@@ -219,6 +219,11 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(export names...) — 只在模块头声明导出面（ADR-098），默认私有，只导出自有绑定；也接受列表/向量形状 (export [a b])。",
     },
     SpecialFormInfo {
+        name: "reexport",
+        signature: "[path [name ...]]",
+        doc: "(reexport [path [name ...]]) — 只在模块头声明再导出（R-MOD-13／ADR-098）：转发依赖模块的导出或其中指定名字；出现在模块体或表达式里是类型化 `invalid-form` 拒绝。",
+    },
+    SpecialFormInfo {
         name: "defclass",
         signature: "name superclass? slots",
         doc: "(defclass name superclass? slots) — 定义 ZOS 类：superclass 是符号、nil 或父类列表；slots 形如 ((slot :initarg k :accessor acc)...)；类经 C3 线性化并以类实例形式绑定到 name。",

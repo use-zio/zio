@@ -133,6 +133,8 @@ mod literal_surface_contract;
 mod local_syntax_contract;
 #[path = "macro_hygiene_contract.rs"]
 mod macro_hygiene_contract;
+#[path = "macro_param_table_contract.rs"]
+mod macro_param_table_contract;
 #[path = "meta_condition_contract.rs"]
 mod meta_condition_contract;
 #[path = "meta_interpreter_contract.rs"]

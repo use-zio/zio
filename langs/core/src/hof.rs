@@ -38,7 +38,13 @@ pub fn install(ctx: &EvalContext) -> Result<(), EvalError> {
     // (FIX-LIB-2).
     artifact.source = None;
     crate::vm::frontend::run_artifact_in(ctx, &artifact, &base)?;
-    for name in ["map", "reduce", "mapcar"] {
+    for name in [
+        "map",
+        "reduce",
+        "mapcar",
+        "core--method-chain",
+        "core--combine-methods",
+    ] {
         if !matches!(base.get_fn(name), Some(Value::Function(f)) if f.compiled.is_some()) {
             return Err(EvalError::custom(format!(
                 "hof artifact did not install a compiled {name}"

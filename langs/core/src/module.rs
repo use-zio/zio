@@ -1085,37 +1085,27 @@ pub enum ReferSpec {
     Names(Vec<String>),
 }
 impl RequireSpec {
-    /// The ONE selection function (R-MOD-13 / ADR-087 D4.3): the names
-    /// this spec actually lands from a module exporting `exports` —
-    /// `:refer` names or `:refer :all` exports, minus `:exclude`, each
-    /// mapped through `:rename` to its landing spelling. The runtime
-    /// install (install_require_spec) and the compile-time import
-    /// claims (compiler/import-macros) both consume this, so the two
-    /// faces cannot drift on what "landed" means.
-    pub fn landing_names(&self, exports: &[String]) -> Vec<String> {
-        let selected: Vec<String> = match &self.refer {
-            None => Vec::new(),
-            Some(ReferSpec::Names(names)) => names
-                .iter()
-                .filter(|name| !self.exclude.contains(name))
-                .cloned()
-                .collect(),
-            Some(ReferSpec::All) => exports
-                .iter()
-                .filter(|name| !self.exclude.contains(name))
-                .cloned()
-                .collect(),
+    /// Both the compiler and the installer read the source slot and bind the target.
+    pub fn landing_names<'a>(
+        &'a self,
+        exports: &'a [String],
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let names: &[String] = match &self.refer {
+            None => &[],
+            Some(ReferSpec::Names(names)) => names,
+            Some(ReferSpec::All) => exports,
         };
-        selected
-            .into_iter()
+        names
+            .iter()
+            .filter(|name| !self.exclude.contains(name))
             .map(|source| {
-                self.rename
+                let target = self
+                    .rename
                     .iter()
-                    .find(|(from, _)| from.as_str() == source)
-                    .map(|(_, to)| to.clone())
-                    .unwrap_or(source)
+                    .find(|(from, _)| from == source)
+                    .map_or(source, |(_, to)| to);
+                (source.as_str(), target.as_str())
             })
-            .collect()
     }
 }
 /// One v1 `reexport` entry: `[path]` (all exports) or

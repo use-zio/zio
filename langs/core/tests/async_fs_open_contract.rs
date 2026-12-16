@@ -20,7 +20,10 @@ use std::time::Duration;
 use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
 use zio_core::bytecode::run_source;
 use zio_core::error::EvalError;
-use zio_core::io::{AsyncFsHost, HostOpenOutcome, HostStream, IoHost, OpenMode, StreamPos};
+use zio_core::io::{
+    AsyncFsHost, EntryKind, EntryMeta, HostFsOp, HostFsOpOutcome, HostOpenOutcome, HostStream,
+    IoHost, OpenMode, StreamPos,
+};
 use zio_core::value::{NativeFn, Value};
 
 /// The shipped `zio.io` library — the same file the CLI battery resolves
@@ -100,6 +103,62 @@ impl IoHost for TestFsHost {
             .collect();
         names.sort();
         Ok(names)
+    }
+    fn rename_path(&self, from: &str, to: &str) -> Result<(), EvalError> {
+        let from_path = self.resolve(from);
+        let to_path = self.resolve(to);
+        if !from_path.exists() {
+            return Err(EvalError::custom(format!(
+                "artifact-unavailable: rename: {from}"
+            )));
+        }
+        std::fs::rename(&from_path, &to_path)
+            .map_err(|e| EvalError::custom(format!("backend-failed: rename {from}: {e}")))
+    }
+    fn stat_path(&self, path: &str) -> Result<EntryMeta, EvalError> {
+        let full = self.resolve(path);
+        let meta = std::fs::symlink_metadata(&full)
+            .map_err(|e| EvalError::custom(format!("artifact-unavailable: stat {path}: {e}")))?;
+        let kind = if meta.is_dir() {
+            EntryKind::Directory
+        } else if meta.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Other
+        };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64);
+        Ok(EntryMeta {
+            kind,
+            size: meta.len(),
+            readonly: meta.permissions().readonly(),
+            modified_ms,
+        })
+    }
+    fn make_dir(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        let full = self.resolve(path);
+        let result = if recursive {
+            std::fs::create_dir_all(&full)
+        } else {
+            std::fs::create_dir(&full)
+        };
+        result.map_err(|e| EvalError::custom(format!("backend-failed: mkdir {path}: {e}")))
+    }
+    fn remove_path(&self, path: &str, recursive: bool) -> Result<(), EvalError> {
+        let full = self.resolve(path);
+        let result = if full.is_dir() {
+            if recursive {
+                std::fs::remove_dir_all(&full)
+            } else {
+                std::fs::remove_dir(&full)
+            }
+        } else {
+            std::fs::remove_file(&full)
+        };
+        result.map_err(|e| EvalError::custom(format!("artifact-unavailable: remove {path}: {e}")))
     }
     fn open_file(&self, path: &str, mode: OpenMode) -> Result<Arc<dyn HostStream>, EvalError> {
         use std::fs::OpenOptions;
@@ -220,6 +279,8 @@ struct GateState {
     submitted: VecDeque<u64>,
     done: VecDeque<(u64, HostOpenOutcome)>,
     deadlines: HashMap<u64, std::time::Instant>,
+    ops_live: VecDeque<u64>,
+    ops_done: VecDeque<(u64, HostFsOpOutcome)>,
 }
 
 struct QueueShared {
@@ -232,6 +293,8 @@ struct QueueShared {
     release: AtomicBool,
     opened: Arc<AtomicUsize>,
     closed: Arc<AtomicUsize>,
+    ops_enabled: AtomicBool,
+    ops_submitted: AtomicUsize,
 }
 
 struct GateQueue(Arc<QueueShared>);
@@ -249,12 +312,16 @@ impl GateQueue {
                 submitted: VecDeque::new(),
                 done: VecDeque::new(),
                 deadlines: HashMap::new(),
+                ops_live: VecDeque::new(),
+                ops_done: VecDeque::new(),
             }),
             cv: Condvar::new(),
             deadline,
             release: AtomicBool::new(false),
             opened: Arc::new(AtomicUsize::new(0)),
             closed: Arc::new(AtomicUsize::new(0)),
+            ops_enabled: AtomicBool::new(false),
+            ops_submitted: AtomicUsize::new(0),
         });
         (Arc::new(GateQueue(Arc::clone(&shared))), shared)
     }
@@ -320,6 +387,55 @@ fn publish(shared: &QueueShared, request: u64, outcome: HostOpenOutcome) {
     shared.cv.notify_all();
 }
 
+fn publish_op(shared: &QueueShared, request: u64, outcome: HostFsOpOutcome) {
+    let mut state = shared.state.lock().expect("gate state");
+    state.ops_live.retain(|live| *live != request);
+    state.ops_done.push_back((request, outcome));
+    shared.cv.notify_all();
+}
+
+fn perform_fs_op(shared: &QueueShared, op: HostFsOp) -> HostFsOpOutcome {
+    let host = &shared.host;
+    let outcome = match op {
+        HostFsOp::Stat { path } => host.stat_path(&path).map(HostFsOpOutcome::Stat),
+        HostFsOp::Exists { path } => host.file_exists(&path).map(HostFsOpOutcome::Exists),
+        HostFsOp::ListDir { path } => host.list_dir(&path).map(HostFsOpOutcome::ListDir),
+        HostFsOp::MakeDir { path, recursive } => host
+            .make_dir(&path, recursive)
+            .map(|()| HostFsOpOutcome::Done),
+        HostFsOp::Remove { path, recursive } => host
+            .remove_path(&path, recursive)
+            .map(|()| HostFsOpOutcome::Done),
+        HostFsOp::Read {
+            stream, max_bytes, ..
+        } => stream.read(max_bytes).map(HostFsOpOutcome::Read),
+        HostFsOp::Write { stream, bytes, .. } => stream.write(&bytes).map(HostFsOpOutcome::Write),
+    };
+    match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let text = error.to_string();
+            let class = if text.starts_with("capability-denied") {
+                "capability-denied"
+            } else if text.starts_with("artifact-unavailable") {
+                "artifact-unavailable"
+            } else if text.starts_with("already-exists") {
+                "already-exists"
+            } else if text.starts_with("invalid-input") {
+                "invalid-input"
+            } else if text.starts_with("stream-closed") {
+                "stream-closed"
+            } else {
+                "backend-failed"
+            };
+            HostFsOpOutcome::Failed {
+                class,
+                message: text,
+            }
+        }
+    }
+}
+
 impl AsyncFsHost for GateQueue {
     fn submit_open(
         &self,
@@ -367,6 +483,57 @@ impl AsyncFsHost for GateQueue {
         Ok(())
     }
 
+    fn supports_fs_ops(&self) -> bool {
+        self.0.ops_enabled.load(Ordering::SeqCst)
+    }
+
+    fn submit_op(&self, _owner: u64, request: u64, op: HostFsOp) -> Result<(), EvalError> {
+        self.0.ops_submitted.fetch_add(1, Ordering::SeqCst);
+        if matches!(self.0.behavior, Behavior::RegistrationRefused) {
+            return Err(EvalError::custom(
+                "backend-failed: the disk worker queue is full",
+            ));
+        }
+        {
+            let mut state = self.0.state.lock().expect("gate state");
+            state.ops_live.push_back(request);
+            if let Some(deadline) = self.0.deadline {
+                state
+                    .deadlines
+                    .insert(request, std::time::Instant::now() + deadline);
+            }
+        }
+        let shared = Arc::clone(&self.0);
+        // `OnRelease` models a syscall that has ALREADY started: the
+        // outcome is computed now (bytes land on disk), and only the
+        // publication is held until the test releases the gate.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let delay = match shared.behavior {
+                Behavior::Complete(delay) => delay,
+                Behavior::RegistrationRefused => return,
+                Behavior::OnRelease => Duration::ZERO,
+            };
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            let outcome = perform_fs_op(&shared, op);
+            if matches!(shared.behavior, Behavior::OnRelease) {
+                let _ = started_tx.send(());
+                while !shared.release.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            publish_op(&shared, request, outcome);
+        });
+        if matches!(self.0.behavior, Behavior::OnRelease) {
+            // The submission returns only once the syscall has run: the
+            // test's cancellation therefore provably lands AFTER it.
+            let _ = started_rx.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(())
+    }
+
     fn poll(&self, _owner: u64) -> Vec<(u64, HostOpenOutcome)> {
         let mut state = self.0.state.lock().expect("gate state");
         let done: Vec<(u64, HostOpenOutcome)> = state.done.drain(..).collect();
@@ -377,12 +544,21 @@ impl AsyncFsHost for GateQueue {
         done
     }
 
+    fn poll_ops(&self, _owner: u64) -> Vec<(u64, HostFsOpOutcome)> {
+        let mut state = self.0.state.lock().expect("gate state");
+        let done: Vec<(u64, HostFsOpOutcome)> = state.ops_done.drain(..).collect();
+        let finished: Vec<u64> = done.iter().map(|(request, _)| *request).collect();
+        state
+            .deadlines
+            .retain(|request, _| !finished.contains(request));
+        done
+    }
     fn wait(&self, _owner: u64, timeout: Duration) {
         let (state, cv) = (&self.0.state, &self.0.cv);
         let mut guard = state.lock().expect("gate state");
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            if !guard.done.is_empty() {
+            if !guard.done.is_empty() || !guard.ops_done.is_empty() {
                 return;
             }
             let now = std::time::Instant::now();
@@ -408,6 +584,7 @@ impl AsyncFsHost for GateQueue {
         for request in &expired {
             state.deadlines.remove(request);
             state.submitted.retain(|live| live != request);
+            state.ops_live.retain(|live| live != request);
         }
         expired
     }
@@ -415,7 +592,10 @@ impl AsyncFsHost for GateQueue {
     fn has_pending(&self, owner: u64) -> bool {
         let _ = owner;
         let state = self.0.state.lock().expect("gate state");
-        !state.done.is_empty() || (!state.submitted.is_empty() && !self.0.release_blocked())
+        !state.done.is_empty()
+            || !state.ops_done.is_empty()
+            || ((!state.submitted.is_empty() || !state.ops_live.is_empty())
+                && !self.0.release_blocked())
     }
 }
 
@@ -830,6 +1010,233 @@ fn cancellation_harvests_the_wait_and_the_late_success_is_disposed() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+#[test]
+fn non_fiber_open_keeps_the_synchronous_root_fallback() {
+    let root =
+        std::env::temp_dir().join(format!("zio-async-fsopen-nonfiber-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, _shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(200)),
+        None,
+    );
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-non-fiber",
+        r#"
+(require [zio/io :refer [open-file close]])
+(def f (open-file "fwd.txt" :read))
+(close f)
+(println "sync-opened")
+"#,
+    )
+    .expect("the direct call completes");
+    assert_contains(&host.transcript(), "sync-opened");
+    assert_eq!(
+        queue.0.opened.load(Ordering::SeqCst),
+        0,
+        "a call outside the fiber root loop took the synchronous lane"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn partial_backend_path_operation_keeps_the_synchronous_face() {
+    let root =
+        std::env::temp_dir().join(format!("zio-async-fsopen-partial-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, _shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(200)),
+        None,
+    );
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-partial",
+        r#"
+(require [zio/io :refer [list-dir]])
+(def s (scheduler-new))
+(def outcome nil)
+(scheduler-spawn! s (fn () (set! outcome (list-dir "."))))
+(scheduler-run! s)
+(println (if (> (length outcome) 0) "sync-listed" "sync-missing"))
+"#,
+    )
+    .expect("the partial backend run completes");
+    let transcript = host.transcript();
+    assert_contains(&transcript, "sync-listed");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn handler_forwarded_path_operation_keeps_the_synchronous_fallback() {
+    let root =
+        std::env::temp_dir().join(format!("zio-async-fsopen-opforward-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(200)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-op-forward",
+        r#"
+(require [zio/io :refer [list-dir FSListDir]])
+(def s (scheduler-new))
+(def outcome nil)
+(scheduler-spawn! s (fn ()
+  (set! outcome
+    (handle
+      (list-dir ".")
+      (FSListDir (ev)
+        (resume (perform (make-instance FSListDir
+                          :path (slot-value ev :path)))))))))
+(scheduler-run! s)
+(println (if (> (length outcome) 0) "forwarded-listed" "forwarded-missing"))
+"#,
+    )
+    .expect("the path forwarding run completes");
+    assert_contains(&host.transcript(), "forwarded-listed");
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        0,
+        "the forwarded path operation took the synchronous lane"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn host_without_async_fs_keeps_the_synchronous_face() {
+    let root =
+        std::env::temp_dir().join(format!("zio-async-fsopen-nobackend-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+
+    run_source(
+        &ctx,
+        "sync-no-backend",
+        r#"
+(require [zio/io :refer [open-file close list-dir]])
+(def f (open-file "fwd.txt" :read))
+(close f)
+(def entries (list-dir "."))
+(println (if (> (length entries) 0) "sync-no-backend" "sync-missing"))
+"#,
+    )
+    .expect("the synchronous host run completes");
+    assert_contains(&host.transcript(), "sync-no-backend");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn handler_forwarded_stream_operations_keep_the_synchronous_fallback() {
+    let root = std::env::temp_dir().join(format!(
+        "zio-async-fsopen-streamforward-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(200)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-stream-forward",
+        r#"
+(require [zio/io :refer [with-file read-chunk write-all StreamRead StreamWrite]])
+(def s (scheduler-new))
+(def read-result nil)
+(def write-result nil)
+(scheduler-spawn! s (fn ()
+  (set! read-result
+    (handle
+      (with-file [f "fwd.txt" :read]
+        (buffer->string (read-chunk f 32)))
+      (StreamRead (ev)
+        (resume (perform (make-instance StreamRead
+                          :stream (slot-value ev :stream)
+                          :max-bytes (slot-value ev :max-bytes)))))))
+  (set! write-result
+    (handle
+      (with-file [w "out.txt" :write]
+        (write-all w (bytes "written")))
+      (StreamWrite (ev)
+        (resume (perform (make-instance StreamWrite
+                          :stream (slot-value ev :stream)
+                          :bytes (slot-value ev :bytes)))))))))
+(scheduler-run! s)
+(println read-result)
+(println (if (= write-result 7) "wrote-seven" "write-unexpected"))
+"#,
+    )
+    .expect("the stream forwarding run completes");
+    assert_contains(&host.transcript(), "forwarded");
+    assert_contains(&host.transcript(), "wrote-seven");
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        0,
+        "forwarded stream operations took the synchronous lane"
+    );
+    assert_eq!(std::fs::read(root.join("out.txt")).unwrap(), b"written");
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// A user handler that FORWARDS `FSOpen` by re-performing inside its
 /// clause keeps the SYNCHRONOUS root fallback: a park under a live
 /// pending exit would drop that exit, so the async seam refuses to
@@ -883,5 +1290,365 @@ fn user_handler_forwarding_keeps_the_synchronous_root_fallback() {
         0,
         "the forwarded open took the synchronous lane"
     );
+    std::fs::remove_dir_all(&root).ok();
+}
+/// `rename` is the `:atomic` commit point: inside a fiber root loop it
+/// never rides the disk queue (the lane declines it), so the commit
+/// point cannot sit behind a suspension.
+#[test]
+fn rename_keeps_the_synchronous_commit_point_inside_a_fiber() {
+    let root = std::env::temp_dir().join(format!("zio-async-fsopen-rename-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("a.txt"), b"payload").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(20)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-rename-sync",
+        r#"
+(require [zio/io :refer [rename]])
+(def s (scheduler-new))
+(scheduler-spawn! s (fn () (rename "a.txt" "b.txt")))
+(scheduler-run! s)
+(println "renamed")
+"#,
+    )
+    .expect("the rename run completes");
+    assert_contains(&host.transcript(), "renamed");
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        0,
+        "the rename commit point must not ride the disk queue"
+    );
+    assert!(!root.join("a.txt").exists());
+    assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"payload");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `:create-new` acquires the temp file synchronously even inside a
+/// fiber root loop: the async open lane declines it so the pre-commit
+/// cleanup owns the path on the synchronous lane.
+#[test]
+fn create_new_open_keeps_the_synchronous_temp_acquisition_inside_a_fiber() {
+    let root =
+        std::env::temp_dir().join(format!("zio-async-fsopen-createnew-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(20)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-create-new-sync",
+        r#"
+(require [zio/io :refer [open-file close]])
+(def s (scheduler-new))
+(scheduler-spawn! s (fn ()
+  (let ((f (open-file "fresh.txt" :create-new)))
+    (close f))))
+(scheduler-run! s)
+(println "created")
+"#,
+    )
+    .expect("the create-new run completes");
+    assert_contains(&host.transcript(), "created");
+    assert_eq!(
+        queue.0.opened.load(Ordering::SeqCst),
+        0,
+        "the :create-new temp acquisition must not ride the async open lane"
+    );
+    assert!(root.join("fresh.txt").exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// flush / seek / close stay synchronous inside a fiber root loop.
+#[test]
+fn flush_seek_and_close_keep_the_synchronous_lane_inside_a_fiber() {
+    let root = std::env::temp_dir().join(format!("zio-async-fsopen-flush-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(20)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-flush-sync",
+        r#"
+(require [zio/io :refer [open-file flush seek close]])
+(def f (open-file "data.txt" :read))
+(def s (scheduler-new))
+(scheduler-spawn! s (fn ()
+  (seek f 2 :start)
+  (flush f)
+  (close f)))
+(scheduler-run! s)
+(println "lifecycle-done")
+"#,
+    )
+    .expect("the lifecycle run completes");
+    assert_contains(&host.transcript(), "lifecycle-done");
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        0,
+        "flush/seek/close must not ride the disk queue"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The path operations that the lane DOES serve (mkdir / list-dir /
+/// remove) ride the disk queue inside a fiber root loop and apply their
+/// real effects.
+#[test]
+fn served_path_operations_ride_the_disk_queue_inside_a_fiber() {
+    let root = std::env::temp_dir().join(format!("zio-async-fsopen-paths-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(20)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-path-ops",
+        r#"
+(require [zio/io :refer [mkdir list-dir remove]])
+(def s (scheduler-new))
+(scheduler-spawn! s (fn ()
+  (mkdir "sub")
+  (println (if (> (length (list-dir ".")) 0) "listed" "empty"))
+  (remove "sub")))
+(scheduler-run! s)
+(println "path-ops-done")
+"#,
+    )
+    .expect("the path-op run completes");
+    assert_contains(&host.transcript(), "listed");
+    assert_contains(&host.transcript(), "path-ops-done");
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        3,
+        "mkdir / list-dir / remove must ride the disk queue"
+    );
+    assert!(!root.join("sub").exists(), "remove applied its real effect");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The `:atomic` write inside a fiber root loop keeps the temp
+/// acquisition (`:create-new`) and the rename commit point synchronous;
+/// only the temp-content write rides the disk queue, and the commit
+/// lands whole with no temp file left behind.
+#[test]
+fn atomic_write_keeps_its_temp_and_commit_synchronous_inside_a_fiber() {
+    let root = std::env::temp_dir().join(format!("zio-async-fsopen-atomic-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("data.txt"), b"old").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(20)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-atomic",
+        r#"
+(require [zio/io :refer [write-text]])
+(def s (scheduler-new))
+(scheduler-spawn! s (fn () (write-text "data.txt" "new" :mode :atomic)))
+(scheduler-run! s)
+(println "atomic-done")
+"#,
+    )
+    .expect("the atomic run completes");
+    assert_contains(&host.transcript(), "atomic-done");
+    assert_eq!(std::fs::read(root.join("data.txt")).unwrap(), b"new");
+    assert!(!root.join("data.txt.zio-atomic-1").exists());
+    assert_eq!(
+        queue.0.opened.load(Ordering::SeqCst),
+        0,
+        "the :create-new temp acquisition stayed synchronous"
+    );
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        1,
+        "only the temp-content StreamWrite rode the disk queue"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A host's OWN root IO handler (not the default substrate assembly)
+/// keeps the synchronous consult: the async lane never bypasses a
+/// handler the host chose.
+#[test]
+fn host_installed_root_handler_keeps_the_synchronous_face() {
+    use zio_core::hostio::install_root_io_handler;
+
+    let root = std::env::temp_dir().join(format!("zio-async-fsopen-own-h-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(
+        Arc::clone(&host),
+        Behavior::Complete(Duration::from_millis(20)),
+        None,
+    );
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+    let handler = install_root_io_handler(&ctx)
+        .expect("install root io handler")
+        .expect("zio.io resolves");
+    // A host's own handler choice: stamps the slot as NOT the default
+    // assembly, so the asynchronous lane must not take it over.
+    ctx.set_root_io_handler(handler);
+
+    run_source(
+        &ctx,
+        "async-own-handler",
+        r#"
+(require [zio/io :refer [open-file close]])
+(def s (scheduler-new))
+(scheduler-spawn! s (fn ()
+  (let ((f (open-file "data.txt" :read)))
+    (close f))))
+(scheduler-run! s)
+(println "own-handler-open")
+"#,
+    )
+    .expect("the own-handler run completes");
+    assert_contains(&host.transcript(), "own-handler-open");
+    assert_eq!(
+        queue.0.opened.load(Ordering::SeqCst),
+        0,
+        "a host-installed handler keeps the synchronous consult"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// An FS mutation that ALREADY started cannot be undone by a
+/// cancellation: its late result is dropped (never adopted), and the
+/// completed write's bytes stay on disk.
+#[test]
+fn cancelled_started_write_lands_and_its_late_result_is_dropped() {
+    let root = std::env::temp_dir().join(format!("zio-async-fsopen-latew-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("zio")).expect("module root");
+    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    let host = Arc::new(TestFsHost {
+        root: root.clone(),
+        transcript: Mutex::new(Vec::new()),
+    });
+    let (queue, shared) = GateQueue::new(Arc::clone(&host), Behavior::OnRelease, None);
+    shared.ops_enabled.store(true, Ordering::SeqCst);
+    let roots = ModuleRoots::new_with_io(vec![root.clone()], host.as_ref()).expect("roots");
+    let ctx =
+        language_context_with_io(roots, Arc::clone(&host) as Arc<dyn IoHost>).expect("context");
+    ctx.set_async_fs(queue.clone());
+
+    run_source(
+        &ctx,
+        "async-late-write",
+        r#"
+(require [zio/io :refer [open-file write-all]])
+(def f (open-file "out.txt" :write))
+(def s (scheduler-new))
+(def outcome nil)
+(scheduler-spawn! s (fn ()
+  (set! outcome (write-all f (bytes "late")))
+  (println "A-adopted")))
+(scheduler-spawn! s (fn ()
+  (scheduler-wait-cancel! s (first (scheduler-wait-requests s)))))
+(scheduler-run! s)
+(println (if (nil? outcome) "outcome-nil" "outcome-set"))
+"#,
+    )
+    .expect("the cancelled write run completes");
+
+    // The syscall already ran before the cancellation (the fake
+    // computes the outcome at submission): the bytes are on disk.
+    assert_eq!(std::fs::read(root.join("out.txt")).unwrap(), b"late");
+    assert_eq!(
+        shared.ops_submitted.load(Ordering::SeqCst),
+        1,
+        "the write rode the disk queue"
+    );
+    let transcript = host.transcript();
+    assert_contains(&transcript, "outcome-nil");
+    assert!(
+        !transcript.iter().any(|line| line == "A-adopted"),
+        "the cancelled fiber never adopted the late result"
+    );
+
+    shared.release.store(true, Ordering::SeqCst);
+    queue.wait(0, Duration::from_secs(5));
+    // Pump the same scheduler so the late completion is dropped.
+    run_source(&ctx, "async-late-write-pump", "(scheduler-run! s)")
+        .expect("the disposal pump run completes");
+    assert_eq!(std::fs::read(root.join("out.txt")).unwrap(), b"late");
     std::fs::remove_dir_all(&root).ok();
 }

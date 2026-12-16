@@ -320,7 +320,7 @@ impl ModuleArtifact {
     /// never triggers span decoding (which would run the installed Zi
     /// reader), so the query service can read docs/positions from the
     /// artifact's own revision without executing code.
-    pub(crate) fn source_text(&self) -> Option<&str> {
+    pub fn source_text(&self) -> Option<&str> {
         self.source.as_ref().map(|source| source.text.as_str())
     }
 

@@ -316,6 +316,22 @@ fn rename_resolves_the_source_export() {
     }
 }
 
+#[test]
+fn renamed_macro_expands_the_selected_export_even_when_the_target_exists() {
+    let root = Root::new("rename-macro");
+    fs::write(
+        root.dir.join("pkg/macros.zio"),
+        "(module pkg/macros (export [answer local]))\n(defmacro answer [] 42)\n(defmacro local [] 99)",
+    ).unwrap();
+    fs::write(
+        root.dir.join("pkg/use.zio"),
+        "(module pkg/use (require [pkg/macros :refer [answer] :rename {answer local}]) (export [run]))\n(defun run () (local))",
+    ).unwrap();
+    let script = "(require [pkg/use :as u]) (u/run)";
+    assert_eq!(root.run_vm("script", script).unwrap(), int(42));
+    assert_eq!(root.run_ast_fresh("script", script).unwrap(), int(42));
+}
+
 /// Two selections landing on one target name is a typed conflict —
 /// including a `:rename` that collides with another selected export.
 #[test]

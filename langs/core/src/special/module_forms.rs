@@ -171,14 +171,6 @@ pub(crate) fn ensure_module_loaded(
             module_name.join(".")
         )));
     }
-    if engine.is_module_loaded(module_name) {
-        return engine.find_module(module_name).ok_or_else(|| {
-            EvalError::custom(format!(
-                "module not found after load: {}",
-                module_name.join(".")
-            ))
-        });
-    }
     if let Some(path) = raw_path {
         let query = crate::context::PathRequireQuery {
             path: path.to_string(),
@@ -187,15 +179,24 @@ pub(crate) fn ensure_module_loaded(
             parent_env: engine.env().clone(),
         };
         if let Some(result) = engine.call_path_loader(&query) {
+            // The importing scope must authorize even a warm @major hit.
+            // Re-registering a graph load by name would drop its locked identity.
             let module = result?;
-            let name = module.name.clone();
-            engine.register_module(module);
-            return engine.find_module(&name).ok_or_else(|| {
-                EvalError::custom(format!("module not found after load: {}", name.join(".")))
-            });
+            if !engine.is_module_loaded(&module.name) {
+                engine.register_module(module.clone());
+            }
+            return Ok(module);
         }
         // No package-aware loader: the legacy refusals hold.
         crate::module::check_v1_require_path(path)?;
+    }
+    if engine.is_module_loaded(module_name) {
+        return engine.find_module(module_name).ok_or_else(|| {
+            EvalError::custom(format!(
+                "module not found after load: {}",
+                module_name.join(".")
+            ))
+        });
     }
     let name_str = module_name.join(".");
     match engine.call_loader(module_name, &name_str, engine.env()) {
@@ -266,7 +267,8 @@ pub(crate) fn install_require_spec(
             spec.path
         )));
     }
-    let module = ensure_module_loaded(engine, Some(&spec.path), &segments)?;
+    let path = spec.foreign.is_none().then_some(spec.path.as_str());
+    let module = ensure_module_loaded(engine, path, &segments)?;
     let source = module.display_name();
     let re_import = env.is_required(&source);
 
@@ -287,7 +289,7 @@ pub(crate) fn install_require_spec(
     // faces cannot drift on what "landed" means. The slot lookup below
     // still reads the SOURCE name: a renamed import resolves the export
     // the module published, not a name that shares the target spelling.
-    let selected: Vec<String> = spec.landing_names(&module.exports);
+    let selected = spec.landing_names(&module.exports);
 
     // Every name is resolved against the module's EXPORT SURFACE and
     // every conflict is checked before the first binding lands: a
@@ -296,31 +298,22 @@ pub(crate) fn install_require_spec(
     // One vector carries the whole plan — the target name and the two
     // slot values — so the install loop consumes it by value.
     let mut resolved: Vec<(String, Option<Value>, Option<Value>)> =
-        Vec::with_capacity(selected.len());
-    for target_name in selected {
-        let source_name = if spec.rename.iter().any(|(_, to)| *to == target_name) {
-            spec.rename
-                .iter()
-                .find(|(_, to)| to.as_str() == target_name)
-                .map(|(from, _)| from.clone())
-                .unwrap_or_else(|| target_name.clone())
-        } else {
-            target_name.clone()
-        };
+        Vec::with_capacity(selected.size_hint().1.unwrap_or(0));
+    for (source_name, target_name) in selected {
         if resolved.iter().any(|(target, _, _)| *target == target_name) {
             return Err(EvalError::custom(format!(
                 "import conflict: require spec [{}] installs {target_name} twice",
                 spec.path
             )));
         }
-        if !module.exports.iter().any(|export| export == &source_name) {
+        if !module.exports.iter().any(|export| export == source_name) {
             return Err(EvalError::custom(format!(
                 "module {} does not export owned binding {source_name}",
                 module.display_name()
             )));
         }
-        let fn_value = module.env.get_fn_owned(&source_name);
-        let value = module.env.get_owned(&source_name);
+        let fn_value = module.env.get_fn_owned(source_name);
+        let value = module.env.get_owned(source_name);
         if fn_value.is_none() && value.is_none() {
             return Err(EvalError::custom(format!(
                 "module {} does not export owned binding {source_name}",
@@ -335,15 +328,15 @@ pub(crate) fn install_require_spec(
         // `re_import` refreshes keep their idempotent path.
         if spec.fallback
             && !re_import
-            && match env.import_source(&target_name) {
+            && match env.import_source(target_name) {
                 Some(from) => from != source,
-                None => env.slot_occupied(&target_name),
+                None => env.slot_occupied(target_name),
             }
         {
             continue;
         }
-        env.check_import_slot(&target_name, &source, re_import)?;
-        resolved.push((target_name, fn_value, value));
+        env.check_import_slot(target_name, &source, re_import)?;
+        resolved.push((target_name.to_owned(), fn_value, value));
     }
 
     let mut snapshots: Vec<(String, crate::env::ImportSlotSnapshot)> =

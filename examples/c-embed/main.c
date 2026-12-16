@@ -355,15 +355,18 @@ int main(int argc, char **argv) {
   printf("sessions isolated: %lld vs 0\n", 2LL);
   zio_result_free(&result);
 
-  /* 10. A call from a spawned thread is refused before any heap access. */
+  /* 10. A call from a spawned thread is refused before any heap
+   *     access. A thread that never started must not be joined. */
   thread_session = session;
   pthread_t thread;
-  CHECK(pthread_create(&thread, NULL, thread_main, NULL) == 0,
-        "pthread_create failed");
-  CHECK(pthread_join(thread, NULL) == 0, "pthread_join failed");
-  CHECK(thread_status == ZIO_ERR_THREAD, "foreign-thread call status %d",
-        (int)thread_status);
-  printf("foreign-thread call refused with ZIO_ERR_THREAD\n");
+  int started = pthread_create(&thread, NULL, thread_main, NULL) == 0;
+  CHECK(started, "pthread_create failed");
+  if (started) {
+    CHECK(pthread_join(thread, NULL) == 0, "pthread_join failed");
+    CHECK(thread_status == ZIO_ERR_THREAD, "foreign-thread call status %d",
+          (int)thread_status);
+    printf("foreign-thread call refused with ZIO_ERR_THREAD\n");
+  }
 
   /* 11. Exhaust the fuel budget; the next operation re-arms it. */
   reset_call_result(&result);

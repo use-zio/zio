@@ -248,7 +248,6 @@ mod tests {
     use crate::env::Env;
     use crate::eval;
     use crate::sexp::Sexp;
-    use crate::testing::{test_read_tokens, test_tokenize};
 
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
@@ -257,12 +256,7 @@ mod tests {
     }
 
     fn parse(s: &str) -> Sexp {
-        // Shared minimal test reader (crate::testing) — this file carried a
-        // verbatim copy of the eval tests' parser (plan R3 / audit I-4).
-        let tokens = test_tokenize(s);
-        let mut tokens = tokens.into_iter().peekable();
-        let (sexp, _) = test_read_tokens(&mut tokens).unwrap();
-        sexp
+        crate::reader::reader::read(s).unwrap()
     }
 
     #[test]

@@ -102,10 +102,58 @@ pub fn extract_tar_gz(
     limits: &TarLimits,
     what: &str,
 ) -> Result<Vec<PathBuf>, EvalError> {
+    let mut extracted = Vec::new();
+    visit_tar_gz(reader, allow, limits, what, |path, file| {
+        let target = staging.join(&path);
+        let Some((bytes, _mode)) = file else {
+            return std::fs::create_dir_all(&target).map_err(|error| {
+                EvalError::custom(format!(
+                    "{what}: cannot create {}: {error}",
+                    target.display()
+                ))
+            });
+        };
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                EvalError::custom(format!(
+                    "{what}: cannot create {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+        std::fs::write(&target, bytes).map_err(|error| {
+            EvalError::custom(format!(
+                "{what}: cannot write {}: {error}",
+                target.display()
+            ))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(_mode & 0o7777))
+                .map_err(|error| {
+                    EvalError::custom(format!(
+                        "{what}: cannot set mode of {}: {error}",
+                        target.display()
+                    ))
+                })?;
+        }
+        extracted.push(path);
+        Ok(())
+    })?;
+    Ok(extracted)
+}
+
+/// Visit validated entries in archive order. Directories carry no bytes.
+pub fn visit_tar_gz(
+    reader: impl Read,
+    allow: &dyn Fn(&Path) -> Result<(), EvalError>,
+    limits: &TarLimits,
+    what: &str,
+    mut visit: impl FnMut(PathBuf, Option<(Vec<u8>, u32)>) -> Result<(), EvalError>,
+) -> Result<(), EvalError> {
     let gz = flate2::read::GzDecoder::new(reader);
     let mut archive = tar::Archive::new(gz);
-    archive.set_preserve_permissions(true);
-    let mut extracted = Vec::new();
     let mut total: u64 = 0;
     let mut entries: usize = 0;
 
@@ -134,13 +182,7 @@ pub fn extract_tar_gz(
         match entry.header().entry_type() {
             tar::EntryType::Regular => {}
             tar::EntryType::Directory => {
-                let target = staging.join(&path);
-                std::fs::create_dir_all(&target).map_err(|error| {
-                    EvalError::custom(format!(
-                        "{what}: cannot create {}: {error}",
-                        target.display()
-                    ))
-                })?;
+                visit(path, None)?;
                 continue;
             }
             tar::EntryType::Symlink | tar::EntryType::Link => {
@@ -171,15 +213,6 @@ pub fn extract_tar_gz(
                 limits.max_total_bytes
             )));
         }
-        let target = staging.join(&path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                EvalError::custom(format!(
-                    "{what}: cannot create {}: {error}",
-                    parent.display()
-                ))
-            })?;
-        }
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).map_err(|error| {
             EvalError::invalid_form(format!("{what}: archive entry {}: {error}", path.display()))
@@ -192,23 +225,9 @@ pub fn extract_tar_gz(
                 limits.max_entry_bytes
             )));
         }
-        std::fs::write(&target, &bytes).map_err(|error| {
-            EvalError::custom(format!(
-                "{what}: cannot write {}: {error}",
-                target.display()
-            ))
-        })?;
-        // Preserve the archive's mode bits: a launcher entry is only a
-        // launcher if it stays executable.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = entry.header().mode().unwrap_or(0o644) & 0o7777;
-            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode));
-        }
-        extracted.push(path);
+        visit(path, Some((bytes, entry.header().mode().unwrap_or(0o644))))?;
     }
-    Ok(extracted)
+    Ok(())
 }
 
 /// Read a gzip-compressed tar stream into an in-memory map of entry
@@ -222,77 +241,13 @@ pub fn read_tar_gz_map(
     limits: &TarLimits,
     what: &str,
 ) -> Result<std::collections::BTreeMap<PathBuf, Vec<u8>>, EvalError> {
-    let gz = flate2::read::GzDecoder::new(reader);
-    let mut archive = tar::Archive::new(gz);
-    let mut files: std::collections::BTreeMap<PathBuf, Vec<u8>> = std::collections::BTreeMap::new();
-    let mut total: u64 = 0;
-    let mut entries: usize = 0;
-    let iterator = archive
-        .entries()
-        .map_err(|error| EvalError::invalid_form(format!("{what}: archive unreadable: {error}")))?;
-    for entry in iterator {
-        let mut entry = entry.map_err(|error| {
-            EvalError::invalid_form(format!("{what}: archive entry unreadable: {error}"))
-        })?;
-        entries += 1;
-        if entries > limits.max_entries {
-            return Err(EvalError::invalid_form(format!(
-                "{what}: archive exceeds entry limit {}",
-                limits.max_entries
-            )));
+    let mut files = std::collections::BTreeMap::new();
+    visit_tar_gz(reader, &|_| Ok(()), limits, what, |path, file| {
+        if let Some((bytes, _)) = file {
+            files.insert(path, bytes);
         }
-        let path = entry
-            .path()
-            .map_err(|error| {
-                EvalError::invalid_form(format!("{what}: archive entry path: {error}"))
-            })?
-            .to_path_buf();
-        validate_tar_path(&path, what)?;
-        match entry.header().entry_type() {
-            tar::EntryType::Regular => {}
-            tar::EntryType::Directory => continue,
-            tar::EntryType::Symlink | tar::EntryType::Link => {
-                return Err(EvalError::invalid_form(format!(
-                    "{what}: archive entry {} is a link; archives contain plain files only",
-                    path.display()
-                )));
-            }
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "{what}: archive entry {} has unsupported type {other:?}",
-                    path.display()
-                )));
-            }
-        }
-        let size = entry.header().size().unwrap_or(0);
-        if size > limits.max_entry_bytes {
-            return Err(EvalError::invalid_form(format!(
-                "{what}: archive entry {} inflated size {size} exceeds limit {}",
-                path.display(),
-                limits.max_entry_bytes
-            )));
-        }
-        total += size;
-        if total > limits.max_total_bytes {
-            return Err(EvalError::invalid_form(format!(
-                "{what}: archive total inflated size {total} exceeds limit {}",
-                limits.max_total_bytes
-            )));
-        }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(|error| {
-            EvalError::invalid_form(format!("{what}: archive entry {}: {error}", path.display()))
-        })?;
-        if bytes.len() as u64 > limits.max_entry_bytes {
-            return Err(EvalError::invalid_form(format!(
-                "{what}: archive entry {} inflated size {} exceeds limit {}",
-                path.display(),
-                bytes.len(),
-                limits.max_entry_bytes
-            )));
-        }
-        files.insert(path, bytes);
-    }
+        Ok(())
+    })?;
     Ok(files)
 }
 

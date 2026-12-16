@@ -642,6 +642,12 @@ pub(crate) enum DynFrame {
         owner: usize,
         frame: crate::zos::layer::LayerFrame,
     },
+    // ADR-068. Captured and unwound together with the dispatched method.
+    Method {
+        owner: usize,
+        fiber: Option<u64>,
+        classes: Vec<crate::zos::object::ClassRef>,
+    },
 }
 
 /// The cleanup payload of one extent — WHAT its discharge runs. The
@@ -931,6 +937,11 @@ unsafe impl crate::gc::Trace for DynFrame {
                 env.trace(visit);
             }
             DynFrame::Layer { .. } => {}
+            DynFrame::Method { classes, .. } => {
+                for class in classes {
+                    class.trace(visit);
+                }
+            }
             DynFrame::Extent { payload, .. } => match payload {
                 // Cleanup function records are call-stack indices — no
                 // GC edge; the release token holds no Values either.
@@ -986,6 +997,7 @@ impl DynFrame {
             | Self::Extent { owner, .. }
             | Self::EffectHandler { owner, .. }
             | Self::Catch { owner, .. }
+            | Self::Method { owner, .. }
             | Self::Layer { owner, .. } => *owner,
         }
     }
@@ -1776,6 +1788,24 @@ pub(crate) fn handles_effect_current(op: &Value) -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|(_, state)| select_effect_handler(&state.frames.borrow(), op).is_some())
+    })
+}
+
+/// An inner call sees the outer call's revision, including after a park.
+pub(crate) fn outermost_method_pin(identity: &crate::zos::object::ClassIdentityRef) -> Option<u64> {
+    VM_DYN_FRAMES.with(|slot| {
+        let slot = slot.borrow();
+        let chain = slot.as_ref()?.1.frames.borrow();
+        let current = crate::vm::scheduler::current_fiber();
+        chain.iter().find_map(|frame| match frame {
+            DynFrame::Method { classes, fiber, .. } if *fiber == current => {
+                classes.iter().find_map(|class| {
+                    let version = class.version.as_ref()?;
+                    crate::gc::ptr_eq(&version.identity, identity).then_some(version.number)
+                })
+            }
+            _ => None,
+        })
     })
 }
 
@@ -3803,6 +3833,30 @@ fn dispatch_call_primitive<'a>(
         }
         _ => (func, args),
     };
+    dispatch_value(state, engine, record, func, args, tail)
+}
+
+// Direct object calls and flattened call/apply share the compiled entry.
+// A nested run_loop would capture only the method when a fiber parks.
+fn dispatch_value<'a>(
+    state: &mut RunState<'a>,
+    engine: &'a dyn EvalEngine,
+    record: &FunctionRecord,
+    mut func: Value,
+    mut args: Vec<Value>,
+    tail: bool,
+) -> Result<Outcome<'a>, EvalError> {
+    let mut revisions = None;
+    if let Value::Object(object) = &func
+        && let Some((body, classes)) =
+            crate::zos::apply::vm_method(object.inner(), &mut args, engine)?
+    {
+        func = body;
+        if classes.iter().any(|class| class.version.is_some()) {
+            revisions = Some(classes);
+        }
+    }
+    let tail = tail && revisions.is_none();
     match func {
         Value::NativeFunction(ref nf) if is_core_native_primitive(nf, "perform", "effects") => {
             // The native function value is callable, but this core
@@ -3951,6 +4005,14 @@ fn dispatch_call_primitive<'a>(
                     ));
                 }
             };
+            // Install only after binding and depth admission have succeeded.
+            if let Some(classes) = revisions {
+                state.dyn_frames.frames.borrow_mut().push(DynFrame::Method {
+                    owner: state.calls.len() + 1,
+                    fiber: crate::vm::scheduler::current_fiber(),
+                    classes,
+                });
+            }
             return Ok(Outcome::Call {
                 module: next_module,
                 fn_index: closure.fn_index,
@@ -4439,6 +4501,9 @@ fn exec_call<'a>(
                 args_iter.collect()
             };
             let func = pop_stack(&mut state.stack)?;
+            if matches!(func, Value::Object(_)) {
+                return dispatch_value(state, engine, record, func, args, tail);
+            }
             if let Value::Continuation(cont) = &func {
                 // ADR-065 / ADR-079 §9.2 (gate 2): the compiled call face
                 // is an invoke point — the refusal runs FIRST, before the
@@ -4608,7 +4673,10 @@ fn exec_call<'a>(
                                 DynFrame::Extent { id, .. } if *id <= staged_wind
                             )
                     })
-                    .is_some_and(|frame| frame.owner_depth() == state.calls.len());
+                    .is_some_and(|frame| {
+                        frame.owner_depth() == state.calls.len()
+                            && !matches!(frame, DynFrame::Method { .. })
+                    });
             if unclosed {
                 return Err(EvalError::invalid_form(
                     "return with an unclosed dynamic scope",
@@ -7176,6 +7244,17 @@ fn run_loop_inner<'a>(
         };
         match result {
             Ok(Outcome::Return(value)) => {
+                // A tail native can return directly without executing Return.
+                // Retire the method at the common exit for both routes.
+                {
+                    let mut frames = state.dyn_frames.frames.borrow_mut();
+                    if frames.len() > state.dyn_base
+                        && matches!(frames.last(), Some(DynFrame::Method { owner, .. })
+                            if *owner == state.calls.len())
+                    {
+                        frames.pop();
+                    }
+                }
                 let Some(frame) = state.calls.pop() else {
                     // Outermost return: flush the pending tail so the run
                     // boundary's fuel_spent() is exact, not block-lagged.
@@ -7453,7 +7532,9 @@ fn run_loop_inner<'a>(
                                 } else {
                                     let popped = frames.pop().unwrap();
                                     match popped {
-                                        DynFrame::WithHandlers { .. } => Some(DynStep::Continue),
+                                        DynFrame::WithHandlers { .. } | DynFrame::Method { .. } => {
+                                            Some(DynStep::Continue)
+                                        }
                                         DynFrame::Layer { .. } => {
                                             // The increment is abandoned
                                             // by the unwind: popping the

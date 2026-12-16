@@ -1017,6 +1017,17 @@ fn drain_host_completions(
             |outcome| crate::hostio::open_outcome_value(engine, outcome),
             crate::hostio::dispose_open_outcome,
         );
+        // The NON-open FS face (the path operations and the file
+        // stream's read/write) rides the same queue. Its completion
+        // carries no descriptor, so a lost delivery has nothing to
+        // dispose.
+        delivered |= deliver_host_outcomes(
+            engine,
+            sched,
+            backend.poll_ops(owner),
+            crate::hostio::fs_op_outcome_value,
+            |_outcome| {},
+        );
     }
     if let Some(backend) = net {
         backend.reconcile(owner, &live);

@@ -88,6 +88,7 @@ fn a_bundle_payload_carries_the_stamp() {
             text: "(+ 1 2)".to_string(),
         },
         modules: Default::default(),
+        packages: None,
         build: Some(sample()),
     };
     let decoded = Bundle::decode(&bundle.encode().expect("encode")).expect("decode");

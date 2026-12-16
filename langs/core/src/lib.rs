@@ -55,8 +55,6 @@ pub mod sexp;
 pub mod span;
 pub mod special;
 pub mod syntax;
-#[cfg(test)]
-mod testing;
 pub mod vfs;
 pub mod wasm;
 pub mod zos;
