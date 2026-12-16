@@ -6,19 +6,21 @@
 
 * 概念
 
-语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。
+在 REPL 里输入 =(help 'call-cc)=，​=help= 会打印符号说明并返回 =nil=，不会调用 =call-cc=。
+
+程序可以用 =describe-symbol= 读取结构化描述，用 =documentation= 取得文档字符串，用 =language-capabilities= 查询当前运行时的能力。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(println (get (describe-symbol 'map) :params))  ;; 完整元数据的稳定切片
-(println (get (language-capabilities) :schema-version))
-(doc 'call-cc)                  ;; 打印文档
+(println (get (describe-symbol 'map) :status))
+(println (string? (documentation 'map)))
+(println (map? (language-capabilities)))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-["f" "coll"]
-2
-(call-cc f) — 捕获当前续延并调用 f（WP-06，ADR-021）；仅指令 VM 支持，AST 求值器是 stage-0 机制，遇到它给出类型化错误。
+:found
+true
+true
 #+END_EXAMPLE
 
 * 设计思路

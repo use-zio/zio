@@ -1,26 +1,28 @@
 #+TITLE: 仓库结构与模块归属
-#+DESCRIPTION: 本仓库的物理布局如何承载语言语义、运行时、宿主适配、Zio 包与应用；各目录的准入规则、依赖方向，以及当前归属中需要裁决的偏差。
+#+DESCRIPTION: 现行目录与依赖方向、Zio Workspace 目标布局、标准库分层与模块归属。
 #+ORDER: 13
 
-本文回答：*每个目录装什么、谁可以依赖谁、一个模块应该放在哪里*。语义目标与分层合同见 [[zio-architecture.org][系统架构]]，依赖与版本策略见 [[rust-deps.org][Rust 依赖策略]]，语言内可达的包与插件见 [[packages.org][包管理]]、[[plugins.org][能力包]]。本文只描述布局与归属，不记录阶段完成度或测试计数；实施证据在 [[../plan/README.md][计划]]。
+前半列出现行目录与依赖，[[#target-layout][目标布局]]和[[#io-modules][标准库划分]]均为提议。分层合同见 [[zio-architecture.org][系统架构]]，依赖与版本策略见 [[rust-deps.org][Rust 依赖策略]]，包与插件见 [[packages.org][包管理]]、[[plugins.org][能力包]]。
 
-* 顶层目录
+* 现行布局
+
+** 顶层目录
 
 | 目录 | 内容 | 准入规则 |
 |---|---|---|
 | =langs/= | 语言核心 =zio-core=、WASI 运行时 =zio-wasi=、CLI =zio-lang=（bin =zio=）、执行服务 =zio-mcp= | 一等语言仓库代码；可以依赖核心，不得被核心反向依赖 |
 | =libs/= | 随工具链发布的 Zio 包：=std=、=numa=、=rill=、=interop=、=zio=、=pkg=、=plugins= | 运行期经 =require= / =--lib-dir= 装载；不是 cargo 依赖，不得自行授予能力 |
-| =contribs/= | 可信宿主与外语适配：=native/{host,js,py,proc}=、=language-server=、=python=、=tensor=、=editors=、=tree-sitter-zio=、=node=、=packaging= | 承载外语引擎、传输、编辑器与发行模板；提供机制，不注入语言语义 |
-| =apps/= | =server=（Zio 应用宿主）、=site=（站点）、=lsp/main.zio=（自举 LSP 源码）、=esp32=（固件） | 语言仓库自己的消费者与工具实现；不得成为核心的反向依赖 |
+| =contribs/= | 可信宿主与外语适配：=native/{host,js,py,proc}=、=language-server=、=python=、=tensor=、=platforms/esp32=（平台目标探测）、=editors=、=tree-sitter-zio=、=node=、=packaging= | 承载外语引擎、传输、平台目标探测、编辑器与发行模板；提供机制，不注入语言语义 |
+| =apps/= | =server=（Zio 应用宿主）、=site=（站点及其 Dockerfile/compose/构建与部署脚本）、=lsp/main.zio=（自举 LSP 源码） | 语言仓库自己的消费者与工具实现；不得成为核心的反向依赖 |
 | =tools/= | 构建、打包、验证、基准与项目状态脚本 | 只产出发行物与报告；不进入运行时产物 |
 | =docs/= | =design/=（语义与架构）、=book/=（语法手册）、=plan/=（路线图与证据） | 职责见 [[index.org][设计索引]]；进度只进 =plan/= |
 | =examples/= | 可运行示例与 =manifest.tsv= | 面向读者的用法示例，不是库的替代实现 |
 | =benchmarks/= | 基准方法与历史记录 | 只存测量合同与结果，不放优化实现 |
 | =registry/= | =packs.zio= 与只读索引占位 | 部署数据；与 [[registry.org][Registry 托管]] 的 /registry 内容一致 |
 | =tests/conformance/= | 跨实现一致性语料 | 语言合同语料，不是某个 crate 的私有测试 |
-| 根文件 | =Cargo.toml=、=Dockerfile*=、=justfile=、=DESIGN.md= | =DESIGN.md= 是站点 UI 设计系统锁，不是语言设计文档 |
+| 根文件 | =Cargo.toml=、=Dockerfile.zio=、=justfile=、=DESIGN.md= | =DESIGN.md= 是站点 UI 设计系统锁，不是语言设计文档 |
 
-* 主体架构与边界
+** 主体架构与边界
 
 #+BEGIN_SRC mermaid
 flowchart TB
@@ -28,7 +30,6 @@ flowchart TB
     server["server：Zio 应用宿主"]
     site["site：Bun 站点"]
     lspz["lsp/main.zio：自举 LSP"]
-    esp["esp32：固件"]
   end
   subgraph tools["工具入口"]
     cli["zio-lang → bin zio<br/>REPL / runner / launcher"]
@@ -44,6 +45,7 @@ flowchart TB
     pywheel["python wheel"]
     tensor["tensor 后端"]
     editor["editors · tree-sitter · node"]
+    esp["platforms/esp32：ESP32 平台目标探测"]
   end
   subgraph langs["langs/"]
     core["zio-core：reader · 编译器 · VM · ZOS · GC"]
@@ -53,7 +55,7 @@ flowchart TB
     std["std"]
     numa["numa"]
     rill["rill"]
-    ziolib["zio：io / shape"]
+    ziolib["zio：io / http / proc / shape"]
     plugins["plugins"]
     pkg["pkg"]
   end
@@ -79,11 +81,11 @@ flowchart TB
   packaging -. "装配发行树" .-> cli
 #+END_SRC
 
-实线是 cargo 依赖（=esp32= 为构建期编译依赖）；虚线是可选 feature、运行期装载或构建期装配。所有依赖只允许向下：核心不依赖宿主、工具、包与应用。
+实线是 cargo 依赖（=platforms/esp32= 为平台目标探测的构建期编译依赖）；虚线是可选 feature、运行期装载或构建期装配。所有依赖只允许向下：核心不依赖宿主、工具、包、平台探测与应用。
 
 **核心是依赖叶**。=langs/core= 不依赖本仓库任何其他 crate，也不通过 =require= 或宿主面获取授权；宿主、引擎、工具和应用都指向它。=libs/= 是语言级包，与 cargo 图无关，只经模块系统装载。
 
-* crate 依赖矩阵
+** crate 依赖矩阵
 
 | crate | 目录 | 依赖 | 角色 |
 |---|---|---|---|
@@ -98,7 +100,7 @@ flowchart TB
 | =zio-proc= | =contribs/native/proc= | 无 | 受限子进程传输 |
 | =zio-lang=（wheel） | =contribs/python/zio-lang= | =zio-core= | pyo3 Python 绑定，独立 workspace |
 
-* 边界规则
+** 边界规则
 
 1. *语义只在核心*。特殊形式、调用规则、GC 与数值语义由 =langs/core= 定义；宿主适配不得以“实现方便”改变可观察语义。
 2. *授权由启动器给定*。=libs/= 与 =contribs/= 都可以检查授权，但不能自行扩大文件根、可执行文件、环境变量或其他 grants。
@@ -106,34 +108,92 @@ flowchart TB
 4. *应用是消费者*。=apps/= 可以依赖工具与宿主；核心、宿主、工具不得依赖 =apps/=。
 5. *发行与构建不运行时化*。=tools/= 与 =contribs/packaging/= 产出目录树与清单，不链接进运行时二进制。
 
-* 当前归属的偏差
+* 实现语言归属（[[file:adrs.org::#adr-099][ADR-099]]）
 
-按风险排序。这些是布局事实，不是功能完成度。
+按职责应用[[file:adrs.org::#adr-099][三条测试]]。同一文件可以同时含有可信操作和上层策略。下表只规定归属，迁移、退役与验收见 [[../plan/current.md][当前计划]]。
 
-| # | 问题 | 证据 | 风险 | 建议 |
-|---|---|---|---|---|
-| 2 | 两个 cargo 包都叫 =zio-lang= | =langs/cli= 与 =contribs/python/zio-lang=（独立 workspace）同名；PyPI 名也是 =zio-lang= | =-p zio-lang= 在跨 workspace 脚本里歧义；发 crates.io 会撞名 | cargo 包改 =zio-python=；PyPI 发行名与模块名 =zio= 不变 |
-| 3 | =apps/= 混放应用、工具实现与平台固件 | =apps/lsp/main.zio= 是实际发行的 LSP 实现；=apps/esp32= 是平台固件；真正的应用只有 =server= 与 =site= | 读者会以为 LSP/固件是“应用示例”；工具实现与其 Rust 引导器分居两处 | =apps/lsp= 并入 =contribs/language-server/=（自举源码）；=apps/esp32= 移到 =contribs/platforms/=（或明确标注为平台构建样例） |
-| 4 | =langs/= 与 =contribs/= 的准入规则不一致 | =AGENTS.md= 写 =langs/= 只持语言语义、=contribs/= 持宿主/引擎/传输/编辑器；实际 =langs/= 收 CLI/WASI/MCP，=contribs/= 收 LSP | 新增 crate 时无处可依，边界靠记忆 | 二选一：改 =AGENTS.md= 为“=langs/= 是一等语言仓库 crate，=contribs/= 是外语/编辑器/打包适配”（改动为零）；或把 =langs/{cli,mcp,wasi}= 迁入 =contribs/= 并同步站点 =map/layering= |
-| 5 | =libs/plugins= 的准入说明需明确 | =procs= 是通用协议进程包装，其注释引用 loom/groiz 场景 | 应用专用能力包容易被误放进 =libs/= | =libs/plugins/= 仅收领域中立的能力包，应用调用方自持专用包 |
-| 6 | =libs/pkg/manifest.zio= 是工具链数据 | 文件只做 =package.zio= 的 reader 校验，不面向用户编程 | 被误认为领域中立内置库 | 移到 =libs/zio/pkg/= 之类的内部命名空间，或注明工具链所有 |
-| 7 | 根目录 =DESIGN.md= | 文件自述是 zio/groiz 站点 UI 设计系统锁，与语言架构无关 | 根目录出现第二个“design”入口，误导读者 | 移到 =apps/site/=（站点构建不读取它，引用仅自述） |
+| 职责 | A · 可信内核、原生或平台边界 | B · Zio 表达 |
+|---+---+---|
+| 语言执行 | VM 指令、安全点、值身份、堆与根集、槽访问与分派失效 | reader、展开、分析、编译、可派生语法与 prelude |
+| 内建操作 | 不可替代的机器数、大数与定型存储操作 | 集合组合器、协议、谓词、格式化、文档查询与 JSON 编码策略 |
+| I/O 与并发 | 句柄归属、最终对象授权、系统调用、后台队列、VM 挂起与恢复、预算 | 流泛型与装饰器、文件操作组合、网络协议、进程使用策略 |
+| 模块与制品 | 根约束、身份校验、归档预算、VM 装载与镜像恢复 | 包求解、锁图生成、构建闭包、镜像检查与准备计划、报告 |
+| 宿主与工具 | C ABI、WASI、外语引擎、回调隔离、受限执行、事件真实性 | 互操作包装、LSP 与 MCP 协议、工具命令、诊断渲染 |
+| 平台消费者 | 浏览器交互、编辑器与发行适配、固件设备接口 | 应用逻辑、可移植的渲染与索引算法 |
 
-* 已正确的边界
+*C 档只覆盖引导循环*。引导前端尚不可装载时所需的读取、展开、求值子集和编译器钩子须能指出直接消费者。Zio 前端接管以后，同名用户操作按 B 档归属。可信职责是对实现的约束，不要求永久依赖 Rust。宿主访问控制与制品校验在独立自举后仍然成立。
 
-- =langs/core= 的 cargo 图没有本仓库任何 crate；=zio-wasi= 只依赖核心；Python wheel 只依赖核心。
-- =libs/= 是纯 Zio 源码，没有 cargo 依赖，符合“包是数据”。
-- tensor 的三分是对的：词汇在 =libs/numa/tensor.zio=，宿主机制在 =contribs/native/host=，Python 后端在 =contribs/tensor=，授权仍在启动器。
-- =contribs/native/proc= 被 host 与 py 共用，而不是各自复制一份进程纪律。
+* 目标布局（提议）
+:PROPERTIES:
+:CUSTOM_ID: target-layout
+:END:
 
-* 若采纳移动：顺序与影响面
+根 =package.zio= 显式列出 Zio Workspace 成员，根 =zio.lock= 共享锁定结果。各包独立声明身份、版本和依赖，同仓不产生隐式依赖。原生工程仍由 =Cargo.toml= 和 =Cargo.lock= 管理。详见 [[adrs.org::#adr-102][ADR-102]]。
 
-1. *改包名*（无目录移动）：=contribs/python/zio-lang/Cargo.toml= 的 =name= 改 =zio-python=，重建它自己的 =Cargo.lock=；=pyproject.toml= 的 =name = "zio-lang"= 保持不变。影响 =tools/bump-version.sh= 的路径式同步，不涉及根 workspace。
-3. *归位 LSP 与固件*：=apps/lsp/main.zio= → =contribs/language-server/=（约 7 处引用：=tools/build.sh=、=tools/package.sh=、=justfile=、=docs/plan/*=、站点内容）；=apps/esp32= → =contribs/platforms/esp32=（约 6 处引用：=docs/plan/platforms.md=、=apps/site/content/map/=、=README=）。
-4. *最后才动 =langs/{cli,mcp,wasi}=*：涉及 workspace =members=、=workspace.dependencies= 的 =path=、Dockerfile =COPY=、=tools/*=、站点 =map/layering= 与约 38 个 =langs/cli= 引用；在规则文本先定案之前不做。
+| 目标位置 | 归属 |
+|---+---|
+| =langs/core/src/=、=langs/{cli,wasi}/= | 运行时、原生启动器与 WASI 入口 |
+| =langs/core/assets/{prelude,bootstrap}/= | 默认语言环境与最小引导种子，均为内部制品，不作公共包或项目搜索根 |
+| =libs/std/= | 随运行时交付的特殊包，含系统操作协议和可单独导入的标准模块 |
+| =libs/{numa,rill,interop}/= | 三个独立官方扩展包，按普通包规则显式依赖 |
+| =toolchain/{compiler,pkg,fmt,test,doc,lsp,mcp}/= | 每个工具各有 =package.zio=，从可信发行物独立启动，装载工具时隔离项目搜索根（[[adrs.org::#adr-106][ADR-106]]） |
+| =tools/= | 仓库维护、构建与发行辅助脚本 |
+| =contribs/= | 可信宿主、原生引擎、平台与设备适配、编辑器和发行支持 |
+| =apps/server/=、=apps/site/= | Zioge 服务应用与站点，业务代码和资源由应用持有 |
+| =apps/zioge/=（[[adrs.org::#adr-116][候选]]） | 通用宿主工作台与应用管理。复用工具链语言服务，窗口、文件关联与系统授权适配归 =contribs/=，不绑定官网业务 |
+| =tests/conformance/=、=tests/acceptance/= | 跨实现一致性语料与端到端验收，包内测试随包维护 |
+
+每个独立 Zio 包（含内部工具与应用）在包根放 =package.zio=，默认源码根为 =src/=，包内辅助模块放 =src/internal/=，测试放 =tests/=，按需设 =examples/= 和 =assets/=。包声明限定跨包可见模块，模块头限定导出绑定。交付须包含实际依赖的内部模块。数据库、ORM 与分布式生态在独立仓库维护，不进入本仓库 =libs/=。
+
+** 标准库与系统操作协议（提议）
+:PROPERTIES:
+:CUSTOM_ID: io-modules
+:END:
+
+*现行入口* 仍为 =zio/io=（流、文件、TCP/TLS，含 =slurp= / =spit= 及字节别名）、=zio/http= 和 =zio/proc=。[[adrs.org::#adr-100][ADR-100]] 提议按下表拆分，保留 [[spec/12-stdlib.org][R-LIB-15]] 的效应与资源保护语义。目标中 =io= 只管资源与流，不聚合文件和网络接口。
+
+| 公共模块 | 责任与候选接口 | 依赖 |
+|---+---+---|
+| =io= | =with-open=、=close= 管理资源，=IOStream= 提供分块读写、行操作、完整写入、复制与装饰流 | =system/stream=、=system/console= |
+| =path= | =join=、=normalize= 等纯路径运算 | 无系统操作 |
+| =fs= | =open-file=、=with-file=、整文件读写、目录与元数据 | =io=、=path=、=system/fs= |
+| =net= | TCP 连接、监听、接受 | =io=、=system/net= |
+| =net/tls= | 连接升级、握手与验证 | =net=、=system/net= |
+| =http= | 请求、响应、服务、消息分帧与正文寿命 | =io=、=net=、=net/tls= |
+| =process= | 启动、等待、终止与管道访问 | =io=、=system/process= |
+| =time=、=os=、=random= | 时钟与等待、环境与参数、随机数生成 | 分别依赖 =system/clock=、=system/env=、=system/random= |
+
+=libs/std/src/system/{stream,fs,net,process,clock,env,random,console,ffi}.zio= 按需定义外部操作效应。处理器可虚拟化或转交可信宿主，真实操作由宿主授权。=system/ffi= 描述出站调用，引擎适配留在 =contribs/=。协议只依赖 Prelude 和必要的底层协议，不反向导入公共库、工具或测试实现（[[adrs.org::#adr-103][ADR-103]]、[[adrs.org::#adr-104][ADR-104]]）。
+
+=test= 提供测试声明、断言和夹具，=test/mock= 替换效应处理器，=test/{fs,time,net,http,process,ffi}= 提供各领域模拟。发现和运行用例归 =toolchain/test/=（[[adrs.org::#adr-105][ADR-105]]）。
+
+长期还包括 =string=、=bytes=、=math=、=collections=、=iter=、=regex=、=json=、=encoding/{utf8,base64,hex}=、=crypto/hash=、=concurrent= 与 =concurrent/{task,channel,scope}=、=log=、=net/{dns,udp}=。按实际需求拆分，避免预建空模块或提前占用名称。
+
+*文件*。路径操作以 =FSOpen= 等效应取得资源或操作目录，取得流后只通过流协议读写。整文件写在库层区分覆盖、追加、独占创建与原子替换。原子替换在目标目录独占创建临时文件，完整写入并同步、关闭，再以 =rename= 提交。失败只清理此次取得的临时文件，提交后取消不撤销替换。崩溃持久性取决于文件及目录同步保证。宿主校验最终打开对象和重命名两端。镜像只读资源不映射为任意文件路径。
+
+*网络*。连接、监听、接受各自授权。命名连接先核准解析请求，再逐一检查候选地址并核对实际对端。TLS 沿用连接所有权，验证证书链和服务器名，失败关闭连接。取消一次接受操作不应销毁监听器。HTTP 按消息边界交付正文，客户端负责读完或关闭响应体，服务端只在请求体已消费或安全排空后复用连接。解析失败只结束该连接。Registry 下载权限由启动器控制。
+
+*进程*。宿主核准可执行文件、环境和挂载。关闭 stdin 只向子进程发送 EOF，等待取得退出状态，释放仍在运行的独占进程才触发终止与回收。stderr 保留有界诊断尾部，不能承诺无损传输。
+
+** 现有模块的目标归属（提议）
+
+| 现有位置或模块 | 目标归属 |
+|---+---|
+| =zio/shape/cl= | 保持显式启用的语言 Shape 支持包，保留兼容路径，不并入默认 Prelude |
+| =std/persistent=、=std/pipeline= | 通用持久集合操作归 =collections=，通用序列组合归 =iter=，专用流水线 DSL 归独立扩展 |
+| =std/entity=、=std/datalog= | 实体建模与查询语言各自作为独立生态扩展候选，移出标准库 |
+| =plugins/procs= | NDJSON 工作进程编排归独立协议扩展，底层管道使用 =process= 和 =io= |
+| =libs/pkg/manifest.zio= | =toolchain/pkg/= 解析声明、求解依赖和生成锁图，启动器控制下载、缓存写入与授权 |
+| =apps/lsp/=、=langs/mcp/= | 协议实现分别归 =toolchain/lsp/=、=toolchain/mcp/=，必要的原生传输与引导适配归 =contribs/= |
+
+** 切换前提
+
+- [[adrs.org::#adr-101][ADR-101]] 与 [[adrs.org::#adr-102][ADR-102]] 须先修订 ADR-054 的 =std= 内建根与锁外身份、ADR-055 的声明白名单。由 Edition 确定保留根，由可信发行的标准库清单生成无前缀模块索引。项目不得遮蔽保留根，平台缺失须明确诊断。
+- 按 [[adrs.org::#adr-087][ADR-087]] 与 [[adrs.org::#adr-098][ADR-098]] 明确包身份到源码根和模块路径的映射，保持唯一字面模块头、显式导入与双槽导出。源码、归档和安装必须解析为同一身份，发行时不改写模块头。
+- 改动 =zio/io= 及别名须先修订 [[adrs.org::#adr-091][ADR-091]] 并通过兼容性评审。切换时同步迁移调用方、示例、制品和工具装配，维持独占资源精确释放与禁止非法重入（[[adrs.org::#adr-107][ADR-107]]）。
 
 * 维护规则
 
-- 新增或移动目录时，同一变更内更新：=Cargo.toml= 的 =members=/=path=、本文的目录表与依赖矩阵、[[../plan/platforms.md][平台清单]]、站点 =map/layering= 与所有 =file:= 链接。
-- 目录归属争议先写成这里的规则或 ADR，再移动代码；不保留兼容目录、别名或 symlink。
+- 目录移动前先明确归属与兼容合同。移动时一并更新受影响的 Workspace 声明、锁文件、构建与发行脚本、目录表与依赖矩阵、[[../plan/platforms.md][平台清单]]、站点 =map/layering= 和文件链接。
+- 新增模块按 [[file:adrs.org::#adr-099][ADR-099]] 标明职责与依赖方向。引入新的可信操作或引导依赖时写明现有机制为何不足。
 - 本文不记录“某模块已迁移”之类的进度；状态与证据在 =docs/plan/=。

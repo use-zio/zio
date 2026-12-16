@@ -11,7 +11,7 @@
 | 概念 | 归属 | 本文范围 |
 |---+---+---|
 | 符号 Package | 语言层（堆身份对象） | 否 |
-| 模块 | 语言层（require 装载） | 只定义"pack 目录成为授权根" |
+| 模块 | 语言层（require 装载） | 以锁图确定包身份，以模块根限制可读取的代码 |
 | *能力包（pack）* | 分发层：版本化归档 + 内容身份 | **是** |
 | 发行包 | 发布产物（安装归档、release assets） | 交叉 |
 
@@ -33,7 +33,116 @@
 - *别名*：=:as cli= 只在消费者模块内登记短名，=cli/run= 是限定访问，不导入裸名；=:refer= 须显式（=:refer :all= 也须显式声明）。
 - *导出*：=(export [run])= 只导出本模块自有绑定；未导出名模块外不可见，=:refer= 不绕过导出面。
 - *锁身份*：模块身份 =(包名, 主版本, sha256, 模块路径)=；=zio.lock= 的 =:sha256= 与 =:deps= 边就是这个身份的锚——模块路径必须与锁定身份吻合。
-- *权限边界*：安装 ≠ 授权——pack 只把包目录变成普通 =ModuleRoots= 授权根，包内 =host/*= 仍需启动器逐面授予；装包不扩权。
+- *权限边界*：锁图决定导入者能引用哪些依赖。=ModuleRoots= 限制装载可读的文件范围，不能代替锁图选择版本，也不授予应用读写数据文件、联网或启动进程的权限。
+
+* 清单、锁图与工具交接
+
+| 输入 | 谁负责写入 | 消费者与用途 |
+|---+---+---|
+| =package.zio= | 包作者 | =pkg check= 只读校验声明、目标与位置；=pkg pack= 可从声明生成分发元数据 |
+| =zio.pkg= | 项目作者或 =pkg init/add/remove= | 项目根依赖约束与 registry 选择，供解析器使用 |
+| =PACK.zio= | 分发者或打包器 | 归档内的包名、版本、依赖与能力需求，供安装和审计使用 |
+| =zio.lock= | 包工具 | 具体依赖图与内容身份，供复装、核验和模块解析使用 |
+
+[[adrs.org::#adr-055][ADR-055]] 的目标是声明式作者入口。以上角色区分了迁移期间的输入。=pkg pack= 以显式 =PACK.zio= 为先，缺省才从 =package.zio= 派生。=pkg check= 不证明项目锁与缓存一致。合并两类清单前，需要裁决同目录冲突、写回所有权与旧锁迁移，不能隐式合并两套依赖。
+
+** 跨入口的依赖解析（[[adrs.org::#adr-102][ADR-102]]、[[adrs.org::#adr-106][ADR-106]] 提议）
+
+1. *声明与求解*。工具在独立装载环境读取声明，不运行项目代码。Zio 层对根约束、索引和既有锁求解，输出确定性的节点与依赖边。冻结安装只核对已有答案，离线模式禁止网络，两项可独立选择。
+2. *物化与核验*。宿主负责 registry 网络策略、字节摘要、解包限制与缓存发布。所有节点成功后才能发布变更的锁。=verify= 对照锁、保留归档与展开目录，不能只信可写缓存内的清单。全局工具安装不向项目添加依赖。
+3. *解析与装载*。装载器接收项目根、锁图、获准的模块根与本次会话授权。先按导入者的依赖边和包内路径选定身份，再校验实际文件与声明头。相同路径的不同主版本不能因根序而混用。脚本可按项目目录选锁，应用由启动器指定项目边界，不继承调用者工作目录中的锁或模块。普通无包脚本无需凭空创建锁。
+4. *构建与分发*。源码构建沿模块头与脚本顶层的显式导入求传递闭包，逐边保留锁定身份。显式 =--module= 提供源码，不能覆盖锁定身份。外语依赖核对 =:foreign= 与目标约束，运行时另验引擎授权。独立制品只消费已封装内容，不回查项目缓存或联网补包。
+
+* Workspace、包与模块身份（候选合同）
+:PROPERTIES:
+:CUSTOM_ID: workspace-proposal
+:END:
+
+本节细化 [[adrs.org::#adr-102][ADR-102]]，只描述提议。下文的清单、锁与命令章节仍描述各自原有合同。切换前，现有工具不因本节示例而接受新声明或改写项目。
+
+** 一个解析根，各包独立声明
+
+根 =package.zio= 以唯一顶层 =workspace= 列出成员，不隐含一个包。=members= 只收根下的显式相对目录，拒绝绝对路径、越根、链接逃逸、规范化后重复、缺少成员声明或包全名重复。每个成员（含应用与内部工具）各有一个顶层 =package=，默认源码根为 =src/=，按需建立 =tests/=、=examples/= 和 =assets/=。独立包可单独作为解析根。
+
+#+BEGIN_SRC text
+;; package.zio
+(workspace (members "libs/std" "libs/numa" "apps/analysis"))
+
+;; libs/std/package.zio
+(package std
+  (edition 1) (kind :stdlib)
+  (module io) (module net) (module net/tls) (module test))
+
+;; libs/numa/package.zio
+(package zio/numa
+  (version "0.5.0") (edition 1)
+  (module vector) (module numeric))
+
+;; apps/analysis/package.zio
+(package example/analysis
+  (version "1.0.0") (edition 1) (publish false)
+  (dependency zio/numa "^0.5" (source :workspace))
+  (dependency zio/rill "^0.5")
+  (test-dependency example/fixtures "^1.0")
+  (module main)
+  (target cli (entry main/run)))
+#+END_SRC
+
+成员关系只确定共同求解的范围。同仓、官方与第三方普通包均须声明直接依赖，模块还须显式 =require=。示例中 =source :workspace= 要求匹配成员且版本满足约束，缺失或不兼容即失败。省略来源的普通依赖走 registry，同名目录不能抢占。=test-dependency= 只加入本包测试，=build-dependency= 只加入隔离的构建工具环境，二者均不向下游传递或进入运行时导入面。构建工具另行授权，读取清单和求解均不执行工具。
+
+** 从清单到模块头
+
+| 包与清单中的公开入口 | 包内文件 | 源码首形式示例 |
+|---+---+---|
+| =std= 的 =(module net/tls)= | =src/net/tls.zio= | =(module net/tls (export [connect]))= |
+| =zio/numa= 的 =(module vector)= | =src/vector.zio= | =(module zio/numa/vector (export [dot]))= |
+| =example/analysis= 的 =(module main)= | =src/main.zio= | =(module example/analysis/main (require [zio/numa/vector :as vec]) (export [run]))= |
+
+普通包将 =src/= 逻辑挂载到包全名下。入口 =main/run= 在本包内展开为 =example/analysis/main/run=。开发树、归档、缓存与独立制品使用同一完整模块头，打包只记录挂载关系，禁止剥短名、猜前缀或重写源码。装载前按选定包根验证路径与唯一字面头，错配即拒绝。
+
+每个运行环境只认一个由可信发行过程与启动器核验的 =std=，按 [[adrs.org::#adr-101][ADR-101]] 的 Edition 保留根无前缀挂载。=(kind :stdlib)= 只声明预期身份，用户工作区、同名包或搜索路径均不能自授、覆盖标准库或获得宿主能力。
+
+清单的 =module= 列表限定跨包可直接导入的入口。每个模块头的 =export= 与 =reexport= 分别决定可见的自有绑定与显式再导出。打包从公开入口与目标入口沿实际依赖递归收集私有模块（如 =src/internal/= 下的实现），缺件即失败。即使文件随包交付且有导出，外包也不能绕过清单直接导入它。
+
+** 共享锁与发布快照
+
+研究在解析根共用一份 =zio.lock= schema 3。每个成员分别记录直接边，边含依赖类别、本地名、规范包名、来源、版本约束及所选节点。传递边仍归各自导入者。按包全名和主版本收敛，同主版本的来源冲突或约束无交集时报出依赖链。不同主版本可并存，选择成员构建时只取其所需闭包，不裁掉其他成员的锁记录。
+
+| 来源 | 候选锁定依据 |
+|---+---|
+| 标准库 | 可信发行的运行时兼容身份、Edition 与制品摘要 |
+| Workspace | 成员全名、版本、Edition 与相对根的位置，开发源码可变 |
+| Registry | 源标识、精确版本、Edition、目标归档摘要与传递边 |
+| 外语生态 | 按生态解释约束，记录来源、精确版本、完整性、目标、ABI 与依赖闭包 |
+
+=--frozen= 只接受与声明相符的既有图，禁止改锁、隐式本地覆盖或切换来源。=--offline= 禁止任何解析器和下载器访问网络，缺失所需输入即失败。两者可叠加。开发锁不能证明本地源码字节未变。发行构建另对实际消费的源码、资源和构建输入取不可变快照并记录摘要，从该快照构建，避免散列后再读可变目录。
+
+发布只面向明确选定的可发布普通包，拒绝 =publish false=、标准库冒名、仅本地可得的交付依赖和无法验证的外语制品。要发布依赖成员的包，须先给出可独立解析的发行来源和版本约束，在工作区外核验交付闭包。归档不携带开发机路径、隐式覆盖或测试环境。
+
+** 切换与迁移
+
+切换须先裁决 ADR-054 的内建标准库身份与入锁例外、ADR-055 的声明白名单与作者入口、[[adrs.org::#adr-087][ADR-087]] 的物理路径对应与 schema 2 身份，以及 [[adrs.org::#adr-098][ADR-098]] 的路径校验基准。拟按挂载后的逻辑路径校验，保留唯一模块头和导出边界。无前缀 IO 另依 [[adrs.org::#adr-100][ADR-100]] 裁决，切换前 [[adrs.org::#adr-091][ADR-091]] 的 =zio/io= 与 =slurp= 族仍有效。清单校验、求解、装载、打包和独立制品须先能对同一组输入得出一致身份与可见面。
+
+1. =package.zio= 拟成为唯一作者输入。迁移先只读比较它与 =zio.pkg= 的规范化依赖、来源及约束。双清单冲突或无法保留字段时列出差异并停止，禁止按优先级覆盖或合并。仅有旧清单时显式转换，缺少的身份和入口须补全，旧式点名、路径与源码头须在打包前迁正。
+2. 新归档的 =PACK.zio= 仅由打包器派生。已有手写元数据须与派生结果核对，差异先迁回作者声明。读取旧归档时按原格式核验，禁止重写已锁字节。
+3. 旧锁按原 schema 读取，冻结时不升级。显式迁移须能复核旧版本、摘要、来源与每条边的归属，无法无损还原时停止并要求显式重新求解。先在暂存区核验新清单、锁和闭包，成功后成组切换并退役 =zio.pkg=，失败保留原文件。旧工具遇到未知 schema 必须拒绝写回。
+
+** 目标命令族
+
+以下为 [[adrs.org::#adr-106][ADR-106]] 的候选入口，现行 =zio pkg= 用法见下文「命令族」。
+
+#+BEGIN_SRC text
+zio init [--workspace]      zio new
+zio add                     zio remove        zio install        zio update
+zio check                   zio build         zio run            zio test
+zio fmt                     zio doc
+zio pkg pack                zio pkg verify    zio pkg publish
+
+zio check --workspace       zio build --workspace       zio test --workspace
+zio test -p zio/numa        zio build -p example/analysis
+#+END_SRC
+
+成员操作默认选择所在包。虚拟根下须显式选择，=-p= 按包全名选一个，=--workspace= 对支持批处理的命令选择所有成员，二者互斥。运行、修改单包声明与发布须有唯一目标，禁止按目录顺序猜测。=init --workspace= 用于创建工作区。
 
 * 数据格式：zio data，单一语法
 
@@ -133,7 +242,7 @@ rill/cli.zio        模块文件：<name>/ 下，require 命名空间的根
 bin/zio-mcp         二进制包才有；PACK.zio 可声明 :bin "bin/zio-mcp"
 #+END_SRC
 
-- =DIR= 只有 =package.zio= 时（ADR-055 作者清单），=PACK.zio= 由 =pack= 从声明生成，不再手写：=:name= 与 =:version= 取自 =(package …)= 与 =(version …)=，其余分发字段为空。模块按声明名落到包命名空间下——=(module rill.cli)= 在包 =zio/rill= 中写作 =zio/rill/cli.zio=，安装后 =(require :zio.rill.cli)= 直接解析。=package.zio= 是作者输入，不进归档。声明的 =source= 必须存在，否则打包在创建输出文件之前失败。
+- 仅提供 =package.zio= 时，打包器从作者声明派生 =PACK.zio=，带入包名、版本和声明的分发依赖。清单中的 =rill.cli= 是作者声明记法，源码模块头采用 =rill/cli= 或安装路径 =zio/rill/cli=，归档副本的头与安装路径一致，作者源文件保持原样。安装后使用 =(require [zio/rill/cli :as cli])=。声明的 =source= 必须存在。
 
 #+BEGIN_SRC text
 package.zio          (package zio/rill (version "0.5.0") (module rill.cli (source "cli.zio")))
@@ -155,7 +264,7 @@ $ZIO_HOME/archives/<name>/<version>/<sha256>.tar.gz    ← 安装时保留的已
 - =archives/= 保留每次安装通过校验闸门的归档字节，是 =pkg verify= 的权威锚。路径以内容 sha 为键，同版本不同字节是两个不同的权威而不是同一个文件名的竞态；以暂存→rename 发布，同 sha 并发收敛到同一份字节。=pkg verify= 先核对该归档的 sha256 是否等于锁文件所钉的值，再把它解出与缓存逐文件对比——缓存、sidecar 与归档三者同伪也过不了锁。并发安装以暂存→旧目录让位→换入的顺序发布，失败的提取不动已有健康缓存。
 - 命中判据是 =cache_mismatch=（sidecar 完整、绑定归档 sha、逐文件一致、无多余条目、无 symlink、目录形状一致），不是「=PACK.zio= 存在」。不合格缓存在线重装（迁移即修复），离线明确拒绝。运行期模块根加载仍只做存在性检查，不做逐文件哈希。
 
-=require :rill.cli= 由"锁文件项目"获得授权根 =$ZIO_HOME/packs/rill/0.5.0=​：解析落在 =<root>/rill/cli.zio=。逃逸与 symlink 拒绝沿用 [[plugins.org]] 的 ModuleRoots 语义，pack 根不是新机制。
+以名为 =rill= 的包为例，=(require [rill/cli :as cli])= 从锁图选定该包，再在获准的 =$ZIO_HOME/packs/rill/0.5.0= 中定位 =rill/cli.zio=。逃逸与 symlink 拒绝沿用 [[plugins.org]] 的 ModuleRoots 语义。
 
 * 命令族
 
@@ -166,7 +275,7 @@ zio pkg remove NAME             从 zio.pkg 与 zio.lock 移除（缓存保留�
 zio pkg update                  对全部 deps 重新解析，刷新锁
 zio pkg install [--offline] [--frozen]   按锁物化并对账；命中走完整性闸门；offline 拒绝缺失或损坏的缓存；frozen 拒绝改锁
 zio pkg verify [--offline]      按锁审计缓存：sidecar + 保留归档 sha 对锁 + 重提取逐文件对比；离线，默认
-zio pkg check [PATH]            清单/锁对账
+zio pkg check [PATH]            校验 package.zio 作者声明；PATH 可指文件或所在目录
 zio pkg list                    deps × 锁 × 缓存 三态表
 zio pkg pack DIR -o ARCHIVE     打包并打印 sha256（release 与测试共用）
 zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直通）；缺包提示 add
@@ -176,7 +285,7 @@ zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直
 
 - *安装 ≠ 授权*：装包只产生文件与模块根；能力仍由启动器授予。pack 的 =PACK.zio capabilities= 与 registry 的 =capabilities= 是*需求声明*（供人与工具审阅），不授予任何东西。
 - *pack 根是普通授权根*：锁文件让 CLI 把缓存目录作为 =ModuleRoots= 传入——与 =--lib-dir= 同一机制，无新特权路径。
-- *pack 代码受运行授权约束*：pack 内 =host/*= 调用仍需应用启动器授权；缺面 unbound。
+- *pack 代码受运行授权约束*：安装、导入或声明能力都不授予权限。按 [[adrs.org][ADR-084]]，启动时缺少声明所需授权则拒绝启动，调用已绑定但未授权的能力报 =capability-denied=。
 - =zio mcp= 是启动器行为（用户显式运行），不是语言能力：exec 的二进制来自锁文件钉住的字节。
 
 * 网络与完整性

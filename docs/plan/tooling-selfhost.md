@@ -29,3 +29,13 @@ The language distribution and the tools do not share an archive, a distribution 
 - A Zio MCP server in degraded form (line-delimited JSON-RPC, `eval`, `doc`, cooperative cancel from existing builtins) is buildable today, but it fails `tools/mcp_live_test.mjs` on the exact tool list, capability sessions, fuel budgets and the experiment tools. It is not shipped as `zio-mcp`.
 - The shipping rule is absolute: a Zio implementation replaces its bootstrap in the `lsp-v*` or `mcp-v*` release only when it passes the same probes with the same assertions on all seven native targets. Probes are not skipped, weakened, or excluded for a language implementation, and a tool that fails is not released. No `#[ignore]`, no narrowed assertions, no "known failure" allowances.
 - Until the harness seam lands, `zio-mcp` remains the Rust bootstrap artifact, versioned by its own `mcp-v*` tag; no release claims it is Zio-built.
+
+## World access proposal
+
+[ADR-115](../design/adrs.org#adr-115) proposes sharing definition identity and authorized views across clients. Track three separate checks for [W3](roadmap.md#12-动态语言环境与-zioge-app).
+
+1. Keep the exact fifteen-tool bootstrap probe and the LSP probe intact for the existing release contract. Record the negotiated version and offered tools for each run.
+2. Exercise the six read-only operations specified by [ADR-048](../design/adrs.org#adr-048) with a separate capability-aware client. Compare visible definition IDs and revisions with the REPL. Require explicit negotiation for new live inspection operations. A documentation-only service must filter discovery and reject direct execution requests too.
+3. Test a restricted experiment alongside a live service. Close or revoke the view during pagination and Trace delivery. Check that pending work cannot leak more data, cancellation addresses the right run, and reconnecting cannot repeat an execution. Test authenticated HTTP separately from stdio.
+
+An optional Zioge App adapter does not change the release contents of `zio`, `zio-lsp` or `zio-mcp`. Packaging and file association need separate approval and platform evidence.

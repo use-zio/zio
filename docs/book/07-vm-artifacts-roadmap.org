@@ -13,15 +13,15 @@
 | 自举字节码编译器 + Rust 字节码 VM（CLI / REPL / =--app= 统一走 VM） | *当前基线* | 三阶段自举固定点由合同记录，证据见计划台账 |
 | =.zioc= v1 便携编译模块与 =.zioge= v1 通用镜像（=save=/=inspect=/=check=/=prepare=/=run=） | *当前基线* | =.zioge= 实行 =same major.minor= 兼容门与确定性 ZIP 构建 |
 | 三构建目标（=native= / =browser= / =wasm-wasi=）与 =zio= CLI 工具链 | *当前基线* | 含 =zio fmt=、=zio lsp=、=zio pkg=、=zio image=、=zio build= |
-| 18 核心特殊形式（61 → 18）、退役 =interpreter.rs=、收缩 =eval.rs=、=.zioc= 升 v2 | *已采纳目标（ADR-087 决定 7；未落地）* | 当前仍为 61 个注册臂；收敛按「迁移而非新增」推进，不是 v0.1.0 发行承诺 |
+| 18 核心特殊形式（62 → 18）、退役 =interpreter.rs=、收缩 =eval.rs=、=.zioc= 升 v2 | *已采纳目标（ADR-087 决定 7；未落地）* | 当前仍为 62 个注册臂；收敛按「迁移而非新增」推进，不是 v0.1.0 发行承诺 |
 | 四大生态库（=zio/datalog=、=zio/db=、=zio/ui= + =zio/web=、=zio/graph=）与 WASM 回调/Promise 桥 | *v1.0（M2）生态蓝图* | 由跨平台 Org-mode 知识平台 Notez 全栈落地验证 |
 | 工具链全 Zio 化 + Runtime Micro-ABI（=v1.5=）与零 Rust 完全自举（=v2.0=） | *v1.5 / v2.0 演进蓝图* | 纯 Zio 后端与 GC，构建机无需 =rustc=/=cargo= 达成固定点 |
 
 * 7.1 单一 VM 运行形态与 18 核心特殊形式
 
-** 7.1.1 为什么收敛到 18 核心特殊形式与唯一 VM（ADR-087 决定 7 目标，当前仍 61）
+** 7.1.1 为什么收敛到 18 核心特殊形式与唯一 VM（ADR-087 决定 7 目标，当前仍 62）
 
-探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来三倍维护税。ADR-087 决定 7 的目标是把核心特殊形式从现行 *61 项*（=special_form_handler= 注册臂，=core_special_forms_contract.rs= 钉住；ADR-096 已清退 =defn=／=lambda=）收敛至 *18 项*，确立自举编译器 + 字节码 VM 为唯一语义权威面。该收敛当前尚未落地，且明确是*迁移*而非新增：以宏等价替换时，行为合同必须同时证明两形一致。下表是目标名单，不是当前可用清单：
+探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来三倍维护税。ADR-087 决定 7 的目标是把核心特殊形式从现行 *62 项*（=special_form_handler= 注册臂，=core_special_forms_contract.rs= 钉住；ADR-096 已清退 =defn=／=lambda=，并补入模块头 =reexport=）收敛至 *18 项*，确立自举编译器 + 字节码 VM 为唯一语义权威面。该收敛当前尚未落地，且明确是*迁移*而非新增：以宏等价替换时，行为合同必须同时证明两形一致。下表是目标名单，不是当前可用清单：
 
 | 分组 | 数量 | 18 个冻结核心特殊形式 |
 |---|---|---|
@@ -33,7 +33,7 @@
 | 模块 | 3 | =module=、=require=、=export= |
 | 代数效应控制 | 1 | =handler=（ADR-088） |
 
-其余 43 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =call= 调用），并保留 =handle= 作等义内联语法：
+其余 44 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =call= 调用），并保留 =handle= 作等义内联语法：
 - *降为普通内置函数*：=perform=、=discard=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
 - *上移为 =zio/core= 宏*：=defun=、=let*=、=labels=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=（及内部 =unquote=/=unquote-splicing=）、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=；
 - *彻底退役*：=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*=；=defn=／=lambda=／=letfn= 已在 ADR-096 切换中退场（Shape 也不提供旧拼写兜底）。

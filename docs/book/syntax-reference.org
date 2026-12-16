@@ -118,19 +118,19 @@ positive
 
 ** 3.1 保留名与特殊形式优先
 
-位于 head 位置的名字先查特殊形式表（61 名，单一来源：​=langs/core/src/special/mod.rs=​ 的 =special_form_handler=​，​=is_special_form_name=​ 由同一张表派生）。当前规则三面一致：特殊形式优先，同名宏不生效（AST 面先查表再展开宏；编译面 =zc-expand-once=​ 对特殊形式名跳过宏展开；元求值面 =zi-e-special=​ cond 序同序——ADR-044 L1 决定 4）。
+位于 head 位置的名字先查特殊形式表（62 名，单一来源：​=langs/core/src/special/mod.rs=​ 的 =special_form_handler=​，​=is_special_form_name=​ 由同一张表派生）。当前规则三面一致：特殊形式优先，同名宏不生效（AST 面先查表再展开宏；编译面 =zc-expand-once=​ 对特殊形式名跳过宏展开；元求值面 =zi-e-special=​ cond 序同序——ADR-044 L1 决定 4）。
 
 | 同名定义 | AST／元循环面 | 编译面（生产路径） |
 |---+---+---|
 | 普通函数 | 特殊形式优先：head 位按特殊形式处理，函数体只在非 head 位按值调用 | 同左（见语言参考 and/or 条目） |
 | =defmacro= | 特殊形式优先，同名宏永不生效（eval 先查特殊形式表再展开宏） | 同左（=zc-expand-once=​ 对特殊形式名跳过宏展开，ADR-044 L1 决定 4） |
 
-61 名清单（ADR-096 S2 清退 =defn=／=lambda= 后由 63 减至 61）：
+62 名清单（ADR-096 S2 清退 =defn=／=lambda= 并补入模块头 =reexport= 后由 63 变为 62）：
 
 #+BEGIN_SRC text
 quote  quasiquote  unquote  unquote-splicing  set!  def  defun  if
 do  fn  let  let*  loop  recur  defmacro  and  or  cond  module  require
-export  defclass  defgeneric  defmethod  update-class  call-next-method
+export  reexport  defclass  defgeneric  defmethod  update-class  call-next-method
 deflayer  with-layers  without-layers
 defpackage  try
 with-handlers  restart-case  invoke-restart  find-restart  unwind-protect
@@ -141,7 +141,7 @@ values  multiple-value-bind  multiple-value-list  nth-value  multiple-value-call
 perform  handle  handler  %with-extent  defassembly  zio--assembly-frame
 #+END_SRC
 
-其中 =call-cc=、=dynamic-wind=、=perform=、=handle=、=handler=（ADR-088）与 =%with-extent= 只在指令 VM（编译路径）可用，AST 面按 ADR-021／ADR-043／ADR-088 类型化拒绝而非提供第二套语义。=defassembly= 与内部头 =zio--assembly-frame=（ADR-089 §2.3 Assembly 轨道）同样只在指令 VM 可用、AST 面类型化拒绝：=defassembly= 是编译面 assembly 声明单元，=zio--assembly-frame= 是 stdlib =with-assembly= 宏安装的内部帧头，不供程序直接书写。=deflayer=／=with-layers=／=without-layers= 是 ADR-089 决定 2 动态 Layer 轨道的特殊形式，三个执行面一致。全部 61 个注册臂在 =SPECIAL_FORMS= 帮助表中逐名有行——帮助表与派发表共用同一名字集，缺口表为空（=langs/core/tests/core_special_forms_contract.rs= 钉住）。保留名清单与实现表同步维护：改表必改本节。
+其中 =call-cc=、=dynamic-wind=、=perform=、=handle=、=handler=（ADR-088）与 =%with-extent= 只在指令 VM（编译路径）可用，AST 面按 ADR-021／ADR-043／ADR-088 类型化拒绝而非提供第二套语义。=defassembly= 与内部头 =zio--assembly-frame=（ADR-089 §2.3 Assembly 轨道）同样只在指令 VM 可用、AST 面类型化拒绝：=defassembly= 是编译面 assembly 声明单元，=zio--assembly-frame= 是 stdlib =with-assembly= 宏安装的内部帧头，不供程序直接书写。=deflayer=／=with-layers=／=without-layers= 是 ADR-089 决定 2 动态 Layer 轨道的特殊形式，三个执行面一致。=reexport= 是仅限模块头的再导出子句，作为体 form 调用按 =invalid-form= 拒绝。全部 62 个注册臂在 =SPECIAL_FORMS= 帮助表中逐名有行——帮助表与派发表共用同一名字集，缺口表为空（=langs/core/tests/core_special_forms_contract.rs= 钉住）。保留名清单与实现表同步维护：改表必改本节。
 
 * 4. quote 与 quasiquote
 

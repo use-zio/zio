@@ -38,7 +38,7 @@ bun run preview
 #+BEGIN_SRC sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.126 --locked
-./tools/build-wasm.sh
+./apps/site/scripts/build-wasm.sh
 cd apps/site
 bun run build
 #+END_SRC

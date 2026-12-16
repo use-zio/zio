@@ -31,13 +31,13 @@ Zio 的长期形态由四层构成。四层各管一件事，互不越界；上�
 
 * 三种语义状态的辨别
 
-设计讨论中下列三者必须分开记录，混用会直接导致"已实现"被误读为"可依赖"：
+按 [[adrs.org::#adr-095][ADR-095]] 决定 4，阅读同一特性时分别查三个问题。
 
-| 状态 | 含义 | 可依赖性 |
-|---|---|---|
-| *稳定语义* | 已有规范条款与决定约束，破坏性变化须走显式 Edition | 程序可依赖 |
-| *实验语义* | 方向未定，条款内标为待裁决并列出候选 | 程序不可依赖，行为可变 |
-| *已采纳待实现* | 决定已成立但实现尚未兑现 | 语义可引用，实现不可宣称 |
+| 问题 | 权威入口 | 判断依据 |
+|---+---+---|
+| 决定是否生效 | [[adrs.org::#decision-map][决策索引]] | 提议、部分采纳、已采纳、被替代。局部替代只影响列明范围 |
+| 程序能否依赖 | [[spec/00-conventions.org][规范条款]] | 稳定或实验。提议中的拼写和行为不构成承诺 |
+| 能力是否兑现 | [[../plan/README.md][实施规划]] | 核对合同、实跑修订与发行目标。「已采纳待实现」是跨维度描述 |
 
 破坏稳定语义走显式 Edition，不以版本号暗示破坏；Edition 的粒度与门控由相应决定规定。
 
@@ -50,17 +50,19 @@ Zio 的长期形态由四层构成。四层各管一件事，互不越界；上�
 | [[language-design-review.org][从一段 Zio 程序到一个可交付应用]] | 用产物报告串起语言设计、编译、运行时与发行的十四章 |
 | [[language-runtime-features.org][运行时特性]] | 字节码 VM、数值模型、堆与 GC、I/O 模型的语义、机制与实验 |
 | [[zio-architecture.org][架构]] | 语义义务与实现选择的分离、模块化运行时、机制准入与可替换约束 |
+| [[zio-architecture.org::#application-architecture][从源码到常驻应用（提议）]] | ADR-100 至 116 的阅读入口。区分导入、可替换操作、可信授权与跨实例恢复 |
 | [[repository-structure.org][仓库结构与模块归属]] | 物理目录、crate 依赖方向、准入规则与归属偏差 |
-| [[adrs.org][ADRs]] | 决策的背景、选择、理由、代价与替代关系 |
+| [[adrs.org::#decision-map][按主题查 ADR]] | 生效范围、旧编号去向、待裁决提议与原始理由 |
 | [[language-rationale.org][设计动机与取舍]] | 关键取舍的动机、替代方案与代价；决定是否成立以 ADR 为准 |
 | [[eval-pipeline.org][编译与求值管线]] | 读取、展开、分析、编译、自举与执行阶段 |
 | [[zos-spec.org][ZOS 与元对象协议]] | 类、槽、泛型函数、多分派、方法组合和 MOP |
 | [[ai-language-interaction.org][探索与交互]] | 文档、示例、Trace、受控修改与 MCP 的共同语义 |
+| [[ai-language-interaction.org::#introspection][内省]]、[[ai-language-interaction.org::#world][World]]、[[exploration.org::#world-access][多入口访问]]与 [[zioge.org::#zioge-app][Zioge App]]（提议） | 活动定义的版本、共享查询、受控交互和跨平台宿主生命周期 |
 | [[zioge.org][zioge 通用环境镜像]] | 镜像合同、I/O 统一模型与外部环境契约 |
 | [[exploration.org][统一探索协议]] | 人／Agent 共用操作面、MCP 适配、llms.txt 与站点边界 |
 | [[site-star-map.org][官网星图与探索界面]] | 星图首页、三栏联动、节点面板和发行切换 |
 | [[plugins.org][能力包（插件）]] | require 按需装载、manifest 内省与 fail-closed 授权边界 |
-| [[packages.org][包管理]] | zio.pkg/zio.lock、registry 索引与归档合同 |
+| [[packages.org][包管理]] | 当前清单、锁、索引与归档合同，以及 [[packages.org::#workspace-proposal][Workspace 迁移提议]] |
 | [[registry.org][Registry 只读托管]] | zioge 上 /registry 路径族：托管同一个 packs.zio，读取端零改动 |
 | [[ffi.org][外语前缀与反向嵌入]] | js//py//rs/ 三族前缀的真实语义与三向反向嵌入 |
 | [[libdoc-convention.org][文档元数据约定]] | 语言内可达的文档与示例如何描述 |
@@ -73,7 +75,7 @@ Zio 的长期形态由四层构成。四层各管一件事，互不越界；上�
 - 用户已确认的能力方向不能因短期缺口删除；尚未采纳的具体语义或写法必须作为开放问题，不能冒充正式语法。
 - 契约变化需注明适用边界、兼容影响及与其他机制的交互；不要建立第二份互相竞争的规范。
 - 现阶段不新增语言特性：本目录只重述既有语义义务与边界；新机制须按[[zio-architecture.org][架构]]的机制准入判据论证，未经决定不写成语法。
-- 稳定语义、实验语义与已采纳待实现分开记录：决策状态在 ADR，实现与验证只在 plan。
+- 决策状态在 ADR，稳定性在规范，实现与验证只在 plan。
 - 新增具体边界而未定时标为提议，不在本目录替读者拍板。
 
 * 其他内容的归属

@@ -5,35 +5,43 @@
 > 01/05/09/12/13 提供读法与机制条款）；`docs/book/` 的现行手册。
 > 本文只记录事实与差异，不新增语言形式；未定项显式标为「开放」。
 
+> **2026-12-15 校正（TASK-8，ADR-096／097／098 切换后的当前树）**：
+> - 注册表 `special_form_handler` 现为 **62** 臂（下文 63 是切换前快照）：
+>   `defn`／`lambda` 已由 ADR-096 退场，`reexport` 体臂已加入。
+> - `DISPATCH_ARMS`（测试手抄列表）与 `SPECIAL_FORMS`（帮助表）均已在 S0 补齐
+>   `reexport`（各 62 行）；反向一致性测试从 `special_form_handler` 解析
+>   注册臂名并断言注册表↔镜像↔帮助表逐名相等（`(help 'reexport)` 可达）。
+> - `docs/plan/status.md` 现由生成器只数分发表，值 **62**（不再是 67）。
+> - 逐臂分类与 62 → 18 迁移清单见 [`special-forms-migration.md`](special-forms-migration.md)。
+
 ## 0. 口径与计数
 
 - **特殊形式注册表**：`langs/core/src/special/mod.rs` 的 `special_form_handler`
-  是唯一分发源，`is_special_form_name` 由同一张表派生。当前注册臂 **63** 个。
-  同样的 63 名清单固定在
-  `langs/core/tests/core_special_forms_contract.rs::DISPATCH_ARMS`（新增/删除臂
-  会失败），因此该测试是审计的权威镜像。
-- **帮助表缺口**：已清零。`core_special_forms_contract.rs::HELP_TABLE_WHITELIST`
-  现在是空表，并由 `the_help_table_gap_list_is_empty` 钉住；63 个注册臂
-  在 `langs/core/src/builtins/query.rs::SPECIAL_FORMS` 中逐名有行。此前记录
-  的 8 个「有派发、无帮助行」机制面名字（`documentation`、
-  `set-documentation`、`update-class`、`deflayer`、`with-layers`、
-  `without-layers`、`defassembly`、`zio--assembly-frame`）已补行。
-- **文档里的三个数字互相不一致**：
-  - `docs/plan/status.md` 写 **67**：`tools/zio/project-status.zio`
-    的 `count-special-forms` 统计「行首引号 + `" =>`」的行，把
-    `special/mod.rs` 后段非注册的 match 臂（`def`、`defn`/`defun`、
-    `quasiquote`、`restart-case` 共 4 行）也算进去，63 + 4 = 67。
-  - `docs/book/07-vm-artifacts-roadmap.org` **修正前**写「现行 **59** 项（主分发表 57 项，
-    总计 59 项），移出 41 项」：这是 ADR-087 采纳时的旧基数；本轮已按当前注册表
-    改为 **63 → 18、移出 45**。ADR-087 原文的 59 保留为历史引文。
-  - `docs/book/syntax-reference.org` 的「63 名清单」与实现逐名一致。
+  是唯一分发源，`is_special_form_name` 由同一张表派生。当前注册臂 **62** 个
+  （2026-12-08 快照为 63）。镜像列表
+  `langs/core/tests/core_special_forms_contract.rs::DISPATCH_ARMS` 与帮助表
+  `builtins/query.rs::SPECIAL_FORMS` 现均为 **62**（S0 补 `reexport`）。
+- **帮助表缺口**：已清零。
+  `core_special_forms_contract.rs::HELP_TABLE_WHITELIST` 是空表；
+  `SPECIAL_FORMS` 与注册表逐名相等（含 `reexport`），由
+  `registry_dispatch_arms_match_mirror_and_help_table` 反向钉住。此前记录并已
+  补行的 8 个机制面名字（`documentation`、`set-documentation`、`update-class`、
+  `deflayer`、`with-layers`、`without-layers`、`defassembly`、
+  `zio--assembly-frame`）仍在。
+- **文档里的数字**：
+  - `docs/plan/status.md` 现为 **62**：生成器只统计 `special_form_handler` 的
+    `match name` 块。2026-12-08 快照的 67 曾把 `special/mod.rs` 后段非注册的
+    match 臂也算进去。
+  - `docs/book/07-vm-artifacts-roadmap.org` 与 `docs/book/syntax-reference.org`
+    已同步为 **62**（`syntax-reference.org` 清单补入 `reexport`，`07` 章改为 62 → 18／其余 44 项）。
+  - ADR-087 原文的 **59** 是采纳时的历史基数。
 - **ADR-087 决定 7 冻结 18 个核心特殊形式**：`quote`、`if`、`do`、`let`、`fn`、
   `def`、`set!`、`function`、`flet`、`labels`、`loop`、`recur`、`defmacro`、
   `defsyntax`、`module`、`require`、`export`、`handle`；ADR-088 把 `handle`
   换成 `handler`（`handle` 保留为等义内联语法），总数仍 18。**收敛本身尚未落地**：
-  当前 63 个臂全部保留，`R-EVAL-16` 与 07 章均把它记为 v1.0 目标。
+  当前 62 个臂全部保留，`R-EVAL-16` 与 07 章均把它记为 v1.0 目标。
 - 状态词：
-  - `canonical`：在 ADR-087/ADR-088 冻结的 18 名核心内（不代表其余 45 名已删除）。
+  - `canonical`：在 ADR-087/ADR-088 冻结的 18 名核心内（不代表其余 44 名已删除；另含 `handle` 等义内联）。
   - `implemented+documented`：实现存在，书/规范有对应条款。
   - `implemented-undocumented`：实现存在，书或参考缺条款/帮助行。
   - `documented-unimplemented`：文档写了，实现没有。
@@ -73,7 +81,7 @@
 | `#js/`、`#js@`、`#py/`、`#rust/`、`#zig/` 包引用 | R-NOTA-12 | 无 | `reader/reader.rs::is_package_reference`（仅 `read_package_manifest` 启用） | implemented-undocumented（manifest 专用，手册不提） |
 | `#"`、`#car` 等未知 `#` dispatch | R-NOTA-11；R-ERR-03 | 速查 §2／示例 11；参考 §错误 | `reader/reader.rs`（`UnknownDispatch`；`#"` 显式拒绝） | implemented+documented |
 
-## 2. 特殊形式（63 个注册臂）
+## 2. 特殊形式（注册表当前 62 个臂；下文表格为 2026-12-08 快照口径）
 
 ### 2.1 数据、引用与变异
 
@@ -90,8 +98,8 @@
 | 形式 | 规范条款 | 书中位置 | 实现锚点 | 状态 |
 |---|---|---|---|---|
 | `def` | R-EVAL-10 | 速查 §3；参考 §绑定 | `special/bindings.rs::do_def` | canonical |
-| `defn` | R-EVAL-12 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_defn` | duplicate（`defun` 的永久别名；ADR-087 目标迁宏） |
-| `defun` | R-EVAL-12 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_defun` | duplicate（与 `defn` 同槽同判形；目标迁宏） |
+| `defn` | —（ADR-096 退场） | — | 已不在 `special_form_handler` | removed（2026-12-15 校正） |
+| `defun` | R-EVAL-12 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_defun` | macro-candidate（ADR-087 D7；与 ADR-096 主面冲突，见迁移计划 O1） |
 | `flet` | R-EVAL-14 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_flet`、`do_flet_labels` | canonical |
 | `labels` | R-EVAL-14 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_labels`、`do_flet_labels` | canonical |
 | `defvar` | R-EVAL-10 | 速查 §3；参考 §绑定（CL 极性三式） | `special/bindings.rs::do_defvar` | implemented+documented（ADR-088 Fluid 语义仍待） |
@@ -101,7 +109,7 @@
 | `documentation` | R-ZOS-09；ADR-080 | 参考 §查询与帮助；章 1 文档注释 | `special/doc_forms.rs::do_documentation` | implemented+documented（已有帮助行） |
 | `set-documentation` | R-ZOS-09；ADR-080 | 参考 §查询与帮助 | `special/doc_forms.rs::do_set_documentation` | implemented+documented（已有帮助行） |
 | `fn` | R-EVAL-11 | 速查 §3／§5；参考 §函数 | `special/bindings.rs::do_fn`；`special/patterns.rs::expand_fn_params` | canonical |
-| `lambda` | R-EVAL-11；ADR-044 | 速查 §3／§5；参考 §函数 | 同 `fn`（`special/mod.rs` 直接复用 `do_fn`） | duplicate（`fn` 的永久同义拼写；ADR-087 目标迁 `zio/shape/cl`） |
+| `lambda` | —（ADR-096 退场） | — | 已不在 `special_form_handler`；`fn` 为唯一匿名函数形 | removed（2026-12-15 校正） |
 | `defmacro` | R-MACR-01／06 | 速查 §6；参考 §宏 | `special/bindings.rs::do_defmacro`；`macros.rs` | canonical |
 | `defsyntax` | R-MACR-07..11 | 速查 §6；章 4 | `special/bindings.rs::do_defsyntax`；`hygiene.rs` | canonical |
 
@@ -136,6 +144,7 @@
 | `module` | R-MOD-01／12／13 | 速查 §7；参考 §模块；章 4 | `special/module_forms.rs::do_module`、`do_module_v1`；`module.rs::parse_declarative_header` | canonical |
 | `require` | R-MOD-04／13 | 速查 §7；参考 §模块；章 4 | `special/module_forms.rs::do_require` | canonical |
 | `export` | R-MOD-02 | 速查 §7；参考 §模块；章 4 | `special/module_forms.rs::do_export` | canonical |
+| `reexport` | R-MOD-13／ADR-098 | 章 4 | `special/module_forms.rs::do_reexport`（体臂仅报头子句拒绝）；`install_reexport` | implemented+documented（S0 补帮助行与镜像） |
 
 模块头的声明式子句（不是独立特殊形式，由 `module` 的 `parse_declarative_header` 解析；全部按字面量读、不求值）：
 
@@ -213,7 +222,7 @@
 | `when-let`、`if-let` | — | 无 | `core.zio` `defsyntax when-let`／`if-let` | implemented-undocumented |
 | `dotimes` | — | 无 | `core.zio` `defsyntax dotimes` | implemented-undocumented |
 | `dolist` | —（`zio/shape/cl` 方言宏） | 章 6 §6.4（CL 形状） | `libs/zio/shape/cl.zio` `defsyntax dolist` | implemented+documented（Shape 面） |
-| `letfn` | R-EVAL-15 | 章 2／4 | `core.zio` `defmacro letfn`（展开为 `labels`） | implemented+documented |
+| `letfn` | —（ADR-096 S5 退场） | — | 已不在 `core.zio`；`call_surface_contract::s5_retired_letfn_is_refused` 钉住拒绝 | removed（2026-12-15 校正） |
 | `defstruct` | — | 无 | `core.zio` `defmacro defstruct` | implemented-undocumented |
 | `delay`、`cons-stream` | — | SICP 导读 | `core.zio` `defsyntax delay`、`cons-stream` | implemented+documented（导读） |
 | `with-syntax` | R-ZOS-10（ADR-089 编译期装配） | 章 5 §5.4；章 6 | `core.zio` `defmacro with-syntax` | implemented+documented |
@@ -277,13 +286,13 @@
 
 | 条款 | 规范 | 现状 | 状态 |
 |---|---|---|---|
-| 63 → 18 核心特殊形式收敛 | R-EVAL-16；ADR-087 D7 | 63 个臂全部保留；`ADOPTED_RESERVED` 钉住 19 个保留头（18 核心 + `handle` 内联） | documented-unimplemented |
+| 62 → 18 核心特殊形式收敛 | R-EVAL-16；ADR-087 D7 | 62 个臂全部保留（2026-12-15 计数）；`ADOPTED_RESERVED` 钉住 19 个保留头（18 核心 + `handle` 内联）；迁移清单见 `special-forms-migration.md` | documented-unimplemented |
 | 错误即 ZOS 条件、`try`/`catch`/`finally` 全宏化、退役 `error!`/`*error*` | R-ERR-08 | `try` 仍是特殊形式；`error!` 仍注册；类选择器与正序匹配已实现（R-ERR-09） | documented-unimplemented（部分实现） |
 | `binding`（Fluid 动态变量） | R-CTRL-08／09 | 无 `binding` 定义；`defvar`/`defparameter` 已实现 | documented-unimplemented |
 | `with-lock`／`with-transaction` | R-CTRL-08 | 无定义；`with-file`/`with-open` 已实现 | documented-unimplemented |
 | `block`／`return-from`／`generator`／`yield`／`await` | R-CTRL-08 | 无定义；提前退出仍靠 `if`、续体或条件 | documented-unimplemented |
 | `defpackage` 及 `package-*` 移出核心 | R-MOD-13 | 仍注册、可用 | legacy |
-| `lambda` 迁 `zio/shape/cl` | ADR-087 D7；R-EVAL-16 | 核心头位仍接受，注册臂保留 | legacy |
+| `lambda` 迁 `zio/shape/cl` | ADR-087 D7；R-EVAL-16 | 已按 ADR-096 S2 从核心表面退场（不提供 Shape 兜底）；`fn` 为唯一匿名函数形 | 已完成（2026-12-15 校正） |
 | ADR-088 四级执行路径与 `&state` 完整面 | R-CTRL-09 | `handler`/`&result`/`&shallow`/`&once`/局部 `resume` 已实测；`&state` 基本面与四级快路径仍有目标项 | implemented+documented（部分实现） |
 | 错误分类学（六类层级） | OPEN-ERR-A | 仅提案，未裁决 | 开放（未定义） |
 | 宏展开深度/工作量上限 | R-MACR-05 | 无上限，已知风险 | 开放（未定义） |
@@ -297,16 +306,16 @@ FIX-ERR-1（catch 未知类别三面已修复）、R-MOD-12 的“VM 缺 `[:modu
 
 ### 5.1 完整性缺口
 
-1. **`status.md` 的 67 是统计假象**：生成器把 4 个非注册 match 臂计入
-   （`special/mod.rs` 后段 `def`、`defn`/`defun`、`quasiquote`、`restart-case`）。
-   实现与 `core_special_forms_contract.rs::DISPATCH_ARMS` 都是 63；书里的清单也是 63。
-   `tools/zio/project-status.zio::count-special-forms` 需要只统计
-   `special_form_handler` 的 `match name` 块（或直接数 `DISPATCH_ARMS`），否则
-   `project-status.sh --check` 会持续产出错误事实。
-2. **18 核心收敛没有落地**：63 → 18 仍是目标（R-EVAL-16「已裁决·落地中」）。
-   `handle`／`handler` 同时保留，`defn`/`defun`、`lambda`、`let*`、`cond`、`try`
-   等 45 项尚未迁宏或降为函数。书/规范不能把 18 名当成当前封闭表；ADR-087
-   的 59 是采纳时的历史基数，07 章本轮已改为 63/45。
+1. **`status.md` 的 62 与镜像已对齐**：生成器 `count-special-forms` 只统计
+   `special_form_handler` 的 `match name` 块，`status.md` 为 **62**（2026-12-08
+   快照的 67 是历史假象）。S0 已把 `DISPATCH_ARMS` 与 `SPECIAL_FORMS` 补到 62，
+   并新增 `registry_dispatch_arms_match_mirror_and_help_table` 从源解析注册臂名
+   做三方一致性断言，注册表／镜像／帮助表漂移不再静默。
+2. **18 核心收敛没有落地**：62 → 18 仍是目标（R-EVAL-16「已裁决·落地中」）。
+   `handle`／`handler` 同时保留，`defun`、`let*`、`cond`、`try`、`and`、`or`、
+   `defclass`／`defgeneric`／`defmethod`、`defvar` 族等尚未迁宏或降为函数。
+   书/规范不能把 18 名当成当前封闭表；ADR-087 的 59 是采纳时的历史基数，
+   `defn`／`lambda` 已在 ADR-096 退场（63 → 61 + `reexport` = 62）。
 3. **参考仍未覆盖全部机制面**：`documentation`／`set-documentation` 与
    `update-class` 在参考有段落，但 `deflayer`／`with-layers`／`without-layers`／
    `defassembly`／`zio--assembly-frame` 在两份参考都没有专节；`handler`／
@@ -370,9 +379,9 @@ FIX-ERR-1（catch 未知类别三面已修复）、R-MOD-12 的“VM 缺 `[:modu
 
 ### 5.4 文档-实现对照结论
 
-- 书中**没有**发现凭空发明的特殊形式：速查的 63 名清单与实现逐名相等。
-- 书中把 `when`/`unless`/`case`/`cond->`/`letfn`/`with-assembly` 等宏层形式写成
-  语法是准确的，均有 `core.zio` 定义。
+- 书中**没有**发现凭空发明的特殊形式；速查的 62 名清单（已补 `reexport`）与实现逐名一致，
+  对应 62 个注册臂（见 §0 校正）；迁移清单见 `special-forms-migration.md`。
+- 书中把 `when`/`unless`/`case`/`cond->`/`with-assembly` 等宏层形式写成语法是准确的，均有 `core.zio` 定义；`letfn` 已按 ADR-096 退场（2026-12-15 校正）。
 - 唯一“当前可用”误标是章 3 §3.3.2 的 `with-lock`／`with-transaction`。
 - 目标态形式（`binding`、`block`/`return-from`、`generator`/`yield`、`await`、
   `error!` 退役、18 名收敛）都在章内标为目标，不是静默断言；审计表同样标

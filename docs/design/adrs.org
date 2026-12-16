@@ -8,11 +8,44 @@ Zio 是语言完备、执行高效、机制可扩展的通用 Lisp。本文决�
 
 七项目标共同约束本记录：模块化运行时；语言内探索与受控修改；ZOS／MOP；大部分模块以 Zio 实现并自举；现代包管理；JS／Rust／Zig 双向高层 FFI；跨平台。可扩展数值塔也是通用语言的目标，不由某个机器整数布局定义。
 
-设计正文见[[language-map.org][语言地图]]、[[zio-architecture.org][架构]]、[[eval-pipeline.org][执行管线]]、[[zos-spec.org][ZOS]]与[[ai-language-interaction.org][语言交互]]。本文保留 ADR-001～024 的来源编号，合并条目不再重复建立规范。实现基线、顺序与验收进入 [[../plan/README.md][plan]]；旧编号逐项去向与重写前全文见 git 历史（=docs/plan/history/= 已在 M0 瘦身移除，=git show 5f84d33= 可查）。
+设计正文见[[file:language-map.org][语言地图]]、[[file:zio-architecture.org][架构]]、[[file:eval-pipeline.org][执行管线]]、[[file:zos-spec.org][ZOS]]与[[file:ai-language-interaction.org][语言交互]]。本文保留 ADR-001～024 的来源编号，合并条目不再重复建立规范。实现基线、顺序与验收进入 [[file:../plan/README.md][plan]]；旧编号逐项去向与重写前全文见 git 历史（=docs/plan/history/= 已在 M0 瘦身移除，=git show 5f84d33= 可查）。
 
-#+HTML: <a id="adr-001"></a>
+* 按主题查决定
+:PROPERTIES:
+:CUSTOM_ID: decision-map
+:END:
+
+先查主题，再读条目的状态和替代范围。数字链接指向原编号，编号不代表优先级。局部替代只改变点名的条款。早期背景、旧例和草案中的冲突写法仅解释决策缘由。实施记录见 [[file:../plan/current.md][当前里程碑与历史证据]]。
+
+| 主题 | 决策编号 | 阅读要点 |
+|---+---+---|
+| 规范、稳定性与 Edition | [[#adr-030][030]] [[#adr-060][060]] [[#adr-074][074]] [[#adr-095][095]] | 按 095 区分决定、稳定性和证据。096–098 只覆盖列明的开发语法。 |
+| 语言分层与自举 | [[#adr-009][009]] [[#adr-016][016]] [[#adr-019][019]] [[#adr-026][026]] [[#adr-042][042]] [[#adr-099][099]] | 领域放在应用或独立包。先审可信边界，再审可表达性与引导依赖。 |
+| 读取、展开、绑定与调用 | [[#adr-001][001]] [[#adr-004][004]] [[#adr-010][010]] [[#adr-033][033]] [[#adr-034][034]] [[#adr-037][037]] [[#adr-044][044]] [[#adr-051][051]] [[#adr-052][052]] [[#adr-059][059]] [[#adr-061][061]] [[#adr-062][062]] [[#adr-072][072]] [[#adr-086][086]] [[#adr-087][087]] [[#adr-096][096]] [[#adr-097][097]] | 087 定函数槽解析顺序，096 定拼写，097 定多分支与集合读法。 |
+| 值、集合与数值 | [[#adr-003][003]] [[#adr-028][028]] [[#adr-053][053]] [[#adr-058][058]] [[#adr-069][069]] [[#adr-070][070]] [[#adr-071][071]] | 相等按 087 决定 3，Set 值合同按 069，读写按 097。 |
+| 对象与类型 | [[#adr-006][006]] [[#adr-013][013]] [[#adr-068][068]] [[#adr-081][081]] [[#adr-085][085]] [[#adr-089][089]] [[#adr-093][093]] | 089 定开放分派与装配，093 修订类型判定。 |
+| 执行、表示与回收 | [[#adr-021][021]] [[#adr-022][022]] [[#adr-031][031]] [[#adr-038][038]] [[#adr-039][039]] [[#adr-040][040]] [[#adr-077][077]] [[#adr-078][078]] | VM 统一语义。调用、缓存与值布局可替换，须保持可观察行为。 |
+| 控制流、清理与多值 | [[#adr-007][007]] [[#adr-023][023]] [[#adr-032][032]] [[#adr-043][043]] [[#adr-050][050]] [[#adr-063][063]] [[#adr-064][064]] [[#adr-065][065]] [[#adr-066][066]] [[#adr-073][073]] [[#adr-079][079]] [[#adr-088][088]] | 完整续体、定界恢复与会话暂停分别适用 023、088、032。跨宿主仍受屏障约束。 |
+| 宿主、资源和并发 | [[#adr-002][002]] [[#adr-011][011]] [[#adr-014][014]] [[#adr-046][046]] [[#adr-067][067]] [[#adr-084][084]] [[#adr-091][091]] [[#adr-092][092]] [[#adr-117][117]] | 091 约束独占资源，092 区分纤程、线程、进程与集群；117 定首版 IO 异步范围与同步边界。 |
+| 包、模块与交付 | [[#adr-024][024]] [[#adr-027][027]] [[#adr-029][029]] [[#adr-045][045]] [[#adr-049][049]] [[#adr-054][054]] [[#adr-055][055]] [[#adr-056][056]] [[#adr-075][075]] [[#adr-076][076]] [[#adr-083][083]] [[#adr-098][098]] [[#adr-118][118]] | 054–056 定分发与清单，087 决定 5 定锁图，098 定源码模块，045 定镜像；118 定 WASI 预构建模板注入路径。 |
+| 外语与嵌入 | [[#adr-020][020]] [[#adr-057][057]] [[#adr-082][082]] [[#adr-090][090]] [[#adr-094][094]] | 082 管出站 C 桥，094 只采纳入站 SDK。原生包装运行时装载仍待决。 |
+| 标准库与语言服务 | [[#adr-025][025]] [[#adr-035][035]] [[#adr-036][036]] [[#adr-041][041]] [[#adr-047][047]] [[#adr-048][048]] [[#adr-080][080]] | 库 API 与内核机制分开。文档归附按 047、080，查询与执行分权。 |
+| 历史去向 | [[#adr-005][005]] [[#adr-008][008]] [[#adr-012][012]] [[#adr-015][015]] [[#adr-017][017]] [[#adr-018][018]] | 005 → 002，008 → 013，012 撤回后由 014 承接，015 → 022，017、018 → 019。 |
+
+** 待裁决的设计
+
+| 主题 | 决策编号 | 阅读要点 |
+|---+---+---|
+| 标准库与工具链 | [[#adr-101][101]] [[#adr-102][102]] [[#adr-106][106]] [[#adr-103][103]] [[#adr-107][107]] [[#adr-100][100]] [[#adr-105][105]] [[#adr-104][104]] | 先定包身份与权限，再定模块名。资源所有权独立于流操作，测试与外语共用替换边界。 |
+| 常驻应用与生态 | [[#adr-109][109]] [[#adr-108][108]] [[#adr-110][110]] [[#adr-111][111]] [[#adr-112][112]] | 静止恢复、应用换代、数据库协议、独立实例和远程任务分别裁决。 |
+| 动态环境与交互 | [[#adr-113][113]] [[#adr-114][114]] [[#adr-115][115]] [[#adr-116][116]] | 先定只读描述与修订身份，再定 World、服务访问和应用宿主。 |
+
+提议不修改已采纳合同。例如，可靠文件关闭依照 [[#adr-091][ADR-091]]，不依赖库拆分。冻结安装按既有锁图校验，不允许拟议 Workspace 在背后替换依赖。[[#adr-099][ADR-099]] 确立工具自举方向，具体装载布局仍需裁决。
 
 * ADR-001：区分代码数据、语法与运行时值
+:PROPERTIES:
+:CUSTOM_ID: adr-001
+:END:
 
 *状态：已采纳。*
 
@@ -40,9 +73,10 @@ Zio 是语言完备、执行高效、机制可扩展的通用 Lisp。本文决�
 
 保留旧 ADR-001 的域分离决定；其 Rust 类型布局与转换成本说明仅作历史来源。与 ADR-004、010、021 配合。
 
-#+HTML: <a id="adr-002"></a>
-
 * ADR-002：运行时实例拥有状态，能力按最小边界注入
+:PROPERTIES:
+:CUSTOM_ID: adr-002
+:END:
 
 *状态：已采纳；合并 ADR-005。*
 
@@ -70,9 +104,10 @@ Zio 是语言完备、执行高效、机制可扩展的通用 Lisp。本文决�
 
 吸收旧 ADR-002 的显式状态与旧 ADR-005 的能力拆分；历史接口签名由本边界决定取代。权威执行路径由 ADR-021 定义。
 
-#+HTML: <a id="adr-003"></a>
-
 * ADR-003：默认不可变集合，允许结构共享
+:PROPERTIES:
+:CUSTOM_ID: adr-003
+:END:
 
 *状态：已采纳。*
 
@@ -100,9 +135,10 @@ Zio 是语言完备、执行高效、机制可扩展的通用 Lisp。本文决�
 
 保留旧 ADR-003 的语义与共享方向，撤去特定 crate 的永久地位。堆与追踪规则服从 ADR-022。
 
-#+HTML: <a id="adr-004"></a>
-
 * ADR-004：来源信息贯穿语言工具链
+:PROPERTIES:
+:CUSTOM_ID: adr-004
+:END:
 
 *状态：已采纳。*
 
@@ -130,15 +166,17 @@ Reader 建立来源标识与范围；展开、分析、编译与执行维护到�
 
 提升旧 ADR-004 的位置传播决定，取代其“必须嵌入每个枚举变体”的表示约束；关联 ADR-001、025。
 
-#+HTML: <a id="adr-005"></a>
-
 * ADR-005：能力接口拆分（已合并）
+:PROPERTIES:
+:CUSTOM_ID: adr-005
+:END:
 
 *状态：已合并至 ADR-002。*​ 旧决定的背景、理由与有效约束统一由 [[#adr-002][ADR-002]]表达。接口拆分是显式实例与最小授权边界的组成部分，不再作为某组 AST evaluator trait 的独立长期决定。旧文保留在历史档案。
 
-#+HTML: <a id="adr-006"></a>
-
 * ADR-006：ZOS 是开放的语言对象协议
+:PROPERTIES:
+:CUSTOM_ID: adr-006
+:END:
 
 *状态：已采纳。*
 
@@ -160,15 +198,16 @@ ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；�
 
 ** 约束
 
-不规定 =Value::Object=​、trait object 或特定 header 布局；具体 MOP 操作以 [[zos-spec.org][ZOS 设计]]为合同，不把“AMOP 风格”解释成无差别兼容全部 Common Lisp 行为。
+不规定 =Value::Object=​、trait object 或特定 header 布局；具体 MOP 操作以 [[file:zos-spec.org][ZOS 设计]]为合同，不把“AMOP 风格”解释成无差别兼容全部 Common Lisp 行为。
 
 ** 替代关系
 
 保留旧 ADR-006 的开放对象入口，取代其宿主对象布局；ADR-013 定义调用归属，ADR-019 重申应用边界。
 
-#+HTML: <a id="adr-007"></a>
-
 * ADR-007：Condition／restart 是语言恢复协议
+:PROPERTIES:
+:CUSTOM_ID: adr-007
+:END:
 
 *状态：已采纳方向；具体控制形式的扩展须单独评审。*
 
@@ -196,15 +235,17 @@ ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；�
 
 保留旧 ADR-007 的 condition／restart 目标，撤去“局部简化版是永久语义”的阶段安排；其排期留在历史记录。用户确认的恢复核心方向覆盖旧文把完整恢复视为可有可无的表述；与 ADR-023、025 配合。
 
-#+HTML: <a id="adr-008"></a>
-
 * ADR-008：分派缓存（已合并）
+:PROPERTIES:
+:CUSTOM_ID: adr-008
+:END:
 
 *状态：已合并至 ADR-013。*​ 缓存是 ZOS 分派的透明优化，而不是“只看前四个参数”的语言规则。完整决定见 [[#adr-013][ADR-013]]；旧固定键宽、性能数字和具体失效策略保留在历史档案。
 
-#+HTML: <a id="adr-009"></a>
-
 * ADR-009：语言核心、通用库、宿主与应用分层
+:PROPERTIES:
+:CUSTOM_ID: adr-009
+:END:
 
 *状态：已采纳。*
 
@@ -232,9 +273,10 @@ ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；�
 
 保留旧 ADR-009 的分层原则，取代其独立 Rust 库名称清单；应用边界整合到 ADR-019。
 
-#+HTML: <a id="adr-010"></a>
-
 * ADR-010：宏扩展区分数据变换与卫生绑定
+:PROPERTIES:
+:CUSTOM_ID: adr-010
+:END:
 
 *状态：已采纳方向；高级宏机制为提案。*
 
@@ -262,9 +304,10 @@ ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；�
 
 保留旧 ADR-010 的卫生宏方向，移除按阶段宣告语义完整的安排；旧实现描述不是未来宏设计的限制。
 
-#+HTML: <a id="adr-011"></a>
-
 * ADR-011：外部效果经宿主能力边界发生
+:PROPERTIES:
+:CUSTOM_ID: adr-011
+:END:
 
 *状态：已采纳。*
 
@@ -292,15 +335,17 @@ ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；�
 
 保留旧 ADR-011 的 IoHost 边界，取代具体 trait 方法表与宿主实现名。FFI 服从 ADR-020。
 
-#+HTML: <a id="adr-012"></a>
-
 * ADR-012：同步并发占位（撤回为语言决定）
+:PROPERTIES:
+:CUSTOM_ID: adr-012
+:END:
 
 *状态：撤回；并发方向由 ADR-014 承接。*​ 旧文纠正同步执行冒充并发的报告口径，属于工程整改而非语言应采用的语义。Future／Channel 的名字或数据形状不能证明存在并发；同步占位不是长期 API 合同。历史诊断和行为安排完整留档，不在规范中保留占位承诺。
 
-#+HTML: <a id="adr-013"></a>
-
 * ADR-013：ZOS 拥有调用、分派与缓存一致性
+:PROPERTIES:
+:CUSTOM_ID: adr-013
+:END:
 
 *状态：已采纳；合并 ADR-008。*
 
@@ -328,9 +373,10 @@ ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；�
 
 保留旧 ADR-013 的调用归属，吸收旧 ADR-008 的透明缓存动机；特定源码模块与重构流水不再是决定。
 
-#+HTML: <a id="adr-014"></a>
-
 * ADR-014：独立 VM 与消息传递是并发方向
+:PROPERTIES:
+:CUSTOM_ID: adr-014
+:END:
 
 *状态：已采纳方向。*
 
@@ -358,15 +404,17 @@ GC、​=Arc=​、独立值栈或补上 =Send + Sync=​ 均不能单独证明�
 
 保留旧 ADR-014 的独立 VM／CSP 方向，承接 ADR-012 的真实并发要求；取代绑定特定 AST 阶段的排期与宿主类型修改建议。
 
-#+HTML: <a id="adr-015"></a>
-
 * ADR-015：引用环泄漏接受（已替代）
+:PROPERTIES:
+:CUSTOM_ID: adr-015
+:END:
 
 *状态：已替代，由 ADR-022 承接。*​ 引用环泄漏是历史风险记录，不是允许闭包失效或长期泄漏的语言决定。闭包保持其语义可达环境，不可达环可回收；改为弱引用并让仍可调用的闭包失效，不是等价修复。原诊断与旧的阶段取舍完整留档。
 
-#+HTML: <a id="adr-016"></a>
-
 * ADR-016：程序可作为学习候选，执行事实不由提议器裁决
+:PROPERTIES:
+:CUSTOM_ID: adr-016
+:END:
 
 *状态：已采纳边界。*
 
@@ -394,21 +442,24 @@ GC、​=Arc=​、独立值栈或补上 =Send + Sync=​ 均不能单独证明�
 
 保留旧 ADR-016 的程序化记忆、提议／执行分离与核心边界；具体学习协议及宿主实现仅存历史，应用归属由 ADR-019 统一。
 
-#+HTML: <a id="adr-017"></a>
-
 * ADR-017：应用宿主与反馈政策（已合并）
+:PROPERTIES:
+:CUSTOM_ID: adr-017
+:END:
 
 *状态：已合并至 ADR-019。*​ 保留语言不承载应用存储、反馈与权限业务的边界。内容寻址、数据库提交、教师角色及反馈优先级是应用合同，不能成为 Zio core 的规范；原决定的所有细节保留于历史档案。
 
-#+HTML: <a id="adr-018"></a>
-
 * ADR-018：应用组合、路由与部署（已合并）
+:PROPERTIES:
+:CUSTOM_ID: adr-018
+:END:
 
 *状态：已合并至 ADR-019。*​ 保留应用不得借语言组合扩大权限、不得把模型输出声明当作语言事实的边界。模型空间、参数冻结、专家投票与预测所有权属于应用设计，不定义核心对象语义；原决定完整留档。
 
-#+HTML: <a id="adr-019"></a>
-
 * ADR-019：独立应用消费语言与通用库
+:PROPERTIES:
+:CUSTOM_ID: adr-019
+:END:
 
 *状态：已采纳；整合 ADR-017、018。*
 
@@ -436,9 +487,10 @@ Groiz 等应用独立拥有任务、反馈、训练、检查点、版本采用�
 
 保留旧 ADR-019 的独立应用与库边界，吸收 ADR-017、018 的归属约束；旧应用算法、制品事务与发布流程均留档。旧 ADR-019 的自举方向独立提升为 ADR-026。
 
-#+HTML: <a id="adr-020"></a>
-
 * ADR-020：双向高层 FFI，外部值不是调试字符串
+:PROPERTIES:
+:CUSTOM_ID: adr-020
+:END:
 
 *状态：已采纳方向；具体语言适配细节按提案评审。*
 
@@ -468,9 +520,10 @@ JS／Rust／Zig 双向高层 FFI 是语言目标：Zio 能调用外部程序能�
 
 保留旧 ADR-020 的一等外部值、显式操作和线程宏原则；其 JS 专有映射留作历史适配合同，不冒充跨语言统一规则。以用户确认的 JS／Rust／Zig 方向补齐双向目标；与 ADR-022、028、029 配合。
 
-#+HTML: <a id="adr-021"></a>
-
 * ADR-021：VM 是唯一权威执行面
+:PROPERTIES:
+:CUSTOM_ID: adr-021
+:END:
 
 *状态：已采纳。*
 
@@ -500,9 +553,10 @@ Reader、展开、分析和编译保留明确的数据转换边界，供语言�
 
 保留旧 ADR-021 的权威决定，取代历史三引擎平权叙事及旧阶段安排；不由此预定值布局、JIT 或 GC 算法。
 
-#+HTML: <a id="adr-022"></a>
-
 * ADR-022：运行时拥有堆，collector 在实例边界选择
+:PROPERTIES:
+:CUSTOM_ID: adr-022
+:END:
 
 *状态：已采纳。*
 
@@ -532,9 +586,10 @@ Reader、展开、分析和编译保留明确的数据转换边界，供语言�
 
 替代 ADR-015 的泄漏接受策略，并修订旧 ADR-022 对 u32 slot、首个算法与特定重写路径的强制推论。保留 runtime-owned 堆与 collector 可选择方向，非目标明确排除 GC 热切换。
 
-#+HTML: <a id="adr-023"></a>
-
 * ADR-023：完整、多次调用的一等续体进入核心
+:PROPERTIES:
+:CUSTOM_ID: adr-023
+:END:
 
 *状态：已采纳。*
 
@@ -562,9 +617,10 @@ Reader、展开、分析和编译保留明确的数据转换边界，供语言�
 
 保留旧 ADR-023 的完整 =call/cc=​ 与动态范围方向，删除“全部帧堆分配”和“必须先完成某个特定堆布局”的实现推论。与 ADR-007、021、022 协作；不在本条批准额外 prompt／delimited 语法。
 
-#+HTML: <a id="adr-024"></a>
-
 * ADR-024：符号 Package、模块、发行包与 workspace 分层
+:PROPERTIES:
+:CUSTOM_ID: adr-024
+:END:
 
 *状态：已采纳。*
 
@@ -625,9 +681,10 @@ Reader／intern 接口、模块解析与发行依赖的关系必须清楚；工�
 - *宏阶段名称解析（钉住既有语义）*​：模块内定义的宏，宏体的自由名解析在​*定义处环境*——模块内部名对宏体可见，即使未导出（宏闭包捕获模块 env）；展开产物在调用点解析——=syntax-rules=​ 引入名按卫生规则重命名，宏体自由名不解析到消费者的同名绑定。这是既有实现行为（此前无合同钉住），本切片纳入 package_contract。
 - *消费者迁移*​：无消费者依赖被移除的旧桩（defpackage 列表形式与 =*packages*=​ 标记绑定）；全部库／示例／CLI 模块合同在全量回归中保持绿。
 
-#+HTML: <a id="adr-025"></a>
-
 * ADR-025：语言自描述与受控修改共用语义面
+:PROPERTIES:
+:CUSTOM_ID: adr-025
+:END:
 
 *状态：已采纳方向。*
 
@@ -655,9 +712,10 @@ Reader／intern 接口、模块解析与发行依赖的关系必须清楚；工�
 
 承接用户确认的语言内探索、受控修改与 MCP 方向，关联 ADR-004、007、011、021。旧 D19～D30 中具体工具名、任务账本、自治采用与群体协议不是本条自动采纳的内容。
 
-#+HTML: <a id="adr-026"></a>
-
 * ADR-026：Zio 自举与模块化可信内核
+:PROPERTIES:
+:CUSTOM_ID: adr-026
+:END:
 
 *状态：已采纳方向。*
 
@@ -685,9 +743,10 @@ Reader／intern 接口、模块解析与发行依赖的关系必须清楚；工�
 
 将旧 ADR-019 的自举与用户确认的模块化运行时方向独立成语言决定。权威执行归 ADR-021，堆选择归 ADR-022，应用演化仍归 ADR-019。
 
-#+HTML: <a id="adr-027"></a>
-
 * ADR-027：现代包管理服务可复现消费
+:PROPERTIES:
+:CUSTOM_ID: adr-027
+:END:
 
 *状态：已采纳目标；格式与解析政策为提案。*
 
@@ -715,9 +774,10 @@ manifest／lockfile 格式、版本求解、多版本共存、签名和 registry
 
 以用户确认的现代包目标承接旧 ADR-009 的生态要求，并补足 ADR-024 的发行层。旧 D15 的 path／git 优先等建议保留为历史提案，不自动变成规范。
 
-#+HTML: <a id="adr-028"></a>
-
 * ADR-028：完整、可扩展的数值塔
+:PROPERTIES:
+:CUSTOM_ID: adr-028
+:END:
 
 *状态：已采纳目标；数值细则为提案。*
 
@@ -757,9 +817,10 @@ manifest／lockfile 格式、版本求解、多版本共存、签名和 registry
 
 记录用户确认的数值塔方向，取代把旧 ADR 中 i64／f64 布局读成语言边界的做法。旧 D07 的阶段建议不是本条的批准依据；与 ADR-003、020、026 配合。
 
-#+HTML: <a id="adr-029"></a>
-
 * ADR-029：跨平台以显式目标合同表达
+:PROPERTIES:
+:CUSTOM_ID: adr-029
+:END:
 
 *状态：已采纳方向。*
 
@@ -787,9 +848,10 @@ manifest／lockfile 格式、版本求解、多版本共存、签名和 registry
 
 独立记录用户确认的多平台方向，承接 ADR-011、020、026 的目标边界；不从旧单平台运行记录推导全面支持。
 
-#+HTML: <a id="adr-030"></a>
-
 * ADR-030：设计、阐述、语法与实施记录分工
+:PROPERTIES:
+:CUSTOM_ID: adr-030
+:END:
 
 *状态：已采纳。*
 
@@ -820,9 +882,10 @@ docs 不列源码位置、测试数量、完成百分比或实施标签；书中
 
 采用用户本次明确的四层文档职责，覆盖旧文把实施状态嵌入设计的惯例。旧 D18 等治理草案仅保留历史来源；本决定不自动采纳其中兼容窗口或版本政策。
 
-#+HTML: <a id="adr-031"></a>
-
 * ADR-031：首个堆——Gc 单元注册表与环回收，线程实例边界
+:PROPERTIES:
+:CUSTOM_ID: adr-031
+:END:
 
 *状态：已采纳。*
 
@@ -857,6 +920,9 @@ ADR-022 已决定运行时实例拥有语言管理堆与根集，并把首个 co
 承接 ADR-022 的堆决定并落定其首个实现选择；替代 ADR-015 的环泄漏接受策略在本仓库的最后适用范围。后续若引入每上下文句柄堆或移动收集器，以新 ADR 取代本条的表示选择，根集与 owner 职责继续有效。
 
 * ADR-032：会话内暂停/恢复——运行标识、版本与有效期的句柄协议
+:PROPERTIES:
+:CUSTOM_ID: adr-032
+:END:
 
 *状态：已采纳。*
 
@@ -887,6 +953,9 @@ harness 已有会话、在途 RunId 追踪与 cancel 通道，暂停复用同一
 不提供跨进程暂停迁移、不把暂停快照写入镜像、不承诺暂停时未落盘外部资源的语义（文件句柄等仍由宿主管理）、不在暂停中运行任何钩子。fuel 不因暂停/恢复重置，暂停等待时间计入 wall-clock deadline 的部分由恢复时重置 deadline 吸收。
 
 * ADR-033：字符与字符串显式转换——=char->string=​/​=string->char=​，​=str=​ 对字符保持可读形式
+:PROPERTIES:
+:CUSTOM_ID: adr-033
+:END:
 
 *状态：已采纳。*
 
@@ -914,6 +983,9 @@ harness 已有会话、在途 RunId 追踪与 cancel 通道，暂停复用同一
 不给 =str=​ 加模式开关或第二参数；不改 reader 字符字面量文法；​=string->char=​ 不接受整数码点转换（码点走既有 =char->integer=​/​=integer->char=​ 若存在，缺省不新增）。
 
 * ADR-034：​=#=​ 起始 token 仅接受已知 dispatch，其余类型化拒绝
+:PROPERTIES:
+:CUSTOM_ID: adr-034
+:END:
 
 *状态：已采纳。*
 
@@ -940,9 +1012,10 @@ dispatch 词法面是保留语法；显式拒绝与 zio"显式失败"纪律一�
 
 不引入用户可扩展 reader 标签（tagged literal）机制；不在本 ADR 内新增任何 dispatch 形式。
 
-#+HTML: <a id="adr-035"></a>
-
 * ADR-035：stdlib 高优先 API 面（AR-02）
+:PROPERTIES:
+:CUSTOM_ID: adr-035
+:END:
 
 *状态：已采纳。*
 
@@ -983,9 +1056,10 @@ dispatch 词法面是保留语法；显式拒绝与 zio"显式失败"纪律一�
 
 全部单 arity + rest，不加多 arity；不动既有名（​=str-split=​/​=str-join=​ 参数序差异保持现状，AR-05 文档化）；不引入惰性序列；​=format=​ 不支持 ={0}=​ 编号/对齐/精度语法。
 
-#+HTML: <a id="adr-036"></a>
-
 * ADR-036：stdlib 中优先 API 面（AR-03）
+:PROPERTIES:
+:CUSTOM_ID: adr-036
+:END:
 
 *状态：已采纳。*
 
@@ -1022,6 +1096,9 @@ dispatch 词法面是保留语法；显式拒绝与 zio"显式失败"纪律一�
 不引入惰性序列；不加多 arity；不改变既有 =sort=​/​=apply=​ 调用方语义；​=partition=​ 步长变体不做。
 
 * ADR-037：词法字面量扩展——hex/binary/下划线分组与块注释（AR-04）
+:PROPERTIES:
+:CUSTOM_ID: adr-037
+:END:
 
 *状态：已采纳。*
 
@@ -1050,6 +1127,9 @@ lexer 与自宿 reader 双面实现与验证成本；​=0x=​ 前缀使 =0x=�
 不改浮点文法；不引入 =#_=​；hex/binary 仅整数。
 
 * ADR-038：VM 调用协议改造——实参借用直传与 native 直通派发（AR-06）
+:PROPERTIES:
+:CUSTOM_ID: adr-038
+:END:
 
 *状态：已采纳。*
 
@@ -1078,6 +1158,9 @@ lexer 与自宿 reader 双面实现与验证成本；​=0x=​ 前缀使 =0x=�
 不引入 JIT、不改 wire/镜像格式、不改 Value 表示（AR-08/ADR-040 另议）、不做 native 特化内联（后续另议）；验收硬门：continuation/dynamic_wind/pause_resume/vm_condition/heap_lifecycle 全部合同绿 + Criterion 前后对照（同机连续）+ =tools/bench.sh=​ 冷窗口复测。
 
 * ADR-039：全局查找调用点缓存——编译期解析为槽 + 代际校验回退（AR-07）
+:PROPERTIES:
+:CUSTOM_ID: adr-039
+:END:
 
 *状态：已采纳。*
 
@@ -1105,6 +1188,9 @@ lexer 与自宿 reader 双面实现与验证成本；​=0x=​ 前缀使 =0x=�
 不做跨模块推测缓存、不做多态内联缓存（单代际校验足够本杠杆）、不改逐 form 装载语义（WP-02）、不改 wire/镜像格式（槽表是编译产物内部结构，wire 若涉及则同步且版本化）。
 
 * ADR-040：Value 表示瘦身——im 集合装箱为指针句柄（AR-08）
+:PROPERTIES:
+:CUSTOM_ID: adr-040
+:END:
 
 *状态：已采纳。*
 
@@ -1133,6 +1219,9 @@ lexer 与自宿 reader 双面实现与验证成本；​=0x=​ 前缀使 =0x=�
 不装箱小整数（ADR-031 延续）、不引入新 Gc 单元类型、不改语言语义与 wire/镜像格式；NaN-box 仅可作为 native-64 优化层，且必须满足 ADR-077 的 canonical-NaN 不变量与指针宽度前提（ADR-077 修订本行原「不 NaN-box」，2026-11-29）；验收硬门：全合同绿（heap_lifecycle/image/self_hosting 重点）+ Criterion 四锚点前后对照 + bench.sh 冷窗口。
 
 * ADR-041：stdlib SICP 教学切片——range-list/mutable-cell/stream 基元组（AR-10）
+:PROPERTIES:
+:CUSTOM_ID: adr-041
+:END:
 
 *状态：已采纳。*
 
@@ -1185,6 +1274,11 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 不加多 arity（rest 分派除外）；不动 range/cons/car/cdr/set! 的既有语义；不引入新 Value 变体、不动 value.rs/fmt.rs/vm；不新增 printer 分支；stream 基元组不做序列范式组合子；cell 不做并发承诺。验收硬门：stdlib_surface_contract 新增用例红→绿 + =self-build --verify=​ exit 0 + 全 workspace 测试绿。
 
 * ADR-042：包分层——loom 分离为独立仓库，libs 收敛为领域中立内置包
+:PROPERTIES:
+:CUSTOM_ID: adr-042
+:END:
+
+*状态*：已采纳。领域边界与 [[#adr-019][ADR-019]] 一致，目录职责见 [[file:repository-structure.org][仓库结构]]。
 
 *背景*​：2026-11-09 包分层审核（plan/history/2026-11-09-package-layering-review.md）以 SICP 分层判据审视仓库组成：语言 = 原始元素 + 组合/抽象手段（通用机，4.1），标准库 = 领域中立词汇（表、流、约束系统），建在语言之上的领域程序（amb 求值器、逻辑系统）自成解释器程序而非核心扩展。对照本仓库：agent 编排（libs/loom 七包 + apps/loom 应用 + contribs/native/loom 传输适配器）与符号回归实验（libs/learning）是领域程序；persistent/datalog/protocol/entity/pipeline、numeric/vector/tensor、cli 解析是领域中立词汇。
 
@@ -1201,9 +1295,7 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 :CUSTOM_ID: adr-043
 :END:
 
-效应语义与执行表示的替代范围见 [[#adr-088][ADR-088]]。调度器、Scope 与取消合同继续适用。
-
-*状态：已采纳；perform/handle 核心语义与 VM Fiber 已交付（S1~S3 关账），Scope/取消合同专项待立项。*
+*状态*：已采纳。效应语义与表示由 [[#adr-088][ADR-088]] 局部替代，调度、Scope 和取消合同保留。
 
 *背景*​：0.3 已具备完整续体地基——WP-06 完整多 shot 续体（ADR-023），ADR-032 会话暂停/恢复（冻结非弃置模型），WP-05 堆上帧链（无 C 栈捕获）。async 归宿经跨语言扫描裁决（2026-11-11 WP-10 修订）：​*async 的归宿是调度器而非语法*——Zig async 撤回判例证明无调度运行时支撑的效应"语法"不稳定；OCaml 5 证明 effect handlers 可 shipped 但 shallow handler 至今未落地（不吸收）；Kotlin/Trio 证明结构化并发的价值在 Scope/取消一等公民；BEAM 证明抢占调度＋消息传递可达分布透明。loom 独立（ADR-042）后其暂停/恢复诉求由本 ADR 承接（此前 loom 以 promise/deref 起步）。用户最终确认（2026-11-11）：方式四——perform/handle 进核心，三步走（核心语义 ADR → VM Fiber 一体设计 → Scope/取消合同专项）。定位：effects 是「核心强大、可扩展」目标函数的扩展机制——库作者用 handle 写出自定义挂起/恢复语义，而不必改引擎。
 
@@ -1234,66 +1326,38 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 
 *代价*​：VM 新增 handle 帧/perform 指令/fiber 停泊机制（wire 三层纪律照旧：serde rename＋canonical probe＋variant 计数断言）；effect_contract 矩阵面大（续体×wind×scope×capability 交互）；锚点风险集中于 fast path（专门设门）；multi-shot 的文档义务（时间分支警示）；fiber 树/Scope 树一致性检查是新不变量。S2/S3 触及 engine.rs 深水区——S1 先行保证语义面在最小机制上钉板，S2 只换分派后端不改表单语义。
 
-*约束*​：合同先行——effect_contract 红先于实现；五门照旧；wire 三层；​~RUST_MIN_STACK=134217728~​；三面落地照旧（Rust special forms＋compiler.zio/evaluator.zio 资产臂——S1 钉同步语义三面同构，S2 只换分派后端不改表单形状）；验收门含续体安全边界重审清单（run_token×fiber、帧序回归、栈序 callee×handle clause、amb O-4 在 effect 下的走向）。实施切片与台账见历史台账（原 ../plan/history/0.4-campaign.md，git 历史 =5f84d33=）（T2＝S1~S3）。
+*控制边界*：Scheduler 暂停保留所有权。完整续体按 [[#adr-023][ADR-023]] 与 [[#adr-063][ADR-063]] 处理重入，定界切片的转移按 [[#adr-088][ADR-088]]。独占资源退出时只释放一次，已释放的作用域禁止重入（[[#adr-091][ADR-091]]）。可重复调用续体不授予重复使用已关闭资源的权利。
 
-*实施增补注（S1~S3 关账，2026-11-13）*​：S1（585d976）＝VM-only（ADR-021 stage-0 先例）：EffectHandler/Perform/EndEffectHandler/DeliverPending 四指令进字节码与 wire（49→53，三件套照旧）；deliver 双位点——子句 Return 交付在 [:perform] 后，slice 完成交付经 =zio--body-end=​ 标记在 body-closure 收尾位；pending 按 LIFO 弹交（pending_exit 存 DynFrame.exit 供嵌套 perform 复用）；slice 帧捕获 skip(holder) 取绝对深度坐标；resume＝delimited slice 普通可调用（funcall 即续行），multi-shot 照 WP-06。S2（5a5740a）＝ParkEffect 冻结通道（复用 ADR-032 pause 形状：unwind 不跑 cleanup、不派发 condition、extent 不弃置）；Scheduler 状态住 thread-local 注册表（整数句柄），CURRENT 发布经 thread-local 而非穿帧；协作式 run_quiescent（ready 队列＋定时器线性选取——S2 毫秒 sleep 无需堆）；resumed 快照 dyn_base=0（整链归快照所有，修复 EndDynamicWind 在恢复 extent 内误判）。S3（a209af5）＝scope 树住 SchedulerState（id→parent）；取消标记子树＋收割 parked/timer/ready fiber；scope_exit 脱离子树；Fiber.scope 经 CURRENT_SCOPE 在 park 时戳记；enter/exit 与 dynamic-wind 语义对接（取消点在 extent 内 after 必跑）。​*已知边界（如实声明）*​：perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝；活动子句内 pause 丢弃 pending_resumes。二者挂历史审计整改记录（原 ../plan/history/audit-remediation.md，git 历史 =5f84d33=）随 0.4+ 检讨。
+* ADR-044：Lisp-2 双命名空间、函数引用与调用边界
+:PROPERTIES:
+:CUSTOM_ID: adr-044
+:END:
 
-#+HTML: <a id="adr-044"></a>
+*状态*：已采纳。保留函数槽、函数引用、错误分型与 ZOS 分派边界。头位回退由 [[#adr-072][ADR-072]]、[[#adr-087][ADR-087]] 删除。别名、参数表和调用写法改按 [[#adr-096][ADR-096]]、[[#adr-097][ADR-097]]。
 
-* ADR-044：Lisp-2 双命名空间与 defun 主面——函数槽、#'、双形态参数与永久别名
+*背景*：同名变量曾能遮蔽函数，局部值变化会改变头位调用的含义。函数引用也需要跨模块保留槽位身份。
 
-参数表双形态判别与 defn 永久别名已由 [[#adr-096][ADR-096]] 局部替代；本条其余决定（双命名空间、=#'= 读法、错误分型、ZOS 边界）继续有效。
+*决定*：
 
-*状态：已采纳；B2–B5 与 L1 交付（实施增补注与收口注在案）。*
-
-*背景*​：表面现状实证（2026-11-11 探针，0.3 引擎）：​=(let [f 42] (f 1))=​ 报 "not a function: integer 42"——词法变量遮蔽头位调用，单命名空间（Clojure/Scheme 式 Lisp-1）；​=(map f [1 2 3])=​ 裸符号值传递调用成功；​=#'f=​ 打印为 =f=​ 且 =(map #'f …)=​ 报错——=#'=​ 仅为 =(quote f)=​ 糖且无有效消费者；docs 零处声明 Lisp-2。另有两套参数语法并存：fn/defn 向量参数（L1 多 arity＋解构）与 ZOS =defgeneric=​/​=defmethod=​ 括号参数。面积（B0 审计实测，plan/history/2026-11-11-surface-audit-b0.md）：bootstrap 资产 313 处 =(defn=​（evaluator 100／compiler 82／core 65／reader 28／expand 23／analyze 14）、libs 94 处、langs/core/tests 23 文件 175 处、语料 19 文件；​=#'=​ 全仓实际消费仅 syntax.org 1 处示例。用户目标函数「核心强大、可扩展」，2026-11-11 确认：T1（本 ADR）先于 T2（ADR-043 effects），defun 双形态融合，defn 永久别名，0.3（defn 面）照旧发布。排序理由：handle clause 形状在最终表面上只定义一次；两条线同动 eval/engine/调用解析，分波避免纠缠；语言身份是地基。
-
-*决定*​：
-
-1. *双命名空间*​：绑定环境分变量槽与函数槽。​=defun=​／​=defgeneric=​／​=defmethod=​ 写函数槽；​=defmacro=​ 亦写函数槽（宏＝函数槽条目带 macro 标记，头位命中即展开——B0 实证现状宏为 env 值绑定且编译面宏优先于用户 defn，分域后该行为自然成立）；​=defn=​／​=fn=​／​=def=​／​=defvar=​／​=let=​ 等写变量槽（值绑定）。
-2. *头位解析序*​（头位为符号时）：词法函数绑定（flet/labels；macrolet 待办）→ 全局函数槽 → 值命名空间回退 → 类型化错误。​*B2 实施增补注*​：全部解析 miss（头位/​=(function x)=​/限定名）的消息统一保持 WP-07 既有口径 =symbol not found: f=——modules.rs 与 toolchain 系合同钉死该文本，Lisp-2 语义承载在解析序而非措辞；值位置读取 defun 名的专属提示（​=unbound variable: f (f names a function; use #'f)=​）保留。另两条实施增补：宏双写两槽（函数槽＋值槽，旧宏通道零改动）；VM 局部绑定存于帧槽而非 Env 链，故头位采用编译期判别——局部绑定名经 =lookup-fn=​ 端口查全局函数槽，有全局 defun 则 global-fn（Lisp-2 阴影），无则局部槽（Lisp-1 局部调用零破坏）。头位为 =(lambda …)=​ 形式或其他表达式 → 按值求值调用（较 CL 宽，显式声明）。值回退保住 Lisp-1 别名面：现有代码零破坏；阴影规则双面并存是设计——*defun 名*​：词法变量绑定不遮蔽，​=(let [f 42] (f 1))=​ 调用函数（Lisp-2 性质，与探针 1 现状相反）；​*defn 名*​：保持今日 Lisp-1 行为（let 遮蔽生效）。
-3. *=#'x=​ → =(function x)=*​：取函数槽，解析序同头位（词法函数绑定优先）；​=#'(lambda …)=​ 即 lambda 值；旧 quote 糖语义作废（现无有效消费者）。新增 =funcall=​；​=apply=​ 适配函数对象。值通道不变：defun 只写函数槽，​=(map f …)=​ 对 defun 名报 =unbound variable: f=​（错误消息附 =#'f=​ 提示）；defn 名裸符号值传递照旧。
-4. *defun 双参数形态*​（名字后首个元素为括号列表或向量，语法不相交、解析零歧义）：
-| 形态 | 写法 | 血统 | 内部归宿 |
-|---+---+---+---|
-| 括号（CL） | =(defun f (x y &optional (z 1) &rest r) …)= | Common Lisp | 新绑定机制：​=&optional=​（含 initform）／​=&rest=​／​=&key= |
-| 向量（case-lambda） | =(defun f ([x] …) ([x y] …))= | Scheme R7RS / Clojure | 复用 L1 三面同构解糖（确定性 % 前缀名），多 arity 机制零废弃 |
-   每个 defun 二选一，判别沿用 =fn=​ 既有规则（B0 实证 =(fn (x y) …)=​ 列表参数与 =(fn ((x) …) ((x y) …))=​ 列表子句均已可用，compiler.zio =zc-multi-clause?=​）：名字后首元素为​*向量*​ → case-lambda 向量子句；为​*列表且首元素为顺序集合*​ → case-lambda 列表子句（复用 L1 解糖）；为​*列表且首元素为符号*​ → 单一 CL lambda-list（​=&optional=​／​=&rest=​／​=&key=​ 新机制）。三态语法不相交、解析零歧义；关键词不交叉（括号 lambda-list 内 =&rest=​，向量/子句内 =&=​，误用类型化拒绝附映射表）；解构（​={:keys}=​／​=[a b & r :as all]=​）仅属于向量/子句形态；docstring 头位不收（​=;; doc:=​ 保持单一文档来源，CL docstring 位置留待办）。
-5. *错误分型*​：括号形态 =too-many-args=​／​=missing-required-arg=​；向量形态 =no-matching-arity=​；​=&key=​ 未声明键 =invalid-keyword-arg=​。四类消息三面（Rust 特殊形式／evaluator.zio／compiler.zio）同串。
+1. 变量与函数分槽。=defun=、泛型与词法局部函数写函数槽。宏展开与值求值分开，具体解析规则见 [[#adr-087][ADR-087]] 决定 1。
+2. 符号头位只查函数槽。早期的值槽回退已被替代。
+3. =#'x= 读作 =(function x)=，优先解析词法函数。将函数作为值传递须显式取得函数引用，调用变量中保存的函数用 =call= 或 =apply=。
+4. 参数表以括号定界。解构属于参数项，多分支由独立子句表达，详见 [[#adr-097][ADR-097]]。
+5. 缺必需实参、实参过多、未知关键字和无匹配分支必须可区分。
 6. *ZOS 边界*​：按 arity 分行为＝defun（本质是糖，解糖为单函数）；按类型分派＝​=defgeneric=​/​=defmethod=​（CLOS 路径，保持严格括号语法，不接受向量形态）。ZOS 是既有 ADR-006/013 的开放协议，本 ADR 不改其语义。
-7. *别名政策（永久）*​：defn/defvar 等为 core 内置永久别名，文档声明「defun 是主面，defn 是 Clojure 风格别名」。flet/labels 为函数命名空间词法绑定（labels 自递归修复——现 letfn 顺序绑定语义的无自递归边界随函数槽一并解决）；let/letfn/when-let 等保持现有形状为值绑定。B4 中 defvar（已绑定不重置）／defparameter（重置）／defconstant（名须符号）以 CL 语义进核心，cl.zio 的 documented divergences 随吸收消除；​*cl.zio 现役 defun 宏（类型化拒绝括号参数）必须在核心 defun 落地同片退役*——编译面同名宏会遮蔽核心特殊形式（B0 p6 实证机制），不删则主面失效。
+7. =flet= 在外层环境建立闭包，=labels= 允许自递归和互递归。=let= 绑定值。=defvar= 已绑定时不重置，=defparameter= 重置，=defconstant= 的名字必须为符号。旧 =defn=、=lambda= 和 =letfn= 别名不再生效。
 8. *命名规范*​：存量 stdlib API 不批量改名（「吸收而非兼容」——不追求与 CL 兼容）；新表面 API 跟随所属形态的语法血统；cl.zio 12 形状作为 B4 吸收地图。
 
-*理由*​：探针实证当前是 Lisp-1，与「以 CL 为主要参照」的定位矛盾且 docs 零记录——本 ADR 补上身份缺口。case-lambda 是 R7RS 标准：吸收 CL lambda-list ∪ Scheme case-lambda 正是「吸收方言优秀设计、统一语义多种表达」纲领的操作化。值回退解析序使迁移成本最小化：bootstrap ≈267 处 defn、站点 35 文件语料、loom/groiz 全部零改动继续有效，行为翻转只发生在 defun 名上。ZOS 已是括号参数，defun 主面统一表面；arity（糖）／类型（真 CLOS）分派边界清晰。T1 先于 T2 保证 ADR-043 的 handle clause 只定义一次。
+*理由与代价*：函数引用和调用位置显式化后，局部变量不会改变同名函数调用。导出、导入和宏展开都必须保持槽位，不能把函数降为同名值。
 
-*代价（B2 实测增补）*​：锚点实测——=vm_execute_precompiled/sum_loop_unit=​ 交错三轮 +4.1~5.7%（中位 ~+5%），​=recursion_unit=​ +3.0%；二分实证（头位临时回退旧 =[:global]=​ 编译后回归不变）表明成本弥散于 Env 结构与 GC trace，而非头位解析机制。已落地的缓解：fn-epoch 快门（无 set_fn 时 fns 遍历整体跳过）、fns 惰性 Box（Env 增量 8B）、​=is_empty=​ 免哈希守卫。后续 PF-B2-1（原语级归因与回收）挂历史审计整改记录（原 ../plan/history/audit-remediation.md，git 历史 =5f84d33=）。原 ±2% 锚点门对 B2 按 P-4 先例以实测证据修订为「记录真实数字 + 优化项挂账」。
-
-*其余代价*​：教学面两套参数语法并存，docs 须给三行决策规则（要解构→向量形态；要默认值／关键词→括号形态；要按类型分派→defmethod）。头位解析多一级函数槽查找：ADR-039 编译期槽缓存适配，运行时回退序实测锚点（±2% 门兜底）。​=#'=​ 语义翻转：现无有效消费者，语料 grep 兜底，迁移成本≈0。​=(let [f 42] (f 1))=​ 对 defun 名的行为翻转是 breaking：0.4 语义级大版本声明＋迁移指南。合同矩阵面扩大（defun/defn 双面 × 参数形态 × 控制交互）。
-
-*B5 实施增补注（自举翻面，2026-11-13）*​：bootstrap 资产 313 处 defn→defun 翻面 + self-build 字节相等。翻面连锁暴露​*四类值槽消费者*​（全部改为 get_fn 头序＝函数槽先、值槽回退）：①Rust 侧 bundle 查找（loader×7、is_compiler_bundle_function、implementation checklist/call、frontend.rs 安装校验 =compiler artifact did not install a compiled zi-read=——defun 落 DefineFn 进函数槽，get_owned 必 miss）；②模块面（module.rs validate_exports/exported——module defun 成员导出报 "not an owned binding"，CLI 实证；env.rs import conflict 台账只查值槽——本地 defun 名不触发冲突）；③测试面裸名值位（stdlib_surface 的 =(fn? name)=​ 探针与 HOF 裸实参 =#'=​ 迁移）；④​*库内自引用*​（core.zio 四处 HOF 实参位裸名：​=(apply update-in …)=​／​=(apply and …)=​／​=(apply or …)=​／​=(reduce vector-conj …)=——B5 清扫只翻定义面，实参位漏网）。两面语义裁决：解析严格性两面​*一致*​（参数位裸 defun 名＝类型化拒绝）；​=and=​/​=or=​ 双身份——头位是 Rust 特殊形式（短路），​=#'and=​ 值调用走 core.zio defun（全参求值），头位调用永不进命名空间故断点被掩盖、仅 =(apply #'and …)=​ 值路径触发。方法论沉淀：翻面后必须按「函数名的全部值位消费者」清单审计（bundle 安装校验/模块导出/导入台账/HOF 实参），不能只翻定义面；模块合同缺 defun 导出钉板（defn 时代测试盲区）已补 2 测试。
-
-*L1 实施增补注（CL 原生语义对账与收口，2026-11-18）*​：不加载 std.cl 的探针（CLI p1–p10 + 代码级对账）三分类结果——*已原生且正确*：defun 双形态、defvar/defparameter/defconstant、​=#'=​/(function x) 头序解析（词法函数槽链→根函数槽→值回退）、funcall/apply（函数对象可调、宏值类型化拒绝）、flet/labels AST 面（flet 捕获外层、labels 捕获子作用域，自/互递归实证可用）、letfn/when-let/if-let（stdlib 宏层）。*同名但行为不同*：std.cl 的 labels/flet 宏（letfn 展开，值槽顺序绑定、无递归承诺）与原生特殊形式三面遮蔽方向互斥——AST 面特殊形式赢（eval.rs 特殊派发先于宏检查）、编译面宏赢（zc-expand 先于特殊形式派发）、元求值面仅宏（evaluator.zio 无原生分支）；std.cl 在场时编译面 labels 自递归/互递归实证为 =symbol not found=​（CLI p2/p9），不加载 std.cl 则全部正确（p1/p10）——同名宏不是语义等价，是回归源。编译面 flet/labels 共享 reserve-all 语义（flet 也互递归，自注 documented divergence），与 AST 面 flet 隔离不一致。=#'(fn …)=​ 不认 =(lambda …)=​。*仅兼容层/未落地*：dolist/prog1/prog2/ignore-errors（维持兼容层，zio 以 loop/recur、do、try/catch 为原生等价，不进核心）；flet/labels 参数未接 CL lambda-list（=parameter must be a symbol=​，p3）；=missing-required-arg=​/​=invalid-keyword-arg=​ 零实现（欠实参报通用 wrong argument count p4；未声明键静默 nil p5——language-reference.org 已宣称 invalid-keyword-arg，文档先于实现）；too-many-args 元求值面缺口（B3.3 增补注）。
-
-*L2 实施收口（2026-11-19）*​：上注「仅兼容层/未落地」段与对账缺陷段是对账时点快照；决定 1–7 随 L1 交付（27d9486）后不再描述现状——flet/labels 已接三态参数（与 defun 同一判别）、=missing-required-arg=​/​=invalid-keyword-arg=​ 已落地（patterns.rs 守卫扫键，三面同串）、元求值面 too-many-args 已发射、​=#'(fn …)=​ 认 =(lambda …)=​、std.cl 宏退役与 flet 隔离三面统一均已落库；dolist/prog1/prog2/ignore-errors 维持兼容层不变。
-
-对账另暴露一个既存缺陷：lambda-list 的 too-many-args 守卫发射漏 quote——patterns.rs 与 compiler.zio 生成 =(error! too-many-args …)=​，=error!=​ 求值条件名 → 任何面都报 =symbol not found: too-many-args=​（p7）；dispatcher 的 no-matching-arity 臂正确携带 =(quote …)=​，同文件两臂不一致。lambda_list_contract 的断言 =contains("too-many-args")=​ 被错误消息文本假绿掩盖，VM 面行挂账（B3.4）同源于此。
-
-*决定（选定语义）*：
-1. *std.cl labels/flet 宏退役*：原生特殊形式三面接管；cl.zio 收缩为 dolist/prog1/prog2/ignore-errors + when-let/if-let 再导出，export 清单相应收缩。dolist/prog1/prog2/ignore-errors 不进核心。
-2. *flet/labels 参数三态*：与 defun 同一判别（向量→fn 机制；子句列表→dispatcher 多 arity；括号→CL lambda-list 含 &optional/&rest/&key），AST/编译/元求值三面同一机制。
-3. *flet 隔离三面统一*：编译面 flet 弃 reserve-all——闭包在外层状态先编译（编译期捕获清单不含 flet 槽位，机制与 AST 面同构），后 reserve+store；labels 保持 reserve-all（＝AST 面语义）。
-4. *特殊形式不被宏遮蔽（三面一律特殊形式优先）*：编译面 zc-expand-once 对特殊形式名跳过宏展开（AST 面与元求值面已是特殊形式优先）；CL 语义特殊形式为保留字。
-5. *参数诊断四类三面同串*：too-many-args（修 quote）、missing-required-arg（bind 欠实参，AST/VM 绑定入口抛出、元面经同一 bind 通道）、invalid-keyword-arg（未声明键，desugar 生成守卫扫键）、no-matching-arity（已有）。=error!=​/​=signal-condition!=​ 条件名一律 quote，发射点统一。
-6. *lambda 为 fn 永久别名*（三态参数同 fn）：=#'(lambda …)=​、​=(function (lambda …))=​、头位 =((lambda (x) …) v)=​ 可用；文档声明「fn 是主面，lambda 是 CL 风格别名」。
-7. *迁移顺序*：核心合同先行（cl_native_contract 新建，不加载 std.cl 三面矩阵）→ std.cl 宏退役同片 → lambda_list_contract VM 面解锁（B3.4 挂账闭合）→ 文档/站点语料更新 → Loom/Groiz 核对（零调用，指针随并）。
-
-*约束*​：合同先行——=lisp2_contract=​ 矩阵先于实现（阴影规则 defun/defn 双面探针、​=#'=​ 双向、头位解析序全分支、undefined function vs unbound variable 分型、funcall/apply×函数对象、defun×call-cc、defun×dynamic-wind、defun×let）；defun 参数形态矩阵覆盖实参位／initializer 位／嵌套 defun（P1 教训：尾位置自测全绿是盲区）。五门照旧：release 构建／定向合同／全量 =--workspace --all-features=​ 0 失败／self-build 字节相等／锚点 ±2%。不进入本 ADR：CL package 系统、setf 泛化位置、reader 宏自定义、macrolet（待办）、存量 API 批量改名、defgeneric 向量形态。实施切片与台账见历史台账（原 ../plan/history/0.4-campaign.md，git 历史 =5f84d33=）（T1＝B0~B6）。
-
-#+HTML: <a id="adr-045"></a>
+*补充约束*：特殊形式优先于同名宏。=flet= 和 =labels= 采用与 =defun= 一致的参数合同。各执行面一致区分 =too-many-args=、=missing-required-arg=、=invalid-keyword-arg= 和 =no-matching-arity=。=dolist=、=prog1=、=prog2= 与 =ignore-errors= 不进核心。
 
 * ADR-045：zioge 通用环境镜像——单一 ZIP 容器、受限清单与显式旧格式转换
+:PROPERTIES:
+:CUSTOM_ID: adr-045
+:END:
 
-*状态：已采纳方向（格式与合同冻结，2026-11-16）。*​ 实现契约细节见 [[zioge.org][zioge 设计]]。
+*状态：已采纳方向（格式与合同冻结，2026-11-16）。*​ 实现契约细节见 [[file:zioge.org][zioge 设计]]。
 
 ** 背景
 
@@ -1322,9 +1386,10 @@ ZIP 是唯一同时满足“压缩 + 按项随机访问 + wasm 可用”的通�
 
 快照先保留逻辑图表示，不为二进制化重写值语义；活动栈／事务／打开连接不进入镜像（沿 ADR-032 非目标）；不建中央 registry；zioge 不规定站点目录——内容、路由、展示属于应用（ADR-048）。格式决定冻结后，任何放宽（第二格式、隐式旧读）须新 ADR。
 
-#+HTML: <a id="adr-046"></a>
-
 * ADR-046：统一 I/O 模型与外部环境契约——镜像挂载、绑定与授权分离
+:PROPERTIES:
+:CUSTOM_ID: adr-046
+:END:
 
 *状态：已采纳方向（合同冻结，2026-11-16）。*​
 
@@ -1354,9 +1419,10 @@ IoHost 面扩展（字节 API、资源视图、工作区配额）；两条既有
 
 不建密钥管理服务与云编排；隐式 overlay、隐式下载、隐式回退全部禁止；检查成功不构成永久锁（运行期仍处理断连与权限撤销）；跨进程快照仍是非目标。
 
-#+HTML: <a id="adr-047"></a>
-
 * ADR-047：源码文档统一——=doc:=​ 前缀退役、默认 Org 与单一文档模型
+:PROPERTIES:
+:CUSTOM_ID: adr-047
+:END:
 
 *状态：已采纳方向（合同冻结，2026-11-16）。*​
 
@@ -1384,9 +1450,10 @@ IoHost 面扩展（字节 API、资源视图、工作区配额）；两条既有
 
 签名、参数与来源由实际定义提取；不根据缺失文档推断纯函数或零权限；HTML 输出禁任意脚本注入，不可信正文转义；不执行构建钩子；历史 =doc:=​ 文档不回写。
 
-#+HTML: <a id="adr-048"></a>
-
 * ADR-048：统一探索协议——人／Agent 共用操作面、MCP 传输与文本入口
+:PROPERTIES:
+:CUSTOM_ID: adr-048
+:END:
 
 *状态：已采纳方向（合同冻结，2026-11-16）。*​
 
@@ -1416,11 +1483,12 @@ MCP 工具面扩展与远程传输实现（含鉴权）；llms.txt 生成管线�
 
 索引与工具输出不暴露私有资源存在性；文本端点不写入用户态内容；摘要不编造运行结果；未知／缺失／不支持／权限不足分开表示；无头闭环用确定性客户端协议验收 + 实际 Agent 客户端 smoke，两类证据分别记录。
 
-#+HTML: <a id="adr-049"></a>
-
 * ADR-049：构建产物身份——版本、来源引用与构建时间随产物同行
+:PROPERTIES:
+:CUSTOM_ID: adr-049
+:END:
 
-*状态：已采纳（2026-11-17，P7-0 实施）。*
+*状态*：已采纳（2026-11-17）。
 ** 背景
 
 现状分裂：CLI 有 =zio version=（版本／commit／ref／build_time／target／profile，编译期 =ZIO_BUILD_*= 注入，未打戳时为 =dev= 占位），站点有独立的 =getBuildInfo=（版本／分支／commit／tag／dirty／release），而**构建产物本身不带任何身份**：=zio build= 的 native／browser／WASI 载荷只有 {format, version, entry, modules}；WASM 引擎与 npm 包同样不声明自己由哪次构建产生。后果有三：发布出去的二进制无法自证来源，缓存层（计划 §8.3「HTML、WASM、脚本、索引及实验基线固定同一摘要」）缺少可绑定的身份，界面只能显示自己进程的环境信息而非所加载产物的身份。发布侧已有 =release-info.json=（name/version/tag/commit/build_time/artifacts），但它描述"发布了什么"，不描述"这个产物是谁构建的"，两者不是同一件事。
@@ -1447,11 +1515,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 戳不含任何凭据或环境机密；产物内不写构建机器路径；未知值一律 =dev=；时间恒 UTC；不新增第二套戳格式，也不让各产物自定义字段名；界面显示的必须是所加载产物的身份，不是服务端进程的环境。
 
-#+HTML: <a id="adr-050"></a>
-
 * ADR-050：Multiple Values 返回协议——values／multiple-value-* 与双通道值寄存器
+:PROPERTIES:
+:CUSTOM_ID: adr-050
+:END:
 
-*状态：已采纳；L1/L2 交付（AST／VM／meta 三面合同矩阵）。*
+*状态*：已采纳。
 
 *背景*：libs/std/cl.zio 声明「multiple values (zio functions return one value)」；历史语义轨 L2（原 ../plan/history/language-semantics-track.md，git 历史 =5f84d33=）要求冻结返回协议与合同矩阵——区分零值、一个 nil、多个值，明确单值/多值上下文、主值、缺值补齐、取值顺序与 values／multiple-value-* 语义，以及尾调用、条件分支、非局部退出、清理和续体恢复如何保值，宿主调用、旧字节码和 zioge 的兼容／拒绝策略。0.7 站点交付（P7-a §11.4）要求不加载 std.cl 的原生多值实验。触点地图（2026-11-18 探查）：VM Return/native 直通/尾调用/续体投递/DeliverPending、AST TailResult 出口、meta zi-e-value 单值出口、Value 枚举（ADR-040 32 字节门）、wire 四面同步。
 
@@ -1460,7 +1529,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 1. *返回协议（合同矩阵冻结）*：每个函数默认返回恰好一个值；=values=​ 是唯一的显式多值产生形式——=(values)=​ 零值、=(values x)=​ 单值（≡ x，不盒装，寄存器零写入）、=(values x y …)=​ 多值。单值上下文取主值，零值的主值为 nil。多值上下文：=multiple-value-bind=​（第 i 个名绑第 i 个值，缺值补 nil，多余丢弃）、=multiple-value-list=​（零值→空表、单值→单元素表）、=nth-value i=​（越界→nil）、=multiple-value-call f form…=​（各形式的值依序拼接为 f 的实参——实参数动态，专用 =[:mv-call]=​ 交付）。
 2. *保值*：尾调用保值（[:values] 在尾位置经 [:return]/[:tail-call] 交付，编译器不 seal）；条件分支保值（任一分支交付多值）；dynamic-wind 的 after 不改变 body 交付；handle 的 handler body 正常完成交付保值（ADR-043 deliver 通道）；perform 的恢复值经 resume 交付。*非局部退出不保值（类型化合同）*：续体 resume、暂停/恢复投递清除寄存器——多值不跨续体恢复（CL 同为 implementation-defined；multiple_values_contract 钉板：同一 bind 的首次执行见多值，resume 重入只见单值）。
 3. *ABI＝双通道*：*VM/AST 面*用 thread-local 值寄存器（Scheduler 先例）——[:values n] 设置（n=1 快捷路径零写入）、函数调用入口无条件清除（exec_call 编译/native 两分支、call_value、AST apply——过期边界）、非局部退出清除、消费指令读后清除。*meta 面*用求值器状态通道——pending 骑在状态映射（=:mv-pending=​），=:mv-keep=​ 给主值交付一跳宽限（value 交付要么消费 keep 要么清 pending），zi-e-bind-call 清除——不经过任何宿主调用，VM 清除打不到它。*seal 纪律*：编译器知道每个 values 交付的消费者——非多值上下文的消费点（实参位、do 中间形、let init、def/set、and/or 中间步）在 [:values] 后发射 =[:mv-seal]=​（无条件清除）；标记 =:mv-just-values=​ 经透明父形（if/let-body/尾位置）流向真正的消费者，序列末形透传不 seal。新指令七枚：[:values n]／[:mv-bind [first k]]／[:mv-list]／[:nth-value]／[:mv-collect slot]／[:mv-call]／[:mv-seal]。
-4. *三面*：AST 五特殊形式臂（multiple-value-bind 求值值形式前清、返回后同步读）；编译面五臂 + seal 发射（convert.rs/wire.rs/types.rs 四面同步，wire 三层纪律照旧）；meta 五臂（:many action {:op :values} + :mv-bind/:mv-list/:mv-nth/:mv-call 四个 resume 臂，pending 纯状态操作）。=values=​ 等五名入保留名清单（特殊形式不被宏遮蔽，ADR-044 L1 增补注 §4）。
+4. *三面*：AST 五特殊形式臂（multiple-value-bind 求值值形式前清、返回后同步读）；编译面五臂 + seal 发射（convert.rs/wire.rs/types.rs 四面同步，wire 三层纪律照旧）；meta 五臂（:many action {:op :values} + :mv-bind/:mv-list/:mv-nth/:mv-call 四个 resume 臂，pending 纯状态操作）。=values=​ 等五名入保留名清单（特殊形式不被宏遮蔽，[[#adr-044][ADR-044]] 补充约束）。
 5. *values 不是一等函数值*：=(funcall #'values …)=​ 类型化拒绝。*funcall/apply 保值分面钉板*：AST/VM 面保值（被调函数的 values 交付跨 funcall/apply 边界完整——合同钉板）；meta 面的*直接头调*保值（状态通道端到端），*经宿主中转的调用*（funcall/apply 端口边界——嵌套求值器机器不携带 pending）不保值——文档化分歧，合同分别钉板。
 6. *宿主边界*：native 函数返回单值（不设置寄存器）；宿主调用（bundle、CLI）收主值；旧字节码兼容：MODULE_VERSION 不变（同版本指令集扩展——新 runtime 向后兼容旧字节码；旧 runtime 遇新指令 fail-closed 类型化拒绝）。
 7. *调试显示来自真实返回协议*：顶层交付出口读寄存器（core mvalues::exit_display；bundle run_payload 与 CLI 脚本输出共用）——出口仍持 >1 值时显示 =v1; v2; …=​；零值与单值照旧（nil/单值不渲染寄存器）。不解析打印文本、不模拟轨迹。
@@ -1473,10 +1542,11 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *约束*：合同先行——multiple_values_contract.rs（20 测试 × 3 面 + vm-only 3 测试，不加载 std.cl）先于实现；五门照旧（release 构建／定向合同／全量 --workspace --all-features --exclude zio-lang 0 失败／self-build 字节相等／锚点 ±2%）；wire 三层纪律；L2 ABI 单独提交；不进入本 ADR：multiple-value-prog1、values-list、&aux、setf 泛化位置、多值跨续体保值、解构多值。
 
 * ADR-051：绑定形状与并行语义——分组括号主形、let 并行／let* 顺序、loop 保持并行入口
+:PROPERTIES:
+:CUSTOM_ID: adr-051
+:END:
 
-扁平绑定别名已由 [[#adr-096][ADR-096]] 局部替代；分组括号主形、并行／顺序语义、解构两阶段与强制门继续有效。
-
-*状态：已采纳；绑定面交付（AST／编译 VM／meta 三面 + let_lint 全仓强制门）。*
+*状态*：已采纳。扁平绑定别名由 [[#adr-096][ADR-096]] 替代。
 
 *背景*：《语言标准与构想》「绑定与调用」章要求绑定合同冻结。2026-11-21 用户裁决四项：绑定节采纳 CL 分组括号为主形状；let 翻转为真并行语义；unquote 逗号正字另立 ADR-052；语法形状 CL 化而向量／map／关键字数据字面量保留。翻转前 let≡let* 皆为顺序绑定——实现注释声称「Sequential, like every Clojure let」，但 CL／Scheme／Clojure 三大传统的 let 均为并行（Clojure 中 =(let [x 1 y (+ x 1)])​ 直接报未绑定），该 Clojure 论据不成立；let_lint（cli 测试）的陈旧断言反而早已陈述并行语义并禁止兄弟引用，却只扫 10 个固定文件、真空通过。全仓扫描实测（去重）133 处源码 let 兄弟引用需迁移；fn 体捕获兄弟绑定同样受并行语义约束（闭包捕获外层环境链，调用时兄弟不可见）。
 
@@ -1497,8 +1567,11 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *约束*：合同先行——bindings_semantics_contract.rs（7 测试 × 3 面）钉住形状／并行／顺序／独立组／闭包捕获／loop 契约／生成包装顺序；五门照旧；wire 不变（无新指令，self-build 固定点不受影响）；不进入本 ADR：unquote 逗号正字（ADR-052）、tagbody/go、flet/labels 隔离语义修订、loop 多形式 body。
 
 * ADR-052：unquote 逗号正字——`,​／​,@` 唯一拼写，`~​／​~@` 退役
+:PROPERTIES:
+:CUSTOM_ID: adr-052
+:END:
 
-*状态：已采纳；读取面交付（Rust reader／meta reader／fmt/testing 词法器同步）。*
+*状态*：已采纳。
 
 *背景*：2026-11-21 用户裁决（ADR-051 同轮）：unquote 拼写采纳 CL 逗号正字，**不保留 ~ 别名**。翻转前 unquote 是 Clojure 式 `~`／`~@`，且逗号连空白都不是（`,x` 静默读成含逗号的符号）；与「语法形状 CL 化」的底色裁决相悖。实测全仓 .zio 代码位置（非注释非字符串）零逗号、`~` 前缀仅 10 处 + 内联源 50 处 + 文档示例 21 处——迁移成本近乎为零。
 
@@ -1516,8 +1589,11 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *约束*：reader 合同（runtime_contract 的 quasiquote 矩阵、reader_dispatch、syntax_atom、fmt_contract）按新拼写更新；wire 不变；quasiquote 的深度／容器合同不变（本 ADR 只改拼写，不改语义）；不进入本 ADR：dotted pair、#tag、reader 宏用户定义。
 
 * ADR-053：CL 语义全案——点对真表示、数值塔复数与有理数、mod·rem、REPL 历史变量、CL 别名层
+:PROPERTIES:
+:CUSTOM_ID: adr-053
+:END:
 
-*状态：已采纳；实施中（0.7.0，破坏性 minor）。*
+*状态*：已采纳。
 
 *背景*：2026-11-22 用户裁决：CL 语义对齐五项一起做（点对真表示、REPL 历史变量、mod 改 floor 语义并新增 rem、CL 别名层、数值塔复数+有理数），破坏性全案、版本 0.7.0。实测现状：=Value::List=​ 是 =im::Vector=​ 脊（ADR-040 装箱），无 improper tail——=(cons 1 2)=​ 类型化拒绝，CL 点对代数不可表达；数值塔为 =Integer/BigInt/Float=​ 三层（ADR-028），=(/ 3 2)=​ 截断为 1，无有理数、无复数、=(sqrt -1)=​ 拒绝；=mod=​ 是截断余数（符号随被除数），与 CL floor 语义相反；REPL 无历史变量；谓词面只有 Scheme 拼写 =eq?/eqv?/equal?=​，集合原语无 =length/append/member/list*=​。表示面实测：=Value::List=​ 解构 145 处（langs/core 112 + contribs/apps/tests）、=Sexp::List=​ 147 处。
 
@@ -1537,29 +1613,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *约束*：合同先行——cl_pair_contract（点对矩阵 × AST/VM 两面：reader/printer/normalize/car/cdr/cons/length/append/member/list*/equal/hash 键/apply 点对/quote+quasiquote tail/form 位置拒绝）、numeric_tower_contract（有理数字面量与规范化、=​/​=​ 精确除、=​=​ 跨型、复数四则与 abs/sqrt、mod·rem 矩阵 × 全 REAL、显示形式、image/wire 往返）、cli REPL 合同（子进程管道断言 =*1/*2/*3/*e=​）、wasm 探针 =eval_repl=​；全量门合并前照旧；self-build 固定点不得漂移（Constant 扩展须 wire 往返字节稳定）；wasm 重建随合并走；不进入本 ADR：CL 多值版 floor（两值返回）、setf/place、lambda-list 括号列表（ADR-051 分组括号主形不变）、reader 宏用户定义、rat/complex 在 =number->string=​ 之外的格式化面。
 
-*实施实况（2026-11-22 交付）*：
-
-1. *三面同步*：点对与塔字面量在三面全部贯通——AST 面（Rust 求值器）、meta 面（自举解释器 + 自举读取器 + 自举编译器）、编译 VM 面（compiler.zio 打 tag + wire 载荷扩展）。自举读取器新增点对状态机（dot 状态挂在**帧顶**——压栈会复制帧导致 close 弹不干净）、:dotted/:rational/:complex 三种节点；自举编译器新增点对常量打 tag、表单位置类型化拒绝、点对 quasiquote 模板在**节点层**处理（值层的规范化会把表尾展平，而模板的尾是 form）。
-2. *支撑原生*：=list-parts= 与 =complex-parts=（探针式：非匹配返回 nil）——编译器打 tag 与 meta 面读取点对/复数部件用；=rational-text= 标量（canonical text，整数吸收：4/2 → 2）。
-3. *nil=空表的迁移面*：空表统一为 nil 后，所有消费空表的序列原生必须容错 nil——=map/filter/reduce/get/slice/sort/apply= 全部改造（=apply= over nil 调零参）；空 rest 绑定是 nil（CL 语义）。
-4. *跨型数值相等*：实现按本 ADR 决定 2 取**跨型**（CL 语义）——=(= 1 1.0)= 是 =true=，类别之别交给 =eqv?=／=eql=；这是相对 ADR-028 旧例（false）的**翻转**，已写入 CHANGELOG 与标准文档。
-5. *有理数精确取整*：num-rational 的 Integer trait 向零截断，故 floor/ceil 自行实现（负有理数的 floor 在其下方）。
-6. *合同*：cl_pair_contract 13 例、numeric_tower_contract 11 例（均 × 三面）、repl_history_contract 3 例（CLI 子进程）；bigint_contract 与 lambda_list_contract 按新语义改写。
-
-*实施实况（2026-11-23 收尾）*：
-
-7. *空表塌成 nil 之后的第二波*：值层把 =()= 收敛成 =Nil= 后，凡是「值 → 语法」回转的地方都要重新约定空表的形状，否则同一份源码在三面读出不同形状。=Value::Nil= 回转为 =Sexp::Nil=（nil 字面量）而非空表，于是 =(syntax-rules () ...)= 的字面量表在 VM 面读成 nil，宏展开拒绝「literals 必须是表」——宏层改收 nil 为空字面量表（Rust 与 meta 两侧同口径），=sexp_equal= 同口径认 nil ≡ 空表（模式匹配侧同一条规则）。wire 面的 list 参数同理：空参数表是 nil，不是类型错（与 captures 面的既有读法一致）。
-8. *=(car nil)= 的类型化*：nil 即空表，空表没有首元素——CL 语义里这是 type error（不是「不是表」），故改类型化拒绝，旧 custom 文案退役；=(cdr nil)= 是 nil（CL 答案），而 =(stream-cdr nil)= 仍被拒（空流没有尾 thunk 可调）。
-9. *dispatch 收窄两侧对齐*：=#C(= 只在跟括号时进 dispatch 集，未知 dispatch（=#car=）保持**一个** token，错误名带全形（ADR-034）；=,= 一律终止原子（Rust lexer 与自举读取器同口径）。
-10. *旧合同适配*：精确除法后 =(/ 7 2)= 是 =7/2=、=(/ 1)= 是 =1=；=()= 是 nil 后空表为假（=(if '() 1 2)= → 2）；map 空结果、str-join 空集合、apply 空参数表都印 nil。合同侧新增 =zio_core::num= 再导出（BigInt/Ratio）——数值塔的公开面。
-11. *产物与站点*：wasm 引擎与 npm 身份随本轮重建（0.7.0 · feat/cl-semantics）；wasm 探针 19 条全绿（含 REPL 历史通道：成功移位、错误入 =*e= 且不移位）；站点内容图快照随语言参考的数值章改写刷新。
-12. *迁移审计的漏网面*：第一轮语义迁移审计扫的是 libs／examples／站点内容，**漏了 =apps/server/=**——精确除法后三处「要整数商」的地方会拿到有理数：OIDC 的 base64url 与十六进制位分解（=subs= 的下标变成有理数 → 令牌编码坏掉，登录面）、发行快照的体积行、会话 cookie 的 Max-Age。补 =oidc--idiv=（floor 除法，保截断语义）与两处显式 floor；实测对着 Node 的 =Buffer.toString('base64url')= 与 =toString(16)= 全等。教训：语义翻转的审计必须按**代码目录**列全（.zio 源的所有宿主目录），不能按「已知的库」列。
-
-#+HTML: <a id="adr-054"></a>
-
 * ADR-054：发行包的身份、来源与完整性
+:PROPERTIES:
+:CUSTOM_ID: adr-054
+:END:
 
-*状态：已采纳；待实施（P00、P02、P03）。*
+*状态*：已采纳。
 
 *背景*：ADR-024 区分符号 Package、Module、发行包与 workspace。ADR-027 采纳锁定与可复现交付，现行发行层仍使用未区分来源的包名。
 
@@ -1574,11 +1633,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *代价与约束*：旧包名和索引需要迁移。签名、私有 registry、同名多来源、短名扩展政策、分发名与 =require= 命名空间的具体映射另行决策。[[file:packages.org][Packages]] 记录当前实现与迁移进度。
 
-#+HTML: <a id="adr-055"></a>
-
 * ADR-055：严格声明式 package.zio
+:PROPERTIES:
+:CUSTOM_ID: adr-055
+:END:
 
-*状态：已采纳；待实施（P00、P01）。*
+*状态*：已采纳。
 
 *背景*：现有 =zio.pkg= 是纯数据清单。包需要同一入口描述模块、依赖、脚本与构建目标，供工具读取并生成锁文件。
 
@@ -1592,11 +1652,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *代价与约束*：从 =zio.pkg= 和包内 =PACK.zio= 迁移需要明确兼容方式。=module.zio= 的完整形式、workspace/path 依赖以及未规定的声明参数由后续合同钉定，未知形式维持拒绝。
 
-#+HTML: <a id="adr-056"></a>
-
 * ADR-056：包 target、IOProfile 与平台特性
+:PROPERTIES:
+:CUSTOM_ID: adr-056
+:END:
 
-*状态：已采纳；待实施（P01、P04）。*
+*状态*：已采纳。
 
 *决定*：
 
@@ -1605,11 +1666,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 条件读取 =#+feature=、=#-feature= 取自 target 声明及锁定结果，未知特性报错。特性用于 DOM、线程等平台适配，同一语言的语义由 VM 定义。
 4. P04 先验收 script、web 与 firmware 的 target、IO 装配和能力拒绝。能力词表、单位与资产细节随目标合同确定。现有 =host/*= 到长期 IO 调用面的迁移策略另行裁决。
 
-#+HTML: <a id="adr-057"></a>
-
 * ADR-057：外部依赖在构建期解析并生成 FFI 桥
+:PROPERTIES:
+:CUSTOM_ID: adr-057
+:END:
 
-*状态：已采纳；待实施（P05）。*
+*状态*：已采纳。
 
 *决定*：
 
@@ -1618,24 +1680,26 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 桥协议明确句柄释放、所有权、回调、错误、异步与能力。依赖可声明能力需求，构建检查目标能否提供，启动器控制运行时实际授权。
 4. 多值通过桥之前，先定义单值快速路径、多值表示、回调和异步返回及错误通道。协议与 ADR-059 的 VM 调用合同衔接。P05 用真实 JS、Rust 库调用及目标能力拒绝验收。具体桥签名、artifact schema 和自动绑定细节留给对应合同。
 
-#+HTML: <a id="adr-058"></a>
-
 * ADR-058：集合值合同与字面量迁移
+:PROPERTIES:
+:CUSTOM_ID: adr-058
+:END:
 
-*状态：现行兼容合同已采纳；新数据模型已裁决（ADR-069 收编 L05），目标语法随实现定稿。*
+*状态*：已采纳。值模型见 [[#adr-069][ADR-069]]，读取与打印见 [[#adr-097][ADR-097]]。
 
 *背景*：现行 =(...)= 读为 list，=[...]= 与 =#(...)= 读为 vector，={...}= 读为 map，=#{...}= 展开为基于 map 的 set。设计 0.3 考虑重新分配两种 dispatch 字面量。现有程序、示例和镜像对这些表示存在依赖。
 
 *决定*：
 
-1. 保持五种现行语义，Rust reader 与 Zio reader 的行为一致。ADR-053 规定的点对、空表与数值语义继续适用。*（冲突指向：旧 =#(…)= 向量拼法与旧 =#{…}= 集合拼法已由 [[#adr-097][ADR-097]] 决定 7 清退，唯一读法为 =[]=／={}=／=#()=。）*
+1. 列表和点对沿用 ADR-053。向量 =[]=、映射 ={}=、集合 =#()= 分别只有一种读法，旧双向量拼法由 [[#adr-097][ADR-097]] 取代。
 2. Set、Record 和 Array 的模型合同先确定值/身份、相等、哈希、打印重读与序列化。相等的可哈希值应有相同哈希。新增表示遵守 ADR-040 的 Value 体积与 wire 纪律；既有镜像保值读取或按版本明确拒绝。
-3. Record 可考虑构造形式、新 dispatch 或重分配现有 dispatch。裁决依据是可读写往返、与 CL 的一致性和全仓迁移成本。目标语法与独立 Set 表示须在采纳后才进入实现。*（冲突指向：目标语法已由 [[#adr-097][ADR-097]] 决定 8 裁决为对象构造语法 =#{ClassName :key expr}=；Record 不新增类型，仅作受约束不可变类方向研究，见该条决定 12。）*
+3. =#{ClassName :key expr}= 表达对象构造。Record 只作为受约束的不可变类研究，不引入独立类型（[[#adr-097][ADR-097]]）。
 4. 如采纳破坏性语法，在一个迁移批次更新两个 reader、printer、compiler、wire/image、格式化器、测试与站点语料。合同先覆盖旧输入与迁移结果。
 
-#+HTML: <a id="adr-059"></a>
-
 * ADR-059：Lisp-2 一致模型与多值调用协议
+:PROPERTIES:
+:CUSTOM_ID: adr-059
+:END:
 
 *状态：方向已采纳；调用回退已裁决为严格 Lisp-2（ADR-072）、续体携带多值已裁决（ADR-073）。修订 ADR-044 与 ADR-050。*
 
@@ -1643,14 +1707,15 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *决定*：
 
-1. =defun= 与 =defn= 统一绑定函数命名空间。=defmacro= 使用独立的宏命名空间。迁移先盘点值位裸名、模块导出和高阶调用，合同覆盖 =#'=、词法遮蔽和宏展开。
-2. 头位名称查不到函数时是否读取值槽仍待裁决。保留回退可兼容局部变量中的函数调用；采用严格 Lisp-2 则需要迁移到显式函数调用。该裁决与 =defn= 的槽归属分别验收。
+1. 具名函数写函数槽，宏按展开规则处理。函数、宏的绑定和调用以 [[#adr-087][ADR-087]] 与 [[#adr-096][ADR-096]] 为准。
+2. [[#adr-072][ADR-072]] 已裁决头位严格查函数槽。
 3. 多值使用显式 VM 调用协议，表达零值、单值和多值。现有消费形式、主值选择及 REPL 展示继续按 ADR-050 验收。Native、FFI、Fiber 与运行时控制边界各自增加合同。镜像记录函数 ABI；活动栈保留现有镜像边界。
-4. ABI 实现前裁决 CL 非局部控制和 =call/cc= 各自的保值规则。CL 的 =throw= 与 =return-from= 可传递多值；续体是否携带多值影响恢复快照、重入与宿主返回约定。裁决前沿用 ADR-050 的续体合同。
-
-#+HTML: <a id="adr-060"></a>
+4. CL 的 =throw= 与 =return-from= 可传递多值。完整续体的保值见 [[#adr-073][ADR-073]]，定界恢复见 [[#adr-088][ADR-088]]。
 
 * ADR-060：语言规范正文的存放结构与冻结口径
+:PROPERTIES:
+:CUSTOM_ID: adr-060
+:END:
 
 *状态：已采纳（结构）；语义冻结范围见正文。*
 
@@ -1664,11 +1729,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. 规范与既有文档冲突时以规范条款为准，并在 spec/00-conventions.org「已知文档偏差」登记待修位置（当前登记：book 两处绑定顺序与 set! 表述、language-runtime-features.org 除法表述、data.rs 注释的 ~ 拼写）。
 5. 一致性用例（tests/conformance/，manifest.tsv 登记）与合同测试（langs/core/tests/）是条款的两个验证锚点；规范写作不新建用例文件，缺用例写 =待补用例= 由用例维护方补齐。
 
-#+HTML: <a id="adr-061"></a>
-
 * ADR-061：宏卫生的精确边界（OPEN-1 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-061
+:END:
 
-*状态：已采纳（语义裁决）；syntax object 卫生层分三阶段落地，未落地前现行合同继续有效。裁决 OPEN-1。*
+*状态*：已采纳。高级卫生机制的适用范围以本条为限。
 
 *背景*：=defmacro= 展开重入调用点词法世界——展开里固定临时名表现为调用点新词法绑定（遮蔽而非覆盖），=gensym= 临时名完全避开，展开期与运行期错误 span 指向调用点（ADR-021 权威面；合同 =macro_hygiene_contract.rs=）。eval-pipeline 明言「不因有 quote 或某种模式宏就推定完整卫生性」。卫生性的完整边界一直未定义：现状靠宏作者自觉使用 =gensym=，两个独立第三方宏无法安全组合，是语言扩展机制的实际正确性上限，属已承认的欠账而非设计选择。
 
@@ -1680,11 +1746,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. 阶段三：core.zio、compiler.zio、evaluator.zio 的宏逐个迁移到卫生形式；迁移完成后 =defmacro= 标注为遗留显式出口。
 5. 合同清单：卫生捕获反例（宏临时名 × 调用点同名绑定）、=gensym= 逃生口、卫生宏与 =defmacro= 互操作、卫生宏展开的 span 归属；每阶段红→绿后升级 06 章条款级别。
 
-#+HTML: <a id="adr-062"></a>
-
 * ADR-062：前向／未初始化绑定的一等状态（OPEN-2 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-062
+:END:
 
-*状态：已采纳（语义裁决）；**运行期实现已集成主 checkout（2026-11-30，待合并）**——Env pending 状态、三面 UninitializedBinding、局部 scope 预留、VM begin-definition wire/compiler 路径、defvar 条件初始化与 catch 类别；`uninitialized_binding_contract.rs` 14 条通过（含顶层/作用域前向引用分界与重定义初始化式读 pending），toolchain 与 catch 类别合同通过。警告级静态诊断仍按决定 3 分阶段排期。裁决 OPEN-2。*
+*状态*：已采纳。
 
 *背景*：=let= 并行、=let*= 顺序（ADR-051），顶层 =def=/=defvar= 族语义见 04 章 R-EVAL-10。读一个未初始化的名字报 =SymbolNotFound= ——这是查表失败的错误形态，不是「值尚未就绪」的错误形态：用户定义了名字、只是在定义点之前读了它，却被告知「找不到符号」，诊断语义是错的。顶层前向引用、未初始化绑定的读法一直未成文；语言同时在向编译面推进（自举编译器 + ADR-059），编译期静态检查是该方向的组成部分。
 
@@ -1703,7 +1770,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 普通可变词法槽与定界 Extent 放电的补充合同见 [[#adr-088][ADR-088]]。整续体的重入义务仍按本条。
 
-*状态：已采纳·已落地（2026-11-28：unwind-protect 一次性合同落地——放电标记 + 重入边界补执行，dynamic_wind_contract 13 测含改判后的重入轨迹；dynamic-wind 重放为既有实现。发现逃逸通路 extent 钩子覆盖缺口 G1，见 00 章登记。裁决 OPEN-3。*
+*状态*：已采纳。
 
 *背景*：eval-pipeline 把「完整 =call/cc= 的一等、可多次调用的续体」定为方向，同时明确 =dynamic-wind= 风格重放协议与一次性 =unwind-protect= 清理「不能未经定义就视为同一机制」。=dynamic_wind_contract.rs=、=continuation_contract.rs= 现有行为只覆盖单次逃逸路径；multi-shot 重入时两种桩的语义若不显式区分，每个程序对重入的预期都不一样。
 
@@ -1715,11 +1782,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. 两者嵌套时按动态深度 unwind；重放与清理均正常消耗预算（OPEN-4 的终止优先合同适用）。
 5. 合同清单：重入穿越 wind 桩断言 before/after 计数配对、重入穿越 unwind-protect 断言清理至多一次、嵌套顺序、after 内错误 × 重入交错、两面（AST/VM）一致；meta 面按台账口径。
 
-#+HTML: <a id="adr-064"></a>
-
 * ADR-064：预算耗尽与清理失败的优先级（OPEN-4 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-064
+:END:
 
-*状态：已采纳·已落地（2026-11-28：termination_priority_contract.rs 六测——清理内预算耗尽折叠、终止直达宿主、无清理形态不变；结构上清理本就只耗剩余预算、无补发。裁决 OPEN-4。*
+*状态*：已采纳。
 
 *背景*：fuel/超时产生 =Cancelled{fuel_spent}=、=TimedOut{elapsed_ms,fuel_spent}=（error.rs:141 起，harness §8/§9）；清理失败经 =WithCleanupError{cause,cleanup}= 双报。预算终止与清理失败同时发生时谁优先、清理是否还有预算，未成文。fuel/超时是宿主资源合同（「预算是硬上限」）：若清理可再领预算（清理优先案），合同即破——清理可无限拖住终止，宿主的资源保证与最坏终止延迟都给不出。
 
@@ -1730,11 +1798,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 清理内的终止信号不吞没 =cause=：=WithCleanupError.cause= 恒为原终止或原错误，=cleanup= 恒为清理失败（若有）。
 4. 合同清单：预算恰在清理前/中耗尽两种交错、清理再失败折叠、终止信号直达宿主、无清理时终止形态不变；随 =dynamic_wind_contract= 与 harness 契约件落测。
 
-#+HTML: <a id="adr-065"></a>
-
 * ADR-065：续体跨宿主 callback 的 continuation barrier（OPEN-5 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-065
+:END:
 
-*状态：已采纳（语义裁决）；实现合同已冻结（ADR-079 屏障合同收口：四关卡、invoke 点清单、统一错误形状、Capability 会话例外位），**落地实现已集成主 checkout**（2026-11-29：barrier.rs 域机制 + 入口词表四词 + ContinuationEscape=位 5 会话发布守卫 + rs/js/py/wasm 四面合同 23 条新测；只标记用户 call-cc 捕获，ADR-043 的 pending/pause 快照不标记），待合并。裁决 OPEN-5。*
+*状态*：已采纳。宿主屏障由 [[#adr-079][ADR-079]] 细化。
 
 *背景*：eval-pipeline 规定「续体归属于明确的 VM／任务／会话；不能把外部句柄或 native 栈随意跨边界搬运。无法捕获或重入的外部调用边界必须明确拒绝」。续体的本质是冻结的 VM 栈，跨宿主边界搬运 = 把一段 VM 栈塞进宿主调用栈再跳回，除非两端表示完全兼容否则必然腐蚀宿主栈；但哪些 callback 场景允许捕获、拒绝的错误形态如何，未成文——每个 FFI 入口各自发明拒绝方式的话，嵌入者的错误处理无法统一编写。
 
@@ -1746,11 +1815,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. barrier 不改变回调的正常返回与错误传播；只有「用 barrier 内捕获的续体越界重入」这一动作被拒绝。
 5. 合同清单：每个 FFI 面各钉「barrier 内捕获 → 越界调用 → 类型化拒绝」一条 + 正常回调不误伤一条 + 能力例外开启后的可重入用例（host 面）；13 章条款升级引用本 ADR。
 
-#+HTML: <a id="adr-066"></a>
-
 * ADR-066：多值在 funcall/apply 中的传播（OPEN-6 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-066
+:END:
 
-*状态：已采纳·已落地（2026-11-28：VM 编译器对一切非尾调用打封印标记、AST 面消费点封印、meta 面 funcall 拦截闭合宿主调用发散；multiple_values_contract 28 测含 ADR-066 六测。裁决 OPEN-6。*
+*状态*：已采纳。多值传播保留，调用入口按 [[#adr-096][ADR-096]] 写作 =call=。
 
 *背景*：多值返回协议已定（ADR-050），=multiple_values_contract.rs= 钉住产生与接收面；但值作为 =funcall=/=apply= 的头位或参数、以及被调方返回多值时经调用通道如何传播，未成文——不定义的话多值穿过高阶函数就静默变单值，信息丢失发生在用户看不见的位置。
 
@@ -1761,11 +1831,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 显式接收形式（=multiple-value-bind= 等）不受影响，按 ADR-050 验收。
 4. 合同清单：尾转发（apply/funcall 各一条）、非尾截断、头位截断、多值穿过组合子（如 compose）在尾位完整的正例；=multiple_values_contract= 扩用例。
 
-#+HTML: <a id="adr-067"></a>
-
 * ADR-067：future-call 并发语义与宿主降级（OPEN-7 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-067
+:END:
 
-*状态：已采纳（语义裁决）；调度器接入分阶段，未落地前同步急切求值的现行合同（FIX-CONC-1 三面钉绿）继续有效。裁决 OPEN-7。*
+*状态*：已采纳。同步占位不构成并发保证，调度层次见 [[#adr-092][ADR-092]]。
 
 *背景*：=future-call= 是同步占位（ADR-012 方向）：当前线程急切求值、结果包成 future，=deref= 永不阻塞。名字承诺并发而实为串行——用户按后台执行的心智模型写代码，程序不报错只静默变慢。并发是该形式存在的目的，定版为同步原语等于承认其永久名不副实；真实并发何时引入、以何为界（ADR-032 调度合同），自此裁决。
 
@@ -1777,11 +1848,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. =deref= 语义随 =pause_resume_contract= 一致定义 park；=promise/deliver/deref= 原语合同不变。
 5. 合同清单：并发面（host）spawn-交付、错误重抛、取消传播、自 deref 死锁；降级面（AST/meta）沿用 FIX-CONC-1 三面合同；08 章 R-CONC-02 按本 ADR 改写、注明落地阶段。
 
-#+HTML: <a id="adr-068"></a>
-
 * ADR-068：类重定义的事务化提交与惰性实例迁移（OPEN-8 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-068
+:END:
 
-*状态：已采纳（语义裁决）；**实现已落主 checkout（2026-11-30，待合并）**——类身份/修订模型（=ClassIdentity=／=ClassVersion=／=MigrationPlan=，class.rs/object.rs）、=update-class= 事务（diff → 兼容性检查 → 原子指针切换，缺迁移函数即拒绝回滚）、惰性实例迁移（首次触达升级、迁移失败则留在旧版本并报错）、在途版本钉（分派解析时钉帧，提交不影响在途调用）、槽声明类型（=:type=）参与 diff；三面（AST/meta/VM）共用同一事务核心，=update_class_contract.rs= 10 条通过，=zos_contract.rs= 的重定义段改写为新合同后 10 条通过。决定 4 的「跨版本共享引用」以「新旧版本实例可同时存在、未触达者仍是旧版本、跨版本读写经迁移函数定义的槽映射」落地。裁决 OPEN-8。*
+*状态*：已采纳。
 
 *背景*：zos-spec 已定类重定义目标合同：逻辑身份与修订可区分、实例迁移协议、在途调用不得混用不兼容版本；急切／惰性迁移、更新的原子范围、在途调用版本固定方式待裁决。急切迁移在迁移进行到一半时世界是新旧混合的，满足不了「在途不混用」；纯惰性迁移挡不住「调用中途版本切换」。只有提交原子化从构造上满足该硬要求。
 
@@ -1793,29 +1865,31 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. 跨版本共享引用：新旧版本实例可同时存在，方法体只看自己解析版本的类定义；跨版本读写经迁移函数定义的槽映射。
 5. 合同清单：在途调用 × 提交交错（断言进入时版本语义）、不兼容重定义回滚、迁移函数正确性与失败形态、跨版本共享引用；09 章 R-ZOS-06 升级引用本 ADR。
 
-#+HTML: <a id="adr-069"></a>
-
 * ADR-069：集合值模型与集合操作语义（L05 + FIX-LIB-1 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-069
+:END:
 
-*状态：已采纳（语义裁决）；**实现已落主 checkout（2026-11-29，待合并）**——独立 Set 值类型（value.rs 的 Set 表示 + collections.rs 原生面 + reader/image 往返 + core.zio/stdlib 收敛 + libs/std/persistent.zio 的 Set 语义对齐）。合同 `collections_set_contract.rs` **15 条已通过**：Set 读写/类型/无序相等/哈希键互换/镜像往返；conj 与 into 对 list/vector/Set/map/nil 的目标和来源矩阵及拒绝形状；disj/contains；默认 sort 三同质域与混域拒绝；persistent Set 行为一致。收编 ADR-058 决定 3 的 L05 裁决与 12 章 FIX-LIB-1。
+*状态*：已采纳。收编 ADR-058 的 Set 模型。决定 1 的读法与打印由 [[#adr-097][ADR-097]] 替代。
 
-*背景*：=#{…}= 读法是 map-backed set（ADR-058），但 =conj=/=into= 遇 map/set 降级成 pair vector——=(conj {:a 1} [:b 2])= → =[[:a 1] [:b 2]]=、=(conj #{1 2} 3)= → =[[1 true] [2 true] 3]]=——读法宣称「这是集合」而操作按向量世界观工作，同一值被两套语义撕裂；且无 =disj=/=set?=，集合不是一等公民。map-backed set 是脚手架而非终态。
+*背景*：早期以映射表示集合，=conj= 和 =into= 可能把映射或集合降为键值对向量，丢失原类型和成员语义。独立集合类型让操作、相等和序列化共享一套合同。
 
 *决定*：
 
-1. 采纳独立 Set 值类型：真持久化集合，O(1) =conj=/=disj=；相等的可哈希值有相同哈希（ADR-058 决定 2）；=#{…}= 读法产出 Set、打印按读法往返；=set?= 谓词、=type-of= 正名。Set 的相等/哈希/序列化合同在实现前落字。*（冲突指向：Set 读法与打印往返已由 [[#adr-097][ADR-097]] 决定 7、11 改写——唯一 Set 读法为 =#()=，旧 =#{…}= 清退并让位给对象构造语法 =#{ClassName :key expr}=；Set 值类型本身与本条决定 2–7 不变。）*
+1. Set 是独立持久化集合，=conj=、=disj= 的目标为 O(1)。相等的可哈希值有相同哈希，=set?= 与 =type-of= 可识别，按 =#()= 读写往返。旧 =#{…}= 拼法已由 [[#adr-097][ADR-097]] 替代。
 2. =conj= 类型保持：set→set（加元素）、map→map（合并条目：vector pair / map / nil 入口各有定义）、vector/list→尾部追加（现行）；不再降级 pair vector。
-3. =into= 类型保持：目标类型决定累加语义；=(into {} [[:a 1]])= 合法——vector pair 序列视为 map 条目源；=(into #{} …)= 收 Set/vector 为元素源。*（冲突指向：Set 字面量读法改写为 =#()=，见 [[#adr-097][ADR-097]] 决定 7；本条 into 的类型保持语义不变。）*
+3. =into= 保持目标类型。映射接受二元向量组成的条目序列，=(into #() xs)= 可从集合或向量逐项取元素。字面量按 [[#adr-097][ADR-097]]。
 4. =disj=（Set 移除，缺席键幂等）、=set?=、=contains?= 对 Set 的口径随类型落定。
 5. 默认 =sort= 定义同质全序：数值（现行）、字符串（码点序）、关键字（名序）各自内部可默认排序；混合类型集合默认 =sort= → 类型化错误；显式比较函数永远可用。比「只比数值 + 文档化」更符合通用语言预期且规则同样可解释。
 6. =libs/std/persistent.zio= 的持久化 set 与 core Set 收敛为同一语义合同（两份实现、一份条款）。
 7. 合同清单：读法往返、=conj=/=into= 全类型矩阵（set/map/vector/list × 各源）、=disj= 幂等、默认序三型各一 + 混合拒绝、与 persistent 版语义一致；12 章 VERIFY-LIB-1 销账转必须级条款（实现落地后），collections.rs 注册面重写。
 
-#+HTML: <a id="adr-070"></a>
-
 * ADR-070：非有限浮点的读法与打印（OPEN-VAL-A + OPEN-NUM-A 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-070
+:END:
 
-*状态：已采纳·已落地（2026-11-28：reader dispatch、Display、语法节点通道、meta 标量通道、wire/image 全链 + 合同 nonfinite_float_contract.rs + 三面 conformance）。收编 02 章 OPEN-VAL-A、03 章 OPEN-NUM-A。*
+*状态*：已采纳。
 
 *背景*：=(/ 0.0)= 可产出非有限浮点，其打印形态（Rust ={f}= 的 =inf=/=NaN=）不是 zio 读法（=inf= 读作符号）——打印与读回断裂，「值应该能写回去」的原则被打破。声明往返未定义（A 案）或打印成不可读形式（B 案）都把断裂留在语言里。
 
@@ -1826,11 +1900,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. wire/image 序列化同步携带非有限浮点的形态；跨面（AST/meta/VM）打印一致。
 4. 合同清单：三值打印→读回→=eqv?= 往返、裸名 =inf= 读作符号、跨面打印一致、wire 往返；01/02/03 章条款升级引用本 ADR。
 
-#+HTML: <a id="adr-071"></a>
-
 * ADR-071：除零策略定版（OPEN-NUM-B 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-071
+:END:
 
-*状态：已采纳·已落地（2026-11-28：正式合同 nonfinite_float_contract.rs + conformance 03 章 008/009/010）。收编 03 章 OPEN-NUM-B 与 VERIFY-NUM-1。*
+*状态*：已采纳。
 
 *背景*：现行合同三处不对称是历史演化结果：二元浮点除零报错、单参 =(/ 0.0)= 产出 +Inf、精确除零报错（runtime_contract.rs:85-90 注释钉住但无独立 ADR）。三处其实自洽：单参倒数是*乘法逆*而非除法，乘法逆在 IEEE 语义下天然产出 Inf；除法（二元、精确域）除零报错。
 
@@ -1840,20 +1915,21 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 2. 乘法逆的解释写进条款正文（为什么 +Inf 合法而除零报错），消除「不对称是缺陷」的误读。
 3. 合同清单：三处形态各一独立用例（从 runtime_contract 注释升为正式合同）+ =(/ 0.0)= 与 ADR-070 打印衔接；03 章 R-NUM-06 升级引用本 ADR。
 
-#+HTML: <a id="adr-072"></a>
-
 * ADR-072：严格 Lisp-2 头位解析（ADR-059 L01 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-072
+:END:
 
-*状态：已采纳（语义裁决）；迁移分阶段，未完成前现行回退合同继续有效。收编 ADR-059 决定 2。*
+*状态*：已采纳。收编 ADR-059 决定 2。严格头位解析由 [[#adr-087][ADR-087]] 细化，显式调用拼写见 [[#adr-096][ADR-096]]。
 
 *背景*：ADR-059 定了 =defun=/=defn= 统一绑定函数命名空间、=defmacro= 独立宏命名空间；头位名称查不到函数时是否回退读值槽留作 L01。回退让「局部变量里恰好存了函数」静默改变调用含义——同一调用形态的语义依赖环境状态，诊断与编译分析都无法静态判断头位将解析到哪。
 
 *决定*：
 
-1. 采纳严格 Lisp-2：头位只查函数命名空间；值槽中的函数值必须经 =funcall=/=apply= 显式调用；头位查不到函数 → 类型化错误（含「值槽存在同名值」的提示信息），不是静默回退。
+1. 头位只查函数命名空间，查不到时给出类型化错误，有同名值时给出提示。值槽中的函数经 =call= 或 =apply= 显式调用。
 2. =#'= 语义按 ADR-059 保持；词法遮蔽、宏展开内的头位解析同一条款。
-3. 迁移三步：①盘点全仓值位裸名调用；②机械迁移为显式 =funcall=（含站点与示例语料）；③回退路径摘除并改类型化错误。
-4. 合同清单：头位函数/头位值×funcall、值槽同名提示信息、宏展开内头位、=#'= 与遮蔽；与 =defn= 槽归属（ADR-059 决定 1）分别验收。
+3. 旧迁移说明中的 =funcall= 由 [[#adr-096][ADR-096]] 的 =call= 替代，=apply= 保留。
+4. 宏展开、词法遮蔽、=#'= 与跨模块绑定均须保持同样的解析顺序。
 
 * ADR-073：续体携带多值（ADR-059 L03 裁决）
 :PROPERTIES:
@@ -1862,7 +1938,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 决定 3 涉及定界效应的单值限制已由 [[#adr-088][ADR-088]] 修订。
 
-*状态：已采纳·已落地（2026-11-28：VM 续体快照含 values 寄存器状态，=multiple-value-call= 重入通道投递全值，单值位置取主值；pause/restore 与 effect resume 镜像边界保持单值；合同 multiple_values_contract.rs ADR-073 两测。收编 ADR-059 决定 4。*
+*状态*：已采纳。收编 ADR-059 决定 4。定界效应恢复的多值通道按 [[#adr-088][ADR-088]]。
 
 *背景*：ADR-059 要求 ABI 实现前裁决 CL 非局部控制与 =call/cc= 的保值规则；CL 的 =throw=/=return-from= 可传递多值，续体是否携带多值影响恢复快照、重入与宿主返回约定。续体快照若不含 values 寄存器，=call/cc= 传递多值就成了特设限制，与 ADR-050 的多值协议不一致。
 
@@ -1873,11 +1949,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 恢复快照、重入与镜像：快照含寄存器状态一处增量；镜像边界不变（ADR-059 决定 3）。
 4. 合同清单：=call/cc= 多值产生→重入→=multiple-value-bind= 接收、单值位置主值、=throw= 多值、宿主面多值通道；=continuation_contract= 与 =multiple_values_contract= 交叉扩用例。
 
-#+HTML: <a id="adr-074"></a>
-
 * ADR-074：v0.8 规范冻结范围（路线 1 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-074
+:END:
 
-*状态：已采纳。细化 ADR-060 决定 3 的冻结口径。*
+*状态*：已采纳。决定 1 中在规范级别栏记录交付进度的规则已由 [[#adr-095][ADR-095]] 决定 4 替代。其余内容限于当时的冻结批次。
 
 *背景*：ADR-060 定了「只冻结已实现/已采纳语义为 L0」的口径；本批次裁决（ADR-061..076）把一批待裁决点转为已采纳语义，其中多数是方向裁决、实现分阶段。需要明确冻结范围如何容纳「已裁决未落地」条款，以及 ADR-058/059 未决点的归属。
 
@@ -1888,9 +1965,10 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 冻结批次内出现的*新*未决语义（实现过程中发现）一律走 00 章「待裁决登记」→ 新 ADR，不混入本批次。
 4. 合同清单：无新增行为合同；文档一致性检查（规范、book、设计页对已裁决点的表述与 ADR 对齐）。
 
-#+HTML: <a id="adr-075"></a>
-
 * ADR-075：registry 只读第一版与发布端边界（路线 2 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-075
+:END:
 
 *状态：已采纳。*
 
@@ -1903,9 +1981,10 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 叙事对齐：ADR-045 系「registry 是一个托管文件」表述继续成立——registry 应用托管并分发同一个 =packs.zio= 及归档，不是新建中央服务；此声明写入 14 章与部署文档。
 4. 合同清单：沿用现有 site 合同（渲染/索引/404/405）；发布端 ADR 落地时补鉴权合同。
 
-#+HTML: <a id="adr-076"></a>
-
 * ADR-076：ESP32 双轨路线（路线 3 裁决）
+:PROPERTIES:
+:CUSTOM_ID: adr-076
+:END:
 
 *状态：已采纳。*
 
@@ -1918,11 +1997,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 3. 两轨互不阻塞：轨 2 的里程碑 B（Zio 驱动键盘出键码）可由任一轨达成——宿主机 codegen 出键位图刷入 QMK 即达成用户可见目标，板载 runtime 达成语言自举目标；两个里程碑分开记账。
 4. 仓库补丁（Cargo.toml target gate、eval.rs cfg、portable-atomic）在 CI 可验证策略决定后合入 main；此前存档于 docs/design/drafts/esp32-milestone-a.md。
 
-#+HTML: <a id="adr-077"></a>
-
 * ADR-077：值表示——语义/表示解耦、canonical-NaN 不变量与 per-target repr 政策（地基战役 B 轨 B1 锚定件）
+:PROPERTIES:
+:CUSTOM_ID: adr-077
+:END:
 
-*状态：已采纳（语义裁决）；enum 默认表示即现状零迁移，native-64 优化层凭实测立项（ADR-040 同门）。修订 ADR-040 约束行。五段全文（现状盘点/候选空间/迁移影响/风险）存 [[drafts/adr-077-value-repr.org][adr-077-value-repr.org]]。*
+*状态*：已采纳。修订 ADR-040 的表示约束。五段全文（现状盘点/候选空间/迁移影响/风险）存 [[file:drafts/adr-077-value-repr.org][adr-077-value-repr.org]]。
 
 *背景*：地基战役「先打好语言地基」（2026-11-29）立项，裁决准则「不考虑成本，主要正确性和后续发展」。外部复盘文档（ChatGPT 产，未入库）提议 Value 全局 NaN-boxing u64，审查发现两个方案级硬伤：①指针标签 0x7FF9/7FFA/7FFC/7FFD 落在 IEEE-754 quiet-NaN 区，带载荷 NaN（硬件可产、FFI 可产）与标签*精确位型*重合即被解箱器误读为指针——内存安全级缺口；②48 位载荷对 aarch64 LVA 52 位 VA 不通用、wasm32 无宿主指针、ESP32 32 位——不是「全局」方案。现状 Value 为 Rust enum 24 变体 32B（value.rs:390-397 const 断言，ADR-040 装箱实测 −41.5%/−11.1%）；全仓无任何 NaN 位型规范化（wire FloatBits 四处、host f64 字节面、js Float 直通均可注入载荷位型驻留 Value）。
 
@@ -1935,11 +2015,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 5. 栈值布局基线（ADR-079 捕获故事的输入）：捕获即拷贝成本基线 = O(深度) × 帧值数 × sizeof(Value(目标))，64 位 enum 32B/值；O(1) 目标（分段栈）取舍归 ADR-079，本文不预支。
 6. 合同清单：nonfinite_float_contract 扩 wire 非 canonical NaN → canonical 化、FFI 带载荷 NaN → canonical 且打印两形态；优化层立项附 Criterion 前后对照 + bench.sh 冷窗口复测（退化即回退），同一合同套件跑两种表示；size_of 断言按目标钉住 32 位布局；优化层标签分配表实现前定稿评审（本文只封顶约束）。
 
-#+HTML: <a id="adr-078"></a>
-
 * ADR-078：内存管理（GC）架构——非移动基线轨、屏障面登记与纤程 rooting 合同（地基战役 B 轨 B2）
+:PROPERTIES:
+:CUSTOM_ID: adr-078
+:END:
 
-*状态：已采纳（语义裁决）；基线轨 = 现状架构零迁移，本 ADR 无实现项。五段全文存 [[drafts/adr-078-gc.org][adr-078-gc.org]]。*
+*状态*：已采纳。五段全文存 [[file:drafts/adr-078-gc.org][adr-078-gc.org]]。
 
 *背景*：ADR-031 落定 per-thread 堆 + 强计数 + 非移动标记清扫环回收，1266 tests 运行其上；ADR-022 有意不裁决堆表示。B1 政策表把 aarch64 优化层的「≤48 位句柄化」前提显式指给本文；B3 栈捕获要消费根集/safepoint 合同（ADR-067 fiber park 与 ADR-032 pause_resume 都把「快照持 Gc 句柄即显式外部根」当既成合同，但根集构成与 safepoint 放置原则从未成文）；ESP32 里程碑 A 后碎片风险从未进 RAM 账。
 
@@ -1963,7 +2044,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 定界效应涉及条文 1、4、5、9 及多值附条 11/12 的修订见 [[#adr-088][ADR-088]]。
 
-*状态：已采纳（语义裁决）；栈架构零迁移（捕获即拷贝定版）；屏障合同与 G1/G2 实现已集成主 checkout（2026-11-30，待合并）：五行逃逸矩阵、dispatch-marker ABA 修复、restart 双报归因；capture anchors 与深度扫描已测并记入 `benchmarks/history/capture-anchors-2026-11-30.md`。本文仍是 ADR-065/067 两行实现合同的冻结依据。收编 00 章 G1/G2、ADR-065 实现合同与外部 uncloneable 屏障提案。五段全文存 [[drafts/adr-079-stack-cont.org][adr-079-stack-cont.org]]。*
+*状态*：已采纳。收编 ADR-065 的屏障及 G1/G2。定界切片与完整续体的差异见 [[#adr-088][ADR-088]]。五段全文存 [[file:drafts/adr-079-stack-cont.org][adr-079-stack-cont.org]]。
 
 *背景*：VM 帧链住堆（=calls: Vec<CallFrame>=，engine.rs:300 注释明言「Suspended compiled calls live here, not on the Rust call stack」），续体 = 冻结 VM 栈快照（=CapturedFrame= 深拷贝，7 捕获站点），捕获成本 O(深度) 且 Criterion 十锚无捕获锚——O(深度) 实测基准缺位是必须诚实登记的证据缺口。批次一登记的 G1（逃逸通路 extent 钩子覆盖不全）按地基蓝图不进候选池、直接并入本文。外部复盘文档的续体 Move/CoW 状态机（=take()= 后二次 resume 无物可还原）与 uncloneable 第二套屏障提案待收口。
 
@@ -1979,11 +2060,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 8. 多值边界：=Continuation.values= 字段语义不变；barrier 拒绝发生在 invoke 分派最前（多值投递之前），拒绝不产生多值投递面；暂停/恢复投递与 effect resume 保持单值（ADR-073 决定 3）不动。
 9. 合同清单与实证：核心控制套件在 G1/G2 修复后保持绿——continuation 24/24、dynamic_wind 18/18（含五行义务矩阵）、multiple_values 29/29、pause_resume 10/10，另 termination_priority 6/6；barrier 合同 rs/core 14/14、js 3/3、py 2/2、wasm 4/4。Criterion 捕获锚与深度扫描的 11/30 测量记于 `benchmarks/history/capture-anchors-2026-11-30.md`。spec 00 章 G1/G2 销账、07 章 R-CTRL-05/06、13 章 barrier 条款、14 章 Capability 位已更新。
 
-#+HTML: <a id="adr-080"></a>
-
 * ADR-080：docstring——注释归附制（地基战役 D 轨 D1）
+:PROPERTIES:
+:CUSTOM_ID: adr-080
+:END:
 
-*状态：已采纳（语义裁决）；**三面已落地（2026-11-30，AST/Meta/VM 全覆盖）**——注释归附（reader/doc.rs）、def 族提升表、=(documentation x)= / =(set-documentation x doc)=、wire 往返与 =--strip-doc= 均已在 AST、Meta（interpreter.rs + evaluator.zio）与 VM（compiler.zio + vm/{types,convert,wire,loader,engine}.rs）三面一致实现；=docstring_contract.rs= 14 项合同全部三面通过。五段全文存 [[drafts/adr-080-docstring.org][adr-080-docstring.org]]。*
+*状态*：已采纳。五段全文存 [[file:drafts/adr-080-docstring.org][adr-080-docstring.org]]。
 
 *背景*：ADR-047 是*提取器合同*——文档合法性由约定定义，语言与运行时对归附注释一无所知：def 族求值后文档就地丢失（Function/Macro/GF/Class/Slot/Module 均无 doc 字段）、=documentation= 访问器不存在（查询面只有 describe/help/apropos 返回 map）、wire/image 不带 doc（无源文本的制品档永远无文档）、查询面 post-hoc 每次重读源码全文且 GF/类/槽零提取。头位字符串 docstring 被用户裁决否决（2026-11-29：多行文本不便捷、每个 def 形态都要让出参数位、伤语言干净度）；=doc:= 前缀复活顶撞 ADR-047 已裁决退役。
 
@@ -1999,11 +2081,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 8. 值字段形状（ADR-077 互锁输入，已闭环）：doc 字段 = 堆内记录载荷（=Arc<String>=），不进栈值布局与 =sizeof(Value)=（077 开放问题 5）；绑定 doc 侧表属可变元数据已收列 ADR-078 屏障面（080 风险 3）。
 9. 合同清单：reader 归附规则 × 提升表 × 访问器 × strip 独立钉板（不与 061-2 卫生合同混测）；fmt 后归附不变一条（保附已实证 fmt.rs）；wire/image doc 往返 + strip 后 =:missing=；=(documentation x)= 四类目标各一；heap_lifecycle 绑定 doc 侧表一条（随 078 清单）；describe 面 GF/类/槽/模块 doc 字段补齐。载体裁决 = 并进 ADR-061 阶段二实现，护栏两条：归附合同独立钉板；061-2 排期受 B 轨影响时本 ADR 合同冻结不受阻塞（设计先冻结、实现随后）。
 
-#+HTML: <a id="adr-081"></a>
-
 * ADR-081：AMOP 开放——泛型函数的扩展点边界（地基战役 C 轨 C1）
+:PROPERTIES:
+:CUSTOM_ID: adr-081
+:END:
 
-*状态：已采纳（语义裁决）；**实现已落主 checkout（2026-11-30，待合并）**——目标解析两种类型化失败（=GenericFunctionNotFound=／catch 类别 =symbol-not-found=；=NotAGenericFunction=／catch 类别 =type-error= 且带 =defgeneric= 指引），三面共用同一解析入口（=zos/gf.rs::resolve_method_target=）；新合同 =amop_contract.rs= **六条三面通过**（跨模块扩展可见／缓存失效／在途固定／歧义／目标解析两形态／内建扩展点预留）。09 章 R-ZOS-03 增「扩展点权限」段、R-ZOS-04 注明反射面读到的是全局方法集。Wave C 第一项。五段全文存 [[drafts/adr-081-amop.org][adr-081-amop.org]]。*
+*状态*：已采纳。扩展点由 [[#adr-089][ADR-089]] 细化。五段全文存 [[file:drafts/adr-081-amop.org][adr-081-amop.org]]。
 
 *背景*：对象系统已有完整泛型函数设施（defgeneric/defmethod、按特化类多路分派、before/after/around/primary 组合、call-next-method、CPL 优先级、歧义检测），但**扩展点权限边界无条款**——09 章 R-ZOS-03 只写分派形态，未写「谁能给谁加方法」。现状实现是「可见即可扩展」：defmethod 按名字在值槽解析目标 GF（zos_forms.rs:365-375），解析到即追加（gf.rs:70-79，追加并清 dispatch 缓存），跨模块导入的 GF 是同一对象故扩展全局可见；内建侧不存在 GF 设施（map/filter 是 native，结构上无法挂方法）。开放点不先定版，「库定义 GF、应用加策略」的组合模式一旦出现，行为就成实现偶然。
 
@@ -2018,11 +2101,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 7. *目标解析失败类型化*：defmethod 目标既不存在、又是存在但非 GF（native/普通函数/值），报类型化错误并区分两种形态（现状一律 custom「generic function not found」），「存在但非 GF」须给指引。
 8. 合同清单：跨模块扩展一条（扩展后原模块同样命中）；缓存失效一条（在途既有调用点按新方法表重算）；在途固定一条（方法体内新增方法不改变本次组合）；歧义错误一条；目标解析错误两条（不存在 / 存在但非 GF）；内建 GF 不可扩展的拒绝形态一条（为决定 6 预留）。实现影响：error.rs 加类型化变体并替掉 zos_forms.rs:369 的 custom 文案（三面一致）；gf.rs 无机制改动仅补注释；新建 amop_contract.rs 钉六条；09 章 R-ZOS-03 增「扩展点权限」段、R-ZOS-04 注明反射面可见全局方法集。
 
-#+HTML: <a id="adr-082"></a>
-
 * ADR-082：CFFI Tier1——C ABI 面的第一层合同（地基战役 C 轨 C3）
+:PROPERTIES:
+:CUSTOM_ID: adr-082
+:END:
 
-*状态：已采纳（语义裁决）；**实现已落地（2026-12-01）**——新增 =langs/core/src/cffi.rs=（构建期桥生成与审计、Tier1 显式标量/字符串/缓冲/不透明句柄映射、禁止类型拒绝、显式释放与镜像拒绝、能力 fail-closed）与 =barrier::Boundary::CCallback=（=:c-callback= 入 ADR-079 invoke 清单，禁止跨线程回调）；=cffi_contract.rs= 9 项合同通过。Wave C 第三项。五段全文存 [[drafts/adr-082-cffi-tier1.org][adr-082-cffi-tier1.org]]。*
+*状态*：已采纳。范围限于出站 C ABI。入站嵌入另见 [[#adr-094][ADR-094]]。五段全文存 [[file:drafts/adr-082-cffi-tier1.org][adr-082-cffi-tier1.org]]。
 
 *背景*：四族 FFI 已交付（rs/host/py/js + wasm 导出面），C 家族缺席且理由明确——ADR-020 决定不预先批准 C ABI 形状、ADR-057 决定 2 把路径定为「先交付有显式合同的包装包」并点名 Zig 走 C ABI 或 WASM、生态路线图把「一次承诺 Node/npm/Python/C ABI 全覆盖」列为不做项、WP-09 禁止以 C ABI 名称冒充高层映射。13 章 R-FFI-06 的「完整值/错误双向映射」整体挂账（WP-09/ZIO-030），C 面若不先定自己的映射集就是放大挂账；ADR-079 条文 9.2 另留硬义务：未来 CFFI 面的可调用通道必须进 invoke 点清单。
 
@@ -2037,11 +2121,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 7. *不做清单*：不承诺 Node/npm/Python/C ABI 全覆盖；不以 C ABI 名称冒充高层映射；不做裸 FFI 声明语法；Tier1 不做 struct/union/可变长数组/函数指针映射；不做 Zio→C 导出面；不做跨线程回调。
 8. 合同清单：构建期桥生成一条（声明→桥，映射类型可查、生成物可审）；值映射往返一条（标量 + 字符串 + 缓冲，含精度与字节序声明）；未声明类型的类型化拒绝一条；释放语义一条（C 分配对象不被 GC 释放、句柄显式释放、释放后使用报类型化错误）；授权 fail-closed 一条（未授予能力的 C 绑定不存在，形态与 host/ 一致）；句柄不可入镜像一条；回调面进屏障清单一条（回调内捕获续体越界 → continuation-barrier 拒绝）+ 正常回调不误伤一条。实现影响：无现有代码迁移；13 章新增 R-FFI-08（C 面 Tier1，已裁决·落地中），R-FFI-06 注明 C 面自有映射集；ADR-079 条文 9.2 invoke 点清单新增 C 回调入口一项、错误词表新增 C 回调标识；新建 cffi_contract.rs 钉八条。排期依赖：C 面落地不得早于批次二 065 的屏障合同。
 
-#+HTML: <a id="adr-083"></a>
+* ADR-083：模块执行一致性、可见性与包边界
+:PROPERTIES:
+:CUSTOM_ID: adr-083
+:END:
 
-* ADR-083：module 合同冻结——两种模块形态的等价性、导出面与边界（地基战役 D 轨 D2）
-
-*状态：已采纳（语义裁决）；**实现已落地（2026-12-01）**——内联与文件模块三面等价（并顺带闭合 meta 面 =require= 冲突检测与定义中循环引用两处 =FACE_GAPS= 挂账，模块面现三面零分歧）；补齐 =tests/conformance/10-modules/006..010= 一致性用例；新建 =module_contract.rs= 8 项合同三面通过。Wave D 第二项。五段全文存 [[drafts/adr-083-module-contract.org][adr-083-module-contract.org]]。*
+*状态*：已采纳。五段全文存 [[file:drafts/adr-083-module-contract.org][adr-083-module-contract.org]]。
 
 *模块形态*：决定 1（两种形态都是一等形态）、决定 3（导出面并集）、决定 4（同名无条件重注册替换）、决定 7／8 中对应旧内联形态的用例与清单，已由 [[#adr-098][ADR-098]] 取代——内联 =(module :m …)= 形态清退，只留唯一文件头模块形态，导出与注册语义改由 ADR-098 决定 5／6 表述；「两执行面等价」「禁止静默失效」「导出名须自有绑定」「未导出名私有」保留，其余按后续 ADR。
 
@@ -2049,20 +2134,21 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *决定*：
 
-1. *两种形态都是一等形态，且必须两执行面等价*：内联 =(module …)= 与文件模块都在合同内，任何形态在 AST/meta/VM 三面的可观察行为必须一致——分叉是缺陷不是方言。VM 执行器必须补 [:module] 指令处理。
-2. *静默失效一律禁止*（硬条款）：任何形态在某执行面「什么都没发生」（导出面空、限定调用 symbol not found、module-exports 空）都属缺陷；补指令前 VM 路径遇内联 module 必须显式类型化错误而非静默跳过——先止血再补齐。
-3. *导出面合同冻结*（R-MOD-02 现状即合同）：导出面 = :export 子句 ∪ (export name…) 调用；导出名必须自有绑定，继承名不可导出（错误形态已定）；未导出名从模块外不可见（含 :refer 显式点名）。
-4. *注册语义冻结*（R-MOD-01 现状即合同）：定义完成即注册；同名重注册替换旧模块且即刻可见，旧引用别名不自动跟随。
-5. *包与模块边界冻结*（R-MOD-10 现状即合同）：包管符号身份（intern），模块管代码装载；两者不合并、不互相代理。
-6. *脚本模式授权面定版为「无」*（R-MOD-11 从「未定义」升必须）：普通脚本模式不得假设存在任何宿主配置读法（argv/config/进程/网络均不在内）；宿主能力授权路径只存在于 --app 装载面；脚本要读配置走显式参数或显式授权入口——具体形态与 ADR-084（unbound-capability 解耦）同批裁决。
-7. *conformance 覆盖补齐*：R-MOD-06/07/08/09 各补至少一条；并补「两执行面等价」双面用例（同一内联 module 在 AST 面与 VM 面的导出面与限定调用结果相同）。
-8. 合同清单：内联 module 两面等价一条；VM 面遇未支持 module 形态报类型化错误（不得静默）一条；导出面并集语义一条；自有绑定校验一条；未导出名不可见一条；同名重注册替换即刻可见一条；脚本模式无宿主授权一条；包模块边界一条。实现影响：vm/engine.rs 增 [:module] 指令处理（注册 + 导出面 + 限定名解析）；compiler.zio 的 zc-module 发射面按对齐后的指令微调；10 章 R-MOD-01/02 补「两面等价」、R-MOD-11 升级级别、更新覆盖表；新建 module_contract.rs 钉八条。
-
-#+HTML: <a id="adr-084"></a>
+1. 合法模块的可观察行为在各执行面一致。源形态只采用 [[#adr-098][ADR-098]] 决定 1–4。
+2. 不支持的形态须明确拒绝，禁止静默跳过、产生空导出或延后到限定调用才失败。
+3. 默认私有，导出限自有绑定，再导出须显式声明。旧导出并集由 ADR-098 决定 5 取代。
+4. 按身份缓存，重复导入幂等。开发环境替换以成功为前提，已取引用不自动更新，详见 ADR-098 决定 6。
+5. 符号包管理符号身份，模块管理代码装载，互不代理。
+6. 普通脚本无默认宿主授权。显式授予与调用点拒绝按 [[#adr-084][ADR-084]]，绑定存在不代表持有权限。
+7. 限定调用、私有名拒绝、自有绑定和跨执行面一致性均受上述约束。
+8. 涉及旧内联形态的验收条件由 ADR-098 取代。
 
 * ADR-084：unbound-capability 解耦——能力授予与名字绑定的分离（地基战役 D 轨 D3）
+:PROPERTIES:
+:CUSTOM_ID: adr-084
+:END:
 
-*状态：已采纳（语义裁决）；**实现已落地（2026-12-01）**——=Capability= 增 =Argv=6=/=Exit=7= 并取消并行 =ScriptGrants=，=RunResult.capabilities= 与 =EvalContext::capabilities()= 可内省，脚本面 =host/argv= / =host/exit= 始终绑定且缺权在调用点报 =capability-denied=（归 =error= 类别，不再报 =symbol-not-found=），未知 =--grant= 仍由启动器拒绝；=capability_contract.rs= 6 项与 =script_grants_contract.rs= 5 项通过。Wave D 第三项。五段全文存 [[drafts/adr-084-unbound-capability.org][adr-084-unbound-capability.org]]。*
+*状态*：已采纳。五段全文存 [[file:drafts/adr-084-unbound-capability.org][adr-084-unbound-capability.org]]。
 
 *背景*：能力面今天有**两套并行授予机制**与**两种 fail-closed 口径**，均未成文——①=Capability= 位集合（harness.rs:82-88：FileRead/FileWrite/Network/ProcessSpawn/JsEngine；会话构造时授予，harness 自身永不授予，:59）与脚本级 =ScriptGrants= 旗标（cli/src/main.rs:154-180：argv/exit 两个 bool，不进位集合）；②=host/= 臂面缺授权时「绑定存在但拒绝」（13 章 R-FFI-02，capability-denied）而脚本 grant 面缺授权时「绑定不存在」（main.rs:195-196 明写 heads 报默认 symbol not found: host/argv）——同一件事两套答案，脚本作者无法分辨「名字不存在」与「有名字但本次没授权」；③模块与能力的关系无条款（require/import 是否隐式授予、模块能否携带能力均未定）；④会话能力集合不在运行信封里，嵌入宿主无法内省。
 
@@ -2077,13 +2163,14 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 7. *错误类别沿七个现行 catch 类别不变*：capability-denied 归 error 类别（11 章 R-ERR-05 不增第八类），但靠错误对象的 :type 与消息与 symbol-not-found 严格区分。
 8. 合同清单：Capability 位集合是唯一授予机制一条；缺授权的能力门控绑定 → capability-denied（不是 symbol-not-found）两条（host/ 臂面 + 脚本 grant 面）；未知 --grant 名 → 启动器拒绝且脚本不执行一条；require/import 不隐式授予一条；会话能力集合可内省一条；默认会话能力集合为空（脚本默认面 capability-free）一条。实现影响：harness.rs 的 Capability 枚举增 Argv/Exit 位 + CapabilitySet 随信封可内省；cli/src/main.rs 的 ScriptGrants 改为位集合解析、install 改为「始终绑定 + 调用时检查」、:195-196 注释改写；contribs/native/host 脚本面词汇表对齐；error.rs 复用现有 CapabilityDenied 形态（文案与 host/ 侧 capability-denied 同族）；13 章 R-FFI-02 补脚本面同口径；11 章 R-ERR-05 补归类说明；新建 capability_contract.rs 钉六条。兼容：未授权调用的错误形态由 symbol-not-found 变 capability-denied——属更准确的修正，须在合并说明点名。
 
-#+HTML: <a id="adr-085"></a>
-
 * ADR-085：类型层级与条件类型——Zio 的类型判定边界与槽协议五态（地基战役 D 轨 D4）
+:PROPERTIES:
+:CUSTOM_ID: adr-085
+:END:
 
 决定 1、2、7、9 已由 [[#adr-093][ADR-093]] 修订（维持动态基底，引入零语法侵入的可选渐进静态检查与编译器特化，于 M1 正式启用 =defprotocol=/=satisfies?= 第二入口，并将约束扩展至 =defclass :type= 写入、=the= 与可选 =declare=）；决定 3 只读写入与决定 5 显式 =:arg= 跳过 =:init= 求值由 [[#adr-089][ADR-089]] 补齐。槽五态与动态基底保留。
 
-*状态：已采纳（语义裁决）；**实现已落地（2026-11-30）**——单一类型判定入口 =is-a=（按类身份 + C3 CPL + 已提交修订）、槽协议五态（未绑定槽读出 =UninitializedBinding=、=:initform= 实例创建时求值、=:initarg= 优先且后者覆盖）；=type_hierarchy_contract.rs= 6 项（覆盖 7 条合同）三面通过。Wave D 第四项，收 0.7 战役挂账 #73 第三项。五段全文存 [[drafts/adr-085-type-hierarchy-slots.org][adr-085-type-hierarchy-slots.org]]。*
+*状态*：已采纳。决定 1、2 的修订见 [[#adr-093][ADR-093]]。五段全文存 [[file:drafts/adr-085-type-hierarchy-slots.org][adr-085-type-hierarchy-slots.org]]。
 
 *背景*：zos-spec:26 要求槽协议区分五态（不存在/存在未绑定/nil/只读/被拒），现状只有两态（不存在 → slot not found；nil），且 initform 不解析（恒 None）、无写入口（实例语言级不可变）、initarg 覆盖次序未定——「未绑定」与「nil」在读法上无法区分，类初始化失败与显式置 nil 在下游无法分辨。两个上位问题共用同一判定基础：「值是否属于某类型」的判定入口散落各处（类身份、继承链 C3、specializer 动态分派各行其是）；条件类型在动态类型语言里的处理未定。issue #73 的前两项已由 ADR-081（歧义报告形式）与 ADR-068（类重定义迁移协议）收口。
 
@@ -2100,13 +2187,14 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 9. *协议留待*：结构兼容谓词 Tier1 不引入；若引入走决定 2 第二入口，且不得与类身份判定混用。
 10. 合同清单：类型判定入口唯一一条；槽五态读法各一条（只读/被拒以「载体未达」形态钉住，写入口落地时改断言）；槽未绑定读 → UninitializedBinding 同族一条；initform 求值时机一条（创建时求值、失败即构造失败不留半初始化实例）；initarg 覆盖次序一条；分支不同类型合法不报错一条 + 按实际类分派一条；类重定义后按提交后版本判定一条（与 ADR-068 同批）。实现影响：zos/object.rs 的 SlotDefinition 增未绑定表示与契约注释；zos_access.rs 的 slot_value_fn 增未绑定读法；zos_forms.rs 的 do_defclass 解析 initform、make_instance 增求值与覆盖次序；error.rs 复用 ADR-062 的 UninitializedBinding 形态（槽面填槽名与类定义位）；新建 type_hierarchy_contract.rs 钉七条。兼容：现状「未绑定读出 nil」改为「读出 UninitializedBinding」——属修正但可观察行为变化，须在合并说明点名。
 
-#+HTML: <a id="adr-086"></a>
-
 * ADR-086：letfn 绑函数命名空间——CL letfn 在严格 Lisp-2 下的归属（Wave A 补裁）
+:PROPERTIES:
+:CUSTOM_ID: adr-086
+:END:
 
 =letfn= 作为核心拼写已由 [[#adr-096][ADR-096]] 退场（ADR-086 的函数槽归属结论不变，展开为 =labels=）；本条其余裁决继续有效。
 
-*状态：已采纳（语义裁决）；实现已落主 checkout（core.zio 展开改 labels + 合同重写），待合并。Wave A 补裁条目：ADR-059 决定 7 与 ADR-072 决定 1 在 letfn 一个名字上的交叉点收口。五段全文存 [[drafts/adr-086-letfn-function-namespace.org][adr-086-letfn-function-namespace.org]]。*
+*状态*：已采纳。五段全文存 [[file:drafts/adr-086-letfn-function-namespace.org][adr-086-letfn-function-namespace.org]]。
 
 *背景*：ADR-059 决定 7（别名政策，永久）写着「flet/labels 为函数命名空间词法绑定……let/letfn/when-let 等保持现有形状为值绑定」——该句写于头位尚可回退读值槽的年代。ADR-072（2026-11-29）采纳严格 Lisp-2 并摘除回退：头位只查函数命名空间，词法帧层值绑定一律类型化拒绝（HeadValueHint），全局层仅保留可调用豁免段待 ADR-059 决定 1 落地。**两条裁决在 letfn 上给出互相矛盾的后果**：letfn 的实现（core.zio 的 let+set! 展开）把名字绑进值槽，回退一摘，它在 CL 规范位置 =(letfn [(f [x] …)] (f 1))= 上即不可用。集成 ADR-072 后整包回归实测红 4 处全部同源（stdlib_surface_contract 的 letfn 三例含编译面端到端一例 + 筛法例的 p 参数），证明这不是理论问题而是既有语料与新裁决的正面冲突。
 
@@ -2130,23 +2218,23 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 决定 2 的效应表面与边界、决定 7 的特殊形式名单已由 [[#adr-088][ADR-088]] 局部修订。
 
-参数表双形态、关键字调用头与 defn 永久别名已由 [[#adr-096][ADR-096]] 局部替代；决定 1 的其余部分与决定 2–7 继续有效。
+决定 1 的参数与调用写法按 [[#adr-096][ADR-096]]、[[#adr-097][ADR-097]]。决定 2、7 的处理器形式按 [[#adr-088][ADR-088]]。
 
 决定 4 的模块头形状与交互／嵌套边界已由 [[#adr-098][ADR-098]] 细化；本条决定 4 的声明式头、=/= 路径与双槽保真不变。
 
-*状态：已采纳（语义裁决，待分阶段落地，2026-12-01）。五段全文存 [[drafts/adr-087-v1-core-freeze.org][adr-087-v1-core-freeze.org]]；分阶段实施状态见 [[../plan/current.md][current.md]]（原 v1-core-freeze-program.md 已收敛入 roadmap/current，git 历史 =5f84d33= 可查）。*
+*状态：已采纳（语义裁决，待分阶段落地，2026-12-01）。五段全文存 [[file:drafts/adr-087-v1-core-freeze.org][adr-087-v1-core-freeze.org]]；分阶段实施状态见 [[file:../plan/current.md][current.md]]（原 v1-core-freeze-program.md 已收敛入 roadmap/current，git 历史 =5f84d33= 可查）。*
 
 *背景*：截至 v0.7.5，运行时底座已成型，但语言表面存在五类结构性分裂：①「1.5 层 Lisp-2」（211 原生函数 + defn + defgeneric 落值槽，core.zio 65 defun 落函数槽，词法变量遮蔽内建函数且 filter/str-join 同名异体）；②四套控制流并存且 try/catch 三面逆序匹配、perform/handle 缺 6 处底层能力尚不能用宏承载全部控制流；③8 个相等谓词冗余、= 违反传递性、Value::Object 克隆深拷贝且 identity=None 致碰撞、&optional/&key initform 急切求值；④require :as 默认全量污染裸名、跨模块抹平函数槽、点分 :a.b 模块名与 zio/rill 包名及 FFI 前缀分裂、defpackage 孤岛、WP-08 缺传递依赖与外语锁定；⑤59 个特殊形式在三面重复脱糖近三千行。定位明确为「通用且强大」，现有应用（server/groiz/loom）后续重写，不构成兼容约束。
 
 *决定*：
 
-1. *彻底 Lisp-2（取代 ADR-044 决定 2 值槽回退）*：头位符号严格按「词法函数槽 → 当前模块函数槽 → 导入函数槽 → prelude 函数槽 → 类型化错误」解析，永不回退读值槽。全部 211 原生函数、defn（改写函数槽）、defgeneric/defmethod、defmacro/defsyntax、flet/labels/letfn 全部进函数槽；删值槽重复旧实现。参数位函数一律写 =#'=；线程宏新增 =(-> x (call f a))= 调用值槽函数。参数表保留 CL 括号与向量双形态，但 =&optional=/=&key= 的 =initform= 改为按序惰性求值并卫生脱糖；=let= 维持并行、=let*= 顺序。
+1. *严格 Lisp-2*：符号头位依次查词法、当前模块、导入、Prelude 的函数槽，未命中报类型化错误，不回退值槽。原生函数、=defun=、=defgeneric=、=defmethod=、=defmacro=、=defsyntax=、=flet= 和 =labels= 使用函数槽。传递具名函数用 =#'=，调用值槽函数用 =call= 或 =apply=。=&optional= 与 =&key= 的默认值按序惰性求值并卫生脱糖。=let= 并行，=let*= 顺序。
 2. *统一控制流内核（VM DynFrame 5→3 + 6 项补丁 + 全宏化）*：VM 动态帧收敛为 =EffectHandler=（深处理器，增 =:return= 子句）、可配置 =Extent=（=%with-extent {:policy :replay|:once-allow|:once-forbid}= 统一 =dynamic-wind=/=unwind-protect=/独占资源宏）、=Fluid=（=defvar=/=defparameter= + =binding= 动态变量，随续体捕获恢复）。续体默认可多次调用（multi-shot），新增 =discard=；清理按 =handle= 边界离开触发；保留静态 pc 表（无 =k=）与线性引用计数零拷贝快路径。补齐 6 处底层缺口：①子句执行前切出当前 handler 帧（防 re-perform 死循环）；②运行时原生错误构造为 ZOS 条件实例并走 =perform 'zio/error=（纯文本 =:message= + =:span=，移除 =*error*=）；③=handle= 增 =:return=；④=perform= 降为普通函数并补 =%handler-for=/=discard=；⑤=Wind=/=UnwindProtect= 合为可配置 =Extent=；⑥=map=/=reduce= 迁入 =core.zio= 字节码消除 S1 回调阻断。=try/catch/finally=（正序 + 类层级）、=with-handlers=、=restart-case=、=unwind-protect=、=with-open=/=with-lock=、=block=/=return-from=、=generator=/=yield=、=await= 全部由宏与普通函数构建。
 3. *相等谓词收敛与 Shape 兼容层*：核心相等谓词收敛为 3 个正交原语——=eq?=（身份，补齐 Object/Continuation 自反性）、===（结构相等与 Map/Set Hash 100% 绑定，=(= 1 1.0)= 为假，=(= 0.0 -0.0)= 为真，满足传递性）、====（跨类型数值相等）；其余移出核心。修复 =Value::Object= 克隆 O(1) 句柄共享与实例唯一 ID；补 =(quot a b)= 与 =json-stringify= 有理数处理。模块头支持 =(shape cl|clj|scheme)=：Shape 为标准模块，仅允许别名再导出、方言宏与 prelude 遮蔽声明，不得改命名空间/真值/数值/相等/读取器；v1 先交付 =cl= Shape。
 4. *全 =/= 路径与声明式模块（修订 ADR-054/055/083）*：包（=zio/rill=）、模块（=zio/rill/cli= = 文件路径）、成员（=cli/run= / =zio/rill/cli/run=）统一用 =/=，淘汰点分 =:a.b=，释放 =.= 给外语/对象成员链。表达式位置按最后一个 =/= 切成员，遵循 Lisp-2 与本文件导入边界（禁绕过 =require= 查全局表）。同包支持相对路径（=./util=、=../common=）与包根锚定（=self/config=）。模块头为无冒号声明式（=edition=/=shape=/=require=/=shadow=/=export=/=reexport=）；=:as= 绝不导入裸名；导入导出双槽保真；=defsyntax= 自由标识符按定义模块卫生解析；新增 =::kw= 命名空间关键字；=defpackage= 移出核心；同名重注册仅限开发模式。
 5. *工程级包锁定（修订 WP-08）*：支持传递依赖、依赖重命名、每包每主版本至多一份的多主版本共存与 =edition= 门控；模块身份 =(包名, 主版本, sha256, 模块路径)=；=zio.lock= 升 schema 2（增 =:deps=、=:edition=、=:foreign=）。
 6. *外语模块一等接入与 =.= 链式机制宏*：支持 =#js"lodash-es"= / =#py"numpy"= / =#c"sqlite3"= 单槽模块（须 =:as=），构建期 vendor 进 =:foreign= 锁定并受能力位门控；跨外语回调套用 ADR-065 barrier。提供独立机制宏 =(. obj a b (c 1) d)= 与 =(.! obj a b val)=、简写 =(.method obj a)= 与点链 =a.b.c=（头位保留 =this=）；完整兼容 =#'=（=#'_/fn= 包装导出、=#'obj.fn= 自动绑定 =this=、=#'.trim= 为未绑定方法选择器）。
-7. *核心特殊形式收敛（59→18）与唯一权威面*：冻结 18 核心特殊形式（=quote=/=if=/=do=/=let=/=fn=/=def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/=defsyntax=/=module=/=require=/=export=/=handle=）；解构与语法糖收敛至展开层单点完成；字节码 VM 为唯一 100% 语义权威面，Stage-0 AST 仅维护自举子集，=evaluator.zio= 降级为参考实现。
+7. *核心特殊形式收敛（59→18）与唯一权威面*：冻结 18 核心特殊形式（=quote=/=if=/=do=/=let=/=fn=/=def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/=defsyntax=/=module=/=require=/=export=/=handler=）；解构与语法糖收敛至展开层单点完成；字节码 VM 为唯一 100% 语义权威面，Stage-0 AST 仅维护自举子集，=evaluator.zio= 降级为参考实现。
 
 * ADR-088：一等处理器、可移动定界续体与四级执行路径
 :PROPERTIES:
@@ -2157,10 +2245,10 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *状态：已采纳（2026-12-04，Shuzhi Li 于 =general#58= 采纳，同日确定形态一终版）。* 核心方向据 =general#47=。完整裁决与验收条件见 [[file:drafts/adr-088-effect-kernel-v2.org][ADR-088 全文]]。
 
-1. 核心特殊形式为 =(handler clause...)=，=(with-handler h thunk)= 为普通函数，主体首位的 =(handle body clause...)= 为等义内联语法。参数保留纯 CL 括号主形和向量解构形，原始 =()= 与 =nil= 各有身份，参数表不混入续体修饰标记。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（类似 ZOS =call-next-method=），取一等续体用 =#'resume=（逃逸后经 =funcall=/=apply= 调用）；需要显式单次线性契约时使用子句头 =(&once op-expr params form+)=。外层元子句为 =&result=、=&else=、=&shallow=、=&state=；=&shallow= 命中效应子句后连同 =&result= 一并卸载。=&state= 按卫生词法绑定、每次安装初始化、每次恢复从当前激活槽分叉隔离；普通可变词法位置跨分支共享。
+1. 核心特殊形式为 =(handler clause...)=，=(with-handler h thunk)= 为普通函数，主体首位的 =(handle body clause...)= 为等义内联语法。参数表用括号，表内可用向量解构，原始 =()= 与 =nil= 各有身份，参数表不混入续体修饰标记。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（类似 ZOS =call-next-method=），取一等续体用 =#'resume=（逃逸后经 =call=/=apply= 调用）；需要显式单次线性契约时使用子句头 =(&once op-expr params form+)=。外层元子句为 =&result=、=&else=、=&shallow=、=&state=；=&shallow= 命中效应子句后连同 =&result= 一并卸载。=&state= 按卫生词法绑定、每次安装初始化、每次恢复从当前激活槽分叉隔离；普通可变词法位置跨分支共享。
 2. 操作选择器在构造时求值。关键字、符号、词法标签精确匹配。实例首参仅接受 =Effect= 的实例且须单参，=Condition= 继承 =Effect=，=Error= 继承 =Condition=。内层 Prompt 优先，同层以 C3 CPL 判定可匹配的类，按源子句次序选取，末用 =&else=。类身份稳定，后续分派使用已提交类图，在途选择钉版本。=signal= 与 =error= 共用实例分派并保留拒绝、重启及不可恢复错误的专有语义。
 3. VM 使用持久证据表、相对 Prompt 与局部连续值段，精确索引及外侧切换目标为 O(1)。四级依次为编译器静态推导的尾恢复零捕获（仅尾位调局部 =resume= 且未取 =#'resume=）、中止零捕获（未引用 =resume=/=#'resume=）、=&once= 或唯一所有权独占段移动与共享段复制。尾链的常量空间以完成适配器、状态与清理义务等价为前提。取消定界路径的 =exit=、=pending_resumes= 与 =DeliverPending=。
-4. 局部 =resume=、逃逸句柄经 =funcall= 恢复与 =resume-with= 均支持多值，并提供快捷异常注入 =(throw-to k err)= 与显式关闭 =(discard k)=。Gate 1/2 与 Gate 4 沿用宿主和镜像约束。Gate 3 仅放开同一会话、VM 堆及线程内经验证的纯切片跨轮次与跨 Fiber。恢复时接到目标侧证据及 Fluid 外链，一次性清理用共享放电令牌。完整续体、调度冻结与 ADR-032 暂停保持各自归属协议。
+4. 局部 =resume=、逃逸句柄经 =call= 恢复与 =resume-with= 均支持多值，并提供快捷异常注入 =(throw-to k err)= 与显式关闭 =(discard k)=。Gate 1/2 与 Gate 4 沿用宿主和镜像约束。Gate 3 仅放开同一会话、VM 堆及线程内经验证的纯切片跨轮次与跨 Fiber。恢复时接到目标侧证据及 Fluid 外链，一次性清理用共享放电令牌。完整续体、调度冻结与 ADR-032 暂停保持各自归属协议。
 
 | 旧决定 | 已覆盖范围 |
 |---+---|
@@ -2170,7 +2258,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 | [[#adr-079][ADR-079]] 条文 1、4、5、9 | 定界效应改为相对切片、独占移动或 CoW；证明根、写屏障、借用、坐标与门禁。Gate 3 增加经验证的同堆例外，Gate 2 能力位维持独立。条文 3 的整栈分段门槛仍适用 |
 | [[#adr-063][ADR-063]] | 新增可变词法槽的共享合同，补上定界暂挂与放电归属。完整续体的 wind、unwind-protect 配对与绕过清理补执行照旧 |
 
-*实施增补注（2026-12-12，退出钩子）。* 动态 wind 的 `after` 钩子在正常退出与错误/取消 unwind 两条路径上都作为**同一 VM 循环内的普通调用帧**执行（ADR-043 S1 的嵌套 `call_value` 路线不再用于钩子）：钩子的返回值被丢弃，调用方的体交付值（含 ADR-050 多值）保留，被中断的 episode 在钩子返回后按原 owner 深度与 `winds_popped` 继续。由此允许一种精确的收窄：钩子内的 `perform` 若命中的处理器**恢复**（resume），不需要 handle exit，转移在原循环落点，钩子剩余的清理形式照常执行；若处理器**decline**或体端投递需要不可达的 handle exit，仍在投递点以既有 S1 类型错误拒绝。`before` 钩子的重入补偿与 `unwind-protect` 清理仍走嵌套路线；钩子期间禁止挂起（`cleanup-suspension-refused`）。`(try body (catch ...) 尾随形式)` 曾把 catch 当普通体表达式静默丢弃；三面（Rust `do_try`、自举 `zc-try`、元求值器 `zi-e-try`）现改为编译期 `invalid-form` 拒绝，非尾部 `(finally ...)` 仍保留为普通表达式。
+*退出钩子*：正常退出与错误或取消展开都丢弃 =after= 的返回值，保留主体交付的多值或原展开过程。钩子内的效应若恢复，继续执行剩余清理。拒绝恢复或体端投递若需不可达的处理器出口，在投递点报类型化错误。钩子期间禁止挂起（=cleanup-suspension-refused=）。
 
 * ADR-089：ZOS 完整 AMOP、双轨局部装配、精简槽语法与缩写全大写命名规范
 :PROPERTIES:
@@ -2263,19 +2351,19 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 决定 5/8/9 中「对未发布开发基线强制保留旧语义」的部分，仅就 ADR-096 明列且经核实未对外正式承诺的开发语法由 [[#adr-096][ADR-096]] 局部替代；既有已承诺程序与制品的解释不变；决定 1–4、决定 6（分发格式）与决定 7（跨 Edition 组合）继续有效。
 
-*状态：已采纳（治理原则，2026-12-13；正文标注*提议*的细则尚未决定，不得当作语法或兼容性承诺）。* 与 [[index.org][设计目录]] 的四层原则、[[../plan/roadmap.md][路线图 §1]] 的版本轴与 edition 轴、[[packages.org][包管理]] 的既有 edition 合同互锁。
+*状态：已采纳（治理原则，2026-12-13；正文标注*提议*的细则尚未决定，不得当作语法或兼容性承诺）。* 与 [[file:index.org][设计目录]] 的四层原则、[[file:../plan/roadmap.md][路线图 §1]] 的版本轴与 edition 轴、[[file:packages.org][包管理]] 的既有 edition 合同互锁。
 
-*背景*：长期语言定义、最小正交核心与可重写实现此前只有 [[index.org][设计目录]] 的原则陈述；规范条款只有*级别*一维，把「决定成立」「语义可依赖」「实现已兑现」混在一行里——此前的 [[spec/00-conventions.org][00 章]] 把「只描述已实现行为」写成全局口径，与 [[adrs.org][ADR-074]] 允许的「已裁决·落地中」条款正面冲突。发行侧同样混轴：此前的入口页写「破坏性语义变化要求 minor 升版」，而版本号只是发行批次身份，`zioge` 兼容门（same major.minor）与 C ABI 版本（[[#adr-094][ADR-094]]）又是另外两条轴。包级 `edition` 的分发格式由 [[#adr-087][ADR-087]] 决定 5 与 [[spec/10-modules.org][R-MOD-13]] 规定（`package.zio` 的 `(edition N)`、`zio.lock` schema 2 的 `:edition`、项目 `zio.pkg :edition` 的接受上限），但「哪些语义属于哪个 edition」「破坏性怎么判」「不同 edition 的包如何组合」「旧 edition 何时退役」没有语言级规则。
+*背景*：长期语言定义、最小正交核心与可重写实现此前只有 [[file:index.org][设计目录]] 的原则陈述；规范条款只有*级别*一维，把「决定成立」「语义可依赖」「实现已兑现」混在一行里——此前的 [[file:spec/00-conventions.org][00 章]] 把「只描述已实现行为」写成全局口径，与 [[file:adrs.org][ADR-074]] 允许的「已裁决·落地中」条款正面冲突。发行侧同样混轴：此前的入口页写「破坏性语义变化要求 minor 升版」，而版本号只是发行批次身份，`zioge` 兼容门（same major.minor）与 C ABI 版本（[[#adr-094][ADR-094]]）又是另外两条轴。包级 `edition` 的分发格式由 [[#adr-087][ADR-087]] 决定 5 与 [[file:spec/10-modules.org][R-MOD-13]] 规定（`package.zio` 的 `(edition N)`、`zio.lock` schema 2 的 `:edition`、项目 `zio.pkg :edition` 的接受上限），但「哪些语义属于哪个 edition」「破坏性怎么判」「不同 edition 的包如何组合」「旧 edition 何时退役」没有语言级规则。
 
 *决定*：
 
-1. *四层分工*：语言规范层（长期语义合同，写出程序可观察的含义）／核心机制层（表达其余语义的最小正交原语）／运行时实现层（可整体重写或替换）／实证发行层（合同、用例、基准与发行产物）。上层不得代替下层：规范层不写实现结构与进度，实现层不得反推为语义；机制准入的标准是「既有机制无法表达且职责不重叠」，不是「没有它更顺手」。首版的必达主线是「干净安装 → 多模块开发与诊断 → 锁依赖断网构建 → 独立分发异机运行」；其他能力按目标与实证分项承诺，没有实跑证据的能力不得宣称已支持。发行状态与证据留在 [[../plan/README.md][plan]]，设计文档不复制。
-2. *语义面冻结与暂停新增特性*：在既有稳定语义的规范、行为合同与 release 性能基线收口之前，暂停新增语言特性（新语法、新核心原语、新标准库语义面）。不受暂停限制的只有三类：①首发必达主线（ADR-087／088／089／091／092／093 的已定实施项中属于首版退出门的部分）或修复现有合同所必需的落地推进；②按行为合同修缺陷且不改变既有合同期望；③实现替换、性能优化与工具链改进。长期 ADR 的远期目标不构成冻结例外，也不得以「落地推进」为名扩张冻结期的新语义工作。新特性需求进入提议池，按决定 5 的 Edition 通道另行裁决。*名单口径*：18 个核心特殊形式仍是 [[spec/04-evaluation.org][R-EVAL-16]] 与 [[#adr-087][ADR-087]] 决定 7、[[#adr-088][ADR-088]]、[[#adr-093][ADR-093]] 的 v1 规范化语法目标；它是迁移目标而不是新增特性的入口，也不等于 VM 原语数量或首版退出门，名单不因本条取消。
+1. *四层分工*：语言规范层（长期语义合同，写出程序可观察的含义）／核心机制层（表达其余语义的最小正交原语）／运行时实现层（可整体重写或替换）／实证发行层（合同、用例、基准与发行产物）。上层不得代替下层：规范层不写实现结构与进度，实现层不得反推为语义；机制准入的标准是「既有机制无法表达且职责不重叠」，不是「没有它更顺手」。首版的必达主线是「干净安装 → 多模块开发与诊断 → 锁依赖断网构建 → 独立分发异机运行」；其他能力按目标与实证分项承诺，没有实跑证据的能力不得宣称已支持。发行状态与证据留在 [[file:../plan/README.md][plan]]，设计文档不复制。
+2. *语义面冻结与暂停新增特性*：在既有稳定语义的规范、行为合同与 release 性能基线收口之前，暂停新增语言特性（新语法、新核心原语、新标准库语义面）。不受暂停限制的只有三类：①首发必达主线（ADR-087／088／089／091／092／093 的已定实施项中属于首版退出门的部分）或修复现有合同所必需的落地推进；②按行为合同修缺陷且不改变既有合同期望；③实现替换、性能优化与工具链改进。长期 ADR 的远期目标不构成冻结例外，也不得以「落地推进」为名扩张冻结期的新语义工作。新特性需求进入提议池，按决定 5 的 Edition 通道另行裁决。*名单口径*：18 个核心特殊形式仍是 [[file:spec/04-evaluation.org][R-EVAL-16]] 与 [[#adr-087][ADR-087]] 决定 7、[[#adr-088][ADR-088]]、[[#adr-093][ADR-093]] 的 v1 规范化语法目标；它是迁移目标而不是新增特性的入口，也不等于 VM 原语数量或首版退出门，名单不因本条取消。
 3. *先合同与基线，再定重写*：是否重写或替换运行时实现，以行为合同（合同测试 + 一致性用例）与 release 性能基线为输入；没有基线的一个实现不得凭主观感受替换另一个。重写后的实现必须让同一批合同保持绿，且可观察语义不变。
 4. *语义状态三维分记*：
-   - *决策状态*：只在 [[adrs.org]] 的 ADR 状态行记（提案／部分采纳／已采纳／被替代；撤回并入被替代，「已合并」只是条目归并）。
+   - *决策状态*：只在 [[file:adrs.org]] 的 ADR 状态行记（提案／部分采纳／已采纳／被替代；撤回并入被替代，「已合并」只是条目归并）。
    - *稳定性*：只在规范条款记（*稳定*：有条款约束、程序可依赖、破坏须走新 Edition；*实验*：方向未定或条款列出候选，行为可变、程序不可依赖）。
-   - *实现与验证*：只在 [[../plan/README.md][plan]] 记（已兑现／部分／未兑现，附合同与实跑证据）。
+   - *实现与验证*：只在 [[file:../plan/README.md][plan]] 记（已兑现／部分／未兑现，附合同与实跑证据）。
    三者不互相代替：ADR「已采纳」不是交付声明；条款「稳定」不证明已实现；plan 的绿不把实验语义变成稳定语义。「已采纳待实现」因此不是第三种稳定性，而是「决策已采纳 + 稳定性已定 + plan 记为未兑现」的组合。旧条款标题与级别栏里的「已裁决·落地中」按此解释，保留为历史记法，新写条款不再使用。
 5. *破坏稳定语义的唯一通道是显式 Edition*：
    - 版本号只表示发行批次与制品身份，不承担语义兼容承诺；升 minor 不表示语义破坏，语义破坏也不靠版本号表达。
@@ -2283,7 +2371,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
    - Edition 升级不自动改写任何既有包的语义；旧包按其声明的 edition 解释，新 edition 的存在不得偷改旧包行为。
    - 向后兼容的新增（只增加名字、可选子句或新能力，不改变既有行为）不需要新 Edition。
 6. *Edition 的选择与门控（沿用 [[#adr-087][ADR-087]] 决定 5 的分发格式，不另造机制）*：
-   - 包在 `package.zio` 声明 `(edition N)` 并随 `PACK.zio` 进入归档；`zio.lock` schema 2 以 `:edition` 记录每个节点，`pkg verify` 与归档对账；模块头的 `(edition N)` 是 [[spec/10-modules.org][R-MOD-13]] 的字面子句；项目 `zio.pkg` 的 `:edition` 是项目接受的语义面上限，依赖声明更高 Edition 时在解析／安装期拒绝，不在运行期给惊喜。
+   - 包在 `package.zio` 声明 `(edition N)` 并随 `PACK.zio` 进入归档；`zio.lock` schema 2 以 `:edition` 记录每个节点，`pkg verify` 与归档对账；模块头的 `(edition N)` 是 [[file:spec/10-modules.org][R-MOD-13]] 的字面子句；项目 `zio.pkg` 的 `:edition` 是项目接受的语义面上限，依赖声明更高 Edition 时在解析／安装期拒绝，不在运行期给惊喜。
    - 包与项目清单的缺省 Edition 为 1，模块头未声明时不记录值。模块头声明的是模块所依赖的语义面；它与包 Edition 的关系、以及加载时是否按 Edition 拒绝为*提议*。
    - 同一依赖图允许不同 edition 的包共存（[[#adr-087][ADR-087]] 决定 5）；跨包组合按决定 7 处理。
 
@@ -2311,21 +2399,19 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
    - 模块／值：模块名与路径映射、`require :as` 是否导入裸名、导出面与遮蔽优先级、点对／集合的打印往返与不变量、类型化错误的类别名。
    - *不是破坏*：新增不改既有名字与行为的函数／宏／类／可选子句（带保留旧行为的默认值）；修缺陷使行为回到既有条款（合同随之修正）；实现替换、后端或性能变化；诊断文本（除非某合同把文本钉为可观察形态）；未定义或实验语义的定版。
    - 历史事实：ADR-052（`~` 退役）、ADR-053（精确除法与点对）、ADR-072（严格 Lisp-2）、ADR-087 决定 4（`require :as` 不导入裸名）等破坏性变更发生在本条之前，已作为 edition 1 的既有稳定语义收编；本条不追溯改写，只规定此后的同类变更走 edition。
-10. *一致性要求*：每个稳定条款至少有合同测试锚点；破坏变更必须同时有「旧 edition 行为不变」与「新 edition 新行为」两侧证据；跨 edition 边界（值、宏、拒绝形态）必须有一致性用例（细则见 [[spec/15-conformance.org][15 章]]）。命名规范沿用 [[#adr-089][ADR-089]] 决定 4（类型与协议缩写全大写 PascalCase，函数／槽／关键字／模块路径全小写 kebab-case），记法与风格细则见 [[spec/01-notation.org][01 记法与 reader]]。
-11. *记录纪律（不建第二台账）*：决定只进 [[adrs.org]]；语义与稳定性只进 [[spec/]]；实现与验证只进 [[../plan/README.md][plan]]，Edition 轴状态在 [[../plan/roadmap.md][roadmap §1]]。本条与后续 edition 决定不复制上述台账，也不在规范内另立决策清单。
+10. *一致性要求*：每个稳定条款至少有合同测试锚点；破坏变更必须同时有「旧 edition 行为不变」与「新 edition 新行为」两侧证据；跨 edition 边界（值、宏、拒绝形态）必须有一致性用例（细则见 [[file:spec/15-conformance.org][15 章]]）。命名规范沿用 [[#adr-089][ADR-089]] 决定 4（类型与协议缩写全大写 PascalCase，函数／槽／关键字／模块路径全小写 kebab-case），记法与风格细则见 [[file:spec/01-notation.org][01 记法与 reader]]。
+11. *记录纪律（不建第二台账）*：决定只进 [[file:adrs.org]]；语义与稳定性只进 [[file:spec/]]；实现与验证只进 [[file:../plan/README.md][plan]]，Edition 轴状态在 [[file:../plan/roadmap.md][roadmap §1]]。本条与后续 edition 决定不复制上述台账，也不在规范内另立决策清单。
 
 *理由与代价*：把三个问题分开，才能既让已采纳未落地的语义保有规范效力，又不把设计目标说成已交付；把破坏性变更收进显式 edition，版本号才能只表示发行身份，`zioge` 兼容门与 C ABI 才各有其轴。代价是每次破坏性变更都要同时写规范差值（而非只改实现），并维护多 edition 的合同与跨边界拒绝路径；跨 edition 组合要求相等/hash 与宏展开有明确的边界合同，而不是依赖「都能跑」的巧合。
 
-*替代关系*：细化 [[adrs.org][ADR-060]] 决定 3 与 [[adrs.org][ADR-074]] 决定 1 的冻结口径——原文「只冻结已实现语义」与「级别栏注落地状态」由本条按决定 4 改写为三维分记，旧文作为历史保留；「不得把未落地裁决写成现行行为」的要求不变。不改变 [[#adr-087][ADR-087]] 决定 5 的包级 edition 格式与门控，不改变 [[#adr-094][ADR-094]] 的 ABI 轴。`zioge`、C ABI 与语言 Edition 是三条正交轴，任何一条的破坏不得借另一条表达。
+*替代关系*：细化 [[file:adrs.org][ADR-060]] 决定 3 与 [[file:adrs.org][ADR-074]] 决定 1 的冻结口径——原文「只冻结已实现语义」与「级别栏注落地状态」由本条按决定 4 改写为三维分记，旧文作为历史保留；「不得把未落地裁决写成现行行为」的要求不变。不改变 [[#adr-087][ADR-087]] 决定 5 的包级 edition 格式与门控，不改变 [[#adr-094][ADR-094]] 的 ABI 轴。`zioge`、C ABI 与语言 Edition 是三条正交轴，任何一条的破坏不得借另一条表达。
 
 * ADR-096：语法定基与首版前一次性切换——defun/fn 主面、统一参数表、call 入口、get 主面与文件头式模块
 :PROPERTIES:
 :CUSTOM_ID: adr-096
 :END:
 
-*状态*：已采纳（2026-12-13）。只批准 S1–S7 语法方向在首版前一次性切换；多 arity 表面、模块交互与嵌套边界、Set 与对象读取记法待决，不在切换范围。语义与稳定性记在 [[spec/]]，实现与验证记在 [[../plan/README.md][plan]]。方向：C 风格——保留 CL 语义基础（成对绑定、Lisp-2、CL 能力面）与现代集合／解构管道，一概念一主写法。*（后续：多 arity 表面与 Set／对象读取记法已由 [[#adr-097][ADR-097]] 裁决；模块交互与嵌套边界仍待决。）*
-
-决定 7（S7）的目标形态与「交互与嵌套边界待决」已由 [[#adr-098][ADR-098]] 细化并收口；S1–S6 方向与一次性切换口径不变。
+*状态*：已采纳（2026-12-13）。仅批准 S1–S7 在首版前一次性切换。多分支与集合读法由 [[#adr-097][ADR-097]] 裁决，模块边界由 [[#adr-098][ADR-098]] 细化。保留 Lisp-2、成对绑定与集合解构，每个概念保留一种主写法。
 
 1. *S1 定义形状*：核心表面只留 =defun=（具名函数）与 =fn=（匿名函数），其余定义族不受本条影响。
 2. *S2 别名退位*：=defn=/=lambda= 退出核心表面，不作核心永久别名，也不作旧实现的 Shape 兼容兜底。
@@ -2333,9 +2419,9 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. *S4 高阶调用*：保留 Lisp-2 与 =#'=／=(function x)= 读法；高阶调用入口为 =call=，只取代 =funcall=；=apply= 的展开实参序列能力保留不变。
 5. *S5 绑定与局部函数*：成对绑定——=(let ((x 1) (y 2)) …)= 并行、=(let* ((x 1) (y 2)) …)= 顺序；=flet= 与 =labels= 保留；=letfn= 退场（ADR-086 的函数槽归属结论不变，展开为 =labels=）。
 6. *S6 关键字调用*：关键字不再作调用头，=(:k m)= 退场；主面为 =(get m :k)=。
-7. *S7 模块形态*：常规源文件用文件头式（=(module app/server (require …) (export …))=），一文件一模块；成员仍用 =/= 路径；包清单与 Edition 格式不变；交互与嵌套边界待决。
+7. *S7 模块形态*：常规源文件用文件头式（=(module app/server (require …) (export …))=），一文件一模块；成员仍用 =/= 路径；包清单与 Edition 格式不变；交互与嵌套边界按 [[#adr-098][ADR-098]]。
 
-*待决*：多 arity 能力保留，但表面与分派策略待决——目标形态下 =([x y] z)= 既可能是「两个参数：首个按 =[x y]= 解构，次个绑定 =z=」，也可能是「旧式双参数分支：=[x y]= 为参数表，=z= 为函数体」，重叠未裁决，既有能力不得先行删除；Set（=#{…}=）与对象读取记法保持现状待决。*（已裁决：本段两条待决由 [[#adr-097][ADR-097]] 收编——多 arity 表面与分派见该条 A 组决定 1–6，Set 与对象读取记法见该条 B 组决定 7–11；模块交互与嵌套边界仍待决，本条决定 7 的「交互与嵌套边界待决」不变。）*
+*消歧*：=([x y] z)= 是两个参数，首项解构，次项绑定 =z=。多分支须显式分子句。集合与对象分别用 =#()= 和 =#{Class :key expr}=。
 
 *一次性切换*：仅上述已定且经核实未对外正式承诺的开发语法可在首版前一次性干净切换——不新增 Edition，不留别名、双解析器或回退；同批迁移合同、工具与示例并删除旧实现；已对外承诺的语义与制品不改；其余仍按 [[#adr-095][ADR-095]] 冻结。
 
@@ -2344,9 +2430,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 :CUSTOM_ID: adr-097
 :END:
 
-*状态*：已采纳（2026-12-13）。收编 [[#adr-096][ADR-096]] 待决中的多 arity 表面与 Set／对象读取记法两条；模块交互与嵌套边界仍待决，不在本条范围。本条沿用 ADR-096 的一次性切换口径（不新增 Edition，不留别名、双 reader 或回退），实施与验证记在 [[../plan/README.md][plan]]，语义与稳定性记在 [[spec/]]。
-
-本条所述「模块交互与嵌套边界仍待决」已由 [[#adr-098][ADR-098]] 裁决。
+*状态*：已采纳（2026-12-13）。补齐 [[#adr-096][ADR-096]] 的多分支与字面量决定，沿用一次性切换规则。模块边界另见 [[#adr-098][ADR-098]]。
 
 *决定*：
 
@@ -2363,22 +2447,20 @@ B. *集合与对象字面量*
 
 7. *读法唯一化*：=[]= 是唯一的 Vector 读法，={}= 是唯一的 Map 读法，=#()= 是唯一的 Set 读法。旧 =#(…)= 向量拼法与旧 =#{…}= 集合拼法在同批清退，不留别名、双 reader 或猜测性兼容。
 8. *对象构造语法*：=#{ClassName :key expr …}= 是具名对象的构造语法。类名是符号，可为 =/= 限定的路径（=#{app/geometry/Point :x 1}=）。类名必填，无类名的空形态 =#{}= 拒绝；键值对为零或多组 =:keyword expr=，实参自左至右各求值一次。
-9. *静态形状检查*：奇数项、非 keyword 键、同一构造语法内的重复键一律拒绝。重复键的拒绝只限本构造语法的静态形状检查，不改变一般构造调用中同一 initarg 重复出现时「后者覆盖前者」的语义（[[spec/09-objects-zos.org][R-ZOS-08]]）。
+9. *静态形状检查*：奇数项、非 keyword 键、同一构造语法内的重复键一律拒绝。重复键的拒绝只限本构造语法的静态形状检查，不改变一般构造调用中同一 initarg 重复出现时「后者覆盖前者」的语义（[[file:spec/09-objects-zos.org][R-ZOS-08]]）。
 10. *reader 边界*：reader 只生成构造语法，不查类、不加载模块、不执行构造；求值时与 =(make-instance ClassName :key expr …)= 等义，并遵守类的初始化与权限协议（未绑定槽、只读槽、类级权限与普通构造一致）。quote 不构造。
 11. *打印与身份*：实例身份合同不变；不承诺打印重读实例，也不承诺由打印形态恢复同一身份。Vector／Map／Set 的往返合同不变（Set 按 =#()= 形态打印）。
 12. *Record*：只作为 ZOS 受约束不可变类的方向研究，本条不新增 Record 类型。
 
 *理由与代价*：多分支形制把「一个函数有几种调用形态」从参数表内部的歧义（=([x y] z)= 既可读作两个参数也可读作旧式分支）挪到显式分支层，消解该重叠；固定数优先且不依赖源序，使分派结果与分支书写顺序无关，错误形态也只有一处。集合与对象读法唯一化后，读取构造语法不依赖类环境（reader 不查类、不加载模块、不执行构造），对象构造走与普通构造同一条初始化与权限路径；代价是旧字面量拼法与依赖它们的程序必须同批迁移，且对象构造的权限与初始化语义要与普通构造路径保持一致，不能另开一条捷径。
 
-*替代关系*：局部替代 [[#adr-058][ADR-058]] 决定 1 的双向量拼法与决定 3 的「目标语法待裁决」部分，以及 [[#adr-069][ADR-069]] 决定 1 中 =#{…}= 的读法与打印往返部分（Set 值类型本身与该条决定 2–7 不变）；收编 [[#adr-096][ADR-096]] 待决中的多 arity 表面与 Set／对象读取记法两条，其余决定（ADR-096 的 S1–S7 方向与一次性切换口径）不变，模块交互与嵌套边界仍待决。本条不改变 [[#adr-095][ADR-095]] 的 Edition 治理与 [[#adr-087][ADR-087]] 的包级 edition 格式。
-#+HTML: <a id="adr-098"></a>
-
+*替代关系*：局部替代 [[#adr-058][ADR-058]] 决定 1 的双向量拼法与决定 3 的「目标语法待裁决」部分，以及 [[#adr-069][ADR-069]] 决定 1 中 =#{…}= 的读法与打印往返部分（Set 值类型本身与该条决定 2–7 不变）；收编 [[#adr-096][ADR-096]] 待决中的多 arity 表面与 Set／对象读取记法两条，其余决定（ADR-096 的 S1–S7 方向与一次性切换口径）不变，模块边界见 [[#adr-098][ADR-098]]。本条不改变 [[#adr-095][ADR-095]] 的 Edition 治理与 [[#adr-087][ADR-087]] 的包级 edition 格式。
 * ADR-098：唯一模块头与嵌套边界——ADR-096 S7 的目标细化（模块交互、REPL 与脚本边界）
 :PROPERTIES:
 :CUSTOM_ID: adr-098
 :END:
 
-*状态*：已采纳（2026-12-13，语义裁决）。只细化 [[#adr-096][ADR-096]] 决定 7（S7）的目标形态，并把「模块交互与嵌套边界」从待决收口为已裁决；不新增 Edition。语义与稳定性记在 [[spec/]]，实现与验证记在 [[../plan/README.md][plan]]。
+*状态*：已采纳（2026-12-13，语义裁决）。只细化 [[#adr-096][ADR-096]] 决定 7（S7）的目标形态，并把「模块交互与嵌套边界」从待决收口为已裁决；不新增 Edition。语义与稳定性记在 [[file:spec/]]，实现与验证记在 [[file:../plan/README.md][plan]]。
 
 *决定*：
 1. *唯一模块头*：可导入源码的第一形式必须且只能是唯一字面模块头，例如 =(module M (require [app/util :as u]) (export [run]))=——头形固定，但 =require=/=export= 子句按需出现、不强制；其后同级顶层直到 EOF 是模块体；包裹式、第二头、嵌套、错位与宏生成的有效模块声明一律拒绝，静态形状错误在体执行之前拒绝（quote 数据不算模块头）。
@@ -2391,3 +2473,306 @@ B. *集合与对象字面量*
 *理由与代价*：REPL 不隐藏上下文——模块若捕获会话私有绑定，同一文件在不同会话下行为不同且不可复现，依赖也不可审计与锁定；显式 require 才让可见面唯一。拒绝嵌套——一个模块只有一个头，依赖才有唯一入口与唯一可见面；嵌套会让「谁导出什么」依赖求值顺序与词法作用域，路径与包根身份随之失稳。代价：旧两种模块形态须同批清退并迁移语料与工具，宿主提交模块源单元须显式给出结束边界。
 
 *替代关系*：取代 [[#adr-083][ADR-083]] 的决定 1（两种形态都是一等形态）、决定 3（导出面并集）、决定 4（同名无条件重注册替换）与决定 7／8 中对应旧内联形态的用例与清单——内联 =(module :m …)= 形态清退，只留唯一文件头形态，导出与注册语义由本条决定 5／6 表述；该条「两执行面等价」「禁止静默失效」「导出名须自有绑定」「未导出名私有」保留，其他事项按后续 ADR。[[#adr-087][ADR-087]] 决定 4 的声明式模块头、=/= 路径与双槽保真保留，仅由本条细化形状；收口 [[#adr-096][ADR-096]] 决定 7（S7）的目标与「交互与嵌套边界待决」，S7 方向与一次性切换口径不变；[[#adr-097][ADR-097]] 不在本条范围，其「模块交互与嵌套边界仍待决」一句由本条裁决。本条不新增 Edition，不改 [[#adr-095][ADR-095]] 的治理。
+
+* ADR-099：Zio 化判据、三档归属与全面自举目标
+:PROPERTIES:
+:CUSTOM_ID: adr-099
+:END:
+
+*状态*：已采纳方向（2026-12-14，用户确认判据与目标态）。本条只定判据、归属档位与退役纪律，不改语言语义，不新增 Edition；模块清单记在 [[file:repository-structure.org][仓库结构与模块归属]]，工作包、删除动作与证据记在 [[file:../plan/README.md][plan]]。
+
+** 背景
+
+[[#adr-026][ADR-026]] 已定「大部分编译前端、库与高层策略以 Zio 表达并自举」，[[file:zio-architecture.org][架构]]的「Zio 实现与可信内核」表给出了逐模块分工，但两者都没有给出*可执行的判据*：一个模块该留在原生还是改由 Zio 表达，仍靠逐案判断。结果是四处偏差：工具链（包解析、镜像生命周期编排、打包装配）仍以 Rust 为主体；核心里存在只为引导链服务的解释面，却没有退役清单；同一职责存在 Rust 与 Zio 两套活实现；领域能力（数据库驱动）滞留在语言仓库的宿主里。
+
+** 决定
+
+1. *三条测试，按序判定*。按职责逐项判断。混合模块先分开授权裁决、可组合策略和引导代码，不能因为一次系统调用就把整套库列为可信内核。
+   - *可信边界测试*：它是否授予或拒绝授权、计量 fuel／期限／深度、注册根集、跨 ABI 传递、隔离进程、校验制品摘要与身份？命中 → 留在原生（A 档）。Zio 库可以*检查*授权，不能*授予*（[[#adr-002][ADR-002]]、[[#adr-011][ADR-011]]）。
+   - *不可替代性测试*：在该阶段能用已有原语与可装载的 Zio 库／宏表达吗？能则归 B。尚不能时先查引导依赖。只因性能保留的快路径须分别以行为合同证明等价、以基准证明收益。
+   - *引导种子测试*：是否只有在读取、展开或装载自举前端之前才缺少上述能力？只为打破该循环保留的最小实现归 C，写明首次使用者与可移除条件。三条均未命中时回到[[file:zio-architecture.org][机制准入]]论证，不能自动归入 A 或 C。
+2. *三档归属*：A 可信内核与宿主桥接（原生，不为归零而重写）；B Zio 表达（库、宏、工具、高层策略）；C 引导种子（原生，最小化并持续退役）。三档与[[file:zio-architecture.org][架构]]的分工表一致，本条不新增机制，只给判据与归属。
+3. *全面自举是目标态*：除 A 档与 C 档外，全部模块以 Zio 表达；A 档收缩到不可再削的最小可信面；引导种子最终不以 Rust 为必要条件（对齐 [[file:../plan/roadmap.md][roadmap]] 的 M3／M4）。判据是三条测试，不是 Rust 行数归零——[[#adr-026][ADR-026]] 的「自举不是 Rust 行数归零」继续成立：可信内核与宿主桥接按测试保留，不为归零而重写。
+4. *同一职责只有一个权威实现*。生产入口不在两套语义之间回退。替换时同步迁移调用方并删除旧实现，只保留合同语料或经过等价验证的快路径。规范要求的公开名称（如 [[#adr-091][ADR-091]] 的 =slurp= 族）可指向同一实现，不能以内部替换为由删除。引导子集不接管用户程序。
+5. *退役优先*。已有等价实现时先用同一批合同验证，再同批移除重复实现并迁移构建、打包、测试与文档引用。没有替代实现时，先排除引导依赖、仓库内外消费者和已承诺的能力。缩减发行范围与删除实现分别审议，涉及稳定语义沿用 [[#adr-095][ADR-095]]。
+6. *领域中立*：领域能力（数据库驱动、业务协议、模型与评测）不进入语言仓库的宿主与 =libs/=；按 [[#adr-042][ADR-042]] 的包分层口径移出或删除。
+7. *Zio 化是实现选择*：换实现后程序可观察结果不变，因此不触碰首版语义冻结（[[#adr-095][ADR-095]]），不新增 Edition，也不改变 [[#adr-021][ADR-021]] 的唯一权威执行面与 [[#adr-087][ADR-087]] 铁律 1 的 Stage-0 最小子集要求。
+8. *记录纪律*：归属清单只记在 [[file:repository-structure.org][仓库结构与模块归属]]；工作包、删除动作与证据只记在 [[file:../plan/README.md][plan]]；本条不复制台账。
+
+** 理由
+
+判据先于清单：没有可执行测试，「该用 Zio 写」只能逐案争论，偏差会持续累积。三条测试的顺序对应风险高低——可信边界错了是安全与授权问题，不可替代性错了是内核膨胀，种子错了只影响引导链。全面自举作为目标态写明，才能让「哪些可以先删」有依据：删除不是省事，而是消除双实现与无消费者代码的维护面。Zio 化属于实现选择，因此不需要 Edition 通道，也不与首版冻结冲突。
+
+** 代价
+
+逐项核对原语、引导依赖和外部消费者会增加迁移成本。保留同一批行为合同，才能在替换实现后识别权限、错误或资源生命周期的变化。
+
+** 替代关系
+
+操作化 [[#adr-026][ADR-026]] 的范围陈述（「大部分模块以 Zio 表达」→ 三条测试、三档归属与全面自举目标态），ADR-026 的方向、理由与「自举不是 Rust 行数归零」约束不变。不改变 [[#adr-021][ADR-021]]（VM 唯一权威执行面）、[[#adr-042][ADR-042]]（包分层）、[[#adr-087][ADR-087]]（Stage-0 最小子集）、[[#adr-095][ADR-095]]（Edition 治理与记录纪律）、[[#adr-096][ADR-096]]／[[#adr-097][ADR-097]]（一次性切换口径）。
+
+* ADR-100：按资源职责拆分 I/O 标准库
+:PROPERTIES:
+:CUSTOM_ID: adr-100
+:END:
+
+*状态*：提议（修订）。本条至 ADR-112 各自待裁决。现行 [[#adr-091][ADR-091]]、[[#adr-098][ADR-098]] 与 [[#adr-095][冻结政策]] 继续有效。下文的候选路径、API 与清单不构成新的 Edition 或兼容例外。
+
+** 问题
+
+流处理只需读写字节，打开文件、监听端口和启动进程却各有不同的授权与释放规则。将它们绑在同一模块，会让纯内存处理也依赖具体资源类。
+
+** 建议
+
+1. *按操作组织库*。[[file:repository-structure.org::#io-modules][模块表]]以 =io= 集中流泛型、装饰流及 =with-open=。=path= 只做词法计算，=fs= 取得文件资源，=net= 取得连接与监听器，=net/tls= 在原连接上升级，=http= 以 Zio 处理分帧和流式正文，=process= 拥有进程及管道。系统请求按 [[#adr-103][ADR-103]] 定义，不从协议模块反向装载这些库。
+2. *区分资源与可用操作*。监听器提供接受与关闭，进程提供管道、等待与终止，定位只适用于可定位流。对正长度请求，短读交付已有字节，空缓冲表示 EOF；单次写报告进度，=write-all= 写完或报告错误与已写进度，剩余非空而零进度不得空转。取消不回滚已提交的外部写。授权拒绝、超时、取消、编码失败与 EOF 各有独立含义。
+3. *同一调用共享剩余时间*。网络调用把超时换算为单调时钟截止点，解析、候选连接、握手和分块传输不能逐步重置整段预算。调用方期限与外层任务期限取更早者。原 VM 线程裁决完成与取消，保留独占资源的退出义务。同步入口与可挂起入口共用流协议，异步调度器不能隐式阻塞。
+4. *避免隐式资源转移*。TLS 升级成功后只保留升级后的读写路径，失败释放连接。HTTP 调用方负责读完或关闭正文，提前退出且未安全排空时不得复用连接。关闭子进程输入只传递 EOF，等待、终止、回收分别定义。并发排空输出时必须声明背压、截断与超限策略。
+
+** 取舍与兼容
+
+早期提议用 =zio/io= 聚合再导出，长期会形成两套公共路径。本次改提单一目标路径，切换前仍用现行入口。路径迁移须保全类和泛型身份、宏定义处绑定、既有制品及 =slurp= / =spit= 族合同，未经兼容裁决不得删除。原提议的依赖身份和工具装配分别归 [[#adr-102][ADR-102]]、[[#adr-106][ADR-106]]。
+
+* ADR-101：Prelude、标准库命名空间与保留根
+:PROPERTIES:
+:CUSTOM_ID: adr-101
+:END:
+
+*状态*：提议。采纳时需明确修订 [[#adr-054][ADR-054]] 的 =std= 根规则及 ADR-091 的公开路径，现有裸名合同另行核对。
+
+默认环境只提供语言机制、基础算术、谓词、集合、高阶组合器和控制宏。可信原语注册后装载经校验的预编译 Prelude，建立独立模块环境，再解析显式依赖。初始化确定，不访问项目、网络或包管理器，不请求授权。用户重定义不得污染编译器。内部源码名不产生公开 =std/core= 依赖。
+
+标准库作为一个随运行时交付的 =std= 包。导入者的 Edition 决定保留的顶层名称，受信发行附带的清单决定目标平台实际提供的模块。=net= 一旦保留就涵盖 =net/tls=；同名项目文件只能显式走 =self/= 或相对路径。缺模块、平台不支持、调用缺权分别诊断，禁止按目录顺序回退。清单自称标准库不能取得该身份。
+
+无前缀导入较短，代价是占用顶层名字。升级发行物不能使旧 Edition 的已锁 =net/app= 变成标准模块。新增根前检查 vendor、既有项目与旧制品冲突，无法兼容时经 Edition 机制裁决。=zio/= 仍为官方包命名空间，预装不产生依赖边。
+
+* ADR-102：Workspace、内部包声明、模块身份与依赖锁定
+:PROPERTIES:
+:CUSTOM_ID: adr-102
+:END:
+
+*状态*：提议。[[file:packages.org::#workspace-proposal][声明与迁移方案]]扩展 ADR-024、[[#adr-055][ADR-055]] 与 [[#adr-087][ADR-087]]，不改变现有锁文件的解释。
+
+1. Workspace 显式列出成员并共享锁。每个独立包（含工具和应用）声明身份、直接依赖、公开模块和目标。成员关系不给导入权，测试与构建依赖不泄漏到运行闭包。清单公开模块，模块头公开绑定，私有实现随可达闭包交付。
+2. 建议在包根建立逻辑挂载。例如 =zio/numa= 的 =src/vector.zio= 对应头 =zio/numa/vector=，安装、归档和开发保持同名。静态校验包根、模块路径和唯一字面头，拒绝别名逃逸、重名与源码重写。此映射需修订物理路径零映射约定，保留 ADR-098 的身份与卫生要求。
+3. 先按导入者和用途取锁边，再校验来源、主版本、内容与模块路径。脚本、应用、嵌入和构建共享解析规则，各自指定根与权限。已有 registry 锁不能因新增本地成员被替换；变更来源须显式重新求解。冻结不改锁，离线不联网。开发锁记录成员来源，发布另钉实际输入快照，防止把可变路径当成归档摘要。
+
+代价是旧清单、锁和发行脚本要协同迁移。不同主版本可共存，同一锁身份经不同引用只初始化一次。锁格式和旧文件退役须独立决定。
+
+* ADR-103：System Protocol 与可替换外部操作
+:PROPERTIES:
+:CUSTOM_ID: adr-103
+:END:
+
+*状态*：提议。复用 [[#adr-088][ADR-088]] 的操作身份与动态分派、[[#adr-084][ADR-084]] 的授权边界，不增加特殊形式。
+
+物理上 =system/*= 属于标准库，公开表达请求的 Effect 类型及结果合同。Handler 可在当前作用域中模拟、观察或向外转发。只有宿主私有入口可以执行真实系统操作，每次兑现时校验对象、范围、会话与权限。请求对象、模拟值、Trace 和包声明都不能充当授权凭据。
+
+| 协议族 | 最小候选操作 | 留给 Zio 组合的行为 |
+|---+---+---|
+| 流、文件 | 单次读写、定位、刷新、关闭、打开、元数据、目录、重命名、同步 | 行、复制、全写、原子替换 |
+| 网络与 TLS | 解析、连接、监听、接受、半关闭、受验证的升级 | HTTP、连接复用、协议重试 |
+| 进程与控制台 | 启动、取管道、等待、终止、标准流 | 捕获输出、流水线、交互 |
+| 时钟、环境与随机 | 墙钟、单调时钟、睡眠、环境读取、工作目录、参数、熵 | 定时、退避、配置、有界采样 |
+| 外语 | 导入、调用与引擎支持的对象操作 | 见 [[#adr-104][ADR-104]] |
+
+每个操作列明输入输出、借用或转移、错误与已知进度、提交点、取消与迟到完成、截止时间、挂起方式、授权对象、虚拟结果和脱敏观测字段。按块交接，内存命中不产生系统请求。兼容入口、宏、泛型与优化路径须能被同一处理器观察，无法满足时显式限制。模拟业务时间与随机源不改变宿主 deadline、执行预算和安全熵源。数据库、RPC、Actor 等可自定义效果，通用内核不识别领域操作。
+
+* ADR-104：出站 FFI 的两阶段绑定与引擎协议
+:PROPERTIES:
+:CUSTOM_ID: adr-104
+:END:
+
+*状态*：提议。保留 [[#adr-065][回调屏障]]、[[#adr-082][C ABI]] 与 [[#adr-094][宿主嵌入]] 的独立合同。
+
+测试正文安装 Handler 可能晚于模块初始化。静态阶段核对声明、生态、版本、锁、目标及导入形状，不启动引擎。运行阶段在当前上下文装配提供者。生产可在初始化时尽早报错，真实装配仍须验证制品、ABI 与授权。显式模拟允许无引擎运行，仍检查静态依赖，不能用模拟成功替代真实制品验证。
+
+=ForeignEffect= 划分导入、取值、赋值、调用、方法调用、构造、释放与受限回调。各引擎只提供适用子集，缺失操作具名拒绝。保留 Python 关键字参数、JS 的 =this= 与 Promise、C 的签名、布局和所有权。异常转换为结构化条件。缓存静态描述不缓存跨域调用权限；实际调用遵循当前 Handler，句柄不能跨会话、引擎或模拟作用域复用。不可抢占调用需要进程隔离才能承诺强制终止。
+
+* ADR-105：原生测试、Effect Mock 与作用域隔离
+:PROPERTIES:
+:CUSTOM_ID: adr-105
+:END:
+
+*状态*：提议。以标准库宏、ZOS 和 Handler 支持测试，不改变业务函数参数、词法绑定与已捕获的函数引用。
+
+1. =test= 提供 =deftest=、真假、相等与类型化错误断言及 Fixture。发现用例只读声明和元数据。运行器在独立上下文校验依赖，先安装默认拒绝策略与初始化 Fixture，再装载被测模块，最后安装用例 Fixture。只共享不可变编译结果，初始化状态按隔离要求重建。集成测试真实访问须由启动器显式授权。
+2. 优先使用 =test/mock= 拦截效果，按协议用测试对象替代业务对象。暂缓全局函数替换。虚拟文件系统区分路径、文件内容和每次打开的偏移，故障可注入到具体操作和次数。虚拟时钟显式推进。HTTP 消费者可模拟报文，协议实现须用分段字节与中断测试。外语导入和调用分别模拟。
+3. 子任务在本用例 Scope 内安装对应处理环境，不复制活动续体或独占退出义务。退出时阻止新任务，取消并收割存量任务，逆序清理，核对未满足期望、泄漏和意外调用。泄漏、重入已释放资源或未匹配请求均应可诊断，不得回退真实宿主。隔离开销不能靠共享可变模块缓存规避。
+
+* ADR-106：工具链组织、发行装配与自举装载
+:PROPERTIES:
+:CUSTOM_ID: adr-106
+:END:
+
+*状态*：提议。沿用 [[#adr-099][三条归属测试]]，目录见 [[file:repository-structure.org::#target-layout][目标布局]]。
+
+编译器、包管理器、测试运行器、格式化、文档与语言服务使用普通包机制构建。可信发行过程依据声明生成标准库索引、工具入口、依赖闭包与摘要。工具由发行根装载，在空缓存、无项目时也能启动。先校验工具自身，再只读解析项目；项目不得替换工具的同名模块，工具下载和构建授权不得传入用户代码。
+
+这样打破安装包管理器前必须先运行包管理器的循环。代价是发行树须自带所需闭包。最小种子只服务尚未装载的前端，须标明来源、摘要、重建步骤和接管条件。宿主仍裁决重定向、归档完整性、解包限额、缓存发布与外部工具执行。工具自编译、独立重建运行时、规范化固定点与行为等价分别成立。
+
+* ADR-107：资源、流、所有权与生命周期
+:PROPERTIES:
+:CUSTOM_ID: adr-107
+:END:
+
+*状态*：提议。细化 ADR-088、ADR-091 的资源协议。类层次和迁移方式待裁决。
+
+资源能关闭，独占性限制退出和重入，流按能力提供读、写、定位。这些属性正交。文件和连接可同时独占且可传输字节，监听器、进程和外语句柄只按各自协议操作。进程拥有管道，管道的关闭不等同于进程退出。装饰器保留底层独占性，借用者不得取得第二份释放权。
+
+=with-open= 在获取成功后登记清理。挂起保留义务，正常、异常、中止、取消或丢弃时只释放一次，重复关闭幂等。释放失败保留原错误和清理诊断。逃逸续体不得重入已释放的独占作用域。后台只提交纯数据与请求标识，由原 VM 线程裁决一次完成。取消后迟到取得的资源仍须释放，已发生的外部写入不得报告为未执行。
+
+* ADR-108：常驻应用生命周期与版本切换
+:PROPERTIES:
+:CUSTOM_ID: adr-108
+:END:
+
+*状态*：提议。限定宿主、应用与部署控制器的交接。模块开发重载仍按 ADR-098，在线替换活动对象另议。
+
+新一代实例从已验证制品启动，重新绑定资源，验证数据版本与健康，再切换新请求。请求钉住接入时的代际，旧实例停止接收新工作，限时排空后取消余下任务并释放资源。后台单写任务须转移所有权，旧持有者失效后不得继续提交。按修订、实例代际和请求关联 Trace，在线检查受权限与脱敏限制。
+
+切换前失败只清理新实例。切换后须先确认旧版本仍能读取现有数据和处理新产生的消息，才允许切回；不兼容时停止自动回滚，按显式恢复计划处理。流量回滚不撤销外部提交。双实例增加峰值资源需求，换取可验证的版本边界。状态迁移独立于就绪探测。
+
+* ADR-109：分层镜像、缓存身份与资源恢复
+:PROPERTIES:
+:CUSTOM_ID: adr-109
+:END:
+
+*状态*：提议。保留 [[#adr-045][单一容器]] 与 [[#adr-046][外部绑定]]。运行时、标准库、应用三层表示构建依赖关系，独立交付仍生成自足的 [[file:zioge.org][静止镜像]]。
+
+编译缓存按源码、展开器及编译期依赖、选项和目标失效。模块缓存共享已核验的只读代码，初始化结果属于实例。镜像缓存再纳入父层摘要、运行时兼容身份、Edition、标准库、锁图、实际输入摘要、特性与目标 ABI。应用缓存另按租户、可见范围及业务数据修订隔离。父层变化使派生项失效，缓存命中仍验证内容与本次授权。
+
+恢复遵守 inspect、check、prepare、run 的权限分离。镜像只携带外部要求，连接、文件描述符、外语句柄、密钥和授权不固化。缺必需绑定则拒绝就绪。活动栈、会话内暂停、应用检查点与运行中实例迁移各有边界。缓存可以丢弃重建，业务持久状态须有独立恢复来源。
+
+* ADR-110：数据库扩展边界与关系数据库协议
+:PROPERTIES:
+:CUSTOM_ID: adr-110
+:END:
+
+*状态*：提议。保留 [[#adr-046][ADR-046]] 要求的可信 SQLite、PostgreSQL provider 与现有镜像绑定责任。迁出具体 provider 必须另行修订该决定。
+
+独立数据库 Workspace 定义连接、池、参数、事务、结果集及数据库 Effect。应用选择驱动，驱动实现公共协议，公共协议不依赖具体驱动。驱动可组合网络、TLS 或已授权 FFI，宿主负责真实访问和凭据。SQL 构造、Data Mapper、迁移和索引策略由生态项目决定，不向 System Protocol 添加数据库特例。
+
+事务绑定一条连接和一个作用域，结果集须在归还连接前释放。提交前中止按驱动能力回滚，提交应答丢失为结果未知；状态不明的连接不得直接回池，不自动重放写事务。迁移须显式授权，运行不自动变更模式。非关系存储按自身模型定义协议。
+
+* ADR-111：Isolate、可传输值与多核执行
+:PROPERTIES:
+:CUSTOM_ID: adr-111
+:END:
+
+*状态*：提议。复用 [[#adr-092][ADR-092]] 的 L0–L2，优先以现有 VM 和 Session 表达隔离实例，不引入新的语言值或特殊形式。
+
+一个实例独占堆与 GC 根、模块初始化状态、调度与 Handler 环境、授权和预算。多个上下文若共享可变堆，不能据此宣称实例隔离。已启动 Fiber 留在所属 VM 线程，跨实例只提交未启动任务或消息。只读共享须整图脱堆验证，独占转移失败保留原主，成功后发送方失效；其余允许的纯数据深拷贝，嵌套闭包、活动句柄或续体拒绝。
+
+工作池按资源配置限制并行度、队列和背压。子任务权限只能缩小。实例减少共享可变状态，不能隔离进程崩溃或抢占任意 native 调用；不可信任务按威胁模型使用受限进程和独立监督。
+
+* ADR-112：远程任务身份、故障语义与状态迁移边界
+:PROPERTIES:
+:CUSTOM_ID: adr-112
+:END:
+
+*状态*：提议。细化 [[#adr-092][ADR-092]] 的 L3。保持调度协议与宿主传输边界，Actor、RPC、计算与集群算法可由独立包实现，不承诺活动计算迁移。
+
+任务描述包含稳定任务 ID、制品摘要、导出入口、可传参数、资源要求和剩余 TTL。函数引用只可解析为已锁定的可移植入口，不发送闭包。接收节点验证内容、兼容性及本地许可，扣除已耗时间。重试沿用任务 ID，另记尝试号和租约代际，拒绝过期持有者提交结果。
+
+接收、执行、提交与确认分开记录。断连、超时、取消请求都可能留下未知结果。先按任务 ID 查询，仅对已证明可重试或具备持久幂等保护的操作重投。租约不能保证外部副作用恰好一次。邮箱有界，乱序和重复显式处理。检查点只含版本化可传数据、输入位置与已提交进度，恢复时校验代码和状态兼容性，重新绑定资源。活动栈或续体跨节点迁移须另行裁决。
+
+* ADR-113：自描述语言与统一内省协议
+:PROPERTIES:
+:CUSTOM_ID: adr-113
+:END:
+
+*状态*：提议。细化 [[#adr-025][ADR-025]] 与 [[#adr-047][ADR-047]]。保留既有查询入口与返回合同，候选名不进入默认绑定。
+
+** 问题与取舍
+
+帮助文本、静态源码和活动定义可能各指向不同版本。按名字拼接会给旧函数引用贴上新文档，直接打印活动对象还会运行用户代码。建议以[[file:ai-language-interaction.org::#introspection][结构化描述]]为共同结果，由 Zio 库渲染帮助、浏览器和工具视图。为节省发行体积，可以剥离正文、源码和引用索引，须保留可见定义的身份、种类、修订及字段可用性。
+
+交互帮助统一用 =help=。=(help 'map)= 打印说明并返回 =nil=。程序用 =documentation= 取文档字符串，用 =describe-symbol= 取结构化描述。沿用 [[#adr-080][ADR-080]] 的文档字段，不增加 =doc= 查询别名。
+
+** 建议
+
+1. 按模块身份、命名空间、绑定与定义修订解析目标，区分值槽和函数槽、可见别名与原定义。引用索引标明覆盖范围及来源，动态调用事实须来自另行授权的 Trace。
+2. 查询只读现成元数据和有界数据投影。不得触发模块装载、用户 reader、宏、getter、打印器、示例或外语调用。参数求值属于调用者，远程只读请求只接收数据选择器，不接受待求值表达式。
+3. 先按主体和范围过滤，再搜索、统计和分页。对可见目标说明未知、未保留、未装载、受限或过期。无权发现的对象不得从错误差异、总数或关系边泄漏。查询深度、时间、字节及句柄保活均有限额。
+
+* ADR-114：World 动态语言环境与交互式开发
+:PROPERTIES:
+:CUSTOM_ID: adr-114
+:END:
+
+*状态*：提议。沿用 [[#adr-032][暂停与恢复]]、[[#adr-098][模块边界]] 及 [[#adr-108][实例换代提议]]。不新增语言特殊形式、第二个 VM 或堆快照格式。
+
+** 问题与取舍
+
+编辑器与 REPL 需要指向同一组活动定义，但连接、授权与执行的寿命不同。建议把 [[file:ai-language-interaction.org::#world][World]] 定义为一个所有者 Session 所管理的活动语言环境，首个模型一对一。多客户端通过有期限的只读或受控交互视图接入。会话管理运行、预算与清理，World 描述可见的语言状态。Isolate 讨论隔离，包 Workspace 讨论构建组织。
+
+** 建议
+
+1. 服务签发不复用的环境身份，分别标记定义目录修订和活动观测批次。定义查询在同一修订完成；任务、资源与对象只读安全点取得的有界投影。拿不到一致视图时显式报告忙或过期，禁止混拼，避免为每次查询复制整个堆。
+2. 修改由所属执行上下文串行提交。以基础修订检查候选，采用成功才发布新目录并使依赖索引失效。已取得的函数值保留原身份，动态查找遵守既有语言语义。暂停现场只允许既有合同规定的查询、恢复与取消。临时重定义不写回源码。
+3. 关闭或替换使原连接视图、游标和对象句柄失效。保存只提取可恢复的静止子集，重新打开同一镜像也须建立新的 World。相同制品摘要只标识相同输入，不能找回旧权限、运行或续体。
+
+* ADR-115：语言服务桥接与 REPL、LSP、MCP 统一访问
+:PROPERTIES:
+:CUSTOM_ID: adr-115
+:END:
+
+*状态*：提议。扩展 [[#adr-048][ADR-048]] 的环境选择与权限语义，保留已定操作和名称。新增工具须另行协商协议版本。
+
+** 问题与建议
+
+同一应用可以只公开文档。若客户端沿用应用的执行上下文，查询请求就可能获得生产权限。[[file:exploration.org::#world-access][服务桥接]]把请求绑定到显式选择的静止镜像、活动 World 或独立实验会话。按宿主上限、应用公开范围与认证主体权限取交集，每次操作重新核验。连接、标签页或环境 ID 均不授予能力。
+
+发现、读源码、查看活动对象与 Trace、求值、控制运行、采用定义、访问资源和管理服务分别授权。外部 Agent 的实验仍创建独立受限会话，禁止把实验求值转发给生产 World。显式受信的交互编辑才可对指定开发 World 提交候选。未保存的 LSP 缓冲区保持独立文档版本，不把静态分析结果宣称为运行事实。
+
+共享协议需要处理版本不匹配、撤权和失效通知。客户端即使错过通知也必须在下一次访问时被重新校验；不能以重连为由自动重放求值或转移运行所有权。
+
+* ADR-116：Zioge App 跨平台应用宿主与生命周期
+:PROPERTIES:
+:CUSTOM_ID: adr-116
+:END:
+
+*状态*：提议。[[file:zioge.org::#zioge-app][Zioge App]] 为候选宿主产品，沿用 [[#adr-029][平台合同]]、[[#adr-045][镜像容器]] 和 [[#adr-046][外部契约]]，不修改现行 CLI、发行组件或文件关联。
+
+** 问题与建议
+
+打开文件、执行应用、向外提供服务是三个独立动作。文件关联、拖放和命令行打开默认只检查已选择的制品。不得装载用户执行环境、执行钩子、连接外部资源、创建监听器或把内容发布到已有服务。摘要可核对内容，不能证明来源受信。
+
+宿主按目标平台和本次选择核验制品、绑定与 grants。显式运行后才恢复环境，全部就绪再公开入口。只读文档服务也需独立选择公开对象和范围。切换镜像不迁移授权或客户端订阅。工具界面和工作流优先由 Zio 实现，文件关联、平台权限、进程隔离和真实资源清理归宿主。代价是各平台必须分别说明能打开、运行、保存和提供哪些服务。
+
+* ADR-117：首版文件 IO 异步范围与同步回退边界
+:PROPERTIES:
+:CUSTOM_ID: adr-117
+:END:
+
+*状态：已采纳（2026-12-15，范围裁决；细化 [[#adr-091][ADR-091]]，不改变语言语义）。* 关闭 [[file:../plan/current.md][current.md]] §7.2 P2；首版不要求把全部文件操作异步化。
+
+** 决定
+
+1. 首版必达：默认 Native 宿主的纤程根循环将 `FSOpen`（`:create-new` 除外）、`FSStat`／`FSExists`／`FSListDir`／`FSMkdir`／`FSRemove` 与文件流 `StreamRead`／`StreamWrite` 提交到有界磁盘队列；同 VM 推进、取消/超时、迟到结果丢弃。
+2. 显式同步边界（不是静默退化，必须有合同或类型化拒绝）：非纤程调用；宿主自装根处理器；处理器转发中的待交付退出；无异步后端或仅支持 open 的局部后端；退出钩子/取消 unwind 清理；`StreamFlush`／`StreamSeek`／`StreamClose`；`:create-new` 临时文件获取；`FSRename`（提交点始终同步，避免提交点停在挂起之后）。
+3. 已开始的系统调用不可抢占：撤销只对尚未交给宿主的排队请求生效；已执行操作的迟到完成被丢弃，已发生的写入无法撤回。`:atomic` 以同步 `:create-new` 取得同目录临时文件、临时内容写入走队列、同步 `rename` 为唯一提交点；提交前取消/失败保旧并清理自己的临时文件，提交后只暴露完整新文件。
+4. 上述边界由 `async_fs_open_contract`、`io_async_open_contract`、`disk_queue_contract`、`authority_stream_contract` 覆盖；后续扩大异步面须同步合同，不改变既有同步语义。
+
+** 理由与代价
+
+成熟实现（Go/Tokio）同样区分可取消的排队操作与已开始的系统调用；首版只要求可靠文件 IO，不要求覆盖全部操作形态。代价是 `flush`／`seek`／`close` 与提交点 `rename` 在纤程中仍是同步调用，无法在操作系统调用中途抢占。
+
+* ADR-118：WASI 制品的预构建模板与 payload 注入
+:PROPERTIES:
+:CUSTOM_ID: adr-118
+:END:
+
+*状态：已采纳（2026-12-15，实现与交付路径裁决；关闭 [[file:../plan/current.md][current.md]] §7.2 P4／§8 R4 的构建路径部分，不改变 WASI 按项宣告门）。*
+
+** 决定
+
+1. 核心发行树携带预构建 `share/zio/wasi/zio-wasi-template.wasm`。`zio build --target wasm-wasi` 定位该模板（安装树 `share/zio/wasi/` 或 `ZIO_PATH`；仅在开发 checkout 且模板缺失时回退 cargo），把 payload 作为新 active data segment 注入并写 24 字节 slot（`ZIOPAYLD` magic + offset + length + FNV-1a checksum），仍产出单个自包含 `.wasm`。
+2. payload 放在模板原始初始内存 end 之后的独立页（`__heap_end` 之上），memory minimum 提升到覆盖 payload。运行时在解码前验证 `__heap_base <= __heap_end`、`payload.offset >= __heap_end` 且 `payload_end <= memory_size * 64KiB`，在解码前与 `run_payload_with` 后校验 FNV-1a；违例失败关闭（退出 2），不静默运行损坏字节。
+3. 打包构建期要求 `wasm32-wasip1` target；CI 的 Rust job 安装该 target。安装树执行 `zio build --target wasm-wasi` 不调用 cargo、不依赖源码 checkout。
+4. 证据要求：`bundle_contract::installed_wasi_build_needs_no_checkout_or_cargo` 与 `wasi_payload_survives_heap_allocations` 覆盖安装树构建、无 checkout 路径、slot/校验和与分配后的 payload 完整性；`tools/package.sh core` 装配模板。WASI 运行时权限与目标运行仍按按项宣告门复验，未宣称可独立分发。
+
+** 理由与代价
+
+WASI 模块不能读取自身文件，单文件制品必须携带 payload；安装树不能依赖 Rust 工具链或 checkout。代价是每个 native 发行目标都构建并携带同一模板，模板与 payload 之间保留一页隔离，payload 受 wasm32 地址空间与内存限制约束。

@@ -1,19 +1,46 @@
 # 站点部署与验收
 
-[部署 Compose](../../docker-compose.dokploy.yml)定义 `site` 服务并暴露栈内端口 80。镜像由 [Dockerfile.zio-site](../../Dockerfile.zio-site)构建，使用 Zio CLI 启动应用型 `.zioge`。SSR 路由和本地自检见[服务说明](../../apps/server/README.md)。
+[部署 Compose](../../apps/site/docker-compose.dokploy.yml)定义 `site` 服务并暴露栈内端口 80。镜像由 [apps/site/Dockerfile](../../apps/site/Dockerfile)构建，使用 Zio CLI 启动应用型 `.zioge`。SSR 路由和本地自检见[服务说明](../../apps/server/README.md)。
 
 ## 本地与生产入口
 
-用[本地 Compose 覆盖](../../docker-compose.local.yml)把服务绑定到 `127.0.0.1:18080`，从仓库根启动。
+用[本地 Compose 覆盖](../../apps/site/docker-compose.local.yml)把服务绑定到 `127.0.0.1:18080`，从仓库根启动。
 
 ```sh
-docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --build
+docker compose -f apps/site/docker-compose.dokploy.yml -f apps/site/docker-compose.local.yml up --build
 ```
 
 生产部署使用 `main` 与 `site:80`。手动部署入口见[部署工作流](../../.github/workflows/deploy.yml)，PR 预览见[预览工作流](../../.github/workflows/preview.yml)。回滚使用上一次验证的镜像或提交。平台中的实际栈状态需从部署记录核实。
 
 ## 验收
 
-检查首页、语法、参考、星图、Live 实验与 `/data/concepts-graph.json`。在浏览器执行示例并核对页脚版本、commit 与部署修订。改动 `langs/` 源码时按仓库约定重建 WASM，再构建镜像。构建与本地检查的结果分别记录，线上验证以实际入口为准。
+检查首页、语法、参考、星图、Live 实验与 `/data/concepts-graph.json`。在浏览器执行示例并核对页脚版本、commit 与部署修订。站点镜像在 `wasm-build` 阶段从 `langs/` 重建浏览器 WASM；本地非容器构建先运行 `apps/site/scripts/build-wasm.sh`。构建与本地检查的结果分别记录，线上验证以实际入口为准。
 
 首次镜像与 Compose 验证、静态站旧部署规程均保存在 git 历史（`docs/plan/history/` 已移除）；当前入口只以本文件和部署工作流为准。
+
+## 常驻应用验收（提议）
+
+这里的 Zioge 指站点应用，`.zioge` 指[通用静止镜像](../design/zioge.org)。以下是[路线图 §11](roadmap.md#11-架构提议的实施顺序)的应用演练方案，现行部署仍走上文入口。新增目录、存储和切换机制均待裁决。
+
+### P1.4 先用只读路由验证换代
+
+以首页、语法和 API 文档、只读包索引为第一组请求。分别从冷启动和缓存恢复同一制品，核对响应、页脚提交、资源摘要与运行配置。改动一个编译期依赖时只复用仍有效的层。用缺绑定、撤权和损坏缓存验证失败实例不会接收流量。
+
+| 操作 | 必须观察到的结果 |
+| --- | --- |
+| 启动 B，故意让一项必需检查失败 | A 继续服务，B 逆序释放本次建立的绑定，不清理持久数据 |
+| 保持 A 的长请求，同时切换到就绪的 B | 新请求只到 B，在途请求保持 A 的模块与资源视图。到期仍未完成的任务按策略取消，排空后旧句柄归零 |
+| 切换后台任务所有权，模拟旧实例迟到提交 | 持久化端拒绝旧代际写入。请求与任务可按修订、实例代际、Trace ID 和结果关联，日志不输出凭据或用户代码正文 |
+| 请求回滚 | 数据与消息格式兼容才允许恢复 A。破坏性迁移或新数据使 A 无法读取时阻止自动切回，按显式数据恢复或向前修复方案处理 |
+
+以 `apps/server/package.zio` 为候选应用入口。`src/main.zio` 装配，`lifecycle.zio` 管启动与排空，`routes/` 和 `services/` 分开协议与业务，`runtime/` 管沙箱、镜像缓存和切换，`observability/` 管脱敏诊断。Playground、在线 REPL 和文档样例在受限执行进程中运行，不继承站点凭据、连接池或发布权限。只有出现独立职责时才拆目录。
+
+### P1.5–P2.1 用保存代码片段验证持久化
+
+建议以已登录用户保存、读取、更新和删除自己的片段为第一项业务。`repositories/` 隔离数据访问，`models/` 定义应用数据，`migrations/` 保管带版本的迁移，`tests/` 覆盖所有权、并发更新和重试。保存内容不触发代码执行。账户、授权、业务表和后台任务由应用定义。
+
+- 本地 SQLite 与真实 PostgreSQL 分别运行同一组业务行为。覆盖跨用户读写拒绝、并发更新冲突、事务中止和提交后断连。为一次保存固定请求标识，确认结果后再重试，避免重复记录。数据库包的模拟结果不能代替真实协议证据。
+- 先通过参数绑定和显式事务验收，再接 SQL 查询树和 Data Mapper。关联加载显式指定，以多条记录验证查询次数不随记录数逐条增长。迁移先扩展兼容结构，验证两代读写和回退，再独立批准移除旧结构。启动和健康检查不执行迁移。
+- 数据库保存制品摘要、归属和生命周期，文件或对象存储保存不可变大对象。先验证内容再提交可见引用，失败遗留对象按引用和保留期清理。Redis 等共享缓存按多实例需求另议，清空缓存不得丢失片段。
+
+演练记录包括镜像和输入身份、目标环境、绑定策略、两代修订、并发请求与后台任务结果、排空耗时和剩余资源。线上回滚证据须来自实际部署，本地演练单独记录。

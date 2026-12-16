@@ -4,7 +4,7 @@
 
 Zio 是语义独立的通用 Lisp。架构应当让语言语义、可替换执行机制、Zio 库和宿主适配各守边界，而不是把特定实现语言、目录布局或应用需求当作语言定义。
 
-语言以 Common Lisp 为主要参照：采用 Lisp-2 双命名空间；=defun= 是 CL 形状的函数定义主面，=defn= 是永久同义别名，两者同写函数槽（R-EVAL-12 随 ADR-087 决定 1 修订）；不以兼容任何 Lisp 方言为目标，而以吸收各方言的优秀设计为目标——统一核心语义，让不同风格以别名、标准库与宏自然出现。
+语言以 Common Lisp 为主要参照，采用 Lisp-2 双命名空间。具名函数用 =defun= 写入函数槽，匿名函数用 =fn=。头位解析和参数表分别遵循 [[adrs.org::#adr-087][ADR-087]]、[[adrs.org::#adr-096][ADR-096]] 与 [[adrs.org::#adr-097][ADR-097]]。方言风格由库和宏表达。
 
 总体能力见[[language-map.org][语言地图]]，关键取舍见 [[adrs.org][ADR]]。本文只定义目标结构与约束；实现规划与证据见[[../plan/README.md][计划]]。
 
@@ -50,7 +50,43 @@ flowchart TD
 
 ZOS 属于语言核心，但其高层策略可以由 Zio 实现；属于核心不等于每次调用都必须经过昂贵的通用反射。模型／工具会话库和语言执行服务可以组合，却不是同一个 harness。语言不要求内置 LLM。
 
-*内置包边界*：=libs/= 只收领域中立的词汇表——std（持久集合、datalog、protocol、entity、pipeline）、numa（数值、向量、张量）、rill（CLI 解析）与 interop（JS 互操作包装），随语言工具链发布。建在语言之上的领域程序（agent 编排 loom、学习评价 groiz）是独立仓库，通过 require（=--app-share= 可授予多个包根）与 FFI 接入，不进入 =libs/=；判定依据见 2026-11-09 包分层审核（plan/history）。
+*内置包边界*。=libs/= 只收领域中立的标准库、公共扩展及互操作边界。Agent 编排、学习评价与具体业务由独立项目维护。每项职责按 [[adrs.org::#adr-099][ADR-099]] 分别判断可信边界、Zio 可表达性与引导循环。
+
+** 从源码到常驻应用（提议）
+:PROPERTIES:
+:CUSTOM_ID: application-architecture
+:END:
+
+[[adrs.org::#adr-100][ADR-100]] 至 [[adrs.org::#adr-116][ADR-116]] 提议用自举工具、Zioge 站点、独立扩展和可交互的动态语言环境共同检验架构。保持 Lisp-2、卫生宏、ZOS、续体与 Effect、结构化并发、显式模块和单一 VM 语义。数据库、测试和远程任务可以定义库级宏、泛型与效果，不增加专用特殊形式。
+
+#+BEGIN_SRC mermaid
+flowchart TD
+    App[应用] --> Eco[独立生态包]
+    App --> Std[显式标准库]
+    Eco --> Std
+    Tools[Zio 工具链] --> Std
+    Std --> Sys[System Protocol]
+    Std --> Pre[默认 Prelude]
+    Sys --> Pre
+    Pre --> Kernel[Kernel / VM]
+    Sys -. perform .-> Handler[动态 Handler]
+    Handler --> Virtual[模拟或观察]
+    Handler --> Host[可信宿主]
+    Kernel --> Host
+    Host --> Platform[操作系统与外语引擎]
+#+END_SRC
+
+图中实线表示使用关系，虚线表示发出请求。系统协议物理上属于标准库，允许独立导入操作类型。运行时负责处理器分派，宿主的计量、授权、隔离和审计不经过可替换的业务处理器。八类职责可从三个问题检查。
+
+| 问题 | 判断依据 | 反例 |
+|---+---+---|
+| 这段程序能引用谁？ | [[packages.org::#workspace-proposal][成员直接依赖]]、导入者 Edition、模块头、锁定身份与运行根 | 同仓成员、预装扩展或工作目录中出现同名文件，不产生导入权 |
+| 谁执行外部操作？ | [[adrs.org::#adr-103][协议]]定义请求，当前 Handler 选择虚拟化或转发，真实访问由宿主独立裁决 | =test/fs= 可返回内存对象，不能为其铸造有效宿主句柄 |
+| 哪些内容可以跨实例复用？ | 静态制品与只读内容按摘要核验，恢复建立新的实例和绑定，跨实例消息按可传输合同检查 | 命中镜像缓存不继承上次运行的权限，远程执行不搬运活动栈 |
+
+[[adrs.org::#adr-108][常驻应用]]以新代际接管流量，[[adrs.org::#adr-110][数据库扩展]]验证通用协议能承载事务，[[adrs.org::#adr-111][隔离实例]]与[[adrs.org::#adr-112][远程任务]]沿用下文 L0–L3。应用提供反馈，不进入编译器引导依赖。目录对应见[[repository-structure.org::#target-layout][目标布局]]。
+
+第四条主线把开头的查询与执行服务落实到[[ai-language-interaction.org::#world][同一活动环境]]。用户可以在 REPL 定义函数，在编辑器查看它的实际修订，用[[exploration.org::#world-access][获准的 MCP 视图]]读同一份文档，再将可保存的环境导出为制品。[[zioge.org::#zioge-app][Zioge App]] 重新打开它时保留可验证的定义来源，重新建立会话与授权。整个过程无需启动站点，也不依赖图形界面或模型。
 
 * 最小执行内核与可派生语法
 
@@ -161,7 +197,7 @@ ZOS 属于语言核心，但其高层策略可以由 Zio 实现；属于核心�
 
 * Zio 实现与可信内核
 
-目标是大部分模块由 Zio 表达并自举，不以原生代码行数归零为标准。
+目标是[[adrs.org::#adr-099][全面自举]]。工具链与运行时能从可重建的种子独立生成，可信职责按协议校验。原生代码行数不能证明自举成立。
 
 | 模块 | 适合由 Zio 表达的部分 | 必须依托的可信机制 |
 |---|---|---|

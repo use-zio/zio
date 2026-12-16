@@ -22,7 +22,7 @@ Zio 的元循环解释器（reader/evaluator/expander）与自宿编译器都是
 
 * 可查询性是一等设计
 
-文档、签名、示例、来源与能力都是运行时可查询的数据（=apropos=​、​=describe-symbol=​、​=doc=​、​=language-capabilities=​）。这个站点的函数地图与语法参考直接由运行时导出——文档与代码永远同源。语言设计中"文档如何不腐烂"的老问题，在这里的答案是：把文档做成语言对象。
+在 REPL 里输入 =(help 'map)= 就能查看 =map= 的说明。程序可以用 =describe-symbol= 读取结构化元数据，用 =documentation= 取得文档字符串，用 =apropos= 搜索符号，用 =language-capabilities= 查询当前能力。这个站点的函数地图与语法参考也由运行时导出，文档与代码同源。
 
 * 延伸阅读
 

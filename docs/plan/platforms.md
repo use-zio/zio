@@ -4,7 +4,7 @@
 
 **状态口径**：本文件只登记**可复现的构建事实**。四个目标中前三个是已交付的构建形态；ESP32 是**仅编译可行性线**，不是已支持硬件——[R-PROF-06](../design/spec/14-profiles.org) 明文禁止把它写成已支持 target，在板载实跑记录出现前本文件的 ESP32 行保持 `Planned / feasibility unproven`。
 
-**证据要求（按平台分别成立，不互相替代）**：首版必达只承诺一个具名 Native 目标（默认 Linux x86_64）的完整链；macOS/Windows Native、Browser WASM、WASI 属于**按项声明的发行门**——要宣称某个平台，就必须在该平台本轮构建与实跑，不能以 Linux 的成功替代，并给出「无源码、无原缓存」的产物证据（[roadmap.md §4](roadmap.md#4-首版最小工程闭环必达链)）。目前 WASI 的产物产出仍依赖 checkout（[current.md §8 R4](current.md#8-已知风险登记)），在 R4 关闭前不得宣称 WASI 可独立分发。
+**证据要求（按平台分别成立，不互相替代）**：首版必达只承诺一个具名 Native 目标（默认 Linux x86_64）的完整链；macOS/Windows Native、Browser WASM、WASI 属于**按项声明的发行门**——要宣称某个平台，就必须在该平台本轮构建与实跑，不能以 Linux 的成功替代，并给出「无源码、无原缓存」的产物证据（[roadmap.md §4](roadmap.md#4-首版最小工程闭环必达链)）。WASI 的产物产出已由 [ADR-118](../design/adrs.org#adr-118) 改为预构建模板注入（安装树无 checkout 可构建），但宣称 WASI 仍须在目标平台从发行归档复跑运行时证据。
 
 ## 1. 目标矩阵（可测试）
 
@@ -33,11 +33,11 @@
 | --- | --- | --- | --- | --- |
 | host | CLI/嵌入方注入的真实宿主 | 经 `FileRead`/`FileWrite` 能力位 | `ProcessSpawn`／`Network` 位 | `BufferIoHost` 供测试与沙箱；能力不足走 `capability-denied` |
 | browser | 内存/桥接 | 无宿主 FS | 经浏览器 API（`js/`） | 单页会话；不假装有文件系统 |
-| wasi | WASI imports | preopen 目录 **且** `--grant` | WASI socket 面（如提供） | WASI 模块读不到自身，payload 必须编译进模块（R-PROF-03） |
+| wasi | WASI imports | preopen 目录 **且** `--grant` | WASI socket 面（如提供） | WASI 模块读不到自身；payload 由 `zio build` 注入预构建 runtime 模板（ADR-118） |
 | firmware（espidf） | 嵌入应用自备 | — | — | 本仓库今天不提供适配器；无适配器即无 IO 语言面，不是「降级成空实现」 |
 
 WASI 文件权限依赖运行时对 preview1 descriptor-relative `path_open` 的 nofollow 语义。Wasmtime 29.0.1 已验证 preopen 与 `--grant` 双门、符号链接拒绝、文本与字节读写，以及声明式打包模块的 `FileStream` 往返。Node/uvwasi 的实测未满足同一权限合同。命令与适用范围见 [M1 首轮验收记录](current.md#m1-首轮推进2026-12-11)。
-WASI 的**产物产出**另有一道前置：`zio build --target wasm-wasi` 目前在仓库根调用 `cargo build -p zio-wasi`，安装后的发行树没有 checkout 就产不出制品（[current.md §8 R4](current.md#8-已知风险登记)）。这是构建路径问题，不是运行时权限问题；在它关闭前，WASI 的运行时权限结论只覆盖从 checkout 构建出的制品。
+WASI 的**产物产出**由 [ADR-118](../design/adrs.org#adr-118) 解决：`zio build --target wasm-wasi` 从安装树 `share/zio/wasi/zio-wasi-template.wasm` 取预构建模板并注入 payload（无 checkout/cargo）。2026-12-15 Linux x86_64 的 `bundle_contract` 20 项通过（含无 checkout/cargo 安装树构建与分配后 payload 完整性），Node preview1 烟测通过；本机无 wasmtime，Wasmtime 权限合同未复跑。WASI 仍按项未宣称，宣称前须从发行归档在目标平台复跑运行时权限与实跑。
 
 同一 Wasmtime 版本也实跑了无模块头的 `zio.io` 随制品打包，以及递归建目录、原子写、改名双端授权和删文件。记录见 [M1 用户入口复验](current.md#用户入口复验)。
 
@@ -98,14 +98,14 @@ PATH="$HOME/.cargo/bin:$RISCV32_ESP_ELF/bin:$PATH" \
 #### 4.1.2 当前：共享 fixture 验收（native/WASM 实测）
 
 当前固件执行**主机侧 `build.rs` 预编译的 wire 字节码**（见
-[`apps/esp32/build.rs`](../../apps/esp32/build.rs)）：`zio-core` 以
-build-dependency 在主机上把共享 fixture [`fixture.zio`](../../apps/esp32/fixture.zio)
+[`contribs/platforms/esp32/build.rs`](../../contribs/platforms/esp32/build.rs)）：`zio-core` 以
+build-dependency 在主机上把共享 fixture [`fixture.zio`](../../contribs/platforms/esp32/fixture.zio)
 编译成规范 wire JSON 写入 `OUT_DIR`（构建产物，不提交），固件
 `deserialize_module` 还原后经 `execute_module` 在与 host/WASM 相同的
 VM 上运行。设备不读源码、不做宏展开、不用 `eval::eval_in_context`；
 运行时上下文只带 stdout 权威。这是 profile 能力取舍，不是平台方言。
 
-单一制品与逐字节等价（`apps/esp32/acceptance.sh` 可复跑）：
+单一制品与逐字节等价（`contribs/platforms/esp32/acceptance.sh` 可复跑）：
 
 - 制品 sha256：`877cd41e9bfd82aef3bba58743bebdc2c323cf176533d51d0e5f0088b4a31679`
   （3737 字节；`zio compile fixture.zio` 与 `build.rs` 同名同源码同
@@ -122,7 +122,7 @@ VM 上运行。设备不读源码、不做宏展开、不用 `eval::eval_in_cont
 
 **QEMU 结果（如实记录，不虚报）**：2026-12-09 已用恢复的 ESP-IDF v5.5
 与 Espressif `qemu-system-riscv32` 重跑 fixture 版固件，命令与
-[`apps/esp32/README.md`](../../apps/esp32/README.md)「QEMU 手动流程」
+[`contribs/platforms/esp32/README.md`](../../contribs/platforms/esp32/README.md)「QEMU 手动流程」
 一致（`timeout 120 qemu-system-riscv32 -M esp32c3 -nographic
 -drive file=/tmp/zio-esp32-flash.bin,if=mtd,format=raw`；串口日志
 `/tmp/zio-esp-accept.fK21JE/qemu-serial.log`）。boot marker
@@ -153,6 +153,6 @@ abort/reboot，在 fixture 输出之前——**未通过**。原因不做超出�
 | browser | `just build-wasm`、`just test-wasm` | 产物版本身份一致 |
 | wasi | `cargo build -p zio-wasi --target wasm32-wasip1 --release` | 退出码 0 |
 | ESP32 编译门 | §4 命令 + `cargo tree` 判据 | rlib 产出且无 `stacker`/`std AtomicU64` |
-| ESP32 跨平台 fixture | `apps/esp32/acceptance.sh`（native + WASM；QEMU 步在 `IDF_PATH`/QEMU 就绪时自动跑） | 逐字节同一 wire；native/WASM stdout 精确匹配；QEMU 串口含 `ZIO-ESP32 boot`…`ok`（未就绪时明确 SKIPPED，不虚报） |
-| 验收工程（发行树） | `cargo test -p zio-lang --test acceptance_projects`（debug 装配，见 [current.md §8 R7](current.md#8-已知风险登记)） | 必达为 cli-tool（及 C SDK demo）；service/interop 是声明项，宣称对应能力时才计入；release 装配尚待补 |
-| 嵌入 SDK 发行 | `tools/package.sh c-embed -o DIR` + 打包树上的 `cc` demo | `include/zio.h` + `lib/libzio_embed.a` + manifest 齐全，demo 全项 PASS；随核心 `v*` 发行附带为独立目标归档前只算本地装配（不新增标签族） |
+| ESP32 跨平台 fixture | `contribs/platforms/esp32/acceptance.sh`（native + WASM；QEMU 步在 `IDF_PATH`/QEMU 就绪时自动跑） | 逐字节同一 wire；native/WASM stdout 精确匹配；QEMU 串口含 `ZIO-ESP32 boot`…`ok`（未就绪时明确 SKIPPED，不虚报） |
+| 验收工程（发行树） | `cargo test -p zio-lang --test acceptance_projects`（release 装配，源码见 [current.md §8 R7](current.md#8-已知风险登记)） | 必达为 cli-tool（及 C SDK demo）；service/interop 是声明项，宣称对应能力时才计入；候选归档实跑记录见 [current.md §9](current.md#9-验收与基准) |
+| 嵌入 SDK 发行 | `tools/package.sh c-embed -o DIR` + 打包树上的 `cc` demo | `include/zio.h` + `lib/libzio_embed.a` + manifest 齐全，demo 全项 PASS；随核心 `v*` 发行附带为独立目标归档前只算本地装配（不新增标签族）。发行口径见 [current.md §8 R3](current.md#8-已知风险登记) |

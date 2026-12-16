@@ -56,20 +56,20 @@ REPL 与页面代码块共享语义：表达式求值返回值，=println= 系�
 
 * 查函数
 
-全部符号可查询——这也是页面上[[/reference/functions/][函数地图]]的数据来源：=describe-symbol= 返回稳定的文档元数据；=(doc 'map)= 则打印完整的手册条目。
+在 REPL 里输入 =(help 'map)=，就能看到 =map= 的说明。​=help= 打印说明后返回 =nil=。程序要读取文档字符串时用 =documentation=，要查询符号的结构化信息时用 =describe-symbol=。这些信息也是[[/reference/functions/][函数地图]]的数据来源。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (def info (describe-symbol 'map))
 (println (get info :name))
 (println (get info :status))
-(println (get info :params))
+(println (string? (documentation 'map)))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
 map
 :found
-["f" "coll"]
+true
 #+END_EXAMPLE
 
 * 下一步

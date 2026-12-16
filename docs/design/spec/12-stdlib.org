@@ -168,13 +168,10 @@
 *** R-LIB-10 文件 IO
 
 - 级别：必须
-- 正文：=(slurp path)= 读 UTF-8 文本，=(slurp-bytes path)= 读字节
-  （→ buffer），=(spit path s)= *覆盖*写文本，=(spit-bytes path buf)=
-  覆盖写字节——**追加写目前不存在**（spit 无 append 参数），目录遍历
-  目前不存在（无目录列举原语）。*目标合同*：主名是 =read-text=／
-  =read-bytes=／=write-text=／=write-bytes=，=slurp= 族保留为兼容别名，
-  见 [[12-stdlib.org][R-LIB-15]]；本段实现锚点对应切换前的拼写。
-  =(file-exists? path)= 返回布尔，不抛
+- 正文：本条描述核心裸名。=(slurp path)= 读 UTF-8 文本，=(slurp-bytes path)=
+  读字节（→ buffer），=(spit path s)= 与 =(spit-bytes path buf)= 覆盖写入。
+  =zio/io= 模块的主名、兼容名称、追加模式和目录操作见 R-LIB-15。
+  裸名 =(file-exists? path)= 返回布尔，不抛
   IO 错误。类型化 IO 信号（CapabilityDenied/ReadOnlyPath/QuotaExceeded，
   slurp 另含 EncodingError）按原错误类型透传；其余文件错误包装为
   =slurp error: …=／=spit error: …=。镜像资源 =(resource-slurp name)=
@@ -186,9 +183,9 @@
 - 验证用例：待补用例（spit 覆盖语义）
 - 相关决定：[[../adrs.org][ADR-046]]（I/O 路径规范）；Effect-First 目标协议见 R-LIB-15 与 [[../adrs.org::#adr-091][ADR-091]]
 
-*** R-LIB-15 Effect-First 文件与流 IO 协议（已裁决·待落地）
+*** R-LIB-15 Effect-First 文件与流 IO 协议
 
-- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-091][ADR-091]]）
+- 级别：必须（[[../adrs.org::#adr-091][ADR-091]]）
 - 正文：*三层正交 IO*：资源层以 ZOS =IOStream= 统一 =FileStream=、
   =TCPSocket=、=TLSSocket=、=PipeStream=、=ConsoleStream= 与纯 Zio 装饰流
   （=BufferedStream= / =UTF8Stream= / =LimitStream= / =MemoryStream=）；
@@ -215,10 +212,8 @@
   或提前退出子句），后台线程仅收发纯宿主数据与 =request_id=，由原 VM 线程独占裁决
   完成与取消（含迟到 =FSOpen= 立即关闭原生 =fd=），正常恢复走 Tier 2 与 =throw-to=。
   镜像只读资源（=resource-slurp= / =resource-list=）维持镜像数据面不变。
-- 适用：core（ADR-091 目标合同）
-- 实现锚点：待落地（langs/core/src/builtins/io.rs、langs/core/assets/std/io.zio、langs/core/src/vm/）
-- 合同测试：待补合同（effect_io_contract.rs）
-- 验证用例：待补用例
+- 适用：=zio/io= 与提供相应 I/O 操作的宿主，平台能力见 [[14-profiles.org][运行配置]]。
+- 验收与分平台证据见 [[../../plan/current.md][当前里程碑 §4]]。
 - 相关决定：[[../adrs.org::#adr-091][ADR-091]]；[[../adrs.org::#adr-088][ADR-088]]；[[../adrs.org::#adr-089][ADR-089]]
 
 *** R-LIB-11 load 与 read-string
