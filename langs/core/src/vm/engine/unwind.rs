@@ -66,50 +66,32 @@ pub(super) fn handle_loop_error<'a>(
         // matching the interpreted face's fallback filter.
         // Recomputed per iteration: `state.source_id` tracks
         // the frame the unwind is currently passing through.
-        let frame_source = state
-            .source_id
-            .filter(|id| !engine.source_map().is_stdlib(*id));
-        error = attach_instruction_span(
-            error,
-            &state.module,
-            state.fn_index,
-            error_pc,
-            frame_source,
-        );
-        // FIX-LIB-2 tail boundary: a stdlib frame entered by a
-        // tail call carries no source identity of its own, and
-        // the user frame the rebind replaced never reaches
-        // this walk — stamp the recorded call-site origin
-        // instead (see `RunState::tail_origin`).
-        if frame_source.is_none() && error.span_context().span.is_none() {
-            if let Some(origin) = state.tail_origin {
-                error = error.with_opt_span(Some(origin));
+        if !matches!(error, EvalError::ContinuationTransfer { .. }) {
+            let frame_source = state
+                .source_id
+                .filter(|id| !engine.source_map().is_stdlib(*id));
+            error = attach_instruction_span(
+                error,
+                &state.module,
+                state.fn_index,
+                error_pc,
+                frame_source,
+            );
+            // FIX-LIB-2 tail boundary: a stdlib frame entered by a
+            // tail call carries no source identity of its own, and
+            // the user frame the rebind replaced never reaches
+            // this walk — stamp the recorded call-site origin
+            // instead (see `RunState::tail_origin`).
+            if frame_source.is_none() && error.span_context().span.is_none() {
+                if let Some(origin) = state.tail_origin {
+                    error = error.with_opt_span(Some(origin));
+                }
             }
+            if episode.origin.is_none() {
+                episode.origin = Some(error.clone());
+            }
+            report_episode_error(&mut episode.reported, engine, &error);
         }
-        if episode.origin.is_none() {
-            // Legacy observer delivery through the common
-            // kernel (ADR-088): the bytecode face previously
-            // never reported `EventKind::Error` — only the AST
-            // face's `eval_inner` wrapper did (eval.rs). The
-            // walk episode is the one-kernel raise point: one
-            // unwind episode is one raise, reported ONCE. The
-            // kernel's own closed exclusion set
-            // (`is_language_catchable`) keeps control
-            // transfers, cancels, pauses and budgets out: they
-            // are not program failures riding the error
-            // channel (error.rs). An error a handler then
-            // catches has still been raised — the event
-            // stands, matching the interpreted face.
-            episode.origin = Some(error.clone());
-        }
-        // DiffReview D3: the report is DEFERRED — it fires at
-        // the first non-stdlib span the walk stamps (a raise
-        // inside compiled-stdlib frames previously reported
-        // span None because reporting preceded the FIX-LIB-2
-        // stamping) and otherwise at the episode's terminals
-        // (the `caught` break and the exhausted-calls
-        // return), with the best span the walk ended with.
-        report_episode_error(&mut episode.reported, engine, &error);
         // ADR-043 S2: a park is a FREEZE (ADR-032 shape) — no
         // condition dispatch, no cleanups, no wind thunks. The
         // fiber's whole resumable state rides in the error's
@@ -470,24 +452,13 @@ pub(super) fn handle_loop_error<'a>(
                     if let EvalError::ContinuationTransfer {
                         continuation,
                         value,
+                        pending,
                         ..
-                    } = &error
+                    } = error
                     {
-                        // Token equality is the whole test: each
-                        // outermost loop minted a fresh token at
-                        // entry (0.3 L6), so a matching token
-                        // means the capturing run is the one
-                        // executing right now; a stale token
-                        // means the capturing form's loop has
-                        // exited and the transfer is a typed
-                        // rejection below.
                         let owned =
                             continuation.run_token == state.dyn_frames.run_token.get();
                         if !owned {
-                            // P0-5 ②: effect continuations get
-                            // the dedicated Gate-3 category; a
-                            // whole call/cc continuation keeps
-                            // its established generic rejection.
                             if continuation.delimited {
                                 return Err(EvalError::EffectContinuationWrongRun {
                                     detail:
@@ -500,11 +471,6 @@ pub(super) fn handle_loop_error<'a>(
                                 "continuation escaped its run",
                             ));
                         }
-                        // P0-5 ②: the Gate-3 wrong-fiber half.
-                        // Captured in fiber A, invoked from fiber
-                        // B — or across the fiber/top-level edge
-                        // — refuses too, independently of the
-                        // escape exception (ownership is gate 3).
                         let here = crate::vm::scheduler::current_fiber();
                         if continuation.fiber != here {
                             let label = |fiber: Option<u64>| match fiber {
@@ -525,17 +491,7 @@ pub(super) fn handle_loop_error<'a>(
                             )));
                         }
                         if owned {
-                            // Multi-shot: the snapshot is cloned,
-                            // never consumed. The current frame's
-                            // depth charge is held until the run
-                            // ends (resume_depth).
-                            // Re-entry hooks: extents in the
-                            // captured chain that were neither
-                            // live here nor popped by this unwind
-                            // were left at the capture — their
-                            // `before` runs outermost-first as
-                            // the chain is reinstalled.
-                            let mut skip_before = episode.winds_popped.clone();
+                            let mut skip_before = std::mem::take(&mut episode.winds_popped);
                             for frame in state.dyn_frames.frames.borrow().iter() {
                                 if let DynFrame::Extent {
                                     payload: ExtentPayload::Hooks { .. },
@@ -546,81 +502,40 @@ pub(super) fn handle_loop_error<'a>(
                                     skip_before.push(*id);
                                 }
                             }
-                            if let EvalError::ContinuationTransfer {
-                                pending: Some(pending),
-                                ..
-                            } = &error
-                            {
+                            if let Some(pending) = pending {
                                 effect_pending_push();
-                                // The caller rest belongs to the
-                                // resumed slice's boundary prompt:
-                                // its body-end site consumes it. A
-                                // whole continuation (no boundary)
-                                // stays untagged — consumable
-                                // anywhere, the legacy behavior.
                                 let prompt = continuation
                                     .boundary_frame
                                     .as_ref()
                                     .and_then(|frame| frame_activation(frame));
                                 state.pending_resumes.push(PendingDelivery {
-                                    continuation: Some((**pending).clone()),
+                                    continuation: Some(pending),
                                     prompt,
                                     site: None,
                                     decline_token: None,
                                     exit_only: false,
                                 });
                             }
+                            let close_state = continuation.close_state.clone();
+                            let delivery = continuation.delivery.clone();
                             let (restored, current, guard) = resume_continuation(
                                 continuation,
-                                value,
+                                *value,
                                 engine,
                                 &state.dyn_frames,
                                 &skip_before,
                             )?;
-                            episode.winds_popped.clear();
-                            // Depth discipline (ADR-088 §3): the
-                            // acceptance guard below is the
-                            // restored activation's held charge.
-                            // A NEW transfer acceptance means the
-                            // previous restored activation was
-                            // unwound by the walk above — its
-                            // acceptance guard must drain with
-                            // it, or every perform/resume cycle
-                            // leaks one charge until the ceiling
-                            // (the depth-100000 regression).
                             state.resume_depth.pop();
                             state.resume_depth.push(guard);
                             state.calls = restored;
-                            // ADR-088 §3 discard: the COMMON
-                            // resume commit point — a live
-                            // branch (plain resume or
-                            // resume-with alike) takes over
-                            // the suspended activation's exit
-                            // obligations; a later discard
-                            // only blocks resumes.
-                            if let Some(close) = &continuation.close_state {
+                            if let Some(close) = &close_state {
                                 let s = close.get();
                                 close.set(SliceCloseState {
                                     closed: s.closed,
                                     owned: false,
                                 });
                             }
-                            // ADR-088 §3 resume-with: the
-                            // restored request frame (the
-                            // perform point) becomes the
-                            // thunk's CALLER — a normal VM
-                            // non-tail call in THIS loop, the
-                            // same shape the Outcome::Call arm
-                            // runs. The thunk runs inside the
-                            // restored domain with the exit and
-                            // call frames reachable (no S1
-                            // boundary); its Return pushes the
-                            // primary onto the restored stack
-                            // and leaves the zero/one/many
-                            // register for the resumed suffix.
-                            // The pending is consumed only when
-                            // the body completes.
-                            match continuation.delivery.clone() {
+                            match delivery {
                                 Some(ResumeDelivery::Thunk(thunk)) => {
                                     // (ownership transfer moved to
                                     // the common commit point above)
@@ -727,8 +642,7 @@ pub(super) fn handle_loop_error<'a>(
                                     state.error_envs = Vec::new();
                                     state.source_id = next_source;
                                     state.pc = 0;
-                                    caught = true;
-                                    break;
+                                    return Ok(());
                                 }
                                 Some(ResumeDelivery::Throw(thrown_value)) => {
                                     // ADR-088 §3 throw-to: the thrown
@@ -752,13 +666,13 @@ pub(super) fn handle_loop_error<'a>(
                                     // here (no hand-built callee
                                     // frames, no second depth
                                     // charge).
-                                    state.module = current.module.clone();
+                                    state.module = current.module;
                                     state.fn_index = current.fn_index;
-                                    state.locals = current.locals.clone();
-                                    state.env = current.env.clone();
-                                    state.stack = current.stack.clone();
+                                    state.locals = current.locals;
+                                    state.env = current.env;
+                                    state.stack = current.stack;
                                     state.stack.pop();
-                                    state.error_envs = current.error_envs.clone();
+                                    state.error_envs = current.error_envs;
                                     state.source_id = current.source_id;
                                     state.pc = current.pc;
 
@@ -802,20 +716,18 @@ pub(super) fn handle_loop_error<'a>(
                                             );
                                         }
                                     }
-                                    caught = true;
-                                    break;
+                                    return Ok(());
                                 }
                                 None => {
-                                    state.module = current.module.clone();
+                                    state.module = current.module;
                                     state.fn_index = current.fn_index;
-                                    state.locals = current.locals.clone();
-                                    state.env = current.env.clone();
-                                    state.stack = current.stack.clone();
-                                    state.error_envs = current.error_envs.clone();
+                                    state.locals = current.locals;
+                                    state.env = current.env;
+                                    state.stack = current.stack;
+                                    state.error_envs = current.error_envs;
                                     state.source_id = current.source_id;
                                     state.pc = current.pc;
-                                    caught = true;
-                                    break;
+                                    return Ok(());
                                 }
                             }
                         }
@@ -840,11 +752,19 @@ pub(super) fn handle_loop_error<'a>(
                     state.module = m;
                 }
                 state.fn_index = frame.fn_index;
-                state.locals = frame.locals;
+                let mut old_locals = std::mem::replace(&mut state.locals, frame.locals);
+                if state.locals_pool.len() < 64 {
+                    old_locals.clear();
+                    state.locals_pool.push(old_locals);
+                }
                 if let Some(e) = frame.env {
                     state.env = e;
                 }
-                state.stack = frame.stack;
+                let mut old_stack = std::mem::replace(&mut state.stack, frame.stack);
+                if state.stack_pool.len() < 64 {
+                    old_stack.clear();
+                    state.stack_pool.push(old_stack);
+                }
                 state.error_envs = frame.error_envs;
                 state.source_id = frame.source_id;
                 state.pc = frame.pc;
@@ -938,6 +858,7 @@ pub(super) fn handle_loop_error<'a>(
                     env: catch_env,
                     error_depth,
                 } => {
+                    report_episode_error(&mut episode.reported, engine, &error);
                     state.stack.truncate(stack_len);
                     state.error_envs.truncate(error_depth);
                     state.error_envs.push(catch_env.clone());
@@ -945,14 +866,6 @@ pub(super) fn handle_loop_error<'a>(
                     state
                         .env
                         .set("*error*".into(), Value::String(error.to_string()));
-                    // The binding depends on the entry kind: a
-                    // category clause binds the error object exactly
-                    // like the Rust special form (zos_forms.rs
-                    // error_object, a map {:type <category>
-                    // :message <rendered>}); a class clause binds
-                    // the projected condition INSTANCE itself
-                    // (eq?-identical with an explicit `(error
-                    // inst)`, `slot-value` reads :message/:span/:data).
                     if let Some(name) = binding {
                         let bound = match instance {
                             Some(instance) => instance,
@@ -967,10 +880,6 @@ pub(super) fn handle_loop_error<'a>(
             }
         }
         if caught {
-            // Terminal fallback: the episode ends here with
-            // the best span the walk stamped (see the D3 note
-            // at the deferred wake site above).
-            report_episode_error(&mut episode.reported, engine, &error);
             *state.dyn_frames.dispatched.borrow_mut() = None;
             break;
         }
@@ -1036,82 +945,58 @@ pub(super) fn compose_relative_chain(
     base: &[DynFrame],
 ) -> Vec<DynFrame> {
     let activation = frame_activation(boundary);
-    let mut composed: Vec<DynFrame> =
-        Vec::with_capacity(base.len() + continuation.dyn_frames.len() + 1);
-    // The resume call point's chain is CALLER-owned: its frames carry the
-    // caller's owner coordinates and its extents belong to the caller's
-    // activation. They ride along (ADR-088 §4.1: the resumed branch sees
-    // the caller's evidence root) but every owner-depth pairing in the
-    // resumed activation must skip them.
-    let mut root: Vec<DynFrame> = base.to_vec();
-    for frame in root.iter_mut() {
-        if let DynFrame::EffectHandler { grafted, .. } = frame {
+    let seed_fork = continuation.seed_fork.as_ref();
+    let mark_grafted = |frame: &DynFrame| {
+        let mut f = frame.clone();
+        if let DynFrame::EffectHandler { grafted, .. } = &mut f {
             *grafted = true;
         }
-    }
-    let seed_fork = continuation.seed_fork.as_ref();
+        f
+    };
     match (
         activation,
-        root.iter().position(|f| frame_activation(f) == activation),
+        base.iter().position(|f| frame_activation(f) == activation),
     ) {
         (Some(_), Some(pos)) => {
-            // The Prompt is live at the resume call point: its interior
-            // evidence is already live in the root. Re-mount the CAPTURED
-            // boundary there (the captured copy keeps the resumed
-            // activation's own owner/body_depth coordinates) and re-arm
-            // its dispatch; a shallow unload stands (its clauses stay
-            // cleared and `shallow_hit` keeps the completion on the
-            // identity adapter).
-            composed.extend_from_slice(&root[..pos]);
+            let mut composed: Vec<DynFrame> = Vec::with_capacity(base.len());
+            composed.extend(base[..pos].iter().map(mark_grafted));
             let mut armed = boundary.clone();
             if let DynFrame::EffectHandler { active, .. } = &mut armed {
                 *active = true;
             }
-            // ADR-088 §1.1: the state view of the resumed branch.
             match seed_fork {
-                // An extracted `#'resume` handle ALWAYS forks its own
-                // frozen seed — even called while the prompt is live —
-                // so repeated calls fork independently of each other
-                // and of the live activation.
                 Some(seed) => apply_seed_fork(&mut armed, seed),
                 None => {
-                    // The raw clause-local resume forks the LIVE frame's
-                    // current slots at the call point — but only when the
-                    // live frame is INACTIVE (a clause is executing). An
-                    // active live frame means a raw handle was invoked
-                    // from inside a re-mounted branch; the fork source is
-                    // then the captured boundary's own states.
                     let live_active =
-                        matches!(&root[pos], DynFrame::EffectHandler { active: true, .. });
-                    let source = if live_active { boundary } else { &root[pos] };
+                        matches!(&base[pos], DynFrame::EffectHandler { active: true, .. });
+                    let source = if live_active { boundary } else { &base[pos] };
                     if let Some(forked) = fork_state_frame(&armed, source) {
                         armed = forked;
                     }
                 }
             }
             composed.push(armed);
-            composed.extend_from_slice(&root[pos + 1..]);
+            composed.extend(base[pos + 1..].iter().map(mark_grafted));
+            composed
         }
         _ => {
-            // The Prompt was left: re-mount the captured boundary above
-            // the root, then rebuild the captured interior increment. An
-            // extracted handle forks its frozen seed here too — the seed
-            // is the only state view left once the prompt extent ended.
-            composed.extend_from_slice(&root);
-            let mut remounted = boundary.clone();
-            if let Some(seed) = seed_fork {
-                apply_seed_fork(&mut remounted, seed);
-            }
-            composed.push(remounted);
             let start = continuation
                 .dyn_frames
                 .iter()
                 .position(|f| frame_activation(f) == activation)
                 .map_or(continuation.dyn_frames.len(), |p| p + 1);
-            composed.extend_from_slice(&continuation.dyn_frames[start..]);
+            let tail = &continuation.dyn_frames[start..];
+            let mut composed: Vec<DynFrame> = Vec::with_capacity(base.len() + 1 + tail.len());
+            composed.extend(base.iter().map(mark_grafted));
+            let mut remounted = boundary.clone();
+            if let Some(seed) = seed_fork {
+                apply_seed_fork(&mut remounted, seed);
+            }
+            composed.push(remounted);
+            composed.extend_from_slice(tail);
+            composed
         }
     }
-    composed
 }
 
 /// ADR-088 §1.1: remount `boundary`'s state view from an extracted
@@ -1232,8 +1117,8 @@ pub(super) fn fork_state_frame(boundary: &DynFrame, source: &DynFrame) -> Option
 /// pushed and the pc at the resume point. The snapshot itself is left
 /// intact for further invocations.
 pub(super) fn resume_continuation<'a>(
-    continuation: &Continuation,
-    value: &Value,
+    continuation: Rc<Continuation>,
+    value: Value,
     engine: &'a dyn EvalEngine,
     dyn_frames: &VmDynamicState,
     skip_before: &[u64],
@@ -1245,150 +1130,142 @@ pub(super) fn resume_continuation<'a>(
     ),
     EvalError,
 > {
-    let composed;
-    let chain = match (
+    let composed_owned: Option<Vec<DynFrame>> = match (
         continuation.boundary_frame.as_ref(),
         continuation.resume_dyn_base.as_ref(),
     ) {
-        (Some(boundary), Some(base)) => {
-            composed = compose_relative_chain(continuation, boundary, base);
-            composed.as_slice()
-        }
-        _ => {
-            // Whole-chain snapshots include the caller-owned prefix that
-            // the unwind kept live. Reinstall only this activation's suffix.
+        (Some(boundary), Some(base)) => Some(compose_relative_chain(&continuation, boundary, base)),
+        _ => None,
+    };
+    let has_extents = match &composed_owned {
+        Some(v) => v.iter().any(|f| matches!(f, DynFrame::Extent { .. })),
+        None => {
             let inherited = dyn_frames.frames.borrow().len();
-            &continuation.dyn_frames[inherited.min(continuation.dyn_frames.len())..]
+            continuation.dyn_frames[inherited.min(continuation.dyn_frames.len())..]
+                .iter()
+                .any(|f| matches!(f, DynFrame::Extent { .. }))
         }
     };
-    for frame in chain {
-        match frame {
-            DynFrame::Extent {
-                payload: ExtentPayload::Hooks { before, policy, .. },
-                id,
-                ..
-            } => {
-                // NOTE: no release-token refusal here. Every transfer
-                // that carries a USER-held continuation was already
-                // refused at its invoke gate (call_value, the compiled
-                // call face, call/apply — typed and catchable, before
-                // the transfer starts). The transfers that REACH this
-                // boundary without a gate are the internally captured
-                // pendings (a clause's caller rest, a handle exit): any
-                // `:deny` extent in their captured chain was live at the
-                // capture site, and when the resumed body exited it
-                // through its own EndDynamicWind the copy here is simply
-                // stale — refusing the delivery of the caller's own rest
-                // would escape through the run loop's `?` past every
-                // catchable handler. The reinstated frame keeps the
-                // shared release token: a later real exit skips its
-                // hook, and any genuine re-entry still hits the gate's
-                // typed refusal.
-                // Only the `:each-exit` cell replays the entry hook on a
-                // genuine re-entry; the `:once` cells never re-establish
-                // the resource. The legacy cell (no policy) replays as
-                // WP-06 slice 2 defined.
-                let replay = policy.as_ref().is_none_or(|p| p.replays_entry());
-                if replay
-                    && !skip_before.contains(id)
-                    // A policy extent's absent entry hook is `nil` and
-                    // replays nothing; the legacy cell's `before` is
-                    // always a real thunk (its open instruction calls it).
-                    && (*before != Value::Nil)
-                {
-                    call_value(before.clone(), Vec::new(), engine)?;
-                }
+    if !has_extents {
+        let mut live = dyn_frames.frames.borrow_mut();
+        match composed_owned {
+            Some(v) => live.extend(v),
+            None => {
+                let inherited = live.len();
+                let start = inherited.min(continuation.dyn_frames.len());
+                live.extend_from_slice(&continuation.dyn_frames[start..]);
             }
-            DynFrame::Extent {
-                payload:
-                    ExtentPayload::Cleanups {
-                        cleanup_fns,
-                        release,
-                    },
-                owner,
-                ..
-            } => {
-                // ADR-063 clause 3: unwind-protect is one-shot. A cleanup
-                // that already executed (its shared release token is
-                // consumed — marked on the live frame, an earlier escape,
-                // or an earlier re-entry) is reinstated discharged — a
-                // later unwind or normal exit pops it without re-running.
-                // A cleanup the reentry path BYPASSED is compensated at
-                // the reentry boundary, exactly once.
-                // The claim is ATOMIC and precedes the hook: a re-entrant
-                // hook inside the compensation can never re-open this
-                // cleanup (the shared `consume_once` protocol).
-                if release.consume_once() {
-                    let captured = continuation
-                        .frames
-                        .get(*owner)
-                        .unwrap_or(&continuation.current);
-                    let mut locals = captured.locals.clone();
-                    let failure = run_cleanup_fns(
-                        &captured.module,
-                        cleanup_fns,
-                        &mut locals,
-                        &captured.env,
-                        engine,
-                    );
-                    if let Some(e) = failure {
-                        return Err(e);
+        }
+    } else {
+        let frames_to_install: Vec<DynFrame> = match composed_owned {
+            Some(v) => v,
+            None => {
+                let inherited = dyn_frames.frames.borrow().len();
+                continuation.dyn_frames[inherited.min(continuation.dyn_frames.len())..].to_vec()
+            }
+        };
+        for frame in frames_to_install {
+            match &frame {
+                DynFrame::Extent {
+                    payload: ExtentPayload::Hooks { before, policy, .. },
+                    id,
+                    ..
+                } => {
+                    let replay = policy.as_ref().is_none_or(|p| p.replays_entry());
+                    if replay && !skip_before.contains(id) && (*before != Value::Nil) {
+                        call_value(before.clone(), Vec::new(), engine)?;
                     }
                 }
-                // The reinstated copy shares the SAME release token — its
-                // discharge state travels with it, no per-copy flag.
-                dyn_frames.frames.borrow_mut().push(frame.clone());
-                continue;
+                DynFrame::Extent {
+                    payload:
+                        ExtentPayload::Cleanups {
+                            cleanup_fns,
+                            release,
+                        },
+                    owner,
+                    ..
+                } => {
+                    if release.consume_once() {
+                        let captured = continuation
+                            .frames
+                            .get(*owner)
+                            .unwrap_or(&continuation.current);
+                        let mut locals = captured.locals.clone();
+                        let failure = run_cleanup_fns(
+                            &captured.module,
+                            cleanup_fns,
+                            &mut locals,
+                            &captured.env,
+                            engine,
+                        );
+                        if let Some(e) = failure {
+                            return Err(e);
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            dyn_frames.frames.borrow_mut().push(frame);
         }
-        dyn_frames.frames.borrow_mut().push(frame.clone());
     }
     *dyn_frames.dispatched.borrow_mut() = None;
-    let mut restored: Vec<CallFrame<'a>> = Vec::with_capacity(continuation.frames.len());
-    // Snapshot order, no reversal: bottom-first in, bottom-first out — the
-    // immediate caller stays the LAST element so each replayed Return pops
-    // its own caller. The former `.rev()` inverted multi-frame resumes and
-    // mis-paired end-dynamic-wind's owner-depth checks (0.3 L6 tracer
-    // evidence; single-frame snapshots masked it).
-    for captured in continuation.frames.iter() {
-        let guard = engine.observation().enter_depth().map_err(|()| {
-            EvalError::stack_depth_exhausted(
-                engine.observation().depth_reached(),
-                engine.observation().depth_ceiling(),
-            )
-        })?;
-        restored.push(CallFrame {
-            module: Some(captured.module.clone()),
-            fn_index: captured.fn_index,
-            locals: captured.locals.clone(),
-            env: Some(captured.env.clone()),
-            stack: captured.stack.clone(),
-            error_envs: captured.error_envs.clone(),
-            source_id: captured.source_id,
-            pc: captured.pc,
-            call_pc: captured.call_pc,
-            decline_token: captured.decline_token,
-            _depth: guard,
-        });
-    }
-    let mut current = continuation.current.clone();
-    current.stack.push(value.clone());
-    // ADR-073: first-class re-entry restores the carried register state —
-    // multiple-value contexts take the full delivery, single-value
-    // positions take the primary (ADR-066). Mirror-boundary captures
-    // (pause/restore, effect resumes) carry None and keep the ADR-050
-    // single-value contract.
     match continuation.values.as_ref() {
-        // ADR-088 §3: an EMPTY carried sequence is a real zero-values
-        // delivery — set the register so the request point's mv context
-        // observes zero values, distinct from one nil (None → clear →
-        // primary fallback). Mirror-boundary captures (pause/restore,
-        // plain effect slices) carry None and keep the ADR-050
-        // single-value contract.
         Some(values) => crate::mvalues::set((**values).clone()),
         None => crate::mvalues::clear(),
     }
+    let (restored, mut current) = match Rc::try_unwrap(continuation) {
+        Ok(owned) => {
+            let mut restored: Vec<CallFrame<'a>> = Vec::with_capacity(owned.frames.len());
+            for captured in owned.frames {
+                let guard = engine.observation().enter_depth().map_err(|()| {
+                    EvalError::stack_depth_exhausted(
+                        engine.observation().depth_reached(),
+                        engine.observation().depth_ceiling(),
+                    )
+                })?;
+                restored.push(CallFrame {
+                    module: Some(captured.module),
+                    fn_index: captured.fn_index,
+                    locals: captured.locals,
+                    env: Some(captured.env),
+                    stack: captured.stack,
+                    error_envs: captured.error_envs,
+                    source_id: captured.source_id,
+                    pc: captured.pc,
+                    call_pc: captured.call_pc,
+                    decline_token: captured.decline_token,
+                    _depth: guard,
+                });
+            }
+            (restored, owned.current)
+        }
+        Err(shared) => {
+            let mut restored: Vec<CallFrame<'a>> = Vec::with_capacity(shared.frames.len());
+            for captured in shared.frames.iter() {
+                let guard = engine.observation().enter_depth().map_err(|()| {
+                    EvalError::stack_depth_exhausted(
+                        engine.observation().depth_reached(),
+                        engine.observation().depth_ceiling(),
+                    )
+                })?;
+                restored.push(CallFrame {
+                    module: Some(captured.module.clone()),
+                    fn_index: captured.fn_index,
+                    locals: captured.locals.clone(),
+                    env: Some(captured.env.clone()),
+                    stack: captured.stack.clone(),
+                    error_envs: captured.error_envs.clone(),
+                    source_id: captured.source_id,
+                    pc: captured.pc,
+                    call_pc: captured.call_pc,
+                    decline_token: captured.decline_token,
+                    _depth: guard,
+                });
+            }
+            (restored, shared.current.clone())
+        }
+    };
+    current.stack.push(value);
     let guard = engine.observation().enter_depth().map_err(|()| {
         EvalError::stack_depth_exhausted(
             engine.observation().depth_reached(),

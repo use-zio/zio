@@ -72,7 +72,7 @@ pub(crate) enum DynFrame {
         /// op → clause closure, plus the ADR-088 §1 `&once` flag: a
         /// once clause's slice continuation carries a shared consumption
         /// gate (first successful resume wins, later ones refuse).
-        clauses: Vec<(Value, Value, bool)>,
+        clauses: Rc<Vec<(Value, Value, bool)>>,
         /// False while this handler's own clause is running. A clause is
         /// dynamically outside the handler it handles, while its saved
         /// continuation retains the active handler snapshot.
@@ -152,7 +152,7 @@ pub(crate) enum DynFrame {
         /// never changes: the holder stays suspended at the same pc with
         /// the same stack for the whole body extent. `None` until the
         /// first perform stores it.
-        exit: Option<Box<Continuation>>,
+        exit: Option<Rc<Continuation>>,
     },
     /// ADR-089 决定 2: one compiled `(with-layers …)` / `(without-layers …)`
     /// increment. The frame CARRIES the actual `LayerFrame` payload, so a
@@ -255,7 +255,7 @@ pub(super) struct PendingDelivery {
     /// resume path needs no exit, so the dispatch parks; a decline or the
     /// body-end delivery into a `None` reports the typed ADR-043 S1
     /// boundary instead of transferring.
-    pub(super) continuation: Option<Continuation>,
+    pub(super) continuation: Option<Rc<Continuation>>,
     /// The owning prompt's activation (`None` = a whole-continuation
     /// caller rest, consumable anywhere).
     pub(super) prompt: Option<u64>,
@@ -320,7 +320,7 @@ pub(super) fn grafted_exit(
     state: &RunState<'_>,
     handler_idx: usize,
     body_depth: usize,
-) -> Option<Continuation> {
+) -> Option<Rc<Continuation>> {
     let holder = body_depth.checked_sub(1)?;
     let rest = state
         .pending_resumes
@@ -328,8 +328,7 @@ pub(super) fn grafted_exit(
         .rev()
         .filter(|pending| pending.site.is_none() && pending.decline_token.is_none())
         .filter_map(|pending| pending.continuation.as_ref())
-        .find(|continuation| continuation.frames.len() > holder)?
-        .clone();
+        .find(|continuation| continuation.frames.len() > holder)?;
     let dyn_frames = state
         .dyn_frames
         .frames
@@ -338,7 +337,7 @@ pub(super) fn grafted_exit(
         .take(handler_idx + 1)
         .cloned()
         .collect();
-    Some(Continuation {
+    Some(Rc::new(Continuation {
         run_token: state.dyn_frames.run_token.get(),
         once_gate: None,
         fiber: crate::vm::scheduler::current_fiber(),
@@ -354,7 +353,7 @@ pub(super) fn grafted_exit(
         delivery: None,
         close_state: None,
         seed_fork: None,
-    })
+    }))
 }
 
 /// ADR-088 §5.1 one-shot discharge token for a logical extent. The
@@ -485,7 +484,7 @@ unsafe impl crate::gc::Trace for DynFrame {
                 derived,
                 ..
             } => {
-                for (op, clause, _) in clauses {
+                for (op, clause, _) in clauses.iter() {
                     // P1-8 ②: the clause key is a Value (the effect op);
                     // visiting both halves keeps the trace honest for any
                     // future op representation with GC edges.

@@ -198,7 +198,7 @@ pub(super) fn dispatch_perform<'a>(
                 ..
             }) = frames.get_mut(selection.handler_idx)
             {
-                clauses.clear();
+                Rc::make_mut(clauses).clear();
                 *else_clause = None;
                 *shallow_hit = true;
             }
@@ -503,46 +503,23 @@ pub(super) fn dispatch_perform<'a>(
     // later perform of the same instance: a perform inside a
     // reinstated slice has no holder frame in `calls`, but the
     // exit never changes for the body extent.
-    let stored_exit: Option<Continuation> = {
+    let (has_stored_exit, matched_grafted) = {
         let frames = state.dyn_frames.frames.borrow();
-        frames.get(handler_idx).and_then(|f| match f {
-            DynFrame::EffectHandler { exit, .. } => exit.as_ref().map(|e| (**e).clone()),
-            _ => None,
-        })
+        match frames.get(handler_idx) {
+            Some(DynFrame::EffectHandler { exit, grafted, .. }) => (exit.is_some(), *grafted),
+            _ => (false, false),
+        }
     };
-    // ADR-088 §4.1: a Prompt grafted from a resume call point's evidence
-    // root keeps its holder in the RESUME CALLER's chain, not in this
-    // activation, so `state.calls` cannot reach the holder frame. The
-    // innermost resume caller rest still parked DID capture that chain:
-    // its frame at the prompt's owner depth sits suspended at the
-    // `[:end-effect-handler]` that closes this very prompt. Truncate the
-    // rest there and the clause's Return completes the handle form the
-    // same way a non-grafted exit does — a decline abandons the body and
-    // skips `&result` instead of flowing back as the perform's value.
-    // A non-grafted prompt with an unreachable holder stays the S1 typed
-    // boundary (wind before/after thunk, native callback).
-    let matched_grafted: bool = matches!(
-        state.dyn_frames.frames.borrow().get(handler_idx),
-        Some(DynFrame::EffectHandler { grafted: true, .. })
-    );
-    // ADR-088 §5.1: an exit hook's own callee (a generic function's
-    // method body, a host callback) runs in a nested loop whose `calls`
-    // cannot reach the holder frame. The RESUME path needs no exit — the
-    // slice is captured in the nested loop and the clause's resume
-    // continues it there — so the dispatch parks a DEFERRED exit: a
-    // decline or a body-end delivery into it reports the S1 boundary at
-    // that point instead of transferring (see `PendingDelivery`).
     let mut deferred_exit = false;
-    let parked_exit: Option<Continuation> = if matched_grafted {
+    let parked_exit: Option<Rc<Continuation>> = if matched_grafted {
         grafted_exit(state, handler_idx, body_depth)
+    } else if has_stored_exit {
+        // One handle exit target per handler extent. Reperform from a
+        // resumed slice reuses the stored exit instead of pushing an
+        // identical clone on every tail iteration (S2-P4 O(1)) — the
+        // stored case parks nothing.
+        None
     } else {
-        match stored_exit {
-            // One handle exit target per handler extent. Reperform from a
-            // resumed slice reuses the stored exit instead of pushing an
-            // identical clone on every tail iteration (S2-P4 O(1)) — the
-            // stored case parks nothing.
-            Some(_) => None,
-            None => {
                 let holder = body_depth - 1;
                 let exit_dyn: Vec<DynFrame> = state
                     .dyn_frames
@@ -587,7 +564,7 @@ pub(super) fn dispatch_perform<'a>(
                     }
                 };
                 exit_current.map(|exit_current| {
-                    let exit = Continuation {
+                    let exit = Rc::new(Continuation {
                         run_token: state.dyn_frames.run_token.get(),
                         once_gate: None,
                         fiber: crate::vm::scheduler::current_fiber(),
@@ -603,7 +580,7 @@ pub(super) fn dispatch_perform<'a>(
                         delivery: None,
                         close_state: None,
                         seed_fork: None,
-                    };
+                    });
                     // Store BEFORE the slice capture, so the slice's dyn
                     // snapshot carries the exit for later reinstatements.
                     {
@@ -611,13 +588,11 @@ pub(super) fn dispatch_perform<'a>(
                         if let Some(DynFrame::EffectHandler { exit: slot, .. }) =
                             frames.get_mut(handler_idx)
                         {
-                            *slot = Some(Box::new(exit.clone()));
+                            *slot = Some(Rc::clone(&exit));
                         }
                     }
                     exit
                 })
-            }
-        }
     };
     // ADR-088 §2 (abortive clause delivery): a clause invoked from a
     // CALL face has no `[:deliver-pending]` after the call, so its
@@ -838,49 +813,59 @@ pub(super) fn dispatch_perform<'a>(
     // The clause's caller is the live frame as-is (pc already on
     // DeliverPending), so the loop pushes it untouched.
     let resume = Value::Continuation(Gc::new(slice));
-    let mut call_args = Vec::with_capacity(args.len() + 3);
-    call_args.push(resume);
-    if else_hit {
-        // ADR-088 §1: the original op and the ordinary argument list
-        // as two items — for a label the payload rides 原样.
-        call_args.push(op.clone());
-        call_args.push(Value::list(args.into_iter()));
-    } else if !crate::zos::class::is_lexical_effect_tag(&op)
-        && crate::zos::class::effect_instance_class(&op).is_some()
-    {
-        // ADR-088 §2: a REAL instance event (a class under the root)
-        // delivers the instance as the clause's sole argument (no
-        // payload, ever — resolve_perform_op refused extra arguments
-        // at the perform face). A make-effect lexical label falls
-        // through to the payload branch below, like a keyword id.
-        call_args.push(op.clone());
-    } else {
-        call_args.extend(args);
-    }
-    let arg_count = call_args.len();
-    let compiled = match &clause_fn {
-        Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
+    let compiled_func = match clause_fn {
+        Value::Function(f) if f.compiled.is_some() => Some(f),
         _ => None,
     };
-    if let Some((closure, callee_env)) = compiled {
-        let next_module = closure.module.clone();
-        let target = next_module
+    if let Some(func_gc) = compiled_func {
+        let closure = func_gc.compiled.as_ref().expect("checked compiled");
+        let target = closure
+            .module
             .functions
             .get(closure.fn_index)
             .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-        let next_source = next_module
-            .source
-            .as_ref()
-            .map(|source| source.bind(&next_module.name, engine))
-            .transpose()?;
-        let mut next_locals = Vec::new();
-        if let Err(error) = bind_locals_iter(
-            target,
-            &closure.captures,
-            call_args.into_iter(),
-            arg_count,
-            &mut next_locals,
-        ) {
+        let same_module = Arc::ptr_eq(&state.module, &closure.module);
+        let next_source = if same_module {
+            state.source_id
+        } else {
+            closure
+                .module
+                .source
+                .as_ref()
+                .map(|source| source.bind(&closure.module.name, engine))
+                .transpose()?
+        };
+        let mut next_locals = state.locals_pool.pop().unwrap_or_default();
+        let bind_res = if else_hit {
+            let arg_list = Value::list(args.into_iter());
+            bind_locals_iter(
+                target,
+                &closure.captures,
+                [resume, op, arg_list].into_iter(),
+                3,
+                &mut next_locals,
+            )
+        } else if !crate::zos::class::is_lexical_effect_tag(&op)
+            && crate::zos::class::effect_instance_class(&op).is_some()
+        {
+            bind_locals_iter(
+                target,
+                &closure.captures,
+                [resume, op].into_iter(),
+                2,
+                &mut next_locals,
+            )
+        } else {
+            let arg_count = args.len() + 1;
+            bind_locals_iter(
+                target,
+                &closure.captures,
+                std::iter::once(resume).chain(args),
+                arg_count,
+                &mut next_locals,
+            )
+        };
+        if let Err(error) = bind_res {
             // P1-6 ①: `%effect-kN` is an internal required slot, not a
             // user parameter. The call frame needs it at slot 0, but its
             // arity diagnostics must expose only the user's payload count.
@@ -926,11 +911,20 @@ pub(super) fn dispatch_perform<'a>(
                 ));
             }
         };
+        let same_env = crate::gc::ptr_eq(&state.env, &func_gc.env);
         return Ok(Outcome::Call {
-            module: Some(next_module),
+            module: if same_module {
+                None
+            } else {
+                Some(Arc::clone(&closure.module))
+            },
             fn_index: closure.fn_index,
             locals: next_locals,
-            env: Some(callee_env),
+            env: if same_env {
+                None
+            } else {
+                Some(func_gc.env.clone())
+            },
             source_id: next_source,
             depth: depth_guard,
             decline_token,

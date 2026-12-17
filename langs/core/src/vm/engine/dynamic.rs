@@ -335,7 +335,7 @@ pub(super) fn exec_dynamic<'a>(
                     "set-effect-handler-once outside its scope",
                 ));
             };
-            let Some(clause) = clauses.get_mut(*index) else {
+            let Some(clause) = Rc::make_mut(clauses).get_mut(*index) else {
                 return Err(EvalError::custom(format!(
                     "set-effect-handler-once: clause index {index} out of range"
                 )));
@@ -527,69 +527,45 @@ pub(super) fn exec_dynamic<'a>(
             );
         }
         Instruction::DeliverPending => {
-            // ADR-043 S1: a delivery site. With a parked target:
-            // transfer the stack top into it — site 1 hands a clause
-            // value to the handle exit parked by THAT dispatch, site 2
-            // hands a resumed slice's body value to the resume caller /
-            // owning prompt. Empty pending = the no-perform normal path:
-            // a no-op, the value stays for the following Return /
-            // EndEffectHandler.
-            //
-            // ADR-088 §4.1 pending ownership. A site 1
-            // `[:deliver-pending]` is the one emitted immediately after a
-            // `[:perform]`: the clause's Return there must hand its value
-            // to the exit parked by THAT dispatch — even when an inner,
-            // now-deactivated prompt still sits in the chain (a
-            // depth-derived "site prompt" picks the inner one and sends
-            // the value down the wrong handler's close). The exit carries
-            // the exact site (module address, fn index, pc) and the
-            // selected prompt's activation, so a recursive re-entry at
-            // the same bytecode site cannot consume a different
-            // activation's exit. The site is searched THROUGH the stack,
-            // innermost last-parked first: a grafted prompt's exit can
-            // sit below the caller rest its own clause resumed through.
-            //
-            // A body end (site 2) keeps the activation/body-depth rule:
-            // a resumed body that skips site 1 must still let its OWNING
-            // prompt take the pending off the LIFO top. An untagged
-            // pending stays consumable anywhere (legacy whole-
-            // continuation behavior). `exit_only` entries answer a clause
-            // Return only and are stepped over here — the resumed body's
-            // normal completion belongs to the caller rest above them.
-            let current_site = DeliverySite {
-                module: Arc::as_ptr(&state.module) as usize,
-                fn_index: state.fn_index,
-                pc: state.fault_pc,
-            };
-            let is_site1 = state.fault_pc > 0
-                && matches!(
-                    state
-                        .module
-                        .functions
-                        .get(state.fn_index)
-                        .and_then(|function| function.code.get(state.fault_pc - 1)),
-                    Some(Instruction::Perform(_))
-                );
-            let selected = if is_site1 {
-                state
-                    .pending_resumes
-                    .iter()
-                    .rposition(|pending| pending.site == Some(current_site))
-            } else {
-                state
-                    .pending_resumes
-                    .iter()
-                    .rposition(|pending| !pending.exit_only)
-                    .filter(|index| pending_owned_by_prompt(&state, &state.pending_resumes[*index]))
-            };
-            if let Some(index) = selected {
-                effect_pending_pop();
-                let pending = state.pending_resumes.remove(index);
-                let value = pop_stack(&mut state.stack)?;
-                let Some(continuation) = pending.continuation else {
-                    return Err(s1_handle_exit_refusal());
+            // Fast path: empty pending_resumes is a no-op (no-perform normal path).
+            if !state.pending_resumes.is_empty() {
+                let current_site = DeliverySite {
+                    module: Arc::as_ptr(&state.module) as usize,
+                    fn_index: state.fn_index,
+                    pc: state.fault_pc,
                 };
-                return Err(EvalError::continuation_transfer(continuation, value));
+                let is_site1 = state.fault_pc > 0
+                    && matches!(
+                        state
+                            .module
+                            .functions
+                            .get(state.fn_index)
+                            .and_then(|function| function.code.get(state.fault_pc - 1)),
+                        Some(Instruction::Perform(_))
+                    );
+                let selected = if is_site1 {
+                    state
+                        .pending_resumes
+                        .iter()
+                        .rposition(|pending| pending.site == Some(current_site))
+                } else {
+                    state
+                        .pending_resumes
+                        .iter()
+                        .rposition(|pending| !pending.exit_only)
+                        .filter(|index| {
+                            pending_owned_by_prompt(&state, &state.pending_resumes[*index])
+                        })
+                };
+                if let Some(index) = selected {
+                    effect_pending_pop();
+                    let pending = state.pending_resumes.remove(index);
+                    let value = pop_stack(&mut state.stack)?;
+                    let Some(continuation) = pending.continuation else {
+                        return Err(s1_handle_exit_refusal());
+                    };
+                    return Err(EvalError::continuation_transfer(continuation, value));
+                }
             }
         }
         Instruction::Values(n) => {
@@ -768,13 +744,13 @@ pub(super) fn exec_dynamic<'a>(
                 }) if continuation.delimited => {
                     // ADR-088 §4.1: stamp the resume call point's current
                     // evidence root (see dispatch_call_invoke).
-                    (*continuation).resume_dyn_base =
+                    Rc::make_mut(&mut continuation).resume_dyn_base =
                         Some(state.dyn_frames.frames.borrow().clone());
                     let pending = continuation_pending_target(state);
                     return Err(EvalError::ContinuationTransfer {
                         continuation,
                         value,
-                        pending: Some(Box::new(pending)),
+                        pending: Some(Rc::new(pending)),
                         span,
                     });
                 }
@@ -1240,7 +1216,7 @@ pub(super) fn open_effect_prompt(
         .frames
         .borrow_mut()
         .push(DynFrame::EffectHandler {
-            clauses,
+            clauses: Rc::new(clauses),
             active: true,
             return_clause: None,
             else_clause: None,

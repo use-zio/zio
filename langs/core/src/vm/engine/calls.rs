@@ -188,22 +188,22 @@ pub(super) fn dispatch_value<'a>(
                     // installed between the perform and this resume (and
                     // Prompt-exterior frames) stay visible in the resumed
                     // branch.
-                    (*continuation).resume_dyn_base =
+                    Rc::make_mut(&mut continuation).resume_dyn_base =
                         Some(state.dyn_frames.frames.borrow().clone());
                     if tail
                         && tail_resume_has_local_handler(state)
-                        && tail_elision_sound(state, &*continuation)
+                        && tail_elision_sound(state, &continuation)
                     {
                         // A tail invocation whose handler body is in this
                         // frame chain has no caller rest to preserve; omit
                         // the pending target so tail effect chains stay O(1).
-                        return Err(EvalError::continuation_transfer(*continuation, *value));
+                        return Err(EvalError::continuation_transfer(continuation, *value));
                     }
                     let pending = continuation_pending_target(state);
                     return Err(EvalError::ContinuationTransfer {
                         continuation,
                         value,
-                        pending: Some(Box::new(pending)),
+                        pending: Some(Rc::new(pending)),
                         span,
                     });
                 }
@@ -365,19 +365,19 @@ pub(super) fn dispatch_value<'a>(
                     }) if continuation.delimited => {
                         // ADR-088 §4.1: stamp the resume call point's
                         // current evidence root (see dispatch_call_invoke).
-                        (*continuation).resume_dyn_base =
+                        Rc::make_mut(&mut continuation).resume_dyn_base =
                             Some(state.dyn_frames.frames.borrow().clone());
                         if tail
                             && tail_resume_has_local_handler(state)
                             && tail_elision_sound(state, &continuation)
                         {
-                            return Err(EvalError::continuation_transfer(*continuation, *value));
+                            return Err(EvalError::continuation_transfer(continuation, *value));
                         }
                         let pending = continuation_pending_target(state);
                         return Err(EvalError::ContinuationTransfer {
                             continuation,
                             value,
-                            pending: Some(Box::new(pending)),
+                            pending: Some(Rc::new(pending)),
                             span,
                         });
                     }
@@ -577,7 +577,7 @@ pub(super) fn exec_call<'a>(
                             // ADR-088 §4.1: stamp the resume call point's
                             // current evidence root (see
                             // dispatch_call_invoke).
-                            (*continuation).resume_dyn_base =
+                            Rc::make_mut(&mut continuation).resume_dyn_base =
                                 Some(state.dyn_frames.frames.borrow().clone());
                             if tail
                                 && tail_resume_has_local_handler(state)
@@ -599,7 +599,7 @@ pub(super) fn exec_call<'a>(
                             return Err(EvalError::ContinuationTransfer {
                                 continuation,
                                 value,
-                                pending: Some(Box::new(pending)),
+                                pending: Some(Rc::new(pending)),
                                 span,
                             });
                         }
