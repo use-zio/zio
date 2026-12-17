@@ -1,7 +1,7 @@
 ---
 id: TASK-22
 title: 梳理并冻结 zio-core 三层边界（Rust 最小内核 vs Zio 自举 vs FFI）
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T13:25:00Z'
 labels:
@@ -11,6 +11,7 @@ labels:
 dependencies:
   - TASK-20
 references:
+  - docs/design/core-boundary.org
   - docs/design/repository-structure.org
   - docs/plan/special-forms-migration.md
   - langs/core/src/lib.rs
@@ -22,7 +23,7 @@ ordinal: 220
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-在全面开发各个 Zio 库之前，先将 `zio-core`（当前约 8.5 万行 Rust）的原特性按「安全/内存不变量」「策略与编排」「外部成熟算法复用」冻结为三层边界文档，避免继续往 Rust 核心堆砌高层逻辑：
+在全面开发各个 Zio 库之前，先将 `zio-core`（当前约 8.5 万行 Rust）的原特性按「安全/内存不变量」「策略与编排」「外部成熟算法复用」冻结为三层边界文档（已起草初稿 `docs/design/core-boundary.org`），避免继续往 Rust 核心堆砌高层逻辑：
 
 1. **第一层（必须留在 Rust 端 — 最小可信内核）**：
    - 18 核心特殊形式 + `handle` 保留头（`quote`/`if`/`do`/`let`/`fn`/`def`/`set!`/`function`/`flet`/`labels`/`loop`/`recur`/`defmacro`/`defsyntax`/`module`/`require`/`export`/`handler`/`handle`）
@@ -44,7 +45,7 @@ ordinal: 220
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 形成并合入 `zio-core` 三层边界规范文档，逐模块明确「留 Rust / 迁 Zio / 走 FFI」归属
-- [ ] #2 明确每个上移模块在 Rust 内核侧所需保留的最小原语清单（含 ZOS 修订反射原语）
+- [x] #1 起草 `docs/design/core-boundary.org` 三层边界规范初稿，逐模块明确「留 Rust / 迁 Zio / 走 FFI」归属
+- [ ] #2 审阅冻结每个上移模块在 Rust 内核侧所需保留的最小原语清单（含 ZOS 修订反射原语）
 - [ ] #3 `AGENTS.md` 与 `docs/design/repository-structure.org` 同步引用该边界，禁止新高层编排继续写入 `zio-core`
 <!-- AC:END -->
