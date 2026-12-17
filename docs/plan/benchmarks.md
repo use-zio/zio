@@ -44,3 +44,14 @@
   - `effect_stateless_resume`：11.143 ms → 9.934 ms → **10.035 ms（累计 -10.0%）**
 - 实测避坑记录：曾同时将 10 条热指令内联到 1,650 行的 `run_loop_inner` 中，反而因主循环寄存器压力增大导致 `sum_loop_unit` +4.3% / `effect_stateless_resume` +15.6%，已剥离保留纯 16B `Instruction` 布局（也进一步印证拆分 `vm/engine.rs` 与冷路径 `#[cold]` 隔离的必要性）。
 - 验证：`cargo test -p zio-core --lib` 276/276 通过；核心 VM 合同（`effect`/`continuation`/`extent`/`vm_reentry`/`dynamic_wind`/`global_slot`）180/180 通过。
+
+## Cut 4：`run_loop_inner` 冷路径与 unwind 循环剥离（`0004-perf-extract-run-loop-cold-paths.patch`）
+
+- 将 `run_loop_inner`（原 1,678 行）中的 3 块真正冷路径（`install_resume_snapshot`、`capture_pause_error`、`capture_reduction_yield_error`）提取为 `#[cold] #[inline(never)]` 辅助函数，并将 ~980 行的 `Err` unwind / 续体切换分支提取为独立的 `handle_loop_error`（不加 `#[cold]`，因为 Zio 的 `Effect` 续体转移也走 `Err` 通道——实测加 `#[cold]` 会导致 `effect_stateless_*` 退步 +7%~11%，移除后反超）。
+- 实测对比（累计 vs. `main` @ `52b15b3`）：
+  - `tail_loop_unit`：59.784 ms → 43.434 ms → **42.531 ms（累计 -28.9%）**
+  - `plain_loop_baseline`：60.537 ms → 44.410 ms → **43.606 ms（累计 -28.0%）**
+  - `effect_stateless_decline`：4.984 ms → 4.806 ms → **4.21–4.47 ms（累计 -10.3% ~ -15.5%）**
+  - `macro_unit`：9.925 µs → **9.707 µs（-2.2%）**
+  - `sum_loop_unit`：6.209 ms → **4.655 ms（累计 -25.0%）**
+- 验证：`cargo test -p zio-core --lib` 276/276 通过；核心 VM 契约 180/180 通过。
