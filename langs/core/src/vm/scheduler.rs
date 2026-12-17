@@ -630,28 +630,29 @@ pub(crate) fn in_fiber_root_loop() -> bool {
 /// safe point and let the driver re-queue it (a reduction yield).
 /// Inactive outside a scheduler fiber turn: ordinary synchronous
 /// scripts never charge and never preempt.
+#[inline]
 pub(crate) fn charge_reduction() -> bool {
-    // A cancellation unwind must run to completion — a preempted
-    // unwind would freeze half-closed extents. The existing unwind
-    // publication is the guard; no new state.
-    if cancellation_unwind_active() {
-        return false;
-    }
     SLICE_REMAINING.with(|slot| {
         let remaining = slot.get();
         if remaining == 0 {
-            // Inactive ledger (or already yielded this turn).
+            // Inactive ledger (ordinary synchronous script): 1 TLS load + branch.
             return false;
         }
-        if remaining > 1 {
-            slot.set(remaining - 1);
-        }
-        // remaining == 1: the slice ends here. The counter HOLDS at 1
-        // so a deeper loop keeps reporting exhaustion until the
-        // activation returns to its root loop, where the next
-        // reduction point preempts.
-        remaining == 1
-    }) && in_fiber_root_loop()
+        charge_reduction_slow(slot, remaining)
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn charge_reduction_slow(slot: &std::cell::Cell<u64>, remaining: u64) -> bool {
+    if cancellation_unwind_active() {
+        return false;
+    }
+    if remaining > 1 {
+        slot.set(remaining - 1);
+        return false;
+    }
+    in_fiber_root_loop()
 }
 
 /// The outcome of one fiber activation step. Internal to the driver:

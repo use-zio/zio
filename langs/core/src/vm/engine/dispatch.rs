@@ -332,12 +332,11 @@ pub(super) fn run_loop_inner<'a>(
     // boundaries and pause time read the executed count, not a block-lagged
     // one; error unwinds keep whole blocks. Contract revision:
     // docs/plan/history/audit-remediation.md P-4.
+    let obs = engine.observation();
+    let root_env = engine.env();
     let mut fuel_block: u64 = 0;
     loop {
         state.fault_pc = state.pc;
-        // ADR-088 §5.1: an exit hook staged by the unwind walk runs as an
-        // ORDINARY compiled call on THIS loop's own frame chain, so a
-        // `perform` inside it reaches the enclosing prompt's handle exit.
         if let Some(call) = state.pending_hook.take() {
             let _ = fn_record.take();
             push_hook_frame(&mut state, call);
@@ -345,20 +344,9 @@ pub(super) fn run_loop_inner<'a>(
             fn_record = module_ref.functions.get(state.fn_index);
             continue;
         }
-        // A cancellation of a parked fiber (unwind_snapshot) enters the
-        // unwind machinery directly: the injected error replaces the very
-        // first instruction dispatch, so the body never runs.
         let result = match inject.take().or_else(|| state.pending_raise.take()) {
             Some(error) => match error {
-                // ADR-088 §5.1: a completed exit hook resumes the unwind it
-                // interrupted — the carrying error was already dispatched
-                // before the hook ran, so it rides the walk, never the
-                // perform lane.
                 EvalError::PerformRequest(_) if state.resume_unwind.is_some() => Err(error),
-                // A staged throw-to instance delivery: the ONE class
-                // dispatch runs here, and its matched Outcome goes through
-                // the EXISTING arm below (caller frame via mem::replace,
-                // callee live, the Outcome's own depth).
                 EvalError::PerformRequest(request) => dispatch_perform(
                     &mut state,
                     engine,
@@ -368,81 +356,37 @@ pub(super) fn run_loop_inner<'a>(
                 ),
                 other => Err(other),
             },
-            None => (|| -> Result<Outcome<'a>, EvalError> {
-                // tick is gone): the charge runs at block boundaries — every
-                // FUEL_BLOCK-th dispatch, one atomic RMW instead of one per
-                // instruction — and strictly precedes the poll, so a refused
-                // charge still stops before any pause capture. The fire
-                // charges the FUEL_BLOCK SETTLED dispatches before the
-                // current one; the in-flight dispatch's tick stays pending
-                // and opens the next block, so a reduction freeze at this
-                // very dispatch (the freeze lands after the fire) cannot
-                // re-charge a tick the fire already spent — the re-executed
-                // instruction is charged exactly once, on the resumed tick.
-                // The poll runs
-                // every instruction: the pause capture point is unchanged
-                // (ADR-032 freeze semantics), and between boundaries the poll
-                // is the whole checkpoint — one Option branch plus two flag
-                // reads when armed. Cancel and deadline are honoured inside
-                // the same block charge, so their latency is bounded by one
-                // block too (revision note, P-4 item 2).
-                //
-                // Pause safe point (WP-06 slice 3, ADR-032): only the
-                // outermost loop captures — an inner loop's caller state lives
-                // in Rust frames no snapshot can reach — and only in the
-                // execution phase (the per-form loader closes the gate around
-                // compilation). The capture is a freeze: the live chain drains
-                // into the snapshot, nothing unwinds, nothing runs.
+            None => 'fast: loop {
+                state.fault_pc = state.pc;
                 fuel_block += 1;
                 if fuel_block == FUEL_BLOCK + 1 {
                     fuel_block = 1;
-                    engine.spend(FUEL_BLOCK)?;
+                    if let Err(e) = engine.spend(FUEL_BLOCK) {
+                        break 'fast Err(e);
+                    }
                 }
-                if is_outermost_loop && engine.pause_due() {
-                    return Err(capture_pause_error(&mut state, engine, &mut fuel_block));
+                if is_outermost_loop && obs.pause_due() {
+                    break 'fast Err(capture_pause_error(&mut state, engine, &mut fuel_block));
                 }
-                let record =
-                    fn_record.ok_or_else(|| EvalError::custom("function index out of range"))?;
-                let instr = record
-                    .code
-                    .get(state.pc)
-                    .ok_or_else(|| EvalError::custom("PC ran off end of code"))?;
-                // ADR-092 L0: the soft reduction ledger is charged at the
-                // two points the ADR names — a function call and a loop
-                // back edge (the compiler's only backward jump is the
-                // `recur` back edge; cond/and/or/catch jumps are all
-                // forward). When the running fiber's slice is exhausted
-                // the activation freezes HERE, before the instruction
-                // runs: no handler dispatch, no cleanup, no wind — the
-                // park freeze discipline. The snapshot's pc is
-                // `fault_pc`, so the resume re-executes THIS instruction
-                // with the operand stack exactly as it stands.
-                //
-                // The pending fuel block is flushed first, MINUS the
-                // interrupted dispatch's own tick: the completed
-                // instructions are charged to the hard budget (ADR-064)
-                // exactly once, and the re-executed instruction is
-                // charged again only on the resumed tick — a soft yield
-                // never double-spends the hard fuel. The two ledgers
-                // stay independent: the soft slice yields the CPU, it
-                // never spends the hard budget, and a refused flush
-                // (over budget) propagates as the hard error and wins
-                // over the yield, per the existing budget contract.
-                //
-                // HONEST BOUNDARY: the freeze is a FULL COPY of the
-                // activation's frame chain (same discipline as the park
-                // capture). This is NOT the ADR-088 Tier 2 zero-copy
-                // handoff; the zero-cost transfer is future work.
+                let Some(record) = fn_record else {
+                    break 'fast Err(EvalError::custom("function index out of range"));
+                };
+                let Some(instr) = record.code.get(state.pc) else {
+                    break 'fast Err(EvalError::custom("PC ran off end of code"));
+                };
                 state.pc += 1;
                 match instr {
                     Instruction::Local(i) | Instruction::Capture(i) => {
-                        let v = state
-                            .locals
-                            .get(*i)
-                            .ok_or_else(|| EvalError::custom("local index out of range"))?
-                            .read(engine)?;
-                        state.stack.push(v);
-                        Ok(Outcome::Continue)
+                        match state.locals.get(*i) {
+                            Some(slot) => match slot.read(engine) {
+                                Ok(v) => {
+                                    state.stack.push(v);
+                                    continue 'fast;
+                                }
+                                Err(e) => break 'fast Err(e),
+                            },
+                            None => break 'fast Err(EvalError::custom("local index out of range")),
+                        }
                     }
                     Instruction::Const(i) => {
                         let v = match state.module.constants.get(*i) {
@@ -451,55 +395,113 @@ pub(super) fn run_loop_inner<'a>(
                             Some(Constant::Nil) => Value::Nil,
                             Some(Constant::FloatBits(bits)) => Value::Float(f64::from_bits(*bits)),
                             Some(Constant::Char(c)) => Value::Char(*c),
-                            _ => indexed_constant(&state.module.constants, *i, Some(&state.env))?,
+                            _ => match indexed_constant(&state.module.constants, *i, Some(&state.env)) {
+                                Ok(v) => v,
+                                Err(e) => break 'fast Err(e),
+                            },
                         };
                         state.stack.push(v);
-                        Ok(Outcome::Continue)
+                        continue 'fast;
                     }
                     Instruction::Global(slot_index)
                     | Instruction::GlobalFn(slot_index)
                     | Instruction::GlobalCall(slot_index) => {
-                        let slot = state
-                            .module
-                            .slots
-                            .get(*slot_index as usize)
-                            .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
-                        state.stack.push(slot.resolve(&state.env, engine)?);
-                        Ok(Outcome::Continue)
+                        let Some(slot) = state.module.slots.get(*slot_index as usize) else {
+                            break 'fast Err(EvalError::custom("global slot index out of range"));
+                        };
+                        match slot.resolve_with_root(&state.env, root_env, engine) {
+                            Ok(v) => {
+                                state.stack.push(v);
+                                continue 'fast;
+                            }
+                            Err(e) => break 'fast Err(e),
+                        }
                     }
                     Instruction::Jump(target) => {
                         if *target <= state.fault_pc && crate::vm::scheduler::charge_reduction() {
-                            return Err(capture_reduction_yield_error(&state, engine, &mut fuel_block));
+                            break 'fast Err(capture_reduction_yield_error(
+                                &state,
+                                engine,
+                                &mut fuel_block,
+                            ));
                         }
                         state.pc = *target;
-                        Ok(Outcome::Continue)
+                        continue 'fast;
                     }
                     Instruction::JumpFalse(target) => {
                         crate::mvalues::clear();
-                        if !crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
-                            state.pc = *target;
+                        match pop_stack(&mut state.stack) {
+                            Ok(v) => {
+                                if !crate::value::is_truthy(&v) {
+                                    state.pc = *target;
+                                }
+                                continue 'fast;
+                            }
+                            Err(e) => break 'fast Err(e),
                         }
-                        Ok(Outcome::Continue)
                     }
                     Instruction::JumpTrue(target) => {
                         crate::mvalues::clear();
-                        if crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
-                            state.pc = *target;
+                        match pop_stack(&mut state.stack) {
+                            Ok(v) => {
+                                if crate::value::is_truthy(&v) {
+                                    state.pc = *target;
+                                }
+                                continue 'fast;
+                            }
+                            Err(e) => break 'fast Err(e),
                         }
-                        Ok(Outcome::Continue)
                     }
                     Instruction::Bind(i) => {
-                        let value = pop_stack(&mut state.stack)?;
-                        *state
-                            .locals
-                            .get_mut(*i)
-                            .ok_or_else(|| EvalError::custom("local index out of range"))? =
-                            LocalSlot::Inline(BindingCell::Bound(value));
-                        Ok(Outcome::Continue)
+                        let value = match pop_stack(&mut state.stack) {
+                            Ok(v) => v,
+                            Err(e) => break 'fast Err(e),
+                        };
+                        match state.locals.get_mut(*i) {
+                            Some(slot) => {
+                                *slot = LocalSlot::Inline(BindingCell::Bound(value));
+                                continue 'fast;
+                            }
+                            None => break 'fast Err(EvalError::custom("local index out of range")),
+                        }
                     }
-                    Instruction::Pop => {
-                        pop_stack(&mut state.stack)?;
-                        Ok(Outcome::Continue)
+                    Instruction::Pop => match pop_stack(&mut state.stack) {
+                        Ok(_) => continue 'fast,
+                        Err(e) => break 'fast Err(e),
+                    },
+                    Instruction::Call(_) | Instruction::TailCall(_) => {
+                        if crate::vm::scheduler::charge_reduction() {
+                            break 'fast Err(capture_reduction_yield_error(
+                                &state,
+                                engine,
+                                &mut fuel_block,
+                            ));
+                        }
+                        match exec_call(&mut state, record, instr, engine) {
+                            Ok(Outcome::Continue) => continue 'fast,
+                            other => break 'fast other,
+                        }
+                    }
+                    Instruction::Return => {
+                        let value = match pop_stack(&mut state.stack) {
+                            Ok(v) => v,
+                            Err(e) => break 'fast Err(e),
+                        };
+                        if obs.is_active() || obs.teaching_active() {
+                            report_return(
+                                engine,
+                                &value,
+                                &state.module.name,
+                                record
+                                    .debug
+                                    .get(state.fault_pc)
+                                    .copied()
+                                    .flatten()
+                                    .unwrap_or((0, 0)),
+                                state.calls.len(),
+                            );
+                        }
+                        break 'fast Ok(Outcome::Return(value));
                     }
                     Instruction::Dup
                     | Instruction::Store(_)
@@ -522,33 +524,8 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::VectorN(_)
                     | Instruction::MapN(_)
                     | Instruction::QuasiConj(_)
-                    | Instruction::QuasiList => exec_stack_ops(&mut state, instr, engine),
-                    Instruction::Call(_) | Instruction::TailCall(_) => {
-                        if crate::vm::scheduler::charge_reduction() {
-                            return Err(capture_reduction_yield_error(&state, engine, &mut fuel_block));
-                        }
-                        exec_call(&mut state, record, instr, engine)
-                    }
-                    Instruction::Return => {
-                        let value = pop_stack(&mut state.stack)?;
-                        let obs = engine.observation();
-                        if obs.is_active() || obs.teaching_active() {
-                            report_return(
-                                engine,
-                                &value,
-                                &state.module.name,
-                                record
-                                    .debug
-                                    .get(state.fault_pc)
-                                    .copied()
-                                    .flatten()
-                                    .unwrap_or((0, 0)),
-                                state.calls.len(),
-                            );
-                        }
-                        Ok(Outcome::Return(value))
-                    }
-                    Instruction::CallCC(_) => exec_call(&mut state, record, instr, engine),
+                    | Instruction::QuasiList => break 'fast exec_stack_ops(&mut state, instr, engine),
+                    Instruction::CallCC(_) => break 'fast exec_call(&mut state, record, instr, engine),
                     Instruction::Values(_)
                     | Instruction::MvBind(_, _)
                     | Instruction::MvList
@@ -583,11 +560,11 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::StateLoad(_)
                     | Instruction::StateStore(_)
                     | Instruction::ExtractResume(_)
-                    | Instruction::DeliverPending => exec_dynamic(&mut state, instr, engine),
+                    | Instruction::DeliverPending => break 'fast exec_dynamic(&mut state, instr, engine),
                     Instruction::Signal(_)
                     | Instruction::InvokeRestart(_)
                     | Instruction::FindRestart
-                    | Instruction::ConditionQ => exec_condition(&mut state, instr, engine),
+                    | Instruction::ConditionQ => break 'fast exec_condition(&mut state, instr, engine),
                     Instruction::Metadata(_)
                     | Instruction::Macro(_)
                     | Instruction::MacroRules(_)
@@ -603,9 +580,11 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::AttachNameDoc(_)
                     | Instruction::AttachClassDoc(_)
                     | Instruction::MethodDoc(_)
-                    | Instruction::ModuleDoc(_) => exec_module_meta(&mut state, instr, engine),
+                    | Instruction::ModuleDoc(_) => {
+                        break 'fast exec_module_meta(&mut state, instr, engine)
+                    }
                 }
-            })(),
+            },
         };
         // ADR-088 §2 (abortive clause delivery): a CLAUSE invoked from a
         // CALL face has no delivery site of its own — no

@@ -1060,9 +1060,7 @@ impl SlotEvidence {
     /// cached value: the capture point, or the engine root for beyond-chain
     /// captures.
     #[inline]
-    fn verify_and_read(&self, env: &Gc<Env>, engine: &dyn EvalEngine, site: u64) -> Option<Value> {
-        // Borrow the chain without cloning any Gc<Env> on hit; read the
-        // cached slot value directly from the verified holder.
+    fn verify_and_read(&self, env: &Gc<Env>, root_env: &Gc<Env>, site: u64) -> Option<Value> {
         let mut cursor: Option<&Gc<Env>> = Some(env);
         let mut holder: Option<&Gc<Env>> = None;
         for (id, generation) in &self.path {
@@ -1075,11 +1073,10 @@ impl SlotEvidence {
         }
         match &self.root {
             Some((id, generation)) => {
-                let root = engine.env();
-                if root.id() != *id || root.generation() != *generation {
+                if root_env.id() != *id || root_env.generation() != *generation {
                     return None;
                 }
-                let mut cursor: Option<&Gc<Env>> = Some(&root);
+                let mut cursor: Option<&Gc<Env>> = Some(root_env);
                 let mut root_holder: Option<&Gc<Env>> = None;
                 for (id, generation) in &self.root_path {
                     let scope = cursor?;
@@ -1097,26 +1094,37 @@ impl SlotEvidence {
 }
 
 impl GlobalSlot {
-    /// Read this site's global for a frame whose lexical env is `env`:
-    /// evidence-verified cache first, silent by-name fallback with
-    /// re-capture otherwise (ADR-039). The fallback never errors *because
-    /// of the cache* — a miss costs the ordinary lookup, and a missing
-    /// symbol raises the same error the uncached path always did.
+    #[inline]
     pub(crate) fn resolve(
         &self,
         env: &Gc<Env>,
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
+        self.resolve_with_root(env, engine.env(), engine)
+    }
+
+    #[inline]
+    pub(crate) fn resolve_with_root(
+        &self,
+        env: &Gc<Env>,
+        root_env: &Gc<Env>,
+        engine: &dyn EvalEngine,
+    ) -> Result<Value, EvalError> {
         if let Some(evidence) = self.evidence.borrow().as_ref() {
-            if let Some(value) = evidence.verify_and_read(env, engine, self.site) {
+            if let Some(value) = evidence.verify_and_read(env, root_env, self.site) {
                 return Ok(value);
             }
         }
-        // Silent fallback: resolve by name, then re-capture. The evidence's
-        // path Vec is taken out and reused as the walk's scratch, so a site
-        // re-capturing over and over (direct-mapped displacement, or a def
-        // churn heavy in generations) pays no allocation — the fallback
-        // path costs the same as the pre-slot by-name lookup.
+        self.resolve_slow(env, engine)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resolve_slow(
+        &self,
+        env: &Gc<Env>,
+        engine: &dyn EvalEngine,
+    ) -> Result<Value, EvalError> {
         let mut path = self
             .evidence
             .borrow_mut()
@@ -1147,8 +1155,6 @@ impl GlobalSlot {
                 });
                 Ok(value)
             }
-            // Qualified module resolution carries no generation evidence;
-            // every access takes the by-name path (ADR-039 不做跨模块推测缓存).
             SlotTarget::Uncached(value) => Ok(value),
         }
     }

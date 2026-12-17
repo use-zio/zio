@@ -136,6 +136,7 @@ impl PauseRequest {
 
     /// Whether a capture may happen right now: requested and in the
     /// execution phase.
+    #[inline]
     pub fn capture_ready(&self) -> bool {
         self.requested.load(Ordering::Relaxed) && self.exec_gate.load(Ordering::Relaxed)
     }
@@ -149,10 +150,12 @@ impl PauseRequest {
 #[derive(Default)]
 pub struct Observation {
     observer: parking_lot::RwLock<Option<Arc<dyn Observer>>>,
+    has_observer: AtomicBool,
     /// The teaching port: a second consumer, separately opted in. Held
     /// behind the same lock shape as `observer` so a host can attach it
     /// at any boundary it owns without touching the evidence port.
     teaching: parking_lot::RwLock<Option<Arc<dyn TeachingObserver>>>,
+    has_teaching: AtomicBool,
     sequence: Arc<AtomicU64>,
     /// Per-port payload count. The global counter above is for a
     /// process-wide view; this one is what a test can measure without a
@@ -195,9 +198,13 @@ impl Clone for Observation {
     /// A clone shares the observer and the sequence counter: a second
     /// context observing the same run must not renumber its events.
     fn clone(&self) -> Self {
+        let obs = self.observer.read().clone();
+        let teach = self.teaching.read().clone();
         Observation {
-            observer: parking_lot::RwLock::new(self.observer.read().clone()),
-            teaching: parking_lot::RwLock::new(self.teaching.read().clone()),
+            has_observer: AtomicBool::new(obs.is_some()),
+            observer: parking_lot::RwLock::new(obs),
+            has_teaching: AtomicBool::new(teach.is_some()),
+            teaching: parking_lot::RwLock::new(teach),
             sequence: Arc::clone(&self.sequence),
             payloads: Arc::clone(&self.payloads),
             fuel: Arc::clone(&self.fuel),
@@ -217,6 +224,7 @@ impl Observation {
     /// number their events in one order.
     pub fn attach(&self, observer: Arc<dyn Observer>) {
         *self.observer.write() = Some(observer);
+        self.has_observer.store(true, Ordering::Release);
     }
 
     /// Attach the teaching port, separately from the evidence port. A
@@ -224,13 +232,15 @@ impl Observation {
     /// name, an explicit API call) — the core never arms it itself.
     pub fn attach_teaching(&self, observer: Arc<dyn TeachingObserver>) {
         *self.teaching.write() = Some(observer);
+        self.has_teaching.store(true, Ordering::Release);
     }
 
     /// Whether the teaching port is attached. The emission sites check
     /// this before rendering any argument, so an unwatched run builds
     /// no teaching payload at all.
+    #[inline]
     pub fn teaching_active(&self) -> bool {
-        self.teaching.read().is_some()
+        self.has_teaching.load(Ordering::Relaxed)
     }
 
     /// Report one call on the teaching port. The sequence is assigned
@@ -258,8 +268,9 @@ impl Observation {
         observer.on_teaching_return(event);
     }
 
+    #[inline]
     pub fn is_active(&self) -> bool {
-        self.observer.read().is_some()
+        self.has_observer.load(Ordering::Relaxed)
     }
 
     /// The events an attached recording observer has collected.
@@ -363,6 +374,7 @@ impl Observation {
     /// the dispatch tick's poll is observationally the
     /// `pause_request().capture_ready()` sequence it replaces — minus the
     /// per-instruction refcount traffic the handle clone cost.
+    #[inline]
     pub(crate) fn pause_due(&self) -> bool {
         self.pause
             .as_ref()
@@ -446,6 +458,7 @@ impl Observation {
 pub struct DepthGuard<'a>(&'a AtomicU64);
 
 impl Drop for DepthGuard<'_> {
+    #[inline]
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
@@ -479,6 +492,7 @@ impl Observation {
     // `()` is the documented sentinel ("ceiling exceeded", see above);
     // retyping to Option/struct would churn seven call sites for no
     // expressiveness gain.
+    #[inline]
     #[allow(clippy::result_unit_err)]
     pub fn enter_depth(&self) -> Result<DepthGuard<'_>, ()> {
         let depth = self.depth.fetch_add(1, Ordering::Relaxed) + 1;
