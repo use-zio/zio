@@ -687,20 +687,25 @@ pub(super) fn exec_call<'a>(
             // bound for plain function calls.
             crate::mvalues::clear();
             let arg_count = state.stack.len() - start;
-            let compiled = match &state.stack[start - 1] {
-                Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
-                _ => None,
-            };
-            let compiled_target = match compiled.as_ref() {
-                Some((c, _)) => Some(
-                    c.module
-                        .functions
-                        .get(c.fn_index)
-                        .ok_or_else(|| EvalError::custom("closure references missing function"))?,
-                ),
-                None => None,
-            };
-            if let Some(target) = compiled_target {
+            let is_compiled = matches!(
+                &state.stack[start - 1],
+                Value::Function(f) if f.compiled.is_some()
+            );
+            if is_compiled {
+                // Move the callee Gc<Function> out of stack[start - 1] with zero
+                // Arc<Closure> or Gc<Env> clones on the hot path.
+                let func_gc = match std::mem::replace(&mut state.stack[start - 1], Value::Nil) {
+                    Value::Function(f) => f,
+                    _ => unreachable!(),
+                };
+                let closure = func_gc.compiled.as_ref().expect("checked compiled");
+                let target = match closure.module.functions.get(closure.fn_index) {
+                    Some(t) => t,
+                    None => {
+                        state.stack[start - 1] = Value::Function(func_gc);
+                        return Err(EvalError::custom("closure references missing function"));
+                    }
+                };
                 let obs = engine.observation();
                 if obs.is_active() || obs.teaching_active() {
                     report_compiled_call(
@@ -718,90 +723,103 @@ pub(super) fn exec_call<'a>(
                         state.calls.len(),
                     );
                 }
-            }
-            // The ONE dyn-chain scan of this tail call: the downgrade
-            // decision reads the chain before the operand-stack drain's
-            // mutable borrow goes live, so both the compiled-closure and
-            // the native path below see the same `tail`.
-            let tail = tail && !tail_discards_dynamic_scope(state);
-            let args: Vec<Value> = {
-                let args_iter = state.stack.drain(start..);
-                if let Some((closure, callee_env)) = compiled {
-                    let target = closure
+                let tail = tail && !tail_discards_dynamic_scope(state);
+                let same_module = Arc::ptr_eq(&state.module, &closure.module);
+                let next_source = if same_module {
+                    state.source_id
+                } else {
+                    match closure
                         .module
-                        .functions
-                        .get(closure.fn_index)
-                        .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-                    let same_module = Arc::ptr_eq(&state.module, &closure.module);
-                    let next_source = if same_module {
-                        state.source_id
-                    } else {
-                        closure
-                            .module
-                            .source
-                            .as_ref()
-                            .map(|source| source.bind(&closure.module.name, engine))
-                            .transpose()?
-                    };
-                    if tail {
+                        .source
+                        .as_ref()
+                        .map(|source| source.bind(&closure.module.name, engine))
+                        .transpose()
+                    {
+                        Ok(src) => src,
+                        Err(err) => {
+                            state.stack[start - 1] = Value::Function(func_gc);
+                            return Err(err);
+                        }
+                    }
+                };
+                if tail {
+                    let bind_res = {
+                        let args_iter = state.stack.drain(start..);
                         bind_locals_iter(
                             target,
                             &closure.captures,
                             args_iter,
                             arg_count,
                             &mut state.locals,
-                        )?;
-                        state.stack.clear();
-                        state.error_envs.clear();
-                        if !same_module {
-                            stamp_tail_origin(state, engine, source_is_user(next_source, engine));
-                        }
-                        state.source_id = next_source;
-                        state.fn_index = closure.fn_index;
-                        state.env = callee_env;
-                        state.pc = 0;
-                        let switched = if same_module {
-                            None
-                        } else {
-                            Some(Arc::clone(&closure.module))
-                        };
-                        return Ok(Outcome::Tail { module: switched });
+                        )
+                    };
+                    if let Err(err) = bind_res {
+                        state.stack[start - 1] = Value::Function(func_gc);
+                        return Err(err);
                     }
-                    let mut next_locals = state.locals_pool.pop().unwrap_or_default();
+                    state.stack.clear();
+                    state.error_envs.clear();
+                    if !same_module {
+                        stamp_tail_origin(state, engine, source_is_user(next_source, engine));
+                    }
+                    state.source_id = next_source;
+                    state.fn_index = closure.fn_index;
+                    if !crate::gc::ptr_eq(&state.env, &func_gc.env) {
+                        state.env = func_gc.env.clone();
+                    }
+                    state.pc = 0;
+                    let switched = if same_module {
+                        None
+                    } else {
+                        Some(Arc::clone(&closure.module))
+                    };
+                    return Ok(Outcome::Tail { module: switched });
+                }
+                let mut next_locals = state.locals_pool.pop().unwrap_or_default();
+                let bind_res = {
+                    let args_iter = state.stack.drain(start..);
                     bind_locals_iter(
                         target,
                         &closure.captures,
                         args_iter,
                         arg_count,
                         &mut next_locals,
-                    )?;
-                    consume_staged_state_locals(state, target, &mut next_locals)?;
-                    pop_stack(&mut state.stack)?;
-                    let depth_guard = match engine.observation().enter_depth() {
-                        Ok(guard) => guard,
-                        Err(()) => {
-                            return Err(EvalError::stack_depth_exhausted(
-                                engine.observation().depth_reached(),
-                                engine.observation().depth_ceiling(),
-                            ));
-                        }
-                    };
-                    return Ok(Outcome::Call {
-                        module: Arc::clone(&closure.module),
-                        fn_index: closure.fn_index,
-                        locals: next_locals,
-                        env: callee_env,
-                        source_id: next_source,
-                        depth: depth_guard,
-                        decline_token: None,
-                    });
+                    )
+                };
+                if let Err(err) = bind_res {
+                    state.stack[start - 1] = Value::Function(func_gc);
+                    return Err(err);
                 }
-                // Non-compiled targets: continuation transfers and
-                // the call_value fallback still want owned args —
-                // collect from the same drain the compiled path
-                // skipped.
-                args_iter.collect()
-            };
+                if !target.state_locals.is_empty() {
+                    if let Err(err) = consume_staged_state_locals(state, target, &mut next_locals) {
+                        state.stack[start - 1] = Value::Function(func_gc);
+                        return Err(err);
+                    }
+                }
+                pop_stack(&mut state.stack)?;
+                let depth_guard = match engine.observation().enter_depth() {
+                    Ok(guard) => guard,
+                    Err(()) => {
+                        return Err(EvalError::stack_depth_exhausted(
+                            engine.observation().depth_reached(),
+                            engine.observation().depth_ceiling(),
+                        ));
+                    }
+                };
+                return Ok(Outcome::Call {
+                    module: Arc::clone(&closure.module),
+                    fn_index: closure.fn_index,
+                    locals: next_locals,
+                    env: func_gc.env.clone(),
+                    source_id: next_source,
+                    depth: depth_guard,
+                    decline_token: None,
+                });
+            }
+            // Non-compiled targets: continuation transfers and
+            // the call_value fallback still want owned args.
+            let tail = tail && !tail_discards_dynamic_scope(state);
+            let args: Vec<Value> = state.stack.drain(start..).collect();
             let func = pop_stack(&mut state.stack)?;
             if matches!(func, Value::Object(_)) {
                 return dispatch_value(state, engine, record, func, args, tail);

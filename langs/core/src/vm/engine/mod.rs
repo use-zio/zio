@@ -417,6 +417,7 @@ pub(crate) fn bind_locals(
 /// checked from `arg_count` (the drained length), so the error surface —
 /// message, category, and the already-truncated stack it unwinds from —
 /// is identical to the collected variant.
+#[inline]
 pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
     record: &FunctionRecord,
     captures: &Vector<Gc<RefCell<BindingCell>>>,
@@ -808,6 +809,7 @@ pub(crate) struct PendingStateFill {
 /// activation), so they never gate; the pairing test reads the
 /// innermost NON-grafted frame and the removal discipline is the
 /// unwind's business.
+#[inline]
 pub(super) fn tail_discards_dynamic_scope(state: &RunState<'_>) -> bool {
     let frames = state.dyn_frames.frames.borrow();
     frames.len() > state.dyn_base

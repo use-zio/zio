@@ -393,18 +393,27 @@ pub struct Gc<T: ?Sized + Trace + 'static> {
 }
 
 impl<T: ?Sized + Trace + 'static> Gc<T> {
+    #[inline]
     fn cell_addr(&self) -> usize {
         std::ptr::from_ref::<GcCell<T>>(unsafe { self.cell.as_ref() }) as *const u8 as usize
     }
 
+    #[inline]
     pub fn strong_count(&self) -> usize {
         unsafe { self.cell.as_ref().header.strong.get() }
     }
 
     /// The address of the target cell, for identity comparisons and
     /// handle-keyed maps. Stable for the cell's lifetime.
+    #[inline]
     pub fn cell_id(&self) -> usize {
         self.cell_addr()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_slow(&self) {
+        self.heap.erase(self.cell_addr());
     }
 }
 
@@ -442,6 +451,7 @@ impl<T: Trace + 'static> Gc<T> {
 }
 
 impl<T: ?Sized + Trace + 'static> Clone for Gc<T> {
+    #[inline]
     fn clone(&self) -> Self {
         let cell = unsafe { self.cell.as_ref() };
         cell.header.strong.set(cell.header.strong.get() + 1);
@@ -453,6 +463,7 @@ impl<T: ?Sized + Trace + 'static> Clone for Gc<T> {
 }
 
 impl<T: ?Sized + Trace + 'static> Drop for Gc<T> {
+    #[inline]
     fn drop(&mut self) {
         // Safety: we hold a strong reference, so the cell is alive; strong
         // was at least 1 (ours).
@@ -463,13 +474,14 @@ impl<T: ?Sized + Trace + 'static> Drop for Gc<T> {
             // Last handle gone and not scheduled for sweep: free now, the
             // way an `Rc` would. During a sweep this path also handles
             // cross-heap cells whose only referent was garbage.
-            self.heap.erase(self.cell_addr());
+            self.drop_slow();
         }
     }
 }
 
 impl<T: ?Sized + Trace + 'static> std::ops::Deref for Gc<T> {
     type Target = T;
+    #[inline]
     fn deref(&self) -> &T {
         unsafe { &self.cell.as_ref().value }
     }
@@ -514,6 +526,7 @@ where
 
 /// Identity comparison: two handles are the same object iff they point at
 /// the same cell. This replaces `Arc::ptr_eq` at call sites.
+#[inline]
 pub fn ptr_eq<T: ?Sized + Trace + 'static, U: ?Sized + Trace + 'static>(
     a: &Gc<T>,
     b: &Gc<U>,
