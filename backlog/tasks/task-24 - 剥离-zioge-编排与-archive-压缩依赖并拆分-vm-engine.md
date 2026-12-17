@@ -1,7 +1,7 @@
 ---
 id: TASK-24
 title: 第二阶段主线：重构核心代码（拆 vm/engine、隔离 AST、收敛测试）并分批迁出 Zio 承载模块
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T13:25:00Z'
 labels:
@@ -14,6 +14,7 @@ dependencies:
   - TASK-22
 references:
   - docs/design/core-boundary.org
+  - docs/plan/vm-engine-split-and-perf.md
   - langs/core/src/vm/engine.rs
   - langs/core/src/interpreter.rs
   - langs/core/src/eval.rs
@@ -29,10 +30,10 @@ ordinal: 215
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-在 `TASK-22` 边界冻结后，与 `TASK-23`（激进性能优化）及 `TASK-8`（62→18 特殊形式）**同步推进**核心重构与 Zio 模块迁出：
+在 `TASK-22` 边界冻结后，与 `TASK-23`（激进性能优化）及 `TASK-8`（62→18 特殊形式）**同步推进**核心重构与 Zio 模块迁出（第一刀执行蓝图已落盘 `docs/plan/vm-engine-split-and-perf.md`）：
 
 ### A. 核心代码重构与构建瘦身
-1. **拆分 `vm/engine.rs`（478 KB）**：按职责拆分为 `dispatch`、`effects`、`calls`、`extent`、`gc_roots`、`ops` 等子模块（单文件 ≤ 2,000 行），为激进热路径优化扫清结构障碍。
+1. **拆分 `vm/engine.rs`（478 KB）**：按 `docs/plan/vm-engine-split-and-perf.md` 拆分为 `mod`/`dispatch`/`ops`/`calls`/`effects`/`extent`/`gc_roots` 7 个子模块（单文件 ≤ 2,000 行），纯机械拆分零行为回归。
 2. **隔离 Stage-0 AST 求值面**：将 `interpreter.rs`（111 KB）与 `eval.rs`（93 KB）收口到 Cargo feature `stage0-ref`（或 `#[cfg(test)]`），默认 Native / WASM / ESP32 release 产物不再编译链接。
 3. **收敛测试目标**：将 `langs/core/Cargo.toml` 中 11 个常规独立 `[[test]]` 并入 `contracts` 单二进制。
 4. **补齐内核最小原语**：ZOS 补 `class-revision` / `instance-revision` 只读反射；`io.rs` 的 `ProcRequest::Spawn` 改强类型 `ProcSpawnConfig`。
@@ -45,8 +46,9 @@ ordinal: 215
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `vm/engine.rs` 拆分为职责清晰的子模块（单文件 ≤ 2,000 行），11 个常规合同测试并入 `contracts` 单二进制
-- [ ] #2 `interpreter.rs` / `eval.rs` 经 `stage0-ref` 隔离出默认 release 构建，ZOS 补齐修订反射原语
-- [ ] #3 Batch 1 完成：`zio-core` 移除 `zip`/`tar`/`flate2` 强依赖；`zioge` 编排与校验上移 Zio 并关闭 #74
-- [ ] #4 Batch 2/3 完成：`fmt`、`query`、`json`、高阶集合及 `bundle`/`experiment`/`harness` 迁出 `zio-core`，`just verify` 全绿
+- [x] #1 输出 `docs/plan/vm-engine-split-and-perf.md` 拆分与性能优化蓝图
+- [ ] #2 `vm/engine.rs` 拆分为职责清晰的子模块（单文件 ≤ 2,000 行），11 个常规合同测试并入 `contracts` 单二进制
+- [ ] #3 `interpreter.rs` / `eval.rs` 经 `stage0-ref` 隔离出默认 release 构建，ZOS 补齐修订反射原语
+- [ ] #4 Batch 1 完成：`zio-core` 移除 `zip`/`tar`/`flate2` 强依赖；`zioge` 编排与校验上移 Zio 并关闭 #74
+- [ ] #5 Batch 2/3 完成：`fmt`、`query`、`json`、高阶集合及 `bundle`/`experiment`/`harness` 迁出 `zio-core`，`just verify` 全绿
 <!-- AC:END -->
