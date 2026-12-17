@@ -68,3 +68,12 @@
   - `effect_stateless_decline`：4.984 ms → **4.451 ms（累计 -10.7%）**
   - `macro_unit`：9.925 µs → **9.662 µs（累计 -2.6%）**
 - 验证：`cargo test -p zio-core --lib` 276/276 通过；核心 VM 契约 180/180 通过。
+
+## Cut 7：零依赖 `ZBW1` 二进制线协议 + `prelude_artifact` 进程级 `OnceLock` 缓存（`0007-feat-zbw1-binary-wire-and-prelude-cache.patch`）
+
+- 新增 `langs/core/src/vm/wire_bin.rs`（严格对齐 `docs/design/binary-wire-v1.org`）：16 字节定长头（`b"ZBW1"` + 版本 + flags + ABI epoch + 段数）、升序 12 字节段目录（`STRING_POOL` / `CONST_POOL` / `PROTO_TABLE` / `BYTECODE` / `MODULE_META` / `SPAN_TABLE` / `DOC_TABLE`）、LEB128/ZigZag 确定性编码、`DecodeLimits` 分配前 fail-closed 防爆边界、以及 O(1) 段级 `strip_zbw1_docs`。
+- `langs/core/src/prelude_artifact.rs` 新增 `OnceLock<Result<WireModule, String>>` 缓存，同一进程内重复构造 `EvalContext` 不再重复反序列化 901 KB JSON。
+- `core.wire.json` 实测对比（`--release`）：
+  - **体积**：923,012 B（901 KB JSON）→ **176,852 B（172.7 KB ZBW1，-80.8% / 5.2× 压缩）**
+  - **解码耗时**：`serde_json::from_str` 5.976 ms → `ZBW1 decode_wire_bin` **1.500 ms（4.0× 提速，单次冷启动直省 ~4.5 ms）**
+- 验证：`cargo test -p zio-core --lib` **279/279**（含 3 项 ZBW1 往返/确定性/段裁剪/畸形输入合同）+ `prelude` 及核心 VM 契约 **176/176** 全通过，零警告。

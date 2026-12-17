@@ -13,55 +13,55 @@ use super::*;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireModule {
-    version: u32,
-    name: String,
-    entry: usize,
+    pub(super) version: u32,
+    pub(super) name: String,
+    pub(super) entry: usize,
     /// Serialized under a dashed name because Zio's own keyword keys use
     /// dashes; `:entry_name` would be a different key from the one the
     /// compiler writes.
     #[serde(rename = "entry-name")]
-    entry_name: Option<String>,
-    functions: Vec<WireFunction>,
-    constants: Vec<WireConstant>,
+    pub(super) entry_name: Option<String>,
+    pub(super) functions: Vec<WireFunction>,
+    pub(super) constants: Vec<WireConstant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    docs: Vec<WireDoc>,
+    pub(super) docs: Vec<WireDoc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
+    pub(super) source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireDoc {
-    text: String,
+    pub(super) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    format: Option<String>,
+    pub(super) format: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireFunction {
-    name: Option<String>,
-    params: Vec<String>,
-    rest: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) params: Vec<String>,
+    pub(super) rest: Option<String>,
     /// ADR-088 §1.1: the `&state` descriptor locals of a clause function
     /// (see `FunctionRecord::state_locals`). Absent on every older
     /// artifact; decode defaults to empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    state_locals: Vec<u32>,
-    locals: usize,
+    pub(super) state_locals: Vec<u32>,
+    pub(super) locals: usize,
     /// Lexical descriptors; shared runtime cells do not cross the artifact wire.
-    captures: Vec<serde_json::Value>,
-    code: Vec<WireInstruction>,
-    debug: Vec<Option<(usize, usize)>>,
+    pub(super) captures: Vec<serde_json::Value>,
+    pub(super) code: Vec<WireInstruction>,
+    pub(super) debug: Vec<Option<(usize, usize)>>,
     /// The documentation of this definition (ADR-080). Absent when the
     /// function carries none; an empty string marks a documentation
     /// that was stripped from the artifact (`--strip-doc`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    doc: Option<String>,
+    pub(super) doc: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         rename = "doc-format"
     )]
-    doc_format: Option<String>,
+    pub(super) doc_format: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
