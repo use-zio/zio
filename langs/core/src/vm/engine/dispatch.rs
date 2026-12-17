@@ -403,12 +403,107 @@ pub(super) fn run_loop_inner<'a>(
                         state.stack.push(v);
                         continue 'fast;
                     }
-                    Instruction::Global(slot_index)
-                    | Instruction::GlobalFn(slot_index)
-                    | Instruction::GlobalCall(slot_index) => {
+                    Instruction::Global(slot_index) | Instruction::GlobalFn(slot_index) => {
                         let Some(slot) = state.module.slots.get(*slot_index as usize) else {
                             break 'fast Err(EvalError::custom("global slot index out of range"));
                         };
+                        match slot.resolve_with_root(&state.env, root_env, engine) {
+                            Ok(v) => {
+                                state.stack.push(v);
+                                continue 'fast;
+                            }
+                            Err(e) => break 'fast Err(e),
+                        }
+                    }
+                    Instruction::GlobalCall(slot_index) => {
+                        let Some(slot) = state.module.slots.get(*slot_index as usize) else {
+                            break 'fast Err(EvalError::custom("global slot index out of range"));
+                        };
+                        // Superinstruction fast path: fuse `GlobalCall(op) ; Local|Const ;
+                        // Local|Const ; Call(2)` (and optional trailing `JumpFalse`) for pure
+                        // integer arithmetic/comparison primitives without cloning Arc<NativeFn>
+                        // or pushing intermediate operands to the stack. Preserves exact fuel,
+                        // pause, reduction-preemption, overflow, and dynamic-rebind semantics.
+                        if fuel_block + 3 <= FUEL_BLOCK {
+                            if let Some([op1, op2, Instruction::Call(2)]) =
+                                record.code.get(state.pc..state.pc + 3)
+                            {
+                                let a = match op1 {
+                                    Instruction::Local(i) => match state.locals.get(*i) {
+                                        Some(LocalSlot::Inline(BindingCell::Bound(
+                                            Value::Integer(n),
+                                        ))) => Some(*n),
+                                        _ => None,
+                                    },
+                                    Instruction::Const(c) => match state.module.constants.get(*c) {
+                                        Some(Constant::Integer(n)) => Some(*n),
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                };
+                                let b = if a.is_some() {
+                                    match op2 {
+                                        Instruction::Local(i) => match state.locals.get(*i) {
+                                            Some(LocalSlot::Inline(BindingCell::Bound(
+                                                Value::Integer(n),
+                                            ))) => Some(*n),
+                                            _ => None,
+                                        },
+                                        Instruction::Const(c) => {
+                                            match state.module.constants.get(*c) {
+                                                Some(Constant::Integer(n)) => Some(*n),
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let (Some(a), Some(b)) = (a, b) {
+                                    if let Some(kind) =
+                                        slot.resolve_native_kind_with_root(&state.env, root_env)
+                                    {
+                                        use crate::value::NativeKind;
+                                        let fused = match kind {
+                                            NativeKind::Add => a.checked_add(b).map(Value::Integer),
+                                            NativeKind::Sub => a.checked_sub(b).map(Value::Integer),
+                                            NativeKind::Mul => a.checked_mul(b).map(Value::Integer),
+                                            NativeKind::Lt => Some(Value::Boolean(a < b)),
+                                            NativeKind::Le => Some(Value::Boolean(a <= b)),
+                                            NativeKind::Gt => Some(Value::Boolean(a > b)),
+                                            NativeKind::Ge => Some(Value::Boolean(a >= b)),
+                                            NativeKind::NumEq => Some(Value::Boolean(a == b)),
+                                            _ => None,
+                                        };
+                                        if let Some(val) = fused {
+                                            if !crate::vm::scheduler::charge_reduction() {
+                                                crate::mvalues::clear();
+                                                if let Value::Boolean(cond) = val {
+                                                    if fuel_block + 4 <= FUEL_BLOCK {
+                                                        if let Some(Instruction::JumpFalse(target)) =
+                                                            record.code.get(state.pc + 3)
+                                                        {
+                                                            fuel_block += 4;
+                                                            state.pc = if cond {
+                                                                state.pc + 4
+                                                            } else {
+                                                                *target
+                                                            };
+                                                            continue 'fast;
+                                                        }
+                                                    }
+                                                }
+                                                fuel_block += 3;
+                                                state.pc += 3;
+                                                state.stack.push(val);
+                                                continue 'fast;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         match slot.resolve_with_root(&state.env, root_env, engine) {
                             Ok(v) => {
                                 state.stack.push(v);

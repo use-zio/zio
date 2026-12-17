@@ -1091,6 +1091,44 @@ impl SlotEvidence {
             None => holder?.slot_value(site),
         }
     }
+
+    #[inline]
+    fn verify_native_kind(
+        &self,
+        env: &Gc<Env>,
+        root_env: &Gc<Env>,
+        site: u64,
+    ) -> Option<crate::value::NativeKind> {
+        let mut cursor: Option<&Gc<Env>> = Some(env);
+        let mut holder: Option<&Gc<Env>> = None;
+        for (id, generation) in &self.path {
+            let scope = cursor?;
+            if scope.id() != *id || scope.generation() != *generation {
+                return None;
+            }
+            cursor = scope.parent_handle();
+            holder = Some(scope);
+        }
+        match &self.root {
+            Some((id, generation)) => {
+                if root_env.id() != *id || root_env.generation() != *generation {
+                    return None;
+                }
+                let mut cursor: Option<&Gc<Env>> = Some(root_env);
+                let mut root_holder: Option<&Gc<Env>> = None;
+                for (id, generation) in &self.root_path {
+                    let scope = cursor?;
+                    if scope.id() != *id || scope.generation() != *generation {
+                        return None;
+                    }
+                    cursor = scope.parent_handle();
+                    root_holder = Some(scope);
+                }
+                root_holder?.slot_native_kind(site)
+            }
+            None => holder?.slot_native_kind(site),
+        }
+    }
 }
 
 impl GlobalSlot {
@@ -1101,6 +1139,18 @@ impl GlobalSlot {
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         self.resolve_with_root(env, engine.env(), engine)
+    }
+
+    #[inline]
+    pub(crate) fn resolve_native_kind_with_root(
+        &self,
+        env: &Gc<Env>,
+        root_env: &Gc<Env>,
+    ) -> Option<crate::value::NativeKind> {
+        let evidence = self.evidence.borrow();
+        evidence
+            .as_ref()?
+            .verify_native_kind(env, root_env, self.site)
     }
 
     #[inline]

@@ -525,6 +525,18 @@ impl Env {
         }
     }
 
+    #[inline]
+    pub(crate) fn slot_native_kind(&self, site: u64) -> Option<crate::value::NativeKind> {
+        let slots = self.slot_values.borrow();
+        match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
+            Some(entry) if entry.site == site => match &entry.value {
+                Value::NativeFunction(nf) => Some(nf.kind()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Store a slot resolution captured against this env. Validity is not
     /// recorded here: the owning slot's evidence carries this env's
     /// generation at capture, and any later mutation bumps it, so the
