@@ -307,13 +307,24 @@ pub(crate) enum LocalSlot {
 }
 
 impl LocalSlot {
+    #[inline(always)]
     fn read(&self, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+        if let Self::Inline(BindingCell::Bound(value)) = self {
+            return Ok(value.clone());
+        }
+        self.read_slow(engine)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_slow(&self, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
         match self {
             Self::Inline(binding) => binding.read(engine),
             Self::Shared(cell) => cell.borrow().read(engine),
         }
     }
 
+    #[inline(always)]
     fn write(&mut self, value: Value) {
         match self {
             Self::Inline(binding) => *binding = BindingCell::Bound(value),

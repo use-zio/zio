@@ -55,3 +55,16 @@
   - `macro_unit`：9.925 µs → **9.707 µs（-2.2%）**
   - `sum_loop_unit`：6.209 ms → **4.655 ms（累计 -25.0%）**
 - 验证：`cargo test -p zio-core --lib` 276/276 通过；核心 VM 契约 180/180 通过。
+
+## Cut 6：热循环直接分发 + `LocalSlot::read` / 常量标量快路径 + 零冗余环境克隆（`0006-perf-hot-loop-direct-dispatch.patch`）
+
+- 在 Cut 4/5 将 `run_loop_inner` 压缩至 ~240 行后，于 `dispatch.rs` 直接内联 8 条最高频标量/控制流指令（`Local`/`Capture`、`Const` 标量快路径、`Global`/`GlobalFn`/`GlobalCall`、`Jump`/`JumpFalse`/`JumpTrue`、`Bind`、`Pop`），消除 `run_loop_inner` → `exec_stack_ops` 双重分派开销。
+- `LocalSlot::read` 拆分为 `#[inline(always)]` 绑定快路径 + `#[cold] #[inline(never)] read_slow`；`calls.rs` 将 `report_compiled_call`/`report_return` 前置 `observation.is_active() || teaching_active()` 门禁，并将 `callee_env` 改为所有权转移（消除每次编译函数调用/尾调用上的 1 次冗余 `Gc<Env>` 克隆与释放）。
+- 实测对比（累计 vs. `main` @ `52b15b3`）：
+  - `sum_loop_unit`：6.209 ms → 4.655 ms → **4.294 ms（累计 -30.8%）**
+  - `tail_loop_unit`：59.784 ms → 42.531 ms → **40.489 ms（累计 -32.3%）**
+  - `plain_loop_baseline`：60.537 ms → 43.606 ms → **40.587 ms（累计 -33.0%）**
+  - `recursion_unit`：539.9 µs → 435.7 µs → **423.5 µs（累计 -21.6%）**
+  - `effect_stateless_decline`：4.984 ms → **4.451 ms（累计 -10.7%）**
+  - `macro_unit`：9.925 µs → **9.662 µs（累计 -2.6%）**
+- 验证：`cargo test -p zio-core --lib` 276/276 通过；核心 VM 契约 180/180 通过。

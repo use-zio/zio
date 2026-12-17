@@ -701,25 +701,23 @@ pub(super) fn exec_call<'a>(
                 None => None,
             };
             if let Some(target) = compiled_target {
-                // The bytecode path was invisible to the
-                // evidence port ("invoke_function emits
-                // nothing"); both ports report here now.
-                // P-1 (PF-1): the callee name is borrowed;
-                // the clone lives inside the ports' gate.
-                report_compiled_call(
-                    engine,
-                    target.name.as_deref(),
-                    tail,
-                    &state.stack[start..],
-                    &state.module.name,
-                    record
-                        .debug
-                        .get(state.fault_pc)
-                        .copied()
-                        .flatten()
-                        .unwrap_or((0, 0)),
-                    state.calls.len(),
-                );
+                let obs = engine.observation();
+                if obs.is_active() || obs.teaching_active() {
+                    report_compiled_call(
+                        engine,
+                        target.name.as_deref(),
+                        tail,
+                        &state.stack[start..],
+                        &state.module.name,
+                        record
+                            .debug
+                            .get(state.fault_pc)
+                            .copied()
+                            .flatten()
+                            .unwrap_or((0, 0)),
+                        state.calls.len(),
+                    );
+                }
             }
             // The ONE dyn-chain scan of this tail call: the downgrade
             // decision reads the chain before the operand-stack drain's
@@ -728,9 +726,12 @@ pub(super) fn exec_call<'a>(
             let tail = tail && !tail_discards_dynamic_scope(state);
             let args: Vec<Value> = {
                 let args_iter = state.stack.drain(start..);
-                if let (Some((closure, callee_env)), Some(target)) =
-                    (compiled.as_ref(), compiled_target)
-                {
+                if let Some((closure, callee_env)) = compiled {
+                    let target = closure
+                        .module
+                        .functions
+                        .get(closure.fn_index)
+                        .ok_or_else(|| EvalError::custom("closure references missing function"))?;
                     let same_module = Arc::ptr_eq(&state.module, &closure.module);
                     let next_source = if same_module {
                         state.source_id
@@ -757,7 +758,7 @@ pub(super) fn exec_call<'a>(
                         }
                         state.source_id = next_source;
                         state.fn_index = closure.fn_index;
-                        state.env = callee_env.clone();
+                        state.env = callee_env;
                         state.pc = 0;
                         let switched = if same_module {
                             None
@@ -789,7 +790,7 @@ pub(super) fn exec_call<'a>(
                         module: Arc::clone(&closure.module),
                         fn_index: closure.fn_index,
                         locals: next_locals,
-                        env: callee_env.clone(),
+                        env: callee_env,
                         source_id: next_source,
                         depth: depth_guard,
                         decline_token: None,
@@ -985,18 +986,23 @@ pub(super) fn exec_call<'a>(
             }
             drop(frames);
             let value = state.stack.pop().unwrap_or(Value::Nil);
-            report_return(
-                engine,
-                &value,
-                &state.module.name,
-                record
-                    .debug
-                    .get(state.fault_pc)
-                    .copied()
-                    .flatten()
-                    .unwrap_or((0, 0)),
-                state.calls.len(),
-            );
+            {
+                let obs = engine.observation();
+                if obs.is_active() || obs.teaching_active() {
+                    report_return(
+                        engine,
+                        &value,
+                        &state.module.name,
+                        record
+                            .debug
+                            .get(state.fault_pc)
+                            .copied()
+                            .flatten()
+                            .unwrap_or((0, 0)),
+                        state.calls.len(),
+                    );
+                }
+            }
             return Ok(Outcome::Return(value));
         }
         // See exec_stack_ops: the controller routes by family.

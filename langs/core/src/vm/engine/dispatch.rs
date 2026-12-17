@@ -446,19 +446,71 @@ pub(super) fn run_loop_inner<'a>(
                 }
                 state.pc += 1;
                 match instr {
-                    Instruction::Const(_)
-                    | Instruction::Pop
-                    | Instruction::Dup
-                    | Instruction::Local(_)
-                    | Instruction::Capture(_)
+                    Instruction::Local(i) | Instruction::Capture(i) => {
+                        let v = state
+                            .locals
+                            .get(*i)
+                            .ok_or_else(|| EvalError::custom("local index out of range"))?
+                            .read(engine)?;
+                        state.stack.push(v);
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::Const(i) => {
+                        let v = match state.module.constants.get(*i) {
+                            Some(Constant::Integer(n)) => Value::Integer(*n),
+                            Some(Constant::Boolean(b)) => Value::Boolean(*b),
+                            Some(Constant::Nil) => Value::Nil,
+                            Some(Constant::FloatBits(bits)) => Value::Float(f64::from_bits(*bits)),
+                            Some(Constant::Char(c)) => Value::Char(*c),
+                            _ => indexed_constant(&state.module.constants, *i, Some(&state.env))?,
+                        };
+                        state.stack.push(v);
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::Global(slot_index)
+                    | Instruction::GlobalFn(slot_index)
+                    | Instruction::GlobalCall(slot_index) => {
+                        let slot = state
+                            .module
+                            .slots
+                            .get(*slot_index as usize)
+                            .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
+                        state.stack.push(slot.resolve(&state.env, engine)?);
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::Jump(target) => {
+                        state.pc = *target;
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::JumpFalse(target) => {
+                        crate::mvalues::clear();
+                        if !crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
+                            state.pc = *target;
+                        }
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::JumpTrue(target) => {
+                        crate::mvalues::clear();
+                        if crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
+                            state.pc = *target;
+                        }
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::Bind(i) => {
+                        let value = pop_stack(&mut state.stack)?;
+                        *state
+                            .locals
+                            .get_mut(*i)
+                            .ok_or_else(|| EvalError::custom("local index out of range"))? =
+                            LocalSlot::Inline(BindingCell::Bound(value));
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::Pop => {
+                        pop_stack(&mut state.stack)?;
+                        Ok(Outcome::Continue)
+                    }
+                    Instruction::Dup
                     | Instruction::Store(_)
-                    | Instruction::Bind(_)
-                    | Instruction::Global(_)
-                    | Instruction::GlobalFn(_)
-                    | Instruction::GlobalCall(_)
-                    | Instruction::Jump(_)
-                    | Instruction::JumpFalse(_)
-                    | Instruction::JumpTrue(_)
                     | Instruction::StoreCapture(_)
                     | Instruction::SetLocal(_)
                     | Instruction::Declare(_)

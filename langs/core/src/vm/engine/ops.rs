@@ -11,17 +11,17 @@ pub(super) fn exec_stack_ops<'a>(
     engine: &dyn EvalEngine,
 ) -> Result<Outcome<'a>, EvalError> {
     match instr {
-        Instruction::Const(i) => state
-            .stack
-            // ADR-087 §4.3: the value-production seam for constants — a
-            // colon-initial keyword constant resolves under the frame's
-            // defining module scope (quoted data and composites carry
-            // the expansion through the recursion).
-            .push(indexed_constant(
-                &state.module.constants,
-                *i,
-                Some(&state.env),
-            )?),
+        Instruction::Const(i) => {
+            let val = match state.module.constants.get(*i) {
+                Some(Constant::Integer(n)) => Value::Integer(*n),
+                Some(Constant::Boolean(b)) => Value::Boolean(*b),
+                Some(Constant::Nil) => Value::Nil,
+                Some(Constant::FloatBits(bits)) => Value::Float(f64::from_bits(*bits)),
+                Some(Constant::Char(c)) => Value::Char(*c),
+                _ => indexed_constant(&state.module.constants, *i, Some(&state.env))?,
+            };
+            state.stack.push(val);
+        }
         Instruction::Pop => {
             pop_stack(&mut state.stack)?;
         }
