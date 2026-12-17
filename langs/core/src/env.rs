@@ -516,6 +516,7 @@ impl Env {
     /// this env, when the entry is still this site's (a direct-mapped
     /// capture from another site displaces it — the caller falls back to
     /// by-name lookup and re-captures, ADR-039).
+    #[inline]
     pub(crate) fn slot_value(&self, site: u64) -> Option<Value> {
         let slots = self.slot_values.borrow();
         match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
