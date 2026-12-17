@@ -1,23 +1,21 @@
 #+TITLE: zio-core 三层边界规范：最小可信内核、Zio 自举层与 FFI/Provider
 #+AUTHOR: Zio Architecture
-#+DATE: 2026-12-16
-#+STATUS: Draft (TASK-22)
+#+DATE: 2026-12-17
+#+STATUS: Frozen (TASK-22)
 
 * 目标与判定红线
 
-本规范用于冻结 =langs/core=（=zio-core=）的职责边界，指导 v0.1.0 后的内核瘦身、三面收敛与各个 Zio 库的演进。任何新特性或既有模块的归属，必须严格遵循三条判定红线：
+本规范正式冻结 =langs/core=（=zio-core=）的职责边界，作为核心重构、激进性能优化、Zio 迁出与各个库建设的唯一架构准绳。任何新特性或既有模块的归属必须严格遵循三条红线：
 
 1. *安全与内存不变量下沉（第一层：Rust 最小可信内核）*：凡直接操作堆对象布局、GC 根集、VM 字节码与续体快照、能力授权与句柄防逃逸、或跨语言 ABI 边界的机制，必须留在 Rust 内核。
 2. *策略、语法糖与编排上移（第二层：Zio 自身实现）*：凡不触及内存安全或硬件底层不变量的语法展开、容器编排、代码格式化、文档内省、纯文本数据格式与工具链逻辑，一律上移到 Zio 层，禁止继续写入 =zio-core=。
-3. *重算法与系统库外置（第三层：FFI / 宿主 Provider）*：凡计算密集、安全敏感、且天然适合大块 Buffer 粗粒度跨界的成熟生态库，不进 =zio-core=、不在 Rust 重复造轮子，也不在 Zio 中低效重写，统一通过 Effect / Protocol 分层对接平台 Provider。
+3. *重算法与系统库外置（第三层：FFI / 宿主 Provider）*：凡计算密集、安全敏感、且天然适合大块 Buffer 粗粒度跨界的成熟生态库，不进 =zio-core=，统一通过 Effect / Protocol 分层对接平台 Provider。
 
 * 第一层：必须留在 Rust 端的最小可信内核（zio-core）
 
-第一层构成 Zio 的唯一可信执行底座，面向 Native、WASM/WASI 与嵌入式（ESP32）共享同一语义内核。
-
 ** 1.1 最小核心特殊形式（18 核心 + 1 保留头）
 
-除以下 19 个保留头外，其余特殊形式均应按 =docs/plan/special-forms-migration.md=（=TASK-8=）逐步宏化或降级为普通函数：
+除以下 19 个保留头外，其余 43 个特殊形式均按 =docs/plan/special-forms-migration.md=（=TASK-8=）逐步宏化或降级为普通函数：
 
 - *值与控制*：=quote=、=if=、=do=、=loop=、=recur=
 - *绑定与函数（Lisp-2）*：=let=、=fn=、=def=、=set!=、=function=、=flet=、=labels=
@@ -27,68 +25,61 @@
 
 ** 1.2 VM、内存与控制流底盘
 
-| 领域 | 对应模块（=langs/core/src/=） | 留驻理由与瘦身约束 |
+| 领域 | 对应模块（=langs/core/src/=） | 留驻理由与重构约束 |
 | --- | --- | --- |
-| 字节码引擎 | =vm/engine.rs=、=vm/types.rs=、=vm/assembly.rs=、=vm/loader.rs= | =vm/engine.rs=（478 KB）须拆分为 =dispatch=、=effects=、=calls=、=extent=、=gc_roots= 等子模块，单文件 ≤ 2,000 行 |
-| 调度与续体 | =vm/scheduler.rs=、=barrier.rs=、=mvalues.rs= | 承载纤程调度、fuel 计费、多 shot 续体快照、FFI 续体屏障与 Extent 清理协议 |
-| 紧凑 Wire 装载 | =vm/wire.rs=、=prelude_artifact.rs= | 切换为无外部依赖的紧凑二进制格式（=TASK-23=），彻底拔掉 =serde_json= |
-| 内存与词法卫生 | =gc.rs=、=value.rs=、=sexp.rs=、=span.rs=、=env.rs=、=hygiene.rs=、=error.rs= | 精确 GC 与根集追踪、基础值表示、词法作用域与卫生标记 |
-| 基础读入原语 | =reader/{lexer,reader}.rs= | 提供带 span 与注释的 =read-syntax= 基础原语，供上层自举前端与格式化器复用 |
+| 字节码引擎 | =vm/engine.rs=、=vm/types.rs=、=vm/assembly.rs=、=vm/loader.rs= | =vm/engine.rs=（478 KB）拆分为 =dispatch=、=effects=、=calls=、=extent=、=gc_roots=、=ops= 等子模块，单文件 ≤ 2,000 行 |
+| 调度与续体 | =vm/scheduler.rs=、=barrier.rs=、=mvalues.rs= | 纤程调度、fuel 计费、多 shot 续体快照、FFI 续体屏障与 Extent 清理协议 |
+| 紧凑 Wire 装载 | =vm/wire.rs=、=prelude_artifact.rs= | 按 =docs/design/binary-wire-v1.org= 切无依赖 =ZBW1= 二进制格式，拔掉 =serde_json= |
+| 内存与词法卫生 | =gc.rs=、=value.rs=、=sexp.rs=、=span.rs=、=env.rs=、=hygiene.rs=、=error.rs= | 精确 GC 与根集追踪、紧凑值表示、词法作用域与卫生标记 |
+| 基础读入原语 | =reader/{lexer,reader}.rs= | 提供带 span 与注释的 =read-syntax= 原语，供上层自举前端与格式化器复用 |
 
-** 1.3 ZOS 底层机制
+** 1.3 ZOS 底层机制与基础内建切分（已冻结裁决）
 
-- 对应模块：=zos/{object,class,gf,slot_type,apply}.rs=、=builtins/zos_access.rs=。
-- 留驻边界：对象内存布局、类修订原子指针切换（=ClassVersion=）、泛化函数分派快路径缓存与 =gf_dispatch_epoch= 失效机制、底层槽读/写原语。
-- 待补底盘原语（关联 #73）：补齐 =class-revision= 与 =instance-revision= 只读反射原语，为 M2 阶段在 Zio/AMOP 层实现完整类迁移协议提供依据。
+- *ZOS 底层机制*：=zos/{object,class,gf,slot_type,apply}.rs=、=builtins/zos_access.rs= 留驻 Rust，承载对象内存布局、=ClassVersion= 原子切换、分派快路径缓存与 =gf_dispatch_epoch= 失效；补齐 =class-revision= / =instance-revision= 只读反射原语（支撑 M2 AMOP）。
+- *=builtins/numeric.rs=（110 KB）*：完整数值塔底层运算（=i64=/=BigInt=/=Rational=/=f64=/=Complex= 四则、比较、位运算、基础初等函数、类型转换）*留驻 Rust*；高层统计与向量/张量归 =libs/numa/=。
+- *=builtins/collections.rs=（82 KB）*：仅保留 O(1) 结构与游标原语（=cons=/=car=/=cdr=、=vector=/=nth=/=conj=/=assoc=/=dissoc=/=get=/=count=/=contains?=/=set=/=disj=、底层遍历游标）；所有高阶组合（=map=/=filter=/=reduce=/=flat-map=/=group-by=/=partition=/=frequencies=/=zip=/=sort=、=hof.rs=、=protocols.rs= 糖）*挪给 Zio*（=libs/zio/=）。
+- *=builtins/strings.rs=（21 KB）*：仅保留 UTF-8 切片、字节/字符索引、拼接、比较、子串定位；=split=/=join=/=trim=/=replace= 与模板格式化*挪给 Zio*。
+- *其余基础原语与安全边界*：=builtins/{buffer,symbols,predicates,types,time,concurrency,scheduler}.rs=、=context.rs=、=vfs.rs=、=hostio.rs=、=hostnet.rs=、=hostproc.rs=、=io.rs=（=ProcRequest::Spawn= 改强类型 =ProcSpawnConfig=）、=cffi.rs=、=contribs/native/c-embed=。
 
-** 1.4 基础数据类型与宿主安全边界
+** 1.4 Stage-0 AST 求值面隔离与退场裁决
 
-- *基础值与数值原语*：=builtins/{numeric,buffer,strings,symbols,collections,predicates,types,time,concurrency,scheduler}.rs=（仅保留底层 O(1) 构造、索引、游标遍历与大数/缓冲原语，高阶集合组合上移 Zio）。
-- *能力与防逃逸边界*：=context.rs=、=vfs.rs=（=openat=/=nofollow= 防逃逸句柄）、=hostio.rs=、=hostnet.rs=、=hostproc.rs=、=io.rs=。
-- *跨语言 ABI 边界*：=cffi.rs= 与 =contribs/native/c-embed=（C Embed SDK ABI 0.1）。
+- =interpreter.rs=（111 KB）与 =eval.rs=（93 KB）不再作为生产执行面维护。
+- 立即通过 Cargo feature（=stage0-ref=）或 =#[cfg(test)]= 与默认构建隔离，使默认 Native / WASM / ESP32 release 产物不再编译链接这 204 KB AST 求值器；待 =TASK-8= 与二进制 prelude 稳定后彻底退场。
 
-* 第二层：上移到 Zio 自身实现（从 zio-core 剥离）
+* 第二层：上移到 Zio 自身实现（按三批迁出 zio-core）
 
-以下模块当前驻留在 =langs/core/src/= 中，应按依赖解锁顺序逐步迁出至 Zio 标准库或 =toolchain/=，内核侧仅保留最小原语：
-
-| 领域 / 当前 Rust 模块 | 当前规模 | 上移到 Zio 后承接内容 | Rust 内核仅需保留的原语 | 关联任务 |
+| 批次 | 当前 Rust 模块（=langs/core/src/=） | 规模 | 上移去向与承接内容 | Rust 内核保留原语 |
 | --- | --- | --- | --- | --- |
-| 非核心特殊形式（43 臂） | =special/*= 12 文件 | =and=/=or=/=cond=/=let*=/=quasiquote=/=defun=/=defvar=/=defclass=/=defmethod=/=try=/=with-handlers=/=restart-case=/=unwind-protect= 宏化；=perform=/=call-cc=/=dynamic-wind=/=values= 降为普通函数 | 18+1 核心形式 + 少量内置原语 | =TASK-8= |
-| Stage-0 AST 生产面 | =interpreter.rs=（111 KB）+ =eval.rs=（93 KB） | 修复 #66 后逐步退场生产 AST 路径，将三面合同收敛为 VM 单面 | 最小引导入口或测试参考面 | =TASK-21= |
-| JSON 编解码 | =builtins/json.rs=（11.5 KB）+ =serde_json= | 纯 Zio 实现（=libs/zio/json.zio=，200–500 行，受 fuel 与续体控制、零 FFI 装箱开销） | 无（先由 =TASK-23= 拔掉 =wire.rs= 的 =serde_json=） | =TASK-23= |
-| =zioge= 镜像框架 | =image/*=（174 KB） | 清单兼容校验（补齐 #74 的 =:features=/=:target= 与 provenance 旗标）、依赖图检查、迁移钩子与资源编排 | =heap-snapshot= / =heap-restore= 堆图序列化原语 | =TASK-24= |
-| 代码格式化 | =fmt.rs=（43 KB） | 基于 =read-syntax=（含 span 与注释）在 Zio 侧实现排版策略 | 无新增（复用 =read-syntax=） | =TASK-15= |
-| 文档与内省查询 | =builtins/query*.rs= + =doc.rs=（79 KB） | =help=/=apropos=/符号地图/元数据组织与渲染 | 只读符号表与 docstring 存储槽查询 | =TASK-15= |
-| 打包 / 实验 / 测试框架 | =bundle.rs= + =experiment.rs= + =harness.rs= + =builtins/package.rs=（141 KB） | 依赖闭包收集、锁图求解、构建计划、实验会话编排（ADR-099 S3） | 文件校验、摘要计算、受限 =Session::compile= 入口 | =TASK-14= |
-| 高阶集合与协议糖 | =hof.rs= + =builtins/protocols.rs= + 部分 =collections.rs= | =map=/=filter=/=reduce= 与集合派生算法移入 Zio 标准库 | O(1) 构造、索引、遍历游标原语 | =TASK-25= |
+| *第一批（最高优）* | =image/*=（=mod=/=restore=/=save=/=wire=/=zioge=.rs） | 174 KB | 迁入 =toolchain/zioge/=：清单校验（闭环 #74 =:features=/=:target= 与 provenance）、依赖图检查、迁移钩子、资源编排 | =heap-snapshot= / =heap-restore=（复用 =ZBW1=） |
+| 第一批 | =archive.rs= + =archive_tar.rs= | 24.5 KB | 迁入第三层（=libs/zio/= 统一压缩 Effect/Protocol + 平台 Provider），彻底拔掉 =zip=/=tar=/=flate2= | 无（启动器仅留最小只读解压原语） |
+| *第二批* | =fmt.rs= | 43 KB | 迁入 =toolchain/fmt.zio=（基于 =read-syntax= 排版） | 无新增 |
+| 第二批 | =builtins/query*.rs= + =doc.rs= | 79 KB | 迁入 =toolchain/query.zio=（=help=/=apropos=/符号地图/渲染） | 只读符号表与 docstring 存储槽 |
+| 第二批 | =builtins/json.rs= | 11.5 KB | 迁入纯 Zio =libs/zio/json.zio=（受 fuel/续体控制、零 FFI 装箱） | 无（配合 =ZBW1= 拔掉 =serde_json=） |
+| *第三批* | =bundle.rs= + =experiment.rs= + =harness.rs= + =builtins/package.rs= | 141 KB | 迁入 =toolchain/=（依赖闭包、锁图求解、构建计划、实验编排） | 文件校验、摘要计算、受限 =Session::compile= |
+| 持续推进 | =special/*= 中 43 个非核心特殊形式 | 12 文件 | 按 =TASK-8= 宏化/降级为普通函数 | 18+1 核心形式 |
 
 * 第三层：通过 FFI / 宿主 Provider 复用外部库
 
-** 3.1 分流原则
+- *走 FFI / 宿主 Provider*：=zlib=/=zstd=/=zip=/=tar=、加密/TLS、SQLite/Postgres、正则引擎、BLAS/Tensor（大块 Buffer 粗粒度跨界，严控续体屏障触发频率）。
+- *平台压缩分层*：=libs/zio/= 定义统一压缩 Effect/Protocol——Native 默认绑定 C-FFI/Rust Provider，Browser WASM 绑定 Web =CompressionStream=，ESP32 按需裁剪。
+- *优先纯 Zio*：=json=、=toml=、=csv=、=base64=、=url=、HTTP 帧解析（200–500 行 Lisp，全平台通吃，避免细粒度 Token 跨 FFI）。
 
-- *走 FFI / 宿主 Provider*：=zlib=/=zstd=/=zip=/=tar=、加密/TLS、SQLite/Postgres、正则引擎、BLAS/Tensor。特征是算法重、安全敏感、以大块 Bytes/Buffer 粗粒度跨界，FFI 收益极高。
-- *优先纯 Zio（可选 FFI 加速）*：=json=、=toml=、=csv=、=base64=、=url=、HTTP 帧解析。特征是实现体量小（200–500 行）、若走 FFI 会触发高频细粒度对象封送与续体屏障开销。
+* 干净且激进的性能优化方向（与核心重构同步推进）
 
-** 3.2 三个必须提前绕开的架构坑
+在保持三层边界干净、零脏耦合的前提下，第二阶段对核心 VM 与装载链执行激进性能优化（归入 =TASK-23=）：
 
-1. *先打破引导闭环，再拔外部依赖*：必须先完成 =TASK-23=（=vm/wire.rs= 切无依赖二进制格式），才能将 =serde_json= 从 =zio-core= 彻底移除；启动器侧仅保留最小解包原语，用户态通用归档走 FFI/Provider。
-2. *防止动态 C-FFI 破坏 WASM / WASI / ESP32 可移植性*：针对 =archive.rs= / =archive_tar.rs=（=zip=/=tar=/=flate2=），在 =libs/zio/= 定义统一压缩 Effect/Protocol；Native 绑定 C-FFI/Rust Provider，Browser WASM 绑定 Web =CompressionStream=，ESP32 按需裁剪，彻底消除单次压缩库 CVE 升级牵动 3 份 lockfile 与 5.2 MB WASM 包的问题。
-3. *严控跨界粒度*：跨 FFI 会触发续体屏障（ADR-065/079）与值封送，只允许粗粒度字节流/缓冲区操作跨界，禁止对高频细粒度 Token 逐个跨界。
+1. *紧凑值表示（Compact Value / NaN-boxing 评估与落地）*：审视 =value.rs= 内存布局，压缩 =Value= 尺寸以降低栈帧占用与 L1/L2 缓存未命中，同时保证精确 GC 根集追踪干净无 UB。
+2. *专用快路径操作码与超级指令*：在拆分后的 =vm/engine/dispatch.rs= 与 =ops.rs= 中，为高频整数算术/比较、固定参数调用、局部槽读写引入专用快路径字节码，削减通用分派与冗余边界检查。
+3. *内联缓存（Inline Cache）*：为全局绑定查找、ZOS 泛化函数分派（复用 =gf_dispatch_epoch= 失效机制）与槽访问引入单态/多态内联缓存。
+4. *零分配热路径（Zero-Alloc Fast Path）*：优化无状态 =handle=、尾调用（=TailCall=）与短生命周期调用帧的内存分配，复用栈缓冲或帧池。
+5. *ZBW1 紧凑二进制 Wire + 零拷贝池*：全面替代 923 KB =core.wire.json=（详见 =docs/design/binary-wire-v1.org=），消除 +4.2 ms 冷启动残余并大幅压缩三阶段自举固定点耗时。
+6. *编译与构建提速*：通过 =stage0-ref= 隔离 204 KB AST 求值器、合并 11 个零散 =[[test]]= 到 =contracts= 单二进制，显著缩短开发迭代与 WASM/ESP32 构建耗时。
 
-* 各个库（libs/）与工具链（toolchain/）的目标归属
+* 三阶段总推进路线
 
-在底盘清理完成后，严格区分用户可见库与工具链内部代码，消除构建期改写模块头的 hack（详见 =TASK-25=）：
-
-- =libs/zio/=：核心运行时电池（=io.zio=、=http.zio= 含 #71 流式 body 迭代、=proc.zio=、=shape/=，新增 =json.zio=、压缩 Effect 协议与基础高阶集合）。
-- =libs/std/=：纯 Zio 通用抽象与数据范式（=datalog.zio=、=entity.zio=、=persistent.zio=、=pipeline.zio=），零宿主依赖、全平台通吃。
-- =libs/numa/= 与 =libs/rill/=：官方领域包（数值/向量/张量对接 =contribs/tensor= 或 FFI Provider；CLI 与应用构建框架）。
-- =libs/interop/=：外语互操作封装（在 =js.zio= 基础上统一承接 Python/C 互操作辅助库）。
-- =toolchain/=（迁出 =libs/=）：承接 =libs/pkg/manifest.zio=、=libs/plugins/= 以及后续自举的 =fmt=、=zioge= 编排、=bundle= 与 =query=。
-
-* 落地执行顺序
-
-1. =TASK-20=：遗留 Issue/PR 清账与 Edition 1 口径封口（#53/#67/#70/#73、PR #77）。
-2. =TASK-21=：修复 #66，清掉 =image= 生命周期的 AST 求值入口。
-3. =TASK-23=：=vm/wire.rs= 切二进制格式，拔掉 =serde_json=，JSON 迁入纯 Zio。
-4. =TASK-24=：=zioge= 编排上移 Zio（闭环 #74）、剥离 =zip=/=tar=/=flate2=、拆分 =vm/engine.rs=、合并 11 个零散 =[[test]]=。
-5. =TASK-8= & =TASK-25=：推进 62 → 18 特殊形式宏化、落地 =libs/= 与 =toolchain/= 分层边界，全面开展各个库的演进。
+1. *第一阶段（已完成 — =TASK-20= / =TASK-21= / =TASK-22=）*：清账历史遗留 Issue/PR、冻结本三层边界规范。
+2. *第二阶段（核心攻坚 — =TASK-24= × =TASK-23= × =TASK-8= 同步推进）*：
+   - 重构核心（拆分 =vm/engine.rs=、=stage0-ref= 隔离 AST、收敛 11 个 =[[test]]=）
+   - 分批迁出 Zio 承载模块（Batch 1 =archive*= + =image/*= 含 #74 → Batch 2 =fmt= + =query*= + =json= → Batch 3 =bundle=/=experiment=/=harness=，同步推进 =TASK-8= 62→18）
+   - 激进性能优化（=ZBW1= 二进制 Wire 拔掉 =serde_json= + VM 紧凑值/专用操作码/内联缓存/零分配热路径）
+3. *第三阶段（生态发力 — =TASK-25=）*：理顺 =libs/= 与 =toolchain/= 目录边界，系统建设 =libs/zio=（含 #71）、=libs/std=、=libs/numa=、=libs/rill=、=libs/interop=。
