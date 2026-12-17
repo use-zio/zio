@@ -571,7 +571,7 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::StoreCapture(n) => WireInstruction::StoreCapture(*n),
         Instruction::SetLocal(n) => WireInstruction::SetLocal(*n),
         Instruction::Bind(n) => WireInstruction::Bind(*n),
-        Instruction::Declare(index, name, fallback) => {
+        Instruction::Declare(boxed) => { let (index, name, fallback) = &**boxed;
             WireInstruction::Declare(*index, name.clone(), fallback.clone())
         }
         Instruction::Global(index) => WireInstruction::Global(
@@ -592,23 +592,23 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
                 .map(|slot| slot.name.clone())
                 .unwrap_or_default(),
         ),
-        Instruction::HeadNotFunction(name) => WireInstruction::HeadNotFunction(name.clone()),
-        Instruction::HeadNotFunctionBinding(source, name) => {
+        Instruction::HeadNotFunction(name) => WireInstruction::HeadNotFunction((**name).clone()),
+        Instruction::HeadNotFunctionBinding(boxed) => { let (source, name) = &**boxed;
             WireInstruction::HeadNotFunctionBinding(source.clone(), name.clone())
         }
-        Instruction::SetGlobal(s) => WireInstruction::SetGlobal(s.clone()),
-        Instruction::DefineBegin(s) => WireInstruction::DefineBegin(s.clone()),
-        Instruction::DefineBeginLocal(slot, s) => {
+        Instruction::SetGlobal(s) => WireInstruction::SetGlobal((**s).clone()),
+        Instruction::DefineBegin(s) => WireInstruction::DefineBegin((**s).clone()),
+        Instruction::DefineBeginLocal(boxed) => { let (slot, s) = &**boxed;
             WireInstruction::DefineBeginLocal(*slot, s.clone())
         }
-        Instruction::DefineIfUnboundBegin(s, target) => {
+        Instruction::DefineIfUnboundBegin(boxed) => { let (s, target) = &**boxed;
             WireInstruction::DefineIfUnboundBegin(s.clone(), *target)
         }
-        Instruction::Define(s) => WireInstruction::Define(s.clone()),
-        Instruction::DefineFn(s) => WireInstruction::DefineFn(s.clone()),
-        Instruction::DefineIfUnbound(s) => WireInstruction::DefineIfUnbound(s.clone()),
-        Instruction::DefineConstant(s, doc) => WireInstruction::DefineConstant(s.clone(), *doc),
-        Instruction::DefineConstantLocal(slot, s) => {
+        Instruction::Define(s) => WireInstruction::Define((**s).clone()),
+        Instruction::DefineFn(s) => WireInstruction::DefineFn((**s).clone()),
+        Instruction::DefineIfUnbound(s) => WireInstruction::DefineIfUnbound((**s).clone()),
+        Instruction::DefineConstant(boxed) => { let (s, doc) = &**boxed; WireInstruction::DefineConstant(s.clone(), *doc) }
+        Instruction::DefineConstantLocal(boxed) => { let (slot, s) = &**boxed;
             WireInstruction::DefineConstantLocal(*slot, s.clone())
         }
         Instruction::HeadNotCallable => WireInstruction::HeadNotCallable,
@@ -639,9 +639,9 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::ClearError => WireInstruction::ClearError,
         Instruction::WithHandlers(n) => WireInstruction::WithHandlers(*n),
         Instruction::EndWithHandlers => WireInstruction::EndWithHandlers,
-        Instruction::RestartCase(table) => WireInstruction::RestartCase(table.clone()),
+        Instruction::RestartCase(table) => WireInstruction::RestartCase((**table).clone()),
         Instruction::EndRestartCase => WireInstruction::EndRestartCase,
-        Instruction::UnwindProtect(fns) => WireInstruction::UnwindProtect(fns.clone()),
+        Instruction::UnwindProtect(fns) => WireInstruction::UnwindProtect((**fns).clone()),
         Instruction::EndUnwindProtect => WireInstruction::EndUnwindProtect,
         Instruction::DynamicWind => WireInstruction::DynamicWind,
         Instruction::EndDynamicWind => WireInstruction::EndDynamicWind,
@@ -661,12 +661,12 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Perform(n) => WireInstruction::Perform(*n),
         Instruction::EndEffectHandler => WireInstruction::EndEffectHandler,
         Instruction::DeliverPending => WireInstruction::DeliverPending,
-        Instruction::EffectHandlerWithStates(clauses, states) => {
+        Instruction::EffectHandlerWithStates(boxed) => { let (clauses, states) = &**boxed;
             WireInstruction::EffectHandlerWithStates(*clauses, *states)
         }
         Instruction::StateLoad(n) => WireInstruction::StateLoad(*n),
         Instruction::StateStore(n) => WireInstruction::StateStore(*n),
-        Instruction::ExtractResume(cont, states) => {
+        Instruction::ExtractResume(boxed) => { let (cont, states) = &**boxed;
             WireInstruction::ExtractResume(*cont, states.clone())
         }
 
@@ -681,22 +681,22 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::InvokeRestart(n) => WireInstruction::InvokeRestart(*n),
         Instruction::FindRestart => WireInstruction::FindRestart,
         Instruction::ConditionQ => WireInstruction::ConditionQ,
-        Instruction::Metadata(s) => WireInstruction::Metadata(s.clone()),
-        Instruction::Macro(s) => WireInstruction::Macro(s.clone()),
-        Instruction::MacroRules(s) => WireInstruction::MacroRules(s.clone()),
+        Instruction::Metadata(s) => WireInstruction::Metadata((**s).clone()),
+        Instruction::Macro(s) => WireInstruction::Macro((**s).clone()),
+        Instruction::MacroRules(s) => WireInstruction::MacroRules((**s).clone()),
         Instruction::Module => WireInstruction::Module,
         Instruction::Method => WireInstruction::Method,
         Instruction::Class(n) => WireInstruction::Class(*n),
-        Instruction::DocumentationName(s) => WireInstruction::DocumentationName(s.clone()),
+        Instruction::DocumentationName(s) => WireInstruction::DocumentationName((**s).clone()),
         Instruction::DocumentationValue => WireInstruction::DocumentationValue,
-        Instruction::SetDocumentationName(s) => WireInstruction::SetDocumentationName(s.clone()),
+        Instruction::SetDocumentationName(s) => WireInstruction::SetDocumentationName((**s).clone()),
         Instruction::SetDocumentationValue => WireInstruction::SetDocumentationValue,
-        Instruction::AttachBindingDoc(name, idx) => {
+        Instruction::AttachBindingDoc(boxed) => { let (name, idx) = &**boxed;
             WireInstruction::AttachBindingDoc(name.clone(), *idx)
         }
         Instruction::AttachValueDoc(idx) => WireInstruction::AttachValueDoc(*idx),
-        Instruction::AttachNameDoc(name, idx) => WireInstruction::AttachNameDoc(name.clone(), *idx),
-        Instruction::AttachClassDoc(class_doc, slot_docs) => {
+        Instruction::AttachNameDoc(boxed) => { let (name, idx) = &**boxed; WireInstruction::AttachNameDoc(name.clone(), *idx) }
+        Instruction::AttachClassDoc(boxed) => { let (class_doc, slot_docs) = &**boxed;
             WireInstruction::AttachClassDoc(*class_doc, slot_docs.clone())
         }
         Instruction::MethodDoc(idx) => WireInstruction::MethodDoc(*idx),
@@ -719,7 +719,7 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::SetLocal(n) => Instruction::SetLocal(*n),
         WireInstruction::Bind(n) => Instruction::Bind(*n),
         WireInstruction::Declare(index, name, fallback) => {
-            Instruction::Declare(*index, name.clone(), fallback.clone())
+            Instruction::Declare(Box::new((*index, name.clone(), fallback.clone())))
         }
         WireInstruction::Global(s) => {
             Instruction::Global(alloc_global_slot(slots, s, SlotNs::Value)?)
@@ -730,24 +730,24 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::GlobalCall(s) => {
             Instruction::GlobalCall(alloc_global_slot(slots, s, SlotNs::Call)?)
         }
-        WireInstruction::HeadNotFunction(name) => Instruction::HeadNotFunction(name.clone()),
+        WireInstruction::HeadNotFunction(name) => Instruction::HeadNotFunction(Box::new(name.clone())),
         WireInstruction::HeadNotFunctionBinding(source, name) => {
-            Instruction::HeadNotFunctionBinding(source.clone(), name.clone())
+            Instruction::HeadNotFunctionBinding(Box::new((source.clone(), name.clone())))
         }
-        WireInstruction::SetGlobal(s) => Instruction::SetGlobal(s.clone()),
-        WireInstruction::DefineBegin(s) => Instruction::DefineBegin(s.clone()),
+        WireInstruction::SetGlobal(s) => Instruction::SetGlobal(Box::new(s.clone())),
+        WireInstruction::DefineBegin(s) => Instruction::DefineBegin(Box::new(s.clone())),
         WireInstruction::DefineBeginLocal(slot, s) => {
-            Instruction::DefineBeginLocal(*slot, s.clone())
+            Instruction::DefineBeginLocal(Box::new((*slot, s.clone())))
         }
         WireInstruction::DefineIfUnboundBegin(s, target) => {
-            Instruction::DefineIfUnboundBegin(s.clone(), *target)
+            Instruction::DefineIfUnboundBegin(Box::new((s.clone(), *target)))
         }
-        WireInstruction::Define(s) => Instruction::Define(s.clone()),
-        WireInstruction::DefineFn(s) => Instruction::DefineFn(s.clone()),
-        WireInstruction::DefineIfUnbound(s) => Instruction::DefineIfUnbound(s.clone()),
-        WireInstruction::DefineConstant(s, doc) => Instruction::DefineConstant(s.clone(), *doc),
+        WireInstruction::Define(s) => Instruction::Define(Box::new(s.clone())),
+        WireInstruction::DefineFn(s) => Instruction::DefineFn(Box::new(s.clone())),
+        WireInstruction::DefineIfUnbound(s) => Instruction::DefineIfUnbound(Box::new(s.clone())),
+        WireInstruction::DefineConstant(s, doc) => Instruction::DefineConstant(Box::new((s.clone(), *doc))),
         WireInstruction::DefineConstantLocal(slot, s) => {
-            Instruction::DefineConstantLocal(*slot, s.clone())
+            Instruction::DefineConstantLocal(Box::new((*slot, s.clone())))
         }
         WireInstruction::HeadNotCallable => Instruction::HeadNotCallable,
         WireInstruction::Jump(n) => Instruction::Jump(*n),
@@ -776,7 +776,7 @@ pub(crate) fn wire_to_instruction(
                     }
                 }
             }
-            Instruction::Handler(table)
+            Instruction::Handler(Box::new(table))
         }
         WireInstruction::Unhandler => Instruction::Unhandler,
         WireInstruction::ClearError => Instruction::ClearError,
@@ -787,10 +787,10 @@ pub(crate) fn wire_to_instruction(
             for (name, arity, target) in t.iter() {
                 table.push((name.clone(), *arity, *target));
             }
-            Instruction::RestartCase(table)
+            Instruction::RestartCase(Box::new(table))
         }
         WireInstruction::EndRestartCase => Instruction::EndRestartCase,
-        WireInstruction::UnwindProtect(fns) => Instruction::UnwindProtect(fns.clone()),
+        WireInstruction::UnwindProtect(fns) => Instruction::UnwindProtect(Box::new(fns.clone())),
         WireInstruction::EndUnwindProtect => Instruction::EndUnwindProtect,
         WireInstruction::DynamicWind => Instruction::DynamicWind,
         WireInstruction::EndDynamicWind => Instruction::EndDynamicWind,
@@ -818,12 +818,12 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::EndEffectHandler => Instruction::EndEffectHandler,
         WireInstruction::DeliverPending => Instruction::DeliverPending,
         WireInstruction::EffectHandlerWithStates(clauses, states) => {
-            Instruction::EffectHandlerWithStates(*clauses, *states)
+            Instruction::EffectHandlerWithStates(Box::new((*clauses, *states)))
         }
         WireInstruction::StateLoad(n) => Instruction::StateLoad(*n),
         WireInstruction::StateStore(n) => Instruction::StateStore(*n),
         WireInstruction::ExtractResume(cont, states) => {
-            Instruction::ExtractResume(*cont, states.clone())
+            Instruction::ExtractResume(Box::new((*cont, states.clone())))
         }
 
         WireInstruction::Values(n) => Instruction::Values(*n),
@@ -837,23 +837,23 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::InvokeRestart(n) => Instruction::InvokeRestart(*n),
         WireInstruction::FindRestart => Instruction::FindRestart,
         WireInstruction::ConditionQ => Instruction::ConditionQ,
-        WireInstruction::Metadata(s) => Instruction::Metadata(s.clone()),
-        WireInstruction::Macro(s) => Instruction::Macro(s.clone()),
-        WireInstruction::MacroRules(s) => Instruction::MacroRules(s.clone()),
+        WireInstruction::Metadata(s) => Instruction::Metadata(Box::new(s.clone())),
+        WireInstruction::Macro(s) => Instruction::Macro(Box::new(s.clone())),
+        WireInstruction::MacroRules(s) => Instruction::MacroRules(Box::new(s.clone())),
         WireInstruction::Module => Instruction::Module,
         WireInstruction::Method => Instruction::Method,
         WireInstruction::Class(n) => Instruction::Class(*n),
-        WireInstruction::DocumentationName(s) => Instruction::DocumentationName(s.clone()),
+        WireInstruction::DocumentationName(s) => Instruction::DocumentationName(Box::new(s.clone())),
         WireInstruction::DocumentationValue => Instruction::DocumentationValue,
-        WireInstruction::SetDocumentationName(s) => Instruction::SetDocumentationName(s.clone()),
+        WireInstruction::SetDocumentationName(s) => Instruction::SetDocumentationName(Box::new(s.clone())),
         WireInstruction::SetDocumentationValue => Instruction::SetDocumentationValue,
         WireInstruction::AttachBindingDoc(name, idx) => {
-            Instruction::AttachBindingDoc(name.clone(), *idx)
+            Instruction::AttachBindingDoc(Box::new((name.clone(), *idx)))
         }
         WireInstruction::AttachValueDoc(idx) => Instruction::AttachValueDoc(*idx),
-        WireInstruction::AttachNameDoc(name, idx) => Instruction::AttachNameDoc(name.clone(), *idx),
+        WireInstruction::AttachNameDoc(name, idx) => Instruction::AttachNameDoc(Box::new((name.clone(), *idx))),
         WireInstruction::AttachClassDoc(class_doc, slot_docs) => {
-            Instruction::AttachClassDoc(*class_doc, slot_docs.clone())
+            Instruction::AttachClassDoc(Box::new((*class_doc, slot_docs.clone())))
         }
         WireInstruction::MethodDoc(idx) => Instruction::MethodDoc(*idx),
         WireInstruction::ModuleDoc(idx) => Instruction::ModuleDoc(*idx),
@@ -971,24 +971,24 @@ mod tests {
             Instruction::StoreCapture(0),
             Instruction::SetLocal(0),
             Instruction::Bind(0),
-            Instruction::Declare(1, "probe-declare".into(), Some(BindingSource::Local(0))),
+            Instruction::Declare(Box::new((1, "probe-declare".into(), Some(BindingSource::Local(0))))),
             Instruction::Global(0),
             Instruction::GlobalFn(1),
             Instruction::GlobalCall(2),
-            Instruction::HeadNotFunction("probe-head".into()),
-            Instruction::HeadNotFunctionBinding(
+            Instruction::HeadNotFunction(Box::new("probe-head".into())),
+            Instruction::HeadNotFunctionBinding(Box::new((
                 BindingSource::Local(0),
                 "probe-head-binding".into(),
-            ),
-            Instruction::SetGlobal("probe-global".into()),
-            Instruction::DefineBegin("probe-define-begin".into()),
-            Instruction::DefineBeginLocal(1, "probe-local-begin".into()),
-            Instruction::DefineIfUnboundBegin("probe-defvar-begin".into(), 7),
-            Instruction::Define("probe-define".into()),
-            Instruction::DefineFn("probe-define-fn".into()),
-            Instruction::DefineIfUnbound("probe-define-if-unbound".into()),
-            Instruction::DefineConstant("probe-define-constant".into(), Some(0)),
-            Instruction::DefineConstantLocal(1, "probe-define-constant-local".into()),
+            ))),
+            Instruction::SetGlobal(Box::new("probe-global".into())),
+            Instruction::DefineBegin(Box::new("probe-define-begin".into())),
+            Instruction::DefineBeginLocal(Box::new((1, "probe-local-begin".into()))),
+            Instruction::DefineIfUnboundBegin(Box::new(("probe-defvar-begin".into(), 7))),
+            Instruction::Define(Box::new("probe-define".into())),
+            Instruction::DefineFn(Box::new("probe-define-fn".into())),
+            Instruction::DefineIfUnbound(Box::new("probe-define-if-unbound".into())),
+            Instruction::DefineConstant(Box::new(("probe-define-constant".into(), Some(0)))),
+            Instruction::DefineConstantLocal(Box::new((1, "probe-define-constant-local".into()))),
             Instruction::HeadNotCallable,
             Instruction::Jump(0),
             Instruction::JumpFalse(0),
@@ -1002,18 +1002,18 @@ mod tests {
             Instruction::MapN(1),
             Instruction::QuasiConj(true),
             Instruction::QuasiList,
-            Instruction::Handler(vec![(
+            Instruction::Handler(Box::new(vec![(
                 CatchSelector::Category("probe-catch".into()),
                 0,
                 None,
-            )]),
+            )])),
             Instruction::Unhandler,
             Instruction::ClearError,
             Instruction::WithHandlers(1),
             Instruction::EndWithHandlers,
-            Instruction::RestartCase(vec![("probe-restart".into(), 1, 0)]),
+            Instruction::RestartCase(Box::new(vec![("probe-restart".into(), 1, 0)])),
             Instruction::EndRestartCase,
-            Instruction::UnwindProtect(vec![0]),
+            Instruction::UnwindProtect(Box::new(vec![0])),
             Instruction::EndUnwindProtect,
             Instruction::DynamicWind,
             Instruction::EndDynamicWind,
@@ -1033,10 +1033,10 @@ mod tests {
             Instruction::Perform(1),
             Instruction::EndEffectHandler,
             Instruction::DeliverPending,
-            Instruction::EffectHandlerWithStates(2, 1),
+            Instruction::EffectHandlerWithStates(Box::new((2, 1))),
             Instruction::StateLoad(1),
             Instruction::StateStore(1),
-            Instruction::ExtractResume(0, vec![(0, 1)]),
+            Instruction::ExtractResume(Box::new((0, vec![(0, 1)]))),
             Instruction::Values(2),
             Instruction::MvBind(0, 2),
             Instruction::MvList,
@@ -1048,20 +1048,20 @@ mod tests {
             Instruction::InvokeRestart(1),
             Instruction::FindRestart,
             Instruction::ConditionQ,
-            Instruction::Metadata("probe-metadata".into()),
-            Instruction::Macro("probe-macro".into()),
-            Instruction::MacroRules("probe-rules".into()),
+            Instruction::Metadata(Box::new("probe-metadata".into())),
+            Instruction::Macro(Box::new("probe-macro".into())),
+            Instruction::MacroRules(Box::new("probe-rules".into())),
             Instruction::Module,
             Instruction::Method,
             Instruction::Class(0),
-            Instruction::DocumentationName("probe-doc".into()),
+            Instruction::DocumentationName(Box::new("probe-doc".into())),
             Instruction::DocumentationValue,
-            Instruction::SetDocumentationName("probe-doc".into()),
+            Instruction::SetDocumentationName(Box::new("probe-doc".into())),
             Instruction::SetDocumentationValue,
-            Instruction::AttachBindingDoc("probe-doc".into(), 0),
+            Instruction::AttachBindingDoc(Box::new(("probe-doc".into(), 0))),
             Instruction::AttachValueDoc(0),
-            Instruction::AttachNameDoc("probe-doc".into(), 0),
-            Instruction::AttachClassDoc(Some(0), vec![Some(0), None]),
+            Instruction::AttachNameDoc(Box::new(("probe-doc".into(), 0))),
+            Instruction::AttachClassDoc(Box::new((Some(0), vec![Some(0), None]))),
             Instruction::MethodDoc(0),
             Instruction::ModuleDoc(0),
         ]
@@ -1437,10 +1437,10 @@ mod tests {
         let wire: WireModule =
             serde_json::from_value(wire).expect("the legacy handler JSON must deserialize");
         let module = ModuleArtifact::from_wire(&wire).unwrap();
-        let expected = Instruction::Handler(vec![
+        let expected = Instruction::Handler(Box::new(vec![
             (CatchSelector::Category("error".into()), 1, None),
             (CatchSelector::Class, 1, None),
-        ]);
+        ]));
         assert_eq!(
             format!("{:?}", module.functions[0].code[0]),
             format!("{expected:?}"),
@@ -1511,7 +1511,7 @@ mod tests {
         );
         let oversized = record(
             vec![
-                Instruction::EffectHandlerWithStates(1 << 17, 0),
+                Instruction::EffectHandlerWithStates(Box::new((1 << 17, 0))),
                 Instruction::Return,
             ],
             Vec::new(),
@@ -1530,7 +1530,7 @@ mod tests {
         );
         let unsorted = record(
             vec![
-                Instruction::ExtractResume(0, vec![(1, 0), (0, 1)]),
+                Instruction::ExtractResume(Box::new((0, vec![(1, 0), (0, 1)]))),
                 Instruction::Return,
             ],
             Vec::new(),

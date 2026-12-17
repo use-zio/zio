@@ -33,3 +33,14 @@
    - `SlotEvidence::verify_and_read` 直接在借用链上读取槽值，命中时零 `Gc<Env>` 克隆；`SLOT_VALUE_BUCKETS` 改位掩码索引；
    - `mvalues` 增加 `HAS_PENDING: Cell<bool>` 快判，热路径单字节 TLS 读取跳过 `Option<Arc<...>>` 交换。
 5. **实测避坑记录**：曾测试将 `BindingCell::Unbound` 装箱（`LocalSlot` 80B → 40B），但 `Instruction::Declare` 在 `effect_stateless_resume` 中高频执行，装箱引入堆分配导致该项退步 +14.7%，因此保留 `BindingCell` 内联，留待 `Value` 压缩至 16B（Cut 2）时一并自然减半。
+
+## Cut 2：`Instruction` 紧凑布局（72 B → 16 B，`0002-perf-compact-instruction-16b.patch`）
+
+- 将 `Instruction` 中 25 个冷变体（定义/元数据/文档/异常处理表等携带 `String`/`Vec` 的变体）统一装箱为 8 字节瘦指针 `Box<...>`，并增加编译期门禁 `const _: () = assert!(std::mem::size_of::<Instruction>() <= 16);`。
+- 字节码内存体积直降 **78%**（72 B → 16 B，每条 64 B L1 缓存行可容纳 4 条指令，提升 4.5×）。
+- 实测对比（累计 vs. `main` @ `52b15b3`）：
+  - `sum_loop_unit`：6.209 ms → 4.709 ms → **4.650 ms（累计 -25.1%）**
+  - `tail_loop_unit`：59.784 ms → 44.387 ms → **43.434 ms（累计 -27.3%）**
+  - `effect_stateless_resume`：11.143 ms → 9.934 ms → **10.035 ms（累计 -10.0%）**
+- 实测避坑记录：曾同时将 10 条热指令内联到 1,650 行的 `run_loop_inner` 中，反而因主循环寄存器压力增大导致 `sum_loop_unit` +4.3% / `effect_stateless_resume` +15.6%，已剥离保留纯 16B `Instruction` 布局（也进一步印证拆分 `vm/engine.rs` 与冷路径 `#[cold]` 隔离的必要性）。
+- 验证：`cargo test -p zio-core --lib` 276/276 通过；核心 VM 合同（`effect`/`continuation`/`extent`/`vm_reentry`/`dynamic_wind`/`global_slot`）180/180 通过。

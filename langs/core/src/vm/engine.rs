@@ -2285,7 +2285,7 @@ fn exec_stack_ops<'a>(
         // public name — an extracted expansion fed through user eval
         // must hit the typed capture-conflict refusal, never a silent
         // shadow of a private binding.
-        Instruction::Declare(i, name, fallback) if crate::hygiene::is_defsite_spelling(name) => {
+        Instruction::Declare(boxed) if crate::hygiene::is_defsite_spelling(&boxed.1) => { let (i, name, fallback) = &**boxed;
             let _ = (i, fallback);
             return Err(crate::hygiene::defsite_capture_conflict(name));
         }
@@ -2298,7 +2298,7 @@ fn exec_stack_ops<'a>(
         Instruction::DefineFn(name) if crate::hygiene::is_defsite_spelling(name) => {
             return Err(crate::hygiene::defsite_capture_conflict(name));
         }
-        Instruction::Declare(i, name, fallback) => {
+        Instruction::Declare(boxed) => { let (i, name, fallback) = &**boxed;
             let definition_site = if fallback.is_none() {
                 instruction_source_span(
                     &state.module,
@@ -2364,9 +2364,9 @@ fn exec_stack_ops<'a>(
                 state.fault_pc,
                 state.source_id,
             );
-            state.env.begin_definition(name.clone(), definition_site)?;
+            state.env.begin_definition((**name).clone(), definition_site)?;
         }
-        Instruction::DefineBeginLocal(index, name) => {
+        Instruction::DefineBeginLocal(boxed) => { let (index, name) = &**boxed;
             let definition_site = instruction_source_span(
                 &state.module,
                 state.fn_index,
@@ -2379,7 +2379,7 @@ fn exec_stack_ops<'a>(
                 .ok_or_else(|| EvalError::invalid_form("local definition index out of range"))?
                 .begin_definition(name.clone(), definition_site);
         }
-        Instruction::DefineIfUnboundBegin(name, target) => {
+        Instruction::DefineIfUnboundBegin(boxed) => { let (name, target) = &**boxed;
             let current = match state.env.get_checked(name)? {
                 Some(value) => Some(value),
                 None if !state.env.in_module_scope() => engine.env().get_checked(name)?,
@@ -2409,7 +2409,7 @@ fn exec_stack_ops<'a>(
             // define-begin, so the check rides the Define instruction
             // itself, before the install.
             state.env.check_definition_shadow(name)?;
-            state.env.set(name.clone(), value);
+            state.env.set((**name).clone(), value);
             state.env.set_doc(name, None);
         }
         Instruction::DefineFn(name) => {
@@ -2422,12 +2422,12 @@ fn exec_stack_ops<'a>(
             // module top-level defun over an unshadowed import is
             // refused before the function slot installs.
             state.env.check_definition_shadow(name)?;
-            state.env.set_fn(name.clone(), value);
+            state.env.set_fn((**name).clone(), value);
         }
         Instruction::DefineIfUnbound(name) => {
             let value = pop_stack(&mut state.stack)?;
             if state.env.is_pending_owned(&name) {
-                state.env.set(name.clone(), value.clone());
+                state.env.set((**name).clone(), value.clone());
                 state.stack.push(value);
             } else {
                 let current = match state.env.get_checked(&name)? {
@@ -2438,13 +2438,13 @@ fn exec_stack_ops<'a>(
                 match current {
                     Some(existing) => state.stack.push(existing),
                     None => {
-                        state.env.set(name.clone(), value.clone());
+                        state.env.set((**name).clone(), value.clone());
                         state.stack.push(value);
                     }
                 }
             }
         }
-        Instruction::DefineConstant(name, doc) => {
+        Instruction::DefineConstant(boxed) => { let (name, doc) = &**boxed;
             // R-EVAL-10: the compiled face's defconstant — an unbound
             // name binds (and only then attaches its doc), a same-value
             // redefinition is idempotent (the current value stays and is
@@ -2476,7 +2476,7 @@ fn exec_stack_ops<'a>(
                 }
             }
         }
-        Instruction::DefineConstantLocal(slot, name) => {
+        Instruction::DefineConstantLocal(boxed) => { let (slot, name) = &**boxed;
             // R-EVAL-10 in a lexical scope: the slot was reserved with a
             // fallback to the outer binding, so an unbound cell's
             // fallback IS the chain-wide existing value. Equal keeps the
@@ -2540,9 +2540,9 @@ fn exec_stack_ops<'a>(
         }
         Instruction::HeadNotFunction(name) => {
             // Legacy strict-head artifact: preserve its typed rejection.
-            return Err(EvalError::head_value_hint(name.clone()));
+            return Err(EvalError::head_value_hint((**name).clone()));
         }
-        Instruction::HeadNotFunctionBinding(source, name) => {
+        Instruction::HeadNotFunctionBinding(boxed) => { let (source, name) = &**boxed;
             // The lexical slot may be pending (ADR-062) before it becomes a
             // non-callable value (ADR-072). Read it first so all faces report
             // UninitializedBinding during that interval.
@@ -4841,7 +4841,7 @@ fn exec_dynamic<'a>(
                 }
             }
             state.dyn_frames.frames.borrow_mut().push(DynFrame::Catch {
-                table: table.clone(),
+                table: (**table).clone(),
                 classes,
                 stack_len: state.stack.len(),
                 env: state.env.clone(),
@@ -4921,7 +4921,7 @@ fn exec_dynamic<'a>(
                 .frames
                 .borrow_mut()
                 .push(DynFrame::RestartCase {
-                    clauses: table.clone(),
+                    clauses: (**table).clone(),
                     stack_len: state.stack.len(),
                     owner: state.calls.len(),
                     env: state.env.clone(),
@@ -4975,7 +4975,7 @@ fn exec_dynamic<'a>(
             };
             open_effect_prompt(state, clauses, Vec::new());
         }
-        Instruction::EffectHandlerWithStates(n, s) => {
+        Instruction::EffectHandlerWithStates(boxed) => { let (n, s) = &**boxed;
             // ADR-088 §1.1: the ATOMIC stateful install — ONE dispatch
             // pops the `states` already-evaluated init values (each ran
             // as an ordinary zero-arg call before this instruction) and
@@ -5503,7 +5503,7 @@ fn exec_dynamic<'a>(
                 id: next_wind_id(),
                 owner: state.calls.len(),
                 payload: ExtentPayload::Cleanups {
-                    cleanup_fns: cleanup_fns.clone(),
+                    cleanup_fns: (**cleanup_fns).clone(),
                     release: Rc::new(ExtentRelease::new()),
                 },
             });
@@ -5767,7 +5767,7 @@ fn exec_dynamic<'a>(
                 }
             }
         }
-        Instruction::ExtractResume(cont_local, states) => {
+        Instruction::ExtractResume(boxed) => { let (cont_local, states) = &**boxed;
             // ADR-088 §1.1: the VALUE-POSITION reference of the
             // clause-local `resume` fn slot (`#'resume`). Loads the raw
             // `%effect-k` continuation and mints the extracted handle: a
@@ -6322,11 +6322,11 @@ fn exec_module_meta<'a>(
             let value = pop_stack(&mut state.stack)?;
             state
                 .stack
-                .push(install_macro_function(name.clone(), value, &state.env)?);
+                .push(install_macro_function((**name).clone(), value, &state.env)?);
         }
         Instruction::MacroRules(name) => {
             let rules = pop_stack(&mut state.stack)?;
-            install_rules(&[Value::Symbol(name.clone()), rules], state.env.clone())?;
+            install_rules(&[Value::Symbol((**name).clone()), rules], state.env.clone())?;
             state.stack.push(
                 state
                     .env
@@ -6377,7 +6377,7 @@ fn exec_module_meta<'a>(
                 crate::special::doc_forms::set_on_value(&target, &doc_val, &state.env, engine)?;
             state.stack.push(result);
         }
-        Instruction::AttachBindingDoc(name, idx) => {
+        Instruction::AttachBindingDoc(boxed) => { let (name, idx) = &**boxed;
             let doc = state.module.docs[*idx].clone();
             state.env.set_doc(name, Some(doc));
         }
@@ -6389,7 +6389,7 @@ fn exec_module_meta<'a>(
                 .ok_or_else(|| EvalError::custom("attach-value-doc on empty stack"))?;
             crate::doc::set_value_documentation(target, Some(doc));
         }
-        Instruction::AttachNameDoc(name, idx) => {
+        Instruction::AttachNameDoc(boxed) => { let (name, idx) = &**boxed;
             let doc = state.module.docs[*idx].clone();
             if let Some(value) = state
                 .env
@@ -6416,7 +6416,7 @@ fn exec_module_meta<'a>(
                 crate::doc::set_value_documentation(&value, Some(doc));
             }
         }
-        Instruction::AttachClassDoc(class_doc, slot_docs) => {
+        Instruction::AttachClassDoc(boxed) => { let (class_doc, slot_docs) = &**boxed;
             let Some(Value::Object(object)) = state.stack.last() else {
                 return Err(EvalError::type_error("class", "non-object"));
             };
@@ -7127,28 +7127,28 @@ fn run_loop_inner<'a>(
                     | Instruction::Local(_)
                     | Instruction::Capture(_)
                     | Instruction::Store(_)
-                    | Instruction::StoreCapture(_)
-                    | Instruction::SetLocal(_)
                     | Instruction::Bind(_)
-                    | Instruction::Declare(_, _, _)
                     | Instruction::Global(_)
                     | Instruction::GlobalFn(_)
                     | Instruction::GlobalCall(_)
-                    | Instruction::HeadNotFunction(_)
-                    | Instruction::HeadNotFunctionBinding(_, _)
-                    | Instruction::SetGlobal(_)
-                    | Instruction::DefineBegin(_)
-                    | Instruction::DefineBeginLocal(_, _)
-                    | Instruction::DefineIfUnboundBegin(_, _)
-                    | Instruction::Define(_)
-                    | Instruction::DefineFn(_)
-                    | Instruction::DefineIfUnbound(_)
-                    | Instruction::DefineConstant(_, _)
-                    | Instruction::DefineConstantLocal(_, _)
-                    | Instruction::HeadNotCallable
                     | Instruction::Jump(_)
                     | Instruction::JumpFalse(_)
                     | Instruction::JumpTrue(_)
+                    | Instruction::StoreCapture(_)
+                    | Instruction::SetLocal(_)
+                    | Instruction::Declare(_)
+                    | Instruction::HeadNotFunction(_)
+                    | Instruction::HeadNotFunctionBinding(_)
+                    | Instruction::SetGlobal(_)
+                    | Instruction::DefineBegin(_)
+                    | Instruction::DefineBeginLocal(_)
+                    | Instruction::DefineIfUnboundBegin(_)
+                    | Instruction::Define(_)
+                    | Instruction::DefineFn(_)
+                    | Instruction::DefineIfUnbound(_)
+                    | Instruction::DefineConstant(_)
+                    | Instruction::DefineConstantLocal(_)
+                    | Instruction::HeadNotCallable
                     | Instruction::Closure(_)
                     | Instruction::VectorN(_)
                     | Instruction::MapN(_)
@@ -7188,10 +7188,10 @@ fn run_loop_inner<'a>(
                     | Instruction::EndEffectHandlerReturn
                     | Instruction::Perform(_)
                     | Instruction::EndEffectHandler
-                    | Instruction::EffectHandlerWithStates(_, _)
+                    | Instruction::EffectHandlerWithStates(_)
                     | Instruction::StateLoad(_)
                     | Instruction::StateStore(_)
-                    | Instruction::ExtractResume(_, _)
+                    | Instruction::ExtractResume(_)
                     | Instruction::DeliverPending => exec_dynamic(&mut state, instr, engine),
                     Instruction::Signal(_)
                     | Instruction::InvokeRestart(_)
@@ -7207,10 +7207,10 @@ fn run_loop_inner<'a>(
                     | Instruction::DocumentationValue
                     | Instruction::SetDocumentationName(_)
                     | Instruction::SetDocumentationValue
-                    | Instruction::AttachBindingDoc(_, _)
+                    | Instruction::AttachBindingDoc(_)
                     | Instruction::AttachValueDoc(_)
-                    | Instruction::AttachNameDoc(_, _)
-                    | Instruction::AttachClassDoc(_, _)
+                    | Instruction::AttachNameDoc(_)
+                    | Instruction::AttachClassDoc(_)
                     | Instruction::MethodDoc(_)
                     | Instruction::ModuleDoc(_) => exec_module_meta(&mut state, instr, engine),
                 }

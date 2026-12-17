@@ -652,7 +652,7 @@ pub enum Instruction {
     Bind(usize),
     /// Reserve a fresh unbound activation, falling back to the outer binding
     /// until Store executes the definition. Captured assignment follows fallback.
-    Declare(usize, String, Option<BindingSource>),
+    Declare(Box<(usize, String, Option<BindingSource>)>),
     /// Read a global by call-site slot (ADR-039). The operand indexes the
     /// module's slot table, which owns the name and the generation-checked
     /// cached resolution; the wire form stays `[:global "name"]`. Slot
@@ -673,29 +673,29 @@ pub enum Instruction {
     /// compile rejection) so every face reports the same catchable
     /// `symbol-not-found` error with the `call` hint. Wire form
     /// `[:head-not-function "name"]`.
-    HeadNotFunction(String),
+    HeadNotFunction(Box<String>),
     /// Same strict-head rejection, but the compiler retained the lexical
     /// value slot so ADR-062 can report a pending definition first.
-    HeadNotFunctionBinding(BindingSource, String),
-    SetGlobal(String),
+    HeadNotFunctionBinding(Box<(BindingSource, String)>),
+    SetGlobal(Box<String>),
     /// Begin a value definition before evaluating its initializer (ADR-062).
-    DefineBegin(String),
+    DefineBegin(Box<String>),
     /// Begin a reserved lexical definition in the existing local cell.
-    DefineBeginLocal(usize, String),
+    DefineBeginLocal(Box<(usize, String)>),
     /// `defvar` check: skip the initializer and leave the current value on
     /// the stack when bound, otherwise reserve the name and continue.
-    DefineIfUnboundBegin(String, usize),
-    Define(String),
+    DefineIfUnboundBegin(Box<(String, usize)>),
+    Define(Box<String>),
     /// Write the function slot (ADR-044 `defun`): the value on top of the
     /// stack becomes the head-namespace binding of `name`. Wire form
     /// `[:define-fn "name"]`.
-    DefineFn(String),
+    DefineFn(Box<String>),
     /// ADR-044 B4 `defvar`: the value on top of the stack installs ONLY
     /// when `name` is unbound (chain-wide); either way the CURRENT value
     /// is pushed. The init form has already run — the compiled face's
     /// documented divergence from CL's never-evaluate (the binding
     /// OUTCOME is CL-correct). Wire form `[:define-if-unbound "name"]`.
-    DefineIfUnbound(String),
+    DefineIfUnbound(Box<String>),
     /// R-EVAL-10 `defconstant`: the value on top of the stack installs
     /// only when `name` is unbound chain-wide; an already-bound name
     /// keeps its binding when the new value is EQUAL (same-value
@@ -706,7 +706,7 @@ pub enum Instruction {
     /// bound to a different value"). The initializer has already
     /// evaluated — CL defconstant re-evaluates too. Wire form
     /// `[:define-constant "name" doc-index-or-nil]`.
-    DefineConstant(String, Option<usize>),
+    DefineConstant(Box<(String, Option<usize>)>),
     /// R-EVAL-10 `defconstant` in a LEXICAL scope: the local slot was
     /// reserved by the compiler (`zc-reserve`, so an unbound cell falls
     /// back to the outer binding). The value on top of the stack is
@@ -715,7 +715,7 @@ pub enum Instruction {
     /// value is pushed), different → the typed rejection, unbound → the
     /// value installs into the slot. Wire form
     /// `[:define-constant-local slot "name"]`.
-    DefineConstantLocal(usize, String),
+    DefineConstantLocal(Box<(usize, String)>),
     /// ADR-087 D1: a compound call head that is neither a symbol, a
     /// `(fn …)` form nor a keyword. Raised at RUNTIME at the
     /// head position — before the head expression and any argument
@@ -752,7 +752,7 @@ pub enum Instruction {
     /// [`CatchSelector::Class`] entry matches against the selector VALUE
     /// the compiler pushed before this instruction (the k-th class entry
     /// consumes the k-th pushed value, written order).
-    Handler(Vec<(CatchSelector, usize, Option<String>)>),
+    Handler(Box<Vec<(CatchSelector, usize, Option<String>)>>),
     Unhandler,
     ClearError,
     /// `(with-handlers ((name handler-fn) ...) body ...)` — dynamic handler
@@ -769,14 +769,14 @@ pub enum Instruction {
     /// binding by unwinding intervening frames and jumping to `target-pc`
     /// with the invoke args bound to the clause parameter slots. Popped by
     /// `EndRestartCase` or by the transfer itself.
-    RestartCase(Vec<(String, usize, usize)>),
+    RestartCase(Box<Vec<(String, usize, usize)>>),
     EndRestartCase,
     /// `(unwind-protect body cleanup...)` — run every cleanup on any exit
     /// from the body (contract §5). `cleanup_fns` are zero-arg function
     /// records in this module, one per cleanup form, evaluated lazily by
     /// `EndUnwindProtect` and by error unwinding. A failing cleanup form
     /// never suppresses the original exit cause.
-    UnwindProtect(Vec<usize>),
+    UnwindProtect(Box<Vec<usize>>),
     EndUnwindProtect,
     /// `(dynamic-wind before thunk after)` — dynamic extent hooks (WP-06
     /// slice 2, ADR-023). Pops `after`, `thunk`, `before` (`after` on top,
@@ -823,9 +823,9 @@ pub enum Instruction {
     /// Metadata form: `(require a.b)` etc. The arg list sits on the stack
     /// as a single pre-collected Value; the VM defers to the module special
     /// form so behavior matches the interpreter.
-    Metadata(String),
-    Macro(String),
-    MacroRules(String),
+    Metadata(Box<String>),
+    Macro(Box<String>),
+    MacroRules(Box<String>),
     Module,
     Method,
     Class(usize),
@@ -872,7 +872,7 @@ pub enum Instruction {
     /// engine arm reuses the existing `EffectHandler` install path.
     /// Stateless handlers keep emitting the plain `[:effect-handler n]`
     /// opcode — old wire and layout untouched.
-    EffectHandlerWithStates(usize, usize),
+    EffectHandlerWithStates(Box<(usize, usize)>),
     /// ADR-088 §1.1: read the state slot whose descriptor cell lives at
     /// `local`. The descriptor (`BindingCell::State`: source identity,
     /// slot, origin cell) resolves innermost-first through the dynamic
@@ -901,7 +901,7 @@ pub enum Instruction {
     /// from that frozen seed; the raw continuation keeps forking live at
     /// its call points. The engine arm shares the captured frames instead
     /// of deep-cloning them — allocation is the seed only.
-    ExtractResume(usize, Vec<(u32, usize)>),
+    ExtractResume(Box<(usize, Vec<(u32, usize)>)>),
     /// `(perform (op arg...))` — raise a computational effect (ADR-043
     /// S1). Pops `n` args then the op symbol (op evaluated first, args
     /// left-to-right); dispatches to the nearest dynamic EffectHandler
@@ -953,26 +953,34 @@ pub enum Instruction {
     /// be read by an adjacent mv instruction. Unconditional clear.
     MvSeal,
     /// ADR-080 `(documentation sym)` for a named binding/module.
-    DocumentationName(String),
+    DocumentationName(Box<String>),
     /// ADR-080 `(documentation expr)` for an arbitrary expression on stack top.
     DocumentationValue,
     /// ADR-080 `(set-documentation sym doc)` for a named binding.
-    SetDocumentationName(String),
+    SetDocumentationName(Box<String>),
     /// ADR-080 `(set-documentation expr doc)` for an arbitrary target and doc on stack.
     SetDocumentationValue,
     /// ADR-080: attach `docs[idx]` to the binding `name` in the current env.
-    AttachBindingDoc(String, usize),
+    AttachBindingDoc(Box<(String, usize)>),
     /// ADR-080: attach `docs[idx]` to the value on top of the stack (e.g. `syntax-rules` macro).
     AttachValueDoc(usize),
     /// ADR-080: attach `docs[idx]` to the value bound at `name` (e.g. `defgeneric`).
-    AttachNameDoc(String, usize),
+    AttachNameDoc(Box<(String, usize)>),
     /// ADR-080: attach class doc and slot docs to the class instance on top of the stack.
-    AttachClassDoc(Option<usize>, Vec<Option<usize>>),
+    AttachClassDoc(Box<(Option<usize>, Vec<Option<usize>>)>),
     /// ADR-080: install method with `docs[idx]`.
     MethodDoc(usize),
     /// ADR-080: install module with `docs[idx]`.
     ModuleDoc(usize),
 }
+
+/// Compact runtime instruction gate: cold metadata/definition/handler payloads
+/// stay boxed behind thin 8-byte pointers so `size_of::<Instruction>()` stays
+/// <= 16 bytes (down from 72 bytes — 4 instructions per 64B L1 cache line).
+const _: () = assert!(
+    std::mem::size_of::<Instruction>() <= 16,
+    "Instruction must stay <= 16 bytes"
+);
 
 /// One catch-table entry's selector (ADR-087 决定 2 / R-ERR-08/09): a
 /// legacy R-ERR-05 category name, or a class selector whose value rides
