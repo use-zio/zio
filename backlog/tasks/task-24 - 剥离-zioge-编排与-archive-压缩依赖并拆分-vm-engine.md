@@ -1,42 +1,52 @@
 ---
 id: TASK-24
-title: 剥离 zioge 编排与 archive 压缩依赖并拆分 vm/engine.rs
+title: 第二阶段主线：重构核心代码（拆 vm/engine、隔离 AST、收敛测试）并分批迁出 Zio 承载模块
 status: To Do
 assignee: []
 created_date: '2026-12-16T13:25:00Z'
 labels:
   - core
+  - refactor
   - slimming
   - zioge
   - ffi
 dependencies:
-  - TASK-21
   - TASK-22
-  - TASK-23
 references:
+  - docs/design/core-boundary.org
   - langs/core/src/vm/engine.rs
+  - langs/core/src/interpreter.rs
+  - langs/core/src/eval.rs
   - langs/core/src/image/zioge.rs
   - langs/core/src/archive.rs
   - langs/core/src/archive_tar.rs
   - langs/core/Cargo.toml
-priority: medium
+priority: high
 type: task
-ordinal: 240
+ordinal: 215
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-在引导闭环解除且 #66 修复后，执行 `zio-core` 实体瘦身与模块化拆解：
-1. **`zioge` 上移 Zio（并闭环 #74）**：Rust 内核仅保留 `heap-snapshot` / `heap-restore` 堆图序列化原语；将容器清单校验（补齐 #74 的 `:features`/`:target` 检查与 `save` provenance 旗标）、依赖图检查与资源编排迁入 Zio 工具链层。
-2. **剥离 `zip`/`tar`/`flate2`**：移除 `zio-core` 中的 `archive.rs` 与 `archive_tar.rs` 强依赖，在标准库定义统一压缩 Effect/Protocol（Native 绑定 C-FFI/Rust Provider、Browser 绑定 `CompressionStream`、ESP32 按需裁剪），消除压缩库 CVE 升级对 ESP32 与浏览器 WASM 包的连带牵动。
-3. **拆分 `vm/engine.rs` 与收敛测试目标**：将 478 KB（~10,049 行）的 `vm/engine.rs` 按职责拆分为 `dispatch`、`effects`、`calls`、`extent`、`gc_roots` 等子模块（单文件 ≤ 2,000 行）；将 `langs/core/Cargo.toml` 中 11 个零散 `[[test]]` 合同目标收归 `contracts` 单二进制。
+在 `TASK-22` 边界冻结后，与 `TASK-23`（激进性能优化）及 `TASK-8`（62→18 特殊形式）**同步推进**核心重构与 Zio 模块迁出：
+
+### A. 核心代码重构与构建瘦身
+1. **拆分 `vm/engine.rs`（478 KB）**：按职责拆分为 `dispatch`、`effects`、`calls`、`extent`、`gc_roots`、`ops` 等子模块（单文件 ≤ 2,000 行），为激进热路径优化扫清结构障碍。
+2. **隔离 Stage-0 AST 求值面**：将 `interpreter.rs`（111 KB）与 `eval.rs`（93 KB）收口到 Cargo feature `stage0-ref`（或 `#[cfg(test)]`），默认 Native / WASM / ESP32 release 产物不再编译链接。
+3. **收敛测试目标**：将 `langs/core/Cargo.toml` 中 11 个常规独立 `[[test]]` 并入 `contracts` 单二进制。
+4. **补齐内核最小原语**：ZOS 补 `class-revision` / `instance-revision` 只读反射；`io.rs` 的 `ProcRequest::Spawn` 改强类型 `ProcSpawnConfig`。
+
+### B. 分三批把 Zio 应承担的模块迁出 `zio-core`
+- **Batch 1（最先动）**：剥离 `archive.rs`/`archive_tar.rs`（拔掉 `zip`/`tar`/`flate2`，在 `libs/zio/` 定义统一压缩 Effect/Protocol 对接平台 Provider）；`image/*`（174 KB）编排与清单校验上移 Zio（顺手闭环 #74 `:features`/`:target`/provenance），Rust 仅留 `heap-snapshot`/`heap-restore` 原语。
+- **Batch 2**：`fmt.rs`（43 KB）迁入 `toolchain/fmt.zio`；`builtins/query*.rs` + `doc.rs`（79 KB）渲染逻辑迁入 `toolchain/query.zio`；`builtins/json.rs`（11.5 KB）迁入纯 Zio `libs/zio/json.zio`；高阶集合/字符串工具从 `builtins/{collections,strings}.rs` 迁入 `libs/zio/`。
+- **Batch 3**：`bundle.rs` + `experiment.rs` + `harness.rs` + `builtins/package.rs`（141 KB）编排逻辑迁入 `toolchain/`。
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `zio-core` 移除 `zip`/`tar`/`flate2` 强依赖，ESP32 无需针对 `tar` 做特殊 `cfg` 绕过
-- [ ] #2 `zioge` 编排与清单校验迁至 Zio 层，补齐 `:features`/`:target` 校验与 provenance 旗标并关闭 #74
-- [ ] #3 `vm/engine.rs` 拆分为职责清晰的子模块，单文件控制在 2,000 行以内
-- [ ] #4 `langs/core/Cargo.toml` 中 11 个常规合同测试并入 `contracts` 单二进制，`just verify` 全绿
+- [ ] #1 `vm/engine.rs` 拆分为职责清晰的子模块（单文件 ≤ 2,000 行），11 个常规合同测试并入 `contracts` 单二进制
+- [ ] #2 `interpreter.rs` / `eval.rs` 经 `stage0-ref` 隔离出默认 release 构建，ZOS 补齐修订反射原语
+- [ ] #3 Batch 1 完成：`zio-core` 移除 `zip`/`tar`/`flate2` 强依赖；`zioge` 编排与校验上移 Zio 并关闭 #74
+- [ ] #4 Batch 2/3 完成：`fmt`、`query`、`json`、高阶集合及 `bundle`/`experiment`/`harness` 迁出 `zio-core`，`just verify` 全绿
 <!-- AC:END -->
