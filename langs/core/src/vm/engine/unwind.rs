@@ -646,10 +646,10 @@ pub(super) fn handle_loop_error<'a>(
                                             }
                                         };
                                     state.calls.push(CallFrame {
-                                        module: caller.module.clone(),
+                                        module: Some(caller.module.clone()),
                                         fn_index: caller.fn_index,
                                         locals: caller.locals.clone(),
-                                        env: caller.env.clone(),
+                                        env: Some(caller.env.clone()),
                                         stack: caller.stack.clone(),
                                         error_envs: caller.error_envs.clone(),
                                         source_id: caller.source_id,
@@ -836,10 +836,14 @@ pub(super) fn handle_loop_error<'a>(
                     report_episode_error(&mut episode.reported, engine, &error);
                     return Err(error);
                 };
-                state.module = frame.module;
+                if let Some(m) = frame.module {
+                    state.module = m;
+                }
                 state.fn_index = frame.fn_index;
                 state.locals = frame.locals;
-                state.env = frame.env;
+                if let Some(e) = frame.env {
+                    state.env = e;
+                }
                 state.stack = frame.stack;
                 state.error_envs = frame.error_envs;
                 state.source_id = frame.source_id;
@@ -1355,10 +1359,10 @@ pub(super) fn resume_continuation<'a>(
             )
         })?;
         restored.push(CallFrame {
-            module: captured.module.clone(),
+            module: Some(captured.module.clone()),
             fn_index: captured.fn_index,
             locals: captured.locals.clone(),
-            env: captured.env.clone(),
+            env: Some(captured.env.clone()),
             stack: captured.stack.clone(),
             error_envs: captured.error_envs.clone(),
             source_id: captured.source_id,

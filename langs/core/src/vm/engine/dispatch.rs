@@ -7,10 +7,10 @@ use super::*;
 /// per-call Arc clone) exactly as the `Outcome::Call` landing does it.
 pub(super) fn push_hook_frame<'a>(state: &mut RunState<'a>, call: PendingHook<'a>) {
     state.calls.push(CallFrame {
-        module: std::mem::replace(&mut state.module, call.module),
+        module: Some(std::mem::replace(&mut state.module, call.module)),
         fn_index: state.fn_index,
         locals: std::mem::replace(&mut state.locals, call.locals),
-        env: state.env.clone(),
+        env: Some(state.env.clone()),
         stack: std::mem::take(&mut state.stack),
         error_envs: std::mem::take(&mut state.error_envs),
         source_id: state.source_id,
@@ -433,17 +433,6 @@ pub(super) fn run_loop_inner<'a>(
                 // activation's frame chain (same discipline as the park
                 // capture). This is NOT the ADR-088 Tier 2 zero-copy
                 // handoff; the zero-cost transfer is future work.
-                let reduction_point = match instr {
-                    Instruction::Call(_) | Instruction::TailCall(_) => true,
-                    // A loop's back edge targets at or before the
-                    // current instruction; forward jumps are not
-                    // reductions.
-                    Instruction::Jump(target) => *target <= state.fault_pc,
-                    _ => false,
-                };
-                if reduction_point && crate::vm::scheduler::charge_reduction() {
-                    return Err(capture_reduction_yield_error(&state, engine, &mut fuel_block));
-                }
                 state.pc += 1;
                 match instr {
                     Instruction::Local(i) | Instruction::Capture(i) => {
@@ -479,6 +468,9 @@ pub(super) fn run_loop_inner<'a>(
                         Ok(Outcome::Continue)
                     }
                     Instruction::Jump(target) => {
+                        if *target <= state.fault_pc && crate::vm::scheduler::charge_reduction() {
+                            return Err(capture_reduction_yield_error(&state, engine, &mut fuel_block));
+                        }
                         state.pc = *target;
                         Ok(Outcome::Continue)
                     }
@@ -531,10 +523,32 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::MapN(_)
                     | Instruction::QuasiConj(_)
                     | Instruction::QuasiList => exec_stack_ops(&mut state, instr, engine),
-                    Instruction::Call(_)
-                    | Instruction::TailCall(_)
-                    | Instruction::CallCC(_)
-                    | Instruction::Return => exec_call(&mut state, record, instr, engine),
+                    Instruction::Call(_) | Instruction::TailCall(_) => {
+                        if crate::vm::scheduler::charge_reduction() {
+                            return Err(capture_reduction_yield_error(&state, engine, &mut fuel_block));
+                        }
+                        exec_call(&mut state, record, instr, engine)
+                    }
+                    Instruction::Return => {
+                        let value = pop_stack(&mut state.stack)?;
+                        let obs = engine.observation();
+                        if obs.is_active() || obs.teaching_active() {
+                            report_return(
+                                engine,
+                                &value,
+                                &state.module.name,
+                                record
+                                    .debug
+                                    .get(state.fault_pc)
+                                    .copied()
+                                    .flatten()
+                                    .unwrap_or((0, 0)),
+                                state.calls.len(),
+                            );
+                        }
+                        Ok(Outcome::Return(value))
+                    }
+                    Instruction::CallCC(_) => exec_call(&mut state, record, instr, engine),
                     Instruction::Values(_)
                     | Instruction::MvBind(_, _)
                     | Instruction::MvList
@@ -655,7 +669,6 @@ pub(super) fn run_loop_inner<'a>(
                     let _ = engine.spend(fuel_block);
                     return Ok(value);
                 };
-                let same_module = Arc::ptr_eq(&state.module, &frame.module);
                 let _ = fn_record.take();
                 let mut old_locals = std::mem::replace(&mut state.locals, frame.locals);
                 if state.locals_pool.len() < FRAME_BUFFER_POOL_CAP && old_locals.capacity() > 0 {
@@ -668,12 +681,14 @@ pub(super) fn run_loop_inner<'a>(
                     state.stack_pool.push(old_stack);
                 }
                 state.fn_index = frame.fn_index;
-                state.env = frame.env;
+                if let Some(caller_env) = frame.env {
+                    state.env = caller_env;
+                }
                 state.error_envs = frame.error_envs;
                 state.source_id = frame.source_id;
                 state.pc = frame.pc;
-                if !same_module {
-                    state.module = frame.module;
+                if let Some(caller_module) = frame.module {
+                    state.module = caller_module;
                     module_ref = Arc::clone(&state.module);
                 }
                 fn_record = module_ref.functions.get(state.fn_index);
@@ -726,22 +741,19 @@ pub(super) fn run_loop_inner<'a>(
                 // standing (PerfReview fix 2). Native callees (no module
                 // switch) keep the region's origin — the native error
                 // rides the same stdlib region.
-                let same_module = Arc::ptr_eq(&state.module, &next_module);
-                if !same_module {
+                let switched_module = next_module.is_some();
+                if switched_module {
                     stamp_tail_origin(&mut state, engine, source_is_user(next_source, engine));
                 }
                 let _ = fn_record.take();
                 let next_stack = state.stack_pool.pop().unwrap_or_default();
-                let caller_module = if same_module {
-                    next_module
-                } else {
-                    std::mem::replace(&mut state.module, next_module)
-                };
+                let caller_module = next_module.map(|m| std::mem::replace(&mut state.module, m));
+                let caller_env = next_env.map(|e| std::mem::replace(&mut state.env, e));
                 state.calls.push(CallFrame {
                     module: caller_module,
                     fn_index: state.fn_index,
                     locals: std::mem::replace(&mut state.locals, next_locals),
-                    env: std::mem::replace(&mut state.env, next_env),
+                    env: caller_env,
                     stack: std::mem::replace(&mut state.stack, next_stack),
                     error_envs: std::mem::take(&mut state.error_envs),
                     source_id: state.source_id,
@@ -753,7 +765,7 @@ pub(super) fn run_loop_inner<'a>(
                 state.fn_index = next_fn_index;
                 state.source_id = next_source;
                 state.pc = 0;
-                if !same_module {
+                if switched_module {
                     module_ref = Arc::clone(&state.module);
                 }
                 fn_record = module_ref.functions.get(state.fn_index);
@@ -767,6 +779,11 @@ pub(super) fn run_loop_inner<'a>(
             }) => {
                 let _ = fn_record.take();
                 if let Some(next_module) = next_module {
+                    if let Some(top) = state.calls.last_mut() {
+                        if top.module.is_none() {
+                            top.module = Some(Arc::clone(&state.module));
+                        }
+                    }
                     state.module = next_module;
                     module_ref = Arc::clone(&state.module);
                 }
@@ -805,10 +822,10 @@ pub(super) fn install_resume_snapshot<'a>(
             )
         })?;
         state.calls.push(CallFrame {
-            module: captured.module.clone(),
+            module: Some(captured.module.clone()),
             fn_index: captured.fn_index,
             locals: captured.locals.clone(),
-            env: captured.env.clone(),
+            env: Some(captured.env.clone()),
             stack: captured.stack.clone(),
             error_envs: captured.error_envs.clone(),
             source_id: captured.source_id,
@@ -851,7 +868,7 @@ pub(super) fn capture_pause_error<'a>(
         run_token: state.dyn_frames.run_token.get(),
         once_gate: None,
         fiber: crate::vm::scheduler::current_fiber(),
-        frames: state.calls.iter().map(CapturedFrame::of).collect(),
+        frames: state.capture_frames(0..state.calls.len()),
         current: CapturedFrame {
             module: state.module.clone(),
             fn_index: state.fn_index,

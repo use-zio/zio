@@ -461,10 +461,14 @@ pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
 
 /// Suspended compiled calls live here, not on the Rust call stack.
 pub(crate) struct CallFrame<'a> {
-    module: Arc<ModuleArtifact>,
+    /// `None` when this caller frame belongs to the same module as the frame
+    /// directly above it (eliminates per-call `Arc::clone` / `Arc::drop`).
+    module: Option<Arc<ModuleArtifact>>,
     fn_index: usize,
     locals: Vec<LocalSlot>,
-    env: Gc<Env>,
+    /// `None` when this caller frame shares the same lexical env as the frame
+    /// directly above it (eliminates per-call `Gc<Env>::clone` / `drop`).
+    env: Option<Gc<Env>>,
     stack: Vec<Value>,
     error_envs: Vec<Gc<Env>>,
     source_id: Option<crate::span::SourceId>,
@@ -635,10 +639,12 @@ pub(super) enum Outcome<'a> {
     /// (same point as before, so a refused charge still surfaces through
     /// the unwind tail with the call's fault_pc).
     Call {
-        module: Arc<ModuleArtifact>,
+        /// `None` when callee is in the same module as caller (zero Arc clone).
+        module: Option<Arc<ModuleArtifact>>,
         fn_index: usize,
         locals: Vec<LocalSlot>,
-        env: Gc<Env>,
+        /// `None` when callee shares the same lexical env as caller (zero Gc clone).
+        env: Option<Gc<Env>>,
         source_id: Option<crate::span::SourceId>,
         depth: crate::observer::DepthGuard<'a>,
         /// ADR-088 §2 (abortive clause delivery): the token of the parked
@@ -762,6 +768,52 @@ pub(crate) struct RunState<'a> {
     /// Reusable frame buffers for zero-allocation compiled Call/Return.
     pub(super) locals_pool: Vec<Vec<LocalSlot>>,
     pub(super) stack_pool: Vec<Vec<Value>>,
+}
+
+impl<'a> RunState<'a> {
+    #[inline]
+    pub(super) fn frame_module(&self, idx: usize) -> &Arc<ModuleArtifact> {
+        for f in &self.calls[idx..] {
+            if let Some(m) = &f.module {
+                return m;
+            }
+        }
+        &self.module
+    }
+
+    #[inline]
+    pub(super) fn frame_env(&self, idx: usize) -> &Gc<Env> {
+        for f in &self.calls[idx..] {
+            if let Some(e) = &f.env {
+                return e;
+            }
+        }
+        &self.env
+    }
+
+    fn capture_frame(&self, idx: usize) -> CapturedFrame {
+        let frame = &self.calls[idx];
+        CapturedFrame {
+            module: self.frame_module(idx).clone(),
+            fn_index: frame.fn_index,
+            locals: frame.locals.clone(),
+            env: self.frame_env(idx).clone(),
+            stack: frame.stack.clone(),
+            error_envs: frame.error_envs.clone(),
+            source_id: frame.source_id,
+            pc: frame.pc,
+            call_pc: frame.call_pc,
+            decline_token: frame.decline_token,
+        }
+    }
+
+    fn capture_frames(&self, range: std::ops::Range<usize>) -> Vec<CapturedFrame> {
+        let mut out = Vec::with_capacity(range.len());
+        for idx in range {
+            out.push(self.capture_frame(idx));
+        }
+        out
+    }
 }
 
 pub(super) const FRAME_BUFFER_POOL_CAP: usize = 64;

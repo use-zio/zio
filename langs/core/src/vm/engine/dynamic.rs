@@ -42,7 +42,7 @@ pub(super) fn capture_future_park(state: &mut RunState<'_>, future: Value) -> Ev
         run_token: state.dyn_frames.run_token.get(),
         once_gate: None,
         fiber: crate::vm::scheduler::current_fiber(),
-        frames: state.calls.iter().map(CapturedFrame::of).collect(),
+        frames: state.capture_frames(0..state.calls.len()),
         current: CapturedFrame {
             module: state.module.clone(),
             fn_index: state.fn_index,
@@ -749,10 +749,10 @@ pub(super) fn exec_dynamic<'a>(
                         }
                     };
                     return Ok(Outcome::Call {
-                        module: next_module,
+                        module: Some(next_module),
                         fn_index: closure.fn_index,
                         locals: next_locals,
-                        env: f.env.clone(),
+                        env: Some(f.env.clone()),
                         source_id: next_source,
                         depth: depth_guard,
                         decline_token: None,
@@ -999,10 +999,10 @@ pub(super) fn exec_dynamic<'a>(
                         });
                         crate::mvalues::clear();
                         return Ok(Outcome::Call {
-                            module: call.module,
+                            module: Some(call.module),
                             fn_index: call.fn_index,
                             locals: call.locals,
-                            env: call.env,
+                            env: Some(call.env),
                             source_id: call.source_id,
                             depth: call.depth,
                             decline_token: None,

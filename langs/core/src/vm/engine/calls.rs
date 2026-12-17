@@ -265,7 +265,14 @@ pub(super) fn dispatch_value<'a>(
                 stamp_tail_origin(state, engine, source_is_user(next_source, engine));
                 state.source_id = next_source;
                 state.fn_index = closure.fn_index;
-                state.env = callee_env.clone();
+                if !crate::gc::ptr_eq(&state.env, &callee_env) {
+                    if let Some(top) = state.calls.last_mut() {
+                        if top.env.is_none() {
+                            top.env = Some(state.env.clone());
+                        }
+                    }
+                    state.env = callee_env.clone();
+                }
                 state.pc = 0;
                 let switched = if Arc::ptr_eq(&state.module, &next_module) {
                     None
@@ -306,10 +313,10 @@ pub(super) fn dispatch_value<'a>(
                 });
             }
             return Ok(Outcome::Call {
-                module: next_module,
+                module: Some(next_module),
                 fn_index: closure.fn_index,
                 locals: next_locals,
-                env: callee_env,
+                env: Some(callee_env),
                 source_id: next_source,
                 depth: depth_guard,
                 decline_token: None,
@@ -765,6 +772,11 @@ pub(super) fn exec_call<'a>(
                     state.source_id = next_source;
                     state.fn_index = closure.fn_index;
                     if !crate::gc::ptr_eq(&state.env, &func_gc.env) {
+                        if let Some(top) = state.calls.last_mut() {
+                            if top.env.is_none() {
+                                top.env = Some(state.env.clone());
+                            }
+                        }
                         state.env = func_gc.env.clone();
                     }
                     state.pc = 0;
@@ -806,11 +818,12 @@ pub(super) fn exec_call<'a>(
                         ));
                     }
                 };
+                let same_env = crate::gc::ptr_eq(&state.env, &func_gc.env);
                 return Ok(Outcome::Call {
-                    module: Arc::clone(&closure.module),
+                    module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
                     fn_index: closure.fn_index,
                     locals: next_locals,
-                    env: func_gc.env.clone(),
+                    env: if same_env { None } else { Some(func_gc.env.clone()) },
                     source_id: next_source,
                     depth: depth_guard,
                     decline_token: None,
@@ -912,7 +925,7 @@ pub(super) fn exec_call<'a>(
                 run_token: state.dyn_frames.run_token.get(),
                 once_gate: None,
                 fiber: crate::vm::scheduler::current_fiber(),
-                frames: state.calls.iter().map(CapturedFrame::of).collect(),
+                frames: state.capture_frames(0..state.calls.len()),
                 current: CapturedFrame {
                     module: state.module.clone(),
                     fn_index: state.fn_index,

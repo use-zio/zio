@@ -820,22 +820,7 @@ pub(super) struct CapturedFrame {
     pub(super) decline_token: Option<u64>,
 }
 
-impl CapturedFrame {
-    pub(super) fn of(frame: &CallFrame<'_>) -> Self {
-        CapturedFrame {
-            module: frame.module.clone(),
-            fn_index: frame.fn_index,
-            locals: frame.locals.clone(),
-            env: frame.env.clone(),
-            stack: frame.stack.clone(),
-            error_envs: frame.error_envs.clone(),
-            source_id: frame.source_id,
-            pc: frame.pc,
-            call_pc: frame.call_pc,
-            decline_token: frame.decline_token,
-        }
-    }
-}
+
 
 impl PartialEq for Continuation {
     fn eq(&self, other: &Self) -> bool {
@@ -1267,10 +1252,10 @@ pub(super) fn invoke_installed_handler<'a>(
         )
     })?;
     Ok(Outcome::Call {
-        module: next_module,
+        module: Some(next_module),
         fn_index: closure.fn_index,
         locals: next_locals,
-        env: f.env.clone(),
+        env: Some(f.env.clone()),
         source_id: next_source,
         depth: depth_guard,
         decline_token: None,

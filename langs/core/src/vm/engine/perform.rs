@@ -31,7 +31,7 @@ pub(super) fn capture_reduction_slice(state: &RunState<'_>) -> Continuation {
         run_token: state.dyn_frames.run_token.get(),
         once_gate: None,
         fiber: crate::vm::scheduler::current_fiber(),
-        frames: state.calls.iter().map(CapturedFrame::of).collect(),
+        frames: state.capture_frames(0..state.calls.len()),
         current: CapturedFrame {
             module: state.module.clone(),
             fn_index: state.fn_index,
@@ -362,12 +362,7 @@ pub(super) fn dispatch_perform<'a>(
                     run_token: state.dyn_frames.run_token.get(),
                     once_gate: None,
                     fiber: crate::vm::scheduler::current_fiber(),
-                    frames: state
-                        .calls
-                        .iter()
-                        .skip(holder)
-                        .map(CapturedFrame::of)
-                        .collect(),
+                    frames: state.capture_frames(holder.min(state.calls.len())..state.calls.len()),
                     current: CapturedFrame {
                         module: state.module.clone(),
                         fn_index: state.fn_index,
@@ -557,19 +552,8 @@ pub(super) fn dispatch_perform<'a>(
                     .take(handler_idx + 1)
                     .cloned()
                     .collect();
-                let exit_current = match state.calls.get(holder) {
-                    Some(frame) => Some(CapturedFrame {
-                        module: frame.module.clone(),
-                        fn_index: frame.fn_index,
-                        locals: frame.locals.clone(),
-                        env: frame.env.clone(),
-                        stack: frame.stack.clone(),
-                        error_envs: frame.error_envs.clone(),
-                        source_id: frame.source_id,
-                        pc: frame.pc,
-                        call_pc: frame.call_pc,
-                        decline_token: frame.decline_token,
-                    }),
+                let exit_current = match (holder < state.calls.len()).then(|| state.capture_frame(holder)) {
+                    Some(captured) => Some(captured),
                     // ADR-091 §3.1: the prompt's body is the CURRENT frame's
                     // in-frame native call (the root IO consult's re-perform
                     // thunk — the holder IS the current frame, `calls.len()`
@@ -607,12 +591,7 @@ pub(super) fn dispatch_perform<'a>(
                         run_token: state.dyn_frames.run_token.get(),
                         once_gate: None,
                         fiber: crate::vm::scheduler::current_fiber(),
-                        frames: state
-                            .calls
-                            .iter()
-                            .take(holder)
-                            .map(CapturedFrame::of)
-                            .collect(),
+                        frames: state.capture_frames(0..holder.min(state.calls.len())),
                         current: exit_current,
                         dyn_frames: exit_dyn,
                         delimited: false,
@@ -785,7 +764,7 @@ pub(super) fn dispatch_perform<'a>(
             // coordinate inside the slice and its increment stays valid
             // without a re-base pass. ADR-088 §4.1's relative call-frame
             // suffix is tracked by base_depth for the kernel rewrite.
-            frames: state.calls.iter().map(CapturedFrame::of).collect(),
+            frames: state.capture_frames(0..state.calls.len()),
             // pc = the instruction after the post-perform
             // [:deliver-pending] (site 1): the slice is the rest of
             // the body EXCLUDING the clause-return site — it runs to
@@ -948,10 +927,10 @@ pub(super) fn dispatch_perform<'a>(
             }
         };
         return Ok(Outcome::Call {
-            module: next_module,
+            module: Some(next_module),
             fn_index: closure.fn_index,
             locals: next_locals,
-            env: callee_env,
+            env: Some(callee_env),
             source_id: next_source,
             depth: depth_guard,
             decline_token,
@@ -1012,7 +991,7 @@ pub(super) fn continuation_pending_target(state: &RunState<'_>) -> Continuation 
         run_token: state.dyn_frames.run_token.get(),
         once_gate: None,
         fiber: crate::vm::scheduler::current_fiber(),
-        frames: state.calls.iter().map(CapturedFrame::of).collect(),
+        frames: state.capture_frames(0..state.calls.len()),
         current: CapturedFrame {
             module: state.module.clone(),
             fn_index: state.fn_index,
