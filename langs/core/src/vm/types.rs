@@ -218,6 +218,9 @@ pub(crate) struct SourceProvenance {
     /// Guards reentrant span decoding: decoding runs the installed Zi
     /// reader, whose own compiled bodies may bind provenance again.
     pub(crate) decoding: std::cell::Cell<bool>,
+    /// Single-entry hot cache `(source_map_ptr, source_id)` after spans are
+    /// decoded, avoiding RefCell borrows and linear scans on cross-module calls.
+    pub(crate) last_bind: std::cell::Cell<(usize, usize)>,
 }
 
 pub(crate) fn collect_spans(
@@ -340,6 +343,7 @@ impl SourceProvenance {
             spans: OnceCell::new(),
             registrations: RefCell::new(Vec::new()),
             decoding: std::cell::Cell::new(false),
+            last_bind: std::cell::Cell::new((0, 0)),
         }
     }
 
@@ -349,12 +353,29 @@ impl SourceProvenance {
     /// through the installed Zi reader, never a second hidden Rust parse —
     /// whether or not the registration already existed (macro constructors
     /// pre-seed registrations, and compile errors still need spans).
+    #[inline]
     pub(crate) fn bind(
         &self,
         name: &str,
         engine: &dyn EvalEngine,
     ) -> Result<crate::span::SourceId, EvalError> {
         let source_map = engine.source_map();
+        let map_ptr = Arc::as_ptr(source_map) as usize;
+        let (cached_ptr, cached_id) = self.last_bind.get();
+        if cached_ptr == map_ptr && cached_id != 0 {
+            return Ok(crate::span::SourceId(cached_id));
+        }
+        self.bind_slow(name, source_map, map_ptr, engine)
+    }
+
+    #[cold]
+    fn bind_slow(
+        &self,
+        name: &str,
+        source_map: &Arc<crate::span::SourceMap>,
+        map_ptr: usize,
+        engine: &dyn EvalEngine,
+    ) -> Result<crate::span::SourceId, EvalError> {
         let mut registrations = self.registrations.borrow_mut();
         let id = match registrations
             .iter()
@@ -373,6 +394,9 @@ impl SourceProvenance {
             let decoded = self.decode_spans(id, engine);
             self.decoding.set(false);
             let _ = self.spans.set(decoded?);
+        }
+        if self.spans.get().is_some() {
+            self.last_bind.set((map_ptr, id.0));
         }
         Ok(id)
     }

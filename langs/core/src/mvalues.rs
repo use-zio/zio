@@ -24,18 +24,24 @@ use im::Vector;
 use crate::value::Value;
 
 thread_local! {
+    static HAS_PENDING: Cell<bool> = const { Cell::new(false) };
     static VALUES_PENDING: Cell<Option<Arc<Vector<Value>>>> = const { Cell::new(None) };
 }
 
 /// Call-entry / non-local-exit delivery: the last delivery is no longer
 /// pending. ADR-050 §3 — this is what bounds the register's staleness.
+#[inline]
 pub fn clear() {
-    VALUES_PENDING.with(|cell| cell.set(None));
+    if HAS_PENDING.with(Cell::get) {
+        HAS_PENDING.with(|flag| flag.set(false));
+        VALUES_PENDING.with(|cell| cell.set(None));
+    }
 }
 
 /// `values` delivery (n != 1): the full value vector rides the register
 /// while the primary returns through the ordinary value channel.
 pub fn set(values: Vector<Value>) {
+    HAS_PENDING.with(|flag| flag.set(true));
     VALUES_PENDING.with(|cell| cell.set(Some(Arc::new(values))));
 }
 
@@ -45,6 +51,9 @@ pub fn set(values: Vector<Value>) {
 /// continuation snapshot carries this state; the live delivery stays
 /// on the register for the current run).
 pub fn peek() -> Option<Arc<Vector<Value>>> {
+    if !HAS_PENDING.with(Cell::get) {
+        return None;
+    }
     // Cell<Option<Arc<_>> is not Copy — take and put back.
     let current = VALUES_PENDING.with(Cell::take);
     if current.is_some() {
@@ -55,6 +64,10 @@ pub fn peek() -> Option<Arc<Vector<Value>>> {
 }
 
 pub fn take() -> Option<Arc<Vector<Value>>> {
+    if !HAS_PENDING.with(Cell::get) {
+        return None;
+    }
+    HAS_PENDING.with(|flag| flag.set(false));
     VALUES_PENDING.with(Cell::take)
 }
 
@@ -62,6 +75,10 @@ pub fn take() -> Option<Arc<Vector<Value>>> {
 /// top-level exit). Reading does not clear: the exit display observes the
 /// protocol without consuming it.
 pub fn peek_len() -> Option<usize> {
+    if !HAS_PENDING.with(Cell::get) {
+        return None;
+    }
+    HAS_PENDING.with(|flag| flag.set(false));
     VALUES_PENDING
         .with(|cell| cell.take())
         .map(|values| values.len())
@@ -71,7 +88,7 @@ pub fn peek_len() -> Option<usize> {
 /// `Some(1..)` renders `v1; v2; …` from the real delivery; `None` or a
 /// single value leaves the ordinary single-value rendering untouched.
 pub fn exit_display(primary: &Value) -> String {
-    match VALUES_PENDING.with(Cell::take) {
+    match take() {
         Some(values) if values.len() > 1 => {
             let parts: Vec<String> = values.iter().map(Value::to_string).collect();
             parts.join("; ")

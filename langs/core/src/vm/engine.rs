@@ -218,15 +218,6 @@ pub enum BindingCell {
         fallback: Option<BindingFallback>,
         definition_site: Option<crate::span::Span>,
     },
-    /// ADR-088 §1.1: a state-slot DESCRIPTOR — run-frame private metadata
-    /// the dispatcher fills into a clause's declared `state_locals`. Not a
-    /// language value: only the `StateLoad` / `StateStore` instructions
-    /// resolve it (identity match → derived mapping → origin fallback).
-    /// `identity` is the state context the descriptor was bound under
-    /// (install or branch fork), `slot` indexes the prompt's state table,
-    /// and `origin` is the descriptor's own original cell — the fallback a
-    /// closure resolves to when no frame in the call chain carries a
-    /// matching identity or derived mapping, alive as long as the closure.
     State {
         identity: u64,
         slot: u32,
@@ -406,7 +397,7 @@ pub(crate) fn bind_locals(
     locals: &mut Vec<LocalSlot>,
 ) -> Result<(), EvalError> {
     let arg_count = args.len();
-    bind_locals_iter(record, captures, args.into_iter(), arg_count, locals)
+    bind_locals_iter(record, &captures, args.into_iter(), arg_count, locals)
 }
 
 /// P-3 (PF-3): bind straight from an argument iterator — the compiled
@@ -417,7 +408,7 @@ pub(crate) fn bind_locals(
 /// is identical to the collected variant.
 pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
     record: &FunctionRecord,
-    captures: Vector<Gc<RefCell<BindingCell>>>,
+    captures: &Vector<Gc<RefCell<BindingCell>>>,
     mut args: I,
     arg_count: usize,
     locals: &mut Vec<LocalSlot>,
@@ -436,8 +427,12 @@ pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
         .locals
         .max(captures.len() + required + usize::from(record.rest.is_some()));
     locals.clear();
-    locals.reserve(size);
-    locals.extend(captures.into_iter().map(LocalSlot::Shared));
+    if locals.capacity() < size {
+        locals.reserve(size);
+    }
+    if !captures.is_empty() {
+        locals.extend(captures.iter().cloned().map(LocalSlot::Shared));
+    }
     locals.extend(
         args.by_ref()
             .take(required)
@@ -1731,7 +1726,7 @@ fn invoke_installed_handler<'a>(
     let mut next_locals = Vec::new();
     bind_locals_iter(
         target,
-        closure.captures.clone(),
+        &closure.captures,
         call_args.into_iter(),
         arg_count,
         &mut next_locals,
@@ -2047,7 +2042,7 @@ enum Outcome<'a> {
     },
     /// A tail compiled call: the closure already rebound locals and
     /// cleared stack/error-envs; only the module switch remains.
-    Tail { module: Arc<ModuleArtifact> },
+    Tail { module: Option<Arc<ModuleArtifact>> },
 }
 
 /// The mutable loop state of one `run_loop` activation (R6): everything the
@@ -2155,7 +2150,12 @@ pub(crate) struct RunState<'a> {
     /// ADR-088 §5.1: the unwind a completed hook hands back to the error
     /// walk's next iteration.
     resume_unwind: Option<HookUnwind>,
+    /// Reusable frame buffers for zero-allocation compiled Call/Return.
+    locals_pool: Vec<Vec<LocalSlot>>,
+    stack_pool: Vec<Vec<Value>>,
 }
+
+const FRAME_BUFFER_POOL_CAP: usize = 64;
 
 /// ADR-088 §1.1: one staged adapter state view (see
 /// [`RunState::pending_state_fill`]). `owner_module` is the staging
@@ -3535,7 +3535,7 @@ fn dispatch_perform<'a>(
         let mut next_locals = Vec::new();
         if let Err(error) = bind_locals_iter(
             target,
-            closure.captures.clone(),
+            &closure.captures,
             call_args.into_iter(),
             arg_count,
             &mut next_locals,
@@ -3966,7 +3966,7 @@ fn dispatch_value<'a>(
             if tail && !tail_discards_dynamic_scope(state) {
                 bind_locals_iter(
                     target,
-                    closure.captures.clone(),
+                    &closure.captures,
                     args.into_iter(),
                     arg_count,
                     &mut state.locals,
@@ -3978,14 +3978,17 @@ fn dispatch_value<'a>(
                 state.fn_index = closure.fn_index;
                 state.env = callee_env.clone();
                 state.pc = 0;
-                return Ok(Outcome::Tail {
-                    module: next_module,
-                });
+                let switched = if Arc::ptr_eq(&state.module, &next_module) {
+                    None
+                } else {
+                    Some(next_module)
+                };
+                return Ok(Outcome::Tail { module: switched });
             }
             let mut next_locals = Vec::new();
             bind_locals_iter(
                 target,
-                closure.captures.clone(),
+                &closure.captures,
                 args.into_iter(),
                 arg_count,
                 &mut next_locals,
@@ -4151,102 +4154,123 @@ fn exec_call<'a>(
             // run_loop with its own frame chain), so no VM state
             // is shared here.
             if start >= 1 {
-                // Plan A (#622 裁定): the two Lisp-2 call primitives
-                // dispatch in-frame, BEFORE the barrier domain — they are
-                // language call faces, not host callbacks. See
-                // dispatch_call_primitive.
-                if matches!(&state.stack[start - 1], Value::NativeFunction(nf)
-                    if is_core_native_primitive(nf, "call", "collections")
-                        || is_core_native_primitive(nf, "apply", "collections"))
-                {
-                    let spread = matches!(&state.stack[start - 1],
-                        Value::NativeFunction(nf)
-                            if is_core_native_primitive(nf, "apply", "collections"));
-                    return dispatch_call_primitive(state, engine, record, start, tail, spread);
-                }
-                if matches!(&state.stack[start - 1], Value::NativeFunction(nf)
-                    if is_core_native_primitive(nf, "perform", "effects"))
-                {
-                    // Preserve the normal native call's ADR-050 values
-                    // register staleness bound even though `perform`
-                    // dispatches before entering the native callback face.
-                    crate::mvalues::clear();
-                    // S2-P1: `#'perform` is a first-class core effect
-                    // primitive, not a host callback. Dispatch it in this
-                    // VM frame just like the `Perform` instruction so the
-                    // language call route does not open ADR-079's
-                    // HostCallback domain around the primitive itself.
-                    let mut values: Vec<Value> = state.stack.drain(start..).collect();
-                    pop_stack(&mut state.stack)?; // discard #'perform
-                    if values.is_empty() {
-                        return Err(EvalError::wrong_arg_count_min(1, 0));
-                    }
-                    let (op, values) = resolve_perform_op(values.remove(0), values)?;
-                    return dispatch_perform(
-                        state,
-                        engine,
-                        crate::error::PerformRequest {
-                            op,
-                            args: values,
-                            span: crate::error::SpanContext::DUMMY,
-                            root_consult: false,
-                            mode: crate::error::DeliveryMode::Perform,
-                        },
-                        0,
-                        RequestFace::Applied { tail },
-                    );
-                }
-                // ADR-088 §1: `with-handler` at a live VM call site is
-                // the in-frame equivalent of `(call handler thunk)` —
-                // the same control-face rule the `perform` interception
-                // above applies. The native body would run the thunk
-                // through eval::apply's nested run_loop, which inherits
-                // the TLS dyn chain but switches call coordinates: the
-                // delivery then re-enters the caller's frames from a
-                // coordinate system the inherited `:layer`/`:extent`
-                // frames' recorded owner depths do not describe (the L6
-                // "return with an unclosed dynamic scope" trio). Rewriting
-                // the head to the handler value here routes the call
-                // through the compiled-call face below — the handler
-                // closure installs its prompt in THIS frame's coordinate
-                // system, so abort (handle-exit) and resume unwind/graft
-                // exactly like the `handle` prompt. Validation is
-                // with_handler_fn's own, shared verbatim; the same-frame
-                // recognition covers the direct call, a function-value
-                // head and the call/apply flatten (whose
-                // dispatch_call_primitive arm mirrors this rewrite); it
-                // does NOT extend to arbitrary host callees, and the
-                // native body stays for callers outside any VM run loop.
-                if matches!(&state.stack[start - 1], Value::NativeFunction(nf)
-                    if is_core_native_primitive(nf, "with-handler", "effects"))
-                {
-                    // ADR-088 §1: the ONE operand contract, shared with
-                    // the native body — validated by BORROW on the stack
-                    // slice; on success the callee is removed in place
-                    // and the handler/thunk pair shifts down unchanged
-                    // (no clone, no truncate-and-repush).
-                    crate::builtins::collections::validate_with_handler_operands(
-                        &state.stack[start..],
-                    )?;
-                    state.stack.remove(start - 1);
-                    // Fall through: the head is now the handler closure
-                    // (a Function), so the native face below is skipped
-                    // and the compiled-call face runs it in-frame.
-                }
                 if let Value::NativeFunction(nf) = &state.stack[start - 1] {
-                    // ADR-050 §3: every native call entry clears the
-                    // register (the staleness bound). The meta face keeps
-                    // its pending delivery in its own state map, so the
-                    // VM's clears never touch it.
-                    crate::mvalues::clear();
-                    // ADR-065 / ADR-079 §9.1: the native-function
-                    // callback face is the rs host's cross-host
-                    // boundary. The dynamic range of this call — entry to
-                    // return — is a barrier domain: a continuation
-                    // captured inside it is marked (gate 1) and may not
-                    // be invoked after the domain exits (gate 2).
-                    let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
-                    let result = match nf.call(&state.stack[start..], engine) {
+                    use crate::value::NativeKind;
+                    let kind = nf.kind();
+                    match kind {
+                        NativeKind::Call => {
+                            return dispatch_call_primitive(
+                                state, engine, record, start, tail, false,
+                            );
+                        }
+                        NativeKind::Apply => {
+                            return dispatch_call_primitive(
+                                state, engine, record, start, tail, true,
+                            );
+                        }
+                        NativeKind::Perform => {
+                            crate::mvalues::clear();
+                            let mut values: Vec<Value> = state.stack.drain(start..).collect();
+                            pop_stack(&mut state.stack)?;
+                            if values.is_empty() {
+                                return Err(EvalError::wrong_arg_count_min(1, 0));
+                            }
+                            let (op, values) = resolve_perform_op(values.remove(0), values)?;
+                            return dispatch_perform(
+                                state,
+                                engine,
+                                crate::error::PerformRequest {
+                                    op,
+                                    args: values,
+                                    span: crate::error::SpanContext::DUMMY,
+                                    root_consult: false,
+                                    mode: crate::error::DeliveryMode::Perform,
+                                },
+                                0,
+                                RequestFace::Applied { tail },
+                            );
+                        }
+                        NativeKind::WithHandler => {
+                            crate::builtins::collections::validate_with_handler_operands(
+                                &state.stack[start..],
+                            )?;
+                            state.stack.remove(start - 1);
+                            // Fall through to compiled-call face below.
+                        }
+                        NativeKind::Add
+                        | NativeKind::Sub
+                        | NativeKind::Mul
+                        | NativeKind::Lt
+                        | NativeKind::Le
+                        | NativeKind::Gt
+                        | NativeKind::Ge
+                        | NativeKind::NumEq
+                        | NativeKind::OnePlus => {
+                            crate::mvalues::clear();
+                            let args = &state.stack[start..];
+                            let fast = match (kind, args) {
+                                (NativeKind::Add, [Value::Integer(a), Value::Integer(b)]) => {
+                                    a.checked_add(*b).map(Value::Integer)
+                                }
+                                (NativeKind::Sub, [Value::Integer(a), Value::Integer(b)]) => {
+                                    a.checked_sub(*b).map(Value::Integer)
+                                }
+                                (NativeKind::Mul, [Value::Integer(a), Value::Integer(b)]) => {
+                                    a.checked_mul(*b).map(Value::Integer)
+                                }
+                                (NativeKind::OnePlus, [Value::Integer(a)]) => {
+                                    a.checked_add(1).map(Value::Integer)
+                                }
+                                (NativeKind::Lt, [Value::Integer(a), Value::Integer(b)]) => {
+                                    Some(Value::Boolean(a < b))
+                                }
+                                (NativeKind::Le, [Value::Integer(a), Value::Integer(b)]) => {
+                                    Some(Value::Boolean(a <= b))
+                                }
+                                (NativeKind::Gt, [Value::Integer(a), Value::Integer(b)]) => {
+                                    Some(Value::Boolean(a > b))
+                                }
+                                (NativeKind::Ge, [Value::Integer(a), Value::Integer(b)]) => {
+                                    Some(Value::Boolean(a >= b))
+                                }
+                                (NativeKind::NumEq, [Value::Integer(a), Value::Integer(b)]) => {
+                                    Some(Value::Boolean(a == b))
+                                }
+                                _ => None,
+                            };
+                            let result = match fast {
+                                Some(val) => val,
+                                // Pure numeric leaf: never re-enters Zio or captures continuations.
+                                None => nf.call(args, engine)?,
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::Pure => {
+                            crate::mvalues::clear();
+                            // Pure leaf native: never re-enters Zio or captures continuations,
+                            // so skipping HostCallback barrier enter/exit is unobservable.
+                            let result = nf.call(&state.stack[start..], engine)?;
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::Normal => {
+                            // ADR-050 §3: every native call entry clears the
+                            // register (the staleness bound).
+                            crate::mvalues::clear();
+                            // ADR-065 / ADR-079 §9.1: the native-function
+                            // callback face is the rs host's cross-host boundary.
+                            let _barrier =
+                                crate::barrier::enter(crate::barrier::Boundary::HostCallback);
+                            let result = match nf.call(&state.stack[start..], engine) {
                         Ok(result) => result,
                         Err(EvalError::ContinuationTransfer {
                             mut continuation,
@@ -4348,12 +4372,14 @@ fn exec_call<'a>(
                         }
                         Err(error) => return Err(error),
                     };
-                    state.stack.truncate(start - 1);
-                    if tail {
-                        return Ok(Outcome::Return(result));
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
                     }
-                    state.stack.push(result);
-                    return Ok(Outcome::Continue);
                 }
             }
             // P-3 (PF-3): compiled calls bind straight off the
@@ -4416,56 +4442,50 @@ fn exec_call<'a>(
                 if let (Some((closure, callee_env)), Some(target)) =
                     (compiled.as_ref(), compiled_target)
                 {
-                    let next_module = closure.module.clone();
-                    let next_source = next_module
-                        .source
-                        .as_ref()
-                        .map(|source| source.bind(&next_module.name, engine))
-                        .transpose()?;
+                    let same_module = Arc::ptr_eq(&state.module, &closure.module);
+                    let next_source = if same_module {
+                        state.source_id
+                    } else {
+                        closure
+                            .module
+                            .source
+                            .as_ref()
+                            .map(|source| source.bind(&closure.module.name, engine))
+                            .transpose()?
+                    };
                     if tail {
                         bind_locals_iter(
                             target,
-                            closure.captures.clone(),
+                            &closure.captures,
                             args_iter,
                             arg_count,
                             &mut state.locals,
                         )?;
                         state.stack.clear();
                         state.error_envs.clear();
-                        stamp_tail_origin(state, engine, source_is_user(next_source, engine));
+                        if !same_module {
+                            stamp_tail_origin(state, engine, source_is_user(next_source, engine));
+                        }
                         state.source_id = next_source;
                         state.fn_index = closure.fn_index;
                         state.env = callee_env.clone();
                         state.pc = 0;
-                        // The module write itself moves out of the
-                        // closure (AR-09): `fn_record` borrows the
-                        // caller's module for the whole closure
-                        // body, so the switch is carried out and
-                        // the loop applies it at the point the
-                        // in-place assignment used to run.
-                        return Ok(Outcome::Tail {
-                            module: next_module,
-                        });
+                        let switched = if same_module {
+                            None
+                        } else {
+                            Some(Arc::clone(&closure.module))
+                        };
+                        return Ok(Outcome::Tail { module: switched });
                     }
-                    let mut next_locals = Vec::new();
+                    let mut next_locals = state.locals_pool.pop().unwrap_or_default();
                     bind_locals_iter(
                         target,
-                        closure.captures.clone(),
+                        &closure.captures,
                         args_iter,
                         arg_count,
                         &mut next_locals,
                     )?;
-                    // ADR-088 §1.1 (P3): the direct `[:call]` face — the
-                    // RunEffectHandlerReturn adapter's actual route —
-                    // consumes the staged view through the SAME shared
-                    // helper (zero-state callees return at constant cost).
                     consume_staged_state_locals(state, target, &mut next_locals)?;
-                    // The callee sat below the drained args; the
-                    // drain borrow only ended when `bind_locals_iter`
-                    // dropped it, so the pop happens here, not before
-                    // the branch — the pushed caller frame must not
-                    // inherit the callee (the old path popped it
-                    // before binding).
                     pop_stack(&mut state.stack)?;
                     let depth_guard = match engine.observation().enter_depth() {
                         Ok(guard) => guard,
@@ -4476,16 +4496,8 @@ fn exec_call<'a>(
                             ));
                         }
                     };
-                    // The caller frame is pushed by the LOOP, not
-                    // here (AR-09): pushing needs the old `module`
-                    // MOVED into the frame (`mem::replace`), and
-                    // the closure must not write `module` while
-                    // `fn_record` borrows it. The loop-side push
-                    // reads the caller's fn_index/pc/source_id/env
-                    // from the loop state exactly as this arm
-                    // would have.
                     return Ok(Outcome::Call {
-                        module: next_module,
+                        module: Arc::clone(&closure.module),
                         fn_index: closure.fn_index,
                         locals: next_locals,
                         env: callee_env.clone(),
@@ -5436,7 +5448,7 @@ fn exec_dynamic<'a>(
                     let mut next_locals = Vec::new();
                     bind_locals_iter(
                         target,
-                        closure.captures.clone(),
+                        &closure.captures,
                         args.into_iter(),
                         arg_count,
                         &mut next_locals,
@@ -6064,11 +6076,7 @@ fn resolve_state_slot<T>(
         }
     };
     let (identity, slot, origin) = match &*shared.borrow() {
-        BindingCell::State {
-            identity,
-            slot,
-            origin,
-        } => (*identity, *slot, origin.clone()),
+        BindingCell::State { identity, slot, origin } => (*identity, *slot, origin.clone()),
         _ => {
             return Err(EvalError::custom(
                 "state slot local must hold a state descriptor",
@@ -6612,7 +6620,7 @@ fn prepare_hook_call<'a>(
     let mut locals = Vec::new();
     bind_locals_iter(
         record,
-        closure.captures.clone(),
+        &closure.captures,
         std::iter::empty::<Value>(),
         0,
         &mut locals,
@@ -6804,7 +6812,11 @@ fn run_loop_inner<'a>(
         };
         dyn_frames.run_token.set(token);
     }
-    RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
+    let is_outermost_loop = RUN_LOOP_DEPTH.with(|d| {
+        let next = d.get() + 1;
+        d.set(next);
+        next == 1
+    });
     let _loop_depth = LoopDepthGuard(Rc::clone(&dyn_frames));
     // A resumed snapshot (WP-06 slice 3 / ADR-032 / ADR-043 S2) reinstates
     // its dynamic frames ABOVE this loop's unwind boundary: they were
@@ -6851,6 +6863,8 @@ fn run_loop_inner<'a>(
         hooks: Vec::new(),
         pending_hook: None,
         resume_unwind: None,
+        locals_pool: Vec::new(),
+        stack_pool: Vec::new(),
     };
     if let Some(snapshot) = resume_from {
         // Resume a parked run (WP-06 slice 3, ADR-032 / ADR-043 S2): the
@@ -6994,7 +7008,7 @@ fn run_loop_inner<'a>(
                     fuel_block = 1;
                     engine.spend(FUEL_BLOCK)?;
                 }
-                if engine.pause_due() && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
+                if is_outermost_loop && engine.pause_due() {
                     // Freeze-adjacent flush: meter the EXECUTED tail before
                     // the capture, so the paused run's budget reading is
                     // exact and the resume continues it without a gap. The
@@ -7264,16 +7278,27 @@ fn run_loop_inner<'a>(
                     let _ = engine.spend(fuel_block);
                     return Ok(value);
                 };
+                let same_module = Arc::ptr_eq(&state.module, &frame.module);
                 let _ = fn_record.take();
-                state.module = frame.module;
+                let mut old_locals = std::mem::replace(&mut state.locals, frame.locals);
+                if state.locals_pool.len() < FRAME_BUFFER_POOL_CAP && old_locals.capacity() > 0 {
+                    old_locals.clear();
+                    state.locals_pool.push(old_locals);
+                }
+                let mut old_stack = std::mem::replace(&mut state.stack, frame.stack);
+                if state.stack_pool.len() < FRAME_BUFFER_POOL_CAP && old_stack.capacity() > 0 {
+                    old_stack.clear();
+                    state.stack_pool.push(old_stack);
+                }
                 state.fn_index = frame.fn_index;
-                state.locals = frame.locals;
                 state.env = frame.env;
-                state.stack = frame.stack;
                 state.error_envs = frame.error_envs;
                 state.source_id = frame.source_id;
                 state.pc = frame.pc;
-                module_ref = Arc::clone(&state.module);
+                if !same_module {
+                    state.module = frame.module;
+                    module_ref = Arc::clone(&state.module);
+                }
                 fn_record = module_ref.functions.get(state.fn_index);
                 // ADR-088 §5.1: an extent exit hook's return is not the
                 // caller's value. Discard it, restore the caller's
@@ -7324,14 +7349,23 @@ fn run_loop_inner<'a>(
                 // standing (PerfReview fix 2). Native callees (no module
                 // switch) keep the region's origin — the native error
                 // rides the same stdlib region.
-                stamp_tail_origin(&mut state, engine, source_is_user(next_source, engine));
+                let same_module = Arc::ptr_eq(&state.module, &next_module);
+                if !same_module {
+                    stamp_tail_origin(&mut state, engine, source_is_user(next_source, engine));
+                }
                 let _ = fn_record.take();
+                let next_stack = state.stack_pool.pop().unwrap_or_default();
+                let caller_module = if same_module {
+                    next_module
+                } else {
+                    std::mem::replace(&mut state.module, next_module)
+                };
                 state.calls.push(CallFrame {
-                    module: std::mem::replace(&mut state.module, next_module),
+                    module: caller_module,
                     fn_index: state.fn_index,
                     locals: std::mem::replace(&mut state.locals, next_locals),
-                    env: state.env.clone(),
-                    stack: std::mem::take(&mut state.stack),
+                    env: std::mem::replace(&mut state.env, next_env),
+                    stack: std::mem::replace(&mut state.stack, next_stack),
                     error_envs: std::mem::take(&mut state.error_envs),
                     source_id: state.source_id,
                     pc: state.pc,
@@ -7340,10 +7374,11 @@ fn run_loop_inner<'a>(
                     _depth: depth,
                 });
                 state.fn_index = next_fn_index;
-                state.env = next_env;
                 state.source_id = next_source;
                 state.pc = 0;
-                module_ref = Arc::clone(&state.module);
+                if !same_module {
+                    module_ref = Arc::clone(&state.module);
+                }
                 fn_record = module_ref.functions.get(state.fn_index);
             }
             // A tail compiled call: the closure rebound locals and cleared
@@ -7354,8 +7389,10 @@ fn run_loop_inner<'a>(
                 module: next_module,
             }) => {
                 let _ = fn_record.take();
-                state.module = next_module;
-                module_ref = Arc::clone(&state.module);
+                if let Some(next_module) = next_module {
+                    state.module = next_module;
+                    module_ref = Arc::clone(&state.module);
+                }
                 fn_record = module_ref.functions.get(state.fn_index);
             }
             Ok(Outcome::Continue) => {}
@@ -8067,7 +8104,7 @@ fn run_loop_inner<'a>(
                                                 let mut next_locals = Vec::new();
                                                 bind_locals_iter(
                                                     target,
-                                                    captures,
+                                                    &captures,
                                                     std::iter::empty::<Value>(),
                                                     0,
                                                     &mut next_locals,
@@ -9853,10 +9890,10 @@ impl SlotEvidence {
     /// binding-set generation. On success, returns the env that holds the
     /// cached value: the capture point, or the engine root for beyond-chain
     /// captures.
-    fn verify(&self, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<Gc<Env>> {
-        // P-1 (PF-6): the walk borrows the chain (ids are never reused,
-        // so identity checks need no owned handles) and clones a handle
-        // only once at the success exit.
+    #[inline]
+    fn verify_and_read(&self, env: &Gc<Env>, engine: &dyn EvalEngine, site: u64) -> Option<Value> {
+        // Borrow the chain without cloning any Gc<Env> on hit; read the
+        // cached slot value directly from the verified holder.
         let mut cursor: Option<&Gc<Env>> = Some(env);
         let mut holder: Option<&Gc<Env>> = None;
         for (id, generation) in &self.path {
@@ -9874,18 +9911,18 @@ impl SlotEvidence {
                     return None;
                 }
                 let mut cursor: Option<&Gc<Env>> = Some(&root);
-                let mut holder = None;
+                let mut root_holder: Option<&Gc<Env>> = None;
                 for (id, generation) in &self.root_path {
                     let scope = cursor?;
                     if scope.id() != *id || scope.generation() != *generation {
                         return None;
                     }
                     cursor = scope.parent_handle();
-                    holder = Some(scope);
+                    root_holder = Some(scope);
                 }
-                holder.cloned()
+                root_holder?.slot_value(site)
             }
-            None => holder.cloned(),
+            None => holder?.slot_value(site),
         }
     }
 }
@@ -9902,10 +9939,8 @@ impl GlobalSlot {
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         if let Some(evidence) = self.evidence.borrow().as_ref() {
-            if let Some(holder) = evidence.verify(env, engine) {
-                if let Some(value) = holder.slot_value(self.site) {
-                    return Ok(value);
-                }
+            if let Some(value) = evidence.verify_and_read(env, engine, self.site) {
+                return Ok(value);
             }
         }
         // Silent fallback: resolve by name, then re-capture. The evidence's

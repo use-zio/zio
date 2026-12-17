@@ -28,6 +28,7 @@ static ENV_SEQ: AtomicU64 = AtomicU64::new(1);
 /// site's existing evidence storage, so a displaced site pays no
 /// allocation).
 const SLOT_VALUE_BUCKETS: usize = 128;
+const _: () = assert!(SLOT_VALUE_BUCKETS.is_power_of_two());
 
 /// One cached global call-site resolution (ADR-039). Values live in the
 /// capturing env — Gc-traced storage — and never inside the artifact: an
@@ -517,7 +518,7 @@ impl Env {
     /// by-name lookup and re-captures, ADR-039).
     pub(crate) fn slot_value(&self, site: u64) -> Option<Value> {
         let slots = self.slot_values.borrow();
-        match slots.get((site as usize) % SLOT_VALUE_BUCKETS)? {
+        match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
             Some(entry) if entry.site == site => Some(entry.value.clone()),
             _ => None,
         }
@@ -529,7 +530,7 @@ impl Env {
     /// evidence check gates every read of the entry.
     pub(crate) fn set_slot_value(&self, site: u64, value: Value) {
         let mut slots = self.slot_values.borrow_mut();
-        let index = (site as usize) % SLOT_VALUE_BUCKETS;
+        let index = (site as usize) & (SLOT_VALUE_BUCKETS - 1);
         if slots.len() <= index {
             slots.resize_with(index + 1, || None);
         }

@@ -66,6 +66,61 @@ pub struct NativeMetadata {
 ///
 /// The closure is opaque to the heap: any language value it captures is an
 /// explicit root (ADR-031) and lives as long as the native does.
+/// Compact dispatch tag on `NativeFn` derived once at registration time
+/// from `(name, metadata.category)` so the VM call site dispatches core
+/// control primitives and pure leaf natives without string comparisons or
+/// unnecessary host-callback barrier transitions.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum NativeKind {
+    /// General native that may re-enter Zio or capture continuations.
+    Normal,
+    /// Leaf native guaranteed never to re-enter Zio or capture continuations
+    /// (numeric, predicates, strings, types, buffer, symbols).
+    Pure,
+    /// Core Lisp-2 `call` primitive (`collections`).
+    Call,
+    /// Core Lisp-2 `apply` primitive (`collections`).
+    Apply,
+    /// Core `perform` primitive (`effects`).
+    Perform,
+    /// Core `with-handler` primitive (`effects`).
+    WithHandler,
+    /// Pure integer fast-path arithmetic & comparison primitives (`numeric`).
+    Add,
+    Sub,
+    Mul,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    NumEq,
+    OnePlus,
+}
+
+impl NativeKind {
+    fn from_registration(name: &str, category: &str) -> Self {
+        match (category, name) {
+            ("collections", "call") => Self::Call,
+            ("collections", "apply") => Self::Apply,
+            ("effects", "perform") => Self::Perform,
+            ("effects", "with-handler") => Self::WithHandler,
+            ("numeric", "+") => Self::Add,
+            ("numeric", "-") => Self::Sub,
+            ("numeric", "*") => Self::Mul,
+            ("numeric", "<") => Self::Lt,
+            ("numeric", "<=") => Self::Le,
+            ("numeric", ">") => Self::Gt,
+            ("numeric", ">=") => Self::Ge,
+            ("numeric", "=") => Self::NumEq,
+            ("numeric", "1+") => Self::OnePlus,
+            ("numeric" | "predicates" | "strings" | "types" | "buffer" | "symbols", _) => {
+                Self::Pure
+            }
+            _ => Self::Normal,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct NativeFn {
     id: usize,
@@ -74,6 +129,7 @@ pub struct NativeFn {
     /// Registration-site metadata; absent means "unknown", never a
     /// zero-arity claim. Cloned/copied with the `NativeFn` itself.
     metadata: Option<&'static NativeMetadata>,
+    kind: NativeKind,
 }
 
 impl std::fmt::Debug for NativeFn {
@@ -98,14 +154,21 @@ impl NativeFn {
             name: name.into(),
             func: Arc::new(f),
             metadata: None,
+            kind: NativeKind::Normal,
         }
     }
 
     /// Attach static registration metadata. Additive: identity, equality,
     /// and call semantics are unaffected.
     pub fn with_metadata(mut self, metadata: &'static NativeMetadata) -> Self {
+        self.kind = NativeKind::from_registration(&self.name, metadata.category);
         self.metadata = Some(metadata);
         self
+    }
+
+    #[inline]
+    pub(crate) fn kind(&self) -> NativeKind {
+        self.kind
     }
 
     /// Registration-site metadata, if the native was annotated. `None`

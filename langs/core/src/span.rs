@@ -1,6 +1,10 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 
 /// A byte position in source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -179,6 +183,8 @@ pub struct SourceMap {
     /// span decoration must skip these files and let the error surface
     /// at the first non-stdlib frame instead.
     stdlib_ids: Mutex<Vec<usize>>,
+    /// Lock-free bitmask fast path for stdlib source IDs < 64.
+    stdlib_mask: AtomicU64,
 }
 
 impl SourceMap {
@@ -190,6 +196,7 @@ impl SourceMap {
             files: Mutex::new(files),
             next_id: AtomicUsize::new(1),
             stdlib_ids: Mutex::new(Vec::new()),
+            stdlib_mask: AtomicU64::new(0),
         }
     }
 
@@ -219,11 +226,18 @@ impl SourceMap {
     /// time and flags the resulting registration here, so the VM's
     /// per-entry provenance bind reuses the marked id (FIX-LIB-2).
     pub fn mark_stdlib(&self, id: SourceId) {
+        if id.0 < 64 {
+            self.stdlib_mask.fetch_or(1u64 << id.0, Ordering::Release);
+        }
         self.stdlib_ids.lock().push(id.0);
     }
 
     /// Whether this source was registered as engine-shipped stdlib.
+    #[inline]
     pub fn is_stdlib(&self, id: SourceId) -> bool {
+        if id.0 < 64 {
+            return (self.stdlib_mask.load(Ordering::Acquire) & (1u64 << id.0)) != 0;
+        }
         self.stdlib_ids.lock().contains(&id.0)
     }
 
