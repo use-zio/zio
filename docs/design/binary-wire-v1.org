@@ -1,0 +1,94 @@
+#+TITLE: Zio Binary Wire v1 (ZBW1) 规范与 zio-core 去 serde_json 方案
+#+AUTHOR: Zio Architecture
+#+DATE: 2026-12-17
+#+STATUS: Draft (TASK-23)
+
+* 背景与目标
+
+当前 =zio-core= 内嵌的预编译标准库 =core.wire.json=（约 923 KB）在每次进程启动时通过 =serde_json::from_str= 反序列化，贡献了冷启动增量的主要部分（残余约 +4.2 ms），同时放大了三阶段自举固定点（=test-self-host-raw=）的序列化开销。此外，全仓对 =serde_json= 的依赖分布在 14 个核心源文件中，导致浏览器 WASM 与 ESP32 固件被迫携带完整 JSON 解析器与动态 DOM（=serde_json::Value=）。
+
+本规范定义无外部依赖的紧凑二进制格式 *ZBW1（Zio Binary Wire v1）*，并给出分三阶段从 =langs/core/Cargo.toml= 彻底移除 =serde_json= 的实施清单。
+
+* 全量依赖盘点（langs/core/src 下全部 14 处 serde_json 落点）
+
+| 聚类 | 文件（=langs/core/src/=） | 当前用途 | 替代方案 | 阶段 |
+| --- | --- | --- | --- | --- |
+| *A. VM Wire 与启动链* | =vm/wire.rs= | =WireModule= 编解码与 =captures: Vec<serde_json::Value>= | 切换 =ZBW1= 二进制编解码 + 强类型 =CaptureDesc= | Stage 1 |
+| A | =prelude_artifact.rs= | 启动期 =serde_json::from_str(core_artifact_wire())= | 改 =include_bytes!(".../core.wire.bin")= + =ZBW1= 解码 | Stage 1 |
+| A | =vm/loader.rs= | =to_wire= 与 =strip_wire_docs=（JSON DOM 改写） | 二进制段级裁剪（直接置空/跳过 =DOC_TABLE= 段） | Stage 1 |
+| A | =vm/frontend.rs= | 编译器前端产出的中间载荷转 JSON | 直接构造强类型 =WireModule= / =ZBW1= 字节流 | Stage 1 |
+| A | =bundle.rs= | =Bundle::encode= / =Bundle::decode= | 切换 =ZBW1= 容器头（复用同一套 varint/bytes 原语） | Stage 1 |
+| *B. 零星/内置辅助* | =io.rs= | =ProcRequest::Spawn { config: serde_json::Value }= | 改为强类型 Rust 结构体 =ProcSpawnConfig= | Stage 2 |
+| B | =builtins/io.rs= | 仅用 =serde_json::to_string(text)= 转义字符串 | 15 行无依赖 Rust 转义辅助函数 | Stage 2 |
+| B | =wasm.rs= | =#[cfg(feature = "wasm")]= 错误 JSON 与 =json_to_js= | 直接用 =js_sys::Object= / =JsValue= 构造（零 JSON 中转） | Stage 2 |
+| *C. 用户态 JSON* | =builtins/json.rs= | 内置 =json-parse= / =json-stringify= | 迁出为纯 Zio 实现 =libs/zio/json.zio=（受 fuel/续体控制） | Stage 2 |
+| *D. 镜像堆图（联动 TASK-24）* | =image/wire.rs=、=image/mod.rs=、=image/restore.rs=、=image/zioge.rs=、=doc.rs= | 镜像节点 =payload: serde_json::Value= 与 =doc::from_payload= | 复用 =ZBW1= 标签值编码作为 =heap-snapshot=/=heap-restore= 原语 | Stage 3 |
+
+* ZBW1 二进制格式规范（零外部依赖）
+
+** 1. 设计约束
+
+- *零外部 crate*：纯 Rust =std= / =alloc= 字节切片读写（=&[u8]= 游标 + =Vec<u8>= 缓冲），不依赖 =serde= / =bincode= / =serde_json=。
+- *跨平台确定性*：所有定长整数统一 *Little-Endian*，无符号长度/索引统一 *Unsigned LEB128*，有符号整数统一 *ZigZag + LEB128*；同一源码在 Native / WASM / ESP32 上产出的字节流必须逐字节一致（维持自举固定点与 SHA-256 确定性）。
+- *安全防爆（Fail-Closed）*：解码器接收 =DecodeLimits=（最大字节数、最大段数、最大字符串/常量表项数、最大嵌套深度），在分配 =Vec::with_capacity= 前先按剩余字节数校验上界，杜绝畸形输入 OOM。
+- *段式布局（O(1) 文档剥离）*：文档与源位置信息独立成可选段，=--strip-doc= 与 =strip_wire_docs= 只需按段头目录置空/跳过 =DOC_TABLE= 与 =SPAN_TABLE=，无需反序列化整棵指令树。
+
+** 2. 文件头（16 字节定长）
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 4 | =magic= | 固定 ASCII =b"ZBW1"=（=0x5A 0x42 0x57 0x31=） |
+| 4 | 2 | =format_version= | =u16 LE=，当前 =1=；不匹配即类型化拒绝 |
+| 6 | 2 | =flags= | =u16 LE=：bit 0 = 含 =SPAN_TABLE=，bit 1 = 含 =DOC_TABLE=，bit 2 = =docs_stripped= 标记 |
+| 8 | 4 | =abi_epoch= | =u32 LE=，对应 VM 指令集与 =WireModule= 架构版本 |
+| 12 | 4 | =section_count= | =u32 LE=，紧随其后的段目录条目数 |
+
+** 3. 段目录与标准段 ID
+
+每条段目录项为定长 12 字节：=section_id (u16 LE)= + =reserved (u16 LE, 0)= + =offset (u32 LE)= + =length (u32 LE)=。所有段按 =section_id= 升序排列以保证确定性编码：
+
+| =section_id= | 段名 | 必需 | 内容 |
+| --- | --- | --- | --- |
+| =0x0001= | =STRING_POOL= | 是 | 去重后的 UTF-8 字符串池（=count: uleb128= + =[len: uleb128, bytes]=），供符号名、关键字、模块名、路径、文档共享索引 |
+| =0x0002= | =CONST_POOL= | 是 | 常量表（Tagged Value 序列，引用 =STRING_POOL= 索引；涵盖 Nil/Bool/Int64/BigInt/Rational/Float64/Complex/Char/String/Symbol/Keyword/Bytes/List/Vector/Map/Set/ProtoRef） |
+| =0x0003= | =PROTO_TABLE= | 是 | 函数原型表（名称索引、arity/多分支参数表、强类型 =CaptureDesc= 列表、字节码切片偏移与长度） |
+| =0x0004= | =BYTECODE= | 是 | 紧凑指令流（=opcode: u8= + 按操作码定长/varint 操作数，消除 JSON 对象键名开销） |
+| =0x0005= | =MODULE_META= | 是 | 模块身份、Edition、导出表、依赖声明与入口原型索引 |
+| =0x0006= | =SPAN_TABLE= | 可选 | 源位置表（增量编码行/列或字节偏移，prelude 安装可跳过） |
+| =0x0007= | =DOC_TABLE= | 可选 | 文档字符串表（引用 =STRING_POOL= 索引或显式 =stripped= 哨兵，支持 =--strip-doc= 段级裁剪） |
+
+** 4. Tagged Value 编码表（共用基础：VM 常量池 & 未来 heap-snapshot）
+
+| Tag (=u8=) | 类型 | 载荷 |
+| --- | --- | --- |
+| =0x00= | =Nil= | 无 |
+| =0x01= | =False= | 无 |
+| =0x02= | =True= | 无 |
+| =0x03= | =Int64= | =ZigZag + LEB128= |
+| =0x04= | =BigInt= | =sign: u8= + =byte_len: uleb128= + magnitude bytes (BE) |
+| =0x05= | =Rational= | 分子（BigInt）+ 分母（BigInt） |
+| =0x06= | =Float64= | =8 bytes IEEE-754 LE=（完整保留 =NaN=/=±Inf=，消除 JSON 特殊编码） |
+| =0x07= | =Complex= | 实部（Tagged Value）+ 虚部（Tagged Value） |
+| =0x08= | =Char= | =u32= Unicode scalar (=uleb128=) |
+| =0x09= | =String= | =string_pool_idx: uleb128= |
+| =0x0A= | =Symbol= | =ns_idx_opt: uleb128=（0=无）+ =name_idx: uleb128= |
+| =0x0B= | =Keyword= | =ns_idx_opt: uleb128=（0=无）+ =name_idx: uleb128= |
+| =0x0C= | =Bytes= | =len: uleb128= + raw bytes |
+| =0x0D= | =List= | =len: uleb128= + =len= 个 Tagged Value |
+| =0x0E= | =Vector= | =len: uleb128= + =len= 个 Tagged Value |
+| =0x0F= | =Map= | =pair_count: uleb128= + 确定性排序的 =(k, v)= 对 |
+| =0x10= | =Set= | =len: uleb128= + 确定性排序的成员 |
+| =0x11= | =ProtoRef= | =proto_idx: uleb128= |
+| =0x12= | =HeapRef= | =node_id: uleb128=（Stage 3 供 =heap-snapshot= 堆图引用） |
+
+* 三阶段实施与验收计划
+
+1. *Stage 1（TASK-23a：打通启动链与冷启动收益）*
+   - 在 =langs/core/src/vm/wire_bin.rs= 实现 =ZBW1= 编解码器与单元测试（含畸形输入 / 越界 / 确定性往返合同）。
+   - =vm/wire.rs= 去除 =captures: Vec<serde_json::Value>=，切换为强类型 =CaptureDesc=；=prelude_artifact.rs= 切换加载 =core.wire.bin=（对比 923 KB JSON 体积与 +4.2 ms 冷启动实测数据）。
+   - =vm/loader.rs=（=strip_wire_docs=）与 =bundle.rs= 切换为 =ZBW1=，同步更新 ESP32 =build.rs= 预编译产物与浏览器 WASM 夹具验证（Native 与 WASM 运行同一 =.zioc= 逐字节一致）。
+2. *Stage 2（TASK-23b：清空零星耦合与纯 Zio JSON）*
+   - =io.rs= 引入强类型 =ProcSpawnConfig=；=builtins/io.rs= 替换字符串转义；=wasm.rs= 改直构造 =JsValue=。
+   - 新增纯 Zio 实现 =libs/zio/json.zio=，通过既有 JSON 合同后移除 =langs/core/src/builtins/json.rs=。
+3. *Stage 3（TASK-23c × TASK-24：统一堆图编码并拔掉 serde_json）*
+   - 将 =image/wire.rs=、=image/mod.rs=、=image/restore.rs=、=image/zioge.rs=、=doc.rs= 切至 =ZBW1= 堆图原语（Tag =0x12 HeapRef=），随 =TASK-24= 完成 =zioge= 编排上移后，从 =langs/core/Cargo.toml= 彻底删除 =serde_json=。
