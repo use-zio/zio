@@ -2,6 +2,22 @@
 
 use super::*;
 
+#[inline]
+fn eval_binary_i64_native(kind: crate::value::NativeKind, a: i64, b: i64) -> Option<Value> {
+    use crate::value::NativeKind;
+    match kind {
+        NativeKind::Add => a.checked_add(b).map(Value::Integer),
+        NativeKind::Sub => a.checked_sub(b).map(Value::Integer),
+        NativeKind::Mul => a.checked_mul(b).map(Value::Integer),
+        NativeKind::Lt => Some(Value::Boolean(a < b)),
+        NativeKind::Le => Some(Value::Boolean(a <= b)),
+        NativeKind::Gt => Some(Value::Boolean(a > b)),
+        NativeKind::Ge => Some(Value::Boolean(a >= b)),
+        NativeKind::NumEq => Some(Value::Boolean(a == b)),
+        _ => None,
+    }
+}
+
 /// ADR-088 §5.1: enter a staged exit hook as an ordinary compiled call —
 /// the caller's module is MOVED into the pushed frame (`mem::replace`, no
 /// per-call Arc clone) exactly as the `Outcome::Call` landing does it.
@@ -424,10 +440,9 @@ pub(super) fn run_loop_inner<'a>(
                         // integer arithmetic/comparison primitives without cloning Arc<NativeFn>
                         // or pushing intermediate operands to the stack. Preserves exact fuel,
                         // pause, reduction-preemption, overflow, and dynamic-rebind semantics.
-                        if fuel_block + 3 <= FUEL_BLOCK {
-                            if let Some([op1, op2, Instruction::Call(2)]) =
-                                record.code.get(state.pc..state.pc + 3)
-                            {
+                        if let Some([op1, op2, Instruction::Call(2)]) =
+                            record.code.get(state.pc..state.pc + 3)
+                        {
                                 let a = match op1 {
                                     Instruction::Local(i) => match state.locals.get(*i) {
                                         Some(LocalSlot::Inline(BindingCell::Bound(
@@ -464,46 +479,47 @@ pub(super) fn run_loop_inner<'a>(
                                     if let Some(kind) =
                                         slot.resolve_native_kind_with_root(&state.env, root_env)
                                     {
-                                        use crate::value::NativeKind;
-                                        let fused = match kind {
-                                            NativeKind::Add => a.checked_add(b).map(Value::Integer),
-                                            NativeKind::Sub => a.checked_sub(b).map(Value::Integer),
-                                            NativeKind::Mul => a.checked_mul(b).map(Value::Integer),
-                                            NativeKind::Lt => Some(Value::Boolean(a < b)),
-                                            NativeKind::Le => Some(Value::Boolean(a <= b)),
-                                            NativeKind::Gt => Some(Value::Boolean(a > b)),
-                                            NativeKind::Ge => Some(Value::Boolean(a >= b)),
-                                            NativeKind::NumEq => Some(Value::Boolean(a == b)),
-                                            _ => None,
-                                        };
+                                        let fused = eval_binary_i64_native(kind, a, b);
                                         if let Some(val) = fused {
                                             if !crate::vm::scheduler::charge_reduction() {
-                                                crate::mvalues::clear();
-                                                if let Value::Boolean(cond) = val {
-                                                    if fuel_block + 4 <= FUEL_BLOCK {
-                                                        if let Some(Instruction::JumpFalse(target)) =
-                                                            record.code.get(state.pc + 3)
-                                                        {
-                                                            fuel_block += 4;
-                                                            state.pc = if cond {
-                                                                state.pc + 4
-                                                            } else {
-                                                                *target
-                                                            };
-                                                            continue 'fast;
+                                                let fuse_jf = match val {
+                                                    Value::Boolean(cond) => {
+                                                        match record.code.get(state.pc + 3) {
+                                                            Some(Instruction::JumpFalse(target)) => {
+                                                                Some((cond, *target))
+                                                            }
+                                                            _ => None,
                                                         }
                                                     }
+                                                    _ => None,
+                                                };
+                                                let add_fuel = if fuse_jf.is_some() { 4 } else { 3 };
+                                                let next_fuel = fuel_block + add_fuel;
+                                                if next_fuel > FUEL_BLOCK {
+                                                    if let Err(e) = engine.spend(FUEL_BLOCK) {
+                                                        break 'fast Err(e);
+                                                    }
+                                                    fuel_block = next_fuel - FUEL_BLOCK;
+                                                } else {
+                                                    fuel_block = next_fuel;
                                                 }
-                                                fuel_block += 3;
-                                                state.pc += 3;
-                                                state.stack.push(val);
+                                                crate::mvalues::clear();
+                                                if let Some((cond, target)) = fuse_jf {
+                                                    state.pc = if cond {
+                                                        state.pc + 4
+                                                    } else {
+                                                        target
+                                                    };
+                                                } else {
+                                                    state.pc += 3;
+                                                    state.stack.push(val);
+                                                }
                                                 continue 'fast;
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
                         match slot.resolve_with_root(&state.env, root_env, engine) {
                             Ok(v) => {
                                 state.stack.push(v);
@@ -564,7 +580,11 @@ pub(super) fn run_loop_inner<'a>(
                         Ok(_) => continue 'fast,
                         Err(e) => break 'fast Err(e),
                     },
-                    Instruction::Call(_) | Instruction::TailCall(_) => {
+                    Instruction::MvSeal => {
+                        crate::mvalues::clear();
+                        continue 'fast;
+                    }
+                    Instruction::Call(argc) => {
                         if crate::vm::scheduler::charge_reduction() {
                             break 'fast Err(capture_reduction_yield_error(
                                 &state,
@@ -572,8 +592,300 @@ pub(super) fn run_loop_inner<'a>(
                                 &mut fuel_block,
                             ));
                         }
+                        let argc = *argc;
+                        // Inline leaf-body fast path: any zero-capture, fixed-arity compiled
+                        // helper whose entire body is a pure binary i64 primitive
+                        // (`GlobalCall(op) ; Local|Const ; Local|Const ; TailCall(2)|Call(2)+Return`,
+                        // e.g. `inc`, `dec`, `zero?`, `add`) executes without pushing a CallFrame
+                        // or switching modules. Preserves exact fuel, depth ceiling, reduction
+                        // preemption, overflow, and dynamic-rebind semantics.
+                        if !obs.is_active()
+                            && !obs.teaching_active()
+                            && obs.has_depth_headroom()
+                            && state.stack.len() > argc
+                        {
+                            let start = state.stack.len() - argc;
+                            if let Value::Function(f) = &state.stack[start - 1] {
+                                if let Some(closure) = f.compiled.as_ref() {
+                                    if closure.captures.is_empty() {
+                                        if let Some(target) =
+                                            closure.module.functions.get(closure.fn_index)
+                                        {
+                                            if target.rest.is_none()
+                                                && target.params.len() == argc
+                                                && target.state_locals.is_empty()
+                                            {
+                                                let pattern = match &target.code[..] {
+                                                    [
+                                                        Instruction::GlobalCall(op_slot),
+                                                        op1,
+                                                        op2,
+                                                        Instruction::TailCall(2),
+                                                    ]
+                                                    | [
+                                                        Instruction::GlobalCall(op_slot),
+                                                        op1,
+                                                        op2,
+                                                        Instruction::TailCall(2),
+                                                        Instruction::Return,
+                                                    ] => Some((*op_slot, op1, op2, 4u64)),
+                                                    [
+                                                        Instruction::GlobalCall(op_slot),
+                                                        op1,
+                                                        op2,
+                                                        Instruction::Call(2),
+                                                        Instruction::Return,
+                                                    ] => Some((*op_slot, op1, op2, 5u64)),
+                                                    _ => None,
+                                                };
+                                                if let Some((op_slot, op1, op2, leaf_fuel)) =
+                                                    pattern
+                                                {
+                                                        let args_slice = &state.stack[start..];
+                                                        let a = match op1 {
+                                                            Instruction::Local(i) if *i < argc => {
+                                                                match &args_slice[*i] {
+                                                                    Value::Integer(n) => Some(*n),
+                                                                    _ => None,
+                                                                }
+                                                            }
+                                                            Instruction::Const(c) => {
+                                                                match closure
+                                                                    .module
+                                                                    .constants
+                                                                    .get(*c)
+                                                                {
+                                                                    Some(Constant::Integer(n)) => {
+                                                                        Some(*n)
+                                                                    }
+                                                                    _ => None,
+                                                                }
+                                                            }
+                                                            _ => None,
+                                                        };
+                                                        let b = if a.is_some() {
+                                                            match op2 {
+                                                                Instruction::Local(i)
+                                                                    if *i < argc =>
+                                                                {
+                                                                    match &args_slice[*i] {
+                                                                        Value::Integer(n) => {
+                                                                            Some(*n)
+                                                                        }
+                                                                        _ => None,
+                                                                    }
+                                                                }
+                                                                Instruction::Const(c) => {
+                                                                    match closure
+                                                                        .module
+                                                                        .constants
+                                                                        .get(*c)
+                                                                    {
+                                                                        Some(Constant::Integer(
+                                                                            n,
+                                                                        )) => Some(*n),
+                                                                        _ => None,
+                                                                    }
+                                                                }
+                                                                _ => None,
+                                                            }
+                                                        } else {
+                                                            None
+                                                        };
+                                                        if let (Some(a), Some(b)) = (a, b) {
+                                                            if let Some(kind) = closure
+                                                                .module
+                                                                .slots
+                                                                .get(op_slot as usize)
+                                                                .and_then(|s| {
+                                                                    s.resolve_native_kind_with_root(
+                                                                        &f.env, root_env,
+                                                                    )
+                                                                })
+                                                            {
+                                                                if let Some(val) =
+                                                                    eval_binary_i64_native(
+                                                                        kind, a, b,
+                                                                    )
+                                                                {
+                                                                    if !crate::vm::scheduler::charge_reduction() {
+                                                                        let fuse_jf = match val {
+                                                                            Value::Boolean(cond) => {
+                                                                                match record.code.get(state.pc) {
+                                                                                    Some(Instruction::JumpFalse(target_pc)) => {
+                                                                                        Some((cond, *target_pc))
+                                                                                    }
+                                                                                    _ => None,
+                                                                                }
+                                                                            }
+                                                                            _ => None,
+                                                                        };
+                                                                        let add_fuel = leaf_fuel + u64::from(fuse_jf.is_some());
+                                                                        let next_fuel = fuel_block + add_fuel;
+                                                                        if next_fuel > FUEL_BLOCK {
+                                                                            if let Err(e) = engine.spend(FUEL_BLOCK) {
+                                                                                break 'fast Err(e);
+                                                                            }
+                                                                            fuel_block = next_fuel - FUEL_BLOCK;
+                                                                        } else {
+                                                                            fuel_block = next_fuel;
+                                                                        }
+                                                                        crate::mvalues::clear();
+                                                                        state.stack.truncate(start - 1);
+                                                                        if let Some((cond, target_pc)) = fuse_jf {
+                                                                            state.pc = if cond {
+                                                                                state.pc + 1
+                                                                            } else {
+                                                                                target_pc
+                                                                            };
+                                                                        } else {
+                                                                            state.stack.push(val);
+                                                                        }
+                                                                        continue 'fast;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         match exec_call(&mut state, record, instr, engine) {
                             Ok(Outcome::Continue) => continue 'fast,
+                            Ok(Outcome::Call {
+                                module: None,
+                                fn_index: next_fn_index,
+                                locals: next_locals,
+                                env: next_env,
+                                source_id: next_source,
+                                depth,
+                                decline_token,
+                            }) => {
+                                let prev_fn = state.fn_index;
+                                let next_stack = state.stack_pool.pop().unwrap_or_default();
+                                let caller_env =
+                                    next_env.map(|e| std::mem::replace(&mut state.env, e));
+                                state.calls.push(CallFrame {
+                                    module: None,
+                                    fn_index: prev_fn,
+                                    locals: std::mem::replace(&mut state.locals, next_locals),
+                                    env: caller_env,
+                                    stack: std::mem::replace(&mut state.stack, next_stack),
+                                    error_envs: std::mem::take(&mut state.error_envs),
+                                    source_id: state.source_id,
+                                    pc: state.pc,
+                                    call_pc: state.fault_pc,
+                                    decline_token,
+                                    _depth: depth,
+                                });
+                                state.fn_index = next_fn_index;
+                                state.source_id = next_source;
+                                state.pc = 0;
+                                if next_fn_index != prev_fn {
+                                    fn_record = module_ref.functions.get(next_fn_index);
+                                }
+                                continue 'fast;
+                            }
+                            other => break 'fast other,
+                        }
+                    }
+                    Instruction::TailCall(argc) => {
+                        if crate::vm::scheduler::charge_reduction() {
+                            break 'fast Err(capture_reduction_yield_error(
+                                &state,
+                                engine,
+                                &mut fuel_block,
+                            ));
+                        }
+                        let argc = *argc;
+                        // Same-module, same-env, zero-capture, fixed-arity compiled tail call
+                        // fast path: rebind locals in place without leaving `'fast: loop`.
+                        if !obs.is_active()
+                            && !obs.teaching_active()
+                            && state.stack.len() == argc + 1
+                            && state.dyn_frames.frames.borrow().len() <= state.dyn_base
+                        {
+                            let fast_target = match &state.stack[0] {
+                                Value::Function(f) => f.compiled.as_ref().and_then(|closure| {
+                                    if closure.captures.is_empty()
+                                        && Arc::ptr_eq(&state.module, &closure.module)
+                                        && crate::gc::ptr_eq(&state.env, &f.env)
+                                    {
+                                        module_ref.functions.get(closure.fn_index).and_then(
+                                            |target| {
+                                                if target.rest.is_none()
+                                                    && target.params.len() == argc
+                                                {
+                                                    Some((closure.fn_index, target))
+                                                } else {
+                                                    None
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                }),
+                                _ => None,
+                            };
+                            if let Some((next_fn, target)) = fast_target {
+                                crate::mvalues::clear();
+                                let size = target.locals.max(argc);
+                                if state.locals.len() == size && argc <= 2 {
+                                    if argc == 1 {
+                                        let a0 = state.stack.pop().unwrap();
+                                        state.locals[0] =
+                                            LocalSlot::Inline(BindingCell::Bound(a0));
+                                    } else if argc == 2 {
+                                        let a1 = state.stack.pop().unwrap();
+                                        let a0 = state.stack.pop().unwrap();
+                                        state.locals[0] =
+                                            LocalSlot::Inline(BindingCell::Bound(a0));
+                                        state.locals[1] =
+                                            LocalSlot::Inline(BindingCell::Bound(a1));
+                                    }
+                                    for slot in &mut state.locals[argc..] {
+                                        *slot = LocalSlot::Inline(BindingCell::Bound(Value::Nil));
+                                    }
+                                } else {
+                                    state.locals.clear();
+                                    if state.locals.capacity() < size {
+                                        state.locals.reserve(size);
+                                    }
+                                    state.locals.extend(
+                                        state
+                                            .stack
+                                            .drain(1..)
+                                            .map(|v| LocalSlot::Inline(BindingCell::Bound(v))),
+                                    );
+                                    state.locals.resize_with(size, || {
+                                        LocalSlot::Inline(BindingCell::Bound(Value::Nil))
+                                    });
+                                }
+                                state.stack.clear();
+                                if !state.error_envs.is_empty() {
+                                    state.error_envs.clear();
+                                }
+                                state.pc = 0;
+                                if next_fn != state.fn_index {
+                                    state.fn_index = next_fn;
+                                    fn_record = Some(target);
+                                }
+                                continue 'fast;
+                            }
+                        }
+                        let prev_fn = state.fn_index;
+                        match exec_call(&mut state, record, instr, engine) {
+                            Ok(Outcome::Continue) => continue 'fast,
+                            Ok(Outcome::Tail { module: None }) => {
+                                if state.fn_index != prev_fn {
+                                    fn_record = module_ref.functions.get(state.fn_index);
+                                }
+                                continue 'fast;
+                            }
                             other => break 'fast other,
                         }
                     }
@@ -582,6 +894,45 @@ pub(super) fn run_loop_inner<'a>(
                             Ok(v) => v,
                             Err(e) => break 'fast Err(e),
                         };
+                        if !obs.is_active()
+                            && !obs.teaching_active()
+                            && state.hooks.is_empty()
+                            && state.dyn_frames.frames.borrow().len() <= state.dyn_base
+                            && state
+                                .calls
+                                .last()
+                                .is_some_and(|f| f.module.is_none() && f.decline_token.is_none())
+                        {
+                            let frame = state.calls.pop().unwrap();
+                            let prev_fn = state.fn_index;
+                            let mut old_locals =
+                                std::mem::replace(&mut state.locals, frame.locals);
+                            if state.locals_pool.len() < FRAME_BUFFER_POOL_CAP
+                                && old_locals.capacity() > 0
+                            {
+                                old_locals.clear();
+                                state.locals_pool.push(old_locals);
+                            }
+                            let mut old_stack = std::mem::replace(&mut state.stack, frame.stack);
+                            if state.stack_pool.len() < FRAME_BUFFER_POOL_CAP
+                                && old_stack.capacity() > 0
+                            {
+                                old_stack.clear();
+                                state.stack_pool.push(old_stack);
+                            }
+                            state.fn_index = frame.fn_index;
+                            if let Some(caller_env) = frame.env {
+                                state.env = caller_env;
+                            }
+                            state.error_envs = frame.error_envs;
+                            state.source_id = frame.source_id;
+                            state.pc = frame.pc;
+                            if frame.fn_index != prev_fn {
+                                fn_record = module_ref.functions.get(state.fn_index);
+                            }
+                            state.stack.push(value);
+                            continue 'fast;
+                        }
                         if obs.is_active() || obs.teaching_active() {
                             report_return(
                                 engine,
@@ -627,7 +978,6 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::NthValue
                     | Instruction::MvCollect(_)
                     | Instruction::MvCall
-                    | Instruction::MvSeal
                     | Instruction::Handler(_)
                     | Instruction::Unhandler
                     | Instruction::ClearError

@@ -503,6 +503,13 @@ impl Observation {
         }
         Ok(DepthGuard(&self.depth))
     }
+
+    /// Lock-free check that entering one additional frame stays within `depth_ceiling`.
+    #[inline]
+    pub fn has_depth_headroom(&self) -> bool {
+        let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
+        ceiling == 0 || self.depth.load(Ordering::Relaxed) < ceiling
+    }
 }
 
 /// The port used by a runtime that carries no observer of its own.
