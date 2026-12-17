@@ -348,7 +348,7 @@ impl ModuleArtifact {
 
     /// Canonical wire JSON for this artifact — the one format the image
     /// encoder references instead of copying instructions.
-    pub(crate) fn to_wire_json(&self) -> Result<String, EvalError> {
+    pub fn to_wire_json(&self) -> Result<String, EvalError> {
         let wire = self.to_wire()?;
         serde_json::to_string(&wire)
             .map_err(|error| EvalError::custom(format!("serialize: {error}")))

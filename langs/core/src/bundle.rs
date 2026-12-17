@@ -505,7 +505,13 @@ fn mount_modules(
 /// has. The bundle is hermetic: files live in the payload, and nothing
 /// else is reachable.
 pub fn run_payload(io: Arc<dyn IoHost>, payload: &str) -> Result<String, EvalError> {
-    run_payload_with(io, payload, false)
+    run_payload_bytes_with(io, payload.as_bytes(), false)
+}
+
+/// Run a raw bundle payload (auto-detecting `ZB1B` binary or legacy JSON)
+/// against `io` as the whole authority the program has.
+pub fn run_payload_bytes(io: Arc<dyn IoHost>, payload: &[u8]) -> Result<String, EvalError> {
+    run_payload_bytes_with(io, payload, false)
 }
 
 /// Like [`run_payload`], but a path the payload does not contain falls
@@ -517,7 +523,16 @@ pub fn run_payload_with(
     payload: &str,
     host_files: bool,
 ) -> Result<String, EvalError> {
-    let bundle = Bundle::decode(payload)?;
+    run_payload_bytes_with(io, payload.as_bytes(), host_files)
+}
+
+/// Like [`run_payload_bytes`], with optional host-file fallthrough.
+pub fn run_payload_bytes_with(
+    io: Arc<dyn IoHost>,
+    payload: &[u8],
+    host_files: bool,
+) -> Result<String, EvalError> {
+    let bundle = Bundle::decode_bytes(payload)?;
     let host: Arc<dyn IoHost> = Arc::new(BundleIoHost {
         base: io,
         files: Mutex::new(bundle.modules.clone()),

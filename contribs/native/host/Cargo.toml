@@ -10,7 +10,7 @@ readme = "../../../README.md"
 keywords = ["language", "runtime", "bindings"]
 
 [dependencies]
-zio-core = { workspace = true }
+zio-core = { workspace = true, features = ["archive"] }
 zio-proc = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 # P3 database provider (ADR-046): a real external network database —
