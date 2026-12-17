@@ -1093,14 +1093,13 @@ impl SlotEvidence {
     }
 
     #[inline]
-    fn verify_native_kind(
+    fn verify_holder<'a>(
         &self,
-        env: &Gc<Env>,
-        root_env: &Gc<Env>,
-        site: u64,
-    ) -> Option<crate::value::NativeKind> {
-        let mut cursor: Option<&Gc<Env>> = Some(env);
-        let mut holder: Option<&Gc<Env>> = None;
+        env: &'a Gc<Env>,
+        root_env: &'a Gc<Env>,
+    ) -> Option<&'a Gc<Env>> {
+        let mut cursor: Option<&'a Gc<Env>> = Some(env);
+        let mut holder: Option<&'a Gc<Env>> = None;
         for (id, generation) in &self.path {
             let scope = cursor?;
             if scope.id() != *id || scope.generation() != *generation {
@@ -1114,8 +1113,8 @@ impl SlotEvidence {
                 if root_env.id() != *id || root_env.generation() != *generation {
                     return None;
                 }
-                let mut cursor: Option<&Gc<Env>> = Some(root_env);
-                let mut root_holder: Option<&Gc<Env>> = None;
+                let mut cursor: Option<&'a Gc<Env>> = Some(root_env);
+                let mut root_holder: Option<&'a Gc<Env>> = None;
                 for (id, generation) in &self.root_path {
                     let scope = cursor?;
                     if scope.id() != *id || scope.generation() != *generation {
@@ -1124,10 +1123,31 @@ impl SlotEvidence {
                     cursor = scope.parent_handle();
                     root_holder = Some(scope);
                 }
-                root_holder?.slot_native_kind(site)
+                root_holder
             }
-            None => holder?.slot_native_kind(site),
+            None => holder,
         }
+    }
+
+    #[inline]
+    fn verify_native_kind(
+        &self,
+        env: &Gc<Env>,
+        root_env: &Gc<Env>,
+        site: u64,
+    ) -> Option<crate::value::NativeKind> {
+        self.verify_holder(env, root_env)?.slot_native_kind(site)
+    }
+
+    #[inline]
+    fn with_verified_value<R>(
+        &self,
+        env: &Gc<Env>,
+        root_env: &Gc<Env>,
+        site: u64,
+        f: impl FnOnce(&Value) -> R,
+    ) -> Option<R> {
+        self.verify_holder(env, root_env)?.with_slot_value(site, f)
     }
 }
 
@@ -1151,6 +1171,19 @@ impl GlobalSlot {
         evidence
             .as_ref()?
             .verify_native_kind(env, root_env, self.site)
+    }
+
+    #[inline]
+    pub(crate) fn with_resolved_value_with_root<R>(
+        &self,
+        env: &Gc<Env>,
+        root_env: &Gc<Env>,
+        f: impl FnOnce(&Value) -> R,
+    ) -> Option<R> {
+        let evidence = self.evidence.borrow();
+        evidence
+            .as_ref()?
+            .with_verified_value(env, root_env, self.site, f)
     }
 
     #[inline]

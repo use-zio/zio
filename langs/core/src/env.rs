@@ -537,6 +537,20 @@ impl Env {
         }
     }
 
+    /// Borrow the cached slot value in place without cloning `Value` / `Gc`.
+    #[inline]
+    pub(crate) fn with_slot_value<R>(
+        &self,
+        site: u64,
+        f: impl FnOnce(&Value) -> R,
+    ) -> Option<R> {
+        let slots = self.slot_values.borrow();
+        match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
+            Some(entry) if entry.site == site => Some(f(&entry.value)),
+            _ => None,
+        }
+    }
+
     /// Store a slot resolution captured against this env. Validity is not
     /// recorded here: the owning slot's evidence carries this env's
     /// generation at capture, and any later mutation bumps it, so the

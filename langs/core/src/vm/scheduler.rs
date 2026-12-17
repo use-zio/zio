@@ -655,6 +655,34 @@ fn charge_reduction_slow(slot: &std::cell::Cell<u64>, remaining: u64) -> bool {
     in_fiber_root_loop()
 }
 
+/// Charge `n` reductions atomically for fused superinstructions. When the
+/// remaining slice cannot absorb all `n` reductions (`remaining <= n`), returns
+/// `true` without decrementing so the caller falls back to step-by-step
+/// execution and yields at the exact reduction boundary.
+#[inline]
+pub(crate) fn charge_reduction_n(n: u64) -> bool {
+    SLICE_REMAINING.with(|slot| {
+        let remaining = slot.get();
+        if remaining == 0 {
+            return false;
+        }
+        charge_reduction_n_slow(slot, remaining, n)
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn charge_reduction_n_slow(slot: &std::cell::Cell<u64>, remaining: u64, n: u64) -> bool {
+    if cancellation_unwind_active() {
+        return false;
+    }
+    if remaining > n {
+        slot.set(remaining - n);
+        return false;
+    }
+    in_fiber_root_loop()
+}
+
 /// The outcome of one fiber activation step. Internal to the driver:
 /// consumed immediately by `run_quiescent`, so the size skew between
 /// the two variants costs nothing (no long-lived collection of Steps).
