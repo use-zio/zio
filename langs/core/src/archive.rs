@@ -9,10 +9,13 @@
 //! This is a mechanism, not a policy: nothing here decides which entries
 //! belong in a product; that is the zioge manifest's job.
 
+#[cfg(feature = "archive")]
 use std::io::{Read, Write};
 
 use unicode_normalization::UnicodeNormalization;
+#[cfg(feature = "archive")]
 use zip::write::SimpleFileOptions;
+#[cfg(feature = "archive")]
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 use crate::error::EvalError;
@@ -34,6 +37,7 @@ pub const RESERVED_PREFIXES: &[&str] = &["snapshot/", "hooks/"];
 
 /// Fixed timestamp for every written entry — provenance comes from the
 /// manifest's explicit build inputs, never from the packing clock.
+#[cfg(feature = "archive")]
 const FIXED_TIME: DateTime = DateTime::DEFAULT;
 
 #[derive(Debug, Clone)]
@@ -172,6 +176,7 @@ impl ArchiveBuilder {
 /// carry valid, collision-free names — the zioge layer validates them with
 /// [`validate_entry_name`] before calling; `ArchiveBuilder` does it per
 /// entry for application resources.
+#[cfg(feature = "archive")]
 pub fn write_archive(entries: &[ArchiveEntry], what: &str) -> Result<Vec<u8>, EvalError> {
     let mut entries = entries.to_vec();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -208,6 +213,14 @@ pub fn write_archive(entries: &[ArchiveEntry], what: &str) -> Result<Vec<u8>, Ev
         })
 }
 
+#[cfg(not(feature = "archive"))]
+pub fn write_archive(_entries: &[ArchiveEntry], what: &str) -> Result<Vec<u8>, EvalError> {
+    Err(EvalError::invalid_form(format!(
+        "archive ZIP support requires the `archive` Cargo feature ({what})"
+    )))
+}
+
+#[cfg(feature = "archive")]
 fn compression_for(size: usize) -> CompressionMethod {
     if size < 32 {
         CompressionMethod::Stored
@@ -218,12 +231,14 @@ fn compression_for(size: usize) -> CompressionMethod {
 
 /// Validated archive reader: opens bounded, refuses unknown methods,
 /// symlinks and oversized entries, then serves entries by name on demand.
+#[cfg(feature = "archive")]
 #[derive(Debug)]
 pub struct ArchiveReader {
     archive: ZipArchive<std::io::Cursor<Vec<u8>>>,
     limits: ArchiveLimits,
 }
 
+#[cfg(feature = "archive")]
 impl ArchiveReader {
     pub fn open(bytes: Vec<u8>, what: &str) -> Result<Self, EvalError> {
         Self::open_with_limits(bytes, ArchiveLimits::default(), what)
@@ -353,6 +368,43 @@ impl ArchiveReader {
     }
 }
 
+#[cfg(not(feature = "archive"))]
+#[derive(Debug)]
+pub struct ArchiveReader {
+    _private: (),
+}
+
+#[cfg(not(feature = "archive"))]
+impl ArchiveReader {
+    pub fn open(bytes: Vec<u8>, what: &str) -> Result<Self, EvalError> {
+        Self::open_with_limits(bytes, ArchiveLimits::default(), what)
+    }
+
+    pub fn open_with_limits(
+        _bytes: Vec<u8>,
+        _limits: ArchiveLimits,
+        what: &str,
+    ) -> Result<Self, EvalError> {
+        Err(EvalError::invalid_form(format!(
+            "archive ZIP support requires the `archive` Cargo feature ({what})"
+        )))
+    }
+
+    pub fn names(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn contains(&mut self, _name: &str) -> bool {
+        false
+    }
+
+    pub fn read(&mut self, _name: &str, what: &str) -> Result<Vec<u8>, EvalError> {
+        Err(EvalError::invalid_form(format!(
+            "archive ZIP support requires the `archive` Cargo feature ({what})"
+        )))
+    }
+}
+
 /// SHA-256 of `bytes`, lowercase hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -367,6 +419,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Contract hook: write a single-entry container carrying an explicit
 /// Unix mode. Archive reads must refuse symlink modes regardless of how
 /// they arrived, and this is how hostile containers are built in tests.
+#[cfg(feature = "archive")]
 #[doc(hidden)]
 pub fn write_entry_with_unix_mode(name: &str, bytes: &[u8], mode: u32) -> Vec<u8> {
     let cursor = std::io::Cursor::new(Vec::new());
