@@ -222,3 +222,24 @@ mod zos_contract;
 
 #[path = "with_handler_dynscope_contract.rs"]
 mod with_handler_dynscope_contract;
+
+#[path = "async_fs_open_contract.rs"]
+mod async_fs_open_contract;
+#[path = "class_catch_contract.rs"]
+mod class_catch_contract;
+#[path = "declare_contract.rs"]
+mod declare_contract;
+#[path = "macro_defsite_contract.rs"]
+mod macro_defsite_contract;
+#[path = "module_identity_graph.rs"]
+mod module_identity_graph;
+#[path = "module_reregister_contract.rs"]
+mod module_reregister_contract;
+#[path = "module_v1_contract.rs"]
+mod module_v1_contract;
+#[path = "namespace_keyword_contract.rs"]
+mod namespace_keyword_contract;
+#[path = "prelude_artifact.rs"]
+mod prelude_artifact;
+#[path = "prelude_scope_contract.rs"]
+mod prelude_scope_contract;

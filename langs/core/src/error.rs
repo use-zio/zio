@@ -512,12 +512,12 @@ pub enum EvalError {
     /// run) is translated to a typed error at the owner boundary. Never
     /// surfaces as a session error when the owner is alive.
     ContinuationTransfer {
-        continuation: Box<crate::vm::engine::Continuation>,
+        continuation: std::rc::Rc<crate::vm::engine::Continuation>,
         value: Box<Value>,
         /// ADR-043 S1: present when the invoked continuation is a
         /// delimited effect slice — the resume caller's continuation,
         /// parked by the owning loop and consumed by `DeliverPending`.
-        pending: Option<Box<crate::vm::engine::Continuation>>,
+        pending: Option<std::rc::Rc<crate::vm::engine::Continuation>>,
         span: SpanContext,
     },
     /// Host-initiated pause reached its capture checkpoint (WP-06 slice 3,
@@ -1262,11 +1262,11 @@ impl EvalError {
 
     /// Internal control transfer for a continuation invoke (WP-06).
     pub(crate) fn continuation_transfer(
-        continuation: crate::vm::engine::Continuation,
+        continuation: impl Into<std::rc::Rc<crate::vm::engine::Continuation>>,
         value: Value,
     ) -> Self {
         EvalError::ContinuationTransfer {
-            continuation: Box::new(continuation),
+            continuation: continuation.into(),
             value: Box::new(value),
             pending: None,
             span: SpanContext::DUMMY,
@@ -1277,14 +1277,14 @@ impl EvalError {
     /// continuation as the pending resume target — `DeliverPending`
     /// transfers the slice's body value into it (call-style resume).
     pub(crate) fn continuation_transfer_pending(
-        continuation: crate::vm::engine::Continuation,
+        continuation: impl Into<std::rc::Rc<crate::vm::engine::Continuation>>,
         value: Value,
-        pending: crate::vm::engine::Continuation,
+        pending: impl Into<std::rc::Rc<crate::vm::engine::Continuation>>,
     ) -> Self {
         EvalError::ContinuationTransfer {
-            continuation: Box::new(continuation),
+            continuation: continuation.into(),
             value: Box::new(value),
-            pending: Some(Box::new(pending)),
+            pending: Some(pending.into()),
             span: SpanContext::DUMMY,
         }
     }

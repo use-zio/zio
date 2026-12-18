@@ -35,7 +35,7 @@ host-platform = ["dep:zio-host", "dep:ureq", "dep:rusqlite"]
 py-bridge = ["dep:zio-py"]
 
 [dependencies]
-zio-core = { workspace = true }
+zio-core = { workspace = true, features = ["archive"] }
 zio-host = { workspace = true, optional = true }
 # Native JS interop (J00): the engine binding plus its Zio surface.
 zio-js = { workspace = true, optional = true }

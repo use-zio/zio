@@ -378,7 +378,7 @@ pub(crate) fn validate_declarations(record: &FunctionRecord) -> Result<(), EvalE
         }
     }
     for instruction in &record.code {
-        if let Instruction::Declare(index, _, fallback) = instruction {
+        if let Instruction::Declare(boxed) = instruction { let (index, _, fallback) = &**boxed;
             if *index < bound || *index >= size {
                 return Err(EvalError::invalid_form(
                     "declaration index outside reserved locals",
@@ -489,7 +489,7 @@ pub(crate) fn validate_function(
                 if table.len() > MAX_STRUCTURED {
                     return Err(EvalError::invalid_form("handler table too large"));
                 }
-                for (_, target, _) in table {
+                for (_, target, _) in table.iter() {
                     if *target >= code_len {
                         return Err(index_err("handler target", *target));
                     }
@@ -506,7 +506,7 @@ pub(crate) fn validate_function(
                 if table.len() > MAX_STRUCTURED {
                     return Err(EvalError::invalid_form("restart table too large"));
                 }
-                for (_, arity, target) in table {
+                for (_, arity, target) in table.iter() {
                     if *target >= code_len {
                         return Err(index_err("restart target", *target));
                     }
@@ -521,7 +521,7 @@ pub(crate) fn validate_function(
                 if fns.len() > MAX_STRUCTURED {
                     return Err(EvalError::invalid_form("cleanup list too large"));
                 }
-                for index in fns {
+                for index in fns.iter() {
                     if *index >= function_count {
                         return Err(index_err("cleanup function", *index));
                     }
@@ -534,9 +534,12 @@ pub(crate) fn validate_function(
                     )));
                 }
             }
-            Instruction::AttachBindingDoc(_, idx)
-            | Instruction::AttachValueDoc(idx)
-            | Instruction::AttachNameDoc(_, idx)
+            Instruction::AttachBindingDoc(boxed) | Instruction::AttachNameDoc(boxed) => {
+                if boxed.1 >= doc_count {
+                    return Err(index_err("doc", boxed.1));
+                }
+            }
+            Instruction::AttachValueDoc(idx)
             | Instruction::MethodDoc(idx)
             | Instruction::ModuleDoc(idx) => {
                 if *idx >= doc_count {
@@ -546,18 +549,18 @@ pub(crate) fn validate_function(
             // R-EVAL-10 defconstant carries an optional doc index the
             // engine reads on the fresh-bind path — an out-of-range
             // index must be refused here, not panic at run time.
-            Instruction::DefineConstant(_, Some(idx)) => {
+            Instruction::DefineConstant(boxed) if boxed.1.is_some() => { let idx = boxed.1.as_ref().unwrap();
                 if *idx >= doc_count {
                     return Err(index_err("doc", *idx));
                 }
             }
             // The lexical defconstant writes into a reserved local slot.
-            Instruction::DefineConstantLocal(slot, _) => {
+            Instruction::DefineConstantLocal(boxed) => { let slot = &boxed.0;
                 if *slot >= local_size {
                     return Err(index_err("local", *slot));
                 }
             }
-            Instruction::AttachClassDoc(class_doc, slot_docs) => {
+            Instruction::AttachClassDoc(boxed) => { let (class_doc, slot_docs) = &**boxed;
                 if let Some(idx) = class_doc
                     && *idx >= doc_count
                 {
@@ -579,7 +582,7 @@ pub(crate) fn validate_function(
                     return Err(index_err("state local", *index));
                 }
             }
-            Instruction::ExtractResume(cont, states) => {
+            Instruction::ExtractResume(boxed) => { let (cont, states) = &**boxed;
                 if *cont >= local_size {
                     return Err(index_err("local", *cont));
                 }
@@ -612,7 +615,7 @@ pub(crate) fn validate_function(
     // bounded far below usize::MAX so the arm's `2 * clauses + states`
     // stack accounting is overflow-safe.
     for instruction in &record.code {
-        if let Instruction::EffectHandlerWithStates(clauses, states) = instruction {
+        if let Instruction::EffectHandlerWithStates(boxed) = instruction { let (clauses, states) = &**boxed;
             if *clauses > 1usize << 16 || *states > 1usize << 16 {
                 return Err(EvalError::invalid_form(
                     "effect-handler-with-states counts exceed ceiling",
@@ -813,7 +816,7 @@ pub(crate) fn value_to_instruction(
                     .map_err(|_| EvalError::invalid_form("negative declaration index"))?,
                 _ => return Err(EvalError::invalid_form("declaration index must be integer")),
             };
-            Instruction::Declare(index, str_arg(2)?, value_to_binding_source(&arg(3)?)?)
+            Instruction::Declare(Box::new((index, str_arg(2)?, value_to_binding_source(&arg(3)?)?)))
         }
         "global" => {
             let name = str_arg(1)?;
@@ -827,20 +830,20 @@ pub(crate) fn value_to_instruction(
             let name = str_arg(1)?;
             Instruction::GlobalCall(alloc_global_slot(slots, &name, SlotNs::Call)?)
         }
-        "head-not-function" => Instruction::HeadNotFunction(str_arg(1)?),
-        "head-not-function-binding" => Instruction::HeadNotFunctionBinding(
+        "head-not-function" => Instruction::HeadNotFunction(Box::new(str_arg(1)?)),
+        "head-not-function-binding" => Instruction::HeadNotFunctionBinding(Box::new((
             value_to_binding_source(&arg(1)?)?.ok_or_else(|| {
                 EvalError::invalid_form("head-not-function-binding needs a slot source")
             })?,
             str_arg(2)?,
-        ),
-        "set-global" => Instruction::SetGlobal(str_arg(1)?),
-        "define-begin" => Instruction::DefineBegin(str_arg(1)?),
-        "define-begin-local" => Instruction::DefineBeginLocal(int_arg(1)?, str_arg(2)?),
-        "define-if-unbound-begin" => Instruction::DefineIfUnboundBegin(str_arg(1)?, int_arg(2)?),
-        "define" => Instruction::Define(str_arg(1)?),
-        "define-fn" => Instruction::DefineFn(str_arg(1)?),
-        "define-if-unbound" => Instruction::DefineIfUnbound(str_arg(1)?),
+        ))),
+        "set-global" => Instruction::SetGlobal(Box::new(str_arg(1)?)),
+        "define-begin" => Instruction::DefineBegin(Box::new(str_arg(1)?)),
+        "define-begin-local" => Instruction::DefineBeginLocal(Box::new((int_arg(1)?, str_arg(2)?))),
+        "define-if-unbound-begin" => Instruction::DefineIfUnboundBegin(Box::new((str_arg(1)?, int_arg(2)?))),
+        "define" => Instruction::Define(Box::new(str_arg(1)?)),
+        "define-fn" => Instruction::DefineFn(Box::new(str_arg(1)?)),
+        "define-if-unbound" => Instruction::DefineIfUnbound(Box::new(str_arg(1)?)),
         "define-constant" => {
             if items.len() != 3 {
                 return Err(EvalError::invalid_form(
@@ -859,9 +862,9 @@ pub(crate) fn value_to_instruction(
                     )));
                 }
             };
-            Instruction::DefineConstant(str_arg(1)?, doc)
+            Instruction::DefineConstant(Box::new((str_arg(1)?, doc)))
         }
-        "define-constant-local" => Instruction::DefineConstantLocal(int_arg(1)?, str_arg(2)?),
+        "define-constant-local" => Instruction::DefineConstantLocal(Box::new((int_arg(1)?, str_arg(2)?))),
         "head-not-callable" => Instruction::HeadNotCallable,
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
@@ -878,7 +881,7 @@ pub(crate) fn value_to_instruction(
             _ => return Err(EvalError::invalid_form("quasi-conj requires one boolean")),
         },
         "quasi-list" if items.len() == 1 => Instruction::QuasiList,
-        "handler" => Instruction::Handler(table_arg(1)?),
+        "handler" => Instruction::Handler(Box::new(table_arg(1)?)),
         "unhandler" => Instruction::Unhandler,
         "clear-error" => Instruction::ClearError,
         "with-handlers" => match (items.len(), arg(1)?) {
@@ -890,9 +893,9 @@ pub(crate) fn value_to_instruction(
             }
         },
         "end-with-handlers" if items.len() == 1 => Instruction::EndWithHandlers,
-        "restart-case" => Instruction::RestartCase(restart_arg(1)?),
+        "restart-case" => Instruction::RestartCase(Box::new(restart_arg(1)?)),
         "end-restart-case" if items.len() == 1 => Instruction::EndRestartCase,
-        "unwind-protect" => Instruction::UnwindProtect(ints_arg(1)?),
+        "unwind-protect" => Instruction::UnwindProtect(Box::new(ints_arg(1)?)),
         "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
         "dynamic-wind" if items.len() == 1 => Instruction::DynamicWind,
         "end-dynamic-wind" if items.len() == 1 => Instruction::EndDynamicWind,
@@ -977,7 +980,7 @@ pub(crate) fn value_to_instruction(
         "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
         "effect-handler-with-states" => match (items.len(), arg(1)?, arg(2)?) {
             (3, Value::Integer(c), Value::Integer(s)) if c >= 0 && s >= 0 => {
-                Instruction::EffectHandlerWithStates(c as usize, s as usize)
+                Instruction::EffectHandlerWithStates(Box::new((c as usize, s as usize)))
             }
             _ => {
                 return Err(EvalError::invalid_form(
@@ -1035,7 +1038,7 @@ pub(crate) fn value_to_instruction(
                     };
                     pairs.push((slot, local));
                 }
-                Instruction::ExtractResume(cont as usize, pairs)
+                Instruction::ExtractResume(Box::new((cont as usize, pairs)))
             }
             _ => {
                 return Err(EvalError::invalid_form(
@@ -1107,19 +1110,19 @@ pub(crate) fn value_to_instruction(
         },
         "find-restart" if items.len() == 1 => Instruction::FindRestart,
         "condition?" if items.len() == 1 => Instruction::ConditionQ,
-        "metadata" => Instruction::Metadata(str_arg(1)?),
-        "macro" => Instruction::Macro(str_arg(1)?),
-        "macro-rules" => Instruction::MacroRules(str_arg(1)?),
+        "metadata" => Instruction::Metadata(Box::new(str_arg(1)?)),
+        "macro" => Instruction::Macro(Box::new(str_arg(1)?)),
+        "macro-rules" => Instruction::MacroRules(Box::new(str_arg(1)?)),
         "module" => Instruction::Module,
         "method" => Instruction::Method,
         "class" => Instruction::Class(int_arg(1)?),
-        "documentation-name" => Instruction::DocumentationName(str_arg(1)?),
+        "documentation-name" => Instruction::DocumentationName(Box::new(str_arg(1)?)),
         "documentation-value" if items.len() == 1 => Instruction::DocumentationValue,
-        "set-documentation-name" => Instruction::SetDocumentationName(str_arg(1)?),
+        "set-documentation-name" => Instruction::SetDocumentationName(Box::new(str_arg(1)?)),
         "set-documentation-value" if items.len() == 1 => Instruction::SetDocumentationValue,
-        "attach-binding-doc" => Instruction::AttachBindingDoc(str_arg(1)?, int_arg(2)?),
+        "attach-binding-doc" => Instruction::AttachBindingDoc(Box::new((str_arg(1)?, int_arg(2)?))),
         "attach-value-doc" => Instruction::AttachValueDoc(int_arg(1)?),
-        "attach-name-doc" => Instruction::AttachNameDoc(str_arg(1)?, int_arg(2)?),
+        "attach-name-doc" => Instruction::AttachNameDoc(Box::new((str_arg(1)?, int_arg(2)?))),
         "attach-class-doc" => {
             let opt_idx = |v: &Value| -> Result<Option<usize>, EvalError> {
                 match v {
@@ -1135,7 +1138,7 @@ pub(crate) fn value_to_instruction(
                 .iter()
                 .map(opt_idx)
                 .collect::<Result<Vec<_>, _>>()?;
-            Instruction::AttachClassDoc(class_doc, slot_docs)
+            Instruction::AttachClassDoc(Box::new((class_doc, slot_docs)))
         }
         "method-doc" => Instruction::MethodDoc(int_arg(1)?),
         "module-doc" => Instruction::ModuleDoc(int_arg(1)?),
@@ -1750,12 +1753,12 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Integer(*n as i64),
         ),
         Instruction::Bind(n) => vv(Value::Keyword("bind".into()), Value::Integer(*n as i64)),
-        Instruction::Declare(index, name, fallback) => Value::Vector(Arc::new(vector![
+        Instruction::Declare(boxed) => { let (index, name, fallback) = &**boxed; Value::Vector(Arc::new(vector![
             Value::Keyword("declare".into()),
             Value::Integer(*index as i64),
             Value::String(name.clone()),
             binding_source_to_value(fallback),
-        ])),
+        ])) }
         Instruction::Global(index) => vv(
             Value::Keyword("global".into()),
             Value::String(slot_name(*index)),
@@ -1770,49 +1773,55 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         ),
         Instruction::HeadNotFunction(name) => vv(
             Value::Keyword("head-not-function".into()),
-            Value::String(name.clone()),
+            Value::String((**name).clone()),
         ),
-        Instruction::HeadNotFunctionBinding(source, name) => Value::Vector(Arc::new(vector![
+        Instruction::HeadNotFunctionBinding(boxed) => { let (source, name) = &**boxed; Value::Vector(Arc::new(vector![
             Value::Keyword("head-not-function-binding".into()),
             binding_source_to_value(&Some(source.clone())),
             Value::String(name.clone()),
-        ])),
+        ])) }
         Instruction::SetGlobal(s) => vv(
             Value::Keyword("set-global".into()),
-            Value::String(s.clone()),
+            Value::String((**s).clone()),
         ),
         Instruction::DefineBegin(s) => vv(
             Value::Keyword("define-begin".into()),
-            Value::String(s.clone()),
+            Value::String((**s).clone()),
         ),
-        Instruction::DefineBeginLocal(slot, name) => Value::Vector(Arc::new(vector![
+        Instruction::DefineBeginLocal(boxed) => { let (slot, name) = &**boxed; Value::Vector(Arc::new(vector![
             Value::Keyword("define-begin-local".into()),
             Value::Integer(*slot as i64),
             Value::String(name.clone()),
-        ])),
-        Instruction::DefineIfUnboundBegin(name, target) => Value::Vector(Arc::new(vector![
+        ])) }
+        Instruction::DefineIfUnboundBegin(boxed) => { let (name, target) = &**boxed; Value::Vector(Arc::new(vector![
             Value::Keyword("define-if-unbound-begin".into()),
             Value::String(name.clone()),
             Value::Integer(*target as i64),
-        ])),
-        Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
+        ])) }
+        Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String((**s).clone())),
         Instruction::DefineFn(s) => {
-            vv(Value::Keyword("define-fn".into()), Value::String(s.clone()))
+            vv(Value::Keyword("define-fn".into()), Value::String((**s).clone()))
         }
         Instruction::DefineIfUnbound(s) => vv(
             Value::Keyword("define-if-unbound".into()),
-            Value::String(s.clone()),
+            Value::String((**s).clone()),
         ),
-        Instruction::DefineConstant(name, doc) => vvv(
-            Value::Keyword("define-constant".into()),
-            Value::String(name.clone()),
-            doc.map_or(Value::Nil, |index| Value::Integer(index as i64)),
-        ),
-        Instruction::DefineConstantLocal(slot, name) => vvv(
-            Value::Keyword("define-constant-local".into()),
-            Value::Integer(*slot as i64),
-            Value::String(name.clone()),
-        ),
+        Instruction::DefineConstant(boxed) => {
+            let (name, doc) = &**boxed;
+            vvv(
+                Value::Keyword("define-constant".into()),
+                Value::String(name.clone()),
+                doc.map_or(Value::Nil, |index| Value::Integer(index as i64)),
+            )
+        }
+        Instruction::DefineConstantLocal(boxed) => {
+            let (slot, name) = &**boxed;
+            vvv(
+                Value::Keyword("define-constant-local".into()),
+                Value::Integer(*slot as i64),
+                Value::String(name.clone()),
+            )
+        }
         Instruction::HeadNotCallable => v(Value::Keyword("head-not-callable".into())),
         Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
         Instruction::JumpFalse(n) => vv(
@@ -1933,11 +1942,14 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         }
         Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
         Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
-        Instruction::EffectHandlerWithStates(clauses, states) => Value::Vector(Arc::new(vector![
-            Value::Keyword("effect-handler-with-states".into()),
-            Value::Integer(*clauses as i64),
-            Value::Integer(*states as i64),
-        ])),
+        Instruction::EffectHandlerWithStates(boxed) => {
+            let (clauses, states) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("effect-handler-with-states".into()),
+                Value::Integer(*clauses as i64),
+                Value::Integer(*states as i64),
+            ]))
+        }
         Instruction::StateLoad(n) => vv(
             Value::Keyword("state-load".into()),
             Value::Integer(*n as i64),
@@ -1946,21 +1958,24 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("state-store".into()),
             Value::Integer(*n as i64),
         ),
-        Instruction::ExtractResume(cont, states) => Value::Vector(Arc::new(vector![
-            Value::Keyword("extract-resume".into()),
-            Value::Integer(*cont as i64),
-            Value::Vector(Arc::new(
-                states
-                    .iter()
-                    .map(|(slot, local)| {
-                        Value::Vector(Arc::new(vector![
-                            Value::Integer(*slot as i64),
-                            Value::Integer(*local as i64),
-                        ]))
-                    })
-                    .collect(),
-            )),
-        ])),
+        Instruction::ExtractResume(boxed) => {
+            let (cont, states) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("extract-resume".into()),
+                Value::Integer(*cont as i64),
+                Value::Vector(Arc::new(
+                    states
+                        .iter()
+                        .map(|(slot, local)| {
+                            Value::Vector(Arc::new(vector![
+                                Value::Integer(*slot as i64),
+                                Value::Integer(*local as i64),
+                            ]))
+                        })
+                        .collect(),
+                )),
+            ]))
+        }
         Instruction::Values(n) => vv(Value::Keyword("values".into()), Value::Integer(*n as i64)),
         Instruction::MvBind(first, count) => vv(
             Value::Keyword("mv-bind".into()),
@@ -1984,51 +1999,60 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         ),
         Instruction::FindRestart => v(Value::Keyword("find-restart".into())),
         Instruction::ConditionQ => v(Value::Keyword("condition?".into())),
-        Instruction::Metadata(s) => vv(Value::Keyword("metadata".into()), Value::String(s.clone())),
-        Instruction::Macro(s) => vv(Value::Keyword("macro".into()), Value::String(s.clone())),
+        Instruction::Metadata(s) => vv(Value::Keyword("metadata".into()), Value::String((**s).clone())),
+        Instruction::Macro(s) => vv(Value::Keyword("macro".into()), Value::String((**s).clone())),
         Instruction::MacroRules(s) => vv(
             Value::Keyword("macro-rules".into()),
-            Value::String(s.clone()),
+            Value::String((**s).clone()),
         ),
         Instruction::Module => v(Value::Keyword("module".into())),
         Instruction::Method => v(Value::Keyword("method".into())),
         Instruction::Class(n) => vv(Value::Keyword("class".into()), Value::Integer(*n as i64)),
         Instruction::DocumentationName(s) => vv(
             Value::Keyword("documentation-name".into()),
-            Value::String(s.clone()),
+            Value::String((**s).clone()),
         ),
         Instruction::DocumentationValue => v(Value::Keyword("documentation-value".into())),
         Instruction::SetDocumentationName(s) => vv(
             Value::Keyword("set-documentation-name".into()),
-            Value::String(s.clone()),
+            Value::String((**s).clone()),
         ),
         Instruction::SetDocumentationValue => v(Value::Keyword("set-documentation-value".into())),
-        Instruction::AttachBindingDoc(name, idx) => Value::Vector(Arc::new(vector![
-            Value::Keyword("attach-binding-doc".into()),
-            Value::String(name.clone()),
-            Value::Integer(*idx as i64),
-        ])),
+        Instruction::AttachBindingDoc(boxed) => {
+            let (name, idx) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("attach-binding-doc".into()),
+                Value::String(name.clone()),
+                Value::Integer(*idx as i64),
+            ]))
+        }
         Instruction::AttachValueDoc(idx) => vv(
             Value::Keyword("attach-value-doc".into()),
             Value::Integer(*idx as i64),
         ),
-        Instruction::AttachNameDoc(name, idx) => Value::Vector(Arc::new(vector![
-            Value::Keyword("attach-name-doc".into()),
-            Value::String(name.clone()),
-            Value::Integer(*idx as i64),
-        ])),
-        Instruction::AttachClassDoc(class_doc, slot_docs) => Value::Vector(Arc::new(vector![
-            Value::Keyword("attach-class-doc".into()),
-            class_doc
-                .map(|i| Value::Integer(i as i64))
-                .unwrap_or(Value::Nil),
-            Value::Vector(Arc::new(
-                slot_docs
-                    .iter()
-                    .map(|d| d.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Nil))
-                    .collect(),
-            )),
-        ])),
+        Instruction::AttachNameDoc(boxed) => {
+            let (name, idx) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("attach-name-doc".into()),
+                Value::String(name.clone()),
+                Value::Integer(*idx as i64),
+            ]))
+        }
+        Instruction::AttachClassDoc(boxed) => {
+            let (class_doc, slot_docs) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("attach-class-doc".into()),
+                class_doc
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Nil),
+                Value::Vector(Arc::new(
+                    slot_docs
+                        .iter()
+                        .map(|d| d.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Nil))
+                        .collect(),
+                )),
+            ]))
+        }
         Instruction::MethodDoc(idx) => vv(
             Value::Keyword("method-doc".into()),
             Value::Integer(*idx as i64),

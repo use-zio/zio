@@ -1263,10 +1263,7 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
     let mut final_ctx = None;
     for (index, stored) in bytes.iter().enumerate() {
         let stage_ctx = language_context(ModuleRoots::empty())?;
-        let portable =
-            bytecode::deserialize_module(std::str::from_utf8(stored).map_err(|e| {
-                EvalError::custom(format!("stage {} is not UTF-8: {e}", index + 1))
-            })?)?;
+        let portable = bytecode::deserialize_module_bytes(stored)?;
         bytecode::install_compiled_compiler(&stage_ctx, &portable)?;
         for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
             // The frontend installs into the private compiler env (WP-02).

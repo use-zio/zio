@@ -259,3 +259,70 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
 }
+
+#[cfg(test)]
+mod pure_zio_json_tests {
+    #[test]
+    fn pure_zio_json_module_roundtrips_and_enforces_rfc8259() {
+        use std::path::PathBuf;
+        let libs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs");
+        let roots = crate::bootstrap::ModuleRoots::new(vec![libs_dir]).expect("roots");
+        let ctx = crate::bootstrap::language_context(roots).expect("context");
+        let program = r#"
+(require [zio/json :refer [json-stringify json-parse]])
+
+(defun expect-err (tag thunk)
+  (with-handlers ((JsonParseError (fn (_) tag))
+                  (JsonEncodeError (fn (_) tag)))
+    (restart-case (thunk)
+      (fail () tag))))
+
+;; 1. Deterministic sorted keys + tagged keyword/symbol + array keyword + escapes
+(def sample
+  (hash-map :z "hello\n\"world\"\\"
+            :a (vector 1 -2 3.5 true false nil :tag)
+            :k :my-kw
+            :s 'my-sym))
+(def encoded (json-stringify sample))
+(def decoded (json-parse encoded))
+
+;; 2. Unicode \uXXXX and surrogate pair (U+1F600 grinning face)
+(def uni (json-parse "\"\\u4e2d\\u6587-\\uD83D\\uDE00\""))
+
+;; 3. Negative exponent & scientific notation
+(def sci (json-parse "1.25e2"))
+
+(list encoded
+      (get decoded "z")
+      (get decoded "k")
+      (get decoded "s")
+      (nth (get decoded "a") 6)
+      uni
+      sci)
+"#;
+        let val = crate::bytecode::run_source(&ctx, "zio-json-test", program)
+            .expect("libs/zio/json.zio executes");
+        let text = val.to_string();
+        assert!(
+            text.contains(r#"{\"a\":[1,-2,3.5,true,false,null,\"tag\"],\"k\":{\"$keyword\":\"my-kw\"},\"s\":{\"$symbol\":\"my-sym\"},\"z\":\"hello\\n\\\"world\\\"\\\\\"}"#),
+            "unexpected encoded JSON: {text}"
+        );
+        assert!(text.contains(":my-kw"), "keyword tag not restored: {text}");
+        assert!(text.contains("my-sym"), "symbol tag not restored: {text}");
+        assert!(text.contains("中文-😀"), "unicode/surrogate decode failed: {text}");
+
+        // Strict RFC 8259 rejections
+        for bad in [
+            r#"(json-parse "[1, 2,]")"#,
+            r#"(json-parse "01")"#,
+            r#"(json-parse "123 trailing")"#,
+            r#"(json-stringify (hash-map "$bad" 1))"#,
+        ] {
+            let src = format!("(require [zio/json :refer [json-stringify json-parse]]) {bad}");
+            assert!(
+                crate::bytecode::run_source(&ctx, "zio-json-bad", &src).is_err(),
+                "expected error for {bad}"
+            );
+        }
+    }
+}

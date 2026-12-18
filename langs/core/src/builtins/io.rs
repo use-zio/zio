@@ -220,9 +220,7 @@ pub fn prn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> 
     // string is built here rather than delegated.
     let render = |value: &Value| -> String {
         match value {
-            Value::String(text) => {
-                serde_json::to_string(text).unwrap_or_else(|_| format!("{text:?}"))
-            }
+            Value::String(text) => quote_json_string(text),
             Value::List(_, _) | Value::Vector(_) | Value::Map(_) => {
                 let mut text = String::new();
                 let _ = value.pretty_print(&mut text, 0);
@@ -599,4 +597,42 @@ pub fn register(env: &Gc<Env>) {
             NativeFn::new("resource-list", resource_list).with_metadata(&RESOURCE_LIST_META),
         )),
     );
+}
+
+/// Zero-dependency RFC 8259 JSON string escaper (replaces `serde_json::to_string`
+/// for `prn`, per `docs/design/binary-wire-v1.org` Stage 2).
+fn quote_json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::quote_json_string;
+
+    #[test]
+    fn quote_json_string_matches_rfc8259() {
+        assert_eq!(quote_json_string("hello"), "\"hello\"");
+        assert_eq!(quote_json_string("a\"b\\c\nd\te\rf"), "\"a\\\"b\\\\c\\nd\\te\\rf\"");
+        assert_eq!(quote_json_string("\u{0000}\u{0008}\u{000c}\u{001f}"), "\"\\u0000\\b\\f\\u001f\"");
+        assert_eq!(quote_json_string("中文🚀"), "\"中文🚀\"");
+    }
 }

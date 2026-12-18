@@ -603,6 +603,7 @@ fn script_context(program: &str) -> Result<EvalContext, EvalError> {
 pub fn run_compile(argv: &[String]) -> Result<(), EvalError> {
     let mut program = None;
     let mut output = None;
+    let mut format: Option<String> = None;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -612,6 +613,18 @@ pub fn run_compile(argv: &[String]) -> Result<(), EvalError> {
                     Some(PathBuf::from(argv.get(index).ok_or_else(|| {
                         EvalError::invalid_form("compile: -o needs a path")
                     })?));
+            }
+            "--format" => {
+                index += 1;
+                let value = argv.get(index).ok_or_else(|| {
+                    EvalError::invalid_form("compile: --format needs `json` or `bin`")
+                })?;
+                if value != "json" && value != "bin" {
+                    return Err(EvalError::invalid_form(format!(
+                        "compile: unsupported --format {value:?} (expected `json` or `bin`)"
+                    )));
+                }
+                format = Some(value.clone());
             }
             other if program.is_none() => program = Some(other.to_string()),
             other => {
@@ -624,6 +637,11 @@ pub fn run_compile(argv: &[String]) -> Result<(), EvalError> {
     }
     let program = program.ok_or_else(|| EvalError::invalid_form("compile: PROGRAM is required"))?;
     let output = output.ok_or_else(|| EvalError::invalid_form("compile: -o OUT is required"))?;
+    let use_bin = match format.as_deref() {
+        Some("bin") => true,
+        Some("json") => false,
+        _ => output.extension().and_then(|e| e.to_str()) == Some("zbw"),
+    };
     let ctx = script_context(&program)?;
     let module = zio_core::bytecode::compile_source(
         &ctx,
@@ -631,15 +649,20 @@ pub fn run_compile(argv: &[String]) -> Result<(), EvalError> {
         &std::fs::read_to_string(&program)
             .map_err(|error| EvalError::custom(format!("cannot read {program}: {error}")))?,
     )?;
-    let canonical = zio_core::bytecode::serialize_module(&module)?;
-    std::fs::write(&output, canonical.as_bytes()).map_err(|error| {
+    let bytes: Vec<u8> = if use_bin {
+        zio_core::bytecode::serialize_module_bin(&module)?
+    } else {
+        zio_core::bytecode::serialize_module(&module)?.into_bytes()
+    };
+    std::fs::write(&output, &bytes).map_err(|error| {
         EvalError::custom(format!("cannot write {}: {error}", output.display()))
     })?;
     println!(
-        "compiled {} -> {} ({} bytes)",
+        "compiled {} -> {} ({} bytes{})",
         program,
         output.display(),
-        canonical.len()
+        bytes.len(),
+        if use_bin { ", ZBW1" } else { "" }
     );
     Ok(())
 }

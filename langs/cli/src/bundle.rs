@@ -18,9 +18,9 @@ use zio_core::module::{PackageGraph, Resolution, module_path_segments};
 pub fn maybe_run_bundled() -> Option<Result<(), EvalError>> {
     let exe = std::env::current_exe().ok()?;
     let bytes = std::fs::read(&exe).ok()?;
-    match zio_core::bundle::read_payload(&bytes) {
+    match zio_core::bundle::read_payload_bytes(&bytes) {
         Ok(Some(payload)) => Some(
-            zio_core::bundle::run_payload(Arc::new(zio_core::io::StdIoHost), &payload).map(
+            zio_core::bundle::run_payload_bytes(Arc::new(zio_core::io::StdIoHost), &payload).map(
                 |value| {
                     if !value.is_empty() && value != "nil" {
                         println!("{value}");
@@ -313,22 +313,34 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
                 text,
             }
         }
-        Some("zioc") => {
-            let text = input_text()?;
-            // Prove the module is portable here, not at first run.
-            let module = zio_core::bytecode::deserialize_artifact(&text)?;
+        Some("zioc" | "zbw") => {
+            let raw = std::fs::read(&args.input).map_err(|error| {
+                EvalError::custom(format!("cannot read {}: {error}", args.input.display()))
+            })?;
+            // Prove the module is portable here, not at first run (supports both ZBW1 and JSON).
+            let module = zio_core::bytecode::deserialize_artifact_bytes(&raw)?;
             if let Some(source) = module.source_text() {
                 pending.push((
                     args.input.clone(),
                     crate::source_unit::read(source, &input_name)?,
                 ));
             }
-            // ADR-080 `--strip-doc`: the artifact keeps the
-            // documentation slots but not their text.
-            let text = if args.strip_doc {
-                zio_core::bytecode::strip_wire_docs(&text)?
+            let text = if raw.starts_with(b"ZBW1") {
+                let canonical = module.to_wire_json()?;
+                if args.strip_doc {
+                    zio_core::bytecode::strip_wire_docs(&canonical)?
+                } else {
+                    canonical
+                }
             } else {
-                text
+                let text = String::from_utf8(raw).map_err(|error| {
+                    EvalError::custom(format!("{} is not valid UTF-8: {error}", args.input.display()))
+                })?;
+                if args.strip_doc {
+                    zio_core::bytecode::strip_wire_docs(&text)?
+                } else {
+                    text
+                }
             };
             EntrySpec::Module {
                 name: input_name.clone(),
@@ -403,7 +415,7 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
             })?;
             let runtime = std::fs::read(&exe)
                 .map_err(|error| EvalError::custom(format!("cannot read the runtime: {error}")))?;
-            let base = if zio_core::bundle::read_payload(&runtime)?.is_some() {
+            let base = if zio_core::bundle::read_payload_bytes(&runtime)?.is_some() {
                 // Building from a bundled app would nest payloads; the
                 // runtime base is this binary minus its own payload.
                 runtime[..runtime.len() - zio_core::bundle::FOOTER_LEN].to_vec()

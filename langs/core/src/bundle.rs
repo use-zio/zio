@@ -30,6 +30,8 @@ pub const BUNDLE_FORMAT: &str = "zio-bundle";
 /// reader, so a version 1 payload is refused with the rebuild instruction and
 /// never run under the new semantics.
 pub const BUNDLE_VERSION: u32 = 2;
+/// Magic header for the zero-dependency binary bundle container (`ZB1B`).
+pub const BUNDLE_BIN_MAGIC: &[u8; 4] = b"ZB1B";
 
 /// What the bundle runs: top-level source, a portable module, or a
 /// restored image entered explicitly. The image entry carries a zioge
@@ -123,6 +125,289 @@ impl Bundle {
         }
         Ok(bundle)
     }
+
+    /// Encode this bundle into the deterministic, zero-dependency `ZB1B` binary
+    /// container format (no `serde_json` dependency on the decode path).
+    pub fn encode_bin(&self) -> Result<Vec<u8>, EvalError> {
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(BUNDLE_BIN_MAGIC);
+        out.extend_from_slice(&self.version.to_le_bytes());
+        bin_write_str(&mut out, &self.format)?;
+        match &self.entry {
+            EntrySpec::Source { name, text } => {
+                out.push(0);
+                bin_write_str(&mut out, name)?;
+                bin_write_str(&mut out, text)?;
+            }
+            EntrySpec::Module { name, json } => {
+                out.push(1);
+                bin_write_str(&mut out, name)?;
+                bin_write_str(&mut out, json)?;
+            }
+            EntrySpec::Image {
+                name,
+                zioge,
+                json,
+                entry,
+            } => {
+                out.push(2);
+                bin_write_str(&mut out, name)?;
+                bin_write_str(&mut out, zioge)?;
+                bin_write_opt_str(&mut out, json.as_deref())?;
+                bin_write_str(&mut out, entry)?;
+            }
+        }
+        bin_write_map(&mut out, &self.modules)?;
+        match &self.packages {
+            None => out.push(0),
+            Some(pkgs) => {
+                out.push(1);
+                bin_write_map(&mut out, &pkgs.roots)?;
+                let count = u32::try_from(pkgs.packs.len())
+                    .map_err(|_| EvalError::custom("bundle encode_bin: too many packs"))?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for (key, pack) in &pkgs.packs {
+                    bin_write_str(&mut out, key)?;
+                    bin_write_str(&mut out, &pack.package)?;
+                    out.extend_from_slice(&pack.major.to_le_bytes());
+                    bin_write_str(&mut out, &pack.sha256)?;
+                    bin_write_map(&mut out, &pack.deps)?;
+                    bin_write_map(&mut out, &pack.modules)?;
+                }
+            }
+        }
+        match &self.build {
+            None => out.push(0),
+            Some(info) => {
+                out.push(1);
+                bin_write_str(&mut out, &info.version)?;
+                bin_write_str(&mut out, &info.commit)?;
+                bin_write_str(&mut out, &info.git_ref)?;
+                bin_write_str(&mut out, &info.build_time)?;
+                bin_write_str(&mut out, &info.target)?;
+                bin_write_str(&mut out, &info.profile)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Decode a `ZB1B` binary bundle container (fail-closed, zero `serde_json`).
+    pub fn decode_bin(bytes: &[u8]) -> Result<Self, EvalError> {
+        if bytes.len() < 8 || &bytes[0..4] != BUNDLE_BIN_MAGIC {
+            return Err(EvalError::custom("bundle decode_bin: invalid ZB1B magic"));
+        }
+        let version = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
+        let mut cursor = 8usize;
+        let format = bin_read_str(bytes, &mut cursor)?;
+        if format != BUNDLE_FORMAT || version != BUNDLE_VERSION {
+            return Err(EvalError::custom(
+                if format == BUNDLE_FORMAT && version < BUNDLE_VERSION {
+                    format!(
+                        "bundle payload format version {version} predates the v0.1 syntax switch                      (ADR-096/097/098); this runtime reads version {BUNDLE_VERSION} only —                      rebuild the application with this toolchain"
+                    )
+                } else {
+                    format!(
+                        "bundle {format:?} v{version} is not supported (this runtime reads {BUNDLE_FORMAT:?} v{BUNDLE_VERSION})"
+                    )
+                },
+            ));
+        }
+        let entry_tag = bin_read_u8(bytes, &mut cursor)?;
+        let entry = match entry_tag {
+            0 => EntrySpec::Source {
+                name: bin_read_str(bytes, &mut cursor)?,
+                text: bin_read_str(bytes, &mut cursor)?,
+            },
+            1 => EntrySpec::Module {
+                name: bin_read_str(bytes, &mut cursor)?,
+                json: bin_read_str(bytes, &mut cursor)?,
+            },
+            2 => EntrySpec::Image {
+                name: bin_read_str(bytes, &mut cursor)?,
+                zioge: bin_read_str(bytes, &mut cursor)?,
+                json: bin_read_opt_str(bytes, &mut cursor)?,
+                entry: bin_read_str(bytes, &mut cursor)?,
+            },
+            other => {
+                return Err(EvalError::custom(format!(
+                    "bundle decode_bin: unknown entry tag {other}"
+                )));
+            }
+        };
+        let modules = bin_read_map(bytes, &mut cursor)?;
+        let packages = match bin_read_u8(bytes, &mut cursor)? {
+            0 => None,
+            1 => {
+                let roots = bin_read_map(bytes, &mut cursor)?;
+                let count = bin_read_u32(bytes, &mut cursor)? as usize;
+                let mut packs = BTreeMap::new();
+                for _ in 0..count {
+                    let key = bin_read_str(bytes, &mut cursor)?;
+                    let package = bin_read_str(bytes, &mut cursor)?;
+                    let major = bin_read_u64(bytes, &mut cursor)?;
+                    let sha256 = bin_read_str(bytes, &mut cursor)?;
+                    let deps = bin_read_map(bytes, &mut cursor)?;
+                    let pack_modules = bin_read_map(bytes, &mut cursor)?;
+                    packs.insert(
+                        key,
+                        BundlePack {
+                            package,
+                            major,
+                            sha256,
+                            deps,
+                            modules: pack_modules,
+                        },
+                    );
+                }
+                Some(BundlePackages { roots, packs })
+            }
+            other => {
+                return Err(EvalError::custom(format!(
+                    "bundle decode_bin: invalid packages flag {other}"
+                )));
+            }
+        };
+        let build = match bin_read_u8(bytes, &mut cursor)? {
+            0 => None,
+            1 => Some(crate::build::BuildInfo {
+                version: bin_read_str(bytes, &mut cursor)?,
+                commit: bin_read_str(bytes, &mut cursor)?,
+                git_ref: bin_read_str(bytes, &mut cursor)?,
+                build_time: bin_read_str(bytes, &mut cursor)?,
+                target: bin_read_str(bytes, &mut cursor)?,
+                profile: bin_read_str(bytes, &mut cursor)?,
+            }),
+            other => {
+                return Err(EvalError::custom(format!(
+                    "bundle decode_bin: invalid build flag {other}"
+                )));
+            }
+        };
+        if cursor != bytes.len() {
+            return Err(EvalError::custom(format!(
+                "bundle decode_bin: {} trailing bytes",
+                bytes.len() - cursor
+            )));
+        }
+        Ok(Bundle {
+            format,
+            version,
+            entry,
+            modules,
+            packages,
+            build,
+        })
+    }
+
+    /// Auto-detect and decode either a `ZB1B` binary bundle or a legacy UTF-8 JSON bundle.
+    pub fn decode_bytes(bytes: &[u8]) -> Result<Self, EvalError> {
+        if bytes.starts_with(BUNDLE_BIN_MAGIC) {
+            Self::decode_bin(bytes)
+        } else {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))?;
+            Self::decode(text)
+        }
+    }
+}
+
+fn bin_write_str(out: &mut Vec<u8>, s: &str) -> Result<(), EvalError> {
+    let len = u32::try_from(s.len())
+        .map_err(|_| EvalError::custom("bundle encode_bin: string exceeds u32::MAX"))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+fn bin_write_opt_str(out: &mut Vec<u8>, s: Option<&str>) -> Result<(), EvalError> {
+    match s {
+        None => out.push(0),
+        Some(v) => {
+            out.push(1);
+            bin_write_str(out, v)?;
+        }
+    }
+    Ok(())
+}
+
+fn bin_write_map(out: &mut Vec<u8>, map: &BTreeMap<String, String>) -> Result<(), EvalError> {
+    let len = u32::try_from(map.len())
+        .map_err(|_| EvalError::custom("bundle encode_bin: map exceeds u32::MAX"))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    for (k, v) in map {
+        bin_write_str(out, k)?;
+        bin_write_str(out, v)?;
+    }
+    Ok(())
+}
+
+fn bin_read_u8(bytes: &[u8], cursor: &mut usize) -> Result<u8, EvalError> {
+    let b = *bytes
+        .get(*cursor)
+        .ok_or_else(|| EvalError::custom("bundle decode_bin: unexpected EOF reading u8"))?;
+    *cursor += 1;
+    Ok(b)
+}
+
+fn bin_read_u32(bytes: &[u8], cursor: &mut usize) -> Result<u32, EvalError> {
+    let end = cursor
+        .checked_add(4)
+        .filter(|&e| e <= bytes.len())
+        .ok_or_else(|| EvalError::custom("bundle decode_bin: unexpected EOF reading u32"))?;
+    let val = u32::from_le_bytes(bytes[*cursor..end].try_into().expect("4 bytes"));
+    *cursor = end;
+    Ok(val)
+}
+
+fn bin_read_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, EvalError> {
+    let end = cursor
+        .checked_add(8)
+        .filter(|&e| e <= bytes.len())
+        .ok_or_else(|| EvalError::custom("bundle decode_bin: unexpected EOF reading u64"))?;
+    let val = u64::from_le_bytes(bytes[*cursor..end].try_into().expect("8 bytes"));
+    *cursor = end;
+    Ok(val)
+}
+
+fn bin_read_str(bytes: &[u8], cursor: &mut usize) -> Result<String, EvalError> {
+    let len = bin_read_u32(bytes, cursor)? as usize;
+    let end = cursor
+        .checked_add(len)
+        .filter(|&e| e <= bytes.len())
+        .ok_or_else(|| EvalError::custom("bundle decode_bin: truncated string"))?;
+    let s = std::str::from_utf8(&bytes[*cursor..end])
+        .map_err(|error| EvalError::custom(format!("bundle decode_bin: invalid UTF-8: {error}")))?
+        .to_string();
+    *cursor = end;
+    Ok(s)
+}
+
+fn bin_read_opt_str(bytes: &[u8], cursor: &mut usize) -> Result<Option<String>, EvalError> {
+    match bin_read_u8(bytes, cursor)? {
+        0 => Ok(None),
+        1 => bin_read_str(bytes, cursor).map(Some),
+        other => Err(EvalError::custom(format!(
+            "bundle decode_bin: invalid option flag {other}"
+        ))),
+    }
+}
+
+fn bin_read_map(bytes: &[u8], cursor: &mut usize) -> Result<BTreeMap<String, String>, EvalError> {
+    let count = bin_read_u32(bytes, cursor)? as usize;
+    // Each entry requires at least 8 bytes (two u32 lengths), bound against remaining bytes.
+    let remaining = bytes.len().saturating_sub(*cursor);
+    if count > remaining / 8 {
+        return Err(EvalError::custom(
+            "bundle decode_bin: map entry count exceeds remaining payload",
+        ));
+    }
+    let mut map = BTreeMap::new();
+    for _ in 0..count {
+        let k = bin_read_str(bytes, cursor)?;
+        let v = bin_read_str(bytes, cursor)?;
+        map.insert(k, v);
+    }
+    Ok(map)
 }
 
 pub fn fnv1a(bytes: &[u8]) -> u64 {
@@ -134,11 +419,10 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// runtime bytes + payload text, with a checksummed footer.
-pub fn append_payload(runtime: &[u8], payload: &str) -> Vec<u8> {
+/// runtime bytes + raw payload bytes (JSON or `ZB1B` binary), with a checksummed footer.
+pub fn append_payload_bytes(runtime: &[u8], bytes: &[u8]) -> Vec<u8> {
     let mut out = runtime.to_vec();
     let offset = out.len() as u64;
-    let bytes = payload.as_bytes();
     out.extend_from_slice(bytes);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&FOOTER_VERSION.to_le_bytes());
@@ -148,8 +432,14 @@ pub fn append_payload(runtime: &[u8], payload: &str) -> Vec<u8> {
     out
 }
 
-/// The bundle payload of `exe`, or None when this is a plain runtime.
-pub fn read_payload(exe: &[u8]) -> Result<Option<String>, EvalError> {
+/// runtime bytes + payload text, with a checksummed footer.
+pub fn append_payload(runtime: &[u8], payload: &str) -> Vec<u8> {
+    append_payload_bytes(runtime, payload.as_bytes())
+}
+
+/// Raw bundle payload bytes of `exe` (supports both JSON and `ZB1B` binary),
+/// or `None` when this is a plain runtime.
+pub fn read_payload_bytes(exe: &[u8]) -> Result<Option<Vec<u8>>, EvalError> {
     if exe.len() < FOOTER_LEN || &exe[exe.len() - FOOTER_LEN..exe.len() - FOOTER_LEN + 8] != MAGIC {
         return Ok(None);
     }
@@ -175,9 +465,17 @@ pub fn read_payload(exe: &[u8]) -> Result<Option<String>, EvalError> {
             "bundle payload checksum mismatch: the file is corrupt",
         ));
     }
-    String::from_utf8(payload.to_vec())
-        .map(Some)
-        .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))
+    Ok(Some(payload.to_vec()))
+}
+
+/// The bundle payload of `exe`, or None when this is a plain runtime.
+pub fn read_payload(exe: &[u8]) -> Result<Option<String>, EvalError> {
+    match read_payload_bytes(exe)? {
+        None => Ok(None),
+        Some(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}"))),
+    }
 }
 
 fn mount_modules(
@@ -207,7 +505,13 @@ fn mount_modules(
 /// has. The bundle is hermetic: files live in the payload, and nothing
 /// else is reachable.
 pub fn run_payload(io: Arc<dyn IoHost>, payload: &str) -> Result<String, EvalError> {
-    run_payload_with(io, payload, false)
+    run_payload_bytes_with(io, payload.as_bytes(), false)
+}
+
+/// Run a raw bundle payload (auto-detecting `ZB1B` binary or legacy JSON)
+/// against `io` as the whole authority the program has.
+pub fn run_payload_bytes(io: Arc<dyn IoHost>, payload: &[u8]) -> Result<String, EvalError> {
+    run_payload_bytes_with(io, payload, false)
 }
 
 /// Like [`run_payload`], but a path the payload does not contain falls
@@ -219,7 +523,16 @@ pub fn run_payload_with(
     payload: &str,
     host_files: bool,
 ) -> Result<String, EvalError> {
-    let bundle = Bundle::decode(payload)?;
+    run_payload_bytes_with(io, payload.as_bytes(), host_files)
+}
+
+/// Like [`run_payload_bytes`], with optional host-file fallthrough.
+pub fn run_payload_bytes_with(
+    io: Arc<dyn IoHost>,
+    payload: &[u8],
+    host_files: bool,
+) -> Result<String, EvalError> {
+    let bundle = Bundle::decode_bytes(payload)?;
     let host: Arc<dyn IoHost> = Arc::new(BundleIoHost {
         base: io,
         files: Mutex::new(bundle.modules.clone()),
@@ -729,5 +1042,71 @@ mod tests {
         );
         let output = run_payload(Arc::new(crate::io::StdIoHost), &payload).unwrap();
         assert!(output.contains('1'), "{output}");
+    }
+}
+
+#[cfg(test)]
+mod zb1b_tests {
+    use super::*;
+
+    #[test]
+    fn zb1b_roundtrip_and_auto_detect() {
+        let mut modules = BTreeMap::new();
+        modules.insert("app/util".to_string(), "(module app/util (export [x]) (def x 42))".to_string());
+        let bundle = Bundle {
+            format: BUNDLE_FORMAT.to_string(),
+            version: BUNDLE_VERSION,
+            entry: EntrySpec::Source {
+                name: "main.zio".to_string(),
+                text: "(+ 1 2)".to_string(),
+            },
+            modules,
+            packages: None,
+            build: Some(crate::build::BuildInfo::compiled()),
+        };
+
+        let json_bytes = bundle.encode().expect("json encode").into_bytes();
+        let bin_bytes = bundle.encode_bin().expect("zb1b encode");
+        assert!(bin_bytes.starts_with(BUNDLE_BIN_MAGIC));
+        assert!(bin_bytes.len() < json_bytes.len(), "ZB1B ({}) should be smaller than JSON ({})", bin_bytes.len(), json_bytes.len());
+
+        // Deterministic encoding
+        assert_eq!(bin_bytes, bundle.encode_bin().expect("second encode"));
+
+        // Direct binary decode & auto-detect decode (both ZB1B and JSON)
+        assert_eq!(Bundle::decode_bin(&bin_bytes).expect("decode_bin"), bundle);
+        assert_eq!(Bundle::decode_bytes(&bin_bytes).expect("decode_bytes bin"), bundle);
+        assert_eq!(Bundle::decode_bytes(&json_bytes).expect("decode_bytes json"), bundle);
+
+        // Executable footer framing round-trip
+        let exe = append_payload_bytes(b"FAKE_ELF_HEADER", &bin_bytes);
+        let recovered = read_payload_bytes(&exe).expect("read_payload_bytes").expect("some");
+        assert_eq!(recovered, bin_bytes);
+    }
+
+    #[test]
+    fn zb1b_rejects_corrupt_truncated_and_trailing() {
+        let bundle = Bundle {
+            format: BUNDLE_FORMAT.to_string(),
+            version: BUNDLE_VERSION,
+            entry: EntrySpec::Source {
+                name: "a.zio".to_string(),
+                text: "1".to_string(),
+            },
+            modules: BTreeMap::new(),
+            packages: None,
+            build: None,
+        };
+        let bin = bundle.encode_bin().expect("encode_bin");
+        // Truncated
+        assert!(Bundle::decode_bin(&bin[..bin.len() - 1]).is_err());
+        // Trailing byte
+        let mut with_extra = bin.clone();
+        with_extra.push(0);
+        assert!(Bundle::decode_bin(&with_extra).is_err());
+        // Wrong magic
+        let mut bad_magic = bin.clone();
+        bad_magic[0] = b'X';
+        assert!(Bundle::decode_bin(&bad_magic).is_err());
     }
 }

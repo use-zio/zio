@@ -274,3 +274,55 @@ fn central_directory_offset(bytes: &[u8]) -> usize {
     );
     offset
 }
+
+#[test]
+fn zio_archive_effect_module_loads_and_dispatches() {
+    use std::path::PathBuf;
+    let libs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs");
+    let roots = zio_core::bootstrap::ModuleRoots::new(vec![libs_dir]).expect("roots");
+    let ctx = zio_core::bootstrap::language_context(roots).expect("context");
+    let program = r#"
+(require [zio/archive :refer [ArchiveEffect ZipPack Sha256Digest
+                              ArchiveEntry ArchiveLimits
+                              default-limits make-entry validate-entry-name
+                              zip-pack sha256-hex]])
+
+(defun check-reject (path)
+  (with-handlers ((ArchiveArgument (fn (_) (invoke-restart 'reject))))
+    (restart-case (validate-entry-name path)
+      (reject () :rejected))))
+
+(def ok-name (validate-entry-name "res/data.txt"))
+(def bad-abs (check-reject "/etc/passwd"))
+(def bad-dot (check-reject "a/../b"))
+(def bad-res (check-reject "manifest.zio"))
+(def bad-snap (check-reject "snapshot/a.bin"))
+
+(def entry (make-entry "res/hello.txt" "hi"))
+(def limits (default-limits))
+
+(def packed
+  (handle
+    (zip-pack (list entry))
+    (ZipPack (e)
+      (resume (list :packed (length (slot-value e :entries)) (slot-value e :deterministic))))))
+
+(def digest
+  (handle
+    (sha256-hex "abc")
+    (Sha256Digest (e)
+      (resume (str "sha256:" (slot-value e :bytes))))))
+
+(list ok-name bad-abs bad-dot bad-res bad-snap
+      (slot-value entry :name)
+      (slot-value limits :max-compression-ratio)
+      packed
+      digest)
+"#;
+    let value = zio_core::bytecode::run_source(&ctx, "archive-effect-test", program)
+        .expect("zio/archive module executes");
+    assert_eq!(
+        value.to_string(),
+        r#"("res/data.txt" :rejected :rejected :rejected :rejected "res/hello.txt" 100 (:packed 1 true) "sha256:abc")"#
+    );
+}

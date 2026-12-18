@@ -43,8 +43,8 @@ serde_json = "1"
 # writes, wasm-safe via the pure-Rust flate2 backend. flate2 is listed
 # explicitly because zip's dependency suppresses default features; the
 # rust_backend (miniz_oxide) is the wasm32-safe choice.
-zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"], optional = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 sha2 = "0.10"
 unicode-normalization = "0.1"
 wasm-bindgen = { version = "0.2", optional = true }
@@ -60,7 +60,7 @@ web-sys = { version = "0.3", optional = true, features = ["Document", "Element",
 # firmware profile has no pack-install surface, so the tar face is not
 # part of the embedded core at all rather than a shimmed syscall.
 [target.'cfg(not(target_os = "espidf"))'.dependencies]
-tar = "0.4"
+tar = { version = "0.4", optional = true }
 
 # ADR-076/077: riscv32imc (ESP32-C3) has no A extension, so std carries no
 # AtomicU64 there. portable-atomic supplies the same type on that target
@@ -79,7 +79,8 @@ portable-atomic = { version = "1", features = ["critical-section"] }
 stacker = "0.1"
 
 [features]
-default = []
+default = ["archive"]
+archive = ["dep:zip", "dep:flate2", "dep:tar"]
 wasm = ["wasm-bindgen", "js-sys", "web-sys"]
 
 [dev-dependencies]
@@ -109,10 +110,6 @@ path = "tests/self_hosting.rs"
 # inclusion cannot carry it (the attribute is only legal in a crate
 # root), so this file stays a crate root of its own.
 [[test]]
-name = "module_v1_contract"
-path = "tests/module_v1_contract.rs"
-
-[[test]]
 name = "wasm_barrier_contract"
 path = "tests/wasm_barrier_contract.rs"
 
@@ -122,50 +119,6 @@ path = "tests/wasm_barrier_contract.rs"
 [[test]]
 name = "reduction_preempt_contract"
 path = "tests/reduction_preempt_contract.rs"
-
-[[test]]
-name = "macro_defsite_contract"
-path = "tests/macro_defsite_contract.rs"
-
-[[test]]
-name = "module_identity_graph"
-path = "tests/module_identity_graph.rs"
-
-[[test]]
-name = "declare_contract"
-path = "tests/declare_contract.rs"
-
-[[test]]
-name = "class_catch_contract"
-path = "tests/class_catch_contract.rs"
-
-
-[[test]]
-name = "namespace_keyword_contract"
-path = "tests/namespace_keyword_contract.rs"
-
-[[test]]
-name = "module_reregister_contract"
-path = "tests/module_reregister_contract.rs"
-
-[[test]]
-name = "host_io_contract"
-path = "tests/host_io_contract.rs"
-
- # ADR-087 prelude 定制: the prelude mask contract (both faces + image
- # roundtrip) is its own target so the masked-module semantics can run
- # alone, exactly like the other module contracts.
- [[test]]
- name = "prelude_scope_contract"
-path = "tests/prelude_scope_contract.rs"
-
-[[test]]
-name = "async_fs_open_contract"
-path = "tests/async_fs_open_contract.rs"
-
-[[test]]
-name = "prelude_artifact"
-path = "tests/prelude_artifact.rs"
 
 [[bench]]
 name = "zio_bench"

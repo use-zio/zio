@@ -575,7 +575,7 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
                 Instruction::Define(name)
                 | Instruction::SetGlobal(name)
                 | Instruction::Macro(name)
-                | Instruction::MacroRules(name) => Some(name),
+                | Instruction::MacroRules(name) => Some(name.as_ref()),
                 _ => None,
             };
             if let Some(name) = declared {

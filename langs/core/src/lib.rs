@@ -20,7 +20,7 @@ pub mod archive;
 // newlib syscalls ESP-IDF's newlib does not provide (see the manifest
 // note). The embedded core therefore has no tar module at all — a
 // missing module, not a stubbed one.
-#[cfg(not(target_os = "espidf"))]
+#[cfg(all(feature = "archive", not(target_os = "espidf")))]
 pub mod archive_tar;
 pub mod barrier;
 pub mod bindings;

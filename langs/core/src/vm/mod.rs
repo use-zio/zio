@@ -23,6 +23,7 @@ mod syntax_frame;
 mod tests;
 mod types;
 mod wire;
+pub mod wire_bin;
 
 pub(crate) use convert::*;
 pub use engine::*;

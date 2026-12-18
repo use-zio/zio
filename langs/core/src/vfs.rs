@@ -597,13 +597,16 @@ impl IoHost for VfsHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "archive")]
     use crate::archive::{ArchiveEntry, write_archive};
 
+    #[cfg(feature = "archive")]
     fn one_entry_mirror(mount_point: &str) -> MirrorMount {
         let bytes = write_archive(&[ArchiveEntry::new("res/a.txt", b"a")], "t").unwrap();
         MirrorMount::new(ArchiveReader::open(bytes, "t").unwrap(), mount_point).unwrap()
     }
 
+    #[cfg(feature = "archive")]
     #[test]
     fn mount_point_normalization_and_routing() {
         let mirror = one_entry_mirror("/res/");
@@ -623,6 +626,7 @@ mod tests {
         assert!(mirror.entry_for("/res").is_none());
     }
 
+    #[cfg(feature = "archive")]
     #[test]
     fn root_mount_maps_entry_names_to_vfs_paths() {
         let mirror = one_entry_mirror("/");

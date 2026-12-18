@@ -1205,6 +1205,39 @@ pub fn deserialize_artifact(text: &str) -> Result<ModuleArtifact, EvalError> {
     ModuleArtifact::from_wire(&wire)
 }
 
+/// Serialize a module value into deterministic `ZBW1` binary bytes.
+pub fn serialize_module_bin(module: &Value) -> Result<Vec<u8>, EvalError> {
+    let artifact = value_to_artifact(module)?;
+    artifact.to_wire_bin()
+}
+
+/// Validate a wire payload (auto-detecting `ZBW1` binary vs. legacy JSON)
+/// without materializing a language-level value.
+pub fn deserialize_artifact_bytes(bytes: &[u8]) -> Result<ModuleArtifact, EvalError> {
+    if wire_bin::is_zbw1(bytes) {
+        return ModuleArtifact::from_wire_bin(bytes);
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| EvalError::custom(format!("deserialize: invalid utf-8: {e}")))?;
+    deserialize_artifact(text)
+}
+
+/// Reconstruct a module value from either `ZBW1` binary or legacy JSON wire bytes.
+pub fn deserialize_module_bytes(bytes: &[u8]) -> Result<Value, EvalError> {
+    Ok(artifact_to_value(&deserialize_artifact_bytes(bytes)?))
+}
+
+/// Strip documentation from wire bytes: O(1) section drop on `ZBW1`,
+/// falling back to JSON stripping on legacy text wire artifacts.
+pub fn strip_wire_bytes_docs(bytes: &[u8]) -> Result<Vec<u8>, EvalError> {
+    if wire_bin::is_zbw1(bytes) {
+        return wire_bin::strip_zbw1_docs(bytes);
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| EvalError::custom(format!("wire: invalid utf-8: {e}")))?;
+    strip_wire_docs(text).map(String::into_bytes)
+}
+
 /// Three-stage self-build of the frontend bundle. Stage 1 is the
 /// interpreted frontend (stage 0) compiling the bundle; stage 2 is stage
 /// 1's compiled frontend recompiling the same bundle in a fresh context;
