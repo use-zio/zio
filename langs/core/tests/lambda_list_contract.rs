@@ -6,7 +6,7 @@
 //! B3.4 ledger note: the old file pinned only ast + meta, citing a
 //! "Session::eval whole-unit compile flow divergence" on the VM face. The
 //! audit (CLI probe p7) showed the divergence was the too-many-args guard
-//! emitting `(error! too-many-args …)` with an UNQUOTED condition name —
+//! emitting `(error too-many-args …)` with an UNQUOTED condition name —
 //! `error!` evaluates it, so every face surfaced "symbol not found" while
 //! the substring assertion matched the error text (false green). With the
 //! guard fixed (dispatcher's no-matching-arity arm already quoted) the VM

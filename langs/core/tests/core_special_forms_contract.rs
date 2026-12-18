@@ -112,7 +112,6 @@ const DISPATCH_ARMS: &[&str] = &[
     "module",
     "require",
     "export",
-    "reexport",
     "defclass",
     "update-class",
     "defgeneric",
@@ -121,15 +120,12 @@ const DISPATCH_ARMS: &[&str] = &[
     "with-layers",
     "without-layers",
     "call-next-method",
-    "defpackage",
     "try",
     "with-handlers",
     "restart-case",
     "invoke-restart",
     "find-restart",
     "unwind-protect",
-    "signal-condition!",
-    "error!",
     "call-cc",
     "dynamic-wind",
     "%with-extent",
@@ -416,7 +412,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
     // TASK-8 (62 -> 61): condition? is now an ordinary builtin predicate
     // in the function slot, callable directly, via #'condition?, call,
     // and apply across AST and VM faces.
-    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error! 'oops))         (ok [v] v))";
+    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error 'oops))         (ok [v] v))";
     for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
         let value = eval("cond-q", direct).unwrap_or_else(|e| panic!("{face}: {e}"));
         assert_eq!(
@@ -436,4 +432,27 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
             "{face}: #'condition? must carry its documentation, got: {doc}"
         );
     }
+}
+
+#[test]
+fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
+    let names = registry_arm_names();
+    assert_eq!(names.len(), 57, "Cut 29 should leave 57 special form arms");
+    for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
+        assert!(
+            !names.contains(&retired),
+            "{retired} must not be in special_form_handler"
+        );
+    }
+    let ast_err = bootstrap_eval("reexport.zio", "(reexport [a/b])").unwrap_err();
+    assert!(ast_err.contains("module header"), "AST reexport refusal: {ast_err}");
+    let vm_err = vm_eval("reexport.zio", "(reexport [a/b])").unwrap_err();
+    assert!(vm_err.contains("module header"), "VM reexport refusal: {vm_err}");
+
+    let prog = "(with-handlers ((boom (fn (c) (invoke-restart 'ok 99))))
+                  (restart-case (error 'boom 99) (ok [v] v)))";
+    let ast_val = bootstrap_eval("err.zio", prog).expect("AST error symbol condition");
+    let vm_val = vm_eval("err.zio", prog).expect("VM error symbol condition");
+    assert_eq!(ast_val.to_string(), "99");
+    assert_eq!(vm_val.to_string(), "99");
 }

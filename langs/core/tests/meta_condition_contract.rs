@@ -29,18 +29,18 @@ fn run(source: &str, meta: bool) -> (Result<Value, EvalError>, String, Option<St
 fn meta_recovery_matches_ast_values_and_cleanup() {
     let cases = [
         (
-            "(restart-case (with-handlers ((oops (fn (c) (if (condition? c) (invoke-restart 'fallback 42) nil)))) (error! 'oops)) (fallback [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (if (condition? c) (invoke-restart 'fallback 42) nil)))) (error 'oops)) (fallback [v] v))",
             42,
             "",
         ),
         (
-            "(with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (restart-case (with-handlers ((oops (fn (c) nil))) (signal-condition! 'oops)) (fallback [v] v)))",
+            "(with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (restart-case (with-handlers ((oops (fn (c) nil))) (error 'oops)) (fallback [v] v)))",
             42,
             "",
         ),
         ("(unwind-protect 42 (println \"cleanup\"))", 42, "cleanup\n"),
         (
-            "(do (defun read-input () (error! 'oops)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (unwind-protect (read-input) (println \"cleanup\"))) (fallback [v] v)))",
+            "(do (defun read-input () (error 'oops)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (unwind-protect (read-input) (println \"cleanup\"))) (fallback [v] v)))",
             42,
             "cleanup\n",
         ),
@@ -69,12 +69,12 @@ fn meta_recovery_matches_ast_values_and_cleanup() {
             "",
         ),
         (
-            "(let ((n 0)) (loop ((i 0)) (if (= i 2) n (do (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'retry)))) (unwind-protect (error! 'oops) (set! n (+ n 1)))) (retry [] nil)) (recur (+ i 1))))))",
+            "(let ((n 0)) (loop ((i 0)) (if (= i 2) n (do (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'retry)))) (unwind-protect (error 'oops) (set! n (+ n 1)))) (retry [] nil)) (recur (+ i 1))))))",
             2,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'abandon)))) (error! 'oops)) (abandon [] 0))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'abandon)))) (error 'oops)) (abandon [] 0))",
             0,
             "",
         ),
@@ -96,7 +96,7 @@ fn meta_recovery_matches_ast_values_and_cleanup() {
 
 #[test]
 fn meta_cleanup_preserves_original_error_and_runs_remaining_cleanup() {
-    let source = "(unwind-protect (error! 'original) (/ 1 0) (println \"remaining\"))";
+    let source = "(unwind-protect (error 'original) (/ 1 0) (println \"remaining\"))";
     for meta in [false, true] {
         let (result, output, _) = run(source, meta);
         assert_eq!(output, "remaining\n", "remaining cleanup, meta={meta}");
@@ -112,7 +112,7 @@ fn meta_cleanup_preserves_original_error_and_runs_remaining_cleanup() {
 #[test]
 fn meta_uncaught_condition_has_target_source_span() {
     for meta in [false, true] {
-        let (result, _, error_source) = run("\n(error! 'oops 7)", meta);
+        let (result, _, error_source) = run("\n(error 'oops 7)", meta);
         assert!(
             matches!(result, Err(EvalError::Condition { .. })),
             "meta={meta}: {result:?}"
@@ -138,7 +138,7 @@ fn meta_restart_validation_matches_ast_error_categories() {
         "(restart-case (invoke-restart 'r) (r [v] v))",
         "(restart-case 0 (r [x & xs] x))",
         "(invoke-restart 'missing)",
-        "(with-handlers ((oops (fn (c) (let ((private 7)) nil)))) (error! 'oops))",
+        "(with-handlers ((oops (fn (c) (let ((private 7)) nil)))) (error 'oops))",
     ] {
         let ast = run(source, false).0.expect_err("AST rejection");
         let meta = run(source, true).0.expect_err("meta rejection");

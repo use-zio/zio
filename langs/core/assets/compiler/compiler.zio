@@ -1039,7 +1039,7 @@
          (arities (loop ((i 0) (out []))
                     (if (= i (count parsed)) out
                       (recur (+ i 1) (conj out (get (get parsed i) 2))))))
-         (err (list (symbol "error!")
+         (err (list (symbol "error")
                   (list (symbol "quote") (symbol "no-matching-arity"))
                   (apply #'list (cons (symbol "vector") (apply #'list arities)))
                   (zc-count-form (symbol "%args")))))
@@ -3869,7 +3869,7 @@
                                    (list (symbol "count") (symbol "%tail")) 2)
                                  0)
                                (list (symbol "apply") (zc-function-ref "hash-map") (symbol "%tail"))
-                               (list (symbol "error!")
+                               (list (symbol "error")
                                  (list (symbol "quote") (symbol "invalid-keyword-arg"))
                                  :missing-value))]
                         (loop ((ks keys) (out []))
@@ -3900,7 +3900,7 @@
                        [(symbol "%arity-guard")
                         (list (symbol "if")
                           (list (symbol ">") (list (symbol "count") (symbol "%args")) n-opt)
-                          (list (symbol "error!") (list (symbol "quote") (symbol "too-many-args")) n-opt
+                          (list (symbol "error") (list (symbol "quote") (symbol "too-many-args")) n-opt
                             (list (symbol "count") (symbol "%args")))
                           nil)]
                        (if (= (count keys) 0) []
@@ -3918,7 +3918,7 @@
                                     (list (symbol "if")
                                       (list (symbol "keyword?") (symbol "k"))
                                       (loop ((ks keys)
-                                             (out (list (symbol "error!")
+                                             (out (list (symbol "error")
                                                    (list (symbol "quote")
                                                      (symbol "invalid-keyword-arg"))
                                                    (symbol "k"))))
@@ -3930,7 +3930,7 @@
                                                   (keyword (str (get ni 0))))
                                                 nil
                                                 out)))))
-                                      (list (symbol "error!")
+                                      (list (symbol "error")
                                         (list (symbol "quote") (symbol "invalid-keyword-arg"))
                                         (symbol "k"))))
                                   (list (symbol "recur")
@@ -4378,8 +4378,8 @@
     ;; macro must not capture the state bind or the per-install state
     ;; pair riding the install list.
     zio--state-bind true zio--state true zio--else true
-    signal-condition! true error! true module true require true export true reexport true
-    defpackage true defgeneric true defclass true defmethod true
+    module true require true export true
+    defgeneric true defclass true defmethod true
     update-class true call-next-method true defsyntax true
     documentation true set-documentation true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
@@ -4877,8 +4877,6 @@
                                   (zc-emit called [:end-effect-handler-return])
                                   called)))
                   (zc-emit restored [:deliver-pending])))
-              ((= op 'signal-condition!) (zc-signal located args))
-              ((= op 'error!) (zc-signal located args))
               ((= op 'module)
                 (if (get s :module-body nil)
                   (zc-fail located
@@ -4896,7 +4894,6 @@
               ((= op 'reexport)
                 (zc-fail located
                   "reexport declarations belong in the module header, not in the module body (ADR-098)"))
-              ((= op 'defpackage) (zc-metadata located :package args))
               ((= op 'defgeneric) (zc-defgeneric located expanded args))
               ((= op 'defclass) (zc-class located expanded args))
               ((= op 'update-class) (zc-update-class located args))

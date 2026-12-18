@@ -115,7 +115,7 @@ fn the_compiled_compiler_compiles_programs() {
         ("let*", "(let* ((a 1) (b 2)) (+ a b))", Value::Integer(3)),
         (
             "condition/restart/cleanup",
-            "(let ((n 0)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 40)))) (unwind-protect (error! 'oops) (set! n (+ n 2)))) (fallback [v] (+ v n))))",
+            "(let ((n 0)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 40)))) (unwind-protect (error 'oops) (set! n (+ n 2)))) (fallback [v] (+ v n))))",
             Value::Integer(42),
         ),
         (

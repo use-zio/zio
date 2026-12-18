@@ -51,7 +51,7 @@ fn a_clause_after_the_body_is_a_typed_error() {
     // handler table: the trailing form ended the clause run, so the catch
     // was reclassified as body data and the handler vanished. Both the
     // Rust face and the self-hosted compiler must refuse the shape.
-    let source = "(try (error! 'X \"m\") (catch any e :caught) :tail)";
+    let source = "(try (error 'X \"m\") (catch any e :caught) :tail)";
     type Eval = fn(&EvalContext, &str, &str) -> Result<Value, EvalError>;
     let executors: [(&str, Eval); 3] = [
         ("AST", bootstrap::eval_source),

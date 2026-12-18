@@ -167,7 +167,7 @@ fn a_same_named_user_function_cannot_shadow_the_lane_route() {
     // with-assembly compiles — must never receive the call, and the
     // real lanes must still assemble.
     let source = r#"
-(defun compiler/assembly-lane (name key index) (error! 'hijacked))
+(defun compiler/assembly-lane (name key index) (error 'hijacked))
 (def pong-handler (handler (:ping (n) (list :pong n))))
 (defassembly Net (:handlers [pong-handler]))
 (def probe (with-assembly [Net] (perform :ping 7)))
@@ -318,7 +318,7 @@ fn an_error_unwinding_through_the_body_restores_every_lane() {
 (def caught
   (try
     (with-assembly [Net]
-      (error! 'boom))
+      (error 'boom))
     (catch any e :caught)))
 [(describe 1) caught]
 "#;

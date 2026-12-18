@@ -126,7 +126,7 @@ fn a_restart_delivers_back_inside_the_extent_and_cleanup_runs_once() {
          (do (def r (with-handlers ((boom (fn (c) (transfer-by-restart))))
                       (probe-with (fn ()
                         (note :signaling)
-                        (restart-case (error! 'boom \"payload\")
+                        (restart-case (error 'boom \"payload\")
                           (use-default [v] (note :restarted) v))))))
                     [r (cell-get log)])"
     ));
@@ -393,7 +393,7 @@ fn events_name_the_mechanism_for_each_transfer_and_stats_record_the_run() {
              ;; 2. restart
              (with-handlers ((boom (fn (c) (transfer-by-restart))))
                (probe7 (fn ()
-                 (restart-case (error! 'boom \"payload\")
+                 (restart-case (error 'boom \"payload\")
                    (use-default [v] (note7 :restarted) v)))))
              ;; 3. continuation re-entry (one-shot)
              (def saved nil)

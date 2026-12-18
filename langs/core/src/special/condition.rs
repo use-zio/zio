@@ -60,6 +60,7 @@ fn finish_protected(
 /// `(signal-condition! <name> <payload>...)` — raise a condition
 /// (contract §2). The condition name is a symbol; remaining args are the
 /// payload values.
+#[allow(dead_code)]
 pub fn do_signal_condition(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -72,6 +73,7 @@ pub fn do_signal_condition(
 /// `(error! <name> <payload>...)` — raise a condition marked as an error.
 /// In this slice both forms behave identically: the signal path, handler
 /// dispatch, and the uncaught report are the same.
+#[allow(dead_code)]
 pub fn do_error_bang(
     args: &[Sexp],
     env: &Gc<Env>,

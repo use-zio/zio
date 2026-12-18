@@ -754,7 +754,7 @@ fn instance_initialization_failure_leaves_shared_storage_clean() {
     // `:init` must not commit any class-shared write of the same call.
     let v = run("(def armed (make-cell true))\n\
          (defclass M ()\n\
-           ((v :init (if (cell-get armed) (error! 'boom) 0))\n\
+           ((v :init (if (cell-get armed) (error 'boom) 0))\n\
             (s :scope :class :arg :s)))\n\
          (def err (try (make-instance 'M :s 7) (catch any e :aborted)))\n\
          (cell-set! armed false)\n\
@@ -776,7 +776,7 @@ fn a_failing_shared_init_rolls_the_class_definition_back() {
     // The class completion fails → the definition is rejected atomically,
     // so the class name is left unbound (no half-initialized class).
     let v = run(
-        "(def err (try (defclass Bad () ((s :init (error! 'badinit) :scope :class)))\n\
+        "(def err (try (defclass Bad () ((s :init (error 'badinit) :scope :class)))\n\
                       (catch any e :rejected)))\n\
          [err (try (make-instance 'Bad) (catch any e :class-not-found))]",
     );

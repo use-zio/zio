@@ -358,7 +358,7 @@ fn legacy_symbol_conditions_unchanged() {
     let value = zio_core::bootstrap::eval_source(
         &ctx,
         "cond.zio",
-        "(defun read-failure-source () (error! 'read-failure \"down\"))\n\
+        "(defun read-failure-source () (error 'read-failure \"down\"))\n\
          (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))\n\
            (restart-case (read-failure-source) (use-fallback (c) :handled)))",
     )
@@ -367,7 +367,7 @@ fn legacy_symbol_conditions_unchanged() {
     let value = zio_core::bootstrap::eval_source(
         &ctx,
         "cond.zio",
-        "(defun tick-source () (signal-condition! 'tick :loud))\n\
+        "(defun tick-source () (error 'tick :loud))\n\
          (with-handlers ((tick (fn (c) (invoke-restart 'note-tick c))))\n\
            (restart-case (tick-source) (note-tick (c) :ticked)))",
     )

@@ -397,7 +397,7 @@ fn discard_runs_all_owned_dissolutions_and_keeps_first_failure() {
         (dynamic-wind
           (fn () nil)
           (fn () (unwind-protect (perform :k)
-                   (do (bump :inner) (error! 'cleanup-broken "boom"))))
+                   (do (bump :inner) (error 'cleanup-broken "boom"))))
           (fn () (bump :outer-after)))
         (:k [] (discard #'resume)))
       (catch error e (get e :message))))

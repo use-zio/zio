@@ -105,7 +105,7 @@ fn no_match_form(expected: &[usize]) -> Sexp {
     let mut vector_call = vec![sym("vector")];
     vector_call.extend(expected.iter().map(|n| Sexp::Integer(*n as i64, None)));
     call(
-        "error!",
+        "error",
         vec![
             list(vec![sym("quote"), sym("no-matching-arity")]),
             list(vector_call),
@@ -592,7 +592,7 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
                     ),
                     Sexp::List(
                         Vector::from(vec![
-                            sym("error!"),
+                            sym("error"),
                             Sexp::List(
                                 Vector::from(vec![sym("quote"), sym("too-many-args")]),
                                 None,
@@ -615,7 +615,7 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
         let start = optionals.len() as i64;
         let undeclared = Sexp::List(
             Vector::from(vec![
-                sym("error!"),
+                sym("error"),
                 Sexp::List(
                     Vector::from(vec![sym("quote"), sym("invalid-keyword-arg")]),
                     None,

@@ -819,7 +819,7 @@ fn eval_list(
         }
     }
     let needs_forms = match first {
-        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name),
+        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name) || name == "reexport",
         _ => false,
     };
     if needs_forms {
@@ -1838,7 +1838,7 @@ mod tests {
 
         // The adopted surface (WP-07 slice 2, ADR-024 细则 2): keyword
         // clauses, a first-class package value, registered by name.
-        let s = test_read("(defpackage :my-pkg :export [my-fn])").unwrap();
+        let s = test_read("(make-package :my-pkg :export '[my-fn])").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
         match &result {
             Value::Package(pkg) => assert_eq!(pkg.name, "my-pkg"),

@@ -219,11 +219,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(export names...) — 只在模块头声明导出面（ADR-098），默认私有，只导出自有绑定；也接受列表/向量形状 (export [a b])。",
     },
     SpecialFormInfo {
-        name: "reexport",
-        signature: "[path [name ...]]",
-        doc: "(reexport [path [name ...]]) — 只在模块头声明再导出（R-MOD-13／ADR-098）：转发依赖模块的导出或其中指定名字；出现在模块体或表达式里是类型化 `invalid-form` 拒绝。",
-    },
-    SpecialFormInfo {
         name: "defclass",
         signature: "name superclass? slots",
         doc: "(defclass name superclass? slots) — 定义 ZOS 类：superclass 是符号、nil 或父类列表；slots 形如 ((slot :initarg k :accessor acc)...)；类经 C3 线性化并以类实例形式绑定到 name。",
@@ -264,11 +259,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(call-next-method) — 在方法体内调用方法组合链的下一个方法；链上没有下一个方法或不在方法体内是错误。",
     },
     SpecialFormInfo {
-        name: "defpackage",
-        signature: "name options...",
-        doc: "(defpackage name options...) — 创建或更新一等符号包：:use [pkgs] 引用已注册包（目标缺失是错误），:export [syms] 先 intern 再导出；重声明换新身份并保留 interned 符号，返回包值。",
-    },
-    SpecialFormInfo {
         name: "try",
         signature: "body catch-clauses... [finally-clause]",
         doc: "(try body catch-clauses... (finally cleanup...)) — 求值 body 并捕获其错误：(catch type handler...) 按 any/error/symbol-not-found/type-error/wrong-arg-count/division-by-zero 匹配；(catch type e handler...) 同时把错误对象 map（:type/:message）绑定到 e，*error* 始终携带消息字符串；至多一个尾随 (finally cleanup...) 在每次退出时恰好运行一次清理——先匹配 catch，再跑 finally；未捕获错误先跑清理再按原错误传播，清理自身失败以原错误为首合并报告；restart 转移不被旧式 catch 截获。",
@@ -297,16 +287,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "unwind-protect",
         signature: "body cleanup...",
         doc: "(unwind-protect body cleanup...) — body 以任何方向退出（正常返回、条件传播、restart 转移）都运行 cleanup 形式；cleanup 失败在原退出原因之后报告，不替换它。",
-    },
-    SpecialFormInfo {
-        name: "signal-condition!",
-        signature: "name payload...",
-        doc: "(signal-condition! name payload...) — 以符号 name 与 payload 值发出条件；处理链在信号点按最内先匹配，未被处理则以未捕获条件报告。",
-    },
-    SpecialFormInfo {
-        name: "error!",
-        signature: "name payload...",
-        doc: "(error! name payload...) — 发出标记为错误的条件；本切片内与 signal-condition! 走同一信号路径，处理与未捕获报告一致。",
     },
     SpecialFormInfo {
         name: "call-cc",

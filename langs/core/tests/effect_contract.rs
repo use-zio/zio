@@ -537,7 +537,7 @@ fn condition_machinery_works_inside_a_handler_body() {
     // bodies: the two mechanisms do not capture each other's frames.
     let value = vm_value(
         "(handle (perform 'op 1)
-           ('op (x) (try (error! 'boom \"handler-internal\") (catch any :err-caught))))",
+           ('op (x) (try (error 'boom \"handler-internal\") (catch any :err-caught))))",
     );
     assert_text(&value, "err-caught");
 }

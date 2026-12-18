@@ -431,7 +431,7 @@ fn pure_zio_archive_effect_injection_and_polymorphic_handlers() {
 (def declined-err
   (try
     (handle (zip-unpack "huge-blob")
-      (ZipUnpack (op) (error! 'ArchiveLimitError "exceeded max-total-bytes")))
+      (ZipUnpack (op) (error 'ArchiveLimitError "exceeded max-total-bytes")))
     (catch :any :limit-hit)))
 
 (vector specific-res via-archive-effect via-io-effect declined-err)

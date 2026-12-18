@@ -1416,12 +1416,22 @@ pub fn do_error_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
             },
         )));
     }
+    if let Some(Value::Symbol(name)) = args.first() {
+        let mut payload = im::Vector::new();
+        for arg in &args[1..] {
+            payload.push_back(arg.clone());
+        }
+        _engine.signal_condition(crate::value::Condition::new(
+            name.clone(),
+            payload,
+            None,
+        ))?;
+        return Ok(Value::Nil);
+    }
     let msg = if args.is_empty() {
         "error".to_string()
     } else {
         format!("{}", args[0])
     };
-    // Check if there's a try/catch in the call chain via *in-try* flag
-    // For now, just return an error
     Err(EvalError::custom(msg))
 }

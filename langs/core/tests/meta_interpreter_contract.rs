@@ -439,13 +439,13 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
         // first-class package registered by name — the same semantics on
         // the meta and bootstrap paths.
         (
-            "(defpackage :sample :export [answer])
+            "(make-package :sample :export '[answer])
              (package-name (find-package :sample))",
             Value::Keyword("sample".into()),
         ),
         (
-            "(defpackage :p1 :export [answer])
-             (defpackage :sample :use [:p1] :export [other])
+            "(make-package :p1 :export '[answer])
+             (make-package :sample :use [:p1] :export '[other])
              [(package-lookup (find-package :sample) 'answer)
               (package-lookup (find-package :sample) 'other)]",
             Value::Vector(Arc::new(im::vector![

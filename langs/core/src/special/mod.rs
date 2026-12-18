@@ -51,6 +51,11 @@ pub fn eval_special_form(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<Option<TailResult>, EvalError> {
+    if name == "reexport" {
+        return Err(EvalError::invalid_form(
+            "reexport declarations belong in the module header, not in the module body (ADR-098)",
+        ));
+    }
     let Some(handler) = special_form_handler(name) else {
         return Ok(None);
     };
@@ -136,7 +141,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "module" => |args, doc, env, _, engine| module_forms::do_module(args, doc, env, engine),
         "require" => |args, _doc, env, _, engine| module_forms::do_require(args, env, engine),
         "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
-        "reexport" => |args, _doc, env, _, engine| module_forms::do_reexport(args, env, engine),
         "defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
         // ADR-068: the transactional redefinition — the diff against the
         // committed revision decides whether the transaction may commit.
@@ -158,7 +162,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "call-next-method" => {
             |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
         }
-        "defpackage" => |args, _doc, env, _, engine| zos_forms::do_defpackage(args, env, engine),
         "try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
         "with-handlers" => {
             |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
@@ -174,12 +177,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         }
         "unwind-protect" => {
             |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
-        }
-        "signal-condition!" => {
-            |args, _doc, env, tail, engine| condition::do_signal_condition(args, env, tail, engine)
-        }
-        "error!" => {
-            |args, _doc, env, tail, engine| condition::do_error_bang(args, env, tail, engine)
         }
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects

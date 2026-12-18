@@ -184,7 +184,7 @@ fn fiber_errors_surface_through_scheduler_run() {
     // the error is not swallowed by the scheduler.
     let value = vm_value(
         "(let ((sched (scheduler-new)))
-           (scheduler-spawn! sched (fn () (error! 'fiber-boom \"inside\")))
+           (scheduler-spawn! sched (fn () (error 'fiber-boom \"inside\")))
            (try (scheduler-run! sched) (catch any *error*)))",
     );
     let text = format!("{value:?}");
@@ -689,7 +689,7 @@ fn a_failing_fiber_drains_its_queued_cancellation_before_returning() {
               (cell-set! closed (+ (cell-get closed) 1)))))
           (scheduler-spawn! sched (fn ()
             (scheduler-wait-cancel! sched (first (scheduler-wait-requests sched)))
-            (error! 'driver-failure "failing fiber")))
+            (error 'driver-failure "failing fiber")))
           (let ((failed (try (do (scheduler-run! sched) false) (catch any true))))
             [failed (cell-get closed) (count (scheduler-wait-requests sched))]))"#,
     );
@@ -755,7 +755,7 @@ fn a_cleanup_failure_during_the_cancellation_keeps_the_double_report() {
              (dynamic-wind (fn () (cell-set! trace (vector-conj (cell-get trace) :enter)))
                            (fn () (perform 'park \"f\"))
                            (fn () (cell-set! trace (vector-conj (cell-get trace) :exit))
-                                 (error! 'boom \"cleanup-failed\")))))
+                                 (error 'boom \"cleanup-failed\")))))
            (scheduler-run! sched)
            (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
@@ -896,8 +896,8 @@ fn a_fibers_own_catch_cannot_swallow_the_folded_cancellation() {
                (dynamic-wind
                  (fn () nil)
                  (fn () (perform 'park \"folded\"))
-                 (fn () (error! 'boom \"cleanup-failed\")))
-               (catch any (error! 'boom \"swallowed-the-cancellation\")))))
+                 (fn () (error 'boom \"cleanup-failed\")))
+               (catch any (error 'boom \"swallowed-the-cancellation\")))))
            (scheduler-run! sched)
            (let ((req (first (scheduler-wait-requests sched))))
              (scheduler-wait-cancel! sched req))
@@ -931,20 +931,20 @@ fn a_sibling_cancellation_unwind_still_runs_after_a_broken_cleanup() {
              (dynamic-wind
                (fn () nil)
                (fn () (perform 'park \"broken\"))
-               (fn () (error! 'boom \"cleanup-a-ran\")))))
+               (fn () (error 'boom \"cleanup-a-ran\")))))
            (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (dynamic-wind
                (fn () nil)
                (fn () (perform 'park \"suspending\"))
                (fn () (try (perform 'park \"in-cleanup\")
-                           (catch any (error! 'boom \"cleanup-b-refused\")))))))
+                           (catch any (error 'boom \"cleanup-b-refused\")))))))
            (scheduler-spawn! sched (fn ()
              (scope-enter! sched scope)
              (dynamic-wind
                (fn () nil)
                (fn () (perform 'park \"quiet\"))
-               (fn () (error! 'boom \"cleanup-c-ran\")))))
+               (fn () (error 'boom \"cleanup-c-ran\")))))
            (scheduler-run! sched)
            (scope-cancel! sched scope)
            (scheduler-run! sched))",
@@ -964,7 +964,7 @@ fn a_failed_cleanup_does_not_linger_into_a_later_run() {
     // later `run!` of the SAME scheduler never reports the stale cleanup
     // failure again.
     let value = vm_value(
-        "(do (def sched (scheduler-new)) (def trace (make-cell [])) (scheduler-spawn! sched (fn () (dynamic-wind (fn () nil) (fn () (perform 'park \"boom\")) (fn () (error! 'boom \"cleanup-failed\"))))) (scheduler-run! sched) (def req (first (scheduler-wait-requests sched))) (scheduler-wait-cancel! sched req) (scheduler-spawn! sched (fn () (error! 'boom \"plain-failure\"))) (try (scheduler-run! sched) (catch any err (cell-set! trace (vector-conj (cell-get trace) (get err :message))))) (try (scheduler-run! sched) (catch any (cell-set! trace (vector-conj (cell-get trace) :second-failure)))) (cell-get trace))",
+        "(do (def sched (scheduler-new)) (def trace (make-cell [])) (scheduler-spawn! sched (fn () (dynamic-wind (fn () nil) (fn () (perform 'park \"boom\")) (fn () (error 'boom \"cleanup-failed\"))))) (scheduler-run! sched) (def req (first (scheduler-wait-requests sched))) (scheduler-wait-cancel! sched req) (scheduler-spawn! sched (fn () (error 'boom \"plain-failure\"))) (try (scheduler-run! sched) (catch any err (cell-set! trace (vector-conj (cell-get trace) (get err :message))))) (try (scheduler-run! sched) (catch any (cell-set! trace (vector-conj (cell-get trace) :second-failure)))) (cell-get trace))",
     );
     let text = format!("{value:?}");
     assert!(

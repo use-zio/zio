@@ -384,13 +384,13 @@
   (zi-e-data-node
     (list (symbol "if")
       (list (symbol ">") (list (symbol "count") (symbol "%args")) n-opt)
-      (list (symbol "error!") (list (symbol "quote") (symbol "too-many-args")) n-opt
+      (list (symbol "error") (list (symbol "quote") (symbol "too-many-args")) n-opt
         (list (symbol "count") (symbol "%args")))
       nil)))
 ;; The undeclared-keyword guard: scan the key region and reject the first
 ;; keyword argument that names no declared key.
 (defun zi-e-key-guard-node (keys start)
-  (let* ((undeclared (list (symbol "error!")
+  (let* ((undeclared (list (symbol "error")
                       (list (symbol "quote") (symbol "invalid-keyword-arg")) (symbol "k")))
          (chain (loop ((i (- (count keys) 1)) (out undeclared))
                   (if (< i 0) out
@@ -523,7 +523,7 @@
                      (loop ((i 0) (out [(symbol "vector")]))
                        (if (= i (count arities)) out
                          (recur (+ i 1) (vector-conj out (get arities i)))))))
-         (err (zi-e-data-node (list (symbol "error!")
+         (err (zi-e-data-node (list (symbol "error")
                                 (list (symbol "quote") (symbol "no-matching-arity"))
                                 expected
                                 (list (symbol "count") (symbol "%args")))))
@@ -1056,10 +1056,8 @@
     ((= op "find-restart")
       (zi-e-arity s 1 (count args))
       (zi-e-many s args {:op :find-restart}))
-    ((or (= op "signal-condition!") (= op "error!") (= op "invoke-restart"))
-      (if (= op "invoke-restart") (zi-e-min s 1 (count args))
-        (zi-e-check s (> (count args) 0)
-          "condition name required: (signal-condition! <name> <payload>...)"))
+    ((= op "invoke-restart")
+      (zi-e-min s 1 (count args))
       (let ((node (get args 0))
             (f (put (put (zi-e-frame s :condition-name) :operation op)
               :args (zi-e-tail args 1))))
@@ -2034,7 +2032,7 @@
       (zi-e-check s (> (count args) 3) "update-class requires name, supers, slots and migrations")
       (zi-e-many s [(get args 3)] {:op :update-class :args args}))
     ((or (= op "defclass") (= op "defgeneric") (= op "defmethod")
-         (= op "call-next-method") (= op "defpackage")) (zi-e-zos s op args))
+         (= op "call-next-method")) (zi-e-zos s op args))
     ((or (= op "call-cc") (= op "dynamic-wind"))
       (zi-e-fail s :invalid-form
         (str op " requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only")))
@@ -2225,7 +2223,14 @@
       ((= (zi-e-get descriptor :kind) :native)
         (let* ((state (put (dissoc s :descriptor) :callback false))
               (native (if (get descriptor :intrinsic false) (zi-e-native state descriptor args) nil)))
-          (if native native (zi-e-host-call state callable args))))
+          (cond
+            (native native)
+            ((and (= (get descriptor :name) "error")
+                  (> (count args) 0)
+                  (= (type (get args 0)) :symbol))
+              (let ((cond-obj (interpreter/condition :make (get args 0) (zi-e-tail args 1) (zi-e-span state))))
+                (zi-e-signal-next state cond-obj (zi-e-handlers (get state :stack) (get args 0)))))
+            (else (zi-e-host-call state callable args)))))
       (else (zi-e-host-call s callable args)))))
 (defun zi-e-host-call (s callable args)
   (let ((result (interpreter/call callable args (get s :env) (zi-e-span s))))

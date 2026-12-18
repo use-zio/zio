@@ -35,6 +35,98 @@ fn expect_symbol_name(arg: &Value) -> Result<String, EvalError> {
 // 约定见 docs/libdoc-convention.md。声明走 defpackage 特殊形式；
 // 这批 native 覆盖查找与程序化组合（WP-07 slice 2，ADR-024 细则 2）。
 
+static MAKE_PACKAGE_META: NativeMetadata = NativeMetadata {
+    doc: "(make-package name &key :use [...] :export [...]) — 创建或更新一等符号包并返回包值。",
+    params: &["name"],
+    rest: Some("options"),
+    category: "packages",
+};
+
+fn make_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::invalid_form("make-package requires a name"));
+    }
+    let pkg_name = expect_symbol_name(&args[0])?;
+    let mut uses: Vec<String> = Vec::new();
+    let mut exports: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        let option = match &args[i] {
+            Value::Keyword(k) | Value::Symbol(k) if k == "use" || k == ":use" => "use",
+            Value::Keyword(k) | Value::Symbol(k) if k == "export" || k == ":export" => "export",
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "make-package: unexpected argument {}, expected :use or :export",
+                    other.value_type()
+                )));
+            }
+        };
+        i += 1;
+        if i >= args.len() {
+            return Err(EvalError::invalid_form(
+                "make-package :use/:export expects a list or vector of names",
+            ));
+        }
+        let items: Vec<Value> = match &args[i] {
+            Value::List(l, _) | Value::Vector(l) => l.iter().cloned().collect(),
+            Value::Nil => Vec::new(),
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "make-package :{option} expects a list or vector, got {}",
+                    other.value_type()
+                )));
+            }
+        };
+        for item in &items {
+            match item {
+                Value::Symbol(sym) | Value::Keyword(sym) => {
+                    if option == "use" {
+                        uses.push(sym.clone());
+                    } else {
+                        exports.push(sym.clone());
+                    }
+                }
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "make-package :{option} names must be symbols or keywords, got {}",
+                        other.value_type()
+                    )));
+                }
+            }
+        }
+        i += 1;
+    }
+    let pkg = match engine.find_package(&pkg_name) {
+        Some(existing) => {
+            let carried = existing.interned();
+            let fresh = Gc::new(Package::new(pkg_name.clone()));
+            for name in carried {
+                fresh.intern(&name);
+            }
+            fresh
+        }
+        None => Gc::new(Package::new(pkg_name.clone())),
+    };
+    let mut used = Vec::with_capacity(uses.len());
+    for use_name in &uses {
+        let target = engine.find_package(use_name).ok_or_else(|| {
+            EvalError::custom(format!(
+                "make-package :{pkg_name} uses :{use_name}, but no package with that name is registered"
+            ))
+        })?;
+        used.push(target);
+    }
+    for target in &used {
+        Package::add_use(&pkg, target).map_err(EvalError::custom)?;
+    }
+    for sym_name in &exports {
+        pkg.intern(sym_name);
+        pkg.export(sym_name).map_err(EvalError::custom)?;
+    }
+    engine.register_package(pkg.clone());
+    Ok(Value::Package(pkg))
+}
+
 static FIND_PACKAGE_META: NativeMetadata = NativeMetadata {
     params: &["name"],
     rest: None,
@@ -314,6 +406,7 @@ pub fn register(env: &Gc<Env>) {
             Value::NativeFunction(Arc::new(NativeFn::new(name, f).with_metadata(meta))),
         );
     };
+    bind("make-package", make_package_fn, &MAKE_PACKAGE_META);
     bind("find-package", find_package_fn, &FIND_PACKAGE_META);
     bind("package-name", package_name_fn, &PACKAGE_NAME_META);
     bind("package-exports", package_exports_fn, &PACKAGE_EXPORTS_META);

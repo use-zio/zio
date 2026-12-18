@@ -53,17 +53,17 @@ fn run(
 fn recovery_and_dynamic_handler_selection_match_all_executors() {
     let cases = [
         (
-            "(defun read-input () (error! 'oops)) (restart-case (with-handlers ((oops (fn (c) (if (condition? c) (invoke-restart 'fallback 42) nil)))) (unwind-protect (read-input) (println \"cleanup\"))) (fallback [v] v))",
+            "(defun read-input () (error 'oops)) (restart-case (with-handlers ((oops (fn (c) (if (condition? c) (invoke-restart 'fallback 42) nil)))) (unwind-protect (read-input) (println \"cleanup\"))) (fallback [v] v))",
             42,
             "cleanup\n",
         ),
         (
-            "(with-handlers ((oops (fn (c) (invoke-restart 'r 42)))) (restart-case (with-handlers ((oops (fn (c) nil))) (signal-condition! 'oops)) (r [v] v)))",
+            "(with-handlers ((oops (fn (c) (invoke-restart 'r 42)))) (restart-case (with-handlers ((oops (fn (c) nil))) (error 'oops)) (r [v] v)))",
             42,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r 1)))) (with-handlers ((oops (fn (c) (invoke-restart 'r 2)))) (error! 'oops))) (r [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r 1)))) (with-handlers ((oops (fn (c) (invoke-restart 'r 2)))) (error 'oops))) (r [v] v))",
             2,
             "",
         ),
@@ -91,17 +91,17 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'abandon)))) (error! 'oops)) (abandon [] 0))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'abandon)))) (error 'oops)) (abandon [] 0))",
             0,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (map (fn (v) (error! 'oops v)) [1 2])) (fallback [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (map (fn (v) (error 'oops v)) [1 2])) (fallback [v] v))",
             42,
             "",
         ),
         (
-            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r 42)))) (signal-condition! (do (println \"name\") 'oops) (do (println \"payload\") 7))) (r [v] v))",
+            "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r 42)))) (error (do (println \"name\") 'oops) (do (println \"payload\") 7))) (r [v] v))",
             42,
             "name\npayload\n",
         ),
@@ -111,7 +111,7 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "cleanup\n",
         ),
         (
-            "(let ((n 0)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r n)))) (unwind-protect (error! 'oops) (set! n 1))) (r [v] v)))",
+            "(let ((n 0)) (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'r n)))) (unwind-protect (error 'oops) (set! n 1))) (r [v] v)))",
             0,
             "",
         ),
@@ -132,7 +132,7 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "",
         ),
         (
-            "(let ((n 0)) (with-handlers ((oops (fn (c) (invoke-restart 'again)))) (loop ((i 0)) (if (= i 2) n (do (restart-case (error! 'oops) (again [] (set! n (+ n 1)))) (recur (+ i 1)))))))",
+            "(let ((n 0)) (with-handlers ((oops (fn (c) (invoke-restart 'again)))) (loop ((i 0)) (if (= i 2) n (do (restart-case (error 'oops) (again [] (set! n (+ n 1)))) (recur (+ i 1)))))))",
             2,
             "",
         ),
@@ -197,7 +197,7 @@ fn cleanup_runs_once_in_order_on_value_transfer_and_recur() {
             "0\n1\n2\n",
         ),
         (
-            "(let ((n 0)) (loop ((i 0)) (if (= i 2) n (do (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'retry)))) (unwind-protect (error! 'oops) (set! n (+ n 1)))) (retry [] nil)) (recur (+ i 1))))))",
+            "(let ((n 0)) (loop ((i 0)) (if (= i 2) n (do (restart-case (with-handlers ((oops (fn (c) (invoke-restart 'retry)))) (unwind-protect (error 'oops) (set! n (+ n 1)))) (retry [] nil)) (recur (+ i 1))))))",
             2,
             "",
         ),
@@ -224,7 +224,7 @@ fn cleanup_runs_once_in_order_on_value_transfer_and_recur() {
 fn original_error_survives_failed_cleanup_and_remaining_cleanup_runs() {
     for engine in ENGINES {
         let actual = run(
-            "(unwind-protect (error! 'original) (/ 1 0) (println \"remaining\"))",
+            "(unwind-protect (error 'original) (/ 1 0) (println \"remaining\"))",
             engine,
         );
         assert_eq!(actual.1, "remaining\n", "{engine:?}");
@@ -248,7 +248,7 @@ fn original_error_survives_failed_cleanup_and_remaining_cleanup_runs() {
 #[test]
 fn uncaught_condition_keeps_target_source_location_and_payload() {
     for engine in ENGINES {
-        let actual = run("\n(error! 'oops 7)", engine);
+        let actual = run("\n(error 'oops 7)", engine);
         assert_eq!(actual.2, Some(("recovery.zio".into(), 2, 9)), "{engine:?}");
         match actual.0.expect_err("uncaught") {
             EvalError::Condition { condition, .. } => match *condition {
@@ -336,7 +336,7 @@ fn malformed_recovery_instructions_are_refused_at_artifact_boundary() {
 fn native_callback_into_another_context_does_not_inherit_dynamic_frames() {
     use zio_core::value::NativeFn;
     let compiler = bootstrap::language_context(bootstrap::ModuleRoots::empty()).unwrap();
-    let inner = bytecode::compile_source(&compiler, "inner.zio", "(error! 'oops)").unwrap();
+    let inner = bytecode::compile_source(&compiler, "inner.zio", "(error 'oops)").unwrap();
     let outer = bytecode::compile_source(
         &compiler,
         "outer.zio",
