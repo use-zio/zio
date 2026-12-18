@@ -108,3 +108,23 @@
 | `macro_unit` | 9.925 µs | ~10 µs | **10.01 µs** | ~1.0× |
 
 > 依赖树规模（`cargo tree -p zio-core --no-default-features -e normal`）：**66 crates → 48 crates（PR #89）→ 44 crates（Phase 2 收口，零 `serde_json` / 零 `zip` / 零 `tar` / 零 `flate2`）**。
+
+## Phase 3 P2 优化基线（Cut 25–27：`refactor/phase2-closeout`）
+
+- **Cut 25（`GlobalSlot` 单跳内联缓存 + `SlotEvidence.native_kind`）**：在 `GlobalSlot` 上以无锁 `Cell` 内联缓存单跳 `(env_id, env_gen, native_kind)`，并在 `SlotEvidence` 上直接缓存 `NativeKind`，彻底消除高频全局/原生调用路径上的 `RefCell::borrow()`、`SlotEvidence::path` 堆指针追逐与 `Env::slot_values` 借用。
+- **Cut 26（TASK-8 首个收敛切片：62 → 61）**：将 `condition?` 由特殊形式收敛为普通内置谓词（`builtins/predicates.rs::is_condition`），同步清理 `special/mod.rs`、`builtins/query.rs::SPECIAL_FORMS`、`compiler.zio`、`evaluator.zio` 与 `DISPATCH_ARMS`，保留 `Instruction::ConditionQ` 线格式向后兼容。
+- **实测排除的无效微调（已按红线回退）**：
+  - 在 `dispatch.rs` `'fast: loop` 内扩展 `GlobalCall` 第三模式或新增大型窥孔分支（`PeepTailCallUnaryArg` / `PeepBind2Jump`）会导致主循环 L1 I-cache / 寄存器分配膨胀，抵消分派节省（`recursion_unit` / `sum_loop_unit` 出现 2–6% 回归）；
+  - 将 `Continuation.frames` 逐帧包为 `Rc<CapturedFrame>` 在浅调用栈（1–2 帧）的 `effect_stateless_*` 场景引入额外 `Rc::new` 堆分配，净收益为负/持平。后续 `SelfTailCall` 与冗余 `MvSeal` 应直接在编译器层（`compiler.zio` + 产物重建）落地，而非膨胀运行时 `dispatch.rs`。
+
+### 最新实测对比（`vm_execute_precompiled/*`，release，`--sample-size 20 --warm-up-time 1 --measurement-time 2`）
+
+| 基准项 | 原始基线 (`52b15b3`) | Phase 2 收口 (`9d678a4`) | P2 (`a65e190` / Cut 25) | 较 Phase 2 变化 | 累计加速比 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tail_loop_unit` (100k 尾调用) | 59.784 ms | 8.119 ms | **7.915 ms** | **-2.5%** | **7.55×** |
+| `plain_loop_baseline` (100k 块循环) | 60.537 ms | 9.199 ms | **8.494 ms** | **-7.7%** | **7.13×** |
+| `sum_loop_unit` (10k `loop/recur`) | 6.209 ms | 945.9 µs | **817.9 µs** | **-13.5%** | **7.59×** |
+| `effect_stateless_resume` (1k handle+resume) | 11.143 ms | 3.167 ms | **2.987 ms** | **-5.7%** | **3.73×** |
+| `recursion_unit` (500 递归) | 539.9 µs | 172.5 µs | **168.6 µs** | **-2.3%** | **3.20×** |
+| `effect_stateless_decline` (1k 无状态 handle) | 4.984 ms | 2.150 ms | **2.182 ms** | ~持平 | **2.28×** |
+| `macro_unit` | 9.925 µs | 10.01 µs | **9.89 µs** | **-1.2%** | ~1.0× |
