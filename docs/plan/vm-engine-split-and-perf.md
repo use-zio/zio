@@ -63,3 +63,13 @@
 3. **Batch 1 迁出**：
    - 剥离 `archive.rs` / `archive_tar.rs`（拔掉 `zip`/`tar`/`flate2`，在 `libs/zio/` 定义统一压缩 Effect/Protocol）；
    - 将 `image/*` 编排与清单校验迁入 Zio（顺手闭环 #74 `:features`/`:target` 与 provenance），Rust 仅留 `heap-snapshot`/`heap-restore` 原语。
+
+---
+
+## 四、Phase 2 落地进度与冻结基线（截至 Cut 21）
+
+- [x] **`vm/engine.rs` 零回归目录拆分**：已拆分为 `dispatch.rs`、`ops.rs`、`calls.rs`、`effects.rs`、`extent.rs`、`gc_roots.rs`。
+- [x] **16B 紧凑 `Instruction` + 超级指令融合 + 零分配热路径**：`tail_loop_unit` 7.36×–7.49×、`sum_loop_unit` 6.56×–6.65×、`effect_stateless_resume` 3.49×–3.52×、`effect_stateless_decline` 2.19×–2.32×（详见 `docs/plan/benchmarks.md`）。
+- [x] **`ZBW1` / `ZB1B` 落地与拔掉 `serde_json` 强制依赖（TASK-23）**：`core.zbw1` / `hof.zbw1` 已成为默认内嵌装载通道；`serde_json` 收归可选 `json` feature，`zio-core --no-default-features` 降至 **44 crates（0 `serde_json`）**。
+- [x] **剥离 `zioge` 编排层出 `zio-core`（TASK-24）**：`zioge` 编排与 `bindings` 已独立迁入 `langs/zioge`（`zio-zioge`），`zio-core` 仅保留最小只读 `runtime_zioge::open_zioge_graph` 接口。
+- [ ] **后续 P2 深度优化**：编译器消除冗余 `MvSeal`、常量折叠与 `SelfTailCall` 窥孔优化、Continuation 捕获帧惰性快照；`Value` 32 B → 24 B 留待 `TASK-8` 与 `TASK-25` 稳定后独立评估。

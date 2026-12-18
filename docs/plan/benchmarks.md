@@ -77,3 +77,34 @@
   - **体积**：923,012 B（901 KB JSON）→ **176,852 B（172.7 KB ZBW1，-80.8% / 5.2× 压缩）**
   - **解码耗时**：`serde_json::from_str` 5.976 ms → `ZBW1 decode_wire_bin` **1.500 ms（4.0× 提速，单次冷启动直省 ~4.5 ms）**
 - 验证：`cargo test -p zio-core --lib` **279/279**（含 3 项 ZBW1 往返/确定性/段裁剪/畸形输入合同）+ `prelude` 及核心 VM 契约 **176/176** 全通过，零警告。
+
+## Cut 8–18 累计成果（已合入 `main` @ `52bf0af` / PR #89）
+
+在 Cut 1–7 基础上，Cut 8–18 依次完成了：
+- `vm/engine/` 模块化拆分（`dispatch.rs`、`ops.rs`、`calls.rs`、`effects.rs`、`extent.rs`、`gc_roots.rs`）
+- 零克隆编译函数调用/尾调用、懒帧模块/环境分配、`Gc` 热路径内联
+- `Rc` 续体快照与 move-restore（消除 `effect perform/decline/resume` 深拷贝）
+- 热标量循环扁平化、无锁 observer 标记、内联燃料/槽位检查
+- 二元/一元 `i64` 超级指令融合、`MvSeal` 感知融合、比较-跳转融合、叶尾调用快路径
+- 纯 Zio `libs/zio/json.zio` + 零依赖 `ZB1B` 二进制 bundle 容器 + `archive` feature 隔离（`zio-core --no-default-features` 正常依赖 66 → 48 crates）
+
+## Phase 2 收口基线（Cut 19–21：`refactor/phase2-closeout`）
+
+在 PR #89 基础上，完成 Phase 2（TASK-23、TASK-24）最后三项收口：
+1. **Cut 19（内嵌 `ZBW1` 标准库产物）**：编译期通过 `langs/core/build.rs` 将 `assets/std/{core,hof}.zbw1.b64` 解包为 `$OUT_DIR/{core,hof}.zbw1`（`core`: 923 KB JSON → 176.9 KB ZBW1；`hof`: 33.5 KB JSON → 16.1 KB ZBW1），`prelude_artifact.rs` 与 `hof.rs` 改为 `OnceLock` + `ZBW1` 零 `serde_json` 装载。
+2. **Cut 20（彻底移除 `zio-core` 对 `serde_json` 的强制依赖）**：引入零依赖 `WireValue` 替代 `WireFunction.captures` 与 `wire_bin` 中的 `serde_json::Value`；`vm/frontend::canonical_key` 改用零依赖 RFC 8259 字符串格式化；`io::ProcRequest::Spawn` 改为携带 `config_json: String`；`serde_json` 降级为可选 `json` feature。`zio-core --no-default-features` 彻底实现 **0 `serde_json` 依赖**，正常依赖树进一步降至 **44 crates**（较基线 66 crates 降 **33.3%**）。
+3. **Cut 21（剥离 `zioge` 编排层出 `zio-core`）**：新建独立工具链 crate `langs/zioge`（`zio-zioge`）承接完整的 `zioge` 打包/解包/清单编排/legacy 转换与 `bindings`（迁出 1,730 行非核心编排代码）；`zio-lang` 与 `zio-host` 切换至 `zio-zioge`；`zio-core` 仅保留 ~160 行最小只读 `runtime_zioge::open_zioge_graph` 运行时装载接口。
+
+### 冻结回归基线表（`vm_execute_precompiled/*`，release，`--sample-size 20 --warm-up-time 1 --measurement-time 2`）
+
+| 基准项 | 原始基线 (`52b15b3`) | PR #89 (`05c63e7`) | Phase 2 收口 (`refactor/phase2-closeout`) | 累计加速比 |
+| --- | ---: | ---: | ---: | ---: |
+| `tail_loop_unit` (100k 尾调用) | 59.784 ms | 7.980 ms (7.49×) | **8.119 ms** | **7.36×** |
+| `plain_loop_baseline` (100k 块循环) | 60.537 ms | 8.870 ms (6.83×) | **9.199 ms** | **6.58×** |
+| `sum_loop_unit` (10k `loop/recur`) | 6.209 ms | 934.1 µs (6.65×) | **945.9 µs** | **6.56×** |
+| `effect_stateless_resume` (1k handle+resume) | 11.143 ms | 3.193 ms (3.49×) | **3.167 ms** | **3.52×** |
+| `recursion_unit` (500 递归) | 539.9 µs | 166.8 µs (3.24×) | **172.5 µs** | **3.13×** |
+| `effect_stateless_decline` (1k 无状态 handle) | 4.984 ms | 2.271 ms (2.19×) | **2.150 ms** | **2.32×** |
+| `macro_unit` | 9.925 µs | ~10 µs | **10.01 µs** | ~1.0× |
+
+> 依赖树规模（`cargo tree -p zio-core --no-default-features -e normal`）：**66 crates → 48 crates（PR #89）→ 44 crates（Phase 2 收口，零 `serde_json` / 零 `zip` / 零 `tar` / 零 `flate2`）**。
