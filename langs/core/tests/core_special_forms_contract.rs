@@ -80,12 +80,8 @@ const DISPATCH_ARMS: &[&str] = &[
     "quote",
     "set!",
     "def",
-    "defun",
     "flet",
     "labels",
-    "defvar",
-    "defparameter",
-    "defconstant",
     "function",
     "if",
     "do",
@@ -98,14 +94,10 @@ const DISPATCH_ARMS: &[&str] = &[
     "module",
     "require",
     "export",
-    "defclass",
     "update-class",
-    "defgeneric",
-    "defmethod",
     "deflayer",
     "with-layers",
     "without-layers",
-    "call-next-method",
     "call-cc",
     "dynamic-wind",
     "%with-extent",
@@ -415,7 +407,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
 #[test]
 fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     let names = registry_arm_names();
-    assert_eq!(names.len(), 37, "Cut 30 should leave 37 special form arms");
+    assert_eq!(names.len(), 29, "Cut 31 should leave 29 special form arms");
     for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
         assert!(
             !names.contains(&retired),

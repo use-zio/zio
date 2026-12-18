@@ -139,6 +139,40 @@
 (defmacro unwind-protect [& forms]
   (cons '%unwind-protect forms))
 
+;; ── Definition & ZOS Object Macros (Cut 31: S5-S6) ────────────
+
+;; (defun name params body...) — define a named function in the function namespace.
+(defmacro defun [& forms]
+  (cons '%defun forms))
+
+;; (defvar name [init]) — define a dynamic variable if unbound.
+(defmacro defvar [& forms]
+  (cons '%defvar forms))
+
+;; (defparameter name init) — define or reset a dynamic parameter.
+(defmacro defparameter [& forms]
+  (cons '%defparameter forms))
+
+;; (defconstant name value) — define a constant value.
+(defmacro defconstant [& forms]
+  (cons '%defconstant forms))
+
+;; (defclass name supers slots options...) — define a ZOS class.
+(defmacro defclass [& forms]
+  (cons '%defclass forms))
+
+;; (defgeneric name lambda-list) — define a ZOS generic function.
+(defmacro defgeneric [& forms]
+  (cons '%defgeneric forms))
+
+;; (defmethod name [qualifier] specializers body...) — attach a method to a generic function.
+(defmacro defmethod [& forms]
+  (cons '%defmethod forms))
+
+;; (call-next-method args...) — invoke the next applicable method in a ZOS method combination.
+(defmacro call-next-method [& forms]
+  (cons '%call-next-method forms))
+
 ;; ── Basic Combinators ─────────────────────────────────────────
 
 ;; (identity x) — returns x unchanged.

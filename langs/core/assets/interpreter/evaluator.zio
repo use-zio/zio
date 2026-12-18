@@ -474,7 +474,7 @@
     (str "a multi-branch form's members must be branches (param-table body…), got "
          (zi-e-kind branch)))
   (let ((xs (get branch :children)))
-    (zi-e-check s (and (> (count xs) 0) (= (zi-e-get (get xs 0) :kind) :list))
+    (zi-e-check s (and (> (count xs) 0) (or (= (zi-e-get (get xs 0) :kind) :list) (= (zi-e-get (get xs 0) :kind) :nil)))
       "each branch must start with a parenthesized parameter table: ((x) body)")
     (let* ((table (get xs 0))
            (spec (zi-e-params-table s table true))
@@ -1379,7 +1379,17 @@
       ((= op :call-head)
         (let ((descriptor (interpreter/callable-info value)))
           (if (= (zi-e-get descriptor :kind) :macro)
-            (zi-e-node state (zi-expand descriptor (get f :args) (get f :call)) (get f :env) (get f :tail))
+            (let* ((exp (zi-expand descriptor (get f :args) (get f :call)))
+                   (orig-head (zi-e-head (get f :call)))
+                   (exp-head (zi-e-head exp))
+                   (exp (if (and (= exp-head "%defclass") (= orig-head "defclass")
+                                 (= (count (get exp :children [])) (+ (count (get f :args)) 1)))
+                          (put exp :children (into [(get (get exp :children) 0)] (get f :args)))
+                          exp))
+                   (exp (if (and (string? exp-head) (string? orig-head) (= exp-head (str "%" orig-head)))
+                          (put exp :span (get (get f :call) :span nil))
+                          exp)))
+              (zi-e-node state exp (get f :env) (get f :tail)))
             (zi-e-many state (get f :args) {:op :call :callable value}))))
       ((= op :quasi-wrap)
         (zi-e-value state (list (interpreter/scalar :symbol (get f :name)) value)))
@@ -1650,7 +1660,7 @@
 (defun zi-e-zos (s op args)
   (let ((env (get s :env)))
     (cond
-      ((= op "defclass")
+      ((= op "%defclass")
         (zi-e-min s 3 (count args))
         (if (= (get (get args 0) :kind) :symbol) true
           (zi-e-type s "symbol" (str "class name: " (zi-e-kind (get args 0)))))
@@ -1681,7 +1691,7 @@
             (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
               (reduce (fn (out n) (vector-conj out (zi-e-slot s n))) [] (get slots :children))
               (zi-e-form-span s) metaclass)))))
-      ((= op "defgeneric")
+      ((= op "%defgeneric")
         (zi-e-min s 2 (count args))
         (if (= (get (get args 0) :kind) :symbol) true
           (zi-e-type s "symbol" (str "gf name: " (zi-e-kind (get args 0)))))
@@ -1693,7 +1703,7 @@
             [] (get (get args 1) :children))
           (zi-e-form-span s))
         (zi-e-value s nil))
-      ((= op "defmethod")
+      ((= op "%defmethod")
         (zi-e-min s 3 (count args))
         (if (= (get (get args 0) :kind) :symbol) true
           (zi-e-type s "symbol" (str "gf name: " (zi-e-kind (get args 0)))))
@@ -1724,7 +1734,7 @@
               (if qualified (interpreter/scalar :keyword (get q :value)) :primary)
               (get parsed 1) (get parsed 0) stored (zi-e-form-span s))
             (zi-e-value s nil))))
-      ((= op "call-next-method") (zi-e-value s (interpreter/zos :next env)))
+      ((= op "%call-next-method") (zi-e-value s (interpreter/zos :next env)))
       ((= op "defpackage")
         ;; Keyword-option surface (WP-07 slice 2, ADR-024 细则 2):
         ;; (defpackage :name :use [...] :export [...])
@@ -1780,35 +1790,35 @@
         (if (= op "def")
           (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
-    ((or (= op "defvar") (= op "defparameter") (= op "defconstant"))
+    ((or (= op "%defvar") (= op "%defparameter") (= op "%defconstant"))
       ;; defvar keeps an existing binding without evaluating its init;
       ;; defparameter always rebinds; defconstant runs its initializer
       ;; even when already bound and compares the COMPUTED value — equal
       ;; is idempotent (binding and doc untouched), different is the
       ;; typed rejection without a write.
-      (if (= op "defvar")
+      (if (= op "%defvar")
         (if (or (= (count args) 1) (= (count args) 2)) true
           (zi-e-fail s :range-arity [1 2 (count args)]))
         (zi-e-arity s 2 (count args)))
       (let* ((name (zi-e-symbol s (get args 0) op))
              (bound (interpreter/env :lookup (get s :env) name)))
         (if (= (get bound 0) true)
-          (if (= op "defvar")
+          (if (= op "%defvar")
             (zi-e-value s (get bound 1))
-            (if (= op "defconstant")
+            (if (= op "%defconstant")
               (zi-e-node (zi-e-push s (put (put (put (zi-e-frame s :constant-check)
                   :name name) :existing (get bound 1)) :form-span (zi-e-form-span s)))
                 (get args 1) (get s :env) false)
               (zi-e-node (zi-e-push s (put (put (put (zi-e-frame s :set) :name name)
                 :operation :set) :form-span (zi-e-form-span s))) (get args 1) (get s :env) false)))
-          (if (and (= op "defvar") (= (count args) 1))
+          (if (and (= op "%defvar") (= (count args) 1))
             (do
               (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s)))
               (interpreter/env :set (get s :env) name nil)
               (interpreter/doc :attach-binding (get s :env) name (zi-e-form-span s))
               (zi-e-value s nil))
             (do
-              (if (= op "defvar")
+              (if (= op "%defvar")
                 (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
               (let ((f (put (put (put (zi-e-frame s :set) :name name) :operation :set)
                         :form-span (zi-e-form-span s))))
@@ -1826,12 +1836,12 @@
           (zi-e-node (zi-e-push s (put (zi-e-frame s :doc-set-name) :name (get target :value)))
             (get args 1) (get s :env) false)
           (zi-e-many s args {:op :doc-set-value}))))
-    ((or (= op "defun") (= op "fn"))
+    ((or (= op "%defun") (= op "fn"))
       ;; ADR-096 S1/S3 + ADR-097 A1: `defun`/`fn` are the only definition
       ;; surface; the parameter position is a parenthesized table. A table
       ;; whose first item is itself a paren list is the multi-branch form —
       ;; the slot is branch 1 and every following sibling is a branch.
-      (let* ((named (= op "defun"))
+      (let* ((named (= op "%defun"))
              (name (if named (zi-e-symbol s (get args 0) op) nil))
              (index (if named 1 0)))
         (zi-e-check s (> (count args) index) (str op " requires a parameter table"))
@@ -2033,8 +2043,8 @@
       ;; the transaction runs.
       (zi-e-check s (> (count args) 3) "update-class requires name, supers, slots and migrations")
       (zi-e-many s [(get args 3)] {:op :update-class :args args}))
-    ((or (= op "defclass") (= op "defgeneric") (= op "defmethod")
-         (= op "call-next-method")) (zi-e-zos s op args))
+    ((or (= op "%defclass") (= op "%defgeneric") (= op "%defmethod")
+         (= op "%call-next-method")) (zi-e-zos s op args))
     ((or (= op "call-cc") (= op "dynamic-wind"))
       (zi-e-fail s :invalid-form
         (str op " requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only")))
@@ -2146,7 +2156,16 @@
         (let* ((binding (interpreter/env :lookup-callable (get s :env) name))
               (descriptor (if (get binding 0) (interpreter/callable-info (get binding 1)) nil)))
           (if (= (zi-e-get descriptor :kind) :macro)
-            (let ((expanded (zi-expand descriptor (zi-e-tail (get current :children) 1) current)))
+            (let* ((expanded (zi-expand descriptor (zi-e-tail (get current :children) 1) current))
+                   (orig-head (zi-e-head current))
+                   (exp-head (zi-e-head expanded))
+                   (expanded (if (and (= exp-head "%defclass") (= orig-head "defclass")
+                                      (= (count (get expanded :children [])) (count (get current :children []))))
+                               (put expanded :children (into [(get (get expanded :children) 0)] (zi-e-tail (get current :children) 1)))
+                               expanded))
+                   (expanded (if (and (string? exp-head) (string? orig-head) (= exp-head (str "%" orig-head)))
+                               (put expanded :span (get current :span nil))
+                               expanded)))
               (if once expanded (recur expanded))) current))
         current))))
 (defun zi-e-native (s descriptor args)

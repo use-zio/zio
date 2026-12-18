@@ -836,7 +836,7 @@ fn eval_list(
         }
         let func_val = eval_head(first, env, engine)?;
         if let Value::Macro(m) = &func_val {
-            return eval_macro(m, first, &args, env, tail, engine);
+            return eval_macro(m, first, &args, span, env, tail, engine);
         }
         let evaled_args = eval_arguments(&args, env, engine)?;
         return call_with_report(func_val, evaled_args, first, tail, engine);
@@ -844,7 +844,7 @@ fn eval_list(
     let func_val = eval_head(first, env, engine)?;
     if let Value::Macro(m) = &func_val {
         let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
-        return eval_macro(m, first, &args, env, tail, engine);
+        return eval_macro(m, first, &args, span, env, tail, engine);
     }
     let mut evaled_args = Vec::new();
     for item in list.iter().skip(1) {
@@ -971,10 +971,33 @@ fn eval_arguments(
     Ok(values)
 }
 
+fn attach_macro_span(expanded: Sexp, first: &Sexp, orig_args: &[Sexp], call_span: Option<Span>) -> Sexp {
+    match expanded {
+        Sexp::List(mut items, sp) => {
+            let is_direct_wrapper = if let (Some(Sexp::Symbol(exp_head, _)), Sexp::Symbol(orig_head, _)) = (items.front(), first) {
+                let direct = exp_head.starts_with('%') && &exp_head[1..] == orig_head.as_str();
+                if exp_head == "%defclass" && orig_head == "defclass" && items.len() == orig_args.len() + 1 {
+                    let head = items[0].clone();
+                    let mut preserved = Vec::with_capacity(items.len());
+                    preserved.push(head);
+                    preserved.extend_from_slice(orig_args);
+                    items = preserved.into();
+                }
+                direct
+            } else {
+                false
+            };
+            Sexp::List(items, if is_direct_wrapper { sp.or(call_span) } else { sp })
+        }
+        other => other,
+    }
+}
+
 fn eval_macro(
     mac: &crate::value::Macro,
     first: &Sexp,
     args: &[Sexp],
+    call_span: Option<Span>,
     env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
@@ -990,10 +1013,12 @@ fn eval_macro(
     }
     if let Sexp::Symbol(name, _) = first {
         if let Some(expanded) = macros::try_expand_by_name(name, args, env, engine)? {
+            let expanded = attach_macro_span(expanded, first, args, call_span);
             return eval_inner(&expanded, env, tail, engine);
         }
     }
     let expanded = macros::apply_macro_for_value(mac, args, env, engine)?;
+    let expanded = attach_macro_span(expanded, first, args, call_span);
     eval_inner(&expanded, env, tail, engine)
 }
 

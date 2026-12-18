@@ -74,6 +74,22 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
         "%unwind-protect" => {
             |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
         }
+        "%defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
+        "%defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
+        "%defparameter" => {
+            |args, doc, env, _, engine| bindings::do_defparameter(args, doc, env, engine)
+        }
+        "%defconstant" => {
+            |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
+        }
+        "%defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
+        "%defgeneric" => {
+            |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
+        }
+        "%defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
+        "%call-next-method" => {
+            |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
+        }
         _ => return None,
     })
 }
@@ -119,16 +135,8 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "quote" => |args, _doc, env, _, _| data::do_quote(args, env),
         "set!" => |args, _doc, env, _, engine| data::do_set(args, env, engine),
         "def" => |args, doc, env, _, engine| bindings::do_def(args, doc, env, engine),
-        "defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
         "flet" => |args, _doc, env, _, engine| bindings::do_flet(args, env, engine),
         "labels" => |args, _doc, env, _, engine| bindings::do_labels(args, env, engine),
-        "defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
-        "defparameter" => {
-            |args, doc, env, _, engine| bindings::do_defparameter(args, doc, env, engine)
-        }
-        "defconstant" => {
-            |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
-        }
         "function" => |args, _doc, env, _, engine| bindings::do_function(args, env, engine),
         // ADR-080: the documentation accessor and its setter. Both are
         // queries — reading a doc never runs the target.
@@ -148,16 +156,11 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "module" => |args, doc, env, _, engine| module_forms::do_module(args, doc, env, engine),
         "require" => |args, _doc, env, _, engine| module_forms::do_require(args, env, engine),
         "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
-        "defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
         // ADR-068: the transactional redefinition — the diff against the
         // committed revision decides whether the transaction may commit.
         "update-class" => {
             |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
         }
-        "defgeneric" => {
-            |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
-        }
-        "defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
         // ADR-089 决定 2（轨道 B）：the dynamic Layer surface.
         "deflayer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
         "with-layers" => {
@@ -166,9 +169,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "without-layers" => |args, doc, env, tail, engine| {
             layer_forms::do_without_layers(args, doc, env, tail, engine)
         },
-        "call-next-method" => {
-            |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
-        }
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects
         // them with a typed error instead of a second semantic surface.
@@ -471,7 +471,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                             reserve(&items[2], env);
                         }
                     }
-                    "defun" => {
+                    "defun" | "%defun" => {
                         if let Some(Sexp::Symbol(name, span)) = items.get(1) {
                             // Frame envs only (see above) — no module
                             // scope, so the R-MOD-13 gate cannot fire.
@@ -484,7 +484,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                         }
                     }
                     "fn" | "let" | "let*" | "loop" | "module" | "defmacro" | "defsyntax"
-                    | "defmethod" | "quote" | "catch" => {}
+                    | "defmethod" | "%defmethod" | "quote" | "catch" => {}
                     "restart-case" => {
                         if items.len() > 1 {
                             reserve(&items[1], env);

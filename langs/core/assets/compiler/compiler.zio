@@ -4366,8 +4366,8 @@
 ;; shadowing instance.
 (def zc-special-ops
   '{quote true if true do true fn true
-    def true defun true
-    defparameter true defconstant true defvar true flet true labels true
+    def true %defun true
+    %defparameter true %defconstant true %defvar true flet true labels true
     function true set! true let true loop true recur true
     defmacro true call-cc true
     dynamic-wind true handle true handler true perform true
@@ -4377,8 +4377,8 @@
     ;; pair riding the install list.
     zio--state-bind true zio--state true zio--else true
     module true require true export true
-    defgeneric true defclass true defmethod true
-    update-class true call-next-method true defsyntax true
+    %defgeneric true %defclass true %defmethod true
+    update-class true %call-next-method true defsyntax true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
     deflayer true with-layers true without-layers true
     ;; ADR-089/090: the with-syntax frame head and the raw-block head
@@ -4684,10 +4684,10 @@
                     (zc-def def-state expanded name (get args 1)))))
               ((= op 'defn)
                 (zc-fail located "defn is retired (ADR-096 S2): write defun"))
-              ((= op 'defun) (zc-defun located expanded args))
-              ((= op 'defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def-plain located expanded (compiler/datum (get args 0)) (get args 1))))
-              ((= op 'defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let ((nm (compiler/datum (get args 0)))) (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-defconstant located expanded nm (get args 1)))))
-              ((= op 'defvar)
+              ((= op '%defun) (zc-defun located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun")) raw expanded) args))
+              ((= op '%defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def-plain located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded) (compiler/datum (get args 0)) (get args 1))))
+              ((= op '%defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let ((nm (compiler/datum (get args 0)))) (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-defconstant located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defconstant")) raw expanded) nm (get args 1)))))
+              ((= op '%defvar)
                 (do
                   (zc-check located (or (= (count args) 1) (= (count args) 2))
                     "defvar accepts a name and optional initializer")
@@ -4696,7 +4696,7 @@
                          (name-position (zc-position name-node))
                          (def-state (if name-position (put located :position name-position) located)))
                     (zc-check def-state (symbol? nm) "defvar requires a symbol name")
-                    (zc-defvar def-state expanded nm (get args 1 nil) (= (count args) 2)))))
+                    (zc-defvar def-state (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defvar")) raw expanded) nm (get args 1 nil) (= (count args) 2)))))
               ((= op 'flet)
                 (do
                   (zc-check located (>= (count args) 1) "flet requires specs")
@@ -4920,15 +4920,15 @@
               ((= op 'reexport)
                 (zc-fail located
                   "reexport declarations belong in the module header, not in the module body (ADR-098)"))
-              ((= op 'defgeneric) (zc-defgeneric located expanded args))
-              ((= op 'defclass) (zc-class located expanded args))
+              ((= op '%defgeneric) (zc-defgeneric located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric")) raw expanded) args))
+              ((= op '%defclass) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) (zc-tail (get raw :children) 1) args))) (zc-class located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) raw expanded) raw-args)))
               ((= op 'update-class) (zc-update-class located args))
-              ((= op 'defmethod) (zc-method located expanded args))
+              ((= op '%defmethod) (zc-method located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod")) raw expanded) args))
               ((= op 'deflayer) (zc-deflayer located expanded args))
               ((= op 'with-layers) (zc-with-layers located args tail))
               ((= op 'without-layers) (zc-without-layers located args tail))
               ((= op 'defassembly) (zc-defassembly located expanded args))
-              ((= op 'call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
+              ((= op '%call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
               ;; The call instruction's debug position is the CALL FORM,
               ;; not the head token: zc-head's own zc-expr leaves the head
               ;; form's position in the state, and emitting from it made

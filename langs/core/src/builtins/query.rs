@@ -59,11 +59,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(def name value) — 在当前作用域定义（或重定义）name 并返回 value。",
     },
     SpecialFormInfo {
-        name: "defun",
-        signature: "name params body...",
-        doc: "(defun name params body...) — 在函数命名空间定义函数（Lisp-2，ADR-044）：头位置调用走函数槽，用 #'name 或 (function name) 读取。params 是括号参数表（ADR-096 S3）：必需模式、&optional/&rest/&key；也接受多分支形制 (defun f ((x) …) ((x y) …))（ADR-097 A1，分支内禁 &optional/&key）。",
-    },
-    SpecialFormInfo {
         name: "flet",
         signature: "specs body...",
         doc: "(flet specs body...) — 先建立函数槽局部绑定再求值 body，specs 形如 ((name (params) body...)...)（参数表为括号表，也可多分支）；flet 闭包捕获外层作用域，体内对兄弟或自身的头调用不在这里解析。",
@@ -72,21 +67,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "labels",
         signature: "specs body...",
         doc: "(labels specs body...) — 同 flet（参数表与多分支同形），但闭包捕获 labels 作用域本身，自身与互相递归的头调用在调用时经该作用域的函数槽解析。",
-    },
-    SpecialFormInfo {
-        name: "defvar",
-        signature: "name value?",
-        doc: "(defvar name value?) — CL 语义：name 已绑定时保持原值且不求值 value，未绑定时绑定；value 可省略。返回 name 的当前值。",
-    },
-    SpecialFormInfo {
-        name: "defparameter",
-        signature: "name value",
-        doc: "(defparameter name value) — 总是求值 value 并（重）绑定 name，返回 value。",
-    },
-    SpecialFormInfo {
-        name: "defconstant",
-        signature: "name value",
-        doc: "(defconstant name value) — 绑定按约定不可变的全局 name；与既有不同值的重定义是类型化拒绝，相同值幂等返回。",
     },
     SpecialFormInfo {
         name: "function",
@@ -149,24 +129,9 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(export names...) — 只在模块头声明导出面（ADR-098），默认私有，只导出自有绑定；也接受列表/向量形状 (export [a b])。",
     },
     SpecialFormInfo {
-        name: "defclass",
-        signature: "name superclass? slots",
-        doc: "(defclass name superclass? slots) — 定义 ZOS 类：superclass 是符号、nil 或父类列表；slots 形如 ((slot :initarg k :accessor acc)...)；类经 C3 线性化并以类实例形式绑定到 name。",
-    },
-    SpecialFormInfo {
         name: "update-class",
         signature: "name supers slots migrations",
         doc: "(update-class name supers slots migrations) — ADR-068 事务式类重定义：supers 是父类名列表、slots 是槽定义列表、migrations 是「槽名 → 迁移函数」的映射（迁移函数形如 (fn (old) new-value)，old 是旧实例的槽位 keyword Map）；与已提交版本求差后，不兼容变更缺迁移函数即事务拒绝、旧版本原样生效，提交原子切换版本指针；既有实例在首次触达时惰性迁移，在途调用按解析时的版本钉帧。",
-    },
-    SpecialFormInfo {
-        name: "defgeneric",
-        signature: "name lambda-list",
-        doc: "(defgeneric name lambda-list) — 声明泛型函数（lambda-list 形如 (x y)），绑定到值命名空间并返回 nil。",
-    },
-    SpecialFormInfo {
-        name: "defmethod",
-        signature: "name qualifier? specializers body...",
-        doc: "(defmethod name qualifier? specializers body...) — 向泛型函数添加方法：qualifier 为 :before/:after/:around（省略即主方法）；specializers 形如 (x (y TypeName))，裸符号为 T 特化；泛型未找到是错误。",
     },
     SpecialFormInfo {
         name: "deflayer",
@@ -182,11 +147,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "without-layers",
         signature: "layers body...",
         doc: "(without-layers layers body...) — ADR-089 决定 2 轨道 B：在 body 的动态范围内把 layers 从继承链中屏蔽（等价的 (without-layers :all body...) 屏蔽一切外链继承层，内部新激活的层仍叠在清空后的基座上）；离开该形式时屏蔽帧还原。",
-    },
-    SpecialFormInfo {
-        name: "call-next-method",
-        signature: "",
-        doc: "(call-next-method) — 在方法体内调用方法组合链的下一个方法；链上没有下一个方法或不在方法体内是错误。",
     },
     SpecialFormInfo {
         name: "call-cc",
