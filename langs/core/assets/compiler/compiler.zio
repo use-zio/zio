@@ -1071,14 +1071,19 @@
   (zc-zif s args tail tail))
 (defun zc-zif (s args tail call-tail)
   (zc-check s (if (= (count args) 2) true (= (count args) 3)) "if requires two or three arguments")
-  (let* ((test (zc-expr s (get args 0) false))
+  (let ((tform (compiler/form (get args 0))))
+    (if (= tform true)
+      (zc-expr* s (get args 1) tail call-tail)
+      (if (or (= tform false) (nil? tform))
+        (zc-expr* s (zc-get args 2) tail call-tail)
+        (let* ((test (zc-expr s (get args 0) false))
          (false-index (count (get test :code)))
          (yes (zc-expr* (zc-emit test [:jump-false 0]) (get args 1) tail call-tail))
          (end-index (count (get yes :code)))
          (before-no (zc-emit yes [:jump 0]))
          (no-index (count (get before-no :code)))
          (no (zc-expr* before-no (zc-get args 2) tail call-tail)))
-    (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))])))
+          (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))]))))))
 (defun zc-short (s args tail mode) (zc-zshort s args tail tail mode))
 (defun zc-zshort (s args tail call-tail mode)
   (if (= (count args) 0) (zc-constant s (if (= mode 'and) true nil))
@@ -1590,17 +1595,70 @@
 (defun zc-call-op (s tail call-tail)
   (if (if (if tail call-tail false) (= (count (get s :dyn [])) 0) false) :tail-call :call))
 
-(defun zc-call-site (s args tail call-tail)
-  ;; ADR-066: an ORDINARY (non-tail) call may deliver multiple values —
-  ;; mark the delivery so the consuming site seals the register unless a
-  ;; multiple-value context takes it first (zc-consume / mv forms). A
-  ;; tail call forwards to its own caller; no local seal. Before this
-  ;; clause only (values …) deliveries were sealed, so a multi-value
-  ;; result of call/apply leaked into a later top-level exit.
+(def zc-single-value-ops
+  {'+ true '- true '* true '/ true '< true '> true '<= true '>= true
+   '= true '!= true 'inc true 'dec true 'not true 'nil? true 'null? true
+   'zero? true 'pos? true 'neg? true 'even? true 'odd? true 'count true
+   'first true 'rest true 'get true 'put true 'cons true 'list true
+   'vector-conj true 'mod true 'rem true 'quot true 'eq? true 'eqv? true
+   'equal? true 'str true 'subs true 'str-index-of true 'number? true
+   'integer? true 'string? true 'symbol? true 'keyword? true 'list? true
+   'vector? true 'map? true 'set? true 'fn? true 'boolean? true})
+
+(defun zc-unshadowed-op? (s op)
+  (and (symbol? op)
+       (nil? (get (get s :fn-slots {}) op nil))
+       (nil? (get (get s :local-aliases {}) op nil))))
+
+(defun zc-single-value-op? (s op)
+  (and (zc-unshadowed-op? s op)
+       (get zc-single-value-ops op false)))
+
+(defun zc-safe-int-lit? (v)
+  (and (integer? v) (< v 1000000000) (> v -1000000000)))
+
+;; Cut 34: lightweight compile-time constant folding for pure literal ops.
+(defun zc-try-fold (s op args)
+  (if (not (zc-unshadowed-op? s op))
+    nil
+    (let ((n (count args)))
+      (if (= n 1)
+        (let ((a (compiler/form (get args 0))))
+          (cond
+            ((and (= op 'not) (or (= a true) (= a false) (nil? a)))
+              (zc-constant s (not a)))
+            ((and (= op 'inc) (zc-safe-int-lit? a))
+              (zc-constant s (+ a 1)))
+            ((and (= op 'dec) (zc-safe-int-lit? a))
+              (zc-constant s (- a 1)))
+            (else nil)))
+        (if (= n 2)
+          (let ((a (compiler/form (get args 0)))
+                (b (compiler/form (get args 1))))
+            (if (and (zc-safe-int-lit? a) (zc-safe-int-lit? b))
+              (cond
+                ((= op '+) (zc-constant s (+ a b)))
+                ((= op '-) (zc-constant s (- a b)))
+                ((= op '*) (zc-constant s (* a b)))
+                ((= op '<) (zc-constant s (< a b)))
+                ((= op '>) (zc-constant s (> a b)))
+                ((= op '<=) (zc-constant s (<= a b)))
+                ((= op '>=) (zc-constant s (>= a b)))
+                ((= op '=) (zc-constant s (= a b)))
+                (else nil))
+              nil))
+          nil)))))
+
+(defun zc-call-site* (s args tail call-tail single-val?)
   (let* ((call-op (zc-call-op s tail call-tail))
          (emitted (zc-emit (put (zc-many s args) :position (get s :position))
                    [call-op (count args)])))
-    (if (= call-op :tail-call) emitted (put emitted :mv-just-values true))))
+    (if (or (= call-op :tail-call) single-val?)
+      emitted
+      (put emitted :mv-just-values true))))
+
+(defun zc-call-site (s args tail call-tail)
+  (zc-call-site* s args tail call-tail false))
 
 (defun zc-signal (s args)
   (zc-check s (> (count args) 0) "condition name required: (signal <name> <payload>...)")
@@ -4965,8 +5023,11 @@
               ;; explicit closed :effects set is gated statically — the
               ;; callee needs a verifiable closed effect signature.
               (else (do (zd-check-call-effect located op x)
-                      (zc-call-site (put (zc-head located (get x 0)) :position position)
-                                    args tail call-tail)))))))
+                      (let ((folded (zc-try-fold located op args)))
+                        (if (not (nil? folded))
+                          folded
+                          (zc-call-site* (put (zc-head located (get x 0)) :position position)
+                                         args tail call-tail (zc-single-value-op? located op))))))))))
       ;; ADR-053: a dotted pair is data. In form position it is a typed
       ;; refusal — never a silently-folded constant.
       ((and (list-parts x) (not (nil? (get (list-parts x) 1))))

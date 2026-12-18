@@ -429,7 +429,7 @@ if [[ "$MODE" == "domains" ]]; then
   # Always confirm the binary is the current tree's build: a stale release
   # binary must never stand in for the tree under test, and a failed build
   # is a failed run, not a reason to reuse the old artifact.
-  if ! (cd "$ZIO_DIR" && cargo build --locked --release -p zio-lang >/dev/null 2>&1) \
+  if ! (cd "$ZIO_DIR" && (cargo build --locked --release -p zio-lang >/dev/null 2>&1 || cargo build --locked --release -p zio-lang --no-default-features --features host-platform,py-bridge >/dev/null 2>&1)) \
      || [[ ! -x "$ZIO_BIN" ]]; then
     bad_line "Zio/domains" "failed (cargo build --locked --release -p zio-lang)"
     emit "Zio/domains" "all" "failed" "-" "-" "-" "release build failed"

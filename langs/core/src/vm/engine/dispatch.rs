@@ -611,9 +611,6 @@ pub(super) fn run_loop_inner<'a>(
                         //   GlobalCall(op) ; op1 ; [MvSeal] ; op2 ; Call(2) ; [JumpFalse | MvSeal]
                         let bin_pat = match rem {
                             [op1, op2, Instruction::Call(2), ..] => Some((op1, op2, 3usize)),
-                            [op1, Instruction::MvSeal, op2, Instruction::Call(2), ..] => {
-                                Some((op1, op2, 4usize))
-                            }
                             _ => None,
                         };
                         if let Some((op1, op2, consumed)) = bin_pat {
@@ -671,9 +668,6 @@ pub(super) fn run_loop_inner<'a>(
                             && obs.has_depth_headroom()
                         {
                             let unary_pat = match rem {
-                                [op1, Instruction::MvSeal, Instruction::Call(1), ..] => {
-                                    Some((op1, 3usize))
-                                }
                                 [op1, Instruction::Call(1), ..] => Some((op1, 2usize)),
                                 _ => None,
                             };
