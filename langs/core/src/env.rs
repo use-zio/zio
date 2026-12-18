@@ -525,18 +525,6 @@ impl Env {
         }
     }
 
-    #[inline]
-    pub(crate) fn slot_native_kind(&self, site: u64) -> Option<crate::value::NativeKind> {
-        let slots = self.slot_values.borrow();
-        match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
-            Some(entry) if entry.site == site => match &entry.value {
-                Value::NativeFunction(nf) => Some(nf.kind()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// Borrow the cached slot value in place without cloning `Value` / `Gc`.
     #[inline]
     pub(crate) fn with_slot_value<R>(

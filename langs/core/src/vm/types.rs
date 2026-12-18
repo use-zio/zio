@@ -99,6 +99,12 @@ pub struct GlobalSlot {
     /// Unique, never-reused site identity, keying the value entry in the
     /// capturing env's direct-mapped store.
     pub(crate) site: u64,
+    /// Single-hop fast-path cache (`path.len() == 1 && root.is_none()`):
+    /// avoids `RefCell::borrow()` and `SlotEvidence::path` heap dereference on
+    /// hot global calls. `fast_env_id == 0` means cold or multi-hop.
+    pub(crate) fast_env_id: std::cell::Cell<u64>,
+    pub(crate) fast_env_gen: std::cell::Cell<u64>,
+    pub(crate) fast_native: std::cell::Cell<Option<crate::value::NativeKind>>,
     pub(crate) evidence: RefCell<Option<SlotEvidence>>,
 }
 
@@ -116,6 +122,9 @@ pub(crate) struct SlotEvidence {
     pub(crate) root: Option<(u64, u64)>,
     /// Engine-root chain generations visited after the captured lexical env.
     pub(crate) root_path: Vec<(u64, u64)>,
+    /// Cached `NativeKind` when the resolved binding is a `NativeFunction`,
+    /// avoiding `env.slot_values.borrow()` on multi-hop native fast paths.
+    pub(crate) native_kind: Option<crate::value::NativeKind>,
 }
 
 /// Identity source for global call-site slots; ids are never reused, so a
@@ -128,6 +137,9 @@ impl Clone for GlobalSlot {
             name: self.name.clone(),
             ns: self.ns,
             site: self.site,
+            fast_env_id: std::cell::Cell::new(self.fast_env_id.get()),
+            fast_env_gen: std::cell::Cell::new(self.fast_env_gen.get()),
+            fast_native: std::cell::Cell::new(self.fast_native.get()),
             evidence: RefCell::new(self.evidence.borrow().clone()),
         }
     }
@@ -151,6 +163,9 @@ impl GlobalSlot {
             name,
             ns,
             site: SLOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            fast_env_id: std::cell::Cell::new(0),
+            fast_env_gen: std::cell::Cell::new(0),
+            fast_native: std::cell::Cell::new(None),
             evidence: RefCell::new(None),
         }
     }
