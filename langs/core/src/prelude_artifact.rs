@@ -39,9 +39,13 @@ pub fn install(ctx: &EvalContext) -> Result<(), EvalError> {
         std::sync::OnceLock::new();
     let wire = CORE_WIRE
         .get_or_init(|| {
-            serde_json::from_str(crate::core_artifact_wire()).map_err(|error| {
+            crate::vm::wire_bin::decode_wire_bin(
+                crate::core_artifact_zbw1(),
+                &crate::vm::wire_bin::DecodeLimits::default(),
+            )
+            .map_err(|error| {
                 format!(
-                    "core prelude wire (assets/std/core.wire.json): {error}. Regenerate it from the                      embedded source: `cd langs/core/assets/std &&                      cargo run -p zio-lang -- compile core.zio -o core.wire.json`"
+                    "core prelude wire (assets/std/core.zbw1): {error}. Regenerate it from the                      embedded source: `cd langs/core/assets/std &&                      cargo run -p zio-lang -- compile core.zio -o core.wire.json`"
                 )
             })
         })
@@ -199,9 +203,11 @@ mod cold_start_probe {
 
         // (a) JSON decode + from_wire, then provenance, then (b) the run.
         let start = Instant::now();
-        let wire: crate::vm::WireModule = serde_json::from_str(crate::core_artifact_wire())
-            .map_err(|error| EvalError::custom(format!("wire: {error}")))
-            .expect("json decode");
+        let wire: crate::vm::WireModule = crate::vm::wire_bin::decode_wire_bin(
+            crate::core_artifact_zbw1(),
+            &crate::vm::wire_bin::DecodeLimits::default(),
+        )
+        .expect("zbw1 decode");
         let json_decode = start.elapsed();
         let start = Instant::now();
         let mut artifact = crate::vm::ModuleArtifact::from_wire(&wire).expect("from_wire");
