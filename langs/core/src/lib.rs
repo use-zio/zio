@@ -23,8 +23,6 @@ pub mod archive;
 #[cfg(all(feature = "archive", not(target_os = "espidf")))]
 pub mod archive_tar;
 pub mod barrier;
-#[cfg(feature = "json")]
-pub mod bindings;
 pub mod bootstrap;
 pub mod build;
 pub mod builtins;

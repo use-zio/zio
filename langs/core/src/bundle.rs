@@ -629,7 +629,7 @@ pub fn run_payload_bytes_with(
             }
             #[cfg(feature = "json")]
             {
-                let product = crate::image::zioge::open_zioge(
+                let graph = crate::image::runtime_zioge::open_zioge_graph(
                     bytes,
                     &crate::image::ImageLimits::default(),
                     "bundle image entry",
@@ -637,12 +637,11 @@ pub fn run_payload_bytes_with(
                 .map_err(|error| EvalError::custom(format!("bundle image entry: {error}")))?;
                 let roots = crate::image::restore::restore_image(
                     &ctx,
-                    &product.graph,
+                    &graph,
                     &crate::image::ImageLimits::default(),
                 )?;
                 for (index, root) in roots.iter().enumerate() {
-                    let key = product
-                        .graph
+                    let key = graph
                         .root_names
                         .get(index)
                         .cloned()

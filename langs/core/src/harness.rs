@@ -945,12 +945,12 @@ impl Session {
             }
         };
         let image = if bytes.starts_with(b"PK\x03\x04") {
-            match crate::image::zioge::open_zioge(
+            match crate::image::runtime_zioge::open_zioge_graph(
                 bytes,
                 &crate::image::ImageLimits::default(),
                 "image run",
             ) {
-                Ok(product) => product.graph,
+                Ok(graph) => graph,
                 Err(e) => return self.err_result(run_id, EvalError::load_error(e.to_string())),
             }
         } else {

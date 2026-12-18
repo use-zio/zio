@@ -10,11 +10,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
-use zio_core::bindings::{parse_bindings, validate_bindings};
+use zio_zioge::bindings::{parse_bindings, validate_bindings};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
 use zio_core::image::ImageLimits;
-use zio_core::image::zioge::{
+use zio_zioge::{
     ExternalEntry, ZData, open_zioge, parse_external, parse_zdata, save_zioge,
 };
 use zio_core::io::{BufferIoHost, IoHost};
@@ -102,7 +102,7 @@ fn resolve(
 }
 
 /// 单条绑定文档：id 必须对应契约条目 id（未声明的 binding id 被拒绝）。
-fn one_binding(id: &str, provider: &str, reference: &str) -> zio_core::bindings::Bindings {
+fn one_binding(id: &str, provider: &str, reference: &str) -> zio_zioge::bindings::Bindings {
     let mut document = String::from("{:schema 1 :bindings {\"");
     document.push_str(id);
     document.push_str("\" {:provider \"");
@@ -624,7 +624,7 @@ fn zioge_with_env_contract() -> Vec<ExternalEntry> {
         )
         .expect("entry"),
     ];
-    let spec = zio_core::image::zioge::SaveSpec {
+    let spec = zio_zioge::SaveSpec {
         external: external.clone(),
         ..Default::default()
     };

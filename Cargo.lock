@@ -2394,6 +2394,7 @@ dependencies = [
  "unicode-normalization",
  "wasm-bindgen",
  "web-sys",
+ "zio-zioge",
  "zip",
 ]
 
@@ -2419,6 +2420,7 @@ dependencies = [
  "webpki-roots 1.0.9",
  "zio-core",
  "zio-proc",
+ "zio-zioge",
 ]
 
 [[package]]
@@ -2443,6 +2445,7 @@ dependencies = [
  "zio-host",
  "zio-js",
  "zio-py",
+ "zio-zioge",
 ]
 
 [[package]]
@@ -2486,6 +2489,15 @@ dependencies = [
 name = "zio-wasi"
 version = "0.0.1"
 dependencies = [
+ "zio-core",
+]
+
+[[package]]
+name = "zio-zioge"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "unicode-normalization",
  "zio-core",
 ]
 

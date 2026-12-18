@@ -1,0 +1,13 @@
+[package]
+name = "zio-zioge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "zioge container packaging, manifest orchestration, legacy conversion, and deployment bindings (ADR-045/046)"
+
+[dependencies]
+zio-core = { workspace = true, features = ["archive", "json"] }
+serde_json = "1"
+unicode-normalization = "0.1"

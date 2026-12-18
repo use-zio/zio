@@ -1,0 +1,200 @@
+//! Minimal read-only runtime loader for `.zioge` containers (TASK-24).
+//!
+//! All packaging, manifest emission, legacy conversion, hook/external
+//! orchestration, and deployment bindings live in the standalone `zio-zioge`
+//! toolchain crate (`langs/zioge`). `zio-core` retains only this thin
+//! read-only opener so `bundle`, `experiment`, and `harness::Session::run_image`
+//! can validate and restore a `.zioge` snapshot graph without carrying the
+//! orchestration layer.
+
+use crate::archive::{ArchiveLimits, ArchiveReader};
+use crate::error::EvalError;
+use crate::reader;
+use crate::sexp::Sexp;
+
+use super::{ImageLimits, wire};
+
+const MANIFEST_NAME: &str = "manifest.zio";
+
+/// Minimal runtime compatibility rule (ADR-045): same major and minor are
+/// compatible; non-semver strings require exact match.
+pub fn runtime_compatible(image_runtime: &str) -> bool {
+    let current = env!("CARGO_PKG_VERSION");
+    if image_runtime == current {
+        return true;
+    }
+    let prefix = |version: &str| -> Option<(u32, u32)> {
+        let mut parts = version.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts.next()?.parse::<u32>().ok()?;
+        let _patch = parts.next()?;
+        Some((major, minor))
+    };
+    matches!((prefix(image_runtime), prefix(current)), (Some(a), Some(b)) if a == b)
+}
+
+/// Extract the minimal fields needed to verify and load a `.zioge` snapshot:
+/// `(runtime, snapshot_path, snapshot_sha256, contents[(path, size, sha256)])`.
+fn parse_minimal_manifest(
+    text: &str,
+    what: &str,
+) -> Result<(String, String, String, Vec<(String, u64, String)>), EvalError> {
+    let forms = reader::read_program(text)
+        .map_err(|e| EvalError::invalid_form(format!("{what}: malformed manifest: {e}")))?;
+    if forms.len() != 1 {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: manifest must be a single list form"
+        )));
+    }
+    let pairs: Vec<(&Sexp, &Sexp)> = match &forms[0] {
+        Sexp::Map(entries, _) => entries.iter().map(|(k, v)| (k, v)).collect(),
+        Sexp::List(items, _) if items.len() % 2 == 0 => (0..items.len())
+            .step_by(2)
+            .map(|i| (&items[i], &items[i + 1]))
+            .collect(),
+        _ => {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: manifest must be a map or key/value list"
+            )));
+        }
+    };
+    let mut runtime: Option<String> = None;
+    let mut snapshot_path: Option<String> = None;
+    let mut snapshot_sha: Option<String> = None;
+    let mut contents: Vec<(String, u64, String)> = Vec::new();
+
+    for pair in pairs {
+        let Sexp::Keyword(key, _) = pair.0 else {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: manifest keys must be keywords"
+            )));
+        };
+        match key.as_str() {
+            "runtime" => {
+                if let Sexp::String(s, _) = pair.1 {
+                    runtime = Some(s.clone());
+                }
+            }
+            "snapshot" => {
+                if let Sexp::Map(entries, _) = pair.1 {
+                    for (k, v) in entries {
+                        if let Sexp::Keyword(mk, _) = k {
+                            match (mk.as_str(), v) {
+                                ("path", Sexp::String(s, _)) => snapshot_path = Some(s.clone()),
+                                ("sha256", Sexp::String(s, _)) => snapshot_sha = Some(s.clone()),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            "contents" => {
+                if let Sexp::Vector(entries, _) = pair.1 {
+                    for entry in entries {
+                        if let Sexp::Map(fields, _) = entry {
+                            let mut path = None;
+                            let mut size = None;
+                            let mut sha = None;
+                            for (k, v) in fields {
+                                if let Sexp::Keyword(mk, _) = k {
+                                    match (mk.as_str(), v) {
+                                        ("path", Sexp::String(s, _)) => path = Some(s.clone()),
+                                        ("size", Sexp::Integer(n, _)) if *n >= 0 => {
+                                            size = Some(*n as u64)
+                                        }
+                                        ("sha256", Sexp::String(s, _)) => sha = Some(s.clone()),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if let (Some(p), Some(sz), Some(h)) = (path, size, sha) {
+                                contents.push((p, sz, h));
+                            } else {
+                                return Err(EvalError::invalid_form(format!(
+                                    "{what}: malformed :contents entry"
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let runtime =
+        runtime.ok_or_else(|| EvalError::invalid_form(format!("{what}: missing :runtime")))?;
+    let snapshot_path = snapshot_path
+        .ok_or_else(|| EvalError::invalid_form(format!("{what}: missing :snapshot :path")))?;
+    let snapshot_sha = snapshot_sha
+        .ok_or_else(|| EvalError::invalid_form(format!("{what}: missing :snapshot :sha256")))?;
+    Ok((runtime, snapshot_path, snapshot_sha, contents))
+}
+
+/// Open and verify a `.zioge` container at runtime, returning its validated
+/// logical snapshot graph (`wire::Image`).
+pub fn open_zioge_graph(
+    bytes: Vec<u8>,
+    limits: &ImageLimits,
+    what: &str,
+) -> Result<wire::Image, EvalError> {
+    let mut reader = ArchiveReader::open_with_limits(
+        bytes,
+        ArchiveLimits {
+            max_entry_bytes: limits.max_bytes as u64,
+            ..ArchiveLimits::default()
+        },
+        what,
+    )?;
+    let manifest_bytes = reader.read(MANIFEST_NAME, what)?;
+    let manifest_text = String::from_utf8(manifest_bytes)
+        .map_err(|_| EvalError::invalid_form(format!("{what}: manifest is not valid UTF-8")))?;
+    let (runtime, snapshot_path, snapshot_sha, contents) =
+        parse_minimal_manifest(&manifest_text, what)?;
+    if !runtime_compatible(&runtime) {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: runtime compatibility mismatch: image requires {runtime}, this is {}",
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
+    let mut found_snapshot = false;
+    for (path, size, sha256) in &contents {
+        let entry_bytes = reader.read(path, what)?;
+        if entry_bytes.len() as u64 != *size {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: entry {path:?} size {} does not match manifest {size}",
+                entry_bytes.len()
+            )));
+        }
+        let digest = crate::archive::sha256_hex(&entry_bytes);
+        if digest != *sha256 {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: entry {path:?} digest mismatch (manifest {sha256}, actual {digest})"
+            )));
+        }
+        if path == &snapshot_path {
+            if *sha256 != snapshot_sha {
+                return Err(EvalError::invalid_form(format!(
+                    "{what}: snapshot digest disagrees between :snapshot and :contents"
+                )));
+            }
+            found_snapshot = true;
+        }
+    }
+    if !found_snapshot {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: manifest contents do not list the snapshot {snapshot_path:?}"
+        )));
+    }
+    let snapshot_bytes = reader.read(&snapshot_path, what)?;
+    let graph: wire::Image = serde_json::from_slice(&snapshot_bytes)
+        .map_err(|error| EvalError::invalid_form(format!("{what}: malformed snapshot: {error}")))?;
+    graph.validate(limits)?;
+    if graph.header.runtime != runtime {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: graph runtime {:?} disagrees with manifest {:?}",
+            graph.header.runtime, runtime
+        )));
+    }
+    Ok(graph)
+}

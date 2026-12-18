@@ -85,6 +85,7 @@ archive = ["dep:zip", "dep:flate2", "dep:tar", "json"]
 wasm = ["wasm-bindgen", "js-sys", "web-sys", "json"]
 
 [dev-dependencies]
+zio-zioge = { path = "../zioge" }
 criterion = { version = "0.5", features = ["html_reports"] }
 
 [[test]]

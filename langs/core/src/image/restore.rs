@@ -37,7 +37,7 @@ pub fn restore_image(
     image.validate(limits)?;
     // Runtime compatibility (ADR-045 决定 5): same major.minor is
     // compatible; the legacy exact-equality gate is gone.
-    if !super::zioge::runtime_compatible(&image.header.runtime) {
+    if !super::runtime_zioge::runtime_compatible(&image.header.runtime) {
         return Err(EvalError::invalid_form(format!(
             "runtime compatibility mismatch: image was saved by {}, this is {}",
             image.header.runtime,

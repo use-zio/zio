@@ -1000,7 +1000,8 @@ fn run_app_image(
     argv: &[String],
     ctx: EvalContext,
 ) -> Result<Value, EvalError> {
-    use zio_core::image::{ImageLimits, restore, zioge};
+    use zio_core::image::{ImageLimits, restore};
+use zio_zioge as zioge;
     let bytes = std::fs::read(path)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", path.display())))?;
     let product = zioge::open_zioge(bytes, &ImageLimits::default(), "--app container")

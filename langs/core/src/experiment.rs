@@ -569,22 +569,21 @@ fn build_live(
                     path.display()
                 ))
             })?;
-            let product = crate::image::zioge::open_zioge(
+            let graph = crate::image::runtime_zioge::open_zioge_graph(
                 bytes,
                 &crate::image::ImageLimits::default(),
                 "experiment seed image",
             )?;
             let roots = crate::image::restore::restore_image(
                 &ctx,
-                &product.graph,
+                &graph,
                 &crate::image::ImageLimits::default(),
             )
             .map_err(|error| EvalError::load_error(error.to_string()))?;
             // 根按名绑定（root_names 缺失时 root-{i}，与 image run 同约定）；
             // restore 只装配环境，不执行入口——实验的第一步才是实验。
             for (index, value) in roots.iter().enumerate() {
-                let name = product
-                    .graph
+                let name = graph
                     .root_names
                     .get(index)
                     .cloned()

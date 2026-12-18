@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use zio_core::experiment::{ExperimentBudgets, ExperimentConfig, ExperimentSession};
-use zio_core::image::zioge::container_from_graph;
+use zio_zioge::container_from_graph;
 use zio_core::image::{ImageLimits, encode_graph};
 use zio_core::value::Value;
 use zio_core::{Capability, CapabilitySet};

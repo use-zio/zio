@@ -246,7 +246,7 @@ fn image_roundtrip_keeps_digits() {
     // The product rides the zioge container (ADR-045): the legacy text
     // keeps only the conversion boundary, so the fixture wraps the same
     // graph and runs the container.
-    let bytes = zio_core::image::zioge::container_from_graph(
+    let bytes = zio_zioge::container_from_graph(
         &image,
         &zio_core::image::ImageLimits::default(),
         "bigint fixture",

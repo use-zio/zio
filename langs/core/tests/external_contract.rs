@@ -6,10 +6,10 @@
 //!
 //! Declaration is not authorization: nothing here touches a provider.
 
-use zio_core::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
+use zio_zioge::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::image::ImageLimits;
-use zio_core::image::zioge::{
+use zio_zioge::{
     ExternalEntry, ExternalKind, SaveSpec, emit_manifest, open_zioge, parse_manifest, save_zioge,
 };
 use zio_core::value::Value;
@@ -61,7 +61,7 @@ fn parse_external_text(manifest: &str) -> Vec<ExternalEntry> {
 #[test]
 fn unknown_kind_is_a_named_rejection() {
     let text = contract_text(r#"{:id "x" :kind "filesystem" :required true}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     let message = format!("{error}");
     assert!(message.contains("unknown external kind"), "{message}");
     assert!(message.contains("\"filesystem\""), "{message}");
@@ -71,7 +71,7 @@ fn unknown_kind_is_a_named_rejection() {
 #[test]
 fn missing_id_and_non_bool_required_are_named_rejections() {
     let text = contract_text(r#"{:kind "env" :name "X"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     assert!(
         format!("{error}").contains("requires a non-empty string :id"),
         "{}",
@@ -79,7 +79,7 @@ fn missing_id_and_non_bool_required_are_named_rejections() {
     );
 
     let text = contract_text(r#"{:id "x" :kind "env" :required "yes"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     let message = format!("{error}");
     assert!(message.contains(":required must be a boolean"), "{message}");
     assert!(message.contains("\"x\""), "{message}");
@@ -88,7 +88,7 @@ fn missing_id_and_non_bool_required_are_named_rejections() {
 #[test]
 fn unknown_fields_are_rejected_with_id_and_kind() {
     let text = contract_text(r#"{:id "db" :kind "env" :name "X" :host "nope"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     let message = format!("{error}");
     assert!(message.contains("unknown field"), "{message}");
     assert!(message.contains(":host"), "{message}");
@@ -100,7 +100,7 @@ fn unknown_fields_are_rejected_with_id_and_kind() {
 fn field_shape_errors_are_typed_per_kind() {
     // archive :max-bytes must be an integer.
     let text = contract_text(r#"{:id "a" :kind "archive" :max-bytes "big"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     assert!(
         format!("{error}").contains(":max-bytes must be an integer"),
         "{}",
@@ -109,7 +109,7 @@ fn field_shape_errors_are_typed_per_kind() {
 
     // archive :formats must be a vector of strings.
     let text = contract_text(r#"{:id "a" :kind "archive" :formats "tar.gz"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     assert!(
         format!("{error}").contains(":formats must be a vector of strings"),
         "{}",
@@ -118,7 +118,7 @@ fn field_shape_errors_are_typed_per_kind() {
 
     // database :schema must be a keyword map.
     let text = contract_text(r#"{:id "d" :kind "database" :driver "sqlite" :schema "v1"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     assert!(
         format!("{error}").contains(":schema must be a keyword map"),
         "{}",
@@ -127,7 +127,7 @@ fn field_shape_errors_are_typed_per_kind() {
 
     // env :name must be a string.
     let text = contract_text(r#"{:id "e" :kind "env" :name 7}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     assert!(
         format!("{error}").contains(":name must be a string"),
         "{}",
@@ -136,7 +136,7 @@ fn field_shape_errors_are_typed_per_kind() {
 
     // interface and requirements are maps when present.
     let text = contract_text(r#"{:id "e" :kind "env" :interface "jdbc"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     assert!(
         format!("{error}").contains(":interface must be a keyword map"),
         "{}",
@@ -147,14 +147,14 @@ fn field_shape_errors_are_typed_per_kind() {
 #[test]
 fn duplicate_ids_and_bad_shapes_are_named_rejections() {
     let text = contract_text(r#"{:id "x" :kind "env" :name "A"} {:id "x" :kind "env" :name "B"}"#);
-    let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(&text, "m").unwrap_err();
     let message = format!("{error}");
     assert!(message.contains("duplicate"), "{message}");
     assert!(message.contains("\"x\""), "{message}");
 
     // :external itself must be a vector.
     let text = "{:schema 1 :format \"zioge\" :format-version 1 :kind \"env\" :runtime \"0.6.0\" :snapshot {:path \"snapshot/graph.json\" :sha256 \"ab\" :nodes 0} :contents [] :external {:id \"x\"}}";
-    let error = zio_core::image::zioge::parse_manifest(text, "m").unwrap_err();
+    let error = zio_zioge::parse_manifest(text, "m").unwrap_err();
     assert!(
         format!("{error}").contains(":external must be a vector"),
         "{}",
@@ -191,7 +191,7 @@ fn save_validates_the_external_entries_it_is_given() {
     let root = bootstrap::eval_source(&ctx, "r.zio", "[1]").unwrap();
 
     let valid = vec![
-        zio_core::image::zioge::parse_zdata(
+        zio_zioge::parse_zdata(
             r#"{:id "db-main" :kind "env" :name "LOGICAL_DB" :type "string"}"#,
             "spec",
         )
@@ -216,7 +216,7 @@ fn save_validates_the_external_entries_it_is_given() {
 
     // A malformed entry is rejected at save time, not silently carried.
     let invalid = vec![
-        zio_core::image::zioge::parse_zdata(
+        zio_zioge::parse_zdata(
             r#"{:id "db-main" :kind "env" :name "X" :password "hunter2"}"#,
             "spec",
         )
@@ -248,7 +248,7 @@ fn one_env_entry() -> Vec<ExternalEntry> {
         requirements: None,
         fields: [(
             "name".to_string(),
-            zio_core::image::zioge::ZData::Str("LOGICAL_DB".into()),
+            zio_zioge::ZData::Str("LOGICAL_DB".into()),
         )]
         .into_iter()
         .collect(),
@@ -394,15 +394,15 @@ fn public_key_entries_bind_through_the_public_key_provider_only() {
         fields: [
             (
                 "purpose".to_string(),
-                zio_core::image::zioge::ZData::Str("release verify".into()),
+                zio_zioge::ZData::Str("release verify".into()),
             ),
             (
                 "identity".to_string(),
-                zio_core::image::zioge::ZData::Str("ab".repeat(32)),
+                zio_zioge::ZData::Str("ab".repeat(32)),
             ),
             (
                 "algorithm".to_string(),
-                zio_core::image::zioge::ZData::Str("ed25519".into()),
+                zio_zioge::ZData::Str("ed25519".into()),
             ),
         ]
         .into_iter()
@@ -461,7 +461,7 @@ fn bindings_round_trip_and_reparse() {
         "b",
     )
     .expect("parse");
-    let emitted = zio_core::bindings::emit_bindings(&bindings);
+    let emitted = zio_zioge::bindings::emit_bindings(&bindings);
     let reparsed = parse_bindings(&emitted, "b2").expect("reparse");
     assert_eq!(reparsed, bindings, "bindings emit→parse is a fixed point");
 }

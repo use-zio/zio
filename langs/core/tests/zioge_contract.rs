@@ -10,7 +10,7 @@ use zio_core::context::EvalContext;
 use zio_core::image::ImageLimits;
 use zio_core::image::restore::restore_image;
 use zio_core::image::wire::Image;
-use zio_core::image::zioge::{
+use zio_zioge::{
     ImageKind, MANIFEST_NAME, SNAPSHOT_ENTRY, SaveSpec, convert_legacy, emit_manifest, open_zioge,
     parse_manifest, runtime_compatible, save_zioge,
 };
@@ -651,7 +651,7 @@ fn save_records_hooks_and_verifies_their_sources() {
     let source = b"(println \"prepare the world\")".to_vec();
     let digest = sha256_hex(&source);
     let mut save_spec = spec();
-    save_spec.hooks = vec![zio_core::image::zioge::HookEntry {
+    save_spec.hooks = vec![zio_zioge::HookEntry {
         path: "hooks/init.zio".to_string(),
         sha256: digest.clone(),
         order: 1,
@@ -672,7 +672,7 @@ fn save_records_hooks_and_verifies_their_sources() {
 
     // A hook whose declared digest does not match its source is refused.
     let mut bad = spec();
-    bad.hooks = vec![zio_core::image::zioge::HookEntry {
+    bad.hooks = vec![zio_zioge::HookEntry {
         path: "hooks/init.zio".to_string(),
         sha256: digest.replace('a', "b"),
         order: 1,
@@ -688,7 +688,7 @@ fn save_records_hooks_and_verifies_their_sources() {
 
     // A hook with no container entry carrying its source is refused.
     let mut missing = spec();
-    missing.hooks = vec![zio_core::image::zioge::HookEntry {
+    missing.hooks = vec![zio_zioge::HookEntry {
         path: "hooks/init.zio".to_string(),
         sha256: digest,
         order: 1,

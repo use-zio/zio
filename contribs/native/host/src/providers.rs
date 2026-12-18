@@ -28,10 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use zio_core::archive_tar::{GZIP_MAGIC, TarLimits, extract_tar_gz};
-use zio_core::bindings::Binding;
+use zio_zioge::bindings::Binding;
 use zio_core::error::EvalError;
 use zio_core::gc::Gc;
-use zio_core::image::zioge::{ExternalEntry, ExternalKind};
+use zio_zioge::{ExternalEntry, ExternalKind};
 use zio_core::io::IoHost;
 use zio_core::value::{ObjectCell, Value};
 use zio_core::vfs::{ExternalMount, normalize_vfs_path};
@@ -481,7 +481,7 @@ impl ExternalResolver {
         what: &str,
     ) -> Result<Resolved, EvalError> {
         let path = format!("{what}: external resource {:?}", entry.id);
-        if binding.provider != zio_core::bindings::Provider::Env {
+        if binding.provider != zio_zioge::bindings::Provider::Env {
             return Err(EvalError::custom(format!(
                 "{path}: binding provider {:?} does not serve env resources",
                 binding.provider.as_str()
@@ -574,7 +574,7 @@ impl ExternalResolver {
     ) -> Result<Resolved, EvalError> {
         let path = format!("{what}: external resource {:?}", entry.id);
         let plaintext = match binding.provider {
-            zio_core::bindings::Provider::Env => {
+            zio_zioge::bindings::Provider::Env => {
                 if !self.env_granted(&binding.reference) {
                     return Err(EvalError::custom(format!(
                         "capability-denied: {path}: environment {} is not granted",
@@ -597,7 +597,7 @@ impl ExternalResolver {
                     }
                 }
             }
-            zio_core::bindings::Provider::File => {
+            zio_zioge::bindings::Provider::File => {
                 let granted = self.granted_read_path(Path::new(&binding.reference), &path)?;
                 read_secret_file(&granted, &path)?
             }
@@ -635,7 +635,7 @@ impl ExternalResolver {
     ) -> Result<Resolved, EvalError> {
         const MAX_MATERIAL_BYTES: u64 = 1024 * 1024;
         let path = format!("{what}: external resource {:?}", entry.id);
-        if binding.provider != zio_core::bindings::Provider::PublicKey {
+        if binding.provider != zio_zioge::bindings::Provider::PublicKey {
             return Err(EvalError::custom(format!(
                 "invalid-input: {path}: binding provider {:?} does not serve public-key resources \
                  (allowed: \"public-key\", ref names a PEM/DER material file)",
@@ -760,7 +760,7 @@ impl ExternalResolver {
     ) -> Result<Resolved, EvalError> {
         let path = format!("{what}: external resource {:?}", entry.id);
         let id = &entry.id;
-        if binding.provider != zio_core::bindings::Provider::File {
+        if binding.provider != zio_zioge::bindings::Provider::File {
             return Err(EvalError::custom(format!(
                 "invalid-input: {path}: binding provider {:?} does not serve archive resources",
                 binding.provider.as_str()
