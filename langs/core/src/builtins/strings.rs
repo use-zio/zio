@@ -1,44 +1,11 @@
 //! String operation builtins.
 
-use im::Vector;
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
-
-/// (str-split separator string) → vector — split string on separator.
-pub fn str_split(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
-    }
-    let sep = match &args[0] {
-        Value::String(s) => s.clone(),
-        other => return Err(EvalError::type_error("string", format!("{other}"))),
-    };
-    let s = match &args[1] {
-        Value::String(s) => s.clone(),
-        other => return Err(EvalError::type_error("string", format!("{other}"))),
-    };
-    let parts: Vector<Value> = s
-        .split(&sep)
-        .map(|p| Value::String(p.to_string()))
-        .collect();
-    Ok(Value::Vector(Arc::new(parts)))
-}
-
-/// (str-trim string) → string — trim whitespace.
-pub fn str_trim(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 1 {
-        return Err(EvalError::wrong_arg_count(1, args.len()));
-    }
-    match &args[0] {
-        Value::String(s) => Ok(Value::String(s.trim().to_string())),
-        other => Err(EvalError::type_error("string", format!("{other}"))),
-    }
-}
 
 /// (str-contains? haystack needle) → boolean — substring check.
 pub fn str_contains(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -161,12 +128,6 @@ static STR_CAPITALIZE_META: NativeMetadata = NativeMetadata {
     category: "strings",
 };
 
-static STR_REPLACE_META: NativeMetadata = NativeMetadata {
-    params: &["s", "from", "to"],
-    rest: None,
-    doc: "(str-replace s from to) — return s with every occurrence of from replaced by to, scanning left to right without overlaps; an absent from returns s unchanged. The search string must not be empty — (str-replace \"a\" \"\" \"x\") is a typed rejection — while an empty to deletes occurrences. Example: (str-replace \"hello world\" \"o\" \"0\") => \"hell0 w0rld\". A non-string argument is a typed rejection.",
-    category: "strings",
-};
 
 static STR_INDEX_OF_META: NativeMetadata = NativeMetadata {
     params: &["s", "needle"],
@@ -209,29 +170,6 @@ static STRING_TO_CHAR_META: NativeMetadata = NativeMetadata {
 
   (string->char \"a\")
   ;; => #\\a",
-    category: "strings",
-};
-
-static STR_SPLIT_META: NativeMetadata = NativeMetadata {
-    params: &["sep", "s"],
-    rest: None,
-    doc: "(str-split sep s) — 用分隔符 sep 切分字符串 s，返回片段组成的向量。
-sep 与 s 都必须是字符串；sep 不会按正则解释，就是字面子串。
-相邻分隔符产生空片段。
-
-  (str-split \",\" \"a,b,c\")
-  ;; => [\"a\" \"b\" \"c\"]",
-    category: "strings",
-};
-
-static STR_TRIM_META: NativeMetadata = NativeMetadata {
-    params: &["s"],
-    rest: None,
-    doc: "(str-trim s) — 去掉字符串 s 首尾的空白字符，返回新字符串。
-参数必须是字符串。
-
-  (str-trim \"  hi  \")
-  ;; => \"hi\"",
     category: "strings",
 };
 
@@ -317,34 +255,6 @@ pub fn str_capitalize(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         }
         other => Err(EvalError::type_error("string", format!("{other}"))),
     }
-}
-
-/// (str-replace s from to) → string — replace every occurrence of from
-/// (left-to-right, non-overlapping). An empty from is a typed rejection
-/// rather than a silent insertion at every char boundary.
-pub fn str_replace(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 3 {
-        return Err(EvalError::wrong_arg_count(3, args.len()));
-    }
-    let s = match &args[0] {
-        Value::String(s) => s.clone(),
-        other => return Err(EvalError::type_error("string", format!("{other}"))),
-    };
-    let from = match &args[1] {
-        Value::String(s) => s.clone(),
-        other => return Err(EvalError::type_error("string", format!("{other}"))),
-    };
-    let to = match &args[2] {
-        Value::String(s) => s.clone(),
-        other => return Err(EvalError::type_error("string", format!("{other}"))),
-    };
-    if from.is_empty() {
-        return Err(EvalError::type_error(
-            "non-empty string (search)",
-            format!("{from:?}"),
-        ));
-    }
-    Ok(Value::String(s.replace(&from, &to)))
 }
 
 /// (str-index-of s needle) → integer — the char index of the first
@@ -441,18 +351,6 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
     env.set_fn(
-        "str-split".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("str-split", str_split).with_metadata(&STR_SPLIT_META),
-        )),
-    );
-    env.set_fn(
-        "str-trim".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("str-trim", str_trim).with_metadata(&STR_TRIM_META),
-        )),
-    );
-    env.set_fn(
         "str-contains?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-contains?", str_contains).with_metadata(&STR_CONTAINS_META),
@@ -495,12 +393,6 @@ pub fn register(env: &Gc<Env>) {
         "str-capitalize".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-capitalize", str_capitalize).with_metadata(&STR_CAPITALIZE_META),
-        )),
-    );
-    env.set_fn(
-        "str-replace".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("str-replace", str_replace).with_metadata(&STR_REPLACE_META),
         )),
     );
     env.set_fn(

@@ -601,21 +601,33 @@ fn a_barrier_refusal_leaves_no_dirty_values_register() {
     // invoke shapes: the plain one and the multiple-value one
     // (`multiple-value-call`, the ADR-073 re-entry channel). The
     // refusal happens before either can read or deliver the register.
+    let _ = session;
     for (name, program) in [
         (
             "mv-barrier-plain",
-            "(do (def k (make-cell nil)) (sort (fn (a b) (cell-set! k (call-cc (fn (c) c))) true) [2 1]) (defun f () (values 1 2)) (f) (call (cell-get k) :late))",
+            "(do (def k (make-cell nil)) (host-invoke (fn () (cell-set! k (call-cc (fn (c) c))) true)) (defun f () (values 1 2)) (f) (call (cell-get k) :late))",
         ),
         (
             "mv-barrier-mv",
-            "(do (def k (make-cell nil)) (sort (fn (a b) (cell-set! k (call-cc (fn (c) c))) true) [2 1]) (multiple-value-call (cell-get k) (values 8 9)))",
+            "(do (def k (make-cell nil)) (host-invoke (fn () (cell-set! k (call-cc (fn (c) c))) true)) (multiple-value-call (cell-get k) (values 8 9)))",
         ),
     ] {
-        let r = session.eval(name, program);
-        let error = r
-            .error
-            .as_ref()
-            .expect("the out-of-domain re-entry must be refused");
+        use std::sync::Arc;
+        use zio_core::value::NativeFn;
+        let ctx = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
+            .expect("bootstrap");
+        ctx.env.set_fn(
+            "host-invoke".into(),
+            zio_core::value::Value::NativeFunction(Arc::new(NativeFn::new(
+                "host-invoke",
+                |args, engine| {
+                    let closure = args.first().cloned().unwrap_or(zio_core::value::Value::Nil);
+                    zio_core::bytecode::call_value(closure, vec![], engine)
+                },
+            ))),
+        );
+        let error = zio_core::bytecode::run_source(&ctx, name, program)
+            .expect_err("the out-of-domain re-entry must be refused");
         assert!(
             format!("{error}").contains("continuation barrier"),
             "the refusal must be the barrier's: {error}"

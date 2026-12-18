@@ -180,3 +180,77 @@
                         (do (apply (get after i) args) (recur (- i 1)))))
                     result))))
     (call (core--method-chain around group args bind))))
+
+;; ── Cut 33: pure-Zio stable merge sort ───────────────────────────────
+;; Formerly a Rust native in builtins/collections.rs whose comparator
+;; callback crossed the ADR-043 S1 native-callback boundary. Expressing
+;; sort in Zio dispatches the comparator via in-frame `call`, so
+;; `perform`/`resume` inside the comparator traverse enclosing handlers.
+
+(defun core--sort-merge (left right cmp)
+  (let ((nl (count left))
+        (nr (count right)))
+    (loop ((i 0) (j 0) (acc []))
+      (if (< i nl)
+        (if (< j nr)
+          (let ((a (get left i))
+                (b (get right j)))
+            (if (call cmp b a)
+              (recur i (+ j 1) (vector-conj acc b))
+              (recur (+ i 1) j (vector-conj acc a))))
+          (recur (+ i 1) j (vector-conj acc (get left i))))
+        (if (< j nr)
+          (recur i (+ j 1) (vector-conj acc (get right j)))
+          acc)))))
+
+(defun core--sort-merge-sort (vec cmp)
+  (let ((n (count vec)))
+    (if (<= n 1)
+      vec
+      (let ((mid (quot n 2)))
+        (core--sort-merge
+          (core--sort-merge-sort (slice vec 0 mid) cmp)
+          (core--sort-merge-sort (slice vec mid n) cmp)
+          cmp)))))
+
+(defun core--sort-to-vec (coll)
+  (if (vector? coll)
+    coll
+    (if (or (list? coll) (set? coll))
+      (into [] coll)
+      (check-type coll (quote (Or Nil List Vector Set))))))
+
+(defun core--sort-check-default (vec)
+  (let ((n (count vec)))
+    (if (> n 0)
+      (let ((first-item (get vec 0)))
+        (loop ((i 0))
+          (if (< i n)
+            (do (%default-lt first-item (get vec i))
+                (recur (+ i 1)))
+            nil)))
+      nil)))
+
+;; (sort cmp coll) / (sort coll) — 返回排序后的新向量，排序稳定。
+;; 单参数形式用默认序（ADR-069）：数值按大小、字符串按码点、关键字按名，
+;; 三者各自内部全序；混合类型的集合默认 sort 是类型化错误。显式比较函数
+;; 永远可用。cmp 接收两个元素，返回 truthy 表示第一个元素应排在第二个之前；
+;; cmp 运行在调用方 VM 帧链中，支持尾调用与代数效应 perform/resume 穿透。
+;; 接受列表、向量与集合。
+;;
+;;   (sort [3 1 2])
+;;   ;; => [1 2 3]
+;;   (sort ["b" "a"])
+;;   ;; => ["a" "b"]
+(def core--sort-absent (quote core--sort-absent-sentinel))
+
+(defun sort (a &optional (b core--sort-absent))
+  (if (not (eq? b core--sort-absent))
+    (if (nil? b)
+      nil
+      (core--sort-merge-sort (core--sort-to-vec b) a))
+    (if (nil? a)
+      nil
+      (let ((vec (core--sort-to-vec a)))
+        (core--sort-check-default vec)
+        (core--sort-merge-sort vec (function %default-lt))))))

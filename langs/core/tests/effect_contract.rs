@@ -1853,13 +1853,56 @@ fn perform_inside_a_wind_after_hook_resumes_and_keeps_the_body_delivery() {
 /// documented boundary.
 #[test]
 fn perform_inside_a_native_callback_face_is_the_typed_s1_boundary() {
-    let error = vm_eval(
-        "sort-callback",
-        "(handle (sort (fn (a b) (perform 'cmp 1)) [3 1 2]) ('cmp (x) :never))",
+    use std::sync::Arc;
+    use zio_core::value::NativeFn;
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    ctx.env.set_fn(
+        "host-invoke".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host-invoke", |args, engine| {
+            let closure = args.first().cloned().unwrap_or(Value::Nil);
+            bytecode::call_value(closure, vec![], engine)
+        }))),
+    );
+    let error = bytecode::run_source(
+        &ctx,
+        "native-callback",
+        "(handle (host-invoke (fn () (perform 'cmp 1))) ('cmp (x) :never))",
     )
-    .unwrap_err();
+    .unwrap_err()
+    .to_string();
     assert!(
         error.contains("cannot reach its handle exit"),
         "a native callback's perform must be the typed S1 refusal: {error}"
     );
+}
+
+/// Cut 33: `sort` is pure Zio bytecode in `assets/std/hof.zio`, so its
+/// comparator runs inside the caller's VM frame chain. Both abortive
+/// `perform` and `perform`/`resume` inside the comparator penetrate the
+/// enclosing `handle` without hitting the ADR-043 S1 boundary.
+#[test]
+fn perform_inside_a_sort_comparator_traverses_the_outer_handle() {
+    // 1. Abortive perform inside sort comparator exits through outer handle.
+    let aborted = vm_value(
+        "(handle (sort (fn (a b) (perform 'abort-cmp (+ a b))) [3 1 2])
+           ('abort-cmp (sum) [:aborted sum]))",
+    );
+    assert!(
+        aborted.to_string().starts_with("[:aborted "),
+        "abortive perform in sort comparator must reach outer handle: {aborted}"
+    );
+
+    // 2. Resumable perform inside sort comparator lets the handler both
+    //    observe comparisons and supply the ordering verdict via resume.
+    let resumed = vm_value(
+        "(let ((cmp-count (make-cell 0)))
+           (let ((sorted
+                  (handle
+                    (sort (fn (a b) (perform 'cmp a b)) [4 1 3 2])
+                    ('cmp (a b)
+                      (cell-set! cmp-count (+ (cell-get cmp-count) 1))
+                      (resume (< a b))))))
+             [sorted (> (cell-get cmp-count) 0)]))",
+    );
+    assert_eq!(resumed.to_string(), "[[1 2 3 4] true]");
 }

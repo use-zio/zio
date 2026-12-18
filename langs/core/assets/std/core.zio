@@ -989,6 +989,61 @@
       (core--join-from (first parts) sep)
       (core--join-from parts sep))))
 
+;; ── Cut 33: pure-Zio string utilities (str-split / str-trim / str-replace) ──
+
+;; (str-split sep s) — 用分隔符 sep 切分字符串 s，返回片段组成的向量。
+;;
+;;   (str-split "," "a,b,c")
+;;   ;; => ["a" "b" "c"]
+(defun str-split (sep s)
+  (subs sep 0 0)
+  (subs s 0 0)
+  (let ((sep-len (count sep)))
+    (if (= sep-len 0)
+      (let ((n (count s)))
+        (loop ((i 0) (acc [""]))
+          (if (< i n)
+            (recur (+ i 1) (vector-conj acc (subs s i (+ i 1))))
+            (vector-conj acc ""))))
+      (loop ((cur s) (acc []))
+        (let ((idx (str-index-of cur sep)))
+          (if (< idx 0)
+            (vector-conj acc cur)
+            (recur (subs cur (+ idx sep-len))
+                   (vector-conj acc (subs cur 0 idx)))))))))
+
+(defun core--ws-char? (ch)
+  (or (= ch " ") (= ch "\t") (= ch "\n") (= ch "\r")
+      (= ch "\u{000b}") (= ch "\u{000c}") (= ch "\u{00a0}") (= ch "\u{3000}")))
+
+;; (str-trim s) — 去掉字符串 s 首尾的空白字符，返回新字符串。
+;;
+;;   (str-trim "  hi  ")
+;;   ;; => "hi"
+(defun str-trim (s)
+  (subs s 0 0)
+  (let ((n (count s)))
+    (let ((start (loop ((i 0))
+                   (if (and (< i n) (core--ws-char? (subs s i (+ i 1))))
+                     (recur (+ i 1))
+                     i))))
+      (if (= start n)
+        ""
+        (let ((end (loop ((j n))
+                     (if (and (> j start) (core--ws-char? (subs s (- j 1) j)))
+                       (recur (- j 1))
+                       j))))
+          (subs s start end))))))
+
+;; (str-replace s from to) — return s with every occurrence of from replaced by to, scanning left to right without overlaps; an absent from returns s unchanged. The search string must not be empty — (str-replace "a" "" "x") is a typed rejection — while an empty to deletes occurrences. Example: (str-replace "hello world" "o" "0") => "hell0 w0rld". A non-string argument is a typed rejection.
+(defun str-replace (s from to)
+  (subs s 0 0)
+  (subs from 0 0)
+  (subs to 0 0)
+  (if (= (count from) 0)
+    (error 'type-error "type error: expected non-empty string (search), got \"\"")
+    (str-join to (str-split from s))))
+
 ;; ── Mutable cells ─────────────────────────────────────────────
 ;; ADR-041. A cell is a first-class single-threaded value box: the
 ;; controlled mutable reference the SICP environment model and

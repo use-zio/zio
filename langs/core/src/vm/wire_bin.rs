@@ -1415,6 +1415,16 @@ mod tests {
         let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
             .expect("bootstrap context");
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        // Seed freshly-migrated pure-Zio stdlib definitions from source so
+        // compiling core.zio/hof.zio works even when a builtin just moved out of Rust.
+        for seed in ["core", "hof"] {
+            let seed_src = std::fs::read_to_string(
+                manifest_dir.join("assets/std").join(format!("{seed}.zio")),
+            )
+            .expect("read seed zio source");
+            crate::bootstrap::eval_source(&ctx, &format!("seed-{seed}.zio"), &seed_src)
+                .unwrap_or_else(|e| panic!("seed {seed}.zio: {e}"));
+        }
         for name in ["core", "hof"] {
             let src_path = manifest_dir.join("assets/std").join(format!("{name}.zio"));
             let src = std::fs::read_to_string(&src_path).expect("read zio source");

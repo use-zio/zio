@@ -1595,9 +1595,9 @@ mod tests {
             ]))
         );
 
-        // sort
+        // sort (pure Zio in assets/std/hof.zio, Cut 33)
         assert_eq!(
-            run("(sort (function <) [3 1 2])").unwrap(),
+            eval_in_context(&test_read("(sort (function <) [3 1 2])").unwrap(), &language_ctx()).unwrap(),
             Value::Vector(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
