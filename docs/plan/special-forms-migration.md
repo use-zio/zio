@@ -372,6 +372,10 @@ ADR-087 D7 最终降为普通内置函数时，AST 面的拒绝合同须在 S7 �
 
 ## 6. 需要 ADR／主代理裁决的开放项
 
+> **2026-12-18 拍板更新（详见 [`v0.1-convergence-and-release.md`](v0.1-convergence-and-release.md)）**：
+> - **O1 / O4（一步到位 61 → 19 + `deflayer` 裁决）**：`deflayer` / `with-layers` / `without-layers` 的**运行时机制**（`zos/layer.rs`、VM 动态帧槽、O(1) 分派缓存）留在 Layer 1 `zio-core`，**表面语法不进 18+1 核心特殊形式**，迁为 Prelude 宏 + 内部原语（`%define-layer`、`%with-layer-frame`）；`defassembly` / `zio--assembly-frame` 同理；`defun`（O1）以内部写槽原语支撑宏化。
+> - **O5（退役批次）**：`error!` / `signal-condition!` / `defpackage` 作为 Batch 1A（Cut 29–30）优先清零退役。
+
 - **O1 `defun` 的最终归类**：ADR-087 D7 明列 `defun`／`defn` 由宏实现；ADR-096
   S1 定 `defun` 为唯一具名函数主面。18 名单不含 `defun`。需要决定宏／展开目标
   （写函数槽的原语或保留特殊形式并修订 18 名单）。
