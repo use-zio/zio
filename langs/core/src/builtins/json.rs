@@ -1,4 +1,8 @@
-//! Strict, deterministic JSON conversion. Object keys normalize strings and keywords only.
+//! Strict, deterministic JSON conversion (optional `json` feature, transitional Rust glue).
+//!
+//! Pure-Zio RFC 8259 implementation lives in `libs/zio/json.zio` (verified for byte-for-byte
+//! parity in `langs/core/tests/pure_zio_libs_contract.rs`). Object keys normalize strings and
+//! keywords only.
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;

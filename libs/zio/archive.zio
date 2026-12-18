@@ -76,6 +76,17 @@
 (defun archive--check-segments (segs)
   (archive--check-segments-at segs 0 (length segs)))
 
+(defun archive--has-control-char-at? (s idx len)
+  (if (>= idx len)
+    false
+    (let ((code (char->integer (string->char (subs s idx (+ idx 1))))))
+      (if (or (< code 32) (= code 127))
+        true
+        (archive--has-control-char-at? s (+ idx 1) len)))))
+
+(defun archive--has-control-char? (s)
+  (archive--has-control-char-at? s 0 (length s)))
+
 (defun validate-entry-name (name)
   "按 ADR-045 规则校验归档条目路径：相对路径、'/' 分隔、无空段/点段、非保留前缀。"
   (cond
@@ -89,6 +100,8 @@
      (error! 'ArchiveArgument (str "archive entry must not end with '/': " name)))
     ((or (str-contains? name "\\") (str-contains? name ":"))
      (error! 'ArchiveArgument (str "archive entry contains forbidden separator: " name)))
+    ((archive--has-control-char? name)
+     (error! 'ArchiveArgument (str "archive entry contains control character: " name)))
     ((not (archive--check-segments (str-split "/" name)))
      (error! 'ArchiveArgument (str "archive entry contains empty or dot segment: " name)))
     ((or (= name "manifest.zio")

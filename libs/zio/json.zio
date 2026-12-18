@@ -24,9 +24,9 @@
   (subs *hex-digits* n (+ n 1)))
 
 (defun json--u4-hex (code)
-  (let ((d3 (mod (div code 4096) 16))
-        (d2 (mod (div code 256) 16))
-        (d1 (mod (div code 16) 16))
+  (let ((d3 (mod (quot code 4096) 16))
+        (d2 (mod (quot code 256) 16))
+        (d1 (mod (quot code 16) 16))
         (d0 (mod code 16)))
     (str "\\u" (json--hex-digit d3) (json--hex-digit d2)
                (json--hex-digit d1) (json--hex-digit d0))))
@@ -162,6 +162,7 @@
       ((= t :rational) (json--tagged "$rational" (str v)))
       ((= t :string)  (json--quote-string v))
       ((= t :keyword) (json--quote-string (name v)))
+      ((= t :symbol)  (json--quote-string (name v)))
       ((= t :vector)  (json--stringify-seq-loop v 0 (length v) ""))
       ((= t :list)
        (let ((vec (json--list->vec v (vector))))
@@ -308,13 +309,49 @@
                        (json--parse-array-loop s p3 len next-acc))))
                   (true (error! 'JsonParseError (str "expected ',' or ']' at position " p2))))))))))))
 
+(defun json--digits-only? (s idx len)
+  (if (>= idx len)
+    (> len 0)
+    (if (json--digit? (subs s idx (+ idx 1)))
+      (json--digits-only? s (+ idx 1) len)
+      false)))
+
+(defun json--signed-int-text? (s)
+  (let ((len (length s)))
+    (cond
+      ((= len 0) false)
+      ((= (subs s 0 1) "-") (json--digits-only? s 1 len))
+      (true (json--digits-only? s 0 len)))))
+
+(defun json--parse-rational-display (text)
+  (let ((parts (str-split "/" text)))
+    (if (not (= (length parts) 2))
+      nil
+      (let ((num-s (nth parts 0))
+            (den-s (nth parts 1)))
+        (if (and (json--signed-int-text? num-s)
+                 (json--digits-only? den-s 0 (length den-s)))
+          (let ((num (string->number num-s))
+                (den (string->number den-s)))
+            (if (and (not (nil? num)) (not (nil? den)) (> den 0))
+              (let ((r (/ num den)))
+                (if (and (= (type r) :rational) (= (str r) text))
+                  r
+                  nil))
+              nil))
+          nil)))))
+
 (defun json--decode-tagged-map (m)
   (if (= (count m) 1)
     (let ((kw (get m "$keyword" nil))
-          (sym (get m "$symbol" nil)))
+          (sym (get m "$symbol" nil))
+          (rat (get m "$rational" nil)))
       (cond
         ((and (not (nil? kw)) (= (type kw) :string)) (keyword kw))
         ((and (not (nil? sym)) (= (type sym) :string)) (symbol sym))
+        ((and (not (nil? rat)) (= (type rat) :string))
+         (let ((parsed (json--parse-rational-display rat)))
+           (if (nil? parsed) m parsed)))
         (true m)))
     m))
 
@@ -372,7 +409,7 @@
           (true (error! 'JsonParseError (str "unexpected character '" ch "' at position " p))))))))
 
 (defun json-parse (s)
-  "将 RFC 8259 JSON 字符串解析为 Zio 值（数组为 vector，对象为 map，自动还原 $keyword/$symbol 标签）。"
+  "将 RFC 8259 JSON 字符串解析为 Zio 值（数组为 vector，对象为 map，自动还原 $keyword/$symbol/$rational 标签）。"
   (if (not (= (type s) :string))
     (error! 'JsonParseError "json-parse requires a string")
     (let ((len (length s)))
