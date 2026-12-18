@@ -7,6 +7,7 @@
 | 文档 | 职责 |
 | --- | --- |
 | [路线图](roadmap.md) | [0.0.1 到 0.1.0 的任务和退出证据](roadmap.md#31-从-001-到-010)、[1.0 稳定目标](roadmap.md#32-从-010-到-10)、独立自举和架构提议 |
+| [v0.1.0 收敛与预发布作战计划](v0.1-convergence-and-release.md) | 特殊形式 61→19（含 `deflayer` 裁决）、Rust 内建迁 Zio、Prelude/官方电池库（含 `zio/http`）与 FFI 范例、预发布演练分步 Cut 路线 |
 | [当前里程碑](current.md) | M1 工作包台账、IO/FFI 可用性门、ADR-094 采纳承诺、冲突提案、风险登记、历史证据 |
 | [任务板](../../backlog/) | Backlog.md CLI 管理的可执行任务清单；用 `backlog task list --plain` 或 `backlog board` 查看，任务 Markdown 不手工编辑 |
 
