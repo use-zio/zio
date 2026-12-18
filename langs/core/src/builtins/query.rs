@@ -299,11 +299,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(unwind-protect body cleanup...) — body 以任何方向退出（正常返回、条件传播、restart 转移）都运行 cleanup 形式；cleanup 失败在原退出原因之后报告，不替换它。",
     },
     SpecialFormInfo {
-        name: "condition?",
-        signature: "x",
-        doc: "(condition? x) — 求值 x，是条件值时为 true（contract §2）。",
-    },
-    SpecialFormInfo {
         name: "signal-condition!",
         signature: "name payload...",
         doc: "(signal-condition! name payload...) — 以符号 name 与 payload 值发出条件；处理链在信号点按最内先匹配，未被处理则以未捕获条件报告。",

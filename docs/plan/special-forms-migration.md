@@ -300,8 +300,14 @@ ADR-087 D7 最终降为普通内置函数时，AST 面的拒绝合同须在 S7 �
   帮助表原有 8 个机制面行（`documentation`、`set-documentation`、
   `update-class`、`deflayer`、`with-layers`、`without-layers`、`defassembly`、
   `zio--assembly-frame`）保持。
+- S3 首个切片（2026-12-18，Cut 26）：`condition?` 由特殊形式收敛为普通内置谓词
+  （`builtins/predicates.rs::is_condition`），同步移除 `special/mod.rs`、
+  `builtins/query.rs::SPECIAL_FORMS`、`compiler.zio::zc-special-ops`、
+  `evaluator.zio::zi-e-special` 与 `core_special_forms_contract.rs::DISPATCH_ARMS`
+  条目（62 → 61），保留 `Instruction::ConditionQ` 线格式向后兼容，并补齐
+  `condition_q_promoted_to_builtin_agrees_across_faces` 等价合同。
 
-**尚未开始（全部为计划）**：S1–S8 的迁移与 62 → 18 的收敛本身。数量本身不是
+**进行中**：61 → 18（S1–S8 其余项）。数量本身不是
 首版硬门（ADR-087 D7，current.md C2），但每一步迁移都必须先有等价合同，不得以
 收敛为名引入新语义。
 

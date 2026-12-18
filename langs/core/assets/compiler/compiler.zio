@@ -1611,9 +1611,6 @@
 (defun zc-find-restart (s args)
   (zc-check s (= (count args) 1) "find-restart requires one argument")
   (zc-emit (put (zc-expr s (get args 0) false) :position (get s :position)) [:find-restart]))
-(defun zc-condition-q (s args)
-  (zc-check s (= (count args) 1) "condition? requires one argument")
-  (zc-emit (zc-expr s (get args 0) false) [:condition?]))
 
 (defun zc-with-handlers (s args tail)
   (zc-check s (> (count args) 0) "with-handlers requires clauses and a body")
@@ -4374,7 +4371,7 @@
     function true set! true let true let* true loop true recur true
     and true or true cond true defmacro true try true
     with-handlers true restart-case true unwind-protect true
-    invoke-restart true find-restart true condition? true call-cc true
+    invoke-restart true find-restart true call-cc true
     dynamic-wind true handle true handler true perform true
     zio--body-end true zio--effect-install true zio--clause-resume true
     ;; ADR-088 §1.1: the state markers are compiler-reserved — a user
@@ -4701,8 +4698,7 @@
               ((= op 'unwind-protect) (zc-unwind-protect located args tail))
               ((= op 'invoke-restart) (zc-invoke-restart located args))
               ((= op 'find-restart) (zc-find-restart located args))
-              ((= op 'condition?) (zc-condition-q located args))
-              ((= op 'call-cc) (zc-call-cc located args tail))
+                        ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
               ((= op '%with-extent) (zc-with-extent located args tail))
               ((= op 'handle) (zc-handle located args tail))
