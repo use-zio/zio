@@ -90,6 +90,26 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
         "%call-next-method" => {
             |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
         }
+        "%update-class" => {
+            |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
+        }
+        "%define-layer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
+        "%with-layer-frame" => {
+            |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
+        }
+        "%without-layer-frame" => |args, doc, env, tail, engine| {
+            layer_forms::do_without_layers(args, doc, env, tail, engine)
+        },
+        "%define-assembly" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "defassembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "zio--assembly-frame" | "%with-assembly-frame" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
         _ => return None,
     })
 }
@@ -158,47 +178,17 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
         // ADR-068: the transactional redefinition — the diff against the
         // committed revision decides whether the transaction may commit.
-        "update-class" => {
-            |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
-        }
         // ADR-089 决定 2（轨道 B）：the dynamic Layer surface.
-        "deflayer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
-        "with-layers" => {
-            |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
-        }
-        "without-layers" => |args, doc, env, tail, engine| {
-            layer_forms::do_without_layers(args, doc, env, tail, engine)
-        },
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects
         // them with a typed error instead of a second semantic surface.
-        "call-cc" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
-        "dynamic-wind" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         // ADR-088 §5.1: `%with-extent` is the VM's extent primitive (the
         // compiler lowers it to [:with-extent …] + [:end-dynamic-wind]);
         // the AST evaluator rejects it under the same rule as
         // call-cc/dynamic-wind instead of faking a second surface.
-        "%with-extent" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "%with-extent requires the instruction VM (ADR-088 §5.1); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         // perform / handle are VM-only control forms (ADR-043 S1, same
         // rule as call-cc/dynamic-wind): delimited continuations are
         // frame-machine mechanism, not a second AST semantic surface.
-        "perform" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         "handle" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
@@ -212,16 +202,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // ADR-089 §2.3: the Assembly surface is a compile-face unit —
         // the syntax lane only exists while the body compiles, so the
         // AST evaluator refuses both heads under the stage-0 rule.
-        "defassembly" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "defassembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
-        "zio--assembly-frame" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         _ => return None,
     })
 }

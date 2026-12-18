@@ -2038,7 +2038,7 @@
     ((= op "module") (zi-e-module s args))
     ((= op "export") (zi-e-export s args))
     ((= op "require") (zi-e-require s args))
-    ((= op "update-class")
+    ((= op "%update-class")
       ;; ADR-068: the migration map is code, so it is evaluated before
       ;; the transaction runs.
       (zi-e-check s (> (count args) 3) "update-class requires name, supers, slots and migrations")

@@ -4369,8 +4369,8 @@
     def true %defun true
     %defparameter true %defconstant true %defvar true flet true labels true
     function true set! true let true loop true recur true
-    defmacro true call-cc true
-    dynamic-wind true handle true handler true perform true
+    defmacro true
+    handle true handler true
     zio--body-end true zio--effect-install true zio--clause-resume true
     ;; ADR-088 §1.1: the state markers are compiler-reserved — a user
     ;; macro must not capture the state bind or the per-install state
@@ -4378,9 +4378,9 @@
     zio--state-bind true zio--state true zio--else true
     module true require true export true
     %defgeneric true %defclass true %defmethod true
-    update-class true %call-next-method true defsyntax true
+    %update-class true %call-next-method true defsyntax true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
-    deflayer true with-layers true without-layers true
+    %define-layer true %with-layer-frame true %without-layer-frame true
     ;; ADR-089/090: the with-syntax frame head and the raw-block head
     ;; are compiler-reserved — no user macro may shadow either.
     zio--syntax-frame true %raw-block true
@@ -4389,7 +4389,7 @@
     %try true %with-handlers true %restart-case true %unwind-protect true
     ;; ADR-089 §2.3: the Assembly heads are compiler-reserved — no
     ;; user macro may shadow either.
-    defassembly true zio--assembly-frame true})
+    %define-assembly true %with-assembly-frame true zio--assembly-frame true})
 ;; The head of a call is a SYMBOL; the table's keys are symbols too.
 ;; `get` compares values exactly, so a symbol key never answers for a
 ;; string head — the lookup must ask with the same kind of value, or
@@ -4922,12 +4922,12 @@
                   "reexport declarations belong in the module header, not in the module body (ADR-098)"))
               ((= op '%defgeneric) (zc-defgeneric located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric")) raw expanded) args))
               ((= op '%defclass) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) (zc-tail (get raw :children) 1) args))) (zc-class located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) raw expanded) raw-args)))
-              ((= op 'update-class) (zc-update-class located args))
+              ((= op '%update-class) (zc-update-class located args))
               ((= op '%defmethod) (zc-method located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod")) raw expanded) args))
-              ((= op 'deflayer) (zc-deflayer located expanded args))
-              ((= op 'with-layers) (zc-with-layers located args tail))
-              ((= op 'without-layers) (zc-without-layers located args tail))
-              ((= op 'defassembly) (zc-defassembly located expanded args))
+              ((= op '%define-layer) (zc-deflayer located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "deflayer")) raw expanded) args))
+              ((= op '%with-layer-frame) (zc-with-layers located args tail))
+              ((= op '%without-layer-frame) (zc-without-layers located args tail))
+              ((= op '%define-assembly) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) (zc-tail (get raw :children) 1) args))) (zc-defassembly located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) raw expanded) raw-args)))
               ((= op '%call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
               ;; The call instruction's debug position is the CALL FORM,
               ;; not the head token: zc-head's own zc-expr leaves the head

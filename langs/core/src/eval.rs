@@ -1161,7 +1161,7 @@ pub fn apply(
                     // refusal there. S6b (map/reduce 迁 core.zio 字节码)
                     // lifts the map/reduce instance of this boundary.
                     return Err(EvalError::invalid_form(
-                        "perform cannot reach its handle exit from a wind thunk or native callback (ADR-043 S1 boundary)",
+                        "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
                     ));
                 }
                 Err(error) => return Err(error),

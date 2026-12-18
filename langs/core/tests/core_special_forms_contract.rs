@@ -94,18 +94,8 @@ const DISPATCH_ARMS: &[&str] = &[
     "module",
     "require",
     "export",
-    "update-class",
-    "deflayer",
-    "with-layers",
-    "without-layers",
-    "call-cc",
-    "dynamic-wind",
-    "%with-extent",
-    "perform",
     "handle",
     "handler",
-    "defassembly",
-    "zio--assembly-frame",
 ];
 
 /// Registered arms parsed from `special_form_handler` itself, so a new
@@ -225,16 +215,10 @@ fn the_help_table_gap_list_is_empty() {
         "help-table gaps reopened: {:?}",
         HELP_TABLE_WHITELIST
     );
-    for name in [
-        "update-class",
-        "deflayer",
-        "with-layers",
-        "without-layers",
-        "defassembly",
-        "zio--assembly-frame",
-    ] {
+    assert_eq!(DISPATCH_ARMS.len(), 19, "special_form_handler locked at 19 reserved heads");
+    for name in ADOPTED_RESERVED {
         assert!(
-            SPECIAL_FORMS.iter().any(|info| info.name == name),
+            SPECIAL_FORMS.iter().any(|info| info.name == *name),
             "{name:?} must carry a help row"
         );
     }
@@ -407,7 +391,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
 #[test]
 fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     let names = registry_arm_names();
-    assert_eq!(names.len(), 29, "Cut 31 should leave 29 special form arms");
+    assert_eq!(names.len(), 19, "Cut 32 should leave 19 special form arms");
     for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
         assert!(
             !names.contains(&retired),

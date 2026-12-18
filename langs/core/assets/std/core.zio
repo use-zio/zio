@@ -173,6 +173,28 @@
 (defmacro call-next-method [& forms]
   (cons '%call-next-method forms))
 
+;; ── Layer, Update-Class & Assembly Macros (Cut 32: S8) ────────
+
+;; (deflayer name supers...) — define a dynamic COP layer.
+(defmacro deflayer [& forms]
+  (cons '%define-layer forms))
+
+;; (with-layers (layers...) body...) — activate COP layers for dynamic extent.
+(defmacro with-layers [& forms]
+  (cons '%with-layer-frame forms))
+
+;; (without-layers (layers...) body...) — mask COP layers for dynamic extent.
+(defmacro without-layers [& forms]
+  (cons '%without-layer-frame forms))
+
+;; (update-class name supers slots migrations) — atomically evolve a ZOS class.
+(defmacro update-class [& forms]
+  (cons '%update-class forms))
+
+;; (defassembly name clauses...) — define a first-class language assembly.
+(defmacro defassembly [& forms]
+  (cons '%define-assembly forms))
+
 ;; ── Basic Combinators ─────────────────────────────────────────
 
 ;; (identity x) — returns x unchanged.

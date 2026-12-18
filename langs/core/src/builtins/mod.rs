@@ -193,6 +193,30 @@ message 可省略（默认 \"error\"），只使用第一个参数并按显示�
         engine.find_restart(&name)
     }
     env.set_fn(
+        "call-cc".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("call-cc", |_, _| {
+            Err(EvalError::invalid_form(
+                "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        }))),
+    );
+    env.set_fn(
+        "dynamic-wind".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("dynamic-wind", |_, _| {
+            Err(EvalError::invalid_form(
+                "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        }))),
+    );
+    env.set_fn(
+        "%with-extent".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("%with-extent", |_, _| {
+            Err(EvalError::invalid_form(
+                "%with-extent requires the instruction VM (ADR-088 §5.1); the AST evaluator is stage-0 mechanism only",
+            ))
+        }))),
+    );
+    env.set_fn(
         "find-restart".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("find-restart", find_restart_fn).with_metadata(&FIND_RESTART_META),

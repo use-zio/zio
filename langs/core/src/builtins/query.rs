@@ -129,46 +129,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(export names...) — 只在模块头声明导出面（ADR-098），默认私有，只导出自有绑定；也接受列表/向量形状 (export [a b])。",
     },
     SpecialFormInfo {
-        name: "update-class",
-        signature: "name supers slots migrations",
-        doc: "(update-class name supers slots migrations) — ADR-068 事务式类重定义：supers 是父类名列表、slots 是槽定义列表、migrations 是「槽名 → 迁移函数」的映射（迁移函数形如 (fn (old) new-value)，old 是旧实例的槽位 keyword Map）；与已提交版本求差后，不兼容变更缺迁移函数即事务拒绝、旧版本原样生效，提交原子切换版本指针；既有实例在首次触达时惰性迁移，在途调用按解析时的版本钉帧。",
-    },
-    SpecialFormInfo {
-        name: "deflayer",
-        signature: "name superlayers?",
-        doc: "(deflayer name superlayers?) — ADR-089 决定 2 轨道 B 动态 Layer 面：声明一等层并绑定到值命名空间（层按名引用，不可调用）；superlayers 是父层名列表，在声明时解析；同名重定义铸出新的层身份——方法挂在身份上，从不挂在名字上。",
-    },
-    SpecialFormInfo {
-        name: "with-layers",
-        signature: "layers body...",
-        doc: "(with-layers layers body...) — ADR-089 决定 2 轨道 B：在 body 的动态范围内激活 layers（层列表按源序求值，每个元素必须是层值；后列优先，等价于嵌套）；离开该形式（含错误传播与 restart 转移）时层帧全部弹出。",
-    },
-    SpecialFormInfo {
-        name: "without-layers",
-        signature: "layers body...",
-        doc: "(without-layers layers body...) — ADR-089 决定 2 轨道 B：在 body 的动态范围内把 layers 从继承链中屏蔽（等价的 (without-layers :all body...) 屏蔽一切外链继承层，内部新激活的层仍叠在清空后的基座上）；离开该形式时屏蔽帧还原。",
-    },
-    SpecialFormInfo {
-        name: "call-cc",
-        signature: "f",
-        doc: "(call-cc f) — 捕获当前续延并调用 f（WP-06，ADR-021）；仅指令 VM 支持，AST 求值器是 stage-0 机制，遇到它给出类型化错误。",
-    },
-    SpecialFormInfo {
-        name: "dynamic-wind",
-        signature: "before thunk after",
-        doc: "(dynamic-wind before thunk after) — 进入 thunk 前调用 before，以任何方式退出后调用 after；逃逸展开与续延重入都按 extent 处理（WP-06）。仅指令 VM 支持，AST 求值器拒绝。",
-    },
-    SpecialFormInfo {
-        name: "%with-extent",
-        signature: "options body...",
-        doc: "(%with-extent {:cleanup :once|:each-exit :reentry :allow|:deny :before f :after f} body...) — VM extent 原语（ADR-088 §5.1，ADR-091 §2.3）：选项表为字面 map，:before/:after 是运行期函数；:once 的退出钩子按共享释放令牌至多一次，:deny 在释放后拒绝续体重入（continuation-reentered-released-resource），:each-exit×:deny 在安装前被拒（invalid-extent-option-combination）。仅指令 VM 支持，AST 求值器拒绝。",
-    },
-    SpecialFormInfo {
-        name: "perform",
-        signature: "op args...",
-        doc: "(perform op args...) — 执行受控效果 op，由最近的 handle 作用域处理（ADR-043 S1）；仅指令 VM 支持，AST 求值器拒绝。",
-    },
-    SpecialFormInfo {
         name: "handle",
         signature: "body clauses...",
         doc: "(handle body clauses...) — 效果处理作用域（ADR-043 S1）：clauses 把 op 符号映射到子句闭包，闭包收到模式参数与 resume 续延；perform 捕获的受限续延到此边界为止。支持 ADR-088 §1 新子句形 (op-expr params body...) 与 &result/&else 元子句（&else 至多一次，未命中操作兜底并收到 (op args) 两项）。仅指令 VM 支持，AST 求值器拒绝。",
@@ -177,16 +137,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "handler",
         signature: "clauses...",
         doc: "(handler clause...) — 构造一等处理器值（ADR-088 §1）：构造时依书写序在构造点词法环境求值各 op-expr 一次，记录子句闭包；结果为单 thunk 闭包，(with-handler h thunk) 或 (call h thunk) 安装并调用，可复用。子句形如 (op-expr params body...)，局部函数槽 resume 恢复，#'resume 取一等续体句柄；&result/&else 元子句与 (handle ...) 共用同一子句面与分派语义。仅指令 VM 支持，AST 求值器拒绝。",
-    },
-    SpecialFormInfo {
-        name: "defassembly",
-        signature: "name clauses...",
-        doc: "(defassembly name clauses...) — ADR-089 §2.3 装配单元声明（编译面机制面，不是一般用户特性）：name 是符号，clauses 是 (:syntax …)／(:tags …)／(:layers …)／(:handlers …) 子句，每个子句至多一次；tag 处理器在定义单元捕获、层与一等 handler 在定义作用域求值一次，离开装配体即还原。声明单元是带身份的不可伪造对象。",
-    },
-    SpecialFormInfo {
-        name: "zio--assembly-frame",
-        signature: "assemblies body...",
-        doc: "(zio--assembly-frame assemblies body...) — ADR-089 §2.3 内部帧头（编译面机制面）：由 stdlib with-assembly 宏展开生成，程序不直接书写；它在同一词法与动态作用域内按序装入 assemblies 的各条轨道（tag 展开、动态层、一等 handler），离开即卸载并还原词法语法。仅指令 VM 支持，AST 求值器拒绝。",
     },
 ];
 
