@@ -78,9 +78,6 @@ fn vm_eval(name: &str, src: &str) -> Result<Value, String> {
 /// help entry (or dropped without removing its help row).
 const DISPATCH_ARMS: &[&str] = &[
     "quote",
-    "quasiquote",
-    "unquote",
-    "unquote-splicing",
     "set!",
     "def",
     "defun",
@@ -90,25 +87,14 @@ const DISPATCH_ARMS: &[&str] = &[
     "defparameter",
     "defconstant",
     "function",
-    "documentation",
-    "set-documentation",
     "if",
     "do",
     "fn",
-    "values",
-    "multiple-value-bind",
-    "multiple-value-list",
-    "nth-value",
-    "multiple-value-call",
     "let",
-    "let*",
     "loop",
     "recur",
     "defmacro",
     "defsyntax",
-    "and",
-    "or",
-    "cond",
     "module",
     "require",
     "export",
@@ -120,12 +106,6 @@ const DISPATCH_ARMS: &[&str] = &[
     "with-layers",
     "without-layers",
     "call-next-method",
-    "try",
-    "with-handlers",
-    "restart-case",
-    "invoke-restart",
-    "find-restart",
-    "unwind-protect",
     "call-cc",
     "dynamic-wind",
     "%with-extent",
@@ -254,8 +234,6 @@ fn the_help_table_gap_list_is_empty() {
         HELP_TABLE_WHITELIST
     );
     for name in [
-        "documentation",
-        "set-documentation",
         "update-class",
         "deflayer",
         "with-layers",
@@ -437,7 +415,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
 #[test]
 fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     let names = registry_arm_names();
-    assert_eq!(names.len(), 57, "Cut 29 should leave 57 special form arms");
+    assert_eq!(names.len(), 37, "Cut 30 should leave 37 special form arms");
     for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
         assert!(
             !names.contains(&retired),

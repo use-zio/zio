@@ -819,7 +819,7 @@ fn eval_list(
         }
     }
     let needs_forms = match first {
-        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name) || name == "reexport",
+        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name) || crate::special::internal_primitive_handler(name).is_some() || name == "reexport",
         _ => false,
     };
     if needs_forms {
@@ -1188,7 +1188,9 @@ mod tests {
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
-        EvalContext::new(env)
+        let ctx = EvalContext::new(env);
+        crate::prelude_artifact::install(&ctx).expect("install prelude");
+        ctx
     }
 
     /// A full language context: the real `bootstrap::language_context`

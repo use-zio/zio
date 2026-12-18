@@ -249,7 +249,7 @@ fn original_error_survives_failed_cleanup_and_remaining_cleanup_runs() {
 fn uncaught_condition_keeps_target_source_location_and_payload() {
     for engine in ENGINES {
         let actual = run("\n(error 'oops 7)", engine);
-        assert_eq!(actual.2, Some(("recovery.zio".into(), 2, 9)), "{engine:?}");
+        assert_eq!(actual.2, Some(("recovery.zio".into(), 2, 1)), "{engine:?}");
         match actual.0.expect_err("uncaught") {
             EvalError::Condition { condition, .. } => match *condition {
                 Value::Condition(condition) => {

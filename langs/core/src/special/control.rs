@@ -60,6 +60,7 @@ pub fn do_do(
 
 // ── and / or (short-circuit) ────────────────────────────────────
 
+#[allow(dead_code)]
 pub fn do_and(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -85,6 +86,7 @@ pub fn do_and(
     Ok(TailResult::Value(Value::Boolean(true)))
 }
 
+#[allow(dead_code)]
 pub fn do_or(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -110,6 +112,7 @@ pub fn do_or(
 
 // ── cond ─────────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 pub fn do_cond(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -157,7 +160,9 @@ mod tests {
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
-        EvalContext::new(env)
+        let ctx = EvalContext::new(env);
+        crate::prelude_artifact::install(&ctx).expect("install prelude");
+        ctx
     }
 
     fn parse(s: &str) -> Sexp {

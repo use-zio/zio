@@ -321,7 +321,7 @@ fn special_form_function_read_is_a_guided_rejection() {
     // dispatches by name and never sits in a slot, so the read is a
     // rejection — but the message teaches the introspection path
     // (`(help 'defun)` / `(doc 'defun)`) instead of a bare WP-07 miss.
-    for name in ["defun", "values"] {
+    for name in ["defun", "if"] {
         for (face, result) in [
             (
                 "bootstrap",

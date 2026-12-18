@@ -43,6 +43,41 @@ impl TailResult {
 
 /// Dispatch to the appropriate special form handler.
 /// Returns `None` if `name` is not a special form.
+/// Internal compiler/prelude primitive dispatcher (not part of the public
+/// `special_form_handler` surface). Prelude macros expand into these `%`-prefixed
+/// primitives so AST, VM, and meta faces share one runtime mechanism while keeping
+/// the user-facing special-form registry minimal.
+pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
+    Some(match name {
+        "%quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
+        "%unquote" => {
+            |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
+        }
+        "%unquote-splicing" => {
+            |args, _doc, env, tail, engine| unquote_splicing_outside(args, env, tail, engine)
+        }
+        "%mv-bind" => |args, _doc, env, _tail, engine| {
+            mvalues::do_multiple_value_bind(args, env, engine)
+        },
+        "%mv-list" => |args, _doc, env, _, engine| mvalues::do_multiple_value_list(args, env, engine),
+        "%nth-value" => |args, _doc, env, _, engine| mvalues::do_nth_value(args, env, engine),
+        "%mv-call" => |args, _doc, env, _tail, engine| {
+            mvalues::do_multiple_value_call(args, env, engine)
+        },
+        "%try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
+        "%with-handlers" => {
+            |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
+        }
+        "%restart-case" => {
+            |args, _doc, env, tail, engine| condition::do_restart_case(args, env, tail, engine)
+        }
+        "%unwind-protect" => {
+            |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
+        }
+        _ => return None,
+    })
+}
+
 pub fn eval_special_form(
     name: &str,
     args: &[Sexp],
@@ -56,7 +91,7 @@ pub fn eval_special_form(
             "reexport declarations belong in the module header, not in the module body (ADR-098)",
         ));
     }
-    let Some(handler) = special_form_handler(name) else {
+    let Some(handler) = special_form_handler(name).or_else(|| internal_primitive_handler(name)) else {
         return Ok(None);
     };
     handler(args, doc, env, tail, engine).map(Some)
@@ -82,13 +117,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // builds. This dispatcher sits on every recursive AST evaluation path.
     Some(match name {
         "quote" => |args, _doc, env, _, _| data::do_quote(args, env),
-        "quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
-        "unquote" => {
-            |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
-        }
-        "unquote-splicing" => {
-            |args, _doc, env, tail, engine| unquote_splicing_outside(args, env, tail, engine)
-        }
         "set!" => |args, _doc, env, _, engine| data::do_set(args, env, engine),
         "def" => |args, doc, env, _, engine| bindings::do_def(args, doc, env, engine),
         "defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
@@ -104,30 +132,12 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "function" => |args, _doc, env, _, engine| bindings::do_function(args, env, engine),
         // ADR-080: the documentation accessor and its setter. Both are
         // queries — reading a doc never runs the target.
-        "documentation" => {
-            |args, _doc, env, _, engine| doc_forms::do_documentation(args, _doc, env, engine)
-        }
-        "set-documentation" => {
-            |args, _doc, env, _, engine| doc_forms::do_set_documentation(args, _doc, env, engine)
-        }
         "if" => |args, _doc, env, tail, engine| control::do_if(args, env, tail, engine),
         "do" => |args, _doc, env, tail, engine| control::do_do(args, env, tail, engine),
         "fn" => |args, _doc, env, _, _| bindings::do_fn(args, env),
         // ADR-050 Multiple Values: the return-protocol forms. `values`
         // is the sole explicit multi-value producer and a reserved word.
-        "values" => |args, _doc, env, _, engine| mvalues::do_values(args, env, engine),
-        "multiple-value-bind" => {
-            |args, _doc, env, _, engine| mvalues::do_multiple_value_bind(args, env, engine)
-        }
-        "multiple-value-list" => {
-            |args, _doc, env, _, engine| mvalues::do_multiple_value_list(args, env, engine)
-        }
-        "nth-value" => |args, _doc, env, _, engine| mvalues::do_nth_value(args, env, engine),
-        "multiple-value-call" => {
-            |args, _doc, env, _, engine| mvalues::do_multiple_value_call(args, env, engine)
-        }
         "let" => |args, _doc, env, tail, engine| letloop::do_let(args, env, tail, engine),
-        "let*" => |args, _doc, env, tail, engine| letloop::do_let_star(args, env, tail, engine),
         "loop" => |args, _doc, env, tail, engine| letloop::do_loop(args, env, tail, engine),
         "recur" => |args, _doc, env, tail, engine| letloop::do_recur(args, env, tail, engine),
         "defmacro" => |args, doc, env, _, engine| bindings::do_defmacro(args, doc, env, engine),
@@ -135,9 +145,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // defmacro (reserved head — a macro cannot shadow it), storing a
         // rules body that expansion routes to the hygiene layer.
         "defsyntax" => |args, _doc, env, _, engine| bindings::do_defsyntax(args, env, engine),
-        "and" => |args, _doc, env, tail, engine| control::do_and(args, env, tail, engine),
-        "or" => |args, _doc, env, tail, engine| control::do_or(args, env, tail, engine),
-        "cond" => |args, _doc, env, tail, engine| control::do_cond(args, env, tail, engine),
         "module" => |args, doc, env, _, engine| module_forms::do_module(args, doc, env, engine),
         "require" => |args, _doc, env, _, engine| module_forms::do_require(args, env, engine),
         "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
@@ -161,22 +168,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         },
         "call-next-method" => {
             |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
-        }
-        "try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
-        "with-handlers" => {
-            |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
-        }
-        "restart-case" => {
-            |args, _doc, env, tail, engine| condition::do_restart_case(args, env, tail, engine)
-        }
-        "invoke-restart" => {
-            |args, _doc, env, tail, engine| condition::do_invoke_restart(args, env, tail, engine)
-        }
-        "find-restart" => {
-            |args, _doc, env, tail, engine| condition::do_find_restart(args, env, tail, engine)
-        }
-        "unwind-protect" => {
-            |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
         }
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects

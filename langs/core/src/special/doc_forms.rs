@@ -28,6 +28,7 @@ use crate::value::Value;
 /// Missing and unknown are both nil here: the accessor does not copy the
 /// three-state distinction, which stays in the describe face's
 /// structured fields.
+#[allow(dead_code)]
 pub fn do_documentation(
     args: &[Sexp],
     _doc: &FormDoc,
@@ -58,6 +59,7 @@ pub fn do_documentation(
 /// Writing is an explicit action: a macro that generates a definition
 /// emits this call, and the call site's own comments never leak into
 /// the generated definition (ADR-080 §7).
+#[allow(dead_code)]
 pub fn do_set_documentation(
     args: &[Sexp],
     _doc: &FormDoc,

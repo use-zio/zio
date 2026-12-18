@@ -25,7 +25,9 @@ pub mod time;
 pub mod types;
 pub mod zos_access;
 
+use crate::context::EvalEngine;
 use crate::env::Env;
+use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
@@ -119,6 +121,83 @@ message 可省略（默认 \"error\"），只使用第一个参数并按显示�
   (error \"boom\")
   ;; => 错误信号，消息为 \"boom\"",
     };
+    static VALUES_META: NativeMetadata = NativeMetadata {
+        params: &[],
+        rest: Some("vals"),
+        category: "control",
+        doc: "(values v1 v2 ...) — 返回零个或多个值（ADR-050）；普通单值上下文只取主值（零值取 nil）。",
+    };
+    fn values_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+        match args.len() {
+            0 => {
+                crate::mvalues::set(im::Vector::new());
+                Ok(Value::Nil)
+            }
+            1 => {
+                crate::mvalues::clear();
+                Ok(args[0].clone())
+            }
+            _ => {
+                crate::mvalues::set(args.iter().cloned().collect());
+                Ok(args[0].clone())
+            }
+        }
+    }
+    env.set_fn(
+        "values".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("values", values_fn).with_metadata(&VALUES_META),
+        )),
+    );
+    static INVOKE_RESTART_META: NativeMetadata = NativeMetadata {
+        params: &["name"],
+        rest: Some("args"),
+        category: "conditions",
+        doc: "(invoke-restart 'name args...) — 沿动态重启链查找同名重启并做非局部转移。",
+    };
+    fn invoke_restart_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+        if args.is_empty() {
+            return Err(EvalError::wrong_arg_count_min(1, 0));
+        }
+        let name = match &args[0] {
+            Value::Symbol(s) => s.clone(),
+            other => return Err(EvalError::type_error("symbol", other.value_type())),
+        };
+        let mut vals = im::Vector::new();
+        for a in &args[1..] {
+            vals.push_back(a.clone());
+        }
+        engine.invoke_restart(&name, vals)?;
+        Ok(Value::Nil)
+    }
+    env.set_fn(
+        "invoke-restart".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("invoke-restart", invoke_restart_fn).with_metadata(&INVOKE_RESTART_META),
+        )),
+    );
+    static FIND_RESTART_META: NativeMetadata = NativeMetadata {
+        params: &["name"],
+        rest: None,
+        category: "conditions",
+        doc: "(find-restart 'name) — 若动态链中存在同名重启则返回可调用重启值，否则返回 nil。",
+    };
+    fn find_restart_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+        if args.len() != 1 {
+            return Err(EvalError::wrong_arg_count(1, args.len()));
+        }
+        let name = match &args[0] {
+            Value::Symbol(s) => s.clone(),
+            other => return Err(EvalError::type_error("symbol", other.value_type())),
+        };
+        engine.find_restart(&name)
+    }
+    env.set_fn(
+        "find-restart".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("find-restart", find_restart_fn).with_metadata(&FIND_RESTART_META),
+        )),
+    );
     env.set_fn(
         "error".into(),
         Value::NativeFunction(Arc::new(

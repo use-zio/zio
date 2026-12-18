@@ -49,21 +49,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(quote form) — 原样返回 form，不求值。读作 'form；恰好一个参数。",
     },
     SpecialFormInfo {
-        name: "quasiquote",
-        signature: "form",
-        doc: "(quasiquote form) — 模板求值（读作 `form）：模板内 ,expr 求值嵌入，,@expr 求值后把列表/向量的元素展开拼接；嵌套反引号按深度配对，更深层的 , 原样重建。",
-    },
-    SpecialFormInfo {
-        name: "unquote",
-        signature: "form",
-        doc: "(unquote form) — 求值 ,expr 并嵌入最近的 quasiquote 模板；在模板之外出现是类型化错误。",
-    },
-    SpecialFormInfo {
-        name: "unquote-splicing",
-        signature: "form",
-        doc: "(unquote-splicing form) — 求值 ,@expr 并把其列表/向量元素展开进外围模板；模板之外或求值结果不是序列是类型化错误。",
-    },
-    SpecialFormInfo {
         name: "set!",
         signature: "name value",
         doc: "(set! name value) — 修改 name 在最近定义它的作用域中的绑定并返回 value；对未定义名字 set! 是类型化错误——定义用 def。",
@@ -77,31 +62,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "defun",
         signature: "name params body...",
         doc: "(defun name params body...) — 在函数命名空间定义函数（Lisp-2，ADR-044）：头位置调用走函数槽，用 #'name 或 (function name) 读取。params 是括号参数表（ADR-096 S3）：必需模式、&optional/&rest/&key；也接受多分支形制 (defun f ((x) …) ((x y) …))（ADR-097 A1，分支内禁 &optional/&key）。",
-    },
-    SpecialFormInfo {
-        name: "values",
-        signature: "x...",
-        doc: "(values x...) — Multiple Values 返回协议（ADR-050）：唯一的显式多值产生形式；(values x) ≡ x（单值快捷），(values) 零值；单值上下文取主值。values 不是一等函数值——多值传递经 multiple-value-call。",
-    },
-    SpecialFormInfo {
-        name: "multiple-value-bind",
-        signature: "(a b ...) form body...",
-        doc: "(multiple-value-bind (a b ...) form body...) — 多值上下文：第 i 个名绑第 i 个值，缺值补 nil，多余丢弃；普通单值交付绑第一个名。",
-    },
-    SpecialFormInfo {
-        name: "multiple-value-list",
-        signature: "form",
-        doc: "(multiple-value-list form) — 交付的全部值收集为表；零值→空表，单值→单元素表。",
-    },
-    SpecialFormInfo {
-        name: "nth-value",
-        signature: "i form",
-        doc: "(nth-value i form) — 交付的第 i 个值（0 起），越界 nil。",
-    },
-    SpecialFormInfo {
-        name: "multiple-value-call",
-        signature: "f form...",
-        doc: "(multiple-value-call f form...) — 各形式的值依序拼接为 f 的实参（实参数动态）；f 自身交付多值时继续拼接。",
     },
     SpecialFormInfo {
         name: "flet",
@@ -122,16 +82,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "defparameter",
         signature: "name value",
         doc: "(defparameter name value) — 总是求值 value 并（重）绑定 name，返回 value。",
-    },
-    SpecialFormInfo {
-        name: "documentation",
-        signature: "x",
-        doc: "(documentation x) — ADR-080 文档读取面（机制面）：x 是符号时按 Lisp-2 顺序按名读取（函数槽优先、值槽回退），是表达式时求值后从该值读取；缺失或未剥离一律返回 nil，不区分「没有」与「未知」。读取文档不执行目标函数、宏、getter 或 printer。",
-    },
-    SpecialFormInfo {
-        name: "set-documentation",
-        signature: "x doc",
-        doc: "(set-documentation x doc) — ADR-080 文档写入面（机制面）：doc 求值后必须是字符串，x 的寻址规则同 documentation（符号按名、表达式取值）；值自身带 doc 槽时（函数、宏、泛型函数、类）文档落在值上，否则落在绑定的旁表。返回写入的字符串。",
     },
     SpecialFormInfo {
         name: "defconstant",
@@ -164,11 +114,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(let bindings body...) — 词法绑定并求值 body：bindings 是成对绑定 ((name init) ...)（ADR-096 S5），所有 init 在外层环境求值、绑定同时建立（并行）；支持解构模式；body 非空。",
     },
     SpecialFormInfo {
-        name: "let*",
-        signature: "bindings body...",
-        doc: "(let* bindings body...) — 同 let 的成对绑定形状，但顺序建立：每个 init 看见在它之前的绑定。",
-    },
-    SpecialFormInfo {
         name: "loop",
         signature: "bindings body",
         doc: "(loop bindings body) — 以成对绑定 ((name init) ...) 的初值迭代，body 必须是单个表达式；体内 (recur new-args...) 用新值重绑参数继续循环。",
@@ -187,21 +132,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "defsyntax",
         signature: "name literals clause...",
         doc: "(defsyntax name literals clause...) — 定义卫生规则宏（ADR-061）：头是保留字，普通宏不能展开它。每个 clause 形如 (pattern template)，按调用点形状匹配后以 template 展开；自由标识符按定义处环境解析（定义处卫生），literals 是字面符号表（通常为空 ()）。参见 zio/shape/cl 的 dolist。",
-    },
-    SpecialFormInfo {
-        name: "and",
-        signature: "exprs...",
-        doc: "(and exprs...) — 短路合取：遇到假值（nil/false）立即返回它；全部为真返回最后一个表达式的值；(and) 为 true。只有最后一个表达式在尾位置。",
-    },
-    SpecialFormInfo {
-        name: "or",
-        signature: "exprs...",
-        doc: "(or exprs...) — 短路析取：遇到真值立即返回它；全部为假返回 nil；(or) 为 nil。只有最后一个表达式在尾位置。",
-    },
-    SpecialFormInfo {
-        name: "cond",
-        signature: "clauses...",
-        doc: "(cond clauses...) — 逐子句 (test body...) 求值 test，为真则求值其 body 并返回最后一个值；else 子句无条件命中；无命中返回 nil；空子句是错误。",
     },
     SpecialFormInfo {
         name: "module",
@@ -257,36 +187,6 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         name: "call-next-method",
         signature: "",
         doc: "(call-next-method) — 在方法体内调用方法组合链的下一个方法；链上没有下一个方法或不在方法体内是错误。",
-    },
-    SpecialFormInfo {
-        name: "try",
-        signature: "body catch-clauses... [finally-clause]",
-        doc: "(try body catch-clauses... (finally cleanup...)) — 求值 body 并捕获其错误：(catch type handler...) 按 any/error/symbol-not-found/type-error/wrong-arg-count/division-by-zero 匹配；(catch type e handler...) 同时把错误对象 map（:type/:message）绑定到 e，*error* 始终携带消息字符串；至多一个尾随 (finally cleanup...) 在每次退出时恰好运行一次清理——先匹配 catch，再跑 finally；未捕获错误先跑清理再按原错误传播，清理自身失败以原错误为首合并报告；restart 转移不被旧式 catch 截获。",
-    },
-    SpecialFormInfo {
-        name: "with-handlers",
-        signature: "clauses body...",
-        doc: "(with-handlers clauses body...) — 为 body 动态绑定条件处理器（clauses 形如 ((name handler-fn)...)，handler-fn 在入口求值）；信号在信号点按最内先匹配；处理器正常返回表示放弃，条件继续向上传播。",
-    },
-    SpecialFormInfo {
-        name: "restart-case",
-        signature: "body clauses...",
-        doc: "(restart-case body clauses...) — 为 body 的动态范围绑定 restart（clauses 形如 (name (params...) body2...)，固定 arity，不允许 &rest）；invoke-restart 传参调用，restart 体在绑定的词法环境中运行，其值替换 body 的值。",
-    },
-    SpecialFormInfo {
-        name: "invoke-restart",
-        signature: "name args...",
-        doc: "(invoke-restart name args...) — 把控制转移到最近的同名动态 restart；参数 arity 由绑定子句强制，不匹配是错误。",
-    },
-    SpecialFormInfo {
-        name: "find-restart",
-        signature: "name",
-        doc: "(find-restart name) — 返回当前作用域内名为 name 的 restart 函数值；不存在则 nil。",
-    },
-    SpecialFormInfo {
-        name: "unwind-protect",
-        signature: "body cleanup...",
-        doc: "(unwind-protect body cleanup...) — body 以任何方向退出（正常返回、条件传播、restart 转移）都运行 cleanup 形式；cleanup 失败在原退出原因之后报告，不替换它。",
     },
     SpecialFormInfo {
         name: "call-cc",
@@ -992,7 +892,52 @@ static LANGUAGE_CAPABILITIES_META: NativeMetadata = NativeMetadata {
 
 /// Install the query service bindings into the root environment.
 /// Additive only: existing registrations and signatures are untouched.
+static DOCUMENTATION_META: NativeMetadata = NativeMetadata {
+    params: &["target"],
+    rest: None,
+    category: "help",
+    doc: "(documentation target) — 查询符号名（引用符号）、函数、宏、类或实例的文档字符串；无文档返回 nil。",
+};
+
+fn documentation_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    Ok(crate::special::doc_forms::documentation_for_value(
+        &args[0],
+        engine.env(),
+        engine,
+    ))
+}
+
+static SET_DOCUMENTATION_META: NativeMetadata = NativeMetadata {
+    params: &["target", "doc"],
+    rest: None,
+    category: "help",
+    doc: "(set-documentation target doc) — 写入符号名（引用符号）或值的文档字符串并返回该字符串。",
+};
+
+fn set_documentation_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    crate::special::doc_forms::set_on_value(&args[0], &args[1], engine.env(), engine)
+}
+
 pub fn register(env: &Gc<Env>) {
+    env.set_fn(
+        "documentation".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("documentation", documentation_fn).with_metadata(&DOCUMENTATION_META),
+        )),
+    );
+    env.set_fn(
+        "set-documentation".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("set-documentation", set_documentation_fn)
+                .with_metadata(&SET_DOCUMENTATION_META),
+        )),
+    );
     env.set_fn(
         "describe-symbol".into(),
         Value::NativeFunction(Arc::new(

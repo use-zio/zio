@@ -6,6 +6,139 @@
 ;; NOTE: loaded via CLI bootstrap, not via require.
 ;; All code here must work with builtins only (no require).
 
+;; ── Core Control, Multi-Value & Condition Macros (TASK-8) ──────
+
+;; (and expr...) — short-circuit logical conjunction; (and) returns true.
+(defmacro and [& args]
+  (let ((n (count args)))
+    (if (= n 0)
+      true
+      (if (= n 1)
+        (first args)
+        (let ((v (into [] args)))
+          (loop ((i (- n 2)) (acc (get v (- n 1))))
+            (if (< i 0)
+              acc
+              (let ((g (gensym)))
+                (recur (- i 1)
+                  (list 'let (list (list g (get v i)))
+                    (list 'if g acc g)))))))))))
+
+;; (or expr...) — short-circuit logical disjunction; (or) returns nil.
+(defmacro or [& args]
+  (let ((n (count args)))
+    (if (= n 0)
+      nil
+      (if (= n 1)
+        (first args)
+        (let ((v (into [] args)))
+          (loop ((i (- n 2)) (acc (get v (- n 1))))
+            (if (< i 0)
+              acc
+              (let ((g (gensym)))
+                (recur (- i 1)
+                  (list 'let (list (list g (get v i)))
+                    (list 'if g g acc)))))))))))
+
+;; (cond (test body...)... (else body...)) — multi-branch conditional.
+(defmacro cond [& clauses]
+  (let ((v (into [] clauses)))
+    (loop ((i (- (count v) 1)) (acc nil))
+      (if (< i 0)
+        acc
+        (let ((c (get v i)))
+          (if (not (list? c))
+            (error "cond clause must be a non-empty list")
+            (let ((n (count c)))
+              (if (= n 0)
+                (error "cond clause must be a non-empty list")
+                (let ((test (first c))
+                      (body (rest c)))
+                  (if (= test 'else)
+                    (recur (- i 1)
+                      (if (= n 1) nil (if (= n 2) (first body) (cons 'do body))))
+                    (if (= n 1)
+                      (let ((g (gensym)))
+                        (recur (- i 1)
+                          (list 'let (list (list g test))
+                            (list 'if g g acc))))
+                      (recur (- i 1)
+                        (list 'if test
+                          (if (= n 2) (first body) (cons 'do body))
+                          acc)))))))))))))
+
+;; (let* bindings body...) — sequential bindings expanding to nested let.
+(defmacro let* [bindings & body]
+  (if (= (count body) 0)
+    (error "let* requires a body")
+    (let ((body-form (if (= (count body) 1) (first body) (cons 'do body))))
+      (if (vector? bindings)
+        (if (and (> (count bindings) 0) (list? (get bindings 0)))
+          (loop ((i (- (count bindings) 1)) (acc body-form))
+            (if (< i 0)
+              acc
+              (recur (- i 1)
+                (list 'let (list (get bindings i)) acc))))
+          (if (= (mod (count bindings) 2) 1)
+            (error "let* vector bindings must have an even number of forms")
+            (loop ((i (- (count bindings) 2)) (acc body-form))
+              (if (< i 0)
+                acc
+                (recur (- i 2)
+                  (list 'let (list (list (get bindings i) (get bindings (+ i 1)))) acc))))))
+        (if (or (list? bindings) (nil? bindings))
+          (let ((pairs (into [] (if (nil? bindings) '() bindings))))
+            (loop ((i (- (count pairs) 1)) (acc body-form))
+              (if (< i 0)
+                acc
+                (recur (- i 1)
+                  (list 'let (list (get pairs i)) acc)))))
+          (error "let* bindings must be a list or vector"))))))
+
+;; (quasiquote template) — template quotation with unquote / unquote-splicing.
+(defmacro quasiquote [& forms]
+  (cons '%quasiquote forms))
+
+;; (unquote expr) — template escape; invalid outside quasiquote.
+(defmacro unquote [& forms]
+  (cons '%unquote forms))
+
+;; (unquote-splicing expr) — template splice; invalid outside quasiquote.
+(defmacro unquote-splicing [& forms]
+  (cons '%unquote-splicing forms))
+
+;; (multiple-value-bind (vars...) form body...) — bind multiple return values.
+(defmacro multiple-value-bind [& forms]
+  (cons '%mv-bind forms))
+
+;; (multiple-value-list form) — collect all return values of form into a list.
+(defmacro multiple-value-list [& forms]
+  (cons '%mv-list forms))
+
+;; (nth-value n form) — return the n-th value of form (0-indexed), or nil.
+(defmacro nth-value [& forms]
+  (cons '%nth-value forms))
+
+;; (multiple-value-call f forms...) — apply f to all return values of forms.
+(defmacro multiple-value-call [& forms]
+  (cons '%mv-call forms))
+
+;; (try body... (catch type [var] handler...)... (finally cleanup...)) — exception handling.
+(defmacro try [& forms]
+  (cons '%try forms))
+
+;; (with-handlers ((name fn)...) body...) — bind dynamic condition handlers.
+(defmacro with-handlers [& forms]
+  (cons '%with-handlers forms))
+
+;; (restart-case form (name [params...] body...)...) — establish dynamic restarts.
+(defmacro restart-case [& forms]
+  (cons '%restart-case forms))
+
+;; (unwind-protect protected cleanup...) — run cleanup forms on any exit path.
+(defmacro unwind-protect [& forms]
+  (cons '%unwind-protect forms))
+
 ;; ── Basic Combinators ─────────────────────────────────────────
 
 ;; (identity x) — returns x unchanged.
@@ -137,26 +270,7 @@
 ;; (not x) — true when x is falsy, false otherwise.
 (defun not (x) (if x false true))
 
-;; (and & args) — false on the first falsy argument, else the last
-;; argument; returns true with no arguments. Not short-circuit at the
-;; reader level — all arguments are evaluated before the call.
-(defun and (&rest args)
-  (if (= (count args) 0)
-    true
-    (if (first args)
-      (if (= (count args) 1)
-        (first args)
-        (apply (function and) (rest args)))
-      false)))
 
-;; (or & args) — first truthy argument, else nil; returns nil with no
-;; arguments. All arguments are evaluated before the call.
-(defun or (&rest args)
-  (if (= (count args) 0)
-    nil
-    (if (first args)
-      (first args)
-      (apply (function or) (rest args)))))
 
 ;; ADR-061 phase 3: hygienic pattern macro — the template introduces no
 ;; bindings, so there is nothing to capture.

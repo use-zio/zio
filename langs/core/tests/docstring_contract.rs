@@ -63,7 +63,7 @@ fn bare_doc_of(face: Face, ctx: &EvalContext, name: &str) -> Option<String> {
         face,
         ctx,
         "doc-read-bare.zio",
-        &format!("(documentation {name})"),
+        &format!("(documentation '{name})"),
     ) {
         Value::String(text) => Some(text),
         Value::Nil => None,
@@ -497,7 +497,7 @@ fn the_accessor_reads_and_the_setter_writes() {
 (defmacro make-fn-doc [name doc]
   `(do
      (defun ,name (x) x)
-     (set-documentation ,name ,doc)))
+     (set-documentation ',name ,doc)))
 ;; Call-site comment ignored.
 (make-fn-doc macro-with-doc "Explicit macro doc.")
 "#,
@@ -521,7 +521,7 @@ fn the_setter_writes_the_binding_doc_of_a_value_without_a_doc_slot() {
             face,
             &ctx,
             "doc-binding-set.zio",
-            r#"(set-documentation counter "A counter.")"#,
+            r#"(set-documentation 'counter "A counter.")"#,
         );
         assert_eq!(
             doc_of(face, &ctx, "counter").as_deref(),
@@ -547,7 +547,7 @@ fn the_setter_writes_the_binding_doc_of_a_value_without_a_doc_slot() {
                 face,
                 &ctx,
                 "doc-bad-type.zio",
-                "(set-documentation counter 123)"
+                "(set-documentation 'counter 123)"
             )
             .is_err(),
             "{face:?}: non-string doc must fail"

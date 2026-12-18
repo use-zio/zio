@@ -291,6 +291,7 @@ pub fn do_restart_case(
 /// `(invoke-restart 'name arg ...)` — transfer control to the nearest
 /// dynamic restart of that name (contract §4). Arity is enforced at the
 /// binding restart-case.
+#[allow(dead_code)]
 pub fn do_invoke_restart(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -317,6 +318,7 @@ pub fn do_invoke_restart(
 
 /// `(find-restart 'name)` — the restart function, or `nil` when no
 /// restart with that name is in scope (contract §4).
+#[allow(dead_code)]
 pub fn do_find_restart(
     args: &[Sexp],
     env: &Gc<Env>,
