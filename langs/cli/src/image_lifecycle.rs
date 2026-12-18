@@ -26,10 +26,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use zio_core::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
+use zio_zioge::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
 use zio_core::error::EvalError;
-use zio_core::image::zioge::{ExternalEntry, ExternalKind, ImageKind, ZiogeProduct};
-use zio_core::image::{ImageLimits, restore, zioge};
+use zio_zioge::{ExternalEntry, ExternalKind, ImageKind, ZiogeProduct};
+use zio_core::image::{ImageLimits, restore};
+use zio_zioge as zioge;
 use zio_core::io::IoHost;
 use zio_core::value::Value;
 
@@ -1045,7 +1046,7 @@ fn record_path(prepare_root: &Path, id: &str) -> PathBuf {
 
 fn read_prepare_record(prepare_root: &Path, id: &str) -> Option<PrepareRecord> {
     let text = std::fs::read_to_string(record_path(prepare_root, id)).ok()?;
-    let data = zio_core::image::zioge::parse_zdata(&text, "prepare record").ok()?;
+    let data = zio_zioge::parse_zdata(&text, "prepare record").ok()?;
     let map = data.as_map()?;
     let source_sha256 = map.get("source-sha256")?.as_str()?.to_string();
     let files = map.get("files")?.as_int()? as usize;
@@ -1061,7 +1062,7 @@ fn write_prepare_record(
     record: &PrepareRecord,
     what: &str,
 ) -> Result<(), EvalError> {
-    use zio_core::image::zioge::{ZData, emit_zdata};
+    use zio_zioge::{ZData, emit_zdata};
     let mut map = std::collections::BTreeMap::new();
     map.insert("schema".to_string(), ZData::Int(1));
     map.insert(
@@ -1131,7 +1132,7 @@ struct SqlitePlan {
 }
 
 fn sqlite_plan_from(entry: &ExternalEntry, what: &str) -> Result<SqlitePlan, EvalError> {
-    use zio_core::image::zioge::ZData;
+    use zio_zioge::ZData;
     use zio_host::providers::validate_sql_identifier;
     let path = format!("{what}: external resource {:?}", entry.id);
     let identifier = |name: &str, context: &str| -> Result<String, EvalError> {
@@ -1932,7 +1933,7 @@ impl IoHost for MountedGrantHost {
 /// Hooks in execution order: dependencies first, then the lowest
 /// `(order, path)` among the satisfied. The graph was validated acyclic
 /// at parse time; this selection is the deterministic schedule.
-fn hook_schedule(hooks: &[zio_core::image::zioge::HookEntry]) -> Vec<usize> {
+fn hook_schedule(hooks: &[zio_zioge::HookEntry]) -> Vec<usize> {
     let mut done: Vec<&str> = Vec::with_capacity(hooks.len());
     let mut pending: Vec<usize> = (0..hooks.len()).collect();
     let mut schedule = Vec::with_capacity(hooks.len());

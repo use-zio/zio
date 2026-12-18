@@ -6,10 +6,173 @@ use im::Vector;
 use serde::{Deserialize, Serialize};
 
 use crate::error::EvalError;
+use crate::value::Value;
 
 use super::*;
 
 // ─── Wire format ────────────────────────────────────────────────────────
+
+/// Lightweight, zero-`serde_json` JSON-compatible value tree used for
+/// capture descriptors on `WireFunction` and host process spawn configs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum WireValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    String(String),
+    Array(Vec<WireValue>),
+    Object(std::collections::BTreeMap<String, WireValue>),
+}
+
+impl WireValue {
+    pub(crate) fn from_value(value: &Value) -> Result<Self, EvalError> {
+        match value {
+            Value::Nil => Ok(WireValue::Null),
+            Value::Boolean(b) => Ok(WireValue::Bool(*b)),
+            Value::Integer(i) => Ok(WireValue::Int(*i)),
+            Value::BigInt(n) => {
+                use num_traits::ToPrimitive;
+                if let Some(i) = n.to_i64() {
+                    Ok(WireValue::Int(i))
+                } else if let Some(u) = n.to_u64() {
+                    Ok(WireValue::UInt(u))
+                } else {
+                    Err(EvalError::custom(format!("wire value: bigint out of range: {n}")))
+                }
+            }
+            Value::Float(v) => {
+                if v.is_finite() {
+                    Ok(WireValue::Float(*v))
+                } else {
+                    Err(EvalError::custom("cannot serialize NaN or Infinity to JSON"))
+                }
+            }
+            Value::String(s) => Ok(WireValue::String(s.clone())),
+            Value::Keyword(k) => Ok(WireValue::String(k.clone())),
+            Value::Symbol(sym) => Ok(WireValue::String(sym.clone())),
+            Value::Char(c) => Ok(WireValue::String(c.to_string())),
+            Value::List(items, _) | Value::Vector(items) => {
+                let arr = items
+                    .iter()
+                    .map(Self::from_value)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(WireValue::Array(arr))
+            }
+            Value::Map(map) => {
+                let mut obj = std::collections::BTreeMap::new();
+                for (k, v) in map.iter() {
+                    let key = match k {
+                        Value::String(s) | Value::Keyword(s) | Value::Symbol(s) => s.clone(),
+                        other => {
+                            return Err(EvalError::type_error(
+                                "string/keyword/symbol map key",
+                                other.value_type(),
+                            ));
+                        }
+                    };
+                    obj.insert(key, Self::from_value(v)?);
+                }
+                Ok(WireValue::Object(obj))
+            }
+            other => Err(EvalError::custom(format!(
+                "cannot encode {} as wire value",
+                other.value_type()
+            ))),
+        }
+    }
+
+    pub(crate) fn to_value(&self) -> Result<Value, EvalError> {
+        match self {
+            WireValue::Null => Ok(Value::Nil),
+            WireValue::Bool(b) => Ok(Value::Boolean(*b)),
+            WireValue::Int(i) => Ok(Value::Integer(*i)),
+            WireValue::UInt(u) => i64::try_from(*u)
+                .map(Value::Integer)
+                .map_err(|_| EvalError::custom(format!("JSON integer out of i64 range: {u}"))),
+            WireValue::Float(f) => Ok(Value::Float(*f)),
+            WireValue::String(s) => Ok(Value::String(s.clone())),
+            WireValue::Array(arr) => {
+                let items = arr
+                    .iter()
+                    .map(Self::to_value)
+                    .collect::<Result<Vector<_>, _>>()?;
+                Ok(Value::Vector(Arc::new(items)))
+            }
+            WireValue::Object(map) => {
+                let mut out = im::HashMap::new();
+                for (k, v) in map {
+                    out.insert(Value::Keyword(k.clone()), v.to_value()?);
+                }
+                Ok(Value::Map(out))
+            }
+        }
+    }
+
+    pub(crate) fn to_json_string(&self) -> String {
+        let mut out = String::new();
+        self.write_json(&mut out);
+        out
+    }
+
+    fn write_json(&self, out: &mut String) {
+        use std::fmt::Write;
+        match self {
+            WireValue::Null => out.push_str("null"),
+            WireValue::Bool(true) => out.push_str("true"),
+            WireValue::Bool(false) => out.push_str("false"),
+            WireValue::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
+            WireValue::UInt(u) => {
+                let _ = write!(out, "{u}");
+            }
+            WireValue::Float(f) => {
+                if *f == 0.0 {
+                    if f.is_sign_negative() {
+                        out.push_str("-0.0");
+                    } else {
+                        out.push_str("0.0");
+                    }
+                } else {
+                    let s = f.to_string();
+                    out.push_str(&s);
+                    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                        out.push_str(".0");
+                    }
+                }
+            }
+            WireValue::String(s) => {
+                out.push_str(&crate::builtins::io::quote_json_string(s));
+            }
+            WireValue::Array(arr) => {
+                out.push('[');
+                for (idx, item) in arr.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    item.write_json(out);
+                }
+                out.push(']');
+            }
+            WireValue::Object(map) => {
+                out.push('{');
+                for (idx, (k, v)) in map.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&crate::builtins::io::quote_json_string(k));
+                    out.push(':');
+                    v.write_json(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireModule {
@@ -48,7 +211,7 @@ pub(crate) struct WireFunction {
     pub(super) state_locals: Vec<u32>,
     pub(super) locals: usize,
     /// Lexical descriptors; shared runtime cells do not cross the artifact wire.
-    pub(super) captures: Vec<serde_json::Value>,
+    pub(super) captures: Vec<WireValue>,
     pub(super) code: Vec<WireInstruction>,
     pub(super) debug: Vec<Option<(usize, usize)>>,
     /// The documentation of this definition (ADR-080). Absent when the
@@ -348,6 +511,7 @@ impl ModuleArtifact {
 
     /// Canonical wire JSON for this artifact — the one format the image
     /// encoder references instead of copying instructions.
+    #[cfg(feature = "json")]
     pub fn to_wire_json(&self) -> Result<String, EvalError> {
         let wire = self.to_wire()?;
         serde_json::to_string(&wire)
@@ -408,7 +572,7 @@ impl ModuleArtifact {
                             .captures
                             .iter()
                             .map(|value| {
-                                crate::builtins::json::to_json(value)
+                                WireValue::from_value(value)
                                     .map_err(|error| EvalError::custom(format!("capture: {error}")))
                             })
                             .collect::<Result<_, _>>()?,
@@ -939,7 +1103,7 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "json"))]
 mod tests {
     use super::*;
     use crate::value::Value;

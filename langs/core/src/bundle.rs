@@ -98,11 +98,13 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    #[cfg(feature = "json")]
     pub fn encode(&self) -> Result<String, EvalError> {
         serde_json::to_string(self)
             .map_err(|error| EvalError::custom(format!("bundle encode: {error}")))
     }
 
+    #[cfg(feature = "json")]
     pub fn decode(payload: &str) -> Result<Self, EvalError> {
         let bundle: Bundle = serde_json::from_str(payload)
             .map_err(|error| EvalError::custom(format!("bundle decode: {error}")))?;
@@ -304,9 +306,18 @@ impl Bundle {
         if bytes.starts_with(BUNDLE_BIN_MAGIC) {
             Self::decode_bin(bytes)
         } else {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))?;
-            Self::decode(text)
+            #[cfg(feature = "json")]
+            {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))?;
+                Self::decode(text)
+            }
+            #[cfg(not(feature = "json"))]
+            {
+                Err(EvalError::custom(
+                    "bundle decode: legacy JSON bundle requires zio-core 'json' feature; encode as ZB1B binary",
+                ))
+            }
         }
     }
 }
@@ -591,7 +602,7 @@ pub fn run_payload_bytes_with(
     let value = match &bundle.entry {
         EntrySpec::Source { name, text } => crate::bytecode::run_source(&ctx, name, text)?,
         EntrySpec::Module { name, json } => {
-            let module = crate::bytecode::deserialize_module(json)?;
+            let module = crate::bytecode::deserialize_module_bytes(json.as_bytes())?;
             crate::bytecode::execute_module(&ctx, &module)
                 .map_err(|error| EvalError::custom(format!("cannot execute {name}: {error}")))?
         }
@@ -616,27 +627,36 @@ pub fn run_payload_bytes_with(
                     "bundle image entry is not a zioge container",
                 ));
             }
-            let product = crate::image::zioge::open_zioge(
-                bytes,
-                &crate::image::ImageLimits::default(),
-                "bundle image entry",
-            )
-            .map_err(|error| EvalError::custom(format!("bundle image entry: {error}")))?;
-            let roots = crate::image::restore::restore_image(
-                &ctx,
-                &product.graph,
-                &crate::image::ImageLimits::default(),
-            )?;
-            for (index, root) in roots.iter().enumerate() {
-                let key = product
-                    .graph
-                    .root_names
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| format!("root-{index}"));
-                ctx.env.set(key, root.clone());
+            #[cfg(feature = "json")]
+            {
+                let graph = crate::image::runtime_zioge::open_zioge_graph(
+                    bytes,
+                    &crate::image::ImageLimits::default(),
+                    "bundle image entry",
+                )
+                .map_err(|error| EvalError::custom(format!("bundle image entry: {error}")))?;
+                let roots = crate::image::restore::restore_image(
+                    &ctx,
+                    &graph,
+                    &crate::image::ImageLimits::default(),
+                )?;
+                for (index, root) in roots.iter().enumerate() {
+                    let key = graph
+                        .root_names
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| format!("root-{index}"));
+                    ctx.env.set(key, root.clone());
+                }
+                crate::bytecode::run_source(&ctx, "bundle-entry", entry)?
             }
-            crate::bytecode::run_source(&ctx, "bundle-entry", entry)?
+            #[cfg(not(feature = "json"))]
+            {
+                let _ = (bytes, entry);
+                return Err(EvalError::custom(
+                    "bundle image entry requires zio-core 'json' and 'archive' features",
+                ));
+            }
         }
     };
     // ADR-050 §7: the top-level exit display comes from the real return
@@ -944,7 +964,7 @@ pub fn browser_html(payload: &str, glue_url: &str, title: &str) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "json"))]
 mod tests {
     use super::*;
 
@@ -1065,18 +1085,22 @@ mod zb1b_tests {
             build: Some(crate::build::BuildInfo::compiled()),
         };
 
-        let json_bytes = bundle.encode().expect("json encode").into_bytes();
         let bin_bytes = bundle.encode_bin().expect("zb1b encode");
         assert!(bin_bytes.starts_with(BUNDLE_BIN_MAGIC));
-        assert!(bin_bytes.len() < json_bytes.len(), "ZB1B ({}) should be smaller than JSON ({})", bin_bytes.len(), json_bytes.len());
 
         // Deterministic encoding
         assert_eq!(bin_bytes, bundle.encode_bin().expect("second encode"));
 
-        // Direct binary decode & auto-detect decode (both ZB1B and JSON)
+        // Direct binary decode & auto-detect decode
         assert_eq!(Bundle::decode_bin(&bin_bytes).expect("decode_bin"), bundle);
         assert_eq!(Bundle::decode_bytes(&bin_bytes).expect("decode_bytes bin"), bundle);
-        assert_eq!(Bundle::decode_bytes(&json_bytes).expect("decode_bytes json"), bundle);
+
+        #[cfg(feature = "json")]
+        {
+            let json_bytes = bundle.encode().expect("json encode").into_bytes();
+            assert!(bin_bytes.len() < json_bytes.len(), "ZB1B ({}) should be smaller than JSON ({})", bin_bytes.len(), json_bytes.len());
+            assert_eq!(Bundle::decode_bytes(&json_bytes).expect("decode_bytes json"), bundle);
+        }
 
         // Executable footer framing round-trip
         let exe = append_payload_bytes(b"FAKE_ELF_HEADER", &bin_bytes);

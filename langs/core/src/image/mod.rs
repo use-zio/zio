@@ -8,7 +8,7 @@
 pub mod restore;
 pub mod save;
 pub mod wire;
-pub mod zioge;
+pub mod runtime_zioge;
 
 use std::collections::HashMap;
 use std::sync::Arc;

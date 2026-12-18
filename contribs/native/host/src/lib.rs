@@ -194,7 +194,7 @@ impl HostPolicy {
 /// surface comes from the manifest's own contents list.
 pub fn install_image_resources(
     ctx: &EvalContext,
-    reader: zio_core::image::zioge::ZiogeProduct,
+    reader: zio_zioge::ZiogeProduct,
 ) -> Result<(), EvalError> {
     use std::sync::Mutex;
     let names: Vec<String> = reader

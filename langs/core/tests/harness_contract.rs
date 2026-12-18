@@ -549,7 +549,8 @@ fn cancel_flag_before_run_image() {
 
 #[test]
 fn run_image_restores_a_named_root_value() {
-    use zio_core::image::{ImageLimits, encode_graph, zioge};
+    use zio_core::image::{ImageLimits, encode_graph};
+    use zio_zioge as zioge;
 
     let mut image =
         encode_graph(&[Value::Integer(3)], &ImageLimits::default()).expect("encode scalar root");

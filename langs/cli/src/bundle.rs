@@ -354,7 +354,7 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
             let bytes = std::fs::read(&args.input).map_err(|error| {
                 EvalError::custom(format!("cannot read {}: {error}", args.input.display()))
             })?;
-            zio_core::image::zioge::open_zioge(
+            zio_zioge::open_zioge(
                 bytes.clone(),
                 &zio_core::image::ImageLimits::default(),
                 "build",

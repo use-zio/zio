@@ -55,25 +55,6 @@ fn finish_protected(
     Ok(result)
 }
 
-// ── condition? ─────────────────────────────────────────────────────
-
-/// (condition? v) — predicate (contract §2).
-pub fn do_condition_q(
-    args: &[Sexp],
-    env: &Gc<Env>,
-    _tail: bool,
-    engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    if args.len() != 1 {
-        return Err(EvalError::wrong_arg_count(1, args.len()));
-    }
-    let v = engine.eval_expr(&args[0], env, false)?.into_value();
-    Ok(TailResult::Value(Value::Boolean(matches!(
-        v,
-        Value::Condition(_)
-    ))))
-}
-
 // ── signal-condition! / error! ─────────────────────────────────────
 
 /// `(signal-condition! <name> <payload>...)` — raise a condition

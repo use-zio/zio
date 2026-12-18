@@ -19,9 +19,9 @@
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use zio_core::bindings::Binding;
+use zio_zioge::bindings::Binding;
 use zio_core::error::EvalError;
-use zio_core::image::zioge::{ExternalEntry, ZData};
+use zio_zioge::{ExternalEntry, ZData};
 
 use super::validate_sql_identifier;
 
@@ -391,8 +391,8 @@ pub fn bind_database(
         }
     };
     let expected = match driver {
-        DatabaseDriver::Sqlite => zio_core::bindings::Provider::Sqlite,
-        DatabaseDriver::Postgres => zio_core::bindings::Provider::Postgres,
+        DatabaseDriver::Sqlite => zio_zioge::bindings::Provider::Sqlite,
+        DatabaseDriver::Postgres => zio_zioge::bindings::Provider::Postgres,
     };
     if binding.provider != expected {
         return Err(EvalError::custom(format!(

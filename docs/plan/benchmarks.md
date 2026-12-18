@@ -77,3 +77,54 @@
   - **体积**：923,012 B（901 KB JSON）→ **176,852 B（172.7 KB ZBW1，-80.8% / 5.2× 压缩）**
   - **解码耗时**：`serde_json::from_str` 5.976 ms → `ZBW1 decode_wire_bin` **1.500 ms（4.0× 提速，单次冷启动直省 ~4.5 ms）**
 - 验证：`cargo test -p zio-core --lib` **279/279**（含 3 项 ZBW1 往返/确定性/段裁剪/畸形输入合同）+ `prelude` 及核心 VM 契约 **176/176** 全通过，零警告。
+
+## Cut 8–18 累计成果（已合入 `main` @ `52bf0af` / PR #89）
+
+在 Cut 1–7 基础上，Cut 8–18 依次完成了：
+- `vm/engine/` 模块化拆分（`dispatch.rs`、`ops.rs`、`calls.rs`、`effects.rs`、`extent.rs`、`gc_roots.rs`）
+- 零克隆编译函数调用/尾调用、懒帧模块/环境分配、`Gc` 热路径内联
+- `Rc` 续体快照与 move-restore（消除 `effect perform/decline/resume` 深拷贝）
+- 热标量循环扁平化、无锁 observer 标记、内联燃料/槽位检查
+- 二元/一元 `i64` 超级指令融合、`MvSeal` 感知融合、比较-跳转融合、叶尾调用快路径
+- 纯 Zio `libs/zio/json.zio` + 零依赖 `ZB1B` 二进制 bundle 容器 + `archive` feature 隔离（`zio-core --no-default-features` 正常依赖 66 → 48 crates）
+
+## Phase 2 收口基线（Cut 19–21：`refactor/phase2-closeout`）
+
+在 PR #89 基础上，完成 Phase 2（TASK-23、TASK-24）最后三项收口：
+1. **Cut 19（内嵌 `ZBW1` 标准库产物）**：编译期通过 `langs/core/build.rs` 将 `assets/std/{core,hof}.zbw1.b64` 解包为 `$OUT_DIR/{core,hof}.zbw1`（`core`: 923 KB JSON → 176.9 KB ZBW1；`hof`: 33.5 KB JSON → 16.1 KB ZBW1），`prelude_artifact.rs` 与 `hof.rs` 改为 `OnceLock` + `ZBW1` 零 `serde_json` 装载。
+2. **Cut 20（彻底移除 `zio-core` 对 `serde_json` 的强制依赖）**：引入零依赖 `WireValue` 替代 `WireFunction.captures` 与 `wire_bin` 中的 `serde_json::Value`；`vm/frontend::canonical_key` 改用零依赖 RFC 8259 字符串格式化；`io::ProcRequest::Spawn` 改为携带 `config_json: String`；`serde_json` 降级为可选 `json` feature。`zio-core --no-default-features` 彻底实现 **0 `serde_json` 依赖**，正常依赖树进一步降至 **44 crates**（较基线 66 crates 降 **33.3%**）。
+3. **Cut 21（剥离 `zioge` 编排层出 `zio-core`）**：新建独立工具链 crate `langs/zioge`（`zio-zioge`）承接完整的 `zioge` 打包/解包/清单编排/legacy 转换与 `bindings`（迁出 1,730 行非核心编排代码）；`zio-lang` 与 `zio-host` 切换至 `zio-zioge`；`zio-core` 仅保留 ~160 行最小只读 `runtime_zioge::open_zioge_graph` 运行时装载接口。
+
+### 冻结回归基线表（`vm_execute_precompiled/*`，release，`--sample-size 20 --warm-up-time 1 --measurement-time 2`）
+
+| 基准项 | 原始基线 (`52b15b3`) | PR #89 (`05c63e7`) | Phase 2 收口 (`refactor/phase2-closeout`) | 累计加速比 |
+| --- | ---: | ---: | ---: | ---: |
+| `tail_loop_unit` (100k 尾调用) | 59.784 ms | 7.980 ms (7.49×) | **8.119 ms** | **7.36×** |
+| `plain_loop_baseline` (100k 块循环) | 60.537 ms | 8.870 ms (6.83×) | **9.199 ms** | **6.58×** |
+| `sum_loop_unit` (10k `loop/recur`) | 6.209 ms | 934.1 µs (6.65×) | **945.9 µs** | **6.56×** |
+| `effect_stateless_resume` (1k handle+resume) | 11.143 ms | 3.193 ms (3.49×) | **3.167 ms** | **3.52×** |
+| `recursion_unit` (500 递归) | 539.9 µs | 166.8 µs (3.24×) | **172.5 µs** | **3.13×** |
+| `effect_stateless_decline` (1k 无状态 handle) | 4.984 ms | 2.271 ms (2.19×) | **2.150 ms** | **2.32×** |
+| `macro_unit` | 9.925 µs | ~10 µs | **10.01 µs** | ~1.0× |
+
+> 依赖树规模（`cargo tree -p zio-core --no-default-features -e normal`）：**66 crates → 48 crates（PR #89）→ 44 crates（Phase 2 收口，零 `serde_json` / 零 `zip` / 零 `tar` / 零 `flate2`）**。
+
+## Phase 3 P2 优化基线（Cut 25–27：`refactor/phase2-closeout`）
+
+- **Cut 25（`GlobalSlot` 单跳内联缓存 + `SlotEvidence.native_kind`）**：在 `GlobalSlot` 上以无锁 `Cell` 内联缓存单跳 `(env_id, env_gen, native_kind)`，并在 `SlotEvidence` 上直接缓存 `NativeKind`，彻底消除高频全局/原生调用路径上的 `RefCell::borrow()`、`SlotEvidence::path` 堆指针追逐与 `Env::slot_values` 借用。
+- **Cut 26（TASK-8 首个收敛切片：62 → 61）**：将 `condition?` 由特殊形式收敛为普通内置谓词（`builtins/predicates.rs::is_condition`），同步清理 `special/mod.rs`、`builtins/query.rs::SPECIAL_FORMS`、`compiler.zio`、`evaluator.zio` 与 `DISPATCH_ARMS`，保留 `Instruction::ConditionQ` 线格式向后兼容。
+- **实测排除的无效微调（已按红线回退）**：
+  - 在 `dispatch.rs` `'fast: loop` 内扩展 `GlobalCall` 第三模式或新增大型窥孔分支（`PeepTailCallUnaryArg` / `PeepBind2Jump`）会导致主循环 L1 I-cache / 寄存器分配膨胀，抵消分派节省（`recursion_unit` / `sum_loop_unit` 出现 2–6% 回归）；
+  - 将 `Continuation.frames` 逐帧包为 `Rc<CapturedFrame>` 在浅调用栈（1–2 帧）的 `effect_stateless_*` 场景引入额外 `Rc::new` 堆分配，净收益为负/持平。后续 `SelfTailCall` 与冗余 `MvSeal` 应直接在编译器层（`compiler.zio` + 产物重建）落地，而非膨胀运行时 `dispatch.rs`。
+
+### 最新实测对比（`vm_execute_precompiled/*`，release，`--sample-size 20 --warm-up-time 1 --measurement-time 2`）
+
+| 基准项 | 原始基线 (`52b15b3`) | Phase 2 收口 (`9d678a4`) | P2 (`a65e190` / Cut 25) | 较 Phase 2 变化 | 累计加速比 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tail_loop_unit` (100k 尾调用) | 59.784 ms | 8.119 ms | **7.915 ms** | **-2.5%** | **7.55×** |
+| `plain_loop_baseline` (100k 块循环) | 60.537 ms | 9.199 ms | **8.494 ms** | **-7.7%** | **7.13×** |
+| `sum_loop_unit` (10k `loop/recur`) | 6.209 ms | 945.9 µs | **817.9 µs** | **-13.5%** | **7.59×** |
+| `effect_stateless_resume` (1k handle+resume) | 11.143 ms | 3.167 ms | **2.987 ms** | **-5.7%** | **3.73×** |
+| `recursion_unit` (500 递归) | 539.9 µs | 172.5 µs | **168.6 µs** | **-2.3%** | **3.20×** |
+| `effect_stateless_decline` (1k 无状态 handle) | 4.984 ms | 2.150 ms | **2.182 ms** | ~持平 | **2.28×** |
+| `macro_unit` | 9.925 µs | 10.01 µs | **9.89 µs** | **-1.2%** | ~1.0× |

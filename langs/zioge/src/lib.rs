@@ -9,18 +9,20 @@
 //! Parsing never evaluates: the manifest goes through the same reader
 //! rules as zio.pkg and only the restricted data shapes survive.
 
+pub mod bindings;
+
 use std::collections::BTreeMap;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::{ImageLimits, save, wire};
-use crate::archive::{
+use zio_core::image::{ImageLimits, save, wire};
+use zio_core::archive::{
     ArchiveEntry, ArchiveLimits, ArchiveReader, validate_entry_name, write_archive,
 };
-use crate::error::EvalError;
-use crate::reader;
-use crate::sexp::Sexp;
-use crate::value::Value;
+use zio_core::error::EvalError;
+use zio_core::reader;
+use zio_core::sexp::Sexp;
+use zio_core::value::Value;
 
 pub const ZIOGE_FORMAT: &str = "zioge";
 pub const ZIOGE_VERSION: u32 = 1;
@@ -1115,7 +1117,7 @@ pub struct SaveSpec {
 /// encoding and manifest emit are deterministic, the container writes a
 /// fixed timestamp, and provenance comes only from the spec.
 pub fn save_zioge(
-    ctx: &crate::context::EvalContext,
+    ctx: &zio_core::context::EvalContext,
     roots: &[(String, Value)],
     limits: &ImageLimits,
     spec: &SaveSpec,
@@ -1143,7 +1145,7 @@ pub fn save_zioge(
     // malformed depends graph never reaches a `.zioge` product.
     validate_hook_entries(&spec.hooks, what)?;
     let snapshot_bytes = graph.canonical()?.into_bytes();
-    let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
+    let snapshot_sha = zio_core::archive::sha256_hex(&snapshot_bytes);
 
     let mut contents = Vec::new();
     contents.push(ContentEntry {
@@ -1159,7 +1161,7 @@ pub fn save_zioge(
         if !hook_paths.contains(&entry.name.as_str()) {
             validate_entry_name(&entry.name, what)?;
         }
-        let digest = crate::archive::sha256_hex(&entry.bytes);
+        let digest = zio_core::archive::sha256_hex(&entry.bytes);
         contents.push(ContentEntry {
             path: entry.name.clone(),
             size: entry.bytes.len() as u64,
@@ -1177,7 +1179,7 @@ pub fn save_zioge(
                     hook.path
                 ))
             })?;
-        let digest = crate::archive::sha256_hex(&entry.bytes);
+        let digest = zio_core::archive::sha256_hex(&entry.bytes);
         if digest != hook.sha256 {
             return Err(EvalError::invalid_form(format!(
                 "{what}: hook {:?} digest mismatch (declared {}, source {digest})",
@@ -1227,7 +1229,7 @@ pub fn save_zioge(
 
 /// An opened product: validated container, checked digests, parsed
 /// manifest and graph. Restore happens on the graph through the ordinary
-/// [`super::restore::restore_image`] path.
+/// [`zio_core::image::restore::restore_image`] path.
 #[derive(Debug)]
 pub struct ZiogeProduct {
     pub manifest: ZiogeManifest,
@@ -1275,7 +1277,7 @@ pub fn open_zioge(
                 entry.size
             )));
         }
-        let digest = crate::archive::sha256_hex(&bytes);
+        let digest = zio_core::archive::sha256_hex(&bytes);
         if digest != entry.sha256 {
             return Err(EvalError::invalid_form(format!(
                 "{what}: entry {:?} digest mismatch (manifest {}, actual {digest})",
@@ -1349,7 +1351,7 @@ pub fn container_from_graph(
 ) -> Result<Vec<u8>, EvalError> {
     image.validate(limits)?;
     let snapshot_bytes = image.canonical()?.into_bytes();
-    let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
+    let snapshot_sha = zio_core::archive::sha256_hex(&snapshot_bytes);
     let manifest = ZiogeManifest {
         kind: ImageKind::Env,
         entry: None,
@@ -1403,7 +1405,7 @@ pub fn convert_legacy(text: &str, limits: &ImageLimits, what: &str) -> Result<Ve
         ))
     })?;
     let snapshot_bytes = graph.canonical()?.into_bytes();
-    let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
+    let snapshot_sha = zio_core::archive::sha256_hex(&snapshot_bytes);
     let manifest = ZiogeManifest {
         kind: ImageKind::Env,
         entry: None,

@@ -8,6 +8,7 @@ pub mod buffer;
 pub mod collections;
 pub mod concurrency;
 pub mod io;
+#[cfg(feature = "json")]
 pub mod json;
 pub mod layer;
 pub mod macroexpand;
@@ -99,6 +100,7 @@ pub fn setup_env(env: &Gc<Env>) {
     io::register(env);
     buffer::register(env);
     concurrency::register(env);
+    #[cfg(feature = "json")]
     json::register(env);
 
     scheduler::register(env);

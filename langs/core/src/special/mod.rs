@@ -175,9 +175,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "unwind-protect" => {
             |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
         }
-        "condition?" => {
-            |args, _doc, env, tail, engine| condition::do_condition_q(args, env, tail, engine)
-        }
         "signal-condition!" => {
             |args, _doc, env, tail, engine| condition::do_signal_condition(args, env, tail, engine)
         }

@@ -23,7 +23,8 @@ use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 #[cfg(not(feature = "host-platform"))]
 use zio_core::image::restore;
-use zio_core::image::{ImageLimits, save, wire, zioge};
+use zio_core::image::{ImageLimits, save, wire};
+use zio_zioge as zioge;
 use zio_core::io::IoHost;
 use zio_core::value::Value;
 

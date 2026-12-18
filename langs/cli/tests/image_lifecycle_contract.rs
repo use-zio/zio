@@ -240,7 +240,7 @@ fn build_container(
         .spawn(move || {
             use zio_core::bootstrap::{self, ModuleRoots};
             use zio_core::image::ImageLimits;
-            use zio_core::image::zioge::{HookEntry, ImageKind, SaveSpec, parse_zdata, save_zioge};
+            use zio_zioge::{HookEntry, ImageKind, SaveSpec, parse_zdata, save_zioge};
 
             let ctx = bootstrap::language_context(ModuleRoots::empty())
                 .expect("fixture language context");

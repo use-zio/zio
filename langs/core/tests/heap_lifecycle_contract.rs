@@ -408,7 +408,7 @@ fn image_roots_survive_forced_collection() {
     .unwrap();
     // The product rides the zioge container (ADR-045): the fixture wraps
     // the same graph the save produced and runs it through the session.
-    let bytes = zio_core::image::zioge::container_from_graph(
+    let bytes = zio_zioge::container_from_graph(
         &image,
         &zio_core::image::ImageLimits::default(),
         "heap fixture",

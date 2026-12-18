@@ -93,7 +93,7 @@ fn wait_outcome(net: &ProcNet, owner: u64, request: u64, deadline: Instant) -> P
 }
 
 fn spawn(net: &ProcNet, owner: u64, request: u64, config: Json) -> (u64, u32) {
-    submit(net, owner, request, ProcRequest::Spawn { config }).expect("submit a spawn");
+    submit(net, owner, request, ProcRequest::Spawn { config_json: serde_json::to_string(&config).unwrap() }).expect("submit a spawn");
     match wait_outcome(net, owner, request, Instant::now() + TIMEOUT) {
         ProcOutcome::Spawned { process, pid } => (process, pid),
         other => panic!("expected Spawned, got {other:?}"),
@@ -387,7 +387,7 @@ fn max_processes_and_submit_point_refusals_never_park() {
         2,
         1,
         ProcRequest::Spawn {
-            config: config(&root, "sleep 5", 30_000),
+            config_json: serde_json::to_string(&config(&root, "sleep 5", 30_000)).unwrap(),
         },
     )
     .expect_err("the process ceiling refuses the second spawn");
@@ -403,7 +403,7 @@ fn max_processes_and_submit_point_refusals_never_park() {
         3,
         1,
         ProcRequest::Spawn {
-            config: config(&root, "true", 30_000),
+            config_json: serde_json::to_string(&config(&root, "true", 30_000)).unwrap(),
         },
     )
     .expect_err("no process capability");
@@ -415,7 +415,7 @@ fn max_processes_and_submit_point_refusals_never_park() {
     let denied_env = ProcNet::new(Arc::new(policy(&root, true)), ProcLimits::default());
     let mut with_env = config(&root, "true", 30_000);
     with_env["environment"] = json!({"SECRET_TOKEN": "x"});
-    let error = submit(&denied_env, 4, 1, ProcRequest::Spawn { config: with_env })
+    let error = submit(&denied_env, 4, 1, ProcRequest::Spawn { config_json: serde_json::to_string(&with_env).unwrap() })
         .expect_err("an ungranted environment name is refused");
     assert!(error.starts_with("capability-denied:"), "{error}");
     assert!(!denied_env.has_pending(4));
@@ -427,7 +427,7 @@ fn max_processes_and_submit_point_refusals_never_park() {
         5,
         1,
         ProcRequest::Spawn {
-            config: json!({"executable": "/usr/bin/sh", "argv": "not-a-sequence"}),
+            config_json: serde_json::to_string(&json!({"executable": "/usr/bin/sh", "argv": "not-a-sequence"})).unwrap(),
         },
     )
     .expect_err("a malformed config is refused");

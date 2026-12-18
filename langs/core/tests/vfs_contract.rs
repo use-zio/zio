@@ -11,7 +11,7 @@ use zio_core::archive::{ArchiveEntry, ArchiveReader, write_archive};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
 use zio_core::image::ImageLimits;
-use zio_core::image::zioge::{SaveSpec, open_zioge, save_zioge};
+use zio_zioge::{SaveSpec, open_zioge, save_zioge};
 use zio_core::io::{BufferIoHost, IoHost, StdIoHost};
 use zio_core::value::Value;
 use zio_core::vfs::{

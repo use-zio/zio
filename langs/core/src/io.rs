@@ -478,7 +478,7 @@ pub enum TcpHandle {
 /// backend owns authorization and the jail discipline.
 #[derive(Debug)]
 pub enum ProcRequest {
-    Spawn { config: serde_json::Value },
+    Spawn { config_json: String },
     ReadStdout { process: u64, max: usize },
     ReadStderr { process: u64, max: usize },
     WriteStdin { process: u64, bytes: Vec<u8> },

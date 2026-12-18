@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use crate::error::EvalError;
 
-use super::wire::{WireCatchEntry, WireConstant, WireDoc, WireFunction, WireInstruction, WireModule};
+use super::wire::{WireCatchEntry, WireConstant, WireDoc, WireFunction, WireInstruction, WireModule, WireValue};
 use super::{BindingSource, ModuleArtifact};
 
 pub(crate) const ZBW1_MAGIC: [u8; 4] = *b"ZBW1";
@@ -295,72 +295,72 @@ fn get_opt_str(pool: &[String], idx: Option<usize>) -> Result<Option<String>, Ev
 
 // ─── Capture JSON-value compact binary encoding (typed tags) ─────────────
 
-fn encode_json_val(out: &mut Vec<u8>, v: &serde_json::Value, interner: &mut StringInterner) -> Result<(), EvalError> {
+fn encode_json_val(out: &mut Vec<u8>, v: &WireValue, interner: &mut StringInterner) -> Result<(), EvalError> {
     match v {
-        serde_json::Value::Null => out.push(0),
-        serde_json::Value::Bool(false) => out.push(1),
-        serde_json::Value::Bool(true) => out.push(2),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                out.push(3);
-                write_sleb_zigzag(out, i);
-            } else if let Some(u) = n.as_u64() {
-                out.push(4);
-                write_uleb(out, u);
-            } else if let Some(f) = n.as_f64() {
-                out.push(5);
-                write_u64(out, f.to_bits());
-            } else {
-                return Err(EvalError::custom("ZBW1: unsupported json number in capture"));
-            }
+        WireValue::Null => out.push(0),
+        WireValue::Bool(false) => out.push(1),
+        WireValue::Bool(true) => out.push(2),
+        WireValue::Int(i) => {
+            out.push(3);
+            write_sleb_zigzag(out, *i);
         }
-        serde_json::Value::String(s) => {
+        WireValue::UInt(u) => {
+            out.push(4);
+            write_uleb(out, *u);
+        }
+        WireValue::Float(f) => {
+            if !f.is_finite() {
+                return Err(EvalError::custom("ZBW1: non-finite float in capture"));
+            }
+            out.push(5);
+            write_u64(out, f.to_bits());
+        }
+        WireValue::String(s) => {
             out.push(6);
             let idx = interner.intern(s);
             write_usize(out, idx);
         }
-        serde_json::Value::Array(arr) => {
+        WireValue::Array(arr) => {
             out.push(7);
             write_usize(out, arr.len());
             for item in arr {
                 encode_json_val(out, item, interner)?;
             }
         }
-        serde_json::Value::Object(map) => {
+        WireValue::Object(map) => {
             out.push(8);
-            // Sort keys for byte-exact determinism.
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            write_usize(out, keys.len());
-            for k in keys {
+            // BTreeMap keys are already sorted for byte-exact determinism.
+            write_usize(out, map.len());
+            for (k, val) in map {
                 let k_idx = interner.intern(k);
                 write_usize(out, k_idx);
-                encode_json_val(out, &map[k], interner)?;
+                encode_json_val(out, val, interner)?;
             }
         }
     }
     Ok(())
 }
 
-fn decode_json_val(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits, depth: usize) -> Result<serde_json::Value, EvalError> {
+fn decode_json_val(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits, depth: usize) -> Result<WireValue, EvalError> {
     if depth > limits.max_depth {
         return Err(EvalError::custom("ZBW1: capture nesting depth exceeded"));
     }
     match cur.read_u8()? {
-        0 => Ok(serde_json::Value::Null),
-        1 => Ok(serde_json::Value::Bool(false)),
-        2 => Ok(serde_json::Value::Bool(true)),
-        3 => Ok(serde_json::Value::Number(serde_json::Number::from(cur.read_sleb_zigzag()?))),
-        4 => Ok(serde_json::Value::Number(serde_json::Number::from(cur.read_uleb()?))),
+        0 => Ok(WireValue::Null),
+        1 => Ok(WireValue::Bool(false)),
+        2 => Ok(WireValue::Bool(true)),
+        3 => Ok(WireValue::Int(cur.read_sleb_zigzag()?)),
+        4 => Ok(WireValue::UInt(cur.read_uleb()?)),
         5 => {
             let f = f64::from_bits(cur.read_u64()?);
-            let n = serde_json::Number::from_f64(f)
-                .ok_or_else(|| EvalError::custom("ZBW1: non-finite float in capture"))?;
-            Ok(serde_json::Value::Number(n))
+            if !f.is_finite() {
+                return Err(EvalError::custom("ZBW1: non-finite float in capture"));
+            }
+            Ok(WireValue::Float(f))
         }
         6 => {
             let idx = cur.read_usize()?;
-            Ok(serde_json::Value::String(get_str(pool, idx)?.to_string()))
+            Ok(WireValue::String(get_str(pool, idx)?.to_string()))
         }
         7 => {
             let len = cur.read_usize()?;
@@ -369,19 +369,19 @@ fn decode_json_val(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits,
             for _ in 0..len {
                 arr.push(decode_json_val(cur, pool, limits, depth + 1)?);
             }
-            Ok(serde_json::Value::Array(arr))
+            Ok(WireValue::Array(arr))
         }
         8 => {
             let len = cur.read_usize()?;
             cur.checked_count(len, limits.max_constants, 2, "capture object")?;
-            let mut map = serde_json::Map::with_capacity(len);
+            let mut map = std::collections::BTreeMap::new();
             for _ in 0..len {
                 let k_idx = cur.read_usize()?;
                 let k = get_str(pool, k_idx)?.to_string();
                 let v = decode_json_val(cur, pool, limits, depth + 1)?;
                 map.insert(k, v);
             }
-            Ok(serde_json::Value::Object(map))
+            Ok(WireValue::Object(map))
         }
         tag => Err(EvalError::custom(format!("ZBW1: unknown capture tag {tag}"))),
     }
@@ -1351,6 +1351,7 @@ impl ModuleArtifact {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "json")]
     #[test]
     fn zbw1_core_prelude_roundtrip_and_determinism() {
         let json_str = crate::core_artifact_wire();
@@ -1380,8 +1381,7 @@ mod tests {
 
     #[test]
     fn zbw1_strip_docs_drops_doc_table() {
-        let orig: WireModule =
-            serde_json::from_str(crate::core_artifact_wire()).expect("parse core.wire.json");
+        let orig: WireModule = decode_wire_bin(crate::core_artifact_zbw1(), &DecodeLimits::default()).expect("decode core.zbw1");
         let bin = encode_wire_bin(&orig).expect("encode ZBW1");
         let stripped = strip_zbw1_docs(&bin).expect("strip docs");
         let decoded = decode_wire_bin(&stripped, &DecodeLimits::default()).expect("decode stripped");
@@ -1394,8 +1394,7 @@ mod tests {
         assert!(decode_wire_bin(b"", &DecodeLimits::default()).is_err());
         assert!(decode_wire_bin(b"NOTZBW1_HEADER_16B", &DecodeLimits::default()).is_err());
 
-        let orig: WireModule =
-            serde_json::from_str(crate::core_artifact_wire()).expect("parse core.wire.json");
+        let orig: WireModule = decode_wire_bin(crate::core_artifact_zbw1(), &DecodeLimits::default()).expect("decode core.zbw1");
         let bin = encode_wire_bin(&orig).expect("encode ZBW1");
 
         // Truncated

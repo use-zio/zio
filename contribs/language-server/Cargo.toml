@@ -9,7 +9,7 @@ description = "Language server for Zio: diagnostics, symbols, navigation and com
 readme = "../../README.md"
 
 [dependencies]
-zio-core = { workspace = true }
+zio-core = { workspace = true, features = ["json"] }
 serde_json = "1"
 
 [[bin]]

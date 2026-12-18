@@ -33,7 +33,7 @@ use zio_core::archive::{ArchiveEntry, sha256_hex, write_archive};
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::image::ImageLimits;
 use zio_core::image::restore::restore_image;
-use zio_core::image::zioge::{SaveSpec, emit_manifest, open_zioge, save_zioge};
+use zio_zioge::{SaveSpec, emit_manifest, open_zioge, save_zioge};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

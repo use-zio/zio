@@ -185,57 +185,83 @@ pub(crate) fn compiler_order_keys(args: &[Value]) -> Result<Value, EvalError> {
 }
 
 pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
-    let payload = match value {
-        Value::List(items, _) | Value::Vector(items) => serde_json::Value::Array(
-            items
-                .iter()
-                .map(canonical_key)
-                .map(|key| key.map(serde_json::Value::String))
-                .collect::<Result<_, _>>()?,
-        ),
+    use crate::builtins::io::quote_json_string;
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(32);
+    out.push('[');
+    out.push_str(&quote_json_string(value.value_type()));
+    out.push(',');
+    match value {
+        Value::List(items, _) | Value::Vector(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                let k = canonical_key(item)?;
+                out.push_str(&quote_json_string(&k));
+            }
+            out.push(']');
+        }
         Value::Map(items) => {
             let mut pairs = items
                 .iter()
-                .map(|(key, value)| Ok((canonical_key(key)?, canonical_key(value)?)))
+                .map(|(key, val)| Ok((canonical_key(key)?, canonical_key(val)?)))
                 .collect::<Result<Vec<_>, EvalError>>()?;
             pairs.sort();
-            serde_json::to_value(pairs).map_err(|error| EvalError::custom(error.to_string()))?
+            out.push('[');
+            for (idx, (k, v)) in pairs.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                out.push_str(&quote_json_string(k));
+                out.push(',');
+                out.push_str(&quote_json_string(v));
+                out.push(']');
+            }
+            out.push(']');
         }
         // The signed zeros are one value under `=` (R-VAL-11), so
         // they key alike — the same fold the value-layer Hash does.
-        Value::Float(number) => serde_json::Value::from(if *number == 0.0 {
-            0.0f64.to_bits()
-        } else {
-            number.to_bits()
-        }),
+        Value::Float(number) => {
+            let bits = if *number == 0.0 {
+                0.0f64.to_bits()
+            } else {
+                number.to_bits()
+            };
+            let _ = write!(out, "{bits}");
+        }
         Value::Nil
         | Value::Boolean(_)
         | Value::Integer(_)
         | Value::String(_)
         | Value::Symbol(_)
         | Value::Keyword(_)
-        | Value::Char(_) => serde_json::Value::String(value.to_string()),
-        // The rest of the numeric tower keys the same equality the
-        // value layer answers (ADR-087 决定 3): a bigint or rational
-        // prints as its exact text (an integral one never reaches here
-        // — the tower absorbs it), and a complex key is its real and
-        // imaginary parts. An exact integer and a bigint with the same
-        // value collide ON PURPOSE: `=` says they are one value, so
-        // they are one key.
-        Value::BigInt(_) | Value::Rational(_) => serde_json::Value::String(value.to_string()),
-        Value::Complex(c) => serde_json::Value::Array(vec![
-            serde_json::Value::String(canonical_key(&c.0)?),
-            serde_json::Value::String(canonical_key(&c.1)?),
-        ]),
+        | Value::Char(_)
+        | Value::BigInt(_)
+        | Value::Rational(_) => {
+            out.push_str(&quote_json_string(&value.to_string()));
+        }
+        Value::Complex(c) => {
+            let r = canonical_key(&c.0)?;
+            let i = canonical_key(&c.1)?;
+            out.push('[');
+            out.push_str(&quote_json_string(&r));
+            out.push(',');
+            out.push_str(&quote_json_string(&i));
+            out.push(']');
+        }
         other => {
             return Err(EvalError::type_error(
                 "portable map key",
                 other.value_type(),
             ));
         }
-    };
-    serde_json::to_string(&(value.value_type(), payload))
-        .map_err(|error| EvalError::custom(error.to_string()))
+    }
+    out.push(']');
+    Ok(out)
 }
 
 pub(crate) fn compiler_float_bits(args: &[Value]) -> Result<i64, EvalError> {
@@ -358,8 +384,8 @@ pub(crate) fn compiler_fail(
     Ok(error.with_opt_span_and_associated(span, associated))
 }
 
-pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, EvalError> {
-    let value = crate::builtins::json::from_json(value.clone())?;
+pub(crate) fn capture_from_wire(value: &WireValue) -> Result<Value, EvalError> {
+    let value = value.to_value()?;
     let Value::Vector(mut parts) = value else {
         return Err(EvalError::invalid_form("capture descriptor must be vector"));
     };

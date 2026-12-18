@@ -601,7 +601,7 @@ pub fn register(env: &Gc<Env>) {
 
 /// Zero-dependency RFC 8259 JSON string escaper (replaces `serde_json::to_string`
 /// for `prn`, per `docs/design/binary-wire-v1.org` Stage 2).
-fn quote_json_string(text: &str) -> String {
+pub(crate) fn quote_json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {

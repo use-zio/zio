@@ -98,6 +98,7 @@ impl Doc {
 /// An empty string is the *stripped* marker: the artifact kept the
 /// slot but not the text, which is what separates "the doc was removed
 /// on purpose" (`:missing`) from "there was never a doc" (`:unknown`).
+#[cfg(feature = "json")]
 pub fn from_payload(value: &serde_json::Value) -> Option<Doc> {
     let text = value.as_str()?;
     Some(Doc::new(text.to_string(), DocFormat::Unknown))

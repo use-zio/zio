@@ -525,18 +525,6 @@ impl Env {
         }
     }
 
-    #[inline]
-    pub(crate) fn slot_native_kind(&self, site: u64) -> Option<crate::value::NativeKind> {
-        let slots = self.slot_values.borrow();
-        match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
-            Some(entry) if entry.site == site => match &entry.value {
-                Value::NativeFunction(nf) => Some(nf.kind()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// Borrow the cached slot value in place without cloning `Value` / `Gc`.
     #[inline]
     pub(crate) fn with_slot_value<R>(
@@ -702,6 +690,7 @@ impl Env {
     }
 
     /// The ledger snapshot, for image encoding.
+    #[cfg(feature = "json")]
     pub(crate) fn import_ledger(&self) -> Vec<(String, String)> {
         self.imports
             .borrow()
@@ -777,6 +766,7 @@ impl Env {
 
     /// Snapshot of this env's module scope, when one is attached — the
     /// image encoder's read side (plain data, so a plain clone).
+    #[cfg(feature = "json")]
     pub(crate) fn owned_scope(&self) -> Option<crate::module::ModuleScope> {
         self.scope.borrow().as_deref().cloned()
     }
@@ -1318,6 +1308,7 @@ impl Env {
 
     /// This scope's own binding docs, unordered. Image encoding sorts
     /// for determinism.
+    #[cfg(feature = "json")]
     pub(crate) fn owned_docs(&self) -> Vec<(String, crate::doc::Doc)> {
         match self.docs.borrow().as_ref() {
             Some(map) => map

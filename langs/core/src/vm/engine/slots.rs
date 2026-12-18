@@ -1134,9 +1134,10 @@ impl SlotEvidence {
         &self,
         env: &Gc<Env>,
         root_env: &Gc<Env>,
-        site: u64,
     ) -> Option<crate::value::NativeKind> {
-        self.verify_holder(env, root_env)?.slot_native_kind(site)
+        let kind = self.native_kind?;
+        self.verify_holder(env, root_env)?;
+        Some(kind)
     }
 
     #[inline]
@@ -1167,10 +1168,11 @@ impl GlobalSlot {
         env: &Gc<Env>,
         root_env: &Gc<Env>,
     ) -> Option<crate::value::NativeKind> {
+        if self.fast_env_id.get() == env.id() && self.fast_env_gen.get() == env.generation() {
+            return self.fast_native.get();
+        }
         let evidence = self.evidence.borrow();
-        evidence
-            .as_ref()?
-            .verify_native_kind(env, root_env, self.site)
+        evidence.as_ref()?.verify_native_kind(env, root_env)
     }
 
     #[inline]
@@ -1180,6 +1182,9 @@ impl GlobalSlot {
         root_env: &Gc<Env>,
         f: impl FnOnce(&Value) -> R,
     ) -> Option<R> {
+        if self.fast_env_id.get() == env.id() && self.fast_env_gen.get() == env.generation() {
+            return env.with_slot_value(self.site, f);
+        }
         let evidence = self.evidence.borrow();
         evidence
             .as_ref()?
@@ -1193,6 +1198,11 @@ impl GlobalSlot {
         root_env: &Gc<Env>,
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
+        if self.fast_env_id.get() == env.id() && self.fast_env_gen.get() == env.generation() {
+            if let Some(value) = env.slot_value(self.site) {
+                return Ok(value);
+            }
+        }
         if let Some(evidence) = self.evidence.borrow().as_ref() {
             if let Some(value) = evidence.verify_and_read(env, root_env, self.site) {
                 return Ok(value);
@@ -1216,11 +1226,25 @@ impl GlobalSlot {
         let target = resolve_slot_target(engine, &self.name, env, &mut path, self.ns)?;
         match target {
             SlotTarget::Chain { capture, value } => {
+                let native_kind = match &value {
+                    Value::NativeFunction(nf) => Some(nf.kind()),
+                    _ => None,
+                };
                 capture.set_slot_value(self.site, value.clone());
+                if path.len() == 1 {
+                    self.fast_env_id.set(path[0].0);
+                    self.fast_env_gen.set(path[0].1);
+                    self.fast_native.set(native_kind);
+                } else {
+                    self.fast_env_id.set(0);
+                    self.fast_env_gen.set(0);
+                    self.fast_native.set(None);
+                }
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: None,
                     root_path: Vec::new(),
+                    native_kind,
                 });
                 Ok(value)
             }
@@ -1230,15 +1254,28 @@ impl GlobalSlot {
                 root_path,
                 value,
             } => {
+                let native_kind = match &value {
+                    Value::NativeFunction(nf) => Some(nf.kind()),
+                    _ => None,
+                };
                 root_env.set_slot_value(self.site, value.clone());
+                self.fast_env_id.set(0);
+                self.fast_env_gen.set(0);
+                self.fast_native.set(None);
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: Some(root),
                     root_path,
+                    native_kind,
                 });
                 Ok(value)
             }
-            SlotTarget::Uncached(value) => Ok(value),
+            SlotTarget::Uncached(value) => {
+                self.fast_env_id.set(0);
+                self.fast_env_gen.set(0);
+                self.fast_native.set(None);
+                Ok(value)
+            }
         }
     }
 }

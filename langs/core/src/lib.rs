@@ -23,7 +23,6 @@ pub mod archive;
 #[cfg(all(feature = "archive", not(target_os = "espidf")))]
 pub mod archive_tar;
 pub mod barrier;
-pub mod bindings;
 pub mod bootstrap;
 pub mod build;
 pub mod builtins;
@@ -42,6 +41,7 @@ pub mod hostio;
 mod hostnet;
 mod hostproc;
 pub mod hygiene;
+#[cfg(feature = "json")]
 pub mod image;
 pub mod interpreter;
 pub mod io;
@@ -94,4 +94,18 @@ pub fn hof_artifact_wire() -> &'static str {
 /// guard contract test recompiles the source and byte-compares.
 pub fn core_artifact_wire() -> &'static str {
     include_str!("../assets/std/core.wire.json")
+}
+
+/// Return the embedded canonical compiled S6b traversal artifact in compact
+/// zero-dependency `ZBW1` binary wire format (materialized from
+/// `assets/std/hof.zbw1.b64` at build time).
+pub fn hof_artifact_zbw1() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/hof.zbw1"))
+}
+
+/// Return the embedded canonical compiled core prelude artifact in compact
+/// zero-dependency `ZBW1` binary wire format (materialized from
+/// `assets/std/core.zbw1.b64` at build time).
+pub fn core_artifact_zbw1() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/core.zbw1"))
 }

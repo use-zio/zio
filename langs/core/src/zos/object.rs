@@ -36,10 +36,12 @@ impl ObjectFlags {
     pub const EFFECT_TAG: ObjectFlags = ObjectFlags(16);
 
     /// Raw bits for image encoding; `from_bits` rebuilds them.
+    #[cfg(feature = "json")]
     pub(crate) fn bits(self) -> u8 {
         self.0
     }
 
+    #[cfg(feature = "json")]
     pub(crate) fn from_bits(bits: u8) -> Self {
         ObjectFlags(bits)
     }

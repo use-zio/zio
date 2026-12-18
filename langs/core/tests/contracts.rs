@@ -159,6 +159,8 @@ mod package_contract;
 mod pause_resume_contract;
 #[path = "protocol_contract.rs"]
 mod protocol_contract;
+#[path = "pure_zio_libs_contract.rs"]
+mod pure_zio_libs_contract;
 #[path = "query_contract.rs"]
 mod query_contract;
 #[path = "reader_dispatch_contract.rs"]

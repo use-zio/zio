@@ -24,8 +24,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::error::EvalError;
-use crate::image::zioge::{ExternalEntry, ExternalKind, ZData, parse_zdata};
+use zio_core::error::EvalError;
+use crate::{ExternalEntry, ExternalKind, ZData, parse_zdata};
 
 pub const BINDINGS_SCHEMA: i64 = 1;
 
@@ -233,7 +233,7 @@ pub fn validate_bindings(
 /// Emit a bindings document, deterministic and reader-parseable. Keys are
 /// sorted; the secret flag is only written when true.
 pub fn emit_bindings(bindings: &Bindings) -> String {
-    use crate::image::zioge::emit_zdata;
+    use crate::emit_zdata;
     let mut table = BTreeMap::new();
     for (id, binding) in &bindings.bindings {
         let mut entry = BTreeMap::new();

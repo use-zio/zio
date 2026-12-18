@@ -128,7 +128,6 @@ const DISPATCH_ARMS: &[&str] = &[
     "invoke-restart",
     "find-restart",
     "unwind-protect",
-    "condition?",
     "signal-condition!",
     "error!",
     "call-cc",
@@ -408,6 +407,33 @@ fn ast_face_rejects_vm_only_mechanism_heads_by_adr() {
         assert!(
             error.contains("requires the instruction VM") && error.contains(adr),
             "{src}: expected a typed stage-0 refusal naming {adr}, got: {error}"
+        );
+    }
+}
+
+#[test]
+fn condition_q_promoted_to_builtin_agrees_across_faces() {
+    // TASK-8 (62 -> 61): condition? is now an ordinary builtin predicate
+    // in the function slot, callable directly, via #'condition?, call,
+    // and apply across AST and VM faces.
+    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error! 'oops))         (ok [v] v))";
+    for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
+        let value = eval("cond-q", direct).unwrap_or_else(|e| panic!("{face}: {e}"));
+        assert_eq!(
+            format!("{value}"),
+            "(true false true true)",
+            "{face}: condition? direct / #' / call / apply must agree"
+        );
+        let arity_err = eval("cond-q-arity", "(condition?)").unwrap_err();
+        assert!(
+            arity_err.contains("expected 1") || arity_err.contains("wrong"),
+            "{face}: (condition?) arity error expected, got: {arity_err}"
+        );
+        let doc = eval("cond-q-doc", "(documentation #'condition?)")
+            .unwrap_or_else(|e| panic!("{face}: doc lookup failed: {e}"));
+        assert!(
+            matches!(&doc, Value::String(s) if s.contains("condition?")),
+            "{face}: #'condition? must carry its documentation, got: {doc}"
         );
     }
 }

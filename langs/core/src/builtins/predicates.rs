@@ -26,6 +26,10 @@ pub fn is_boolean(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
     unary_pred(&args, |v| matches!(v, Value::Boolean(_)))
 }
 
+pub fn is_condition(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    unary_pred(args, |v| matches!(v, Value::Condition(_)))
+}
+
 pub fn is_number(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| {
         // ADR-053: the whole numeric tower is a number — exact integers,
@@ -546,6 +550,13 @@ const BOOLEAN_Q_META: NativeMetadata = NativeMetadata {
   ;; => true",
 };
 
+const CONDITION_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(condition? x) — 求值 x，是条件值时为 true（contract §2）。",
+};
+
 const NUMBER_Q_META: NativeMetadata = NativeMetadata {
     params: &["x"],
     rest: None,
@@ -887,6 +898,12 @@ pub fn register(env: &Gc<Env>) {
         "boolean?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("boolean?", is_boolean).with_metadata(&BOOLEAN_Q_META),
+        )),
+    );
+    env.set_fn(
+        "condition?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("condition?", is_condition).with_metadata(&CONDITION_Q_META),
         )),
     );
     env.set_fn(

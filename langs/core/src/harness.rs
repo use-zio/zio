@@ -731,7 +731,7 @@ impl Session {
                 );
             }
         };
-        let artifact = match crate::bytecode::deserialize_module(text) {
+        let artifact = match crate::bytecode::deserialize_module_bytes(text.as_bytes()) {
             Ok(value) => value,
             Err(e) => return self.err_result(run_id, e),
         };
@@ -917,6 +917,17 @@ impl Session {
     /// into a fresh context whose only authority is the session's
     /// granted capabilities, binds each root by name, and evals the
     /// first root as the entry point.
+    #[cfg(not(feature = "json"))]
+    pub fn run_image(&self, _image_path: &Path) -> RunResult {
+        let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
+        self.err_result(
+            run_id,
+            EvalError::custom("run_image requires zio-core 'json' and 'archive' features"),
+        )
+    }
+
+    #[cfg(feature = "json")]
     pub fn run_image(&self, image_path: &Path) -> RunResult {
         let run_id = RunId::new();
         let _in_flight = self.mark_in_flight(run_id);
@@ -934,12 +945,12 @@ impl Session {
             }
         };
         let image = if bytes.starts_with(b"PK\x03\x04") {
-            match crate::image::zioge::open_zioge(
+            match crate::image::runtime_zioge::open_zioge_graph(
                 bytes,
                 &crate::image::ImageLimits::default(),
                 "image run",
             ) {
-                Ok(product) => product.graph,
+                Ok(graph) => graph,
                 Err(e) => return self.err_result(run_id, EvalError::load_error(e.to_string())),
             }
         } else {
@@ -1179,7 +1190,7 @@ impl ModuleSession {
                 );
             }
         };
-        let artifact = match crate::bytecode::deserialize_module(text) {
+        let artifact = match crate::bytecode::deserialize_module_bytes(text.as_bytes()) {
             Ok(artifact) => artifact,
             Err(e) => return LoadResult::err(run_id, self.capabilities.clone(), e),
         };
