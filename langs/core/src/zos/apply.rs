@@ -126,21 +126,22 @@ pub(crate) fn vm_method(
         return Ok(None);
     };
     let (plan, classes) = resolve_methods(gf, args, engine)?;
-    let terminal = Value::NativeFunction(Arc::new(terminal(gf.gf.name.clone())));
-    if plan.primary.len() == 1
-        && plan.before.is_empty()
-        && plan.after.is_empty()
-        && plan.around.is_empty()
-    {
-        // The single-primary fast path needs no combinator: the method
-        // body itself is the callee, and its `*next-method*` is the
-        // terminal (a native, so both faces can call it).
+    if plan.before.is_empty() && plan.after.is_empty() && plan.around.is_empty() {
         let body = &plan.primary[0].body;
-        return Ok(body
-            .compiled
-            .as_ref()
-            .map(|_| (bind_next(body, terminal), classes)));
+        if body.compiled.is_some() {
+            // Fast path: when the winning primary never references `*next-method*`,
+            // invoke it directly without allocating a terminal closure, Env, or
+            // running `core--combine-methods` (even when less-specific primaries exist).
+            if !plan.primary_uses_next {
+                return Ok(Some((Value::Function(body.clone()), classes)));
+            }
+            if plan.primary.len() == 1 {
+                let terminal = Value::NativeFunction(Arc::new(terminal(gf.gf.name.clone())));
+                return Ok(Some((bind_next(body, terminal), classes)));
+            }
+        }
     }
+    let terminal = Value::NativeFunction(Arc::new(terminal(gf.gf.name.clone())));
     // The combinator path dispatches the method bodies as Zio closures,
     // so every method in the plan must be a compiled body. A plan with
     // an uncompiled method keeps the native dispatch — the native chain

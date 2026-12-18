@@ -420,11 +420,20 @@ impl GenericFunction {
         let (primary, _) =
             self.plan_group(sources, arg_classes, MethodQualifier::Primary, "primary")?;
         let (after, _) = self.plan_group(sources, arg_classes, MethodQualifier::After, "after")?;
+        let primary_uses_next = primary.first().is_none_or(|m| match &m.body.compiled {
+            Some(closure) => closure
+                .module
+                .slots
+                .iter()
+                .any(|slot| slot.name == "*next-method*"),
+            None => true,
+        });
         Ok(DispatchResult {
             around,
             before,
             primary,
             after,
+            primary_uses_next,
         })
     }
 
@@ -543,6 +552,10 @@ pub struct DispatchResult {
     pub before: Vec<Gc<Method>>,
     pub primary: Vec<Gc<Method>>,
     pub after: Vec<Gc<Method>>,
+    /// Conservative check: true if the most specific primary method (or its
+    /// module) references `*next-method*`. When false and no qualifiers apply,
+    /// `vm_method` invokes `primary[0]` directly with zero Env/terminal alloc.
+    pub primary_uses_next: bool,
 }
 
 /// Simple hash function for cache keys.

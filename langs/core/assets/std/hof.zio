@@ -66,10 +66,14 @@
 ;; callback is called positionally through call, the in-frame
 ;; Lisp-2 call primitive.
 (defun core--map-1 (f coll)
-  (loop ((c coll) (acc []))
-    (if (and (list? c) (not (nil? c)))
-      (recur (rest c) (vector-conj acc (call f (first c))))
-      (if (and (vector? c) (> (count c) 0))
+  (if (vector? coll)
+    (let ((n (count coll)))
+      (loop ((i 0) (acc []))
+        (if (< i n)
+          (recur (+ i 1) (vector-conj acc (call f (get coll i))))
+          (apply (function list) acc))))
+    (loop ((c coll) (acc []))
+      (if (and (list? c) (not (nil? c)))
         (recur (rest c) (vector-conj acc (call f (first c))))
         (apply (function list) acc)))))
 
@@ -118,12 +122,17 @@
 ;; ADR-087 S6b: the callback is dispatched in the caller's VM frame
 ;; chain, so perform/resume traverse an outer handle.
 (defun reduce (f init coll)
-  (loop ((c (core--hof-seq coll)) (acc init))
-    (if (and (list? c) (not (nil? c)))
-      (recur (rest c) (call f acc (first c)))
-      (if (and (vector? c) (> (count c) 0))
-        (recur (rest c) (call f acc (first c)))
-        acc))))
+  (let ((s (core--hof-seq coll)))
+    (if (vector? s)
+      (let ((n (count s)))
+        (loop ((i 0) (acc init))
+          (if (< i n)
+            (recur (+ i 1) (call f acc (get s i)))
+            acc)))
+      (loop ((c s) (acc init))
+        (if (and (list? c) (not (nil? c)))
+          (recur (rest c) (call f acc (first c)))
+          acc)))))
 
 ;; Build the next-method chain inside out. Each thunk keeps the arguments
 ;; and the dispatch snapshot, even if a method suspends or calls next twice.

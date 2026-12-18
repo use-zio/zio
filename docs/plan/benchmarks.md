@@ -172,3 +172,22 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
 | `gc` | `gc_sweep` | 2,620 ms | `live_cells=5700, collections=1, pause_ms=44, steady_grown=0` | `completed` |
 | `io` | `io_file` | 825 ms | `self=44 ms, bytes=65536` | `completed` |
 | `io` | `io_stdout` | 662 ms | `self=45 ms, bytes=65536` | `completed` |
+
+
+## Phase 2 首批性能重构（Cut 35：`feat/phase1-convergence`）
+
+- **`hof.zio` 向量索引化遍历（`core--map-1` / `reduce`）**：在循环外区分 `vector?`，对 `Vector` 改走整数索引 `0..n` + `(get coll i)`，彻底消除每步 `(rest c)` 对 `im::Vector` 的切片分配拷贝。
+- **ZOS 零分配直调快路径（`zos/gf.rs` + `zos/apply.rs`）**：在 `DispatchResult` 上缓存保守静态标志 `primary_uses_next`（检查主方法编译模块槽位是否引用 `*next-method*`）；无 `:around`/`:before`/`:after` 且 `!primary_uses_next` 时，即便存在更泛化的主方法，也直接调用 `primary[0]`，彻底绕过 `core--combine-methods`、`Env::new`、`terminal()` 闭包与 `apply` 参数展开。
+
+### 实测对比（Cut 34 → Cut 35，release 冷进程端到端）
+
+| 基准项 | Cut 34 (`self`) | Cut 35 (`self`) | 加速比 | 端到端变化 |
+| --- | ---: | ---: | ---: | ---: |
+| `map_1000x1000` | 12,936 ms | **2,125 ms** | **6.09×** | 13,595 ms → **2,705 ms** |
+| `dispatch_single` (200k) | 1,866 ms | **248 ms** | **7.52×** | 2,670 ms → **1,117 ms** |
+| `dispatch_multi` (200k) | 1,918 ms | **261 ms** | **7.35×** | 2,818 ms → **1,242 ms** |
+| `call_direct` (300k) | 154 ms | **112 ms** | **1.38×** | 752 ms → **591 ms** |
+| `sum_10M` | 656 ms | **607 ms** | **1.08×** | 1,189 ms → **1,065 ms** |
+| `fn_call_10M` | 891 ms | **849 ms** | **1.05×** | 1,494 ms → **1,317 ms** |
+| `fib_30` | 441 ms | **425 ms** | **1.04×** | 1,126 ms → **1,005 ms** |
+| `gc_sweep` (`pause_ms`) | 44 ms | **33 ms** | **1.33×** | 2,620 ms → **2,254 ms** |
