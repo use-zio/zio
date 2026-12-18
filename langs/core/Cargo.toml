@@ -38,7 +38,7 @@ num-traits = "0.2"
 parking_lot = "0.12"
 thiserror = "1.0"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", optional = true }
 # zioge container (ADR-045): ZIP with stored+deflate only, deterministic
 # writes, wasm-safe via the pure-Rust flate2 backend. flate2 is listed
 # explicitly because zip's dependency suppresses default features; the
@@ -79,9 +79,10 @@ portable-atomic = { version = "1", features = ["critical-section"] }
 stacker = "0.1"
 
 [features]
-default = ["archive"]
-archive = ["dep:zip", "dep:flate2", "dep:tar"]
-wasm = ["wasm-bindgen", "js-sys", "web-sys"]
+default = ["archive", "json"]
+json = ["dep:serde_json"]
+archive = ["dep:zip", "dep:flate2", "dep:tar", "json"]
+wasm = ["wasm-bindgen", "js-sys", "web-sys", "json"]
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

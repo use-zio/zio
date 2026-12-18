@@ -61,6 +61,7 @@ mod tests {
         assert_eq!(v, Value::Integer(42));
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn map_literal() {
         let c = ctx();
@@ -68,6 +69,7 @@ mod tests {
         assert_eq!(v, Value::Integer(1));
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn vector_literal() {
         let c = ctx();
@@ -75,6 +77,7 @@ mod tests {
         assert_eq!(v, Value::Integer(20));
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn compile_and_execute() {
         let c = ctx();
@@ -85,6 +88,7 @@ mod tests {
         let _out = execute_module(&c, &restored).unwrap();
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn wire_format_keyword_preserved() {
         let c = ctx();

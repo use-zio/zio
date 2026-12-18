@@ -1145,6 +1145,7 @@ pub(crate) fn execute_module_in(
 /// Serialize a module value to its canonical JSON wire form.
 /// Map-key kinds are preserved: keyword keys round-trip as keywords, not as
 /// strings.
+#[cfg(feature = "json")]
 pub fn serialize_module(module: &Value) -> Result<String, EvalError> {
     let artifact = value_to_artifact(module)?;
     let wire = artifact.to_wire()?;
@@ -1158,6 +1159,7 @@ pub fn serialize_module(module: &Value) -> Result<String, EvalError> {
 /// definition reports `:missing` (the doc was removed on purpose) and
 /// never `:unknown` (there was never a doc). The symbol identity and
 /// the signature are untouched.
+#[cfg(feature = "json")]
 pub fn strip_wire_docs(text: &str) -> Result<String, EvalError> {
     let mut wire: serde_json::Value =
         serde_json::from_str(text).map_err(|error| EvalError::custom(format!("wire: {error}")))?;
@@ -1186,6 +1188,7 @@ pub fn strip_wire_docs(text: &str) -> Result<String, EvalError> {
 }
 
 /// ADR-080: serialize a module to wire JSON with `--strip-doc` applied.
+#[cfg(feature = "json")]
 pub fn serialize_module_with_strip_doc(module: &Value) -> Result<String, EvalError> {
     let wire = serialize_module(module)?;
     strip_wire_docs(&wire)
@@ -1194,11 +1197,13 @@ pub fn serialize_module_with_strip_doc(module: &Value) -> Result<String, EvalErr
 /// Reconstruct a module value from a wire JSON string. Performs bounded
 /// validation: constant kind whitelist, max constant count, max code length,
 /// max function count, max instruction arity. Anything malformed fails closed.
+#[cfg(feature = "json")]
 pub fn deserialize_module(text: &str) -> Result<Value, EvalError> {
     Ok(artifact_to_value(&deserialize_artifact(text)?))
 }
 
 /// Validate the wire module without materializing a language-level value.
+#[cfg(feature = "json")]
 pub fn deserialize_artifact(text: &str) -> Result<ModuleArtifact, EvalError> {
     let wire: WireModule =
         serde_json::from_str(text).map_err(|e| EvalError::custom(format!("deserialize: {e}")))?;
@@ -1217,9 +1222,18 @@ pub fn deserialize_artifact_bytes(bytes: &[u8]) -> Result<ModuleArtifact, EvalEr
     if wire_bin::is_zbw1(bytes) {
         return ModuleArtifact::from_wire_bin(bytes);
     }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|e| EvalError::custom(format!("deserialize: invalid utf-8: {e}")))?;
-    deserialize_artifact(text)
+    #[cfg(feature = "json")]
+    {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| EvalError::custom(format!("deserialize: invalid utf-8: {e}")))?;
+        deserialize_artifact(text)
+    }
+    #[cfg(not(feature = "json"))]
+    {
+        Err(EvalError::custom(
+            "deserialize: legacy JSON wire requires zio-core 'json' feature; encode as ZBW1 binary",
+        ))
+    }
 }
 
 /// Reconstruct a module value from either `ZBW1` binary or legacy JSON wire bytes.
@@ -1233,9 +1247,18 @@ pub fn strip_wire_bytes_docs(bytes: &[u8]) -> Result<Vec<u8>, EvalError> {
     if wire_bin::is_zbw1(bytes) {
         return wire_bin::strip_zbw1_docs(bytes);
     }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|e| EvalError::custom(format!("wire: invalid utf-8: {e}")))?;
-    strip_wire_docs(text).map(String::into_bytes)
+    #[cfg(feature = "json")]
+    {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| EvalError::custom(format!("wire: invalid utf-8: {e}")))?;
+        strip_wire_docs(text).map(String::into_bytes)
+    }
+    #[cfg(not(feature = "json"))]
+    {
+        Err(EvalError::custom(
+            "wire: legacy JSON doc stripping requires zio-core 'json' feature; encode as ZBW1 binary",
+        ))
+    }
 }
 
 /// Three-stage self-build of the frontend bundle. Stage 1 is the
@@ -1286,8 +1309,16 @@ pub fn self_build(ctx: &EvalContext) -> Result<SelfBuild, EvalError> {
 
     let norm = |m: &Value| -> Result<String, EvalError> {
         let art = value_to_artifact(m)?;
-        let wire = art.to_wire();
-        serde_json::to_string(&wire?).map_err(|e| EvalError::custom(format!("normalize: {e}")))
+        #[cfg(feature = "json")]
+        {
+            let wire = art.to_wire()?;
+            serde_json::to_string(&wire).map_err(|e| EvalError::custom(format!("normalize: {e}")))
+        }
+        #[cfg(not(feature = "json"))]
+        {
+            let bin = art.to_wire_bin()?;
+            Ok(crate::bundle::base64_encode(&bin))
+        }
     };
     let n1 = norm(&stage1)?;
     let n2 = norm(&stage2)?;

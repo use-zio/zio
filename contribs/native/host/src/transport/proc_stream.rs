@@ -500,7 +500,12 @@ impl AsyncProcHost for ProcNet {
         deadline: Instant,
     ) -> Result<(), EvalError> {
         match operation {
-            ProcRequest::Spawn { config } => self.spawn(owner, request, config, deadline),
+            ProcRequest::Spawn { config_json } => {
+                let config: Json = serde_json::from_str(&config_json).map_err(|error| {
+                    EvalError::custom(format!("invalid-input: spawn config JSON: {error}"))
+                })?;
+                self.spawn(owner, request, config, deadline)
+            }
             ProcRequest::ReadStdout { process, max } => self.dispatch(
                 process,
                 owner,

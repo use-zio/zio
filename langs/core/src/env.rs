@@ -702,6 +702,7 @@ impl Env {
     }
 
     /// The ledger snapshot, for image encoding.
+    #[cfg(feature = "json")]
     pub(crate) fn import_ledger(&self) -> Vec<(String, String)> {
         self.imports
             .borrow()
@@ -777,6 +778,7 @@ impl Env {
 
     /// Snapshot of this env's module scope, when one is attached — the
     /// image encoder's read side (plain data, so a plain clone).
+    #[cfg(feature = "json")]
     pub(crate) fn owned_scope(&self) -> Option<crate::module::ModuleScope> {
         self.scope.borrow().as_deref().cloned()
     }
@@ -1318,6 +1320,7 @@ impl Env {
 
     /// This scope's own binding docs, unordered. Image encoding sorts
     /// for determinism.
+    #[cfg(feature = "json")]
     pub(crate) fn owned_docs(&self) -> Vec<(String, crate::doc::Doc)> {
         match self.docs.borrow().as_ref() {
             Some(map) => map

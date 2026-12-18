@@ -107,7 +107,7 @@ fn operation(
             let duration = spawn_timeout();
             Ok((
                 ProcRequest::Spawn {
-                    config: crate::builtins::json::to_json(&config)?,
+                    config_json: crate::vm::WireValue::from_value(&config)?.to_json_string(),
                 },
                 duration,
             ))

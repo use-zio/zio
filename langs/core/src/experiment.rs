@@ -561,35 +561,45 @@ fn build_live(
         result?;
     }
     if let Some(path) = &config.seed_image {
-        let bytes = std::fs::read(path).map_err(|error| {
-            EvalError::io_failure(format!(
-                "experiment seed image: cannot read {}: {error}",
-                path.display()
-            ))
-        })?;
-        let product = crate::image::zioge::open_zioge(
-            bytes,
-            &crate::image::ImageLimits::default(),
-            "experiment seed image",
-        )?;
-        let roots = crate::image::restore::restore_image(
-            &ctx,
-            &product.graph,
-            &crate::image::ImageLimits::default(),
-        )
-        .map_err(|error| EvalError::load_error(error.to_string()))?;
-        // 根按名绑定（root_names 缺失时 root-{i}，与 image run 同约定）；
-        // restore 只装配环境，不执行入口——实验的第一步才是实验。
-        for (index, value) in roots.iter().enumerate() {
-            let name = product
-                .graph
-                .root_names
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| format!("root-{index}"));
-            ctx.env.set(name, value.clone());
+        #[cfg(feature = "json")]
+        {
+            let bytes = std::fs::read(path).map_err(|error| {
+                EvalError::io_failure(format!(
+                    "experiment seed image: cannot read {}: {error}",
+                    path.display()
+                ))
+            })?;
+            let product = crate::image::zioge::open_zioge(
+                bytes,
+                &crate::image::ImageLimits::default(),
+                "experiment seed image",
+            )?;
+            let roots = crate::image::restore::restore_image(
+                &ctx,
+                &product.graph,
+                &crate::image::ImageLimits::default(),
+            )
+            .map_err(|error| EvalError::load_error(error.to_string()))?;
+            // 根按名绑定（root_names 缺失时 root-{i}，与 image run 同约定）；
+            // restore 只装配环境，不执行入口——实验的第一步才是实验。
+            for (index, value) in roots.iter().enumerate() {
+                let name = product
+                    .graph
+                    .root_names
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("root-{index}"));
+                ctx.env.set(name, value.clone());
+            }
+            setup_output = probe.into_output_lines();
         }
-        setup_output = probe.into_output_lines();
+        #[cfg(not(feature = "json"))]
+        {
+            let _ = path;
+            return Err(EvalError::custom(
+                "experiment seed image requires zio-core 'json' and 'archive' features",
+            ));
+        }
     }
     Ok(ExperimentLive {
         ctx,

@@ -12,7 +12,7 @@ name = "zio-mcp"
 path = "src/main.rs"
 
 [dependencies]
-zio-core = { workspace = true }
+zio-core = { workspace = true, features = ["json"] }
 # P6-b 实验执行隔离（ADR-048 决定 5）：experiment 工具面经受限
 # runner 子进程（zio-proc 防线），语言代码不在 MCP 服务进程里求值。
 zio-host = { workspace = true }
