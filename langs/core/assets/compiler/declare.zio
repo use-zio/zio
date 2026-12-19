@@ -501,7 +501,7 @@
    "=" true "not=" true ">" true "<" true ">=" true "<=" true
    "count" true "nth" true "get" true "slice" true "into" true
    "vector" true "list" true "hash-map" true
-   "keyword?" true "symbol?" true "error!" true})
+   "keyword?" true "symbol?" true "error" true})
 
 ;; A primitive callee is compiler-proven only when ALL hold: the name is
 ;; on the pure-primitive whitelist; this compile unit neither defines it

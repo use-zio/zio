@@ -67,6 +67,14 @@ impl FrontendBase {
         BASES.with(|bases| bases.borrow_mut().push(base));
         Self
     }
+
+    /// True while a frontend call (reader/compiler/macro-expansion) is
+    /// executing on this thread. Pause checks on the VM dispatch loop
+    /// skip frontend-internal macro executions so an always-due pause
+    /// captures the user program, not reader/compiler internals.
+    pub(crate) fn is_active() -> bool {
+        BASES.with(|bases| !bases.borrow().is_empty())
+    }
 }
 
 impl Drop for FrontendBase {

@@ -321,7 +321,7 @@ fn special_form_function_read_is_a_guided_rejection() {
     // dispatches by name and never sits in a slot, so the read is a
     // rejection — but the message teaches the introspection path
     // (`(help 'defun)` / `(doc 'defun)`) instead of a bare WP-07 miss.
-    for name in ["defun", "values"] {
+    for name in ["def", "if"] {
         for (face, result) in [
             (
                 "bootstrap",
@@ -346,7 +346,7 @@ fn special_form_function_read_is_catchable_as_symbol_not_found() {
     // Same catch category as FunctionHint: `symbol-not-found`.
     let bootstrap_value = bootstrap_eval(
         "sf-catch",
-        "(try #'defun (catch symbol-not-found e (get e :message)))",
+        "(try #'def (catch symbol-not-found e (get e :message)))",
     )
     .unwrap_or_else(|e| panic!("bootstrap: {e}"));
     assert!(
@@ -358,7 +358,7 @@ fn special_form_function_read_is_catchable_as_symbol_not_found() {
     // the two-form catch.
     let vm_value = vm_eval(
         "sf-catch",
-        "(try #'defun (catch symbol-not-found \"guided\"))",
+        "(try #'def (catch symbol-not-found \"guided\"))",
     )
     .unwrap_or_else(|e| panic!("vm: {e}"));
     assert!(format!("{vm_value:?}").contains("guided"), "{vm_value:?}");
@@ -367,7 +367,7 @@ fn special_form_function_read_is_catchable_as_symbol_not_found() {
 #[test]
 fn bare_special_form_value_read_is_guided() {
     // A special-form name read as a plain value gets the same guidance.
-    let src = "(def x defun)";
+    let src = "(def x def)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("sf-value", src)),
         ("vm", vm_eval("sf-value", src)),
@@ -377,7 +377,7 @@ fn bare_special_form_value_read_is_guided() {
             Err(error) => error,
         };
         assert!(
-            error.contains("special form") && error.contains("(help 'defun)"),
+            error.contains("special form") && error.contains("(help 'def)"),
             "{face}: {error}"
         );
     }
@@ -388,7 +388,7 @@ fn special_form_introspection_path_still_works() {
     // The guided hint points at a path that answers: describe-symbol on a
     // special-form name reports the special-form kind with a non-empty doc.
     let src =
-        "(list (get (describe-symbol 'defun) :kind) (nil? (get (describe-symbol 'defun) :doc)))";
+        "(list (get (describe-symbol 'def) :kind) (nil? (get (describe-symbol 'def) :doc)))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("sf-help", src)),
         ("vm", vm_eval("sf-help", src)),

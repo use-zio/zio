@@ -444,7 +444,7 @@ pub(super) fn run_loop_inner<'a>(
         let next = d.get() + 1;
         d.set(next);
         next == 1
-    });
+    }) && !crate::vm::syntax_frame::FrontendBase::is_active();
     let _loop_depth = LoopDepthGuard(Rc::clone(&dyn_frames));
     // A resumed snapshot (WP-06 slice 3 / ADR-032 / ADR-043 S2) reinstates
     // its dynamic frames ABOVE this loop's unwind boundary: they were
@@ -611,9 +611,6 @@ pub(super) fn run_loop_inner<'a>(
                         //   GlobalCall(op) ; op1 ; [MvSeal] ; op2 ; Call(2) ; [JumpFalse | MvSeal]
                         let bin_pat = match rem {
                             [op1, op2, Instruction::Call(2), ..] => Some((op1, op2, 3usize)),
-                            [op1, Instruction::MvSeal, op2, Instruction::Call(2), ..] => {
-                                Some((op1, op2, 4usize))
-                            }
                             _ => None,
                         };
                         if let Some((op1, op2, consumed)) = bin_pat {
@@ -671,9 +668,6 @@ pub(super) fn run_loop_inner<'a>(
                             && obs.has_depth_headroom()
                         {
                             let unary_pat = match rem {
-                                [op1, Instruction::MvSeal, Instruction::Call(1), ..] => {
-                                    Some((op1, 3usize))
-                                }
                                 [op1, Instruction::Call(1), ..] => Some((op1, 2usize)),
                                 _ => None,
                             };
@@ -1049,6 +1043,9 @@ pub(super) fn run_loop_inner<'a>(
                         }
                     }
                     Instruction::Return => {
+                        if state.dyn_frames.frames.borrow().len() > state.dyn_base {
+                            break 'fast exec_call(&mut state, record, instr, engine);
+                        }
                         let value = match pop_stack(&mut state.stack) {
                             Ok(v) => v,
                             Err(e) => break 'fast Err(e),

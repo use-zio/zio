@@ -123,6 +123,15 @@ pub fn lifts_doc(name: &str) -> bool {
             | "defclass"
             | "defgeneric"
             | "defmethod"
+            | "%defun"
+            | "%defvar"
+            | "%defparameter"
+            | "%defconstant"
+            | "%defclass"
+            | "%defgeneric"
+            | "%defmethod"
+            | "%define-layer"
+            | "%define-assembly"
             | "module"
     )
 }

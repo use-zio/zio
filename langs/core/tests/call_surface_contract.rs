@@ -158,7 +158,7 @@ fn s3_lambda_list_keywords_survive_in_the_single_table() {
         "[6 3]",
     );
     assert_faces_value(
-        "(do (defun f (a &optional (b (error! \"boom\"))) (+ a b)) (f 1 2))",
+        "(do (defun f (a &optional (b (error \"boom\"))) (+ a b)) (f 1 2))",
         "3",
     );
     // &key: the same lazy initform contract on the keyed slots.

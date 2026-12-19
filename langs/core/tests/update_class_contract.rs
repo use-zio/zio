@@ -145,7 +145,7 @@ fn a_failing_migration_leaves_the_instance_on_its_old_revision() {
     let message = error(
         "(defclass Point () ((x :initarg :x)))\n\
          (def p (make-instance 'Point :x 1))\n\
-         (update-class Point () ((x :initarg :x) (y :initarg :y)) {:y (fn (old) (error! \"boom\"))})\n\
+         (update-class Point () ((x :initarg :x) (y :initarg :y)) {:y (fn (old) (error \"boom\"))})\n\
          (slot-value p :y)",
     );
     assert!(
@@ -322,7 +322,7 @@ fn a_failing_shared_slot_migration_rolls_the_transaction_back() {
         "(defclass C () ((s :init 1 :scope :class :arg nil)))\n\
          (def a (make-instance 'C))\n\
          (update-class C () ((s :init 0 :scope :class :arg nil))\n\
-          {:s (fn (old) (error! 'boom))})
+          {:s (fn (old) (error 'boom))})
          (slot-value a :s)",
     );
     assert!(
@@ -336,7 +336,7 @@ fn a_failing_shared_slot_migration_rolls_the_transaction_back() {
          (def a (make-instance 'C))\n\
          (def rejected\n\
            (try (update-class C () ((s :init 0 :scope :class :arg nil))\n\
-                  {:s (fn (old) (error! 'boom))})
+                  {:s (fn (old) (error 'boom))})
                (catch any e :rejected)))
          [(slot-value a :s) (class-slots a) rejected]",
     );

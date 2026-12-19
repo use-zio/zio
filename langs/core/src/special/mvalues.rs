@@ -48,6 +48,7 @@ fn names_from(arg: &Sexp, form: &str) -> Result<Vec<String>, EvalError> {
 /// multiple-value producer. `(values x)` ≡ x (the single-value fast
 /// path leaves the register untouched); zero values deliver an empty
 /// register with nil as the primary.
+#[allow(dead_code)]
 pub fn do_values(
     args: &[Sexp],
     env: &Gc<crate::env::Env>,

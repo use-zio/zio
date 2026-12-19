@@ -427,9 +427,9 @@ fn defpackage_creates_a_first_class_identity() {
     let out = eval(
         &s,
         "pkg",
-        r#"(defpackage :geo :export [point line])
+        r#"(make-package :geo :export '[point line])
            [(package? (find-package :geo))
-            (eqv? (find-package :geo) (defpackage :geo :export [point line]))
+            (eqv? (find-package :geo) (make-package :geo :export '[point line]))
             (package-name (find-package :geo))
             (package-exports (find-package :geo))]"#,
     );
@@ -459,7 +459,7 @@ fn intern_is_idempotent_and_lookup_reports_status() {
     let out = eval(
         &s,
         "intern",
-        r#"(defpackage :p :export [pub])
+        r#"(make-package :p :export '[pub])
            (def pkg (find-package :p))
            (intern pkg 'hidden)
            (intern pkg 'hidden)
@@ -481,7 +481,7 @@ fn package_export_requires_ownership() {
     let err = eval_err(
         &s,
         "export-unowned",
-        "(defpackage :p)\n(package-export (find-package :p) 'x)",
+        "(make-package :p)\n(package-export (find-package :p) 'x)",
     );
     assert!(
         err.contains("cannot export x") && err.contains("not interned"),
@@ -490,7 +490,7 @@ fn package_export_requires_ownership() {
     let out = eval(
         &s,
         "export-owned",
-        "(defpackage :p)\n(intern (find-package :p) 'x)\n\
+        "(make-package :p)\n(intern (find-package :p) 'x)\n\
          (package-export (find-package :p) 'x)\n\
          (package-lookup (find-package :p) 'x)",
     );
@@ -505,8 +505,8 @@ fn use_makes_exports_inherited_and_own_shadows() {
     let out = eval(
         &s,
         "use",
-        r#"(defpackage :p1 :export [x])
-           (defpackage :p2)
+        r#"(make-package :p1 :export '[x])
+           (make-package :p2)
            (package-use (find-package :p2) (find-package :p1))
            [(package-lookup (find-package :p2) 'x)
             (package-uses (find-package :p2))
@@ -534,9 +534,9 @@ fn ambiguous_inheritance_is_a_typed_error() {
     let err = eval_err(
         &s,
         "ambiguous",
-        r#"(defpackage :p1 :export [x])
-           (defpackage :p3 :export [x])
-           (defpackage :p2 :use [:p1 :p3])
+        r#"(make-package :p1 :export '[x])
+           (make-package :p3 :export '[x])
+           (make-package :p2 :use [:p1 :p3])
            (package-lookup (find-package :p2) 'x)"#,
     );
     assert!(
@@ -550,7 +550,7 @@ fn ambiguous_inheritance_is_a_typed_error() {
 #[test]
 fn defpackage_use_targets_must_exist() {
     let s = session();
-    let err = eval_err(&s, "dangling-use", "(defpackage :q :use [:nowhere])");
+    let err = eval_err(&s, "dangling-use", "(make-package :q :use [:nowhere])");
     assert!(
         err.contains("no package with that name is registered"),
         "{err}"
@@ -566,10 +566,10 @@ fn redeclaration_replaces_and_keeps_interned() {
     let out = eval(
         &s,
         "redeclare",
-        r#"(defpackage :p1 :export [x])
+        r#"(make-package :p1 :export '[x])
            (def old (find-package :p1))
            (intern old 'kept)
-           (defpackage :p1 :export [y])
+           (make-package :p1 :export '[y])
            (def fresh (find-package :p1))
            [(package-lookup old 'kept)
             (package-lookup fresh 'kept)
@@ -609,8 +609,8 @@ fn packages_are_identities_and_the_surface_is_typed() {
     let out = eval(
         &s,
         "identity",
-        r#"(defpackage :a :export [x])
-           (defpackage :b :export [x])
+        r#"(make-package :a :export '[x])
+           (make-package :b :export '[x])
            [(eqv? (find-package :a) (find-package :b))
             (eqv? (find-package :a) (find-package :a))]"#,
     );
@@ -634,8 +634,8 @@ fn package_identity_round_trips_through_the_image() {
     let root = bootstrap::eval_source(
         &ctx1,
         "pkg-image.zio",
-        r#"(defpackage :pa :export [fa])
-           (defpackage :pb :use [:pa] :export [fb])
+        r#"(make-package :pa :export '[fa])
+           (make-package :pb :use [:pa] :export '[fb])
            (package-use (find-package :pa) (find-package :pb))
            (find-package :pb)"#,
     )
@@ -691,12 +691,12 @@ fn current_package_context_switches_and_defaults_intern() {
     let out = eval(
         &s,
         "switch",
-        r#"(defpackage :geo :export [point])
+        r#"(make-package :geo :export '[point])
            (def first-current (current-package))
            (in-package :geo)
            (intern 'origin)
            (def geo-origin (package-lookup (find-package :geo) 'origin))
-           (defpackage :other)
+           (make-package :other)
            (in-package :other)
            [first-current
             (package-name (current-package))
@@ -717,7 +717,7 @@ fn current_package_context_switches_and_defaults_intern() {
 #[test]
 fn current_package_context_errors_are_typed() {
     let s = session();
-    let err = eval_err(&s, "no-current", "(defpackage :p)\n(intern 'x)");
+    let err = eval_err(&s, "no-current", "(make-package :p)\n(intern 'x)");
     assert!(
         err.contains("no current package") && err.contains("in-package"),
         "{err}"
@@ -738,8 +738,8 @@ fn explicit_package_argument_beats_the_context() {
     let out = eval(
         &s,
         "explicit",
-        r#"(defpackage :a)
-           (defpackage :b)
+        r#"(make-package :a)
+           (make-package :b)
            (in-package :a)
            (intern (find-package :b) 'x)
            [(package-lookup (find-package :a) 'x)

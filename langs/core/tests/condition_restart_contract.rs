@@ -40,7 +40,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
 #[test]
 fn row1_handler_invokes_fallback_restart_and_continues() {
     let src = r#"
-(defun read-failure-source () (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error 'read-failure "input source unavailable"))
 (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))
   (unwind-protect
     (+ 1 (restart-case (read-failure-source)
@@ -57,7 +57,7 @@ fn row1_handler_invokes_fallback_restart_and_continues() {
 #[test]
 fn row2_unhandled_condition_reports_uncaught_and_cleans_up() {
     let src = r#"
-(defun read-failure-source () (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error 'read-failure "input source unavailable"))
 (unwind-protect
   (restart-case (read-failure-source)
     (use-fallback (c) 10))
@@ -81,7 +81,7 @@ fn row2_unhandled_condition_reports_uncaught_and_cleans_up() {
 #[test]
 fn row3_declining_handler_propagates_to_outer() {
     let src = r#"
-(defun read-failure-source () (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error 'read-failure "input source unavailable"))
 (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))
   (with-handlers ((read-failure (fn (c) 'declined)))
     (unwind-protect
@@ -99,7 +99,7 @@ fn row3_declining_handler_propagates_to_outer() {
 #[test]
 fn row4_innermost_matching_handler_wins() {
     let src = r#"
-(defun read-failure-source () (error! 'read-failure "input source unavailable"))
+(defun read-failure-source () (error 'read-failure "input source unavailable"))
 (with-handlers ((read-failure (fn (c) (log-cleanup! "outer-called") (invoke-restart 'fallback-a 1))))
   (with-handlers ((read-failure (fn (c) (log-cleanup! "inner-called") (invoke-restart 'fallback-b 2))))
     (restart-case (read-failure-source)
@@ -132,7 +132,7 @@ fn row5_cleanup_order_on_normal_exit() {
 #[test]
 fn row5_cleanup_order_on_condition_exit() {
     let (result, trace) = run(
-        "(unwind-protect (unwind-protect (error! 'read-failure \"x\") (log-cleanup! \"inner\")) (log-cleanup! \"outer\"))",
+        "(unwind-protect (unwind-protect (error 'read-failure \"x\") (log-cleanup! \"inner\")) (log-cleanup! \"outer\"))",
     );
     assert!(result.is_err(), "condition must escape");
     assert_eq!(trace, vec!["inner", "outer"]);
@@ -144,7 +144,7 @@ fn row5_cleanup_order_on_restart_transfer() {
 (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c))))
   (unwind-protect
     (unwind-protect
-      (restart-case (error! 'read-failure "x")
+      (restart-case (error 'read-failure "x")
         (use-fallback (c) 99))
       (log-cleanup! "inner"))
     (log-cleanup! "outer")))"#;
@@ -159,7 +159,7 @@ fn row5_cleanup_order_on_restart_transfer() {
 #[test]
 fn row6_cleanup_failure_reports_original_first_and_does_not_resume() {
     let (result, _trace) = run(
-        "(unwind-protect (error! 'read-failure \"input source unavailable\") (error! 'cleanup-broken \"boom\"))",
+        "(unwind-protect (error 'read-failure \"input source unavailable\") (error 'cleanup-broken \"boom\"))",
     );
     let err = result.expect_err("both failures must be reported");
     let msg = err.to_string();
@@ -178,7 +178,7 @@ fn row8_invoke_restart_arity_mismatch_is_contract_error() {
     let src = r#"
 (with-handlers ((read-failure (fn (c) (invoke-restart 'use-fallback c 42))))
   (unwind-protect
-    (restart-case (error! 'read-failure "x")
+    (restart-case (error 'read-failure "x")
       (use-fallback (c) 10))
     (log-cleanup! "reads done")))"#;
     let (result, trace) = run(src);
@@ -211,7 +211,7 @@ fn restart_frames_do_not_outlive_their_scope() {
     for src in [
         "(do (restart-case 5 (r () 1) (s () 2)) (find-restart 'r))",
         "(do (restart-case (invoke-restart 'r 7) (r (v) v) (s (v) v)) (find-restart 'r))",
-        "(do (try (restart-case (error! 'x) (r () 1) (s () 2)) (catch any 0)) (find-restart 'r))",
+        "(do (try (restart-case (error 'x) (r () 1) (s () 2)) (catch any 0)) (find-restart 'r))",
     ] {
         let (result, _) = run(src);
         assert_eq!(result.unwrap(), Value::Nil, "{src}");
@@ -227,7 +227,7 @@ fn zero_clause_restart_scope_does_not_remove_outer_restart() {
 
 #[test]
 fn tail_position_with_handlers_keeps_handlers_active() {
-    let (result, _) = run("(defun raiser () (error! 'x))
+    let (result, _) = run("(defun raiser () (error 'x))
          (restart-case
            (do (defun guarded () (with-handlers ((x (fn (c) (invoke-restart 'use 42)))) (raiser)))
                (guarded))
@@ -255,7 +255,7 @@ fn tail_position_unwind_protect_runs_cleanup_after_body() {
 #[test]
 fn tail_position_full_recovery_pipeline() {
     let (result, trace) = run(
-        "(defun read-input () (error! 'read-failure \"unavailable\"))
+        "(defun read-input () (error 'read-failure \"unavailable\"))
          (defun guarded ()
            (with-handlers ((read-failure (fn (c) (invoke-restart 'use 42))))
              (unwind-protect
@@ -290,7 +290,7 @@ fn protected_tail_positions_preserve_recur() {
 
 #[test]
 fn protected_loop_tail_call_finishes_inside_scope() {
-    let (result, trace) = run("(defun body () (log-cleanup! \"body\") (error! 'x))
+    let (result, trace) = run("(defun body () (log-cleanup! \"body\") (error 'x))
          (defun guarded ()
            (with-handlers ((x (fn (c) (invoke-restart 'use 42))))
              (restart-case

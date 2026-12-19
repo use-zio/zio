@@ -110,8 +110,8 @@ fn condition_restart_survives_compiled_execution() {
     let result = run_unit(
         &ctx,
         "cond",
-        "(with-handlers ((oops (fn (c) (error! 'recovered))))\n\
-          (error! 'oops)\n\
+        "(with-handlers ((oops (fn (c) (error 'recovered))))\n\
+          (error 'oops)\n\
           :unreachable)",
     );
     assert!(

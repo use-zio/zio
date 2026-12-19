@@ -78,66 +78,24 @@ fn vm_eval(name: &str, src: &str) -> Result<Value, String> {
 /// help entry (or dropped without removing its help row).
 const DISPATCH_ARMS: &[&str] = &[
     "quote",
-    "quasiquote",
-    "unquote",
-    "unquote-splicing",
     "set!",
     "def",
-    "defun",
     "flet",
     "labels",
-    "defvar",
-    "defparameter",
-    "defconstant",
     "function",
-    "documentation",
-    "set-documentation",
     "if",
     "do",
     "fn",
-    "values",
-    "multiple-value-bind",
-    "multiple-value-list",
-    "nth-value",
-    "multiple-value-call",
     "let",
-    "let*",
     "loop",
     "recur",
     "defmacro",
     "defsyntax",
-    "and",
-    "or",
-    "cond",
     "module",
     "require",
     "export",
-    "reexport",
-    "defclass",
-    "update-class",
-    "defgeneric",
-    "defmethod",
-    "deflayer",
-    "with-layers",
-    "without-layers",
-    "call-next-method",
-    "defpackage",
-    "try",
-    "with-handlers",
-    "restart-case",
-    "invoke-restart",
-    "find-restart",
-    "unwind-protect",
-    "signal-condition!",
-    "error!",
-    "call-cc",
-    "dynamic-wind",
-    "%with-extent",
-    "perform",
     "handle",
     "handler",
-    "defassembly",
-    "zio--assembly-frame",
 ];
 
 /// Registered arms parsed from `special_form_handler` itself, so a new
@@ -257,18 +215,10 @@ fn the_help_table_gap_list_is_empty() {
         "help-table gaps reopened: {:?}",
         HELP_TABLE_WHITELIST
     );
-    for name in [
-        "documentation",
-        "set-documentation",
-        "update-class",
-        "deflayer",
-        "with-layers",
-        "without-layers",
-        "defassembly",
-        "zio--assembly-frame",
-    ] {
+    assert_eq!(DISPATCH_ARMS.len(), 19, "special_form_handler locked at 19 reserved heads");
+    for name in ADOPTED_RESERVED {
         assert!(
-            SPECIAL_FORMS.iter().any(|info| info.name == name),
+            SPECIAL_FORMS.iter().any(|info| info.name == *name),
             "{name:?} must carry a help row"
         );
     }
@@ -416,7 +366,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
     // TASK-8 (62 -> 61): condition? is now an ordinary builtin predicate
     // in the function slot, callable directly, via #'condition?, call,
     // and apply across AST and VM faces.
-    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error! 'oops))         (ok [v] v))";
+    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error 'oops))         (ok [v] v))";
     for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
         let value = eval("cond-q", direct).unwrap_or_else(|e| panic!("{face}: {e}"));
         assert_eq!(
@@ -436,4 +386,27 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
             "{face}: #'condition? must carry its documentation, got: {doc}"
         );
     }
+}
+
+#[test]
+fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
+    let names = registry_arm_names();
+    assert_eq!(names.len(), 19, "Cut 32 should leave 19 special form arms");
+    for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
+        assert!(
+            !names.contains(&retired),
+            "{retired} must not be in special_form_handler"
+        );
+    }
+    let ast_err = bootstrap_eval("reexport.zio", "(reexport [a/b])").unwrap_err();
+    assert!(ast_err.contains("module header"), "AST reexport refusal: {ast_err}");
+    let vm_err = vm_eval("reexport.zio", "(reexport [a/b])").unwrap_err();
+    assert!(vm_err.contains("module header"), "VM reexport refusal: {vm_err}");
+
+    let prog = "(with-handlers ((boom (fn (c) (invoke-restart 'ok 99))))
+                  (restart-case (error 'boom 99) (ok [v] v)))";
+    let ast_val = bootstrap_eval("err.zio", prog).expect("AST error symbol condition");
+    let vm_val = vm_eval("err.zio", prog).expect("VM error symbol condition");
+    assert_eq!(ast_val.to_string(), "99");
+    assert_eq!(vm_val.to_string(), "99");
 }

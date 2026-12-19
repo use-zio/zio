@@ -409,3 +409,20 @@ ADR-087 D7 最终降为普通内置函数时，AST 面的拒绝合同须在 S7 �
   `with-lock`／`with-transaction`、`block`／`return-from`、`generator`／`yield`／
   `await`、错误分类学 OPEN-ERR-A、宏展开上限 R-MACR-05）不因迁移被引入。
 - 不在本任务改生产代码或既有合同（仅新增了 §5 的两个间接 `perform` 回归）。
+
+
+## 8. Phase 1（Cut 29–34）收官结算：61 → 19 锁定
+
+截至 `feat/phase1-convergence`（Cut 29–34），`special_form_handler` 与 `SPECIAL_FORMS` 已全部收口并由 `core_special_forms_contract` 锁死在 **19 个保留头**（18 个 R-EVAL-16 核心特殊形式 + ADR-088 D1 `handle`）：
+
+| 批次 | 计数变化 | 核心变更 |
+| --- | :---: | --- |
+| Cut 29 | 61 → 57 | 批量迁移 `libs/` 与 `assets/` 中全部 `error!`/`signal-condition!` 至 `error`/`signal` 并退役两臂；退役 `defpackage` 与 `reexport` 分发臂（保留体部 `reexport` 拒收）。 |
+| Cut 30 | 57 → 37 | S1–S4 收敛：`documentation`/`set-documentation`/`values`/`invoke-restart`/`find-restart` 函数化；`and`/`or`/`cond`/`let*`/`quasiquote`/`unquote*`/`multiple-value-*`/`nth-value`/`try`/`with-handlers`/`restart-case`/`unwind-protect` 迁为 Prelude 宏 + `%` 内部原语；修复 `vm_condition_contract::unbalanced_dynamic_scopes_fail_without_leaking_into_the_next_run`。 |
+| Cut 31 | 37 → 29 | S5–S6 收敛：`defun`/`defvar`/`defparameter`/`defconstant` 与 ZOS 对象族（`defclass`/`defgeneric`/`defmethod`/`call-next-method`）迁为 Prelude 宏 + `%` 内部原语，三面（AST/VM/Meta）保持文档字符串与槽文档完全等价。 |
+| Cut 32 | 29 → 19 | S7–S8 收官：`perform`/`call-cc`/`dynamic-wind`/`%with-extent` 收归普通函数 + 编译器直降指令；`deflayer`/`with-layers`/`without-layers`/`update-class`/`defassembly`/`zio--assembly-frame` 迁为 Prelude 宏 + `%` 内部原语，`special_form_handler` 锁定 19 保留头。 |
+| Cut 33 | 19（冻结） | `sort`（稳定归并排序 + `%default-lt`）与 `str-split`/`str-trim`/`str-replace` 迁至纯 Zio 字节码；新增 `sort` 比较器内 `perform`/`resume` 穿透合同，消除 `sort` 的 ADR-043 S1 边界。 |
+| Cut 34 | 19（冻结） | `compiler.zio` 单值已知上下文省略冗余 `MvSeal` + 轻量常量折叠，精简 `dispatch.rs` 死分支；`builtins/json.rs` 收口为可选 `json` feature 宿主桥接胶水；完成双层发布级基准报告与契约冻结。 |
+
+最终锁定的 19 个保留头：
+`quote`, `if`, `do`, `let`, `fn`, `def`, `set!`, `function`, `flet`, `labels`, `loop`, `recur`, `defmacro`, `defsyntax`, `module`, `require`, `export`, `handler`, `handle`。

@@ -130,8 +130,8 @@ fn resume_keeps_effects_output_and_budget() {
     // actually lands with pre-pause output in the envelope.
     let (r, info) = {
         let mut landed = None;
-        for _ in 0..8 {
-            let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
+        for attempt_idx in 0..8 {
+            let mut armer = PauseArmer::arm(&s, Duration::from_millis(50 * (attempt_idx as u64 + 1)));
             let attempt = s.eval("effects", program);
             let info = attempt.paused.clone().expect("must pause inside the loop");
             armer.disarm();

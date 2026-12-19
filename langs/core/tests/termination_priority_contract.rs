@@ -140,7 +140,7 @@ fn budget_exhausted_in_cleanup_folds_under_the_original_error() {
     // refuse DURING COMPILATION, before the unwind — the old 100k fixture
     // went red for that reason, not because ADR-064's fold broke.
     let source = format!(
-        "{SPIN_DEF}(unwind-protect (error! 'boom \"original-failure\") \
+        "{SPIN_DEF}(unwind-protect (error 'boom \"original-failure\") \
          (do (println \"cleanup-entered\") (spin 5000)))"
     );
     let (outcome, spent, output) = run_budgeted(&source, 2_000);
@@ -180,7 +180,7 @@ fn budget_refuses_the_cleanups_first_fuel_block_folds_the_same_way() {
     // "...exactly_before_the_cleanup_starts..." because with block fuel
     // the first instruction is not a measurable boundary.
     let source = format!(
-        "{SPIN_DEF}(unwind-protect (error! 'boom \"original-failure\") \
+        "{SPIN_DEF}(unwind-protect (error 'boom \"original-failure\") \
          (do (spin 1000) (println \"cleanup-entered\") (spin 5000)))"
     );
     let (outcome, spent, output) = run_budgeted(&source, 1);
@@ -215,7 +215,7 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
     // pre-existing engine gap registered separately, not part of this
     // ruling's surface.)
     //
-    // The body is `(fn [] (error! ...))` so the extent actually OPENS:
+    // The body is `(fn [] (error ...))` so the extent actually OPENS:
     // with the condition as the body's VALUE the extent never opens and
     // the after thunk never runs — the old fixture was green for the
     // wrong reason (it measured the compile, not the after).
@@ -227,7 +227,7 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
         "{SPIN_DEF}(def r (restart-case \
          (with-handlers ((boom (fn (c) (invoke-restart 'rec 42)))) \
            (dynamic-wind (fn () nil) \
-             (fn () (error! 'boom \"original-failure\")) \
+             (fn () (error 'boom \"original-failure\")) \
              (fn () (do (println \"after-entered\") (spin 100000))))) \
          (rec [v] [v :recovered])))"
     );

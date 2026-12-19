@@ -561,6 +561,7 @@ pub fn do_export(
 /// ADR-098 决定 2: `reexport` is a header clause only. A bare
 /// `(reexport …)` form is the retired body-level spelling and is
 /// refused wherever it is evaluated.
+#[allow(dead_code)]
 pub fn do_reexport(
     _args: &[Sexp],
     _env: &Gc<Env>,

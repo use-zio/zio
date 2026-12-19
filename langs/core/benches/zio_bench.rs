@@ -28,7 +28,9 @@ use zio_core::io::{CapturingIoHost, IoHost};
 fn make_ctx() -> EvalContext {
     let env = Gc::new(Env::new(None));
     builtins::setup_env(&env);
-    EvalContext::new(env)
+    let ctx = EvalContext::new(env);
+    load_stdlib(&ctx);
+    ctx
 }
 
 /// A language context whose stdout is CAPTURED instead of written to
@@ -109,7 +111,6 @@ fn load_stdlib(ctx: &EvalContext) {
 /// helpers.
 fn make_ast_hof_ctx() -> EvalContext {
     let ctx = make_ctx();
-    load_stdlib(&ctx);
     let source = zio_core::hof_source();
     let wrapped = format!("(do\n{source}\n)");
     let sexp = reader::read(&wrapped).unwrap();

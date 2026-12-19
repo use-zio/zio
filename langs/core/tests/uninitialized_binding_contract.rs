@@ -117,7 +117,7 @@ fn a_pending_local_value_in_head_position_is_uninitialized_before_lisp2_rejectio
 #[test]
 fn defvar_does_not_evaluate_an_existing_initial_form() {
     assert_value(
-        "(defvar value 5) (defvar value (error! 'should-not-run)) value",
+        "(defvar value 5) (defvar value (error 'should-not-run)) value",
         Value::Integer(5),
     );
 }

@@ -73,7 +73,7 @@ fn defvar_binds_when_unbound() {
 #[test]
 fn defvar_keeps_an_existing_binding_without_evaluating_the_init() {
     assert_faces_value(
-        "(def tuned 99) (defvar tuned (error! 'should-not-run)) tuned",
+        "(def tuned 99) (defvar tuned (error 'should-not-run)) tuned",
         "99",
     );
 }
@@ -149,7 +149,7 @@ fn a_same_value_defconstant_never_overwrites_the_doc() {
     // keeps the original documentation.
     // A leading nil keeps the definition comment out of the module header.
     assert_faces_value(
-        "nil\n;; Original constant doc.\n(defconstant limit 100)\n;; A later comment that must not stick.\n(defconstant limit 100)\n(if (= (documentation 'limit) \"Original constant doc.\") 1 (error! 'doc-overwritten))",
+        "nil\n;; Original constant doc.\n(defconstant limit 100)\n;; A later comment that must not stick.\n(defconstant limit 100)\n(if (= (documentation 'limit) \"Original constant doc.\") 1 (error 'doc-overwritten))",
         "1",
     );
 }

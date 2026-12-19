@@ -96,7 +96,7 @@ fn error_escape_runs_exit_hooks_innermost_first() {
                         (fn ()
                           (dynamic-wind
                             (fn () (call note :in2))
-                            (fn () (error! 'boom))
+                            (fn () (error 'boom))
                             (fn () (call note :out2))))
                         (fn () (call note :out1))))
                     (recover [v] [v :recovered])))
@@ -388,7 +388,7 @@ fn before_hook_error_opens_no_extent() {
            (def r (restart-case
                     (with-handlers ((early (fn (c) (invoke-restart 'skip))))
                       (dynamic-wind
-                        (fn () (error! 'early))
+                        (fn () (error 'early))
                         (fn () (call note :body) :value)
                         (fn () (call note :after-ran))))
                     (skip [] :skipped)))
@@ -523,7 +523,7 @@ fn uncaught_escape_runs_every_live_extent_after_innermost_first() {
              (fn ()
                (dynamic-wind
                  (fn () nil)
-                 (fn () (error! 'boom))
+                 (fn () (error 'boom))
                  (fn () (println "after-inner"))))
              (fn () (println "after-outer")))"#,
     );
@@ -543,13 +543,13 @@ fn rethrow_escape_runs_the_crossed_extent_afters() {
     let s = session();
     let r = s.eval(
         "g1-rethrow",
-        r#"(with-handlers ((boom (fn (c) (error! 'rethrown "second-failure"))))
+        r#"(with-handlers ((boom (fn (c) (error 'rethrown "second-failure"))))
              (dynamic-wind
                (fn () nil)
                (fn ()
                  (dynamic-wind
                    (fn () nil)
-                   (fn () (error! 'boom))
+                   (fn () (error 'boom))
                    (fn () (println "after-inner"))))
                (fn () (println "after-outer"))))"#,
     );
@@ -580,7 +580,7 @@ fn zos_try_capture_runs_the_crossed_extent_afters_before_the_catch() {
                (fn ()
                  (dynamic-wind
                    (fn () (println "in-inner"))
-                   (fn () (error! 'boom))
+                   (fn () (error 'boom))
                    (fn () (println "after-inner"))))
                (fn () (println "after-outer")))
              (catch any (do (println "caught") :caught)))"#,
@@ -621,7 +621,7 @@ fn budget_exhausted_inside_after_folds_once_under_the_original_error() {
         &format!(
             r#"(dynamic-wind
                  (fn () nil)
-                 (fn () (error! 'boom "original-failure"))
+                 (fn () (error 'boom "original-failure"))
                  (fn () {ESCAPE_SPIN}))"#
         ),
         ESCAPE_BUDGET,
@@ -645,7 +645,7 @@ fn restart_shape_double_report_matches_unwind_protect() {
     let up = run_budgeted(
         &format!(
             r#"(unwind-protect
-                 (error! 'boom "original-failure")
+                 (error 'boom "original-failure")
                  {ESCAPE_SPIN})"#
         ),
         RUN_BUDGET,
@@ -656,7 +656,7 @@ fn restart_shape_double_report_matches_unwind_protect() {
                  (with-handlers ((boom (fn (c) (invoke-restart 'rec 42))))
                    (dynamic-wind
                      (fn () nil)
-                     (fn () (error! 'boom "original-failure"))
+                     (fn () (error 'boom "original-failure"))
                      (fn () {ESCAPE_SPIN})))
                  (rec [v] [v :recovered]))"#
         ),

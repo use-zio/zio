@@ -47,7 +47,7 @@
         (let* ((chunk (process-read-chunk p (- n off) :timeout-ms 10000))
                (len (buffer-length chunk)))
           (if (= len 0)
-            (error! 'InteropFailed "child EOF before its frame ended")
+            (error 'InteropFailed "child EOF before its frame ended")
             (recur (copy-into out off chunk))))))))
 
 (defun read-frame (p)
@@ -94,7 +94,7 @@
           (exit (process-wait p)))
       (close p)
       (if (not (get exit :success))
-        (error! 'InteropFailed (str "zlib-helper " mode " exited " (get exit :code)))
+        (error 'InteropFailed (str "zlib-helper " mode " exited " (get exit :code)))
         out))))
 
 (defun main (argv config)

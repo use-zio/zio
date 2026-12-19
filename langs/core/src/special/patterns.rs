@@ -105,7 +105,7 @@ fn no_match_form(expected: &[usize]) -> Sexp {
     let mut vector_call = vec![sym("vector")];
     vector_call.extend(expected.iter().map(|n| Sexp::Integer(*n as i64, None)));
     call(
-        "error!",
+        "error",
         vec![
             list(vec![sym("quote"), sym("no-matching-arity")]),
             list(vector_call),
@@ -592,7 +592,7 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
                     ),
                     Sexp::List(
                         Vector::from(vec![
-                            sym("error!"),
+                            sym("error"),
                             Sexp::List(
                                 Vector::from(vec![sym("quote"), sym("too-many-args")]),
                                 None,
@@ -615,7 +615,7 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
         let start = optionals.len() as i64;
         let undeclared = Sexp::List(
             Vector::from(vec![
-                sym("error!"),
+                sym("error"),
                 Sexp::List(
                     Vector::from(vec![sym("quote"), sym("invalid-keyword-arg")]),
                     None,
@@ -915,7 +915,9 @@ mod tests {
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
-        EvalContext::new(env)
+        let ctx = EvalContext::new(env);
+        crate::prelude_artifact::install(&ctx).expect("install prelude");
+        ctx
     }
 
     fn run(src: &str) -> Result<Value, EvalError> {
@@ -959,7 +961,7 @@ mod tests {
         // (a defun whose loop recur carries an inner loop as an argument,
         // reached through let/cond chains). This runs on the same face the
         // bootstrap compiler executes on.
-        let src = r#"(do (defun bind2 (pairs target init) (vector-conj (vector-conj pairs target) init)) (defun require2 (ok msg) (if ok true (error! (quote probe) msg))) (defun md (x temp pairs) (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let ((k (get ks i))) (cond ((= k :keys) (let ((names (get x k))) (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let ((nm (get names j))) (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
+        let src = r#"(do (defun bind2 (pairs target init) (vector-conj (vector-conj pairs target) init)) (defun require2 (ok msg) (if ok true (error (quote probe) msg))) (defun md (x temp pairs) (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let ((k (get ks i))) (cond ((= k :keys) (let ((names (get x k))) (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let ((nm (get names j))) (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
         let value = run(src).unwrap();
         let pairs = match value {
             Value::Vector(items) => items,

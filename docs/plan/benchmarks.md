@@ -128,3 +128,66 @@
 | `recursion_unit` (500 递归) | 539.9 µs | 172.5 µs | **168.6 µs** | **-2.3%** | **3.20×** |
 | `effect_stateless_decline` (1k 无状态 handle) | 4.984 ms | 2.150 ms | **2.182 ms** | ~持平 | **2.28×** |
 | `macro_unit` | 9.925 µs | 10.01 µs | **9.89 µs** | **-1.2%** | ~1.0× |
+
+
+## Phase 1 收官发布级双层基准报告（Cut 29–34：`feat/phase1-convergence`）
+
+Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高层字符串工具（`str-split`/`str-trim`/`str-replace`）纯 Zio 字节码迁移、以及 Cut 34 编译器治本优化（`compiler.zio` 单值已知上下文省略冗余 `MvSeal` + 轻量常量折叠，同时精简 `dispatch.rs` 中对 `Local`/`Constant` 不可能触发的死 `MvSeal` 分支，未膨胀 `'fast: loop`）。标准库预编译产物 `core.zbw1` 由 `194,064 B → 192,085 B`、`hof.zbw1` 由 `21,340 B → 20,948 B`；`zio-core --no-default-features` 保持 **0 警告**且运行时正常依赖树 **0 `serde_json`**。
+
+### 1. 内部微基准（热执行，无冷启动：`vm_execute_precompiled/*`，release，`--sample-size 20 --warm-up-time 1 --measurement-time 2`）
+
+| 基准项 | 原始基线 (`52b15b3`) | P2 基线 (Cut 25) | Cut 33 (优化前) | Cut 34 (优化后) | 较 Cut 33 变化 | 较原始基线加速比 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tail_loop_unit` (100k 尾调用) | 59.784 ms | 7.915 ms | 7.804 ms | **8.053 ms** | +2.71% | **7.42×** |
+| `plain_loop_baseline` (100k 块循环) | 60.537 ms | 8.494 ms | 8.643 ms | **8.386 ms** | **-4.27%** | **7.22×** |
+| `sum_loop_unit` (10k `loop/recur`) | 6.209 ms | 817.9 µs | 805.99 µs | **778.49 µs** | **-3.52%** | **7.98×** |
+| `effect_stateless_resume` (1k handle+resume) | 11.143 ms | 2.987 ms | 3.137 ms | **2.998 ms** | **-4.97%** | **3.72×** |
+| `recursion_unit` (500 递归) | 539.9 µs | 168.6 µs | 157.88 µs | **160.80 µs** | +1.60% (噪声内) | **3.36×** |
+| `effect_stateless_decline` (1k 无状态 handle) | 4.984 ms | 2.182 ms | 2.208 ms | **2.118 ms** | **-4.53%** | **2.35×** |
+| `macro_unit` | 9.925 µs | 9.89 µs | 9.86 µs | **9.11 µs** | **-6.65%** | **1.09×** |
+
+### 2. 主流语言跨语言对照组（冷进程端到端：`bash tools/bench.sh --output target/reports/phase1-cross-lang.jsonl`）
+
+> 括号内为进程内纯执行时间（`self`）；Zio 源码执行口径为冷进程 `bootstrap (~309 ms) + compile (~220–370 ms) + execute (self)`，与预编译热执行（`vm_execute_precompiled`）的差距主要来自冷启动与源码编译。
+
+| 负载 | Rust `-O` | Node (V8) | Python (CPython) | SBCL | Zio (源码冷进程 / `self`) |
+| --- | ---: | ---: | ---: | :---: | ---: |
+| `sum_10M` | 6 ms (`2.61 ms`) | 153 ms (`10.91 ms`) | 432 ms (`417.42 ms`) | `skipped` | 1,189 ms (`656 ms`) |
+| `fn_call_10M` | 5 ms (`2.61 ms`) | 125 ms (`7.59 ms`) | 557 ms (`541.72 ms`) | `skipped` | 1,494 ms (`891 ms`) |
+| `map_1000x1000` | 3 ms (`0.19 ms`) | 132 ms (`12.95 ms`) | 28 ms (`14.24 ms`) | `skipped` | 13,595 ms (`12,936 ms`) |
+| `fib_30` | 6 ms (`3.27 ms`) | 130 ms (`8.20 ms`) | 84 ms (`71.77 ms`) | `skipped` | 1,126 ms (`441 ms`) |
+
+### 3. Zio 七域基线（冷进程端到端：`bash tools/bench.sh --domains --output target/reports/phase1-domains.jsonl`）
+
+| 域 | 用例 | 端到端耗时 | 进程内 `self` / 附加指标 | 状态 |
+| --- | --- | ---: | --- | :---: |
+| `startup` | `startup_minimal` | 309 ms | `result=0` | `completed` |
+| `startup` | `startup_scalar` | 272 ms | `result=3` | `completed` |
+| `startup` | `startup_module` | 425 ms | `result=42` | `completed` |
+| `compile` | `compile_n200` | 16,234 ms | 200-fn 源码编译 | `completed` |
+| `call` | `call_direct` | 752 ms | `self=154 ms` (300k 次调用) | `completed` |
+| `dispatch` | `dispatch_single` | 2,670 ms | `self=1,866 ms` (200k 次单分派) | `completed` |
+| `dispatch` | `dispatch_multi` | 2,818 ms | `self=1,918 ms` (200k 次多分派) | `completed` |
+| `alloc` | `alloc_instances` | 1,389 ms | `5000` 实例 (`cells=6281`) | `completed` |
+| `gc` | `gc_sweep` | 2,620 ms | `live_cells=5700, collections=1, pause_ms=44, steady_grown=0` | `completed` |
+| `io` | `io_file` | 825 ms | `self=44 ms, bytes=65536` | `completed` |
+| `io` | `io_stdout` | 662 ms | `self=45 ms, bytes=65536` | `completed` |
+
+
+## Phase 2 首批性能重构（Cut 35：`feat/phase1-convergence`）
+
+- **`hof.zio` 向量索引化遍历（`core--map-1` / `reduce`）**：在循环外区分 `vector?`，对 `Vector` 改走整数索引 `0..n` + `(get coll i)`，彻底消除每步 `(rest c)` 对 `im::Vector` 的切片分配拷贝。
+- **ZOS 零分配直调快路径（`zos/gf.rs` + `zos/apply.rs`）**：在 `DispatchResult` 上缓存保守静态标志 `primary_uses_next`（检查主方法编译模块槽位是否引用 `*next-method*`）；无 `:around`/`:before`/`:after` 且 `!primary_uses_next` 时，即便存在更泛化的主方法，也直接调用 `primary[0]`，彻底绕过 `core--combine-methods`、`Env::new`、`terminal()` 闭包与 `apply` 参数展开。
+
+### 实测对比（Cut 34 → Cut 35，release 冷进程端到端）
+
+| 基准项 | Cut 34 (`self`) | Cut 35 (`self`) | 加速比 | 端到端变化 |
+| --- | ---: | ---: | ---: | ---: |
+| `map_1000x1000` | 12,936 ms | **2,125 ms** | **6.09×** | 13,595 ms → **2,705 ms** |
+| `dispatch_single` (200k) | 1,866 ms | **248 ms** | **7.52×** | 2,670 ms → **1,117 ms** |
+| `dispatch_multi` (200k) | 1,918 ms | **261 ms** | **7.35×** | 2,818 ms → **1,242 ms** |
+| `call_direct` (300k) | 154 ms | **112 ms** | **1.38×** | 752 ms → **591 ms** |
+| `sum_10M` | 656 ms | **607 ms** | **1.08×** | 1,189 ms → **1,065 ms** |
+| `fn_call_10M` | 891 ms | **849 ms** | **1.05×** | 1,494 ms → **1,317 ms** |
+| `fib_30` | 441 ms | **425 ms** | **1.04×** | 1,126 ms → **1,005 ms** |
+| `gc_sweep` (`pause_ms`) | 44 ms | **33 ms** | **1.33×** | 2,620 ms → **2,254 ms** |

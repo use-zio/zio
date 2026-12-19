@@ -248,7 +248,7 @@ fn initform_evaluates_at_make_instance_time_and_failure_aborts_construction() {
         "(def holder (make-cell :unchanged))\n\
          (defclass Bomb ()\n\
            ((ok :initarg :ok :initform 1)\n\
-            (bad :initform (error! \"initform-boom\"))))\n\
+            (bad :initform (error \"initform-boom\"))))\n\
          (def res (try (do (cell-set! holder (make-instance 'Bomb)) :ok)\n\
                        (catch any e :failed)))\n\
          [res (cell-get holder)]",

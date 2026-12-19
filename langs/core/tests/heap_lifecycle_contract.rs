@@ -307,7 +307,7 @@ fn failed_and_cancelled_runs_leave_no_residual() {
     let after_fuel = gc::thread_heap_stats();
 
     let failing = session();
-    let err = failing.eval("failing", "(error! boom)");
+    let err = failing.eval("failing", "(error boom)");
     assert!(err.error.is_some());
     drop(err);
     drop(failing);

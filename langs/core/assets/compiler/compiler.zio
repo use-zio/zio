@@ -964,7 +964,7 @@
                 ((= (count forms) 1) (first forms))
                 (else (apply #'list (cons (symbol "do") forms))))))
     (if (nil? wrap) body
-      (list (symbol "let*") (zc-pairs-grouped wrap) body))))
+      (list (symbol "%let*") (zc-pairs-grouped wrap) body))))
 ;; One dispatch branch: [test-form call-form fixed-count rest?].
 (defun zc-dispatch-clause (s clause)
   (let ((x (compiler/datum clause)))
@@ -1039,11 +1039,11 @@
          (arities (loop ((i 0) (out []))
                     (if (= i (count parsed)) out
                       (recur (+ i 1) (conj out (get (get parsed i) 2))))))
-         (err (list (symbol "error!")
+         (err (list (symbol "error")
                   (list (symbol "quote") (symbol "no-matching-arity"))
                   (apply #'list (cons (symbol "vector") (apply #'list arities)))
                   (zc-count-form (symbol "%args")))))
-    (apply #'list (into (into (vector (symbol "cond")) tests)
+    (apply #'list (into (into (vector (symbol "%cond")) tests)
                     (vector (list (symbol "else") err))))))
 (defun zc-dispatch-function (s name clauses depth)
   (let* ((params-form (list (symbol "&rest") (symbol "%args")))
@@ -1061,7 +1061,7 @@
                (d (zc-ll-desugar s raw))
                (wrap (get d 1))
                (body1 (if (= (count wrap) 0) (get split 1)
-                       [(cons 'let* (cons (zc-pairs-grouped wrap)
+                       [(cons '%let* (cons (zc-pairs-grouped wrap)
                                       (apply #'list (get split 1))))])))
           (zc-function-mode s nil (get d 0)
             (into (into [] (get split 0)) body1) 1)))
@@ -1071,14 +1071,19 @@
   (zc-zif s args tail tail))
 (defun zc-zif (s args tail call-tail)
   (zc-check s (if (= (count args) 2) true (= (count args) 3)) "if requires two or three arguments")
-  (let* ((test (zc-expr s (get args 0) false))
+  (let ((tform (compiler/form (get args 0))))
+    (if (= tform true)
+      (zc-expr* s (get args 1) tail call-tail)
+      (if (or (= tform false) (nil? tform))
+        (zc-expr* s (zc-get args 2) tail call-tail)
+        (let* ((test (zc-expr s (get args 0) false))
          (false-index (count (get test :code)))
          (yes (zc-expr* (zc-emit test [:jump-false 0]) (get args 1) tail call-tail))
          (end-index (count (get yes :code)))
          (before-no (zc-emit yes [:jump 0]))
          (no-index (count (get before-no :code)))
          (no (zc-expr* before-no (zc-get args 2) tail call-tail)))
-    (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))])))
+          (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))]))))))
 (defun zc-short (s args tail mode) (zc-zshort s args tail tail mode))
 (defun zc-zshort (s args tail call-tail mode)
   (if (= (count args) 0) (zc-constant s (if (= mode 'and) true nil))
@@ -1590,21 +1595,74 @@
 (defun zc-call-op (s tail call-tail)
   (if (if (if tail call-tail false) (= (count (get s :dyn [])) 0) false) :tail-call :call))
 
-(defun zc-call-site (s args tail call-tail)
-  ;; ADR-066: an ORDINARY (non-tail) call may deliver multiple values —
-  ;; mark the delivery so the consuming site seals the register unless a
-  ;; multiple-value context takes it first (zc-consume / mv forms). A
-  ;; tail call forwards to its own caller; no local seal. Before this
-  ;; clause only (values …) deliveries were sealed, so a multi-value
-  ;; result of call/apply leaked into a later top-level exit.
+(def zc-single-value-ops
+  {'+ true '- true '* true '/ true '< true '> true '<= true '>= true
+   '= true '!= true 'inc true 'dec true 'not true 'nil? true 'null? true
+   'zero? true 'pos? true 'neg? true 'even? true 'odd? true 'count true
+   'first true 'rest true 'get true 'put true 'cons true 'list true
+   'vector-conj true 'mod true 'rem true 'quot true 'eq? true 'eqv? true
+   'equal? true 'str true 'subs true 'str-index-of true 'number? true
+   'integer? true 'string? true 'symbol? true 'keyword? true 'list? true
+   'vector? true 'map? true 'set? true 'fn? true 'boolean? true})
+
+(defun zc-unshadowed-op? (s op)
+  (and (symbol? op)
+       (nil? (get (get s :fn-slots {}) op nil))
+       (nil? (get (get s :local-aliases {}) op nil))))
+
+(defun zc-single-value-op? (s op)
+  (and (zc-unshadowed-op? s op)
+       (get zc-single-value-ops op false)))
+
+(defun zc-safe-int-lit? (v)
+  (and (integer? v) (< v 1000000000) (> v -1000000000)))
+
+;; Cut 34: lightweight compile-time constant folding for pure literal ops.
+(defun zc-try-fold (s op args)
+  (if (not (zc-unshadowed-op? s op))
+    nil
+    (let ((n (count args)))
+      (if (= n 1)
+        (let ((a (compiler/form (get args 0))))
+          (cond
+            ((and (= op 'not) (or (= a true) (= a false) (nil? a)))
+              (zc-constant s (not a)))
+            ((and (= op 'inc) (zc-safe-int-lit? a))
+              (zc-constant s (+ a 1)))
+            ((and (= op 'dec) (zc-safe-int-lit? a))
+              (zc-constant s (- a 1)))
+            (else nil)))
+        (if (= n 2)
+          (let ((a (compiler/form (get args 0)))
+                (b (compiler/form (get args 1))))
+            (if (and (zc-safe-int-lit? a) (zc-safe-int-lit? b))
+              (cond
+                ((= op '+) (zc-constant s (+ a b)))
+                ((= op '-) (zc-constant s (- a b)))
+                ((= op '*) (zc-constant s (* a b)))
+                ((= op '<) (zc-constant s (< a b)))
+                ((= op '>) (zc-constant s (> a b)))
+                ((= op '<=) (zc-constant s (<= a b)))
+                ((= op '>=) (zc-constant s (>= a b)))
+                ((= op '=) (zc-constant s (= a b)))
+                (else nil))
+              nil))
+          nil)))))
+
+(defun zc-call-site* (s args tail call-tail single-val?)
   (let* ((call-op (zc-call-op s tail call-tail))
          (emitted (zc-emit (put (zc-many s args) :position (get s :position))
                    [call-op (count args)])))
-    (if (= call-op :tail-call) emitted (put emitted :mv-just-values true))))
+    (if (or (= call-op :tail-call) single-val?)
+      emitted
+      (put emitted :mv-just-values true))))
+
+(defun zc-call-site (s args tail call-tail)
+  (zc-call-site* s args tail call-tail false))
 
 (defun zc-signal (s args)
-  (zc-check s (> (count args) 0) "condition name required: (signal-condition! <name> <payload>...)")
-  (zc-emit (put (zc-many s args) :position (zc-position (get args 0))) [:signal (- (count args) 1)]))
+  (zc-check s (> (count args) 0) "condition name required: (signal <name> <payload>...)")
+  (zc-emit (put (zc-many s args) :position (get s :position)) [:signal (- (count args) 1)]))
 (defun zc-invoke-restart (s args)
   (zc-check s (> (count args) 0) "invoke-restart requires a name")
   (zc-emit (put (zc-many s args) :position (get s :position)) [:invoke-restart (- (count args) 1)]))
@@ -2420,7 +2478,7 @@
                (d (zc-ll-desugar effect-s
                     (apply #'list (cons k-slot (if (nil? raw) [] raw)))))
                (wrap (into (get d 1) rebind))
-               (body1 [(cons 'let* (cons (zc-pairs-grouped wrap)
+               (body1 [(cons '%let* (cons (zc-pairs-grouped wrap)
                                      (apply #'list user-body)))]))
           (zc-register-function s nil (get d 0)
             (into (into [] declares) body1) depth false)))
@@ -2620,6 +2678,7 @@
                 (if (vector? params-node) :vector nil))))
          (children (if (map? params-node) (get params-node :children nil) params-node)))
     (cond
+      ((or (nil? params-node) (and (= kind :nil) (= (get (get params-node :origin {}) :kind nil) :macro-call))) [])
       ((and (= kind :list) (= (count children) 0)) [])
       ((= kind :list)
         (let ((form (compiler/form params-node)))
@@ -2652,7 +2711,7 @@
       ((if (nil? raw) true (list? raw))
         (let ((d (zc-ll-desugar s
                    (apply #'list (into prefix (if (nil? raw) [] raw))))))
-          [(get d 0) (list 'let* (zc-pairs-grouped (get d 1)) tail-body)]))
+          [(get d 0) (list '%let* (zc-pairs-grouped (get d 1)) tail-body)]))
       ((vector? raw)
         (let ((expanded (zc-expand-params s (into prefix params-form))))
           [(get expanded 0) (zc-compose-body (get expanded 2) body-forms)]))
@@ -3150,7 +3209,7 @@
         (pairs (if (nil? else-name) pairs
                 (vector-conj (vector-conj pairs 'zio--else) else-name)))
          (install (cons 'zio--effect-install (cons thunk-expr (apply #'list pairs))))
-         (form (list 'let* (zc-pairs-grouped bindings) (list 'fn (list thunk) install))))
+         (form (list '%let* (zc-pairs-grouped bindings) (list 'fn (list thunk) install))))
     (zc-expr state form tail)))
 
 ;; Pending topology (ADR-043 S1): TWO deliver-pending sites per handle —
@@ -3691,12 +3750,12 @@
     (if wrapped
       (let ((op (get wrapped 0)) (inner (get wrapped 1)))
         (cond
-          ((if (= op 'unquote) (= depth 1) false) (zc-expr located inner false))
-          ((if (= op 'unquote-splicing) (= depth 1) false)
+          ((if (or (= op 'unquote) (= op '%unquote)) (= depth 1) false) (zc-expr located inner false))
+          ((if (or (= op 'unquote-splicing) (= op '%unquote-splicing)) (= depth 1) false)
             (zc-fail located "unquote-splicing outside of a list or vector template"))
           (else
             (let* ((head (zc-emit (zc-constant (zc-emit located [:vector 0]) op) [:quasi-conj false]))
-                   (nested (zc-quasi head inner (if (= op 'quasiquote) (+ depth 1) (- depth 1)))))
+                   (nested (zc-quasi head inner (if (or (= op 'quasiquote) (= op '%quasiquote)) (+ depth 1) (- depth 1)))))
               (zc-emit (zc-emit nested [:quasi-conj false]) [:quasi-list])))))
       (cond
         ;; ADR-053: a dotted template. The work happens at the NODE
@@ -3844,7 +3903,7 @@
                          (recur os (+ i 1)
                            (into out [(symbol name)
                                       (list (symbol "if")
-                                        (list (symbol "and")
+                                        (list (symbol "%and")
                                           (list (symbol ">") (list (symbol "count") (symbol "%args")) i)
                                           (if (= (count keys) 0)
                                             false
@@ -3869,7 +3928,7 @@
                                    (list (symbol "count") (symbol "%tail")) 2)
                                  0)
                                (list (symbol "apply") (zc-function-ref "hash-map") (symbol "%tail"))
-                               (list (symbol "error!")
+                               (list (symbol "error")
                                  (list (symbol "quote") (symbol "invalid-keyword-arg"))
                                  :missing-value))]
                         (loop ((ks keys) (out []))
@@ -3900,7 +3959,7 @@
                        [(symbol "%arity-guard")
                         (list (symbol "if")
                           (list (symbol ">") (list (symbol "count") (symbol "%args")) n-opt)
-                          (list (symbol "error!") (list (symbol "quote") (symbol "too-many-args")) n-opt
+                          (list (symbol "error") (list (symbol "quote") (symbol "too-many-args")) n-opt
                             (list (symbol "count") (symbol "%args")))
                           nil)]
                        (if (= (count keys) 0) []
@@ -3918,7 +3977,7 @@
                                     (list (symbol "if")
                                       (list (symbol "keyword?") (symbol "k"))
                                       (loop ((ks keys)
-                                             (out (list (symbol "error!")
+                                             (out (list (symbol "error")
                                                    (list (symbol "quote")
                                                      (symbol "invalid-keyword-arg"))
                                                    (symbol "k"))))
@@ -3930,7 +3989,7 @@
                                                   (keyword (str (get ni 0))))
                                                 nil
                                                 out)))))
-                                      (list (symbol "error!")
+                                      (list (symbol "error")
                                         (list (symbol "quote") (symbol "invalid-keyword-arg"))
                                         (symbol "k"))))
                                   (list (symbol "recur")
@@ -3956,7 +4015,7 @@
          (wrap (get desugared 1))
          (body1 (if (= (count wrap) 0)
                  user-body
-                 [(cons 'let* (cons (zc-pairs-grouped wrap) (apply #'list user-body)))])))
+                 [(cons '%let* (cons (zc-pairs-grouped wrap) (apply #'list user-body)))])))
     (zc-function-mode s name params (into (into [] declares) body1) 1)))
 (defun zc-define-fn (s name)
   (if (= (get s :depth) 0)
@@ -4364,32 +4423,31 @@
 ;; agreement. std.cl's retired flet/labels macros were the only in-tree
 ;; shadowing instance.
 (def zc-special-ops
-  '{quote true quasiquote true if true do true fn true
-    values true multiple-value-bind true multiple-value-list true
-    nth-value true multiple-value-call true def true defun true
-    defparameter true defconstant true defvar true flet true labels true
-    function true set! true let true let* true loop true recur true
-    and true or true cond true defmacro true try true
-    with-handlers true restart-case true unwind-protect true
-    invoke-restart true find-restart true call-cc true
-    dynamic-wind true handle true handler true perform true
+  '{quote true if true do true fn true
+    def true %defun true
+    %defparameter true %defconstant true %defvar true flet true labels true
+    function true set! true let true loop true recur true
+    defmacro true
+    handle true handler true
     zio--body-end true zio--effect-install true zio--clause-resume true
     ;; ADR-088 §1.1: the state markers are compiler-reserved — a user
     ;; macro must not capture the state bind or the per-install state
     ;; pair riding the install list.
     zio--state-bind true zio--state true zio--else true
-    signal-condition! true error! true module true require true export true reexport true
-    defpackage true defgeneric true defclass true defmethod true
-    update-class true call-next-method true defsyntax true
-    documentation true set-documentation true
+    module true require true export true
+    %defgeneric true %defclass true %defmethod true
+    %update-class true %call-next-method true defsyntax true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
-    deflayer true with-layers true without-layers true
+    %define-layer true %with-layer-frame true %without-layer-frame true
     ;; ADR-089/090: the with-syntax frame head and the raw-block head
     ;; are compiler-reserved — no user macro may shadow either.
     zio--syntax-frame true %raw-block true
+    %quasiquote true %unquote true %unquote-splicing true
+    %mv-bind true %mv-list true %nth-value true %mv-call true
+    %try true %with-handlers true %restart-case true %unwind-protect true
     ;; ADR-089 §2.3: the Assembly heads are compiler-reserved — no
     ;; user macro may shadow either.
-    defassembly true zio--assembly-frame true})
+    %define-assembly true %with-assembly-frame true zio--assembly-frame true})
 ;; The head of a call is a SYMBOL; the table's keys are symbols too.
 ;; `get` compares values exactly, so a symbol key never answers for a
 ;; string head — the lookup must ask with the same kind of value, or
@@ -4519,7 +4577,35 @@
             )
             x))
         x))
-    x))
+    (if (and (list? x) (> (count x) 0))
+      (let* ((h (first x))
+             (head-name (cond
+                          ((symbol? h) (str h))
+                          ((and (map? h) (= (get h :kind nil) :symbol)) (get h :value nil))
+                          (else nil))))
+        (if (or (nil? head-name) (zc-special-op? head-name))
+          x
+          (let* ((local-macro (get (get s :local-macros {}) head-name nil))
+                 (module-macro (if local-macro nil (get (get s :module-macros {}) head-name nil)))
+                 (shape-macro (if (or local-macro module-macro) nil (get (get s :shape-macros {}) head-name nil)))
+                 (descriptor
+                   (cond
+                     ((and local-macro (= (get local-macro :kind nil) :macro)) local-macro)
+                     ((and module-macro (= (get module-macro :kind nil) :macro)) module-macro)
+                     (shape-macro shape-macro)
+                     (else
+                       (let* ((found (interpreter/env
+                                       (if (get s :module-body nil) :lookup-prelude-fn :lookup-fn)
+                                       0 head-name (zc-prelude-hides? s head-name)))
+                              (d (if (get found 0) (interpreter/callable-info (get found 1)) nil)))
+                         (if (and d (= (get d :kind nil) :macro)) d nil))))))
+            (if descriptor
+              (let ((node (if (map? h)
+                            {:kind :list :children (into [] x) :span (get h :span nil) :origin (get h :origin nil)}
+                            (zi-expand-data x "compiler" nil))))
+                (zi-expand descriptor (zc-tail (get node :children) 1) node))
+              x))))
+      x)))
 
 (defun zc-expand (s x)
   (loop ((current x) (n 0))
@@ -4552,7 +4638,11 @@
           (let ((op (compiler/form (get x 0))) (args (zc-tail x 1)))
             (cond
               ((= op 'quote) (do (zc-check located (= (count args) 1) "quote requires one argument") (zc-constant located (compiler/datum (get args 0)))))
-              ((= op 'quasiquote) (do (zc-check located (= (count args) 1) "quasiquote requires one argument") (zc-quasi located (get args 0) 1)))
+              ((= op '%quasiquote) (do (zc-check located (= (count args) 1) "quasiquote requires one argument") (zc-quasi located (get args 0) 1)))
+              ((= op '%let*) (zc-let located args tail 'let*))
+              ((= op '%cond) (zc-zcond located args tail call-tail))
+              ((= op '%and) (zc-zshort located args tail call-tail 'and))
+              ((= op '%or) (zc-zshort located args tail call-tail 'or))
               ((= op 'if) (zc-zif located args tail call-tail))
               ((= op 'do) (zc-zsequence located args tail call-tail))
               ((= op 'fn) (zc-function located (get args 0) (zc-tail args 1)))
@@ -4560,6 +4650,8 @@
               ((= op 'values)
                 (put (zc-emit (zc-many located args) [:values (count args)])
                   :mv-just-values true))
+              ((= op 'invoke-restart) (zc-invoke-restart located args))
+              ((= op 'find-restart) (zc-find-restart located args))
               ;; ADR-089 轨道A / ADR-090 §2.1: with-syntax's expansion —
               ;; the frame lives exactly as long as this body compiles.
               ;; The specs and body come from the ORIGINAL node's
@@ -4589,7 +4681,7 @@
                     "zio--assembly-frame is compiler-reserved: write with-assembly")
                   (zc-assembly-frame located (get raw-children 1)
                     (zc-tail raw-children 2) tail call-tail)))
-              ((= op 'multiple-value-bind)
+              ((= op '%mv-bind)
                 (zc-check located (>= (count args) 2) "multiple-value-bind requires names and a value form")
                 (let ((names (compiler/datum (get args 0))))
                   (zc-check located (list? names) "multiple-value-bind requires a list of binding names")
@@ -4616,14 +4708,14 @@
                                     (+ i 1)))))
                          (body-state (put mv-emit :env body-env)))
                     (zc-sequence body-state (zc-tail args 2) tail))))
-              ((= op 'multiple-value-list)
+              ((= op '%mv-list)
                 (zc-check located (= (count args) 1) "multiple-value-list requires one value form")
                 (zc-emit (zc-expr located (get args 0) false) [:mv-list]))
-              ((= op 'nth-value)
+              ((= op '%nth-value)
                 (zc-check located (= (count args) 2) "nth-value requires an index and a value form")
                 (zc-emit (zc-expr (zc-expr located (get args 0) false) (get args 1) false)
                   [:nth-value]))
-              ((= op 'multiple-value-call)
+              ((= op '%mv-call)
                 (zc-check located (>= (count args) 1) "multiple-value-call requires a function form")
                 (let* ((s1 (put located :locals (+ (get located :locals) 1)))
                        (func-slot (- (get s1 :locals) 1))
@@ -4650,10 +4742,10 @@
                     (zc-def def-state expanded name (get args 1)))))
               ((= op 'defn)
                 (zc-fail located "defn is retired (ADR-096 S2): write defun"))
-              ((= op 'defun) (zc-defun located expanded args))
-              ((= op 'defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def-plain located expanded (compiler/datum (get args 0)) (get args 1))))
-              ((= op 'defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let ((nm (compiler/datum (get args 0)))) (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-defconstant located expanded nm (get args 1)))))
-              ((= op 'defvar)
+              ((= op '%defun) (zc-defun located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun")) raw expanded) args))
+              ((= op '%defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def-plain located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded) (compiler/datum (get args 0)) (get args 1))))
+              ((= op '%defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let ((nm (compiler/datum (get args 0)))) (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-defconstant located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defconstant")) raw expanded) nm (get args 1)))))
+              ((= op '%defvar)
                 (do
                   (zc-check located (or (= (count args) 1) (= (count args) 2))
                     "defvar accepts a name and optional initializer")
@@ -4662,7 +4754,7 @@
                          (name-position (zc-position name-node))
                          (def-state (if name-position (put located :position name-position) located)))
                     (zc-check def-state (symbol? nm) "defvar requires a symbol name")
-                    (zc-defvar def-state expanded nm (get args 1 nil) (= (count args) 2)))))
+                    (zc-defvar def-state (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defvar")) raw expanded) nm (get args 1 nil) (= (count args) 2)))))
               ((= op 'flet)
                 (do
                   (zc-check located (>= (count args) 1) "flet requires specs")
@@ -4678,26 +4770,18 @@
               ((= op 'function) (zc-function-form located raw args))
               ((= op 'set!) (zc-set located args))
               ((= op 'let) (zc-zlet located args tail call-tail op))
-              ((= op 'let*) (zc-zlet located args tail call-tail op))
               ((= op 'loop) (zc-zlet located args tail call-tail op))
               ((= op 'recur) (zc-recur located args tail))
-              ((= op 'and) (zc-zshort located args tail call-tail op))
-              ((= op 'or) (zc-zshort located args tail call-tail op))
-              ((= op 'cond) (zc-zcond located args tail call-tail))
               ((= op 'defmacro) (zc-macro located expanded args))
-              ((= op 'documentation) (zc-documentation located args))
-              ((= op 'set-documentation) (zc-set-documentation located args))
               ;; ADR-061: hygienic pattern macro — rules install through
               ;; the same env hooks, but the rules NODE (with its
               ;; definition span) rides so the hygiene layer can attribute
               ;; expansion-time failures to this definition.
               ((= op 'defsyntax) (zc-defsyntax located args))
-              ((= op 'try) (zc-try located args tail))
-              ((= op 'with-handlers) (zc-with-handlers located args tail))
-              ((= op 'restart-case) (zc-restart-case located args tail))
-              ((= op 'unwind-protect) (zc-unwind-protect located args tail))
-              ((= op 'invoke-restart) (zc-invoke-restart located args))
-              ((= op 'find-restart) (zc-find-restart located args))
+              ((= op '%try) (zc-try located args tail))
+              ((= op '%with-handlers) (zc-with-handlers located args tail))
+              ((= op '%restart-case) (zc-restart-case located args tail))
+              ((= op '%unwind-protect) (zc-unwind-protect located args tail))
                         ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
               ((= op '%with-extent) (zc-with-extent located args tail))
@@ -4877,8 +4961,6 @@
                                   (zc-emit called [:end-effect-handler-return])
                                   called)))
                   (zc-emit restored [:deliver-pending])))
-              ((= op 'signal-condition!) (zc-signal located args))
-              ((= op 'error!) (zc-signal located args))
               ((= op 'module)
                 (if (get s :module-body nil)
                   (zc-fail located
@@ -4896,16 +4978,15 @@
               ((= op 'reexport)
                 (zc-fail located
                   "reexport declarations belong in the module header, not in the module body (ADR-098)"))
-              ((= op 'defpackage) (zc-metadata located :package args))
-              ((= op 'defgeneric) (zc-defgeneric located expanded args))
-              ((= op 'defclass) (zc-class located expanded args))
-              ((= op 'update-class) (zc-update-class located args))
-              ((= op 'defmethod) (zc-method located expanded args))
-              ((= op 'deflayer) (zc-deflayer located expanded args))
-              ((= op 'with-layers) (zc-with-layers located args tail))
-              ((= op 'without-layers) (zc-without-layers located args tail))
-              ((= op 'defassembly) (zc-defassembly located expanded args))
-              ((= op 'call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
+              ((= op '%defgeneric) (zc-defgeneric located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric")) raw expanded) args))
+              ((= op '%defclass) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) (zc-tail (get raw :children) 1) args))) (zc-class located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) raw expanded) raw-args)))
+              ((= op '%update-class) (zc-update-class located args))
+              ((= op '%defmethod) (zc-method located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod")) raw expanded) args))
+              ((= op '%define-layer) (zc-deflayer located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "deflayer")) raw expanded) args))
+              ((= op '%with-layer-frame) (zc-with-layers located args tail))
+              ((= op '%without-layer-frame) (zc-without-layers located args tail))
+              ((= op '%define-assembly) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) (zc-tail (get raw :children) 1) args))) (zc-defassembly located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) raw expanded) raw-args)))
+              ((= op '%call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
               ;; The call instruction's debug position is the CALL FORM,
               ;; not the head token: zc-head's own zc-expr leaves the head
               ;; form's position in the state, and emitting from it made
@@ -4942,8 +5023,11 @@
               ;; explicit closed :effects set is gated statically — the
               ;; callee needs a verifiable closed effect signature.
               (else (do (zd-check-call-effect located op x)
-                      (zc-call-site (put (zc-head located (get x 0)) :position position)
-                                    args tail call-tail)))))))
+                      (let ((folded (zc-try-fold located op args)))
+                        (if (not (nil? folded))
+                          folded
+                          (zc-call-site* (put (zc-head located (get x 0)) :position position)
+                                         args tail call-tail (zc-single-value-op? located op))))))))))
       ;; ADR-053: a dotted pair is data. In form position it is a typed
       ;; refusal — never a silently-folded constant.
       ((and (list-parts x) (not (nil? (get (list-parts x) 1))))

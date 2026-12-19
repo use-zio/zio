@@ -118,26 +118,26 @@
 ;; 泛型，对任何 IOStream（FileStream / MemoryStream / 装饰流）都成立。
 (defun write-line (stream text)
   (if (not (= (type text) :string))
-    (error! 'StreamArgument "write-line requires a String")
+    (error 'StreamArgument "write-line requires a String")
     (write-all stream (bytes (str text "\n")))))
 
 ;; ── 内部辅助 ─────────────────────────────────────────────────────
 
 (defun io--ensure-open (s)
   (if (slot-value s :closed)
-    (error! 'StreamClosed "stream is closed")
+    (error 'StreamClosed "stream is closed")
     nil))
 
 (defun io--require-count (n)
   (if (and (= (type n) :integer) (not (< n 0)))
     n
-    (error! 'StreamArgument
+    (error 'StreamArgument
             "read-chunk requires a non-negative integer byte count")))
 
 (defun io--require-buffer (v what)
   (if (= (type v) :buffer)
     v
-    (error! 'StreamArgument (str what " requires a Buffer"))))
+    (error 'StreamArgument (str what " requires a Buffer"))))
 
 ;; (io--buffer->vector buf) — buf 的字节按顺序组成的向量。
 (defun io--buffer->vector (buf)
@@ -192,18 +192,18 @@
 (defmethod seek ((s MemoryStream) offset whence)
   (io--ensure-open s)
   (if (not (= (type offset) :integer))
-    (error! 'StreamArgument "seek requires an integer offset")
+    (error 'StreamArgument "seek requires an integer offset")
     (let* ((len (count (slot-value s :data)))
            (base (cond
                   ((eq whence :start) 0)
                   ((eq whence :current) (slot-value s :pos))
                   ((eq whence :end) len)
                   (else
-                    (error! 'StreamArgument
+                    (error 'StreamArgument
                             "seek whence must be :start, :current or :end"))))
            (target (+ base offset)))
       (if (< target 0)
-        (error! 'StreamArgument "seek before the start of the stream")
+        (error 'StreamArgument "seek before the start of the stream")
         (let ((clamped (if (< len target) len target)))
           (set-slot! s :pos clamped)
           clamped)))))
@@ -325,17 +325,17 @@
   (if (= extra 0)
     (cond
       ((< cp min-cp)
-       (error! 'EncodingError "overlong UTF-8 sequence"))
+       (error 'EncodingError "overlong UTF-8 sequence"))
       ((and (>= cp 55296) (<= cp 57343))
-       (error! 'EncodingError "UTF-8 surrogate code point"))
+       (error 'EncodingError "UTF-8 surrogate code point"))
       ((> cp 1114111)
-       (error! 'EncodingError "UTF-8 code point out of range"))
+       (error 'EncodingError "UTF-8 code point out of range"))
       (else cp))
     (let ((b (io--utf8-next-byte s)))
       (if (eq b 'eof)
-        (error! 'EncodingError "truncated UTF-8 sequence at end of stream")
+        (error 'EncodingError "truncated UTF-8 sequence at end of stream")
         (if (not (io--utf8-cont? b))
-          (error! 'EncodingError "invalid UTF-8 continuation byte")
+          (error 'EncodingError "invalid UTF-8 continuation byte")
           (io--utf8-continue s (+ (* cp 64) (- b 128)) (- extra 1) min-cp))))))
 
 ;; 解码下一个 Unicode 标量值；EOF 返回 'eof，非法序列发 EncodingError。
@@ -346,12 +346,12 @@
       (cond
         ((< b0 128) b0)
         ((< b0 192)
-         (error! 'EncodingError "unexpected UTF-8 continuation byte"))
+         (error 'EncodingError "unexpected UTF-8 continuation byte"))
         ((< b0 224) (io--utf8-continue s (- b0 192) 1 128))
         ((< b0 240) (io--utf8-continue s (- b0 224) 2 2048))
         ((< b0 248) (io--utf8-continue s (- b0 240) 3 65536))
         (else
-          (error! 'EncodingError "invalid UTF-8 leading byte"))))))
+          (error 'EncodingError "invalid UTF-8 leading byte"))))))
 
 ;; 按出现顺序拼接行字符，剥掉 CRLF 的行尾 \r。
 (defun io--line-join (chars)
@@ -389,7 +389,7 @@
     ((= (type text) :buffer)
      (write-all (slot-value s :inner) text))
     (else
-      (error! 'StreamArgument
+      (error 'StreamArgument
               "UTF8Stream write-all requires a String or Buffer"))))
 
 ;; ── LimitStream ─────────────────────────────────────────────────
@@ -412,7 +412,7 @@
       (let ((limit (slot-value s :limit)))
         (if (and (= (type limit) :integer) (not (< limit 0)))
           (do (set-slot! s :remaining limit) limit)
-          (error! 'StreamArgument
+          (error 'StreamArgument
                   "LimitStream requires a non-negative integer :limit"))))))
 
 (defmethod read-chunk ((s LimitStream) max-bytes)
@@ -429,7 +429,7 @@
 
 (defmethod write-all ((s LimitStream) buf)
   (io--ensure-open s)
-  (error! 'StreamArgument "LimitStream is read-only"))
+  (error 'StreamArgument "LimitStream is read-only"))
 
 (defmethod close ((s LimitStream))
   (if (slot-value s :closed)
@@ -561,7 +561,7 @@
 
 (defun tcp-read-chunk (s max-bytes &key (timeout-ms 30000))
   (if (not (is-a s TCPSocket))
-    (error! 'StreamArgument "tcp-read-chunk needs a TCP socket")
+    (error 'StreamArgument "tcp-read-chunk needs a TCP socket")
     nil)
   (io--ensure-open s)
   (io--require-count max-bytes)
@@ -572,7 +572,7 @@
 
 (defun tcp-write-chunk (s buf &key (timeout-ms 30000))
   (if (not (is-a s TCPSocket))
-    (error! 'StreamArgument "tcp-write-chunk needs a TCP socket")
+    (error 'StreamArgument "tcp-write-chunk needs a TCP socket")
     nil)
   (io--ensure-open s)
   (io--require-buffer buf "tcp-write-chunk")
@@ -598,7 +598,7 @@
         (let* ((count (min 16384 (- size sent)))
                (written (tcp-write-chunk s (io--write-window buf sent count))))
           (if (= written 0)
-            (error! 'StreamClosed (str "TCP write stopped after " sent " bytes"))
+            (error 'StreamClosed (str "TCP write stopped after " sent " bytes"))
             (recur (+ sent written))))))))
 
 (defmethod close ((s TCPResource))
@@ -614,12 +614,12 @@
   (let ((written (perform (make-instance StreamWrite :stream s :bytes chunk))))
     (cond
       ((not (= (type written) :integer))
-       (error! 'StreamArgument "stream write reported a non-integer progress"))
+       (error 'StreamArgument "stream write reported a non-integer progress"))
       ((or (< written 0) (> written window))
-       (error! 'StreamArgument (str "stream write reported " written
+       (error 'StreamArgument (str "stream write reported " written
                                     " bytes outside a " window "-byte window")))
       ((= written 0)
-       (error! 'StreamClosed (str "stream write made no progress after " sent
+       (error 'StreamClosed (str "stream write made no progress after " sent
                                   " of " size " bytes")))
       (else written))))
 
@@ -674,9 +674,9 @@
 (defmethod seek ((s FileStream) offset whence)
   (io--ensure-open s)
   (if (not (= (type offset) :integer))
-    (error! 'StreamArgument "seek requires an integer offset")
+    (error 'StreamArgument "seek requires an integer offset")
     (if (not (or (eq whence :start) (eq whence :current) (eq whence :end)))
-      (error! 'StreamArgument "seek whence must be :start, :current or :end")
+      (error 'StreamArgument "seek whence must be :start, :current or :end")
       (perform (make-instance StreamSeek :stream s :offset offset :whence whence)))))
 
 (defmethod close ((s FileStream))
@@ -692,7 +692,7 @@
   (if (or (eq mode :read) (eq mode :write) (eq mode :append)
           (eq mode :read-write) (eq mode :create-new))
     mode
-    (error! 'StreamArgument
+    (error 'StreamArgument
             "FSOpen mode must be one of :read :write :append :read-write :create-new")))
 
 ;; (open-file path mode) — 效应面打开：命中用户 handler 或根级
@@ -712,18 +712,18 @@
 
 (defmacro with-file [bindings & body]
   (if (not (vector? bindings))
-    (error! 'InvalidResourceOption
+    (error 'InvalidResourceOption
             "invalid-resource-option: with-file requires a [resource path mode (:options ...)] binding vector")
     (let ((n (count bindings)))
       (if (or (< n 2) (> n 4))
-        (error! 'InvalidResourceOption
+        (error 'InvalidResourceOption
                 "invalid-resource-option: with-file requires [resource path mode] with an optional (:options ...) clause")
         (let ((name (get bindings 0)))
           (if (not (symbol? name))
-            (error! 'InvalidResourceOption
+            (error 'InvalidResourceOption
                     "invalid-resource-option: with-file resource binding must be a symbol")
             (if (= (count body) 0)
-              (error! 'InvalidResourceOption
+              (error 'InvalidResourceOption
                       "invalid-resource-option: with-file requires a non-empty body")
               (let* ((third (get bindings 2))
                      (opts (if (= n 4) (get bindings 3) nil))
@@ -776,7 +776,7 @@
     ((eq mode :append) :append)
     ((eq mode :create-new) :create-new)
     (else
-      (error! 'StreamArgument
+      (error 'StreamArgument
               "write mode must be one of :truncate :append :create-new :atomic"))))
 
 ;; 原子写临时名：同目录独立文件，模块内单调序号避免同目标并发互踩。
@@ -823,7 +823,7 @@
 ;; (write-text path s &key (mode :truncate)) — 整文件 UTF-8 文本写入。
 (defun write-text (path text &key (mode :truncate))
   (if (not (= (type text) :string))
-    (error! 'StreamArgument "write-text requires a String")
+    (error 'StreamArgument "write-text requires a String")
     (write-bytes path (bytes text) :mode mode)))
 
 ;; 兼容别名（ADR-091 §2.1 永久别名条款）：底层委托同一效应链路。
@@ -876,11 +876,11 @@
 ;; （:cleanup :reentry），不重复；值必须存在且为合法关键字。
 (defun io--with-open-options (opts)
   (if (or (nil? opts) (not (list? opts)) (not (eq (get opts 0) :options)))
-    (error! 'InvalidResourceOption
+    (error 'InvalidResourceOption
             "invalid-resource-option: with-open options clause must be (:options key value ...)")
     (let ((n (count opts)))
       (if (not (= (mod (- n 1) 2) 0))
-        (error! 'InvalidResourceOption
+        (error 'InvalidResourceOption
                 "invalid-resource-option: with-open option is missing a value (odd key/value count)")
         (loop ((i 1) (cleanup :unseen) (reentry :unseen))
           (if (>= i n)
@@ -888,44 +888,44 @@
                     (if (eq reentry :unseen) :deny reentry))
             (let ((k (get opts i)))
               (if (not (keyword? k))
-                (error! 'InvalidResourceOption
+                (error 'InvalidResourceOption
                         (str "invalid-resource-option: with-open option key must be a keyword, got " (str k)))
                 (if (not (or (eq k :cleanup) (eq k :reentry)))
-                  (error! 'InvalidResourceOption
+                  (error 'InvalidResourceOption
                           (str "invalid-resource-option: unknown with-open option key " (str k)
                                " (known: :cleanup :reentry)"))
                   (if (not (eq (if (eq k :cleanup) cleanup reentry) :unseen))
-                    (error! 'InvalidResourceOption
+                    (error 'InvalidResourceOption
                             (str "invalid-resource-option: duplicate with-open option key " (str k)))
                     (let ((v (get opts (+ i 1))))
                       (if (not (keyword? v))
-                        (error! 'InvalidResourceOption
+                        (error 'InvalidResourceOption
                                 (str "invalid-resource-option: with-open option " (str k)
                                      " requires a keyword value, got " (str v)))
                         (if (eq k :cleanup)
                           (if (not (eq v :once))
-                            (error! 'InvalidResourceOption
+                            (error 'InvalidResourceOption
                                     "invalid-resource-option: with-open accepts only :cleanup :once")
                             (recur (+ i 2) v reentry))
                           (if (not (or (eq v :deny) (eq v :allow)))
-                            (error! 'InvalidResourceOption
+                            (error 'InvalidResourceOption
                                     "invalid-resource-option: with-open :reentry must be :deny or :allow")
                             (recur (+ i 2) cleanup v)))))))))))))))
 
 (defmacro with-open [bindings & body]
   (if (not (vector? bindings))
-    (error! 'InvalidResourceOption
+    (error 'InvalidResourceOption
             "invalid-resource-option: with-open requires a [resource init (:options ...)] binding vector")
     (let ((n (count bindings)))
       (if (or (< n 2) (> n 3))
-        (error! 'InvalidResourceOption
+        (error 'InvalidResourceOption
                 "invalid-resource-option: with-open requires [resource init] or [resource init (:options ...)]")
         (let ((name (get bindings 0)))
           (if (not (symbol? name))
-            (error! 'InvalidResourceOption
+            (error 'InvalidResourceOption
                     "invalid-resource-option: with-open resource binding must be a symbol")
             (if (= (count body) 0)
-              (error! 'InvalidResourceOption
+              (error 'InvalidResourceOption
                       "invalid-resource-option: with-open requires a non-empty body")
               (let* ((init (get bindings 1))
                      (opts (if (= n 3) (get bindings 2) nil))

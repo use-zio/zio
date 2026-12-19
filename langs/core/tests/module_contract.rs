@@ -340,7 +340,7 @@ fn package_and_module_do_not_proxy_each_other() {
     let value = same_value_on_all_faces(
         "c8",
         &[
-            "(module c8/m (export [v]))\n(def v 11)\n(defpackage :c8.p :export [w])",
+            "(module c8/m (export [v]))\n(def v 11)\n(make-package :c8.p :export '[w])",
             "(require [c8/m])
 [(find-package :c8.m)
  (package? (find-package :c8.p))

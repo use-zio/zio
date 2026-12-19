@@ -43,6 +43,77 @@ impl TailResult {
 
 /// Dispatch to the appropriate special form handler.
 /// Returns `None` if `name` is not a special form.
+/// Internal compiler/prelude primitive dispatcher (not part of the public
+/// `special_form_handler` surface). Prelude macros expand into these `%`-prefixed
+/// primitives so AST, VM, and meta faces share one runtime mechanism while keeping
+/// the user-facing special-form registry minimal.
+pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
+    Some(match name {
+        "%quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
+        "%unquote" => {
+            |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
+        }
+        "%unquote-splicing" => {
+            |args, _doc, env, tail, engine| unquote_splicing_outside(args, env, tail, engine)
+        }
+        "%mv-bind" => |args, _doc, env, _tail, engine| {
+            mvalues::do_multiple_value_bind(args, env, engine)
+        },
+        "%mv-list" => |args, _doc, env, _, engine| mvalues::do_multiple_value_list(args, env, engine),
+        "%nth-value" => |args, _doc, env, _, engine| mvalues::do_nth_value(args, env, engine),
+        "%mv-call" => |args, _doc, env, _tail, engine| {
+            mvalues::do_multiple_value_call(args, env, engine)
+        },
+        "%try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
+        "%with-handlers" => {
+            |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
+        }
+        "%restart-case" => {
+            |args, _doc, env, tail, engine| condition::do_restart_case(args, env, tail, engine)
+        }
+        "%unwind-protect" => {
+            |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
+        }
+        "%defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
+        "%defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
+        "%defparameter" => {
+            |args, doc, env, _, engine| bindings::do_defparameter(args, doc, env, engine)
+        }
+        "%defconstant" => {
+            |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
+        }
+        "%defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
+        "%defgeneric" => {
+            |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
+        }
+        "%defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
+        "%call-next-method" => {
+            |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
+        }
+        "%update-class" => {
+            |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
+        }
+        "%define-layer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
+        "%with-layer-frame" => {
+            |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
+        }
+        "%without-layer-frame" => |args, doc, env, tail, engine| {
+            layer_forms::do_without_layers(args, doc, env, tail, engine)
+        },
+        "%define-assembly" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "defassembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "zio--assembly-frame" | "%with-assembly-frame" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        _ => return None,
+    })
+}
+
 pub fn eval_special_form(
     name: &str,
     args: &[Sexp],
@@ -51,7 +122,12 @@ pub fn eval_special_form(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<Option<TailResult>, EvalError> {
-    let Some(handler) = special_form_handler(name) else {
+    if name == "reexport" {
+        return Err(EvalError::invalid_form(
+            "reexport declarations belong in the module header, not in the module body (ADR-098)",
+        ));
+    }
+    let Some(handler) = special_form_handler(name).or_else(|| internal_primitive_handler(name)) else {
         return Ok(None);
     };
     handler(args, doc, env, tail, engine).map(Some)
@@ -77,52 +153,19 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // builds. This dispatcher sits on every recursive AST evaluation path.
     Some(match name {
         "quote" => |args, _doc, env, _, _| data::do_quote(args, env),
-        "quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
-        "unquote" => {
-            |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
-        }
-        "unquote-splicing" => {
-            |args, _doc, env, tail, engine| unquote_splicing_outside(args, env, tail, engine)
-        }
         "set!" => |args, _doc, env, _, engine| data::do_set(args, env, engine),
         "def" => |args, doc, env, _, engine| bindings::do_def(args, doc, env, engine),
-        "defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
         "flet" => |args, _doc, env, _, engine| bindings::do_flet(args, env, engine),
         "labels" => |args, _doc, env, _, engine| bindings::do_labels(args, env, engine),
-        "defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
-        "defparameter" => {
-            |args, doc, env, _, engine| bindings::do_defparameter(args, doc, env, engine)
-        }
-        "defconstant" => {
-            |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
-        }
         "function" => |args, _doc, env, _, engine| bindings::do_function(args, env, engine),
         // ADR-080: the documentation accessor and its setter. Both are
         // queries — reading a doc never runs the target.
-        "documentation" => {
-            |args, _doc, env, _, engine| doc_forms::do_documentation(args, _doc, env, engine)
-        }
-        "set-documentation" => {
-            |args, _doc, env, _, engine| doc_forms::do_set_documentation(args, _doc, env, engine)
-        }
         "if" => |args, _doc, env, tail, engine| control::do_if(args, env, tail, engine),
         "do" => |args, _doc, env, tail, engine| control::do_do(args, env, tail, engine),
         "fn" => |args, _doc, env, _, _| bindings::do_fn(args, env),
         // ADR-050 Multiple Values: the return-protocol forms. `values`
         // is the sole explicit multi-value producer and a reserved word.
-        "values" => |args, _doc, env, _, engine| mvalues::do_values(args, env, engine),
-        "multiple-value-bind" => {
-            |args, _doc, env, _, engine| mvalues::do_multiple_value_bind(args, env, engine)
-        }
-        "multiple-value-list" => {
-            |args, _doc, env, _, engine| mvalues::do_multiple_value_list(args, env, engine)
-        }
-        "nth-value" => |args, _doc, env, _, engine| mvalues::do_nth_value(args, env, engine),
-        "multiple-value-call" => {
-            |args, _doc, env, _, engine| mvalues::do_multiple_value_call(args, env, engine)
-        }
         "let" => |args, _doc, env, tail, engine| letloop::do_let(args, env, tail, engine),
-        "let*" => |args, _doc, env, tail, engine| letloop::do_let_star(args, env, tail, engine),
         "loop" => |args, _doc, env, tail, engine| letloop::do_loop(args, env, tail, engine),
         "recur" => |args, _doc, env, tail, engine| letloop::do_recur(args, env, tail, engine),
         "defmacro" => |args, doc, env, _, engine| bindings::do_defmacro(args, doc, env, engine),
@@ -130,87 +173,22 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // defmacro (reserved head — a macro cannot shadow it), storing a
         // rules body that expansion routes to the hygiene layer.
         "defsyntax" => |args, _doc, env, _, engine| bindings::do_defsyntax(args, env, engine),
-        "and" => |args, _doc, env, tail, engine| control::do_and(args, env, tail, engine),
-        "or" => |args, _doc, env, tail, engine| control::do_or(args, env, tail, engine),
-        "cond" => |args, _doc, env, tail, engine| control::do_cond(args, env, tail, engine),
         "module" => |args, doc, env, _, engine| module_forms::do_module(args, doc, env, engine),
         "require" => |args, _doc, env, _, engine| module_forms::do_require(args, env, engine),
         "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
-        "reexport" => |args, _doc, env, _, engine| module_forms::do_reexport(args, env, engine),
-        "defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
         // ADR-068: the transactional redefinition — the diff against the
         // committed revision decides whether the transaction may commit.
-        "update-class" => {
-            |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
-        }
-        "defgeneric" => {
-            |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
-        }
-        "defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
         // ADR-089 决定 2（轨道 B）：the dynamic Layer surface.
-        "deflayer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
-        "with-layers" => {
-            |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
-        }
-        "without-layers" => |args, doc, env, tail, engine| {
-            layer_forms::do_without_layers(args, doc, env, tail, engine)
-        },
-        "call-next-method" => {
-            |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
-        }
-        "defpackage" => |args, _doc, env, _, engine| zos_forms::do_defpackage(args, env, engine),
-        "try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
-        "with-handlers" => {
-            |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
-        }
-        "restart-case" => {
-            |args, _doc, env, tail, engine| condition::do_restart_case(args, env, tail, engine)
-        }
-        "invoke-restart" => {
-            |args, _doc, env, tail, engine| condition::do_invoke_restart(args, env, tail, engine)
-        }
-        "find-restart" => {
-            |args, _doc, env, tail, engine| condition::do_find_restart(args, env, tail, engine)
-        }
-        "unwind-protect" => {
-            |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
-        }
-        "signal-condition!" => {
-            |args, _doc, env, tail, engine| condition::do_signal_condition(args, env, tail, engine)
-        }
-        "error!" => {
-            |args, _doc, env, tail, engine| condition::do_error_bang(args, env, tail, engine)
-        }
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects
         // them with a typed error instead of a second semantic surface.
-        "call-cc" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
-        "dynamic-wind" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         // ADR-088 §5.1: `%with-extent` is the VM's extent primitive (the
         // compiler lowers it to [:with-extent …] + [:end-dynamic-wind]);
         // the AST evaluator rejects it under the same rule as
         // call-cc/dynamic-wind instead of faking a second surface.
-        "%with-extent" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "%with-extent requires the instruction VM (ADR-088 §5.1); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         // perform / handle are VM-only control forms (ADR-043 S1, same
         // rule as call-cc/dynamic-wind): delimited continuations are
         // frame-machine mechanism, not a second AST semantic surface.
-        "perform" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         "handle" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
@@ -224,16 +202,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // ADR-089 §2.3: the Assembly surface is a compile-face unit —
         // the syntax lane only exists while the body compiles, so the
         // AST evaluator refuses both heads under the stage-0 rule.
-        "defassembly" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "defassembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
-        "zio--assembly-frame" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
         _ => return None,
     })
 }
@@ -483,7 +451,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                             reserve(&items[2], env);
                         }
                     }
-                    "defun" => {
+                    "defun" | "%defun" => {
                         if let Some(Sexp::Symbol(name, span)) = items.get(1) {
                             // Frame envs only (see above) — no module
                             // scope, so the R-MOD-13 gate cannot fire.
@@ -496,7 +464,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                         }
                     }
                     "fn" | "let" | "let*" | "loop" | "module" | "defmacro" | "defsyntax"
-                    | "defmethod" | "quote" | "catch" => {}
+                    | "defmethod" | "%defmethod" | "quote" | "catch" => {}
                     "restart-case" => {
                         if items.len() > 1 {
                             reserve(&items[1], env);

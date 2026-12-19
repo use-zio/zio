@@ -74,17 +74,17 @@
 (defun proc--require (p what)
   (if (is-a p Process)
     p
-    (error! 'StreamArgument (str what " needs a Process"))))
+    (error 'StreamArgument (str what " needs a Process"))))
 
 (defun proc--ensure-open (p)
   (if (slot-value p :closed)
-    (error! 'StreamClosed "process is closed")
+    (error 'StreamClosed "process is closed")
     nil))
 
 (defun proc--count (n what)
   (if (and (= (type n) :integer) (not (< n 0)))
     n
-    (error! 'StreamArgument (str what " requires a non-negative integer byte count"))))
+    (error 'StreamArgument (str what " requires a non-negative integer byte count"))))
 
 (defun process-read-chunk (p max-bytes &key (stream :stdout) (timeout-ms 30000))
   (proc--require p "process-read-chunk")
@@ -96,13 +96,13 @@
               :max-bytes max-bytes
               :stream stream
               :timeout-ms timeout-ms))
-    (error! 'StreamArgument "process-read-chunk stream must be :stdout or :stderr")))
+    (error 'StreamArgument "process-read-chunk stream must be :stdout or :stderr")))
 
 (defun process-write-chunk (p bytes &key (timeout-ms 30000))
   (proc--require p "process-write-chunk")
   (proc--ensure-open p)
   (if (not (= (type bytes) :buffer))
-    (error! 'StreamArgument "process-write-chunk requires a Buffer")
+    (error 'StreamArgument "process-write-chunk requires a Buffer")
     (perform (make-instance ProcWrite
               :process p
               :bytes bytes

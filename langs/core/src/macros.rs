@@ -1059,7 +1059,9 @@ mod tests {
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
-        EvalContext::new(env)
+        let ctx = EvalContext::new(env);
+        crate::prelude_artifact::install(&ctx).expect("install prelude");
+        ctx
     }
 
     #[test]

@@ -1407,4 +1407,65 @@ mod tests {
         };
         assert!(decode_wire_bin(&bin, &tiny).is_err());
     }
+
+    #[cfg(feature = "json")]
+    #[test]
+    #[ignore]
+    fn rebuild_stdlib_artifacts() {
+        let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
+            .expect("bootstrap context");
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        // Seed freshly-migrated pure-Zio stdlib definitions from source so
+        // compiling core.zio/hof.zio works even when a builtin just moved out of Rust.
+        for seed in ["core", "hof"] {
+            let seed_src = std::fs::read_to_string(
+                manifest_dir.join("assets/std").join(format!("{seed}.zio")),
+            )
+            .expect("read seed zio source");
+            crate::bootstrap::eval_source(&ctx, &format!("seed-{seed}.zio"), &seed_src)
+                .unwrap_or_else(|e| panic!("seed {seed}.zio: {e}"));
+        }
+        for name in ["core", "hof"] {
+            let src_path = manifest_dir.join("assets/std").join(format!("{name}.zio"));
+            let src = std::fs::read_to_string(&src_path).expect("read zio source");
+            let wire_val = crate::vm::loader::compile_source(&ctx, &format!("{name}.zio"), &src)
+                .unwrap_or_else(|e| panic!("compile {name}.zio: {e}"));
+            let wire_json = crate::vm::loader::serialize_module(&wire_val)
+                .unwrap_or_else(|e| panic!("serialize {name}.wire.json: {e}"));
+            let zbw1 = crate::vm::loader::serialize_module_bin(&wire_val)
+                .unwrap_or_else(|e| panic!("serialize {name}.zbw1: {e}"));
+            // Base64 encode wrapped at 76 columns
+            const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut b64 = String::with_capacity(zbw1.len() * 4 / 3 + zbw1.len() / 50 + 8);
+            let mut col = 0usize;
+            let mut push_ch = |c: u8| {
+                b64.push(c as char);
+                col += 1;
+                if col == 76 {
+                    b64.push('\n');
+                    col = 0;
+                }
+            };
+            for chunk in zbw1.chunks(3) {
+                let b0 = chunk[0] as u32;
+                let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+                let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                push_ch(TABLE[((n >> 18) & 63) as usize]);
+                push_ch(TABLE[((n >> 12) & 63) as usize]);
+                if chunk.len() > 1 { push_ch(TABLE[((n >> 6) & 63) as usize]); } else { push_ch(b'='); }
+                if chunk.len() > 2 { push_ch(TABLE[(n & 63) as usize]); } else { push_ch(b'='); }
+            }
+            if col > 0 { b64.push('\n'); }
+            std::fs::write(
+                manifest_dir.join("assets/std").join(format!("{name}.wire.json")),
+                &wire_json,
+            ).expect("write wire.json");
+            std::fs::write(
+                manifest_dir.join("assets/std").join(format!("{name}.zbw1.b64")),
+                &b64,
+            ).expect("write zbw1.b64");
+            eprintln!("Rebuilt {name}: json={} B, zbw1={} B", wire_json.len(), zbw1.len());
+        }
+    }
 }

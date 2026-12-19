@@ -9,7 +9,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::special::TailResult;
-use crate::value::{NativeFn, NativeMetadata, Value, is_truthy};
+use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
 
 fn force_thunk(thunk: Value, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -473,21 +473,6 @@ end 小于 start 时得到空集合。只接受列表与向量。
     category: "collections",
 };
 
-static SORT_META: NativeMetadata = NativeMetadata {
-    params: &["cmp?", "coll"],
-    rest: None,
-    doc: "(sort cmp coll) / (sort coll) — 返回排序后的新向量，排序稳定。
-单参数形式用默认序（ADR-069）：数值按大小、字符串按码点、关键字按名，
-三者各自内部全序；混合类型的集合默认 sort 是类型化错误。显式比较函数
-永远可用。cmp 接收两个元素，返回 truthy 表示第一个元素应排在第二个之前；
-cmp 的函数体支持尾调用。接受列表、向量与集合。
-
-  (sort [3 1 2])
-  ;; => [1 2 3]
-  (sort [\"b\" \"a\"])
-  ;; => [\"a\" \"b\"]",
-    category: "collections",
-};
 
 // ── Conj / Into / Unique ───────────────────────────────────────────
 
@@ -1703,110 +1688,35 @@ fn compare_default(
     }
 }
 
-/// The one domain the whole collection belongs to — a typed refusal
-/// when the collection mixes domains or holds a value no default
-/// order covers.
-fn default_order_of(items: &[Value]) -> Result<Option<DefaultOrder>, EvalError> {
-    let mut domain: Option<DefaultOrder> = None;
-    for item in items {
-        let Some(item_domain) = DefaultOrder::of(item) else {
-            return Err(EvalError::type_error(
-                "a collection of numbers, strings or keywords (one kind at a time)",
-                item.value_type(),
-            ));
-        };
-        match domain {
-            None => domain = Some(item_domain),
-            Some(current) if current == item_domain => {}
-            Some(_) => {
-                return Err(EvalError::type_error(
-                    "a collection of numbers, strings or keywords (one kind at a time)",
-                    "a mixed collection",
-                ));
-            }
-        }
+/// (%default-lt a b) → boolean — ADR-069 default total order comparator
+/// for pure-Zio `sort` in `assets/std/hof.zio`. Numbers, strings
+/// (code-point order), and keywords (name order) each form a single
+/// domain; any unsupported value or cross-domain pair is a typed refusal.
+pub fn default_lt_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    Ok(domain)
-}
-
-/// (sort cmp coll) → sorted vector — stable sort using comparator.
-/// Comparator is a function (fn (a b) ...) returning boolean (true if a < b).
-pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    // (sort coll) uses the default order (ADR-069): numbers, strings
-    // and keywords each have one, and a collection mixing them is a
-    // typed refusal. (sort cmp coll) is the explicit form — a user
-    // comparator is always available and always wins.
-    if args.is_empty() {
-        return Err(EvalError::wrong_arg_count_min(1, 0));
-    }
-    if args.len() > 2 {
-        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
-    }
-    let (cmp, coll_arg) = if args.len() == 2 {
-        (Some(args[0].clone()), &args[1])
-    } else {
-        (None, &args[0])
+    let Some(da) = DefaultOrder::of(&args[0]) else {
+        return Err(EvalError::type_error(
+            "a collection of numbers, strings or keywords (one kind at a time)",
+            args[0].value_type(),
+        ));
     };
-    let coll = match coll_arg {
-        Value::List(v, _) | Value::Vector(v) => (**v).clone(),
-        // ADR-069: a set is a collection too — sorting it gives the
-        // same vector the members would sort into.
-        Value::Set(set) => set.items().clone(),
-        // ADR-053: nil is the empty list — sorting it yields nothing.
-        Value::Nil => return Ok(Value::Nil),
-        other => return Err(EvalError::type_error("sequential", other.value_type())),
+    let Some(db) = DefaultOrder::of(&args[1]) else {
+        return Err(EvalError::type_error(
+            "a collection of numbers, strings or keywords (one kind at a time)",
+            args[1].value_type(),
+        ));
     };
-    let mut items: Vec<Value> = coll.into_iter().collect();
-    match cmp {
-        // The explicit comparator: a user function whose body may be a
-        // tail call; its TailResult must be trampolined, not dropped
-        // (same hazard as and/or).
-        Some(cmp) => {
-            for i in 1..items.len() {
-                let mut j = i;
-                while j > 0 {
-                    let b = items[j].clone();
-                    let a = items[j - 1].clone();
-                    let args_vec = vec![b, a];
-                    let mut r = crate::eval::apply(cmp.clone(), args_vec, engine)?;
-                    let verdict = loop {
-                        match r {
-                            TailResult::Value(v) => break v,
-                            TailResult::TailCall(f, a) => r = crate::eval::apply(f, a, engine)?,
-                            _ => return Err(EvalError::custom("unexpected recur in sort")),
-                        }
-                    };
-                    if is_truthy(&verdict) {
-                        items.swap(j - 1, j);
-                        j -= 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-        // The default order: one homogeneous domain, checked over the
-        // whole collection before any comparison happens.
-        None => {
-            let Some(domain) = default_order_of(&items)? else {
-                return Ok(Value::Vector(Arc::new(items.into_iter().collect())));
-            };
-            for i in 1..items.len() {
-                let mut j = i;
-                while j > 0 {
-                    if compare_default(&items[j], &items[j - 1], domain)?
-                        == std::cmp::Ordering::Less
-                    {
-                        items.swap(j - 1, j);
-                        j -= 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
+    if da != db {
+        return Err(EvalError::type_error(
+            "a collection of numbers, strings or keywords (one kind at a time)",
+            "a mixed collection",
+        ));
     }
-    Ok(Value::Vector(Arc::new(items.into_iter().collect())))
+    Ok(Value::Boolean(
+        compare_default(&args[0], &args[1], da)? == std::cmp::Ordering::Less,
+    ))
 }
 
 pub fn register(env: &Gc<Env>) {
@@ -2069,11 +1979,11 @@ pub fn register(env: &Gc<Env>) {
             NativeFn::new("slice", slice_fn).with_metadata(&SLICE_META),
         )),
     );
+    // `sort` is pure Zio in assets/std/hof.zio (Cut 33); `%default-lt` is its
+    // pure value comparator for ADR-069 default ordering (zero callbacks).
     env.set_fn(
-        "sort".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("sort", sort_fn).with_metadata(&SORT_META),
-        )),
+        "%default-lt".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("%default-lt", default_lt_fn))),
     );
     env.set_fn(
         "%arg-ref".into(),
