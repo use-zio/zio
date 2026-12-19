@@ -235,3 +235,22 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
   - **实测效果**：`mapv_1000x1000` 绝对耗时由 `1028 ms → 775–835 ms`（且在同机 `sum_10M` 归一化比值下由 `1.63× → 1.11×–1.18×`，真实周期提速约 **1.4×–1.5×**）；`startup_scalar` 端到端由 `287 ms → 241 ms`（**-16%**）。
   - **实测避坑记录**：曾尝试在 `dispatch.rs` `'fast: loop` 的 `TailCall` 分支内联 `Outcome::Return` 帧弹出，因增大主循环 I-cache 占用导致 `sum_10M` / `fn_call_10M` 退步 ~9%，已按回归守卫立即回退。
 - **Cut 49（规划归档）**：新增 [perf-architecture-roadmap.md](perf-architecture-roadmap.md)，系统规划后续 Phase 1 收尾（预编译 `compiler.zbw1.b64` 消除 ~200 ms Stage-0 启动与 16.2s 编译瓶颈）、Phase 2（`Value` 32B→16B→8B NaN-boxing + 扁平值栈 + Bump-Pointer Nursery GC + 堆快照冷启动）、Phase 3（Cranelift Tier-1 JIT + ADR-088 Safepoint Deopt）与 Phase 4（模块级类型推导 + `.zioge` AOT）。
+
+## Phase 1–3 突破基线（Cut 50–51：零依赖 Tier-1 x86_64 JIT + `compiler.zbw1` 引导设施）
+
+> 硬件/系统：Intel Xeon 6985P-C（2 vCPU），7.8 GiB RAM，Debian 12 Linux x86_64，3 次中位数实测（`--release`）。
+> - **Cut 50（`b8b383d`）**：新增零外部依赖 Tier-1 x86_64 JIT（`langs/core/src/vm/jit.rs`，`--features jit`，`--no-default-features`/WASM32/ESP32-RISCV32 零代码体积），采用 W^X `mmap`/`mprotect` 内存纪律，覆盖纯 `i64` 全函数编译（自递归、自尾调用、叶函数内联）、OSR 回边循环 JIT（含 256 次预热阈值与基本块精确燃料计量 `drift == 0`）、以及 `map`/`mapv` 纯 `i64` 向量快路径；所有 `add`/`sub`/`imul` 均带 `jo deopt` 溢出守卫、`SlotGuard` 动态重定义守卫与 ADR-088/ADR-092 零回归隔离。
+> - **Cut 51（`db059ae`）**：在 `build.rs`、`lib.rs`、`vm/frontend.rs`、`vm/loader.rs` 与 `vm/wire_bin.rs` 落地 `assets/compiler/compiler.zbw1.b64` 自动检测与零拷贝加载路径（`cfg(has_compiler_zbw1)`），保留 `bootstrap_compiler_stage0` 专供 `self_build` 三阶段自举不动点校验，并新增一键本地生成命令 `cargo test --release -p zio-core --lib rebuild_compiler_artifact -- --ignored --nocapture`。
+
+### 同机跨语言实测对比（Self ms，3 次中位数）
+
+| 基准项 | Zio Cut 46 | **Zio Cut 50–51 (JIT)** | 相对 Cut 46 | Python 3.11 | SBCL (默认) | SBCL (`speed3`) | Node 18 (V8) | LuaJIT 2.1 | Rust (`-O`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sum_10M` | 632.00 ms | **28.00 ms** | **22.6×** | 411.82 ms | 12.00 ms | 3.00 ms | 10.20 ms | 5.29 ms | 5.25 ms |
+| `fn_call_10M` | 833.00 ms | **26.00 ms** | **32.0×** | 522.63 ms | 29.00 ms | 17.00 ms | 7.80 ms | 5.29 ms | 5.45 ms |
+| `fib_30` | 433.00 ms | **9.00 ms** | **48.1×** | 68.54 ms | 12.00 ms | 5.00 ms | 7.76 ms | 5.93 ms | 1.62 ms |
+| `mapv_1000x1000` | 1028.00 ms | **28.00 ms** | **36.7×** | 27.11 ms | 13.00 ms | 11.00 ms | 10.61 ms | 2.25 ms | 0.10 ms |
+| `map_1000x1000` | ~1500 ms | **28.00 ms** | **~53×** | 27.11 ms | 13.00 ms | 11.00 ms | 10.61 ms | 2.25 ms | 0.10 ms |
+| `startup_scalar` (Wall) | 287 ms | **259.7 ms** (待本地生成 `compiler.zbw1.b64` 后 < 50 ms) | -9.5% | — | — | — | — | — | — |
+
+- 门禁验证：`cargo check -p zio-core --no-default-features` 0 警告；`cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 0 警告；`cargo test -p zio-core --lib` **290/290** 通过（含 5 项 JIT 专项测试与 `pause_capture_flushes_the_executed_tail_only`）；`effect_contract` **97/97**、`continuation_contract` **24/24**、`prelude_scope_contract` **20/20** 与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。

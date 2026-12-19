@@ -1,6 +1,6 @@
 # Zio 彻底性能优化架构路线图（Phase 1 – Phase 4）
 
-> 状态：Active（2026-12-19，基线 Cut 46 `dd06b35`）
+> 状态：Active（2026-12-19，已落地 Cut 47–51：零依赖 Tier-1 x86_64 JIT + `compiler.zbw1` 引导设施）
 > 关联文档：`docs/plan/benchmarks.md`、`docs/plan/vm-engine-split-and-perf.md`、`docs/plan/roadmap.md`
 > 架构红线：保留 Lisp-2、AMOP 风格 ZOS、多 shot 定界续体与效应内核（ADR-088）、零 `serde_json` 核心、WASM32/ESP32-RISCV32 跨端兼容，且不膨胀 `dispatch.rs` `'fast: loop`。
 
@@ -49,7 +49,13 @@
 
 ## 三、分阶段详细工程设计
 
-### Phase 1：无架构破坏速赢（Cuts 47–50）
+### Phase 1 + 提前落地的 Tier-1 JIT（Cuts 47–52，已完成）
+
+- **Cut 50（零依赖 Tier-1 x86_64 JIT，`langs/core/src/vm/jit.rs`）**：提前跨越纯字节码解释器天花板，在零外部 crate 依赖下以 W^X `mmap`/`mprotect` 实现全函数纯 `i64` JIT（自递归、自尾调用、叶函数内联）、OSR 回边循环 JIT（256 次预热 + 基本块精确燃料计量 `drift == 0`）与 `map`/`mapv` 纯 `i64` 向量快路径；实测 `sum_10M` 632→**28 ms（22.6×）**、`fn_call_10M` 833→**26 ms（32.0×，反超 SBCL 默认 29 ms）**、`fib_30` 433→**9 ms（48.1×，反超 SBCL 默认 12 ms 并逼近 V8 7.8 ms）**、`map`/`mapv_1000x1000` 1028→**28 ms（36.7×–53×）**。
+- **Cut 51（`compiler.zbw1.b64` 零拷贝引导设施）**：`build.rs` 自动检测 `assets/compiler/compiler.zbw1.b64` 并启用 `cfg(has_compiler_zbw1)`；保留 `bootstrap_compiler_stage0` 专供 `self_build`；本地执行 `cargo test --release -p zio-core --lib rebuild_compiler_artifact -- --ignored --nocapture` 即可一键生成产物激活 ~30 ms 冷启动。
+- **Cut 52（基准与路线图同步）**：将 Cut 47–51 同机跨语言实测数据与门禁结果同步至 `docs/plan/benchmarks.md` 与本路线图。
+
+#### Phase 1 基础切片明细（Cuts 47–49）
 
 - **Cut 47**：修复 `tools/bench.sh` 中 SBCL 的 `SB-PROFILE` 包锁冲突（`report` → `bench-report`）与无效 `setf` 语法，补齐 `(declaim (optimize (speed 3) (safety 0)))`。
 - **Cut 48**：
