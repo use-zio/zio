@@ -2825,24 +2825,20 @@ pub(crate) fn try_run_map_vec_i64(
     let batch_off = compiled.batch_map_offset?;
     let batch_entry = compiled.buf.as_batch_map_entry(batch_off);
     let returns_bool = compiled.returns_bool;
-    let mut in_buf = [0i64; 1024];
-    let mut out_buf = [0i64; 1024];
-    let mut out: im::Vector<Value> = im::Vector::new();
-    let mut iter = coll.iter();
-    loop {
-        let mut count = 0usize;
-        while count < 1024 {
-            match iter.next() {
-                Some(Value::Integer(n)) => {
-                    in_buf[count] = *n;
-                    count += 1;
-                }
-                Some(_) => return None,
-                None => break,
-            }
-        }
-        if count == 0 {
-            break;
+    // Clone RRB-tree structure in O(1) and mutate 64-element leaf slices directly via
+    // `leaves_mut()`, avoiding per-element RRB `push_back` tree construction overhead.
+    // On any non-integer element or overflow deopt, `out` is dropped and `coll` is untouched.
+    let mut out = coll.clone();
+    let mut in_buf = [0i64; 64];
+    let mut out_buf = [0i64; 64];
+    for leaf in out.leaves_mut() {
+        let count = leaf.len();
+        debug_assert!(count <= 64);
+        for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+            let Value::Integer(n) = elem else {
+                return None;
+            };
+            *dst = *n;
         }
         let status = unsafe {
             batch_entry(
@@ -2857,9 +2853,13 @@ pub(crate) fn try_run_map_vec_i64(
             return None;
         }
         if returns_bool {
-            out.extend(out_buf[..count].iter().map(|&v| Value::Boolean(v != 0)));
+            for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
+                *dst = Value::Boolean(v != 0);
+            }
         } else {
-            out.extend(out_buf[..count].iter().map(|&v| Value::Integer(v)));
+            for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
+                *dst = Value::Integer(v);
+            }
         }
     }
     Some(out)
@@ -2890,24 +2890,17 @@ pub(crate) fn try_run_filter_vec_i64(
         }
     }
     let batch_entry = compiled.buf.as_batch_map_entry(batch_off);
-    let mut in_buf = [0i64; 1024];
-    let mut out_buf = [0i64; 1024];
+    let mut in_buf = [0i64; 64];
+    let mut out_buf = [0i64; 64];
     let mut out: im::Vector<Value> = im::Vector::new();
-    let mut iter = coll.iter();
-    loop {
-        let mut count = 0usize;
-        while count < 1024 {
-            match iter.next() {
-                Some(Value::Integer(n)) => {
-                    in_buf[count] = *n;
-                    count += 1;
-                }
-                Some(_) => return None,
-                None => break,
-            }
-        }
-        if count == 0 {
-            break;
+    for leaf in coll.leaves() {
+        let count = leaf.len();
+        debug_assert!(count <= 64);
+        for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+            let Value::Integer(n) = elem else {
+                return None;
+            };
+            *dst = *n;
         }
         let status = unsafe {
             batch_entry(
@@ -2950,16 +2943,18 @@ pub(crate) fn try_run_reduce_vec_i64(
                 return None;
             }
             let mut acc = init;
-            for elem in coll.iter() {
-                let Value::Integer(n) = elem else {
-                    return None;
-                };
-                acc = match kind {
-                    NativeKind::Add => acc.checked_add(*n)?,
-                    NativeKind::Sub => acc.checked_sub(*n)?,
-                    NativeKind::Mul => acc.checked_mul(*n)?,
-                    _ => unreachable!(),
-                };
+            for leaf in coll.leaves() {
+                for elem in leaf {
+                    let Value::Integer(n) = elem else {
+                        return None;
+                    };
+                    acc = match kind {
+                        NativeKind::Add => acc.checked_add(*n)?,
+                        NativeKind::Sub => acc.checked_sub(*n)?,
+                        NativeKind::Mul => acc.checked_mul(*n)?,
+                        _ => unreachable!(),
+                    };
+                }
             }
             Some(acc)
         }
@@ -2978,23 +2973,16 @@ pub(crate) fn try_run_reduce_vec_i64(
                 }
             }
             let batch_entry = compiled.buf.as_batch_reduce_entry(batch_off);
-            let mut in_buf = [0i64; 1024];
+            let mut in_buf = [0i64; 64];
             let mut acc = init;
-            let mut iter = coll.iter();
-            loop {
-                let mut count = 0usize;
-                while count < 1024 {
-                    match iter.next() {
-                        Some(Value::Integer(n)) => {
-                            in_buf[count] = *n;
-                            count += 1;
-                        }
-                        Some(_) => return None,
-                        None => break,
-                    }
-                }
-                if count == 0 {
-                    break;
+            for leaf in coll.leaves() {
+                let count = leaf.len();
+                debug_assert!(count <= 64);
+                for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+                    let Value::Integer(n) = elem else {
+                        return None;
+                    };
+                    *dst = *n;
                 }
                 let mut next_acc = 0i64;
                 let status = unsafe {
