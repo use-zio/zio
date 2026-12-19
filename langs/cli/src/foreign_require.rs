@@ -282,6 +282,7 @@ fn load_vendored(
 /// identity, same tree — so a repeat require reuses the extracted
 /// package offline and two different bytes of "the same version" can
 /// never share a tree.
+#[cfg(feature = "js-engine")]
 fn foreign_cache_dir(pin: &ForeignPin) -> PathBuf {
     pkg::zio_home()
         .join("foreign")
