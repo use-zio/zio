@@ -205,3 +205,33 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
 | `plain_loop_baseline` (100k 块循环) | 8.259 ms | **6.290 ms** | **-23.69%** | **9.62×** |
 | `sum_loop_unit` (10k `loop/recur`) | 781.58 µs | **765.79 µs** | **-2.91%** | **8.11×** |
 | `recursion_unit` (500 递归) | 160.80 µs (Cut 34) | **146.32 µs** | **-9.01%** | **3.69×** |
+
+---
+
+## 跨语言同机基线与性能 Phase 1 落地（Cut 46 → Cut 48：`feat/perf-phase1`）
+
+> 详见完整四阶段性能架构规划：[perf-architecture-roadmap.md](perf-architecture-roadmap.md)
+> 环境：Intel Xeon 6985P-C (2 vCPU)，7.8 GiB RAM，Debian 12 x86_64；3 次中位数（Self ms，不含冷启动）。
+
+### 1. Cut 46 跨语言对照组（含 SBCL `default` / `speed3` 与 LuaJIT 2.1）
+
+| 引擎 | `sum_10M` (`self` / `wall`) | `fn_call_10M` (`self` / `wall`) | `map_1000x1000` (`self` / `wall`) | `fib_30` (`self` / `wall`) |
+| --- | ---: | ---: | ---: | ---: |
+| **Rust `-O` (`1.100.1`)** | 5.25 / 6.12 ms | 5.45 / 6.25 ms | 0.10 / 0.85 ms | 1.62 / 2.39 ms |
+| **LuaJIT `2.1.0-beta3`** | 5.29 / 6.26 ms | 5.29 / 6.21 ms | 2.25 / 3.27 ms | 5.93 / 6.83 ms |
+| **SBCL `2.2.9` (`speed3`)** | 3.00 / 14.87 ms | 17.00 / 28.30 ms | 11.00 / 23.54 ms | 5.00 / 15.50 ms |
+| **Node `18.20.4` (V8)** | 10.20 / 138.94 ms | 7.80 / 128.19 ms | 10.61 / 125.98 ms | 7.76 / 106.28 ms |
+| **SBCL `2.2.9` (`default`)** | 12.00 / 22.08 ms | 29.00 / 41.07 ms | 13.00 / 26.52 ms | 12.00 / 22.63 ms |
+| **Python `3.11.2`** | 411.82 / 424.30 ms | 522.63 / 536.14 ms | 27.11 / 40.69 ms | 68.54 / 80.13 ms |
+| **Zio Cut 46 (release)** | 632.00 / 1129.28 ms | 833.00 / 1395.76 ms | 1028.00 / 1699.84 ms (`mapv`) | 433.00 / 1047.70 ms |
+
+### 2. Phase 1 优化落地（Cuts 47–49）
+
+- **Cut 47**：修复 `tools/bench.sh` 中 SBCL 的 `SB-PROFILE` 包锁冲突（`report` → `bench-report`）与无效 `setf` 语法，并补齐 `(declaim (optimize (speed 3) (safety 0)))`。
+- **Cut 48**：
+  - 将 37 个纯叶子 `"collections"` 内置函数（`get`/`nth`/`first`/`rest`/`count`/`vector-conj`/`conj`/`cons` 等）归入 `NativeKind::Pure`，跳过热路径 `HostCallback` 屏障；
+  - `calls.rs::dispatch_call_primitive`（`#[inline(never)]`）为 `(call f args...)` 增加零 `Vec` 分配快路径与 `eval_leaf_i64_call` 内联，并在 `exec_call` 增加 1/2 参定长无捕获快速绑定；
+  - `core.zio` 的 `mapv`/`keep`/`juxt`/`take-while`/`drop-while` 循环改用 `(+ i 1)` 命中融合算术指令并重建 `core.{wire.json,zbw1.b64}`；
+  - **实测效果**：`mapv_1000x1000` 绝对耗时由 `1028 ms → 775–835 ms`（且在同机 `sum_10M` 归一化比值下由 `1.63× → 1.11×–1.18×`，真实周期提速约 **1.4×–1.5×**）；`startup_scalar` 端到端由 `287 ms → 241 ms`（**-16%**）。
+  - **实测避坑记录**：曾尝试在 `dispatch.rs` `'fast: loop` 的 `TailCall` 分支内联 `Outcome::Return` 帧弹出，因增大主循环 I-cache 占用导致 `sum_10M` / `fn_call_10M` 退步 ~9%，已按回归守卫立即回退。
+- **Cut 49（规划归档）**：新增 [perf-architecture-roadmap.md](perf-architecture-roadmap.md)，系统规划后续 Phase 1 收尾（预编译 `compiler.zbw1.b64` 消除 ~200 ms Stage-0 启动与 16.2s 编译瓶颈）、Phase 2（`Value` 32B→16B→8B NaN-boxing + 扁平值栈 + Bump-Pointer Nursery GC + 堆快照冷启动）、Phase 3（Cranelift Tier-1 JIT + ADR-088 Safepoint Deopt）与 Phase 4（模块级类型推导 + `.zioge` AOT）。

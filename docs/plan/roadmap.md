@@ -2,7 +2,7 @@
 
 本文件是唯一的活路线图。按[主题索引](../design/adrs.org#decision-map)查决定与替代范围，按[首版任务](#31-从-001-到-010)选择下一步，按[1.0 目标](#32-从-010-到-10)判断哪些能力需要长期兼容。过往探索批次保留历史编号。
 
-当前执行状态与任务台账见 [current.md](current.md)，生成计数见 [status.md](status.md)，行为证据见 [feature-matrix.md](feature-matrix.md)，发行政策见 [release.md](release.md)。
+当前执行状态与任务台账见 [current.md](current.md)，生成计数见 [status.md](status.md)，行为证据见 [feature-matrix.md](feature-matrix.md)，发行政策见 [release.md](release.md)，性能优化长期架构路线见 [perf-architecture-roadmap.md](perf-architecture-roadmap.md)。
 
 ## 1. 版本轴与 edition 轴
 
