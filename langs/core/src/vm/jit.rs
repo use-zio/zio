@@ -97,6 +97,16 @@ impl ExecBuf {
     fn as_loop_entry(&self) -> JitLoopEntry {
         unsafe { std::mem::transmute::<*mut u8, JitLoopEntry>(self.ptr) }
     }
+
+    #[inline]
+    fn as_batch_map_entry(&self, off: usize) -> JitBatchMapEntry {
+        unsafe { std::mem::transmute::<*mut u8, JitBatchMapEntry>(self.ptr.add(off)) }
+    }
+
+    #[inline]
+    fn as_batch_reduce_entry(&self, off: usize) -> JitBatchReduceEntry {
+        unsafe { std::mem::transmute::<*mut u8, JitBatchReduceEntry>(self.ptr.add(off)) }
+    }
 }
 
 impl Drop for ExecBuf {
@@ -114,6 +124,14 @@ type JitFnEntry = unsafe extern "C" fn(*const i64, *mut i64, u64, u64) -> u64;
 /// Entry for an OSR back-edge loop:
 /// `(locals_ptr, out_exit_pc, budget, out_fuel) -> status (0=Exited, 2=Deopt)`.
 type JitLoopEntry = unsafe extern "C" fn(*mut i64, *mut u64, u64, *mut u64) -> u64;
+
+/// Batch map entrypoint for 1-arg compiled functions:
+/// `(in_ptr, out_ptr, len, budget, max_depth) -> status (0=Ok, 2=Deopt)`.
+type JitBatchMapEntry = unsafe extern "C" fn(*const i64, *mut i64, usize, u64, u64) -> u64;
+
+/// Batch reduce entrypoint for 2-arg compiled functions:
+/// `(in_ptr, len, init_acc, out_acc, budget, max_depth) -> status (0=Ok, 2=Deopt)`.
+type JitBatchReduceEntry = unsafe extern "C" fn(*const i64, usize, i64, *mut i64, u64, u64) -> u64;
 
 // ── Slot Guards & Cached Entries ─────────────────────────────────────────────
 
@@ -193,6 +211,8 @@ pub(crate) struct CompiledJitFn {
     guards: Vec<SlotGuard>,
     arity: usize,
     returns_bool: bool,
+    batch_map_offset: Option<usize>,
+    batch_reduce_offset: Option<usize>,
 }
 
 pub(crate) struct CompiledJitLoop {
@@ -395,6 +415,144 @@ impl Asm {
     fn jo(&mut self, label: usize) { self.jcc(0x80, label); }
     fn jz(&mut self, label: usize) { self.jcc(0x84, label); }
     fn jnz(&mut self, label: usize) { self.jcc(0x85, label); }
+
+    // ── Tier-1.5 compact immediate & register-resident helpers ──
+    fn mov_rax_imm(&mut self, v: i64) {
+        if v == 0 {
+            self.emit(&[0x31, 0xC0]); // xor eax, eax
+        } else if v > 0 && v <= u32::MAX as i64 {
+            self.emit(&[0xB8]);
+            self.emit_u32(v as u32);
+        } else if v >= i32::MIN as i64 && v <= i32::MAX as i64 {
+            self.emit(&[0x48, 0xC7, 0xC0]);
+            self.emit_i32(v as i32);
+        } else {
+            self.mov_rax_imm64(v);
+        }
+    }
+
+    fn mov_rcx_imm(&mut self, v: i64) {
+        if v == 0 {
+            self.emit(&[0x31, 0xC9]); // xor ecx, ecx
+        } else if v > 0 && v <= u32::MAX as i64 {
+            self.emit(&[0xB9]);
+            self.emit_u32(v as u32);
+        } else if v >= i32::MIN as i64 && v <= i32::MAX as i64 {
+            self.emit(&[0x48, 0xC7, 0xC1]);
+            self.emit_i32(v as i32);
+        } else {
+            self.mov_rcx_imm64(v);
+        }
+    }
+
+    fn add_rax_imm(&mut self, v: i64) {
+        if (-128..=127).contains(&v) {
+            self.emit(&[0x48, 0x83, 0xC0, v as i8 as u8]);
+        } else if (i32::MIN as i64..=i32::MAX as i64).contains(&v) {
+            self.emit(&[0x48, 0x05]);
+            self.emit_i32(v as i32);
+        } else {
+            self.mov_rcx_imm64(v);
+            self.add_rax_rcx();
+        }
+    }
+
+    fn sub_rax_imm(&mut self, v: i64) {
+        if (-128..=127).contains(&v) {
+            self.emit(&[0x48, 0x83, 0xE8, v as i8 as u8]);
+        } else if (i32::MIN as i64..=i32::MAX as i64).contains(&v) {
+            self.emit(&[0x48, 0x2D]);
+            self.emit_i32(v as i32);
+        } else {
+            self.mov_rcx_imm64(v);
+            self.sub_rax_rcx();
+        }
+    }
+
+    fn cmp_rax_imm(&mut self, v: i64) {
+        if (-128..=127).contains(&v) {
+            self.emit(&[0x48, 0x83, 0xF8, v as i8 as u8]);
+        } else if (i32::MIN as i64..=i32::MAX as i64).contains(&v) {
+            self.emit(&[0x48, 0x3D]);
+            self.emit_i32(v as i32);
+        } else {
+            self.mov_rcx_imm64(v);
+            self.cmp_rax_rcx();
+        }
+    }
+
+    fn load_local_rcx(&mut self, slot: usize) {
+        let disp = -(((slot + 1) * 8) as i32);
+        self.emit(&[0x48, 0x8B, 0x8D]);
+        self.emit_i32(disp);
+    }
+
+    fn mov_rcx_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC1]); }
+    fn mov_rdx_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC2]); }
+    fn mov_rdi_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC7]); }
+
+    /// Loop locals `0..4` live in caller-saved registers `r8..r11`; `>= 4` in `[rbp - 8*(k+1)]`.
+    fn load_loop_local_rax(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x4C, 0x89, 0xC0 | ((k as u8) << 3)]);
+        } else {
+            self.load_local(k);
+        }
+    }
+
+    fn store_loop_local_rax(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x49, 0x89, 0xC0 | (k as u8)]);
+        } else {
+            self.store_local_rax(k);
+        }
+    }
+
+    fn store_loop_local_rdx(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x49, 0x89, 0xD0 | (k as u8)]);
+        } else {
+            let disp = -(((k + 1) * 8) as i32);
+            self.emit(&[0x48, 0x89, 0x95]); // mov [rbp + disp32], rdx
+            self.emit_i32(disp);
+        }
+    }
+
+    fn add_rax_loop_local(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x4C, 0x01, 0xC0 | ((k as u8) << 3)]);
+        } else {
+            self.load_local_rcx(k);
+            self.add_rax_rcx();
+        }
+    }
+
+    fn sub_rax_loop_local(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x4C, 0x29, 0xC0 | ((k as u8) << 3)]);
+        } else {
+            self.load_local_rcx(k);
+            self.sub_rax_rcx();
+        }
+    }
+
+    fn imul_rax_loop_local(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x49, 0x0F, 0xAF, 0xC0 | (k as u8)]);
+        } else {
+            self.load_local_rcx(k);
+            self.imul_rax_rcx();
+        }
+    }
+
+    fn cmp_rax_loop_local(&mut self, k: usize) {
+        if k < 4 {
+            self.emit(&[0x4C, 0x39, 0xC0 | ((k as u8) << 3)]);
+        } else {
+            self.load_local_rcx(k);
+            self.cmp_rax_rcx();
+        }
+    }
 }
 
 // ── Leaf Function Pattern Detection (for inlining e.g. `(defun a1 (x) (+ x 1))`) ──
@@ -651,6 +809,166 @@ fn emit_leaf_inline(
     emit_binary_op(asm, spec.op_kind, deopt, fused_jump_false);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum SimpleOp {
+    Local(usize),
+    IntConst(i64),
+}
+
+fn parse_simple_op(instr: &Instruction, module: &ModuleArtifact) -> Option<SimpleOp> {
+    match instr {
+        Instruction::Local(i) => Some(SimpleOp::Local(*i)),
+        Instruction::Const(c) => match module.constants.get(*c) {
+            Some(Constant::Integer(n)) => Some(SimpleOp::IntConst(*n)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
+fn is_arith_op(kind: NativeKind) -> bool {
+    matches!(kind, NativeKind::Add | NativeKind::Sub | NativeKind::Mul)
+}
+
+/// Emit `op_a <arith_or_cmp> op_b` for `compile_fn` directly into `rax` (or fused `jcc`),
+/// without pushing operands onto the hardware stack.
+fn emit_fn_direct_binop(
+    asm: &mut Asm,
+    kind: NativeKind,
+    op_a: SimpleOp,
+    op_b: SimpleOp,
+    deopt: usize,
+    fused_jump_false: Option<usize>,
+) {
+    match op_a {
+        SimpleOp::Local(i) => asm.load_local(i),
+        SimpleOp::IntConst(v) => asm.mov_rax_imm(v),
+    }
+    match kind {
+        NativeKind::Add => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.add_rax_imm(v),
+                SimpleOp::Local(i) => {
+                    asm.load_local_rcx(i);
+                    asm.add_rax_rcx();
+                }
+            }
+            asm.jo(deopt);
+        }
+        NativeKind::Sub => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.sub_rax_imm(v),
+                SimpleOp::Local(i) => {
+                    asm.load_local_rcx(i);
+                    asm.sub_rax_rcx();
+                }
+            }
+            asm.jo(deopt);
+        }
+        NativeKind::Mul => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.mov_rcx_imm(v),
+                SimpleOp::Local(i) => asm.load_local_rcx(i),
+            }
+            asm.imul_rax_rcx();
+            asm.jo(deopt);
+        }
+        k if is_cmp_op(k) => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.cmp_rax_imm(v),
+                SimpleOp::Local(i) => {
+                    asm.load_local_rcx(i);
+                    asm.cmp_rax_rcx();
+                }
+            }
+            if let Some(target) = fused_jump_false {
+                asm.jcc(cmp_inv_jcc(k), target);
+            } else {
+                asm.setcc_al(cmp_setcc(k));
+                asm.movzx_rax_al();
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Emit `op_a <arith_or_cmp> op_b` for `compile_loop` using register-resident locals `r8..r11`.
+fn emit_loop_direct_binop(
+    asm: &mut Asm,
+    kind: NativeKind,
+    op_a: SimpleOp,
+    op_b: SimpleOp,
+    map_local: &dyn Fn(usize) -> usize,
+    deopt: usize,
+    fused_jump_false: Option<usize>,
+) {
+    match op_a {
+        SimpleOp::Local(i) => asm.load_loop_local_rax(map_local(i)),
+        SimpleOp::IntConst(v) => asm.mov_rax_imm(v),
+    }
+    match kind {
+        NativeKind::Add => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.add_rax_imm(v),
+                SimpleOp::Local(i) => asm.add_rax_loop_local(map_local(i)),
+            }
+            asm.jo(deopt);
+        }
+        NativeKind::Sub => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.sub_rax_imm(v),
+                SimpleOp::Local(i) => asm.sub_rax_loop_local(map_local(i)),
+            }
+            asm.jo(deopt);
+        }
+        NativeKind::Mul => {
+            match op_b {
+                SimpleOp::IntConst(v) => {
+                    asm.mov_rcx_imm(v);
+                    asm.imul_rax_rcx();
+                }
+                SimpleOp::Local(i) => asm.imul_rax_loop_local(map_local(i)),
+            }
+            asm.jo(deopt);
+        }
+        k if is_cmp_op(k) => {
+            match op_b {
+                SimpleOp::IntConst(v) => asm.cmp_rax_imm(v),
+                SimpleOp::Local(i) => asm.cmp_rax_loop_local(map_local(i)),
+            }
+            if let Some(target) = fused_jump_false {
+                asm.jcc(cmp_inv_jcc(k), target);
+            } else {
+                asm.setcc_al(cmp_setcc(k));
+                asm.movzx_rax_al();
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Emit a 1-arg arithmetic `LeafSpec` evaluated on `op_arg` directly into `rax`.
+fn emit_loop_leaf1_to_rax(
+    asm: &mut Asm,
+    spec: &LeafSpec,
+    op_arg: SimpleOp,
+    map_local: &dyn Fn(usize) -> usize,
+    deopt: usize,
+) {
+    let op_a = match spec.op1 {
+        LeafOperand::Arg(0) => op_arg,
+        LeafOperand::Const(c) => SimpleOp::IntConst(c),
+        _ => unreachable!(),
+    };
+    let op_b = match spec.op2 {
+        LeafOperand::Arg(0) => op_arg,
+        LeafOperand::Const(c) => SimpleOp::IntConst(c),
+        _ => unreachable!(),
+    };
+    emit_loop_direct_binop(asm, spec.op_kind, op_a, op_b, map_local, deopt, None);
+}
+
 // ── Whole-Function JIT Compiler ──────────────────────────────────────────────
 
 fn compile_fn(
@@ -662,10 +980,12 @@ fn compile_fn(
 ) -> Option<CompiledJitFn> {
     let record = module.functions.get(fn_index)?;
     let arity = record.params.len();
+    let cap_count = record.captures.len();
     if record.rest.is_some()
         || !record.state_locals.is_empty()
         || arity > 4
         || record.locals > 32
+        || cap_count + arity > record.locals
         || record.code.is_empty()
     {
         return None;
@@ -722,7 +1042,7 @@ fn compile_fn(
                 }
             }
             Instruction::Local(i) => {
-                if *i >= record.locals {
+                if *i < cap_count || *i >= record.locals {
                     return None;
                 }
                 st.push(ValType::Int);
@@ -731,7 +1051,7 @@ fn compile_fn(
                 }
             }
             Instruction::Bind(i) => {
-                if *i >= record.locals {
+                if *i < cap_count || *i >= record.locals {
                     return None;
                 }
                 if st.pop()? != ValType::Int {
@@ -742,7 +1062,7 @@ fn compile_fn(
                 }
             }
             Instruction::Store(i) | Instruction::SetLocal(i) => {
-                if *i >= record.locals {
+                if *i < cap_count || *i >= record.locals {
                     return None;
                 }
                 if st.last()? != &ValType::Int {
@@ -975,9 +1295,22 @@ fn compile_fn(
     let frame_bytes = (((record.locals.max(1) * 8) + 15) & !15) as i32;
     asm.sub_rsp_imm32(frame_bytes);
     for arg_i in 0..arity {
-        asm.store_local_arg_reg(arg_i, arg_i);
+        asm.store_local_arg_reg(cap_count + arg_i, arg_i);
     }
     asm.bind(internal_body);
+
+    let mut fn_is_jump_target = vec![false; n];
+    fn_is_jump_target[0] = true;
+    for ins in code {
+        match ins {
+            Instruction::Jump(t) | Instruction::JumpFalse(t) | Instruction::JumpTrue(t) => {
+                if *t < n {
+                    fn_is_jump_target[*t] = true;
+                }
+            }
+            _ => {}
+        }
+    }
 
     let mut pc = 0usize;
     while pc < n {
@@ -988,6 +1321,129 @@ fn compile_fn(
         }
         let st = entry_stacks[pc].as_ref().unwrap();
         let instr = &code[pc];
+
+        // ── Tier-1.5 Peephole P1: `[GlobalCall(cmp), OpA, OpB, Call(2), JumpFalse(target)]` ──
+        if pc + 4 < n
+            && !fn_is_jump_target[pc + 1]
+            && !fn_is_jump_target[pc + 2]
+            && !fn_is_jump_target[pc + 3]
+            && !fn_is_jump_target[pc + 4]
+        {
+            if let (
+                Some(CalleeKind::Native(kind)),
+                Some(op_a),
+                Some(op_b),
+                Instruction::Call(2),
+                Instruction::JumpFalse(target),
+            ) = (
+                resolved_callees[pc].as_ref(),
+                parse_simple_op(&code[pc + 1], module),
+                parse_simple_op(&code[pc + 2], module),
+                &code[pc + 3],
+                &code[pc + 4],
+            ) {
+                if is_cmp_op(*kind) {
+                    emit_fn_direct_binop(
+                        &mut asm,
+                        *kind,
+                        op_a,
+                        op_b,
+                        fn_deopt,
+                        Some(pc_labels[*target]),
+                    );
+                    pc += 5;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole P2: `[GlobalCall(arith), OpA, OpB, Call(2)|TailCall(2)]` ──
+        if pc + 3 < n
+            && !fn_is_jump_target[pc + 1]
+            && !fn_is_jump_target[pc + 2]
+            && !fn_is_jump_target[pc + 3]
+        {
+            if let (
+                Some(CalleeKind::Native(kind)),
+                Some(op_a),
+                Some(op_b),
+                Instruction::Call(2) | Instruction::TailCall(2),
+            ) = (
+                resolved_callees[pc].as_ref(),
+                parse_simple_op(&code[pc + 1], module),
+                parse_simple_op(&code[pc + 2], module),
+                &code[pc + 3],
+            ) {
+                if is_arith_op(*kind) {
+                    let is_tail = matches!(&code[pc + 3], Instruction::TailCall(2));
+                    emit_fn_direct_binop(&mut asm, *kind, op_a, op_b, fn_deopt, None);
+                    if is_tail {
+                        asm.mov_rsp_rbp();
+                        asm.pop_rbp();
+                        asm.ret();
+                        pc += 4;
+                        continue;
+                    }
+                    // Fuse trailing `Return`, `Bind(dst)`, or unary `SelfFn` call (e.g. `(fib (- n 1))`)!
+                    if pc + 4 < n && !fn_is_jump_target[pc + 4] {
+                        match &code[pc + 4] {
+                            Instruction::Return => {
+                                asm.mov_rsp_rbp();
+                                asm.pop_rbp();
+                                asm.ret();
+                                pc += 5;
+                                continue;
+                            }
+                            Instruction::Bind(dst) => {
+                                asm.store_local_rax(*dst);
+                                pc += 5;
+                                continue;
+                            }
+                            Instruction::Call(1) if arity == 1 => {
+                                if let Some(st4) = entry_stacks[pc + 4].as_ref() {
+                                    if st4.len() >= 2
+                                        && matches!(st4[st4.len() - 2], ValType::Callee(CalleeKind::SelfFn))
+                                    {
+                                        asm.mov_rdi_rax();
+                                        asm.dec_r12();
+                                        asm.jz(fn_deopt);
+                                        asm.dec_r13();
+                                        asm.jz(fn_deopt);
+                                        asm.call(internal_fn);
+                                        asm.inc_r13();
+                                        asm.test_r15();
+                                        asm.jnz(fn_deopt);
+                                        asm.push_rax();
+                                        pc += 5;
+                                        continue;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    asm.push_rax();
+                    pc += 4;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole P3: `[Local(i) | Const(c), Return]` ──
+        if pc + 1 < n && !fn_is_jump_target[pc + 1] && matches!(&code[pc + 1], Instruction::Return) {
+            if let Some(op) = parse_simple_op(instr, module) {
+                match op {
+                    SimpleOp::Local(i) => asm.load_local(i),
+                    SimpleOp::IntConst(v) => asm.mov_rax_imm(v),
+                }
+                asm.mov_rsp_rbp();
+                asm.pop_rbp();
+                asm.ret();
+                pc += 2;
+                continue;
+            }
+        }
+
         match instr {
             Instruction::Const(idx) => {
                 let val = match &module.constants[*idx] {
@@ -1107,7 +1563,7 @@ fn compile_fn(
                         if is_tail {
                             for arg_i in (0..arity).rev() {
                                 asm.pop_rax();
-                                asm.store_local_rax(arg_i);
+                                asm.store_local_rax(cap_count + arg_i);
                             }
                             asm.dec_r12();
                             asm.jz(fn_deopt);
@@ -1155,12 +1611,143 @@ fn compile_fn(
     asm.pop_rbp();
     asm.ret();
 
+    // ── Batch Map Entrypoint (1-arg): `(in_ptr, out_ptr, len, budget, max_depth) -> 0|2` ──
+    let batch_map_label = if arity == 1 {
+        let entry_lbl = asm.new_label();
+        let loop_lbl = asm.new_label();
+        let done_lbl = asm.new_label();
+        let deopt_lbl = asm.new_label();
+        asm.bind(entry_lbl);
+        asm.push_rbp();
+        asm.mov_rbp_rsp();
+        asm.push_rbx();
+        asm.push_r12();
+        asm.push_r13();
+        asm.push_r14();
+        asm.push_r15();
+        asm.sub_rsp_imm32(8); // [rbp - 48] = end_ptr; 16B aligned
+
+        asm.emit(&[0x48, 0x89, 0xFB]); // mov rbx, rdi (in_ptr)
+        asm.emit(&[0x49, 0x89, 0xF6]); // mov r14, rsi (out_ptr)
+        asm.emit(&[0x48, 0x8D, 0x04, 0xD7]); // lea rax, [rdi + rdx*8]
+        asm.emit(&[0x48, 0x89, 0x45, 0xD0]); // mov [rbp - 48], rax
+        asm.emit(&[0x49, 0x89, 0xCC]); // mov r12, rcx (budget)
+        asm.emit(&[0x4D, 0x89, 0xC5]); // mov r13, r8 (max_depth)
+        asm.xor_r15d();
+
+        asm.bind(loop_lbl);
+        asm.emit(&[0x48, 0x3B, 0x5D, 0xD0]); // cmp rbx, [rbp - 48]
+        asm.jz(done_lbl);
+        asm.emit(&[0x48, 0x8B, 0x3B]); // mov rdi, [rbx]
+        asm.call(internal_fn);
+        asm.test_r15();
+        asm.jnz(deopt_lbl);
+        asm.emit(&[0x49, 0x89, 0x06]); // mov [r14], rax
+        asm.emit(&[0x48, 0x83, 0xC3, 0x08]); // add rbx, 8
+        asm.emit(&[0x49, 0x83, 0xC6, 0x08]); // add r14, 8
+        asm.jmp(loop_lbl);
+
+        asm.bind(done_lbl);
+        asm.mov_rax_imm(0);
+        asm.add_rsp_imm8(8);
+        asm.pop_r15();
+        asm.pop_r14();
+        asm.pop_r13();
+        asm.pop_r12();
+        asm.pop_rbx();
+        asm.pop_rbp();
+        asm.ret();
+
+        asm.bind(deopt_lbl);
+        asm.mov_rax_imm(2);
+        asm.add_rsp_imm8(8);
+        asm.pop_r15();
+        asm.pop_r14();
+        asm.pop_r13();
+        asm.pop_r12();
+        asm.pop_rbx();
+        asm.pop_rbp();
+        asm.ret();
+        Some(entry_lbl)
+    } else {
+        None
+    };
+
+    // ── Batch Reduce Entrypoint (2-arg int): `(in_ptr, len, init_acc, out_acc, budget, max_depth) -> 0|2` ──
+    let batch_reduce_label = if arity == 2 && !returns_bool {
+        let entry_lbl = asm.new_label();
+        let loop_lbl = asm.new_label();
+        let done_lbl = asm.new_label();
+        let deopt_lbl = asm.new_label();
+        asm.bind(entry_lbl);
+        asm.push_rbp();
+        asm.mov_rbp_rsp();
+        asm.push_rbx();
+        asm.push_r12();
+        asm.push_r13();
+        asm.push_r14();
+        asm.push_r15();
+        asm.sub_rsp_imm32(24); // [rbp - 48] = end_ptr, [rbp - 56] = out_acc; 16B aligned
+
+        asm.emit(&[0x48, 0x89, 0xFB]); // mov rbx, rdi (in_ptr)
+        asm.emit(&[0x48, 0x8D, 0x04, 0xF7]); // lea rax, [rdi + rsi*8]
+        asm.emit(&[0x48, 0x89, 0x45, 0xD0]); // mov [rbp - 48], rax
+        asm.emit(&[0x49, 0x89, 0xD6]); // mov r14, rdx (acc)
+        asm.emit(&[0x48, 0x89, 0x4D, 0xC8]); // mov [rbp - 56], rcx (out_acc)
+        asm.emit(&[0x4D, 0x89, 0xC4]); // mov r12, r8 (budget)
+        asm.emit(&[0x4D, 0x89, 0xCD]); // mov r13, r9 (max_depth)
+        asm.xor_r15d();
+
+        asm.bind(loop_lbl);
+        asm.emit(&[0x48, 0x3B, 0x5D, 0xD0]); // cmp rbx, [rbp - 48]
+        asm.jz(done_lbl);
+        asm.emit(&[0x4C, 0x89, 0xF7]); // mov rdi, r14 (acc)
+        asm.emit(&[0x48, 0x8B, 0x33]); // mov rsi, [rbx] (elem)
+        asm.call(internal_fn);
+        asm.test_r15();
+        asm.jnz(deopt_lbl);
+        asm.emit(&[0x49, 0x89, 0xC6]); // mov r14, rax (acc = result)
+        asm.emit(&[0x48, 0x83, 0xC3, 0x08]); // add rbx, 8
+        asm.jmp(loop_lbl);
+
+        asm.bind(done_lbl);
+        asm.emit(&[0x48, 0x8B, 0x4D, 0xC8]); // mov rcx, [rbp - 56]
+        asm.emit(&[0x4C, 0x89, 0x31]); // mov [rcx], r14
+        asm.mov_rax_imm(0);
+        asm.add_rsp_imm8(24);
+        asm.pop_r15();
+        asm.pop_r14();
+        asm.pop_r13();
+        asm.pop_r12();
+        asm.pop_rbx();
+        asm.pop_rbp();
+        asm.ret();
+
+        asm.bind(deopt_lbl);
+        asm.mov_rax_imm(2);
+        asm.add_rsp_imm8(24);
+        asm.pop_r15();
+        asm.pop_r14();
+        asm.pop_r13();
+        asm.pop_r12();
+        asm.pop_rbx();
+        asm.pop_rbp();
+        asm.ret();
+        Some(entry_lbl)
+    } else {
+        None
+    };
+
+    let batch_map_offset = batch_map_label.and_then(|l| asm.labels[l]);
+    let batch_reduce_offset = batch_reduce_label.and_then(|l| asm.labels[l]);
     let buf = asm.finish()?;
     Some(CompiledJitFn {
         buf,
         guards: ctx.guards,
         arity,
         returns_bool,
+        batch_map_offset,
+        batch_reduce_offset,
     })
 }
 
@@ -1398,10 +1985,12 @@ fn compile_loop(
         local_indices.iter().position(|&x| x == idx).unwrap()
     };
 
-    // Pass 2: emit OSR loop x86_64 machine code.
-    // ABI: rdi = locals_ptr (*mut i64), rsi = out_exit_pc (*mut u64), rdx = budget
+    // Pass 2: emit Tier-1.5 OSR loop x86_64 machine code.
+    // ABI: rdi = locals_ptr (*mut i64), rsi = out_exit_pc (*mut u64), rdx = budget, rcx = out_fuel
+    // Register allocation: loop locals 0..4 stay resident in r8, r9, r10, r11!
     let mut asm = Asm::new();
-    let deopt_label = asm.new_label();
+    let deopt_mid_label = asm.new_label();
+    let deopt_backedge_label = asm.new_label();
     let pc_labels: Vec<usize> = (0..len).map(|_| asm.new_label()).collect();
     let exit_labels: Vec<(usize, usize)> = exit_targets
         .iter()
@@ -1416,9 +2005,34 @@ fn compile_loop(
         }
     };
 
-    // Prologue: save rbx, r12, r13, r14, r15 BEFORE setting rbp so locals at [rbp - 8*(k+1)]
+    // Determine whether any local mutation happens BEFORE a potentially-overflowing `Call`.
+    // In `loop/recur`, all `recur` arguments are evaluated BEFORE `Bind`s, so `need_local_checkpoint`
+    // is `false` — eliminating all per-iteration `[rbx]` local checkpoint stores!
+    let mut first_mut_rel: Option<usize> = None;
+    let mut last_call_rel: Option<usize> = None;
+    for r in 0..len {
+        if entry_stacks[r].is_none() {
+            continue;
+        }
+        match &code[loop_start + r] {
+            Instruction::Bind(_) | Instruction::Store(_) | Instruction::SetLocal(_) => {
+                if first_mut_rel.is_none() {
+                    first_mut_rel = Some(r);
+                }
+            }
+            Instruction::Call(_) => {
+                last_call_rel = Some(r);
+            }
+            _ => {}
+        }
+    }
+    let need_local_checkpoint = match (first_mut_rel, last_call_rel) {
+        (Some(m), Some(c)) => m < c,
+        _ => false,
+    };
+
+    // Prologue: save rbx, r12, r13, r14, r15 BEFORE setting rbp so spilled locals at [rbp - 8*(k+1)]
     // never overlap saved callee registers!
-    // Stack at entry: rsp % 16 == 8 (return addr). Pushing 6 regs (48B) => rsp % 16 == 8.
     asm.push_rbx();
     asm.push_r12();
     asm.push_r13();
@@ -1435,10 +2049,10 @@ fn compile_loop(
     asm.emit(&[0x49, 0x89, 0xCF]); // mov r15, rcx (out_fuel)
     asm.xor_r13d();                // r13 = exact bytecode fuel spent
 
-    // Load initial locals from [rbx + k*8] into stack frame [rbp - 8*(k+1)].
+    // Load initial locals from [rbx + k*8] into r8..r11 (k < 4) or [rbp - 8*(k+1)] (k >= 4).
     for k in 0..local_indices.len() {
         asm.load_rbx_off((k * 8) as i32);
-        asm.store_local_rax(k);
+        asm.store_loop_local_rax(k);
     }
 
     let mut is_jump_target = vec![false; len];
@@ -1454,6 +2068,13 @@ fn compile_loop(
         }
     }
 
+    let no_interior_jumps = |start: usize, count: usize| -> bool {
+        if start + count > len {
+            return false;
+        }
+        (start + 1..start + count).all(|r| !is_jump_target[r])
+    };
+
     let mut pending_fuel: i32 = 0;
     let mut rel = 0usize;
     while rel < len {
@@ -1463,12 +2084,14 @@ fn compile_loop(
         }
         asm.bind(pc_labels[rel]);
         if rel == 0 {
-            // Checkpoint iteration-start locals back into [rbx + k*8] and fuel into [r15]
-            // so any mid-iteration overflow deopt leaves [rbx] & [r15] at the exact loop header!
+            // Checkpoint iteration-start fuel into [r15] (1 instruction) so mid-iteration overflow
+            // deopt never double-charges fuel; only checkpoint locals if mutated before a Call.
             asm.emit(&[0x4D, 0x89, 0x2F]); // mov [r15], r13
-            for k in 0..local_indices.len() {
-                asm.load_local(k);
-                asm.store_rbx_off_rax((k * 8) as i32);
+            if need_local_checkpoint {
+                for k in 0..local_indices.len() {
+                    asm.load_loop_local_rax(k);
+                    asm.store_rbx_off_rax((k * 8) as i32);
+                }
             }
         }
         if entry_stacks[rel].is_none() {
@@ -1478,6 +2101,325 @@ fn compile_loop(
         let abs_pc = loop_start + rel;
         let st = entry_stacks[rel].as_ref().unwrap();
         let instr = &code[abs_pc];
+
+        // ── Tier-1.5 Peephole L1: `[GlobalCall(cmp), OpA, OpB, Call(2), JumpFalse(target)]` ──
+        if no_interior_jumps(rel, 5) {
+            if let (
+                Some(CalleeKind::Native(kind)),
+                Some(op_a),
+                Some(op_b),
+                Instruction::Call(2),
+                Instruction::JumpFalse(target),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                parse_simple_op(&code[abs_pc + 2], module),
+                &code[abs_pc + 3],
+                &code[abs_pc + 4],
+            ) {
+                if is_cmp_op(*kind) {
+                    pending_fuel += 5;
+                    asm.add_r13_imm32(pending_fuel);
+                    pending_fuel = 0;
+                    emit_loop_direct_binop(
+                        &mut asm,
+                        *kind,
+                        op_a,
+                        op_b,
+                        &map_local,
+                        deopt_mid_label,
+                        Some(target_label(*target)),
+                    );
+                    rel += 5;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole L2: 2-var `recur` with binary + binary (`sum_10M`) ──
+        // `[GlobalCall(op1), A1, B1, Call(2), GlobalCall(op2), A2, B2, Call(2), Bind(dst2), Bind(dst1)]`
+        if no_interior_jumps(rel, 10) {
+            if let (
+                Some(CalleeKind::Native(op1)),
+                Some(a1),
+                Some(b1),
+                Instruction::Call(2),
+                Some(CalleeKind::Native(op2)),
+                Some(a2),
+                Some(b2),
+                Instruction::Call(2),
+                Instruction::Bind(dst2),
+                Instruction::Bind(dst1),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                parse_simple_op(&code[abs_pc + 2], module),
+                &code[abs_pc + 3],
+                resolved_callees[rel + 4].as_ref(),
+                parse_simple_op(&code[abs_pc + 5], module),
+                parse_simple_op(&code[abs_pc + 6], module),
+                &code[abs_pc + 7],
+                &code[abs_pc + 8],
+                &code[abs_pc + 9],
+            ) {
+                if is_arith_op(*op1) && is_arith_op(*op2) {
+                    emit_loop_direct_binop(
+                        &mut asm,
+                        *op1,
+                        a1,
+                        b1,
+                        &map_local,
+                        deopt_mid_label,
+                        None,
+                    );
+                    asm.mov_rdx_rax();
+                    emit_loop_direct_binop(
+                        &mut asm,
+                        *op2,
+                        a2,
+                        b2,
+                        &map_local,
+                        deopt_mid_label,
+                        None,
+                    );
+                    asm.store_loop_local_rax(map_local(*dst2));
+                    asm.store_loop_local_rdx(map_local(*dst1));
+                    pending_fuel += 10;
+                    rel += 10;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole L3: 2-var `recur` with binary + nested 1-arg leaf (`fn_call_10M`) ──
+        // `[GlobalCall(op1), A1, B1, Call(2), GlobalCall(op2), A2, GlobalCall(leaf), A3, Call(1), Call(2), Bind(dst2), Bind(dst1)]`
+        if no_interior_jumps(rel, 12) {
+            if let (
+                Some(CalleeKind::Native(op1)),
+                Some(a1),
+                Some(b1),
+                Instruction::Call(2),
+                Some(CalleeKind::Native(op2)),
+                Some(a2),
+                Some(CalleeKind::Leaf(leaf_id)),
+                Some(a3),
+                Instruction::Call(1),
+                Instruction::Call(2),
+                Instruction::Bind(dst2),
+                Instruction::Bind(dst1),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                parse_simple_op(&code[abs_pc + 2], module),
+                &code[abs_pc + 3],
+                resolved_callees[rel + 4].as_ref(),
+                parse_simple_op(&code[abs_pc + 5], module),
+                resolved_callees[rel + 6].as_ref(),
+                parse_simple_op(&code[abs_pc + 7], module),
+                &code[abs_pc + 8],
+                &code[abs_pc + 9],
+                &code[abs_pc + 10],
+                &code[abs_pc + 11],
+            ) {
+                let spec = &ctx.leaves[*leaf_id];
+                if is_arith_op(*op1) && is_arith_op(*op2) && spec.argc == 1 && is_arith_op(spec.op_kind) {
+                    emit_loop_direct_binop(
+                        &mut asm,
+                        *op1,
+                        a1,
+                        b1,
+                        &map_local,
+                        deopt_mid_label,
+                        None,
+                    );
+                    asm.mov_rdx_rax();
+                    emit_loop_leaf1_to_rax(&mut asm, spec, a3, &map_local, deopt_mid_label);
+                    asm.mov_rcx_rax();
+                    match a2 {
+                        SimpleOp::Local(i) => asm.load_loop_local_rax(map_local(i)),
+                        SimpleOp::IntConst(v) => asm.mov_rax_imm(v),
+                    }
+                    match *op2 {
+                        NativeKind::Add => asm.add_rax_rcx(),
+                        NativeKind::Sub => asm.sub_rax_rcx(),
+                        NativeKind::Mul => asm.imul_rax_rcx(),
+                        _ => unreachable!(),
+                    }
+                    asm.jo(deopt_mid_label);
+                    asm.store_loop_local_rax(map_local(*dst2));
+                    asm.store_loop_local_rdx(map_local(*dst1));
+                    // 12 outer instructions + 4 inlined leaf body instructions = 16 exact fuel!
+                    pending_fuel += 16;
+                    rel += 12;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole L3b: 2-var `recur` with binary + direct 1-arg leaf (`(recur (+ i 1) (a1 v))`) ──
+        // `[GlobalCall(op1), A1, B1, Call(2), GlobalCall(leaf), A2, Call(1), Bind(dst2), Bind(dst1)]`
+        if no_interior_jumps(rel, 9) {
+            if let (
+                Some(CalleeKind::Native(op1)),
+                Some(a1),
+                Some(b1),
+                Instruction::Call(2),
+                Some(CalleeKind::Leaf(leaf_id)),
+                Some(a2),
+                Instruction::Call(1),
+                Instruction::Bind(dst2),
+                Instruction::Bind(dst1),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                parse_simple_op(&code[abs_pc + 2], module),
+                &code[abs_pc + 3],
+                resolved_callees[rel + 4].as_ref(),
+                parse_simple_op(&code[abs_pc + 5], module),
+                &code[abs_pc + 6],
+                &code[abs_pc + 7],
+                &code[abs_pc + 8],
+            ) {
+                let spec = &ctx.leaves[*leaf_id];
+                if is_arith_op(*op1) && spec.argc == 1 && is_arith_op(spec.op_kind) {
+                    emit_loop_direct_binop(
+                        &mut asm,
+                        *op1,
+                        a1,
+                        b1,
+                        &map_local,
+                        deopt_mid_label,
+                        None,
+                    );
+                    asm.mov_rdx_rax();
+                    emit_loop_leaf1_to_rax(&mut asm, spec, a2, &map_local, deopt_mid_label);
+                    asm.store_loop_local_rax(map_local(*dst2));
+                    asm.store_loop_local_rdx(map_local(*dst1));
+                    // 9 outer instructions + 4 inlined leaf body instructions = 13 exact fuel!
+                    pending_fuel += 13;
+                    rel += 9;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole L4: `[GlobalCall(op), A, GlobalCall(leaf), B, Call(1), Call(2)]` (+ optional Bind) ──
+        if no_interior_jumps(rel, 6) {
+            if let (
+                Some(CalleeKind::Native(op)),
+                Some(a),
+                Some(CalleeKind::Leaf(leaf_id)),
+                Some(b),
+                Instruction::Call(1),
+                Instruction::Call(2),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                resolved_callees[rel + 2].as_ref(),
+                parse_simple_op(&code[abs_pc + 3], module),
+                &code[abs_pc + 4],
+                &code[abs_pc + 5],
+            ) {
+                let spec = &ctx.leaves[*leaf_id];
+                if is_arith_op(*op) && spec.argc == 1 && is_arith_op(spec.op_kind) {
+                    emit_loop_leaf1_to_rax(&mut asm, spec, b, &map_local, deopt_mid_label);
+                    asm.mov_rcx_rax();
+                    match a {
+                        SimpleOp::Local(i) => asm.load_loop_local_rax(map_local(i)),
+                        SimpleOp::IntConst(v) => asm.mov_rax_imm(v),
+                    }
+                    match *op {
+                        NativeKind::Add => asm.add_rax_rcx(),
+                        NativeKind::Sub => asm.sub_rax_rcx(),
+                        NativeKind::Mul => asm.imul_rax_rcx(),
+                        _ => unreachable!(),
+                    }
+                    asm.jo(deopt_mid_label);
+                    if rel + 6 < len && !is_jump_target[rel + 6] {
+                        if let Instruction::Bind(dst) = &code[abs_pc + 6] {
+                            asm.store_loop_local_rax(map_local(*dst));
+                            pending_fuel += 11;
+                            rel += 7;
+                            continue;
+                        }
+                    }
+                    asm.push_rax();
+                    pending_fuel += 10;
+                    rel += 6;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole L5: `[GlobalCall(arith), A, B, Call(2)]` (+ optional Bind) ──
+        if no_interior_jumps(rel, 4) {
+            if let (
+                Some(CalleeKind::Native(kind)),
+                Some(a),
+                Some(b),
+                Instruction::Call(2),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                parse_simple_op(&code[abs_pc + 2], module),
+                &code[abs_pc + 3],
+            ) {
+                if is_arith_op(*kind) {
+                    emit_loop_direct_binop(
+                        &mut asm,
+                        *kind,
+                        a,
+                        b,
+                        &map_local,
+                        deopt_mid_label,
+                        None,
+                    );
+                    if rel + 4 < len && !is_jump_target[rel + 4] {
+                        if let Instruction::Bind(dst) = &code[abs_pc + 4] {
+                            asm.store_loop_local_rax(map_local(*dst));
+                            pending_fuel += 5;
+                            rel += 5;
+                            continue;
+                        }
+                    }
+                    asm.push_rax();
+                    pending_fuel += 4;
+                    rel += 4;
+                    continue;
+                }
+            }
+        }
+
+        // ── Tier-1.5 Peephole L6: `[GlobalCall(leaf), A, Call(1)]` (+ optional Bind) ──
+        if no_interior_jumps(rel, 3) {
+            if let (
+                Some(CalleeKind::Leaf(leaf_id)),
+                Some(a),
+                Instruction::Call(1),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                parse_simple_op(&code[abs_pc + 1], module),
+                &code[abs_pc + 2],
+            ) {
+                let spec = &ctx.leaves[*leaf_id];
+                if spec.argc == 1 && is_arith_op(spec.op_kind) {
+                    emit_loop_leaf1_to_rax(&mut asm, spec, a, &map_local, deopt_mid_label);
+                    if rel + 3 < len && !is_jump_target[rel + 3] {
+                        if let Instruction::Bind(dst) = &code[abs_pc + 3] {
+                            asm.store_loop_local_rax(map_local(*dst));
+                            pending_fuel += 8;
+                            rel += 4;
+                            continue;
+                        }
+                    }
+                    asm.push_rax();
+                    pending_fuel += 7;
+                    rel += 3;
+                    continue;
+                }
+            }
+        }
+
         match instr {
             Instruction::Const(idx) => {
                 let val = match &module.constants[*idx] {
@@ -1485,20 +2427,20 @@ fn compile_loop(
                     Constant::Boolean(b) => i64::from(*b),
                     _ => unreachable!(),
                 };
-                asm.mov_rax_imm64(val);
+                asm.mov_rax_imm(val);
                 asm.push_rax();
             }
             Instruction::Local(i) => {
-                asm.load_local(map_local(*i));
+                asm.load_loop_local_rax(map_local(*i));
                 asm.push_rax();
             }
             Instruction::Bind(i) => {
                 asm.pop_rax();
-                asm.store_local_rax(map_local(*i));
+                asm.store_loop_local_rax(map_local(*i));
             }
             Instruction::Store(i) | Instruction::SetLocal(i) => {
                 asm.mov_rax_top();
-                asm.store_local_rax(map_local(*i));
+                asm.store_loop_local_rax(map_local(*i));
             }
             Instruction::Pop => {
                 asm.add_rsp_imm8(8);
@@ -1514,7 +2456,7 @@ fn compile_loop(
                 pending_fuel = 0;
                 if *target <= abs_pc {
                     asm.dec_r12();
-                    asm.jz(deopt_label);
+                    asm.jz(deopt_backedge_label);
                 }
                 asm.jmp(target_label(*target));
             }
@@ -1540,7 +2482,7 @@ fn compile_loop(
                 let ValType::Callee(callee) = &st[callee_pos] else {
                     unreachable!();
                 };
-                let fused_jf = if rel + 1 < len {
+                let fused_jf = if rel + 1 < len && !is_jump_target[rel + 1] {
                     match code.get(abs_pc + 1) {
                         Some(Instruction::JumpFalse(target)) => Some(*target),
                         _ => None,
@@ -1552,8 +2494,8 @@ fn compile_loop(
                     CalleeKind::Native(kind) => {
                         if *kind == NativeKind::OnePlus {
                             asm.pop_rax();
-                            asm.add_rax_imm32(1);
-                            asm.jo(deopt_label);
+                            asm.add_rax_imm(1);
+                            asm.jo(deopt_mid_label);
                             asm.push_rax();
                         } else {
                             asm.pop_rcx();
@@ -1563,11 +2505,11 @@ fn compile_loop(
                                 pending_fuel += 2;
                                 asm.add_r13_imm32(pending_fuel);
                                 pending_fuel = 0;
-                                emit_binary_op(&mut asm, *kind, deopt_label, Some(target_label(target)));
+                                emit_binary_op(&mut asm, *kind, deopt_mid_label, Some(target_label(target)));
                                 rel += 2;
                                 continue;
                             } else {
-                                emit_binary_op(&mut asm, *kind, deopt_label, None);
+                                emit_binary_op(&mut asm, *kind, deopt_mid_label, None);
                             }
                         }
                     }
@@ -1578,12 +2520,12 @@ fn compile_loop(
                             pending_fuel += 6;
                             asm.add_r13_imm32(pending_fuel);
                             pending_fuel = 0;
-                            emit_leaf_inline(&mut asm, spec, deopt_label, Some(target_label(target)));
+                            emit_leaf_inline(&mut asm, spec, deopt_mid_label, Some(target_label(target)));
                             rel += 2;
                             continue;
                         } else {
                             pending_fuel += 4;
-                            emit_leaf_inline(&mut asm, spec, deopt_label, None);
+                            emit_leaf_inline(&mut asm, spec, deopt_mid_label, None);
                         }
                     }
                     CalleeKind::SelfFn => unreachable!(),
@@ -1602,13 +2544,13 @@ fn compile_loop(
     for (abs_exit, lbl) in exit_labels {
         asm.bind(lbl);
         for k in 0..local_indices.len() {
-            asm.load_local(k);
+            asm.load_loop_local_rax(k);
             asm.store_rbx_off_rax((k * 8) as i32);
         }
         asm.emit(&[0x4D, 0x89, 0x2F]); // mov [r15], r13
-        asm.mov_rax_imm64(abs_exit as i64);
+        asm.mov_rax_imm(abs_exit as i64);
         asm.emit(&[0x49, 0x89, 0x06]); // mov [r14], rax
-        asm.mov_rax_imm64(0);
+        asm.mov_rax_imm(0);
         asm.mov_rsp_rbp();
         asm.pop_rbp();
         asm.pop_r15();
@@ -1619,9 +2561,33 @@ fn compile_loop(
         asm.ret();
     }
 
-    // Deopt stub: [rbx] and [r15] already hold the exact clean loop-header locals & fuel! Return 2.
-    asm.bind(deopt_label);
-    asm.mov_rax_imm64(2);
+    // Mid-iteration deopt stub (e.g. overflow): [r15] holds iteration-start fuel; if locals were
+    // not checkpointed at rel == 0, they are still unmodified in r8..r11 -> store back to [rbx].
+    asm.bind(deopt_mid_label);
+    if !need_local_checkpoint {
+        for k in 0..local_indices.len() {
+            asm.load_loop_local_rax(k);
+            asm.store_rbx_off_rax((k * 8) as i32);
+        }
+    }
+    asm.mov_rax_imm(2);
+    asm.mov_rsp_rbp();
+    asm.pop_rbp();
+    asm.pop_r15();
+    asm.pop_r14();
+    asm.pop_r13();
+    asm.pop_r12();
+    asm.pop_rbx();
+    asm.ret();
+
+    // Back-edge budget deopt stub: iteration completed, so flush updated locals & r13 fuel.
+    asm.bind(deopt_backedge_label);
+    for k in 0..local_indices.len() {
+        asm.load_loop_local_rax(k);
+        asm.store_rbx_off_rax((k * 8) as i32);
+    }
+    asm.emit(&[0x4D, 0x89, 0x2F]); // mov [r15], r13
+    asm.mov_rax_imm(2);
     asm.mov_rsp_rbp();
     asm.pop_rbp();
     asm.pop_r15();
@@ -1856,26 +2822,200 @@ pub(crate) fn try_run_map_vec_i64(
             return None;
         }
     }
-    let entry = compiled.buf.as_fn_entry();
+    let batch_off = compiled.batch_map_offset?;
+    let batch_entry = compiled.buf.as_batch_map_entry(batch_off);
     let returns_bool = compiled.returns_bool;
+    let mut in_buf = [0i64; 1024];
+    let mut out_buf = [0i64; 1024];
     let mut out: im::Vector<Value> = im::Vector::new();
-    let mut res = 0i64;
-    for elem in coll.iter() {
-        let Value::Integer(n) = elem else {
-            return None;
+    let mut iter = coll.iter();
+    loop {
+        let mut count = 0usize;
+        while count < 1024 {
+            match iter.next() {
+                Some(Value::Integer(n)) => {
+                    in_buf[count] = *n;
+                    count += 1;
+                }
+                Some(_) => return None,
+                None => break,
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        let status = unsafe {
+            batch_entry(
+                in_buf.as_ptr(),
+                out_buf.as_mut_ptr(),
+                count,
+                DEFAULT_JIT_BUDGET,
+                1024,
+            )
         };
-        let arg = *n;
-        let status = unsafe { entry(&arg, &mut res, 1_000_000, 1024) };
-        if status == 2 {
+        if status != 0 {
             return None;
         }
-        out.push_back(if returns_bool {
-            Value::Boolean(res != 0)
+        if returns_bool {
+            out.extend(out_buf[..count].iter().map(|&v| Value::Boolean(v != 0)));
         } else {
-            Value::Integer(res)
-        });
+            out.extend(out_buf[..count].iter().map(|&v| Value::Integer(v)));
+        }
     }
     Some(out)
+}
+
+/// Pure-JIT vector filter fast path for `filter`:
+/// evaluates a verified pure `i64 -> bool` compiled predicate in 1024-element batch chunks
+/// and returns matching elements as an `im::Vector<Value>`.
+#[inline(never)]
+pub(crate) fn try_run_filter_vec_i64(
+    func: &Function,
+    coll: &im::Vector<Value>,
+    engine: &dyn EvalEngine,
+) -> Option<im::Vector<Value>> {
+    if !jit_allowed(engine) {
+        return None;
+    }
+    let closure = func.compiled.as_ref()?;
+    let root_env = engine.env();
+    let compiled = get_or_compile_fn(&closure.module, closure.fn_index, &func.env, root_env, engine)?;
+    if compiled.arity != 1 || !compiled.returns_bool {
+        return None;
+    }
+    let batch_off = compiled.batch_map_offset?;
+    for g in &compiled.guards {
+        if !g.verify(&closure.module, &func.env, root_env) {
+            return None;
+        }
+    }
+    let batch_entry = compiled.buf.as_batch_map_entry(batch_off);
+    let mut in_buf = [0i64; 1024];
+    let mut out_buf = [0i64; 1024];
+    let mut out: im::Vector<Value> = im::Vector::new();
+    let mut iter = coll.iter();
+    loop {
+        let mut count = 0usize;
+        while count < 1024 {
+            match iter.next() {
+                Some(Value::Integer(n)) => {
+                    in_buf[count] = *n;
+                    count += 1;
+                }
+                Some(_) => return None,
+                None => break,
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        let status = unsafe {
+            batch_entry(
+                in_buf.as_ptr(),
+                out_buf.as_mut_ptr(),
+                count,
+                DEFAULT_JIT_BUDGET,
+                1024,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        for i in 0..count {
+            if out_buf[i] != 0 {
+                out.push_back(Value::Integer(in_buf[i]));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Pure-JIT / native fast fold for `(reduce f init vec)` on `i64` vectors:
+/// handles both native arithmetic (`+`, `-`, `*`) directly with checked `i64` ops and
+/// compiled 2-arg pure `i64 -> i64` functions via the batch-reduce JIT entrypoint.
+#[inline(never)]
+pub(crate) fn try_run_reduce_vec_i64(
+    cb_val: &Value,
+    init: i64,
+    coll: &im::Vector<Value>,
+    engine: &dyn EvalEngine,
+) -> Option<i64> {
+    if !jit_allowed(engine) {
+        return None;
+    }
+    match cb_val {
+        Value::NativeFunction(nat) => {
+            let kind = nat.kind();
+            if !is_arith_op(kind) {
+                return None;
+            }
+            let mut acc = init;
+            for elem in coll.iter() {
+                let Value::Integer(n) = elem else {
+                    return None;
+                };
+                acc = match kind {
+                    NativeKind::Add => acc.checked_add(*n)?,
+                    NativeKind::Sub => acc.checked_sub(*n)?,
+                    NativeKind::Mul => acc.checked_mul(*n)?,
+                    _ => unreachable!(),
+                };
+            }
+            Some(acc)
+        }
+        Value::Function(func) => {
+            let closure = func.compiled.as_ref()?;
+            let root_env = engine.env();
+            let compiled =
+                get_or_compile_fn(&closure.module, closure.fn_index, &func.env, root_env, engine)?;
+            if compiled.arity != 2 || compiled.returns_bool {
+                return None;
+            }
+            let batch_off = compiled.batch_reduce_offset?;
+            for g in &compiled.guards {
+                if !g.verify(&closure.module, &func.env, root_env) {
+                    return None;
+                }
+            }
+            let batch_entry = compiled.buf.as_batch_reduce_entry(batch_off);
+            let mut in_buf = [0i64; 1024];
+            let mut acc = init;
+            let mut iter = coll.iter();
+            loop {
+                let mut count = 0usize;
+                while count < 1024 {
+                    match iter.next() {
+                        Some(Value::Integer(n)) => {
+                            in_buf[count] = *n;
+                            count += 1;
+                        }
+                        Some(_) => return None,
+                        None => break,
+                    }
+                }
+                if count == 0 {
+                    break;
+                }
+                let mut next_acc = 0i64;
+                let status = unsafe {
+                    batch_entry(
+                        in_buf.as_ptr(),
+                        count,
+                        acc,
+                        &mut next_acc,
+                        DEFAULT_JIT_BUDGET,
+                        1024,
+                    )
+                };
+                if status != 0 {
+                    return None;
+                }
+                acc = next_acc;
+            }
+            Some(acc)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -2003,5 +3143,37 @@ mod tests {
                 ])),
             ]))
         );
+    }
+
+    #[test]
+    fn jit_batch_mapv_filter_and_reduce_fast_paths() {
+        let v = eval_zio(
+            "(defun step (acc x) (+ acc (* x 2)))
+             (defun big? (x) (> x 5))
+             (let* ((xs (range 1500))
+                   (m (mapv (fn (x) (+ x 1)) (range 1500)))
+                   (f (filter #'big? [1 8 3 10 5 6]))
+                   (r1 (reduce #'+ 0 xs))
+                   (r2 (reduce #'step 0 [1 2 3 4 5])))
+               [(count m) (get m 1499) f r1 r2])",
+        );
+        assert_eq!(
+            v,
+            Value::Vector(std::sync::Arc::new(im::vector![
+                Value::Integer(1500),
+                Value::Integer(1500),
+                Value::Vector(std::sync::Arc::new(im::vector![
+                    Value::Integer(8),
+                    Value::Integer(10),
+                    Value::Integer(6),
+                ])),
+                Value::Integer(1_124_250),
+                Value::Integer(30),
+            ]))
+        );
+
+        // Overflow inside reduce must deopt cleanly to exact integer overflow error.
+        let err = eval_zio_err("(reduce #'+ 9223372036854775807 [1])");
+        assert!(err.contains("integer overflow"), "got: {err}");
     }
 }

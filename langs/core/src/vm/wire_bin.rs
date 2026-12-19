@@ -1528,7 +1528,7 @@ mod tests {
         let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
             .expect("bootstrap context");
         let build = crate::vm::loader::self_build(&ctx).expect("self_build fixed point");
-        let zbw1 = crate::vm::loader::serialize_module_bin(&build.stage2)
+        let zbw1 = crate::vm::loader::serialize_module_bin(build.modules.last().expect("stage2 module"))
             .expect("serialize stage2 compiler ZBW1");
         const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut b64 = String::with_capacity(zbw1.len() * 4 / 3 + zbw1.len() / 50 + 8);

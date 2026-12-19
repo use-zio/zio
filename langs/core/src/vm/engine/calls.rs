@@ -951,27 +951,67 @@ pub(super) fn exec_call<'a>(
                     }
                 };
                 #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
-                if arg_count == 2
-                    && matches!(
-                        target.name.as_deref(),
-                        Some("mapv") | Some("map") | Some("core--map-1")
-                    )
-                {
-                    if let (Value::Function(cb), Value::Vector(vec)) =
-                        (&state.stack[start], &state.stack[start + 1])
+                if closure.module.name == "core.zio" || closure.module.name == "hof.zio" {
+                    if arg_count == 2
+                        && matches!(
+                            target.name.as_deref(),
+                            Some("mapv") | Some("map") | Some("core--map-1")
+                        )
                     {
-                        if let Some(mapped) = crate::vm::jit::try_run_map_vec_i64(cb, vec, engine) {
-                            let result = if target.name.as_deref() == Some("mapv") {
-                                Value::Vector(Arc::new(mapped))
-                            } else {
-                                if mapped.is_empty() { Value::Nil } else { Value::List(Arc::new(mapped), None) }
-                            };
-                            state.stack.truncate(start - 1);
-                            if tail {
-                                return Ok(Outcome::Return(result));
+                        if let (Value::Function(cb), Value::Vector(vec)) =
+                            (&state.stack[start], &state.stack[start + 1])
+                        {
+                            if let Some(mapped) =
+                                crate::vm::jit::try_run_map_vec_i64(cb, vec, engine)
+                            {
+                                let result = if target.name.as_deref() == Some("mapv") {
+                                    Value::Vector(Arc::new(mapped))
+                                } else if mapped.is_empty() {
+                                    Value::Nil
+                                } else {
+                                    Value::List(Arc::new(mapped), None)
+                                };
+                                state.stack.truncate(start - 1);
+                                if tail {
+                                    return Ok(Outcome::Return(result));
+                                }
+                                state.stack.push(result);
+                                return Ok(Outcome::Continue);
                             }
-                            state.stack.push(result);
-                            return Ok(Outcome::Continue);
+                        }
+                    } else if arg_count == 2 && target.name.as_deref() == Some("filter") {
+                        if let (Value::Function(cb), Value::Vector(vec)) =
+                            (&state.stack[start], &state.stack[start + 1])
+                        {
+                            if let Some(filtered) =
+                                crate::vm::jit::try_run_filter_vec_i64(cb, vec, engine)
+                            {
+                                let result = Value::Vector(Arc::new(filtered));
+                                state.stack.truncate(start - 1);
+                                if tail {
+                                    return Ok(Outcome::Return(result));
+                                }
+                                state.stack.push(result);
+                                return Ok(Outcome::Continue);
+                            }
+                        }
+                    } else if arg_count == 3 && target.name.as_deref() == Some("reduce") {
+                        if let (cb_val, Value::Integer(init), Value::Vector(vec)) = (
+                            &state.stack[start],
+                            &state.stack[start + 1],
+                            &state.stack[start + 2],
+                        ) {
+                            if let Some(acc) =
+                                crate::vm::jit::try_run_reduce_vec_i64(cb_val, *init, vec, engine)
+                            {
+                                let result = Value::Integer(acc);
+                                state.stack.truncate(start - 1);
+                                if tail {
+                                    return Ok(Outcome::Return(result));
+                                }
+                                state.stack.push(result);
+                                return Ok(Outcome::Continue);
+                            }
                         }
                     }
                 }
