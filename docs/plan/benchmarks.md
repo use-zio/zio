@@ -333,3 +333,26 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
 | `reduce_f64_fn_1000x1000` | `f64` | — | **2.00 ms** | 追平 `i64 reduce_fn`（`[2, 2, 3]`） |
 
 - 门禁验证：`cargo check -p zio-core --no-default-features` 0 警告；`cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 0 警告；`cargo test -p zio-core --lib` **293/293** 通过（含 8 项 JIT 专项测试，新增 `jit_f64_fn_and_mixed_loop_and_div0_nan` 与 `jit_f64_mapv_filter_reduce`）；`contracts` **151/151**（`effect_contract`、`continuation_contract`、`prelude_scope_contract`、`nonfinite_float_contract`）与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。
+
+## ZOS 槽零拷贝与单态分派 + JIT 向量索引 `(get v i)` 基线（Cut 60–61）
+
+> 硬件/系统：Intel Xeon 6985P-C（2 vCPU），7.8 GiB RAM，Debian 12 Linux x86_64，3 次中位数实测（`--release`，单顶层 `(do ...)` 排除表单间编译耗时）。
+> - **Cut 60（`d3617fe`）**：
+>   - 修复 `zos::class::ensure_migrated` 在判定 `target <= start` 之前无条件克隆整个 `instance.slots` `HashMap` 的热路径缺陷；
+>   - `read_instance_slot` 新增未迁移直接实例槽零分配读取快路径（跳过 `precedence_revisions` `Vec<ClassRef>` 分配与 `SlotDefinition` 深克隆）；
+>   - 新增 `NativeKind::SlotValue` 与 `try_fast_slot_value`，已最新实例直读跳过 `HostCallback` 屏障（需迁移时自动回落完整屏障路径）；
+>   - `GenericFunction` 新增 GC 可追踪的 1-entry 单态分派缓存 `mono_cache`（3 次指针/纪元比较跳过哈希与 CPL 字符串比对），`calls.rs::dispatch_value` 补齐 `same_module`/`same_env`/`locals_pool` 复用与 `obs.is_active()` 门控。
+> - **Cut 61（`9c3c46c`）**：
+>   - Tier-1.5 JIT OSR 循环新增 `ValType::Vec`、`ExpectedSlot::VecValue` 守卫与 `zio_jit_vec_get_i64` 辅助调用，使循环内 `(get xs i)` 全程留在原生 x86_64 机器码并保持精确越界/非整数去优化；
+>   - 新增 `L5f` 寄存器直达 `f64` OSR 窥孔与 `exec_call` 中 `NativeKind::Get`/`NativeKind::Count` 内联快路径。
+
+### Cut 60–61 实测对比（Self ms，3 次中位数）
+
+| 基准项 | 优化前基线 | **Cut 60–61 实测** | 提速比 | 备注 |
+| --- | ---: | ---: | ---: | --- |
+| `vec_get_1M` (`(get xs i)` × 1M) | 171.00 ms | **6.00 ms** | **28.5×** | JIT OSR 向量索引（`[7, 6, 6]`） |
+| `zos_single_200k` (`mag` + 2× `slot-value`) | 296.00 ms (Cut 34: 1,866 ms) | **110.00 ms** | **2.69×** (累计 **17.0×**) | 零克隆 `slot-value` + 单态缓存（`[110, 109, 111]`） |
+| `zos_multi_200k` (`collide` 2-arg GF) | 87.00 ms (Cut 34: 1,918 ms) | **63.00 ms** | **1.38×** (累计 **30.4×**) | 单态缓存 + `locals_pool`（`[64, 62, 63]`） |
+| `sum_10M` / `fn_call_10M` / `mapv_1000x1000` | `7 / 8 / 11 ms` | **7 / 8 / 11 ms** | 零回归 | 全量 `i64`/`f64` 基准持平 |
+
+- 门禁验证：`cargo check -p zio-core --no-default-features` 与 `cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 均 0 警告；`cargo test -p zio-core --lib` **294/294** 通过（含 9 项 JIT 专项测试，新增 `jit_vec_get_loop_and_oob_deopt`）；ZOS/Layer/Slot 契约 **127/127**、Effect/Continuation/Prelude/Nonfinite 契约 **151/151** 与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。

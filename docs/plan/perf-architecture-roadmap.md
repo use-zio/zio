@@ -61,6 +61,9 @@
 - **Cut 57（基准与路线图同步）**：同步 Cut 55–56 实测数据并交付 `dd06b35..HEAD`（Cuts 47–57）完整统一补丁包。
 - **Cut 58（Tier-1.5 SSE2 `f64` 浮点 JIT）**：为纯 `f64` 函数、混合 `i64`/`f64` OSR 循环、`f64` 叶子函数内联与 `leaves()`/`leaves_mut()` 集合快路径补齐 SSE2 机器码生成（严格保留 IEEE-754 `NaN` 比较、`f64 / ±0.0` 去优化报错与整数 `/` 有理数语义）；实测 `sum_f64_10M` **18.0 ms**、`fn_call_f64_10M` **19.0 ms（相对解释器 53.4×）**、`harmonic_10M` **58.0 ms**、`mapv_f64` **12.0 ms**、`filter_f64` **9.0 ms**、`reduce_f64` **2.0 ms**，且全部 7 项 `i64` 基准零回归。
 - **Cut 59（基准与路线图同步）**：同步 Cut 58 SSE2 `f64` 实测数据并交付 `dd06b35..HEAD`（Cuts 47–59）完整统一补丁包。
+- **Cut 60（ZOS 槽零拷贝 + 单态分派缓存 + `dispatch_value` 帧池化）**：修复 `ensure_migrated` 无条件克隆槽 `HashMap` 缺陷，落地未迁移实例槽零克隆快路径、`NativeKind::SlotValue` 零屏障快路径、`GenericFunction::mono_cache` 单态指针缓存与 `dispatch_value` 帧池化；实测 `zos_single_200k` 296→**110.0 ms（2.69×，相对 Cut 34 累计 17.0×）**、`zos_multi_200k` 87→**63.0 ms（1.38×，相对 Cut 34 累计 30.4×）**。
+- **Cut 61（JIT OSR 向量索引 `(get v i)` + `f64` 寄存器窥孔 `L5f` + `get`/`count` 内联快路径）**：在 Tier-1.5 OSR 循环中支持只读向量引用（`ValType::Vec` + `ExpectedSlot::VecValue` 守卫）与精确越界去优化；实测 `vec_get_1M` 171→**6.0 ms（28.5×）**，全部 `i64`/`f64` 基准零回归。
+- **Cut 62（基准与路线图同步）**：同步 Cut 60–61 实测数据并交付 `dd06b35..HEAD`（Cuts 47–62，共 16 提交）完整统一补丁包。
 
 #### Phase 1 基础切片明细（Cuts 47–49）
 
