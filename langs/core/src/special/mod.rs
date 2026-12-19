@@ -49,9 +49,6 @@ impl TailResult {
 /// the user-facing special-form registry minimal.
 pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
     Some(match name {
-        "%mv-bind" => |args, _doc, env, _tail, engine| {
-            mvalues::do_multiple_value_bind(args, env, engine)
-        },
         "%mv-call" => |args, _doc, env, _tail, engine| {
             mvalues::do_multiple_value_call(args, env, engine)
         },
@@ -67,9 +64,6 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
         }
         "%defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
         "%defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
-        "%defparameter" => {
-            |args, doc, env, _, engine| bindings::do_defparameter(args, doc, env, engine)
-        }
         "%defconstant" => {
             |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
         }
