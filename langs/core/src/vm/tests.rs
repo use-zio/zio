@@ -369,4 +369,31 @@ mod tests {
         let error = eval_datum(&c, "eval", forms.first().unwrap()).unwrap_err();
         assert!(error.to_string().contains("unregistered source"));
     }
+
+    #[test]
+    fn self_tail_call_fast_path_respects_dynamic_redefinition() {
+        let c = ctx();
+        // Warm up the self-tail-call fast path, then redefine the callee and
+        // verify the next call observes the new function via env generation.
+        let src = r#"
+            (defun spin (i) (if (< i 5) (spin (+ i 1)) i))
+            (def r1 (spin 0))
+            (defun spin (i) (* i 10))
+            (def r2 (spin 3))
+            [r1 r2]
+        "#;
+        let v = run_source(&c, "self_tail_redef.zio", src).unwrap();
+        assert_eq!(v.to_string(), "[5 30]");
+    }
+
+    #[test]
+    fn self_tail_call_fast_path_falls_back_on_i64_overflow() {
+        let c = ctx();
+        let src = r#"
+            (defun bump (i) (if (< i 9223372036854775807) (bump (+ i 1)) (bump (+ i 1))))
+            (bump 9223372036854775806)
+        "#;
+        let err = run_source(&c, "self_tail_overflow.zio", src).unwrap_err();
+        assert!(err.to_string().contains("integer overflow"), "got: {err}");
+    }
 }

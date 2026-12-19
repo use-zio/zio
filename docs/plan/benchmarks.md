@@ -191,3 +191,17 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
 | `fn_call_10M` | 891 ms | **849 ms** | **1.05×** | 1,494 ms → **1,317 ms** |
 | `fib_30` | 441 ms | **425 ms** | **1.04×** | 1,126 ms → **1,005 ms** |
 | `gc_sweep` (`pause_ms`) | 44 ms | **33 ms** | **1.33×** | 2,620 ms → **2,254 ms** |
+
+## Phase 2 尾调用快路径优化（Cut 39：`feat/phase1-batch-a-and-cleanup`）
+
+- **`GlobalSlot` 同模块零捕获函数内联缓存（`vm/types.rs` + `vm/engine/slots.rs`）**：在单跳 `GlobalSlot` 上缓存 `(fast_fn_mod, fast_fn_index)`，3 次整数比较即可确认当前全局函数槽位仍绑定到同模块、同环境、零捕获的编译函数，动态重定义时自动由 `env.generation()` 失效。
+- **零克隆一元自尾调用超级指令（`vm/engine/dispatch.rs`）**：在 `GlobalCall` 外置 `eval_self_tail_arg1` 辅助函数，融合 `GlobalCall(self) ; <i64 leaf/native arg> ; TailCall(1)` 为单步原地局部槽位更新，跳过 `Gc<Function>` 克隆/释放与操作数栈压弹，且不改动 ZBW1 线格式与 `'fast: loop` 主体结构。
+
+### 实测对比（Cut 38 → Cut 39，`vm_execute_precompiled/*`，release，`--sample-size 20 --warm-up-time 1 --measurement-time 2`）
+
+| 基准项 | Cut 38 基线 | Cut 39 | 变化 | 累计加速比（vs `52b15b3`） |
+| --- | ---: | ---: | ---: | ---: |
+| `tail_loop_unit` (100k 尾调用) | 8.158 ms | **6.404 ms** | **-21.55%** | **9.34×** |
+| `plain_loop_baseline` (100k 块循环) | 8.259 ms | **6.290 ms** | **-23.69%** | **9.62×** |
+| `sum_loop_unit` (10k `loop/recur`) | 781.58 µs | **765.79 µs** | **-2.91%** | **8.11×** |
+| `recursion_unit` (500 递归) | 160.80 µs (Cut 34) | **146.32 µs** | **-9.01%** | **3.69×** |

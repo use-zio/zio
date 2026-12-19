@@ -105,6 +105,11 @@ pub struct GlobalSlot {
     pub(crate) fast_env_id: std::cell::Cell<u64>,
     pub(crate) fast_env_gen: std::cell::Cell<u64>,
     pub(crate) fast_native: std::cell::Cell<Option<crate::value::NativeKind>>,
+    /// Cached zero-capture, same-env compiled function target when `path.len() == 1`:
+    /// `(Arc::as_ptr(&closure.module) as usize, closure.fn_index as u32)`.
+    /// `u32::MAX` means not a zero-capture same-env compiled function.
+    pub(crate) fast_fn_mod: std::cell::Cell<usize>,
+    pub(crate) fast_fn_index: std::cell::Cell<u32>,
     pub(crate) evidence: RefCell<Option<SlotEvidence>>,
 }
 
@@ -140,6 +145,8 @@ impl Clone for GlobalSlot {
             fast_env_id: std::cell::Cell::new(self.fast_env_id.get()),
             fast_env_gen: std::cell::Cell::new(self.fast_env_gen.get()),
             fast_native: std::cell::Cell::new(self.fast_native.get()),
+            fast_fn_mod: std::cell::Cell::new(self.fast_fn_mod.get()),
+            fast_fn_index: std::cell::Cell::new(self.fast_fn_index.get()),
             evidence: RefCell::new(self.evidence.borrow().clone()),
         }
     }
@@ -166,6 +173,8 @@ impl GlobalSlot {
             fast_env_id: std::cell::Cell::new(0),
             fast_env_gen: std::cell::Cell::new(0),
             fast_native: std::cell::Cell::new(None),
+            fast_fn_mod: std::cell::Cell::new(0),
+            fast_fn_index: std::cell::Cell::new(u32::MAX),
             evidence: RefCell::new(None),
         }
     }

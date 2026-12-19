@@ -1191,6 +1191,24 @@ impl GlobalSlot {
             .with_verified_value(env, root_env, self.site, f)
     }
 
+    #[inline(always)]
+    pub(crate) fn fast_same_module_fn(
+        &self,
+        env: &Gc<Env>,
+        module: &std::sync::Arc<crate::vm::types::ModuleArtifact>,
+    ) -> Option<usize> {
+        if self.fast_env_id.get() == env.id()
+            && self.fast_env_gen.get() == env.generation()
+            && self.fast_fn_mod.get() == std::sync::Arc::as_ptr(module) as usize
+        {
+            let idx = self.fast_fn_index.get();
+            if idx != u32::MAX {
+                return Some(idx as usize);
+            }
+        }
+        None
+    }
+
     #[inline]
     pub(crate) fn resolve_with_root(
         &self,
@@ -1235,10 +1253,24 @@ impl GlobalSlot {
                     self.fast_env_id.set(path[0].0);
                     self.fast_env_gen.set(path[0].1);
                     self.fast_native.set(native_kind);
+                    let (fn_mod, fn_idx) = match &value {
+                        Value::Function(f) if f.env.id() == path[0].0 => match f.compiled.as_ref() {
+                            Some(c) if c.captures.is_empty() => (
+                                std::sync::Arc::as_ptr(&c.module) as usize,
+                                c.fn_index as u32,
+                            ),
+                            _ => (0, u32::MAX),
+                        },
+                        _ => (0, u32::MAX),
+                    };
+                    self.fast_fn_mod.set(fn_mod);
+                    self.fast_fn_index.set(fn_idx);
                 } else {
                     self.fast_env_id.set(0);
                     self.fast_env_gen.set(0);
                     self.fast_native.set(None);
+                    self.fast_fn_mod.set(0);
+                    self.fast_fn_index.set(u32::MAX);
                 }
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
@@ -1262,6 +1294,8 @@ impl GlobalSlot {
                 self.fast_env_id.set(0);
                 self.fast_env_gen.set(0);
                 self.fast_native.set(None);
+                self.fast_fn_mod.set(0);
+                self.fast_fn_index.set(u32::MAX);
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: Some(root),
@@ -1274,6 +1308,8 @@ impl GlobalSlot {
                 self.fast_env_id.set(0);
                 self.fast_env_gen.set(0);
                 self.fast_native.set(None);
+                self.fast_fn_mod.set(0);
+                self.fast_fn_index.set(u32::MAX);
                 Ok(value)
             }
         }
