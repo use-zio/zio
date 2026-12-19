@@ -90,6 +90,7 @@ pub(crate) enum NativeKind {
     Add,
     Sub,
     Mul,
+    Div,
     Lt,
     Le,
     Gt,
@@ -108,6 +109,7 @@ impl NativeKind {
             ("numeric", "+") => Self::Add,
             ("numeric", "-") => Self::Sub,
             ("numeric", "*") => Self::Mul,
+            ("numeric", "/") => Self::Div,
             ("numeric", "<") => Self::Lt,
             ("numeric", "<=") => Self::Le,
             ("numeric", ">") => Self::Gt,
@@ -1688,7 +1690,7 @@ pub fn is_truthy(v: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use im::{hashmap, vector};
+    use im::vector;
 
     #[test]
     fn test_value_equality() {
@@ -1721,8 +1723,12 @@ mod tests {
         let l2 = Value::list(vector![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(l1, l2);
 
-        let m1 = Value::Map(Arc::new(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)}));
-        let m2 = Value::Map(Arc::new(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)}));
+        let mut hm1 = HashMap::new();
+        hm1.insert(Value::Keyword("a".into()), Value::Integer(1));
+        let m1 = Value::Map(Arc::new(hm1));
+        let mut hm2 = HashMap::new();
+        hm2.insert(Value::Keyword("a".into()), Value::Integer(1));
+        let m2 = Value::Map(Arc::new(hm2));
         assert_eq!(m1, m2);
     }
 

@@ -210,7 +210,7 @@ pub(crate) struct CompiledJitFn {
     buf: ExecBuf,
     guards: Vec<SlotGuard>,
     arity: usize,
-    returns_bool: bool,
+    return_type: ValType,
     batch_map_offset: Option<usize>,
     batch_reduce_offset: Option<usize>,
 }
@@ -220,6 +220,8 @@ pub(crate) struct CompiledJitLoop {
     guards: Vec<SlotGuard>,
     /// Bytecode local indices mapped to `0..local_map.len()` in the loop buffer.
     local_indices: Vec<usize>,
+    /// Observed scalar type (`ValType::Int` or `ValType::Float`) for each local slot.
+    local_types: Vec<ValType>,
 }
 
 #[derive(Clone)]
@@ -240,6 +242,7 @@ pub(crate) enum JitLoopCacheEntry {
 #[derive(Clone, Default)]
 pub(crate) struct ModuleJitCache {
     fns: Vec<Option<JitFnCacheEntry>>,
+    fns_f64: Vec<Option<JitFnCacheEntry>>,
     loops: HashMap<(usize, usize), JitLoopCacheEntry>,
 }
 
@@ -553,6 +556,56 @@ impl Asm {
             self.cmp_rax_rcx();
         }
     }
+
+    // ── SSE2 scalar f64 instructions (baseline x86_64) ───────────────────────
+    fn movq_xmm0_rax(&mut self) {
+        self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
+    }
+    fn movq_xmm1_rcx(&mut self) {
+        self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]);
+    }
+    fn movq_rax_xmm0(&mut self) {
+        self.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+    }
+    fn cvtsi2sd_xmm0_rax(&mut self) {
+        self.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+    }
+    fn cvtsi2sd_xmm1_rcx(&mut self) {
+        self.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC9]);
+    }
+    fn addsd_xmm0_xmm1(&mut self) {
+        self.emit(&[0xF2, 0x0F, 0x58, 0xC1]);
+    }
+    fn subsd_xmm0_xmm1(&mut self) {
+        self.emit(&[0xF2, 0x0F, 0x5C, 0xC1]);
+    }
+    fn mulsd_xmm0_xmm1(&mut self) {
+        self.emit(&[0xF2, 0x0F, 0x59, 0xC1]);
+    }
+    fn divsd_xmm0_xmm1(&mut self) {
+        self.emit(&[0xF2, 0x0F, 0x5E, 0xC1]);
+    }
+    fn ucomisd_xmm0_xmm1(&mut self) {
+        self.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
+    }
+    fn ucomisd_xmm1_xmm0(&mut self) {
+        self.emit(&[0x66, 0x0F, 0x2E, 0xC8]);
+    }
+    fn mov_rdx_rcx(&mut self) {
+        self.emit(&[0x48, 0x89, 0xCA]);
+    }
+    fn add_rdx_rdx(&mut self) {
+        self.emit(&[0x48, 0x01, 0xD2]);
+    }
+    fn test_rcx_rcx(&mut self) {
+        self.emit(&[0x48, 0x85, 0xC9]);
+    }
+    fn setnp_dl(&mut self) {
+        self.emit(&[0x0F, 0x9B, 0xC2]);
+    }
+    fn and_al_dl(&mut self) {
+        self.emit(&[0x20, 0xD0]);
+    }
 }
 
 // ── Leaf Function Pattern Detection (for inlining e.g. `(defun a1 (x) (+ x 1))`) ──
@@ -561,6 +614,7 @@ impl Asm {
 enum LeafOperand {
     Arg(usize),
     Const(i64),
+    FloatConst(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -569,6 +623,33 @@ struct LeafSpec {
     op_kind: NativeKind,
     op1: LeafOperand,
     op2: LeafOperand,
+}
+
+impl LeafSpec {
+    #[inline]
+    fn is_int_const_only(&self) -> bool {
+        !matches!(self.op1, LeafOperand::FloatConst(_))
+            && !matches!(self.op2, LeafOperand::FloatConst(_))
+    }
+
+    fn resolve_operand_types(&self, arg_tys: &[ValType]) -> Option<(ValType, ValType)> {
+        if arg_tys.len() != self.argc || arg_tys.iter().any(|t| !t.is_numeric()) {
+            return None;
+        }
+        let ty_of = |op: &LeafOperand| -> Option<ValType> {
+            match op {
+                LeafOperand::Arg(i) => arg_tys.get(*i).cloned(),
+                LeafOperand::Const(_) => Some(ValType::Int),
+                LeafOperand::FloatConst(_) => Some(ValType::Float),
+            }
+        };
+        let lhs = ty_of(&self.op1)?;
+        let rhs = ty_of(&self.op2)?;
+        if self.op_kind == NativeKind::Div && lhs == ValType::Int && rhs == ValType::Int {
+            return None;
+        }
+        Some((lhs, rhs))
+    }
 }
 
 fn match_leaf_fn(
@@ -600,6 +681,7 @@ fn match_leaf_fn(
             Instruction::Local(i) if *i < argc => Some(LeafOperand::Arg(*i)),
             Instruction::Const(c) => match closure.module.constants.get(*c) {
                 Some(Constant::Integer(n)) => Some(LeafOperand::Const(*n)),
+                Some(Constant::FloatBits(bits)) => Some(LeafOperand::FloatConst(*bits)),
                 _ => None,
             },
             _ => None,
@@ -627,6 +709,7 @@ fn is_jit_binary_op(kind: NativeKind) -> bool {
         NativeKind::Add
             | NativeKind::Sub
             | NativeKind::Mul
+            | NativeKind::Div
             | NativeKind::Lt
             | NativeKind::Le
             | NativeKind::Gt
@@ -678,8 +761,16 @@ enum CalleeKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ValType {
     Int,
+    Float,
     Bool,
     Callee(CalleeKind),
+}
+
+impl ValType {
+    #[inline]
+    fn is_numeric(&self) -> bool {
+        matches!(self, ValType::Int | ValType::Float)
+    }
 }
 
 struct CompileCtx<'a> {
@@ -779,13 +870,123 @@ fn emit_binary_op(
     }
 }
 
-fn emit_leaf_inline(
+/// Emit IEEE-754 SSE2 `f64` binary arithmetic or comparison on `rax = lhs`, `rcx = rhs`.
+/// Automatically widens any `ValType::Int` operand via `cvtsi2sd`.
+/// Binary `Div` by `+0.0`, `-0.0`, or `0` deopts so Zio raises `division-by-zero`.
+/// Comparisons preserve exact IEEE-754 `NaN` semantics (always false on `NaN`).
+fn emit_f64_binary_op(
     asm: &mut Asm,
-    spec: &LeafSpec,
+    kind: NativeKind,
+    lhs_ty: &ValType,
+    rhs_ty: &ValType,
     deopt: usize,
     fused_jump_false: Option<usize>,
 ) {
-    // Pop args from hardware stack: arg0 in rdi (or rax), arg1 in rsi (or rcx).
+    if *lhs_ty == ValType::Int {
+        asm.cvtsi2sd_xmm0_rax();
+    } else {
+        asm.movq_xmm0_rax();
+    }
+    if *rhs_ty == ValType::Int {
+        asm.cvtsi2sd_xmm1_rcx();
+    } else {
+        asm.movq_xmm1_rcx();
+    }
+    match kind {
+        NativeKind::Add => {
+            asm.addsd_xmm0_xmm1();
+            asm.movq_rax_xmm0();
+            asm.push_rax();
+        }
+        NativeKind::Sub => {
+            asm.subsd_xmm0_xmm1();
+            asm.movq_rax_xmm0();
+            asm.push_rax();
+        }
+        NativeKind::Mul => {
+            asm.mulsd_xmm0_xmm1();
+            asm.movq_rax_xmm0();
+            asm.push_rax();
+        }
+        NativeKind::Div => {
+            if *rhs_ty == ValType::Int {
+                asm.test_rcx_rcx();
+                asm.jz(deopt);
+            } else {
+                // IEEE-754 +0.0 / -0.0 have all bits 0..62 zero: `(bits << 1) == 0`.
+                asm.mov_rdx_rcx();
+                asm.add_rdx_rdx();
+                asm.jz(deopt);
+            }
+            asm.divsd_xmm0_xmm1();
+            asm.movq_rax_xmm0();
+            asm.push_rax();
+        }
+        NativeKind::Gt => {
+            asm.ucomisd_xmm0_xmm1();
+            if let Some(target) = fused_jump_false {
+                asm.jcc(0x86, target); // jbe (CF=1 || ZF=1 -> false including NaN)
+            } else {
+                asm.setcc_al(0x97); // seta
+                asm.movzx_rax_al();
+                asm.push_rax();
+            }
+        }
+        NativeKind::Ge => {
+            asm.ucomisd_xmm0_xmm1();
+            if let Some(target) = fused_jump_false {
+                asm.jcc(0x82, target); // jb (CF=1 -> false including NaN)
+            } else {
+                asm.setcc_al(0x93); // setae
+                asm.movzx_rax_al();
+                asm.push_rax();
+            }
+        }
+        NativeKind::Lt => {
+            asm.ucomisd_xmm1_xmm0(); // b vs a -> a < b iff b > a
+            if let Some(target) = fused_jump_false {
+                asm.jcc(0x86, target); // jbe
+            } else {
+                asm.setcc_al(0x97); // seta
+                asm.movzx_rax_al();
+                asm.push_rax();
+            }
+        }
+        NativeKind::Le => {
+            asm.ucomisd_xmm1_xmm0(); // b vs a -> a <= b iff b >= a
+            if let Some(target) = fused_jump_false {
+                asm.jcc(0x82, target); // jb
+            } else {
+                asm.setcc_al(0x93); // setae
+                asm.movzx_rax_al();
+                asm.push_rax();
+            }
+        }
+        NativeKind::NumEq => {
+            asm.ucomisd_xmm0_xmm1();
+            asm.setcc_al(0x94); // sete al
+            asm.setnp_dl();     // setnp dl (0 if NaN)
+            asm.and_al_dl();    // al = (ZF=1 && PF=0)
+            asm.movzx_rax_al();
+            if let Some(target) = fused_jump_false {
+                asm.test_rax_rax();
+                asm.jz(target);
+            } else {
+                asm.push_rax();
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn emit_leaf_inline(
+    asm: &mut Asm,
+    spec: &LeafSpec,
+    arg_tys: &[ValType],
+    deopt: usize,
+    fused_jump_false: Option<usize>,
+) {
+    // Pop args from hardware stack: arg0 in rdi, arg1 in rsi.
     if spec.argc == 2 {
         asm.pop_rsi();
         asm.pop_rdi();
@@ -797,6 +998,7 @@ fn emit_leaf_inline(
         LeafOperand::Arg(0) => asm.emit(&[0x48, 0x89, 0xF8]), // mov rax, rdi
         LeafOperand::Arg(1) => asm.emit(&[0x48, 0x89, 0xF0]), // mov rax, rsi
         LeafOperand::Const(c) => asm.mov_rax_imm64(c),
+        LeafOperand::FloatConst(bits) => asm.mov_rax_imm64(bits as i64),
         _ => unreachable!(),
     }
     // Load op2 into rcx
@@ -804,9 +1006,15 @@ fn emit_leaf_inline(
         LeafOperand::Arg(0) => asm.emit(&[0x48, 0x89, 0xF9]), // mov rcx, rdi
         LeafOperand::Arg(1) => asm.emit(&[0x48, 0x89, 0xF1]), // mov rcx, rsi
         LeafOperand::Const(c) => asm.mov_rcx_imm64(c),
+        LeafOperand::FloatConst(bits) => asm.mov_rcx_imm64(bits as i64),
         _ => unreachable!(),
     }
-    emit_binary_op(asm, spec.op_kind, deopt, fused_jump_false);
+    let (lhs_ty, rhs_ty) = spec.resolve_operand_types(arg_tys).unwrap();
+    if lhs_ty == ValType::Float || rhs_ty == ValType::Float {
+        emit_f64_binary_op(asm, spec.op_kind, &lhs_ty, &rhs_ty, deopt, fused_jump_false);
+    } else {
+        emit_binary_op(asm, spec.op_kind, deopt, fused_jump_false);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -974,6 +1182,7 @@ fn emit_loop_leaf1_to_rax(
 fn compile_fn(
     module: &Arc<ModuleArtifact>,
     fn_index: usize,
+    param_type: ValType,
     env: &Gc<Env>,
     root_env: &Gc<Env>,
     engine: &dyn EvalEngine,
@@ -1005,7 +1214,11 @@ fn compile_fn(
     // Pass 1: abstract type-stack verification across all reachable PCs.
     let mut entry_stacks: Vec<Option<Vec<ValType>>> = vec![None; n];
     let mut resolved_callees: Vec<Option<CalleeKind>> = vec![None; n];
-    let mut returns_bool: Option<bool> = None;
+    let mut local_types: Vec<Option<ValType>> = vec![None; record.locals];
+    for arg_i in 0..arity {
+        local_types[cap_count + arg_i] = Some(param_type.clone());
+    }
+    let mut return_type: Option<ValType> = None;
     let mut worklist: Vec<usize> = vec![0];
     entry_stacks[0] = Some(Vec::new());
 
@@ -1034,6 +1247,7 @@ fn compile_fn(
             Instruction::Const(idx) => {
                 match module.constants.get(*idx)? {
                     Constant::Integer(_) => st.push(ValType::Int),
+                    Constant::FloatBits(_) => st.push(ValType::Float),
                     Constant::Boolean(_) => st.push(ValType::Bool),
                     _ => return None,
                 }
@@ -1045,7 +1259,8 @@ fn compile_fn(
                 if *i < cap_count || *i >= record.locals {
                     return None;
                 }
-                st.push(ValType::Int);
+                let ty = local_types[*i].clone()?;
+                st.push(ty);
                 if !merge_edge(pc + 1, &st, &mut entry_stacks, &mut worklist) {
                     return None;
                 }
@@ -1054,8 +1269,14 @@ fn compile_fn(
                 if *i < cap_count || *i >= record.locals {
                     return None;
                 }
-                if st.pop()? != ValType::Int {
+                let ty = st.pop()?;
+                if !ty.is_numeric() {
                     return None;
+                }
+                match &local_types[*i] {
+                    None => local_types[*i] = Some(ty),
+                    Some(prev) if prev == &ty => {}
+                    Some(_) => return None,
                 }
                 if !merge_edge(pc + 1, &st, &mut entry_stacks, &mut worklist) {
                     return None;
@@ -1065,8 +1286,14 @@ fn compile_fn(
                 if *i < cap_count || *i >= record.locals {
                     return None;
                 }
-                if st.last()? != &ValType::Int {
+                let ty = st.last()?.clone();
+                if !ty.is_numeric() {
                     return None;
+                }
+                match &local_types[*i] {
+                    None => local_types[*i] = Some(ty),
+                    Some(prev) if prev == &ty => {}
+                    Some(_) => return None,
                 }
                 if !merge_edge(pc + 1, &st, &mut entry_stacks, &mut worklist) {
                     return None;
@@ -1128,18 +1355,22 @@ fn compile_fn(
             Instruction::Call(argc) | Instruction::TailCall(argc) => {
                 let is_tail = matches!(instr, Instruction::TailCall(_));
                 let argc = *argc;
+                let mut arg_tys = Vec::with_capacity(argc);
                 for _ in 0..argc {
-                    if st.pop()? != ValType::Int {
+                    let t = st.pop()?;
+                    if !t.is_numeric() {
                         return None;
                     }
+                    arg_tys.push(t);
                 }
+                arg_tys.reverse();
                 let ValType::Callee(callee) = st.pop()? else {
                     return None;
                 };
                 let res_ty = match callee {
                     CalleeKind::Native(kind) => {
                         if kind == NativeKind::OnePlus {
-                            if argc != 1 {
+                            if argc != 1 || arg_tys[0] != ValType::Int {
                                 return None;
                             }
                             ValType::Int
@@ -1147,8 +1378,15 @@ fn compile_fn(
                             if argc != 2 {
                                 return None;
                             }
+                            let any_float = arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
+                            if kind == NativeKind::Div && !any_float {
+                                // Integer division produces Rational in Zio; only JIT f64 division.
+                                return None;
+                            }
                             if is_cmp_op(kind) {
                                 ValType::Bool
+                            } else if any_float {
+                                ValType::Float
                             } else {
                                 ValType::Int
                             }
@@ -1161,39 +1399,43 @@ fn compile_fn(
                         if argc != spec.argc {
                             return None;
                         }
+                        let (lhs_ty, rhs_ty) = spec.resolve_operand_types(&arg_tys)?;
                         if is_cmp_op(spec.op_kind) {
                             ValType::Bool
+                        } else if lhs_ty == ValType::Float || rhs_ty == ValType::Float {
+                            ValType::Float
                         } else {
                             ValType::Int
                         }
                     }
                     CalleeKind::SelfFn => {
-                        if argc != arity {
+                        if argc != arity || arg_tys.iter().any(|t| *t != param_type) {
                             return None;
                         }
                         if is_tail {
-                            // Tail self-call returns whatever the function returns; no return-type constraint here.
                             if !st.is_empty() {
                                 return None;
                             }
                             continue;
                         }
-                        // Non-tail self-call (e.g. `fib`): require int-returning function.
-                        if returns_bool == Some(true) {
-                            return None;
+                        // Non-tail self-call (e.g. `fib`): require numeric return matching param_type.
+                        if let Some(prev) = &return_type {
+                            if prev != &param_type {
+                                return None;
+                            }
+                        } else {
+                            return_type = Some(param_type.clone());
                         }
-                        returns_bool = Some(false);
-                        ValType::Int
+                        param_type.clone()
                     }
                 };
                 if is_tail {
-                    let rb = res_ty == ValType::Bool;
-                    if let Some(prev) = returns_bool {
-                        if prev != rb {
+                    if let Some(prev) = &return_type {
+                        if prev != &res_ty {
                             return None;
                         }
                     } else {
-                        returns_bool = Some(rb);
+                        return_type = Some(res_ty);
                     }
                 } else {
                     st.push(res_ty);
@@ -1204,24 +1446,22 @@ fn compile_fn(
             }
             Instruction::Return => {
                 let top = st.pop()?;
-                let rb = match top {
-                    ValType::Int => false,
-                    ValType::Bool => true,
-                    ValType::Callee(_) => return None,
-                };
-                if let Some(prev) = returns_bool {
-                    if prev != rb {
+                if matches!(top, ValType::Callee(_)) {
+                    return None;
+                }
+                if let Some(prev) = &return_type {
+                    if prev != &top {
                         return None;
                     }
                 } else {
-                    returns_bool = Some(rb);
+                    return_type = Some(top);
                 }
             }
             _ => return None,
         }
     }
 
-    let returns_bool = returns_bool?;
+    let return_type = return_type?;
 
     // Pass 2: emit x86_64 machine code.
     let mut asm = Asm::new();
@@ -1267,7 +1507,13 @@ fn compile_fn(
     asm.test_r15();
     asm.jnz(wrapper_deopt);
     asm.emit(&[0x49, 0x89, 0x06]); // mov [r14], rax
-    asm.mov_rax_imm64(if returns_bool { 1 } else { 0 });
+    let ok_status = match return_type {
+        ValType::Int => 0,
+        ValType::Bool => 1,
+        ValType::Float => 3,
+        ValType::Callee(_) => unreachable!(),
+    };
+    asm.mov_rax_imm64(ok_status);
     asm.add_rsp_imm8(8);
     asm.pop_r15();
     asm.pop_r14();
@@ -1312,6 +1558,17 @@ fn compile_fn(
         }
     }
 
+    let is_int_binop_at = |call_pc: usize| -> bool {
+        entry_stacks
+            .get(call_pc)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|st| {
+                st.len() >= 2
+                    && st[st.len() - 2] == ValType::Int
+                    && st[st.len() - 1] == ValType::Int
+            })
+    };
+
     let mut pc = 0usize;
     while pc < n {
         asm.bind(pc_labels[pc]);
@@ -1342,7 +1599,7 @@ fn compile_fn(
                 &code[pc + 3],
                 &code[pc + 4],
             ) {
-                if is_cmp_op(*kind) {
+                if is_cmp_op(*kind) && is_int_binop_at(pc + 3) {
                     emit_fn_direct_binop(
                         &mut asm,
                         *kind,
@@ -1374,7 +1631,7 @@ fn compile_fn(
                 parse_simple_op(&code[pc + 2], module),
                 &code[pc + 3],
             ) {
-                if is_arith_op(*kind) {
+                if is_arith_op(*kind) && is_int_binop_at(pc + 3) {
                     let is_tail = matches!(&code[pc + 3], Instruction::TailCall(2));
                     emit_fn_direct_binop(&mut asm, *kind, op_a, op_b, fn_deopt, None);
                     if is_tail {
@@ -1448,6 +1705,7 @@ fn compile_fn(
             Instruction::Const(idx) => {
                 let val = match &module.constants[*idx] {
                     Constant::Integer(v) => *v,
+                    Constant::FloatBits(bits) => *bits as i64,
                     Constant::Boolean(b) => i64::from(*b),
                     _ => unreachable!(),
                 };
@@ -1524,19 +1782,39 @@ fn compile_fn(
                                 asm.push_rax();
                             }
                         } else {
+                            let lhs_ty = &st[st.len() - 2];
+                            let rhs_ty = &st[st.len() - 1];
+                            let use_f64 = *lhs_ty == ValType::Float || *rhs_ty == ValType::Float;
                             asm.pop_rcx();
                             asm.pop_rax();
                             if is_tail {
-                                emit_binary_op(&mut asm, *kind, fn_deopt, None);
+                                if use_f64 {
+                                    emit_f64_binary_op(&mut asm, *kind, lhs_ty, rhs_ty, fn_deopt, None);
+                                } else {
+                                    emit_binary_op(&mut asm, *kind, fn_deopt, None);
+                                }
                                 asm.pop_rax();
                                 asm.mov_rsp_rbp();
                                 asm.pop_rbp();
                                 asm.ret();
                             } else if is_cmp_op(*kind) && fused_jf.is_some() {
                                 let target = fused_jf.unwrap();
-                                emit_binary_op(&mut asm, *kind, fn_deopt, Some(pc_labels[target]));
+                                if use_f64 {
+                                    emit_f64_binary_op(
+                                        &mut asm,
+                                        *kind,
+                                        lhs_ty,
+                                        rhs_ty,
+                                        fn_deopt,
+                                        Some(pc_labels[target]),
+                                    );
+                                } else {
+                                    emit_binary_op(&mut asm, *kind, fn_deopt, Some(pc_labels[target]));
+                                }
                                 pc += 2;
                                 continue;
+                            } else if use_f64 {
+                                emit_f64_binary_op(&mut asm, *kind, lhs_ty, rhs_ty, fn_deopt, None);
                             } else {
                                 emit_binary_op(&mut asm, *kind, fn_deopt, None);
                             }
@@ -1544,19 +1822,21 @@ fn compile_fn(
                     }
                     CalleeKind::Leaf(leaf_id) => {
                         let spec = &ctx.leaves[*leaf_id];
+                        let st = entry_stacks[pc].as_ref().unwrap();
+                        let arg_tys = &st[st.len() - spec.argc..];
                         if is_tail {
-                            emit_leaf_inline(&mut asm, spec, fn_deopt, None);
+                            emit_leaf_inline(&mut asm, spec, arg_tys, fn_deopt, None);
                             asm.pop_rax();
                             asm.mov_rsp_rbp();
                             asm.pop_rbp();
                             asm.ret();
                         } else if is_cmp_op(spec.op_kind) && fused_jf.is_some() {
                             let target = fused_jf.unwrap();
-                            emit_leaf_inline(&mut asm, spec, fn_deopt, Some(pc_labels[target]));
+                            emit_leaf_inline(&mut asm, spec, arg_tys, fn_deopt, Some(pc_labels[target]));
                             pc += 2;
                             continue;
                         } else {
-                            emit_leaf_inline(&mut asm, spec, fn_deopt, None);
+                            emit_leaf_inline(&mut asm, spec, arg_tys, fn_deopt, None);
                         }
                     }
                     CalleeKind::SelfFn => {
@@ -1674,7 +1954,7 @@ fn compile_fn(
     };
 
     // ── Batch Reduce Entrypoint (2-arg int): `(in_ptr, len, init_acc, out_acc, budget, max_depth) -> 0|2` ──
-    let batch_reduce_label = if arity == 2 && !returns_bool {
+    let batch_reduce_label = if arity == 2 && return_type != ValType::Bool {
         let entry_lbl = asm.new_label();
         let loop_lbl = asm.new_label();
         let done_lbl = asm.new_label();
@@ -1745,7 +2025,7 @@ fn compile_fn(
         buf,
         guards: ctx.guards,
         arity,
-        returns_bool,
+        return_type,
         batch_map_offset,
         batch_reduce_offset,
     })
@@ -1758,6 +2038,7 @@ fn compile_loop(
     fn_index: usize,
     loop_start: usize,
     loop_end: usize,
+    observed_locals: &[LocalSlot],
     env: &Gc<Env>,
     root_env: &Gc<Env>,
     engine: &dyn EvalEngine,
@@ -1778,17 +2059,24 @@ fn compile_loop(
         leaves: Vec::new(),
     };
 
-    // Collect referenced local indices inside `[loop_start..=loop_end]`.
+    // Collect referenced local indices and their observed scalar types inside `[loop_start..=loop_end]`.
     let mut local_indices: Vec<usize> = Vec::new();
-    let mut register_local = |idx: usize| -> Option<usize> {
+    let mut local_types: Vec<ValType> = Vec::new();
+    let mut register_local = |idx: usize| -> Option<(usize, ValType)> {
         if let Some(pos) = local_indices.iter().position(|&x| x == idx) {
-            return Some(pos);
+            return Some((pos, local_types[pos].clone()));
         }
         if local_indices.len() >= 16 {
             return None;
         }
+        let ty = match observed_locals.get(idx) {
+            Some(LocalSlot::Inline(BindingCell::Bound(Value::Integer(_)))) => ValType::Int,
+            Some(LocalSlot::Inline(BindingCell::Bound(Value::Float(_)))) => ValType::Float,
+            _ => return None,
+        };
         local_indices.push(idx);
-        Some(local_indices.len() - 1)
+        local_types.push(ty.clone());
+        Some((local_indices.len() - 1, ty))
     };
 
     // Pass 1: verify self-contained pure i64 region `[loop_start..=loop_end]`.
@@ -1836,6 +2124,7 @@ fn compile_loop(
             Instruction::Const(idx) => {
                 match module.constants.get(*idx)? {
                     Constant::Integer(_) => st.push(ValType::Int),
+                    Constant::FloatBits(_) => st.push(ValType::Float),
                     Constant::Boolean(_) => st.push(ValType::Bool),
                     _ => return None,
                 }
@@ -1844,15 +2133,15 @@ fn compile_loop(
                 }
             }
             Instruction::Local(i) => {
-                register_local(*i)?;
-                st.push(ValType::Int);
+                let (_, ty) = register_local(*i)?;
+                st.push(ty);
                 if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
                     return None;
                 }
             }
             Instruction::Bind(i) => {
-                register_local(*i)?;
-                if st.pop()? != ValType::Int {
+                let (_, expected_ty) = register_local(*i)?;
+                if st.pop()? != expected_ty {
                     return None;
                 }
                 if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
@@ -1860,8 +2149,8 @@ fn compile_loop(
                 }
             }
             Instruction::Store(i) | Instruction::SetLocal(i) => {
-                register_local(*i)?;
-                if st.last()? != &ValType::Int {
+                let (_, expected_ty) = register_local(*i)?;
+                if st.last()? != &expected_ty {
                     return None;
                 }
                 if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
@@ -1927,18 +2216,22 @@ fn compile_loop(
             }
             Instruction::Call(argc) => {
                 let argc = *argc;
+                let mut arg_tys = Vec::with_capacity(argc);
                 for _ in 0..argc {
-                    if st.pop()? != ValType::Int {
+                    let t = st.pop()?;
+                    if !t.is_numeric() {
                         return None;
                     }
+                    arg_tys.push(t);
                 }
+                arg_tys.reverse();
                 let ValType::Callee(callee) = st.pop()? else {
                     return None;
                 };
                 let res_ty = match callee {
                     CalleeKind::Native(kind) => {
                         if kind == NativeKind::OnePlus {
-                            if argc != 1 {
+                            if argc != 1 || arg_tys[0] != ValType::Int {
                                 return None;
                             }
                             ValType::Int
@@ -1946,8 +2239,14 @@ fn compile_loop(
                             if argc != 2 {
                                 return None;
                             }
+                            let any_float = arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
+                            if kind == NativeKind::Div && !any_float {
+                                return None;
+                            }
                             if is_cmp_op(kind) {
                                 ValType::Bool
+                            } else if any_float {
+                                ValType::Float
                             } else {
                                 ValType::Int
                             }
@@ -1960,8 +2259,11 @@ fn compile_loop(
                         if argc != spec.argc {
                             return None;
                         }
+                        let (lhs_ty, rhs_ty) = spec.resolve_operand_types(&arg_tys)?;
                         if is_cmp_op(spec.op_kind) {
                             ValType::Bool
+                        } else if lhs_ty == ValType::Float || rhs_ty == ValType::Float {
+                            ValType::Float
                         } else {
                             ValType::Int
                         }
@@ -2076,6 +2378,17 @@ fn compile_loop(
     };
 
     let mut pending_fuel: i32 = 0;
+    let is_int_binop_rel = |call_rel: usize| -> bool {
+        entry_stacks
+            .get(call_rel)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|st| {
+                st.len() >= 2
+                    && st[st.len() - 2] == ValType::Int
+                    && st[st.len() - 1] == ValType::Int
+            })
+    };
+
     let mut rel = 0usize;
     while rel < len {
         if is_jump_target[rel] && pending_fuel > 0 {
@@ -2117,7 +2430,7 @@ fn compile_loop(
                 &code[abs_pc + 3],
                 &code[abs_pc + 4],
             ) {
-                if is_cmp_op(*kind) {
+                if is_cmp_op(*kind) && is_int_binop_rel(rel + 3) {
                     pending_fuel += 5;
                     asm.add_r13_imm32(pending_fuel);
                     pending_fuel = 0;
@@ -2162,7 +2475,11 @@ fn compile_loop(
                 &code[abs_pc + 8],
                 &code[abs_pc + 9],
             ) {
-                if is_arith_op(*op1) && is_arith_op(*op2) {
+                if is_arith_op(*op1)
+                    && is_arith_op(*op2)
+                    && is_int_binop_rel(rel + 3)
+                    && is_int_binop_rel(rel + 7)
+                {
                     emit_loop_direct_binop(
                         &mut asm,
                         *op1,
@@ -2222,7 +2539,19 @@ fn compile_loop(
                 &code[abs_pc + 11],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                if is_arith_op(*op1) && is_arith_op(*op2) && spec.argc == 1 && is_arith_op(spec.op_kind) {
+                let leaf_arg_is_int = entry_stacks[rel + 8]
+                    .as_ref()
+                    .and_then(|s| s.last())
+                    == Some(&ValType::Int);
+                if is_arith_op(*op1)
+                    && is_arith_op(*op2)
+                    && spec.argc == 1
+                    && spec.is_int_const_only()
+                    && leaf_arg_is_int
+                    && is_arith_op(spec.op_kind)
+                    && is_int_binop_rel(rel + 3)
+                    && is_int_binop_rel(rel + 9)
+                {
                     emit_loop_direct_binop(
                         &mut asm,
                         *op1,
@@ -2281,7 +2610,17 @@ fn compile_loop(
                 &code[abs_pc + 8],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                if is_arith_op(*op1) && spec.argc == 1 && is_arith_op(spec.op_kind) {
+                let leaf_arg_is_int = entry_stacks[rel + 6]
+                    .as_ref()
+                    .and_then(|s| s.last())
+                    == Some(&ValType::Int);
+                if is_arith_op(*op1)
+                    && spec.argc == 1
+                    && spec.is_int_const_only()
+                    && leaf_arg_is_int
+                    && is_arith_op(spec.op_kind)
+                    && is_int_binop_rel(rel + 3)
+                {
                     emit_loop_direct_binop(
                         &mut asm,
                         *op1,
@@ -2321,7 +2660,17 @@ fn compile_loop(
                 &code[abs_pc + 5],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                if is_arith_op(*op) && spec.argc == 1 && is_arith_op(spec.op_kind) {
+                let leaf_arg_is_int = entry_stacks[rel + 4]
+                    .as_ref()
+                    .and_then(|s| s.last())
+                    == Some(&ValType::Int);
+                if is_arith_op(*op)
+                    && spec.argc == 1
+                    && spec.is_int_const_only()
+                    && leaf_arg_is_int
+                    && is_arith_op(spec.op_kind)
+                    && is_int_binop_rel(rel + 5)
+                {
                     emit_loop_leaf1_to_rax(&mut asm, spec, b, &map_local, deopt_mid_label);
                     asm.mov_rcx_rax();
                     match a {
@@ -2364,7 +2713,7 @@ fn compile_loop(
                 parse_simple_op(&code[abs_pc + 2], module),
                 &code[abs_pc + 3],
             ) {
-                if is_arith_op(*kind) {
+                if is_arith_op(*kind) && is_int_binop_rel(rel + 3) {
                     emit_loop_direct_binop(
                         &mut asm,
                         *kind,
@@ -2402,7 +2751,11 @@ fn compile_loop(
                 &code[abs_pc + 2],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                if spec.argc == 1 && is_arith_op(spec.op_kind) {
+                let leaf_arg_is_int = entry_stacks[rel + 2]
+                    .as_ref()
+                    .and_then(|s| s.last())
+                    == Some(&ValType::Int);
+                if spec.argc == 1 && spec.is_int_const_only() && leaf_arg_is_int && is_arith_op(spec.op_kind) {
                     emit_loop_leaf1_to_rax(&mut asm, spec, a, &map_local, deopt_mid_label);
                     if rel + 3 < len && !is_jump_target[rel + 3] {
                         if let Instruction::Bind(dst) = &code[abs_pc + 3] {
@@ -2424,6 +2777,7 @@ fn compile_loop(
             Instruction::Const(idx) => {
                 let val = match &module.constants[*idx] {
                     Constant::Integer(v) => *v,
+                    Constant::FloatBits(bits) => *bits as i64,
                     Constant::Boolean(b) => i64::from(*b),
                     _ => unreachable!(),
                 };
@@ -2498,6 +2852,9 @@ fn compile_loop(
                             asm.jo(deopt_mid_label);
                             asm.push_rax();
                         } else {
+                            let lhs_ty = &st[st.len() - 2];
+                            let rhs_ty = &st[st.len() - 1];
+                            let use_f64 = *lhs_ty == ValType::Float || *rhs_ty == ValType::Float;
                             asm.pop_rcx();
                             asm.pop_rax();
                             if is_cmp_op(*kind) && fused_jf.is_some() {
@@ -2505,9 +2862,27 @@ fn compile_loop(
                                 pending_fuel += 2;
                                 asm.add_r13_imm32(pending_fuel);
                                 pending_fuel = 0;
-                                emit_binary_op(&mut asm, *kind, deopt_mid_label, Some(target_label(target)));
+                                if use_f64 {
+                                    emit_f64_binary_op(
+                                        &mut asm,
+                                        *kind,
+                                        lhs_ty,
+                                        rhs_ty,
+                                        deopt_mid_label,
+                                        Some(target_label(target)),
+                                    );
+                                } else {
+                                    emit_binary_op(
+                                        &mut asm,
+                                        *kind,
+                                        deopt_mid_label,
+                                        Some(target_label(target)),
+                                    );
+                                }
                                 rel += 2;
                                 continue;
+                            } else if use_f64 {
+                                emit_f64_binary_op(&mut asm, *kind, lhs_ty, rhs_ty, deopt_mid_label, None);
                             } else {
                                 emit_binary_op(&mut asm, *kind, deopt_mid_label, None);
                             }
@@ -2515,17 +2890,19 @@ fn compile_loop(
                     }
                     CalleeKind::Leaf(leaf_id) => {
                         let spec = &ctx.leaves[*leaf_id];
+                        let st = entry_stacks[rel].as_ref().unwrap();
+                        let arg_tys = &st[st.len() - spec.argc..];
                         if is_cmp_op(spec.op_kind) && fused_jf.is_some() {
                             let target = fused_jf.unwrap();
                             pending_fuel += 6;
                             asm.add_r13_imm32(pending_fuel);
                             pending_fuel = 0;
-                            emit_leaf_inline(&mut asm, spec, deopt_mid_label, Some(target_label(target)));
+                            emit_leaf_inline(&mut asm, spec, arg_tys, deopt_mid_label, Some(target_label(target)));
                             rel += 2;
                             continue;
                         } else {
                             pending_fuel += 4;
-                            emit_leaf_inline(&mut asm, spec, deopt_mid_label, None);
+                            emit_leaf_inline(&mut asm, spec, arg_tys, deopt_mid_label, None);
                         }
                     }
                     CalleeKind::SelfFn => unreachable!(),
@@ -2602,6 +2979,7 @@ fn compile_loop(
         buf,
         guards: ctx.guards,
         local_indices,
+        local_types,
     })
 }
 
@@ -2626,36 +3004,40 @@ pub(crate) fn jit_allowed(engine: &dyn EvalEngine) -> bool {
 fn get_or_compile_fn(
     module: &Arc<ModuleArtifact>,
     fn_index: usize,
+    param_type: ValType,
     env: &Gc<Env>,
     root_env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Option<Arc<CompiledJitFn>> {
+    let is_f64 = param_type == ValType::Float;
     let mut cache = module.jit_cache.borrow_mut();
-    if cache.fns.len() <= fn_index {
-        cache.fns.resize_with(module.functions.len(), || None);
+    let slots = if is_f64 { &mut cache.fns_f64 } else { &mut cache.fns };
+    if slots.len() <= fn_index {
+        slots.resize_with(module.functions.len(), || None);
     }
-    match &cache.fns[fn_index] {
+    match &slots[fn_index] {
         Some(JitFnCacheEntry::Compiled(compiled)) => return Some(Arc::clone(compiled)),
         Some(JitFnCacheEntry::Rejected) => return None,
         None => {}
     }
     drop(cache);
-    let compiled = compile_fn(module, fn_index, env, root_env, engine);
+    let compiled = compile_fn(module, fn_index, param_type, env, root_env, engine);
     let mut cache = module.jit_cache.borrow_mut();
+    let slots = if is_f64 { &mut cache.fns_f64 } else { &mut cache.fns };
     match compiled {
         Some(c) => {
             let arc = Arc::new(c);
-            cache.fns[fn_index] = Some(JitFnCacheEntry::Compiled(Arc::clone(&arc)));
+            slots[fn_index] = Some(JitFnCacheEntry::Compiled(Arc::clone(&arc)));
             Some(arc)
         }
         None => {
-            cache.fns[fn_index] = Some(JitFnCacheEntry::Rejected);
+            slots[fn_index] = Some(JitFnCacheEntry::Rejected);
             None
         }
     }
 }
 
-/// Try to execute a compiled function via native x86_64 JIT on `i64` arguments.
+/// Try to execute a compiled function via native x86_64 JIT on `i64` or `f64` arguments.
 /// Returns `Some(Value)` on success, or `None` to fall back transparently to the VM.
 #[inline(never)]
 pub(crate) fn try_run_fn(
@@ -2668,14 +3050,36 @@ pub(crate) fn try_run_fn(
     }
     let closure = func.compiled.as_ref()?;
     let mut raw_args = [0i64; 4];
-    for (i, v) in args.iter().enumerate() {
-        match v {
-            Value::Integer(n) => raw_args[i] = *n,
-            _ => return None,
+    let param_type = match args.first() {
+        None | Some(Value::Integer(_)) => {
+            for (i, v) in args.iter().enumerate() {
+                match v {
+                    Value::Integer(n) => raw_args[i] = *n,
+                    _ => return None,
+                }
+            }
+            ValType::Int
         }
-    }
+        Some(Value::Float(_)) => {
+            for (i, v) in args.iter().enumerate() {
+                match v {
+                    Value::Float(f) => raw_args[i] = f.to_bits() as i64,
+                    _ => return None,
+                }
+            }
+            ValType::Float
+        }
+        _ => return None,
+    };
     let root_env = engine.env();
-    let compiled = get_or_compile_fn(&closure.module, closure.fn_index, &func.env, root_env, engine)?;
+    let compiled = get_or_compile_fn(
+        &closure.module,
+        closure.fn_index,
+        param_type,
+        &func.env,
+        root_env,
+        engine,
+    )?;
     if compiled.arity != args.len() {
         return None;
     }
@@ -2695,6 +3099,7 @@ pub(crate) fn try_run_fn(
     match status {
         0 => Some(Value::Integer(out_val)),
         1 => Some(Value::Boolean(out_val != 0)),
+        3 => Some(Value::Float(f64::from_bits(out_val as u64))),
         _ => None, // DEOPT -> transparent bytecode VM fallback
     }
 }
@@ -2738,7 +3143,16 @@ pub(crate) fn try_run_loop(
     let compiled = match compiled {
         Some(c) => c,
         None => {
-            let built = compile_loop(module, fn_index, loop_start, loop_end, env, root_env, engine);
+            let built = compile_loop(
+                module,
+                fn_index,
+                loop_start,
+                loop_end,
+                locals,
+                env,
+                root_env,
+                engine,
+            );
             let mut cache = module.jit_cache.borrow_mut();
             match built {
                 Some(c) => {
@@ -2763,10 +3177,18 @@ pub(crate) fn try_run_loop(
         }
     }
     let mut raw_locals = [0i64; 16];
-    for (k, &loc_idx) in compiled.local_indices.iter().enumerate() {
-        match locals.get(loc_idx) {
-            Some(LocalSlot::Inline(BindingCell::Bound(Value::Integer(n)))) => {
+    for (k, (&loc_idx, ty)) in compiled
+        .local_indices
+        .iter()
+        .zip(compiled.local_types.iter())
+        .enumerate()
+    {
+        match (ty, locals.get(loc_idx)) {
+            (ValType::Int, Some(LocalSlot::Inline(BindingCell::Bound(Value::Integer(n))))) => {
                 raw_locals[k] = *n;
+            }
+            (ValType::Float, Some(LocalSlot::Inline(BindingCell::Bound(Value::Float(f))))) => {
+                raw_locals[k] = f.to_bits() as i64;
             }
             _ => return None,
         }
@@ -2786,8 +3208,18 @@ pub(crate) fn try_run_loop(
         let _ = engine.observation().spend_fuel_by(out_fuel);
     }
     // Write back locals on BOTH normal exit (final values) and deopt (exact loop-header checkpoint!).
-    for (k, &loc_idx) in compiled.local_indices.iter().enumerate() {
-        locals[loc_idx] = LocalSlot::Inline(BindingCell::Bound(Value::Integer(raw_locals[k])));
+    for (k, (&loc_idx, ty)) in compiled
+        .local_indices
+        .iter()
+        .zip(compiled.local_types.iter())
+        .enumerate()
+    {
+        let val = match ty {
+            ValType::Int => Value::Integer(raw_locals[k]),
+            ValType::Float => Value::Float(f64::from_bits(raw_locals[k] as u64)),
+            _ => unreachable!(),
+        };
+        locals[loc_idx] = LocalSlot::Inline(BindingCell::Bound(val));
     }
     if status == 0 {
         Some(exit_pc as usize)
@@ -2803,7 +3235,7 @@ pub(crate) fn try_run_loop(
 /// Falls back to `None` (normal Zio bytecode) if `f` is not pure JIT-eligible, any
 /// element is non-`Integer`, or any element overflows `i64`.
 #[inline(never)]
-pub(crate) fn try_run_map_vec_i64(
+pub(crate) fn try_run_map_vec(
     func: &Function,
     coll: &im::Vector<Value>,
     engine: &dyn EvalEngine,
@@ -2811,9 +3243,21 @@ pub(crate) fn try_run_map_vec_i64(
     if !jit_allowed(engine) {
         return None;
     }
+    let param_type = match coll.front() {
+        None | Some(Value::Integer(_)) => ValType::Int,
+        Some(Value::Float(_)) => ValType::Float,
+        _ => return None,
+    };
     let closure = func.compiled.as_ref()?;
     let root_env = engine.env();
-    let compiled = get_or_compile_fn(&closure.module, closure.fn_index, &func.env, root_env, engine)?;
+    let compiled = get_or_compile_fn(
+        &closure.module,
+        closure.fn_index,
+        param_type.clone(),
+        &func.env,
+        root_env,
+        engine,
+    )?;
     if compiled.arity != 1 {
         return None;
     }
@@ -2824,21 +3268,30 @@ pub(crate) fn try_run_map_vec_i64(
     }
     let batch_off = compiled.batch_map_offset?;
     let batch_entry = compiled.buf.as_batch_map_entry(batch_off);
-    let returns_bool = compiled.returns_bool;
+    let return_type = compiled.return_type.clone();
     // Clone RRB-tree structure in O(1) and mutate 64-element leaf slices directly via
     // `leaves_mut()`, avoiding per-element RRB `push_back` tree construction overhead.
-    // On any non-integer element or overflow deopt, `out` is dropped and `coll` is untouched.
+    // On any type mismatch or deopt, `out` is dropped and `coll` is untouched.
     let mut out = coll.clone();
     let mut in_buf = [0i64; 64];
     let mut out_buf = [0i64; 64];
     for leaf in out.leaves_mut() {
         let count = leaf.len();
         debug_assert!(count <= 64);
-        for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
-            let Value::Integer(n) = elem else {
-                return None;
-            };
-            *dst = *n;
+        if param_type == ValType::Int {
+            for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+                let Value::Integer(n) = elem else {
+                    return None;
+                };
+                *dst = *n;
+            }
+        } else {
+            for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+                let Value::Float(f) = elem else {
+                    return None;
+                };
+                *dst = f.to_bits() as i64;
+            }
         }
         let status = unsafe {
             batch_entry(
@@ -2852,24 +3305,33 @@ pub(crate) fn try_run_map_vec_i64(
         if status != 0 {
             return None;
         }
-        if returns_bool {
-            for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
-                *dst = Value::Boolean(v != 0);
+        match return_type {
+            ValType::Bool => {
+                for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
+                    *dst = Value::Boolean(v != 0);
+                }
             }
-        } else {
-            for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
-                *dst = Value::Integer(v);
+            ValType::Int => {
+                for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
+                    *dst = Value::Integer(v);
+                }
             }
+            ValType::Float => {
+                for (dst, &v) in leaf.iter_mut().zip(out_buf[..count].iter()) {
+                    *dst = Value::Float(f64::from_bits(v as u64));
+                }
+            }
+            ValType::Callee(_) => return None,
         }
     }
     Some(out)
 }
 
 /// Pure-JIT vector filter fast path for `filter`:
-/// evaluates a verified pure `i64 -> bool` compiled predicate in 1024-element batch chunks
+/// evaluates a verified pure `i64|f64 -> bool` compiled predicate over 64-element leaves
 /// and returns matching elements as an `im::Vector<Value>`.
 #[inline(never)]
-pub(crate) fn try_run_filter_vec_i64(
+pub(crate) fn try_run_filter_vec(
     func: &Function,
     coll: &im::Vector<Value>,
     engine: &dyn EvalEngine,
@@ -2877,10 +3339,22 @@ pub(crate) fn try_run_filter_vec_i64(
     if !jit_allowed(engine) {
         return None;
     }
+    let param_type = match coll.front() {
+        None | Some(Value::Integer(_)) => ValType::Int,
+        Some(Value::Float(_)) => ValType::Float,
+        _ => return None,
+    };
     let closure = func.compiled.as_ref()?;
     let root_env = engine.env();
-    let compiled = get_or_compile_fn(&closure.module, closure.fn_index, &func.env, root_env, engine)?;
-    if compiled.arity != 1 || !compiled.returns_bool {
+    let compiled = get_or_compile_fn(
+        &closure.module,
+        closure.fn_index,
+        param_type.clone(),
+        &func.env,
+        root_env,
+        engine,
+    )?;
+    if compiled.arity != 1 || compiled.return_type != ValType::Bool {
         return None;
     }
     let batch_off = compiled.batch_map_offset?;
@@ -2896,11 +3370,20 @@ pub(crate) fn try_run_filter_vec_i64(
     for leaf in coll.leaves() {
         let count = leaf.len();
         debug_assert!(count <= 64);
-        for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
-            let Value::Integer(n) = elem else {
-                return None;
-            };
-            *dst = *n;
+        if param_type == ValType::Int {
+            for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+                let Value::Integer(n) = elem else {
+                    return None;
+                };
+                *dst = *n;
+            }
+        } else {
+            for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+                let Value::Float(f) = elem else {
+                    return None;
+                };
+                *dst = f.to_bits() as i64;
+            }
         }
         let status = unsafe {
             batch_entry(
@@ -2914,9 +3397,17 @@ pub(crate) fn try_run_filter_vec_i64(
         if status != 0 {
             return None;
         }
-        for i in 0..count {
-            if out_buf[i] != 0 {
-                out.push_back(Value::Integer(in_buf[i]));
+        if param_type == ValType::Int {
+            for i in 0..count {
+                if out_buf[i] != 0 {
+                    out.push_back(Value::Integer(in_buf[i]));
+                }
+            }
+        } else {
+            for i in 0..count {
+                if out_buf[i] != 0 {
+                    out.push_back(Value::Float(f64::from_bits(in_buf[i] as u64)));
+                }
             }
         }
     }
@@ -2961,9 +3452,15 @@ pub(crate) fn try_run_reduce_vec_i64(
         Value::Function(func) => {
             let closure = func.compiled.as_ref()?;
             let root_env = engine.env();
-            let compiled =
-                get_or_compile_fn(&closure.module, closure.fn_index, &func.env, root_env, engine)?;
-            if compiled.arity != 2 || compiled.returns_bool {
+            let compiled = get_or_compile_fn(
+                &closure.module,
+                closure.fn_index,
+                ValType::Int,
+                &func.env,
+                root_env,
+                engine,
+            )?;
+            if compiled.arity != 2 || compiled.return_type != ValType::Int {
                 return None;
             }
             let batch_off = compiled.batch_reduce_offset?;
@@ -3001,6 +3498,103 @@ pub(crate) fn try_run_reduce_vec_i64(
                 acc = next_acc;
             }
             Some(acc)
+        }
+        _ => None,
+    }
+}
+
+/// Pure-JIT / native fast fold for `(reduce f init vec)` on `f64` vectors:
+/// handles native `+`/`-`/`*`/`/` (with `== 0.0` deopt) and compiled 2-arg pure `f64 -> f64` fns.
+#[inline(never)]
+pub(crate) fn try_run_reduce_vec_f64(
+    cb_val: &Value,
+    init: f64,
+    coll: &im::Vector<Value>,
+    engine: &dyn EvalEngine,
+) -> Option<f64> {
+    if !jit_allowed(engine) {
+        return None;
+    }
+    match cb_val {
+        Value::NativeFunction(nat) => {
+            let kind = nat.kind();
+            if !matches!(
+                kind,
+                NativeKind::Add | NativeKind::Sub | NativeKind::Mul | NativeKind::Div
+            ) {
+                return None;
+            }
+            let mut acc = init;
+            for leaf in coll.leaves() {
+                for elem in leaf {
+                    let Value::Float(x) = elem else {
+                        return None;
+                    };
+                    acc = match kind {
+                        NativeKind::Add => acc + *x,
+                        NativeKind::Sub => acc - *x,
+                        NativeKind::Mul => acc * *x,
+                        NativeKind::Div => {
+                            if *x == 0.0 {
+                                return None;
+                            }
+                            acc / *x
+                        }
+                        _ => unreachable!(),
+                    };
+                }
+            }
+            Some(acc)
+        }
+        Value::Function(func) => {
+            let closure = func.compiled.as_ref()?;
+            let root_env = engine.env();
+            let compiled = get_or_compile_fn(
+                &closure.module,
+                closure.fn_index,
+                ValType::Float,
+                &func.env,
+                root_env,
+                engine,
+            )?;
+            if compiled.arity != 2 || compiled.return_type != ValType::Float {
+                return None;
+            }
+            let batch_off = compiled.batch_reduce_offset?;
+            for g in &compiled.guards {
+                if !g.verify(&closure.module, &func.env, root_env) {
+                    return None;
+                }
+            }
+            let batch_entry = compiled.buf.as_batch_reduce_entry(batch_off);
+            let mut in_buf = [0i64; 64];
+            let mut acc_bits = init.to_bits() as i64;
+            for leaf in coll.leaves() {
+                let count = leaf.len();
+                debug_assert!(count <= 64);
+                for (dst, elem) in in_buf[..count].iter_mut().zip(leaf.iter()) {
+                    let Value::Float(x) = elem else {
+                        return None;
+                    };
+                    *dst = x.to_bits() as i64;
+                }
+                let mut next_acc_bits = 0i64;
+                let status = unsafe {
+                    batch_entry(
+                        in_buf.as_ptr(),
+                        count,
+                        acc_bits,
+                        &mut next_acc_bits,
+                        DEFAULT_JIT_BUDGET,
+                        1024,
+                    )
+                };
+                if status != 0 {
+                    return None;
+                }
+                acc_bits = next_acc_bits;
+            }
+            Some(f64::from_bits(acc_bits as u64))
         }
         _ => None,
     }
@@ -3163,5 +3757,90 @@ mod tests {
         // Overflow inside reduce must deopt cleanly to exact integer overflow error.
         let err = eval_zio_err("(reduce #'+ 9223372036854775807 [1])");
         assert!(err.contains("integer overflow"), "got: {err}");
+    }
+
+    #[test]
+    fn jit_f64_fn_and_mixed_loop_and_div0_nan() {
+        // Pure f64 function + mixed i64/f64 OSR loop (harmonic sum)
+        let res = eval_zio(
+            "(do
+               (defun poly (x) (+ (* x 2.5) (- 1.0 (/ x 2.0))))
+               (def a (poly 4.0))
+               (def s (loop [i 1 acc 0.0]
+                        (if (<= i 1000)
+                          (recur (+ i 1) (+ acc (/ 1.0 i)))
+                          acc)))
+               (+ a s))",
+        );
+        let Value::Float(v) = res else {
+            panic!("expected Float, got {res:?}");
+        };
+        let expected_h: f64 = (1..=1000).map(|i| 1.0 / (i as f64)).sum();
+        let expected = (4.0 * 2.5 + (1.0 - 4.0 / 2.0)) + expected_h;
+        assert!((v - expected).abs() < 1e-12, "got {v}, expected {expected}");
+
+        // Binary float / 0.0 must deopt and raise division-by-zero error
+        let err = eval_zio_err("(do (defun fdiv (a b) (/ a b)) (fdiv 1.0 0.0))");
+        assert!(
+            err.to_lowercase().contains("zero") || err.to_lowercase().contains("div"),
+            "unexpected div-by-zero error: {err}"
+        );
+        let err_neg = eval_zio_err("(do (defun fdiv2 (a b) (/ a b)) (fdiv2 1.0 -0.0))");
+        assert!(
+            err_neg.to_lowercase().contains("zero") || err_neg.to_lowercase().contains("div"),
+            "unexpected -0.0 div error: {err_neg}"
+        );
+
+        // IEEE-754 NaN comparisons must all return false
+        let nan_res = eval_zio(
+            "(do
+               (defun cmp-lt (a b) (< a b))
+               (defun cmp-le (a b) (<= a b))
+               (defun cmp-gt (a b) (> a b))
+               (defun cmp-ge (a b) (>= a b))
+               (defun cmp-eq (a b) (= a b))
+               (def nan #f(nan))
+               [(cmp-lt nan 1.0) (cmp-le nan 1.0) (cmp-gt nan 1.0) (cmp-ge nan 1.0) (cmp-eq nan nan)])",
+        );
+        assert_eq!(
+            nan_res,
+            Value::Vector(std::sync::Arc::new(im::vector![
+                Value::Boolean(false),
+                Value::Boolean(false),
+                Value::Boolean(false),
+                Value::Boolean(false),
+                Value::Boolean(false),
+            ]))
+        );
+    }
+
+    #[test]
+    fn jit_f64_mapv_filter_reduce() {
+        let res = eval_zio(
+            "(do
+               (def v (mapv #'(fn (i) (+ (* i 1.0) 0.5)) (into [] (range 200))))
+               (defun scale (x) (+ (* x 2.0) 1.0))
+               (defun big? (x) (> x 100.0))
+               (defun sum2 (a b) (+ a b))
+               (def mv (mapv #'scale v))
+               (def fv (filter #'big? mv))
+               (def r1 (reduce #'+ 0.0 fv))
+               (def r2 (reduce #'sum2 0.0 fv))
+               [(= r1 r2) (count fv) r1])",
+        );
+        let Value::Vector(items) = res else {
+            panic!("expected Vector, got {res:?}");
+        };
+        assert_eq!(items[0], Value::Boolean(true));
+        let expected_vals: Vec<f64> = (0..200)
+            .map(|i| ((i as f64) + 0.5) * 2.0 + 1.0)
+            .filter(|&x| x > 100.0)
+            .collect();
+        assert_eq!(items[1], Value::Integer(expected_vals.len() as i64));
+        let Value::Float(r1) = items[2] else {
+            panic!("expected Float");
+        };
+        let expected_sum: f64 = expected_vals.iter().sum();
+        assert!((r1 - expected_sum).abs() < 1e-9, "got {r1}, expected {expected_sum}");
     }
 }

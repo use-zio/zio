@@ -50,6 +50,7 @@ pub(super) fn dispatch_call_primitive<'a>(
                     | NativeKind::Add
                     | NativeKind::Sub
                     | NativeKind::Mul
+                    | NativeKind::Div
                     | NativeKind::Lt
                     | NativeKind::Le
                     | NativeKind::Gt
@@ -734,6 +735,7 @@ pub(super) fn exec_call<'a>(
                         NativeKind::Add
                         | NativeKind::Sub
                         | NativeKind::Mul
+                        | NativeKind::Div
                         | NativeKind::Lt
                         | NativeKind::Le
                         | NativeKind::Gt
@@ -963,7 +965,7 @@ pub(super) fn exec_call<'a>(
                             (&state.stack[start], &state.stack[start + 1])
                         {
                             if let Some(mapped) =
-                                crate::vm::jit::try_run_map_vec_i64(cb, vec, engine)
+                                crate::vm::jit::try_run_map_vec(cb, vec, engine)
                             {
                                 let result = if target.name.as_deref() == Some("mapv") {
                                     Value::Vector(Arc::new(mapped))
@@ -985,7 +987,7 @@ pub(super) fn exec_call<'a>(
                             (&state.stack[start], &state.stack[start + 1])
                         {
                             if let Some(filtered) =
-                                crate::vm::jit::try_run_filter_vec_i64(cb, vec, engine)
+                                crate::vm::jit::try_run_filter_vec(cb, vec, engine)
                             {
                                 let result = Value::Vector(Arc::new(filtered));
                                 state.stack.truncate(start - 1);
@@ -997,22 +999,38 @@ pub(super) fn exec_call<'a>(
                             }
                         }
                     } else if arg_count == 3 && target.name.as_deref() == Some("reduce") {
-                        if let (cb_val, Value::Integer(init), Value::Vector(vec)) = (
+                        match (
                             &state.stack[start],
                             &state.stack[start + 1],
                             &state.stack[start + 2],
                         ) {
-                            if let Some(acc) =
-                                crate::vm::jit::try_run_reduce_vec_i64(cb_val, *init, vec, engine)
-                            {
-                                let result = Value::Integer(acc);
-                                state.stack.truncate(start - 1);
-                                if tail {
-                                    return Ok(Outcome::Return(result));
+                            (cb_val, Value::Integer(init), Value::Vector(vec)) => {
+                                if let Some(acc) =
+                                    crate::vm::jit::try_run_reduce_vec_i64(cb_val, *init, vec, engine)
+                                {
+                                    let result = Value::Integer(acc);
+                                    state.stack.truncate(start - 1);
+                                    if tail {
+                                        return Ok(Outcome::Return(result));
+                                    }
+                                    state.stack.push(result);
+                                    return Ok(Outcome::Continue);
                                 }
-                                state.stack.push(result);
-                                return Ok(Outcome::Continue);
                             }
+                            (cb_val, Value::Float(init), Value::Vector(vec)) => {
+                                if let Some(acc) =
+                                    crate::vm::jit::try_run_reduce_vec_f64(cb_val, *init, vec, engine)
+                                {
+                                    let result = Value::Float(acc);
+                                    state.stack.truncate(start - 1);
+                                    if tail {
+                                        return Ok(Outcome::Return(result));
+                                    }
+                                    state.stack.push(result);
+                                    return Ok(Outcome::Continue);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
