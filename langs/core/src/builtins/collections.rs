@@ -1981,9 +1981,17 @@ pub fn register(env: &Gc<Env>) {
     );
     // `sort` is pure Zio in assets/std/hof.zio (Cut 33); `%default-lt` is its
     // pure value comparator for ADR-069 default ordering (zero callbacks).
+    static DEFAULT_LT_META: NativeMetadata = NativeMetadata {
+        params: &["a", "b"],
+        rest: None,
+        doc: "(%default-lt a b) — stdlib internal: ADR-069 default total-order comparator for pure-Zio sort (numbers, strings, or keywords).",
+        category: "compiler-internal",
+    };
     env.set_fn(
         "%default-lt".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("%default-lt", default_lt_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("%default-lt", default_lt_fn).with_metadata(&DEFAULT_LT_META),
+        )),
     );
     env.set_fn(
         "%arg-ref".into(),

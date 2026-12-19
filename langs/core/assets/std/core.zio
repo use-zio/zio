@@ -176,7 +176,32 @@
 
 ;; (multiple-value-bind (vars...) form body...) — bind multiple return values.
 (defmacro multiple-value-bind [& forms]
-  (cons '%mv-bind forms))
+  (if (< (count forms) 2)
+    (error "multiple-value-bind requires binding names and a value form")
+    (let ((names (first forms))
+          (val-form (first (rest forms)))
+          (body (rest (rest forms))))
+      (if (not (list? names))
+        (error "multiple-value-bind requires a list of binding names")
+        (let ((nv (into [] names)))
+          (let ((k (count nv)))
+            (loop ((i 0))
+              (if (= i k)
+                nil
+                (if (symbol? (get nv i))
+                  (recur (+ i 1))
+                  (error "multiple-value-bind binding names must be symbols"))))
+            (let ((mv-sym (gensym "mv-")))
+              (let ((bindings
+                     (loop ((i 0) (acc []))
+                       (if (= i k)
+                         (apply (function list) acc)
+                         (recur (+ i 1)
+                           (vector-conj acc (list (get nv i) (list 'nth mv-sym i))))))))
+                (list '%mv-call
+                  (list 'fn (list '&rest mv-sym)
+                    (cons 'let (cons bindings (if (nil? body) (list nil) body))))
+                  val-form)))))))))
 
 ;; (multiple-value-list form) — collect all return values of form into a list.
 (defmacro multiple-value-list [& forms]
@@ -226,7 +251,11 @@
 
 ;; (defparameter name init) — define or reset a dynamic parameter.
 (defmacro defparameter [& forms]
-  (cons '%defparameter forms))
+  (if (= (count forms) 2)
+    (if (symbol? (first forms))
+      (list 'def (first forms) (first (rest forms)))
+      (error "defparameter requires a symbol"))
+    (error "defparameter requires two arguments")))
 
 ;; (defconstant name value) — define a constant value.
 (defmacro defconstant [& forms]

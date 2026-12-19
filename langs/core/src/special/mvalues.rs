@@ -20,6 +20,7 @@ use crate::sexp::Sexp;
 use crate::special::TailResult;
 use crate::value::Value;
 
+#[allow(dead_code)]
 fn names_from(arg: &Sexp, form: &str) -> Result<Vec<String>, EvalError> {
     match arg {
         Sexp::List(list, _) => {
@@ -68,6 +69,7 @@ pub fn do_values(
     Ok(TailResult::Value(primary))
 }
 
+#[allow(dead_code)]
 fn value_of(taken: &Option<Arc<Vector<Value>>>, index: usize, primary: &Value) -> Value {
     match taken {
         Some(values) => values.get(index).cloned().unwrap_or(Value::Nil),
@@ -84,6 +86,7 @@ fn value_of(taken: &Option<Arc<Vector<Value>>>, index: usize, primary: &Value) -
 /// `(multiple-value-bind (a b …) value-form body…)` — binds name i to
 /// value i (missing values nil, extras discarded; a plain single value
 /// binds name 0 with the rest nil).
+#[allow(dead_code)]
 pub fn do_multiple_value_bind(
     args: &[Sexp],
     env: &Gc<crate::env::Env>,

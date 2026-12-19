@@ -1785,7 +1785,7 @@
         (if (= op "def")
           (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
-    ((or (= op "%defvar") (= op "%defparameter") (= op "%defconstant"))
+    ((or (= op "%defvar") (= op "%defconstant"))
       ;; defvar keeps an existing binding without evaluating its init;
       ;; defparameter always rebinds; defconstant runs its initializer
       ;; even when already bound and compares the COMPUTED value — equal
@@ -1903,14 +1903,6 @@
       ;; zi-e-finish-many (:values action) — (values x) takes the fast
       ;; path, zero values deliver an empty register.
       (zi-e-many s args {:op :values}))
-    ((= op "%mv-bind")
-      (zi-e-check s (>= (count args) 2) "multiple-value-bind requires names and a value form")
-      (let ((names-data (syntax->data (get args 0))))
-        (zi-e-check s (or (list? names-data) (nil? names-data)) "multiple-value-bind requires a list of binding names")
-        (put s :mv-pending nil)
-        (zi-e-node (zi-e-push s (put (put (zi-e-frame s :mv-bind)
-            :names (into [] (map #'str names-data))) :body (zi-e-tail args 2)))
-          (get args 1) (get s :env) false)))
     ((= op "%mv-call")
       (zi-e-check s (>= (count args) 1) "multiple-value-call requires a function form")
       (put s :mv-pending nil)

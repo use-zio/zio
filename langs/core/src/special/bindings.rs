@@ -497,6 +497,7 @@ pub fn do_defvar(
 }
 
 /// `(defparameter name value)` — always evaluates and (re)binds.
+#[allow(dead_code)]
 pub fn do_defparameter(
     args: &[Sexp],
     doc: &FormDoc,
