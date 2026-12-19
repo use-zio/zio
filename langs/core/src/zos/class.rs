@@ -1209,10 +1209,49 @@ pub fn readonly_slot_error(slot: &str, class: &str) -> EvalError {
 /// 3. nil（绑定值为 `Value::Nil`）→ 返回 `Ok(Value::Nil)`
 /// 4. 只读 → 读正常（违约写由 `set-slot!` 报类型化错误，ADR-089）
 /// 5. 被拒 → Tier1 载体未达（无槽级授权策略）
+#[inline]
+pub fn is_up_to_date(instance: &crate::value::ZosInstance) -> bool {
+    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
+        return true;
+    }
+    let Some(version) = instance.header.class.version.as_ref() else {
+        return true;
+    };
+    if instance.migrated.borrow().is_some() {
+        return false;
+    }
+    let current = version.identity.current();
+    match current.version.as_ref() {
+        Some(cv) => cv.number <= version.number,
+        None => true,
+    }
+}
+
 pub fn read_instance_slot(
     instance: &crate::value::ZosInstance,
     slot_name: &str,
 ) -> Result<Value, EvalError> {
+    // Fast path: unmigrated instance reading a direct `:scope :instance` slot
+    // on its own class — zero Vec<ClassRef> allocation and zero SlotDefinition clone.
+    if instance.migrated.borrow().is_none() {
+        if let Some(slot_def) = instance
+            .header
+            .class
+            .slots
+            .iter()
+            .find(|slot| slot.name == slot_name)
+        {
+            if slot_def.scope == SlotScope::Instance {
+                return match instance.slots.borrow().get(slot_name).cloned() {
+                    Some(val) => Ok(val),
+                    None => Err(EvalError::uninitialized_binding(
+                        slot_name,
+                        slot_def.definition_site,
+                    )),
+                };
+            }
+        }
+    }
     let class = instance_view_class(instance);
     let Some((slot_def, owner)) = find_effective_slot(&class, slot_name) else {
         return Err(EvalError::custom(format!("slot not found: {slot_name}")));
@@ -2259,23 +2298,33 @@ pub fn ensure_migrated(
     let Some(version) = instance.header.class.version.as_ref() else {
         return Ok(());
     };
-    let identity = version.identity.clone();
-    let current = identity.current();
+    let current = version.identity.current();
     let Some(current_version) = current.version.as_ref() else {
         return Ok(());
     };
+    // Fast path: check revision numbers BEFORE cloning the slot HashMap or querying TLS pins.
+    let start = match &*instance.migrated.borrow() {
+        Some(view) => view.number,
+        None => {
+            if current_version.number <= version.number {
+                return Ok(());
+            }
+            version.number
+        }
+    };
+    let identity = version.identity.clone();
     let pinned = pinned_version(&identity);
     let target = match pinned {
         Some(pinned) => pinned.min(current_version.number),
         None => current_version.number,
     };
-    let (start, mut slots) = match &*instance.migrated.borrow() {
-        Some(view) => (view.number, view.slots.clone()),
-        None => (version.number, instance.slots.borrow().clone()),
-    };
     if target <= start {
         return Ok(());
     }
+    let mut slots = match &*instance.migrated.borrow() {
+        Some(view) => view.slots.clone(),
+        None => instance.slots.borrow().clone(),
+    };
     for revision in revision_chain(&current, start, target) {
         slots = apply_plan(&revision, &slots, engine)?;
     }

@@ -466,31 +466,40 @@ pub(super) fn dispatch_value<'a>(
                 .as_ref()
                 .map(|c| (Arc::clone(c), f.env.clone()))
                 .expect("compiled checked by the match guard");
-            let next_module = closure.module.clone();
-            let target = next_module
+            let same_module = Arc::ptr_eq(&state.module, &closure.module);
+            let target = closure
+                .module
                 .functions
                 .get(closure.fn_index)
                 .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-            let next_source = next_module
-                .source
-                .as_ref()
-                .map(|source| source.bind(&next_module.name, engine))
-                .transpose()?;
+            let next_source = if same_module {
+                state.source_id
+            } else {
+                closure
+                    .module
+                    .source
+                    .as_ref()
+                    .map(|source| source.bind(&closure.module.name, engine))
+                    .transpose()?
+            };
             let arg_count = args.len();
-            report_compiled_call(
-                engine,
-                target.name.as_deref(),
-                tail,
-                &args,
-                &state.module.name,
-                record
-                    .debug
-                    .get(state.fault_pc)
-                    .copied()
-                    .flatten()
-                    .unwrap_or((0, 0)),
-                state.calls.len(),
-            );
+            let obs = engine.observation();
+            if obs.is_active() || obs.teaching_active() {
+                report_compiled_call(
+                    engine,
+                    target.name.as_deref(),
+                    tail,
+                    &args,
+                    &state.module.name,
+                    record
+                        .debug
+                        .get(state.fault_pc)
+                        .copied()
+                        .flatten()
+                        .unwrap_or((0, 0)),
+                    state.calls.len(),
+                );
+            }
             if tail && !tail_discards_dynamic_scope(state) {
                 bind_locals_iter(
                     target,
@@ -513,14 +522,14 @@ pub(super) fn dispatch_value<'a>(
                     state.env = callee_env.clone();
                 }
                 state.pc = 0;
-                let switched = if Arc::ptr_eq(&state.module, &next_module) {
+                let switched = if same_module {
                     None
                 } else {
-                    Some(next_module)
+                    Some(Arc::clone(&closure.module))
                 };
                 return Ok(Outcome::Tail { module: switched });
             }
-            let mut next_locals = Vec::new();
+            let mut next_locals = state.locals_pool.pop().unwrap_or_default();
             bind_locals_iter(
                 target,
                 &closure.captures,
@@ -533,7 +542,9 @@ pub(super) fn dispatch_value<'a>(
             // `[:call]` — consumes the staged prompt view here, exactly
             // once, at the generic frame bind (shared with the direct
             // fast path below).
-            consume_staged_state_locals(state, target, &mut next_locals)?;
+            if !target.state_locals.is_empty() {
+                consume_staged_state_locals(state, target, &mut next_locals)?;
+            }
             let depth_guard = match engine.observation().enter_depth() {
                 Ok(guard) => guard,
                 Err(()) => {
@@ -551,11 +562,12 @@ pub(super) fn dispatch_value<'a>(
                     classes,
                 });
             }
+            let same_env = crate::gc::ptr_eq(&state.env, &callee_env);
             return Ok(Outcome::Call {
-                module: Some(next_module),
+                module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
                 fn_index: closure.fn_index,
                 locals: next_locals,
-                env: Some(callee_env),
+                env: if same_env { None } else { Some(callee_env) },
                 source_id: next_source,
                 depth: depth_guard,
                 decline_token: None,
@@ -778,6 +790,22 @@ pub(super) fn exec_call<'a>(
                                 Some(val) => val,
                                 // Pure numeric leaf: never re-enters Zio or captures continuations.
                                 None => nf.call(args, engine)?,
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::SlotValue => {
+                            crate::mvalues::clear();
+                            let result = match crate::builtins::zos_access::try_fast_slot_value(&state.stack[start..]) {
+                                Some(res) => res?,
+                                None => {
+                                    let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
+                                    nf.call(&state.stack[start..], engine)?
+                                }
                             };
                             state.stack.truncate(start - 1);
                             if tail {

@@ -171,6 +171,28 @@ fn is_kernel_private_object(value: &Value) -> bool {
         || crate::builtins::protocols::is_protocol_object(value)
 }
 
+/// Fast zero-barrier slot read when the instance is already at its class's
+/// current revision (no migration `:initform` can run). Returns `None` if
+/// migration or slow-path error handling is needed.
+#[inline]
+pub(crate) fn try_fast_slot_value(args: &[Value]) -> Option<Result<Value, EvalError>> {
+    if args.len() != 2 {
+        return None;
+    }
+    let Value::Object(instance) = &args[0] else {
+        return None;
+    };
+    let slot_name = match &args[1] {
+        Value::Keyword(k) | Value::Symbol(k) => k.as_str(),
+        _ => return None,
+    };
+    let inst = instance.as_any().downcast_ref::<crate::value::ZosInstance>()?;
+    if !crate::zos::class::is_up_to_date(inst) || is_kernel_private_object(&args[0]) {
+        return None;
+    }
+    Some(crate::zos::class::read_instance_slot(inst, slot_name))
+}
+
 /// (slot-value instance slot-name) → value
 pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {

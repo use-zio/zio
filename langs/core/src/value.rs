@@ -97,6 +97,8 @@ pub(crate) enum NativeKind {
     Ge,
     NumEq,
     OnePlus,
+    /// ZOS `(slot-value instance slot)` with zero-barrier up-to-date fast path.
+    SlotValue,
 }
 
 impl NativeKind {
@@ -116,6 +118,7 @@ impl NativeKind {
             ("numeric", ">=") => Self::Ge,
             ("numeric", "=") => Self::NumEq,
             ("numeric", "1+") => Self::OnePlus,
+            ("zos-access", "slot-value") => Self::SlotValue,
             ("numeric" | "predicates" | "strings" | "types" | "buffer" | "symbols", _) => {
                 Self::Pure
             }

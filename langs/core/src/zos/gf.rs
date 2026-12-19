@@ -64,6 +64,11 @@ pub struct GenericFunction {
     /// cache can never decide a result (zos-spec: 缓存命中与否不得
     /// 决定结果).
     dispatch_cache: std::cell::RefCell<HashMap<u64, Vec<CacheEntry>>>,
+    /// 1-entry monomorphic fast cache keyed by exact `Gc<Class>` identity +
+    /// `(layer_set, epoch)`. Avoids hashing and string CPL comparison on hot
+    /// monomorphic single/multi-dispatch call sites; misses fall through to
+    /// `dispatch_cache`.
+    mono_cache: std::cell::RefCell<Option<MonoCacheEntry>>,
     /// ADR-089: the monotonic dispatch invalidation epoch
     /// (`gf_dispatch_epoch`). Every base or layer method registration
     /// bumps it and the fast-path key consumes it, so a stale plan can
@@ -80,6 +85,14 @@ pub struct GenericFunction {
 /// layer-set id, epoch, and the per-argument (class name, CPL contents)
 /// snapshot. Never by object identity — builtin classes are minted per
 /// lookup, so a pointer comparison would never hit.
+#[derive(Debug, Clone)]
+struct MonoCacheEntry {
+    layer_set: u32,
+    epoch: u64,
+    classes: Vec<ClassRef>,
+    plan: Rc<DispatchResult>,
+}
+
 #[derive(Debug, Clone)]
 struct CacheEntry {
     layer_set: u32,
@@ -142,6 +155,10 @@ unsafe impl Trace for GenericFunction {
                 entry.trace(visit);
             }
         }
+        if let Some(mono) = self.mono_cache.borrow().as_ref() {
+            mono.classes.trace(visit);
+            trace_plan(&mono.plan, visit);
+        }
     }
 }
 
@@ -172,6 +189,7 @@ impl GenericFunction {
             layer_methods: std::cell::RefCell::new(HashMap::new()),
             lambda_list,
             dispatch_cache: std::cell::RefCell::new(HashMap::new()),
+            mono_cache: std::cell::RefCell::new(None),
             epoch: Cell::new(0),
             doc: std::cell::RefCell::new(None),
         }
@@ -214,6 +232,7 @@ impl GenericFunction {
     fn invalidate(&self) {
         self.epoch.set(self.epoch.get() + 1);
         self.dispatch_cache.borrow_mut().clear();
+        *self.mono_cache.borrow_mut() = None;
     }
 
     /// Snapshot of the registered methods, in definition order.
@@ -452,6 +471,25 @@ impl GenericFunction {
     ) -> Result<Rc<DispatchResult>, EvalError> {
         let layer_set = layers.map_or(0, |layers| layers.id);
         let epoch = self.epoch.get();
+
+        // Monomorphic fast path: 3 integer/pointer comparisons, zero hashing.
+        {
+            let mono = self.mono_cache.borrow();
+            if let Some(entry) = mono.as_ref() {
+                if entry.layer_set == layer_set
+                    && entry.epoch == epoch
+                    && entry.classes.len() == arg_classes.len()
+                    && entry
+                        .classes
+                        .iter()
+                        .zip(arg_classes.iter())
+                        .all(|(a, b)| crate::gc::ptr_eq(a, b))
+                {
+                    return Ok(Rc::clone(&entry.plan));
+                }
+            }
+        }
+
         let hash = Self::dispatch_hash(arg_classes, layer_set, epoch);
 
         // Separate lookup from insert to avoid a borrow conflict. A
@@ -463,7 +501,15 @@ impl GenericFunction {
             if let Some(entries) = cache.get(&hash) {
                 for entry in entries {
                     if entry.matches(layer_set, epoch, arg_classes) {
-                        return Ok(Rc::clone(&entry.plan));
+                        let plan = Rc::clone(&entry.plan);
+                        drop(cache);
+                        *self.mono_cache.borrow_mut() = Some(MonoCacheEntry {
+                            layer_set,
+                            epoch,
+                            classes: arg_classes.to_vec(),
+                            plan: Rc::clone(&plan),
+                        });
+                        return Ok(plan);
                     }
                 }
             }
@@ -481,6 +527,12 @@ impl GenericFunction {
                 snapshot: CacheEntry::snapshot(arg_classes),
                 plan: Rc::clone(&result),
             });
+        *self.mono_cache.borrow_mut() = Some(MonoCacheEntry {
+            layer_set,
+            epoch,
+            classes: arg_classes.to_vec(),
+            plan: Rc::clone(&result),
+        });
         Ok(result)
     }
 
