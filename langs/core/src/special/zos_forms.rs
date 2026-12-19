@@ -785,6 +785,7 @@ pub fn do_defmethod(
 /// (call-next-method) → value
 /// Calls the next method in the method combination chain.
 /// Must be called from within a method body bound to a GF dispatch.
+#[allow(dead_code)]
 pub fn do_call_next_method(
     _args: &[Sexp],
     env: &Gc<Env>,

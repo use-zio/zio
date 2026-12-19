@@ -95,17 +95,84 @@
                   (list 'let (list (get pairs i)) acc)))))
           (error "let* bindings must be a list or vector"))))))
 
+;; ── Quasiquote Macro Expander (Cut 36: Batch A) ──────────────
+;; Pure-Zio macro expansion of quasiquote/unquote/unquote-splicing.
+;; Walks lists via car/cdr so dotted tails like `(a . ,(list 1 2))
+;; (which normalize to (a unquote (list 1 2)) as a datum) expand cleanly
+;; into (cons 'a (list 1 2)), and literal namespace keywords stay inside
+;; (quote ::k) so quote resolves them in the caller's defining scope.
+(%defun core--qq-tagged? (form sym)
+  (and (list? form)
+       (not (nil? form))
+       (= (count form) 2)
+       (= (first form) sym)))
+
+(%defun core--qq-splice (x)
+  (if (list? x)
+    x
+    (if (vector? x)
+      (apply (function list) x)
+      (error (str "unquote-splicing requires a sequential value, got " (type x))))))
+
+(%defun core--qq-vec (v depth)
+  (let ((n (count v)))
+    (if (= n 0)
+      []
+      (loop ((i (- n 1)) (acc (list 'quote nil)))
+        (if (< i 0)
+          (list 'into [] acc)
+          (let ((item (get v i)))
+            (if (and (= depth 1) (core--qq-tagged? item 'unquote-splicing))
+              (recur (- i 1) (list 'append (list 'core--qq-splice (first (rest item))) acc))
+              (recur (- i 1) (list 'cons (core--qq item depth) acc)))))))))
+
+(%defun core--qq-map (m depth)
+  (let ((ks (keys m)))
+    (let ((n (count ks)))
+      (loop ((i 0) (args []))
+        (if (= i n)
+          (cons 'hash-map (apply (function list) args))
+          (let ((k (get ks i)))
+            (recur (+ i 1)
+              (vector-conj (vector-conj args (core--qq k depth))
+                (core--qq (get m k) depth)))))))))
+
+(%defun core--qq (form depth)
+  (if (core--qq-tagged? form 'unquote)
+    (if (= depth 1)
+      (first (rest form))
+      (list 'list (list 'quote 'unquote) (core--qq (first (rest form)) (- depth 1))))
+    (if (core--qq-tagged? form 'unquote-splicing)
+      (if (= depth 1)
+        (error "unquote-splicing (,@) outside of a list or vector template")
+        (list 'list (list 'quote 'unquote-splicing) (core--qq (first (rest form)) (- depth 1))))
+      (if (core--qq-tagged? form 'quasiquote)
+        (list 'list (list 'quote 'quasiquote) (core--qq (first (rest form)) (+ depth 1)))
+        (if (= (type form) :list)
+          (let ((h (car form))
+                (t (cdr form)))
+            (if (and (= depth 1) (core--qq-tagged? h 'unquote-splicing))
+              (list 'append (list 'core--qq-splice (first (rest h))) (core--qq t depth))
+              (list 'cons (core--qq h depth) (core--qq t depth))))
+          (if (vector? form)
+            (core--qq-vec form depth)
+            (if (map? form)
+              (core--qq-map form depth)
+              (list 'quote form))))))))
+
 ;; (quasiquote template) — template quotation with unquote / unquote-splicing.
 (defmacro quasiquote [& forms]
-  (cons '%quasiquote forms))
+  (if (= (count forms) 1)
+    (core--qq (first forms) 1)
+    (error "quasiquote requires one argument")))
 
 ;; (unquote expr) — template escape; invalid outside quasiquote.
 (defmacro unquote [& forms]
-  (cons '%unquote forms))
+  (error "unquote (, / ~) used outside quasiquote (`)"))
 
 ;; (unquote-splicing expr) — template splice; invalid outside quasiquote.
 (defmacro unquote-splicing [& forms]
-  (cons '%unquote-splicing forms))
+  (error "unquote-splicing (,@ / ~@) used outside quasiquote (`)"))
 
 ;; (multiple-value-bind (vars...) form body...) — bind multiple return values.
 (defmacro multiple-value-bind [& forms]
@@ -113,11 +180,19 @@
 
 ;; (multiple-value-list form) — collect all return values of form into a list.
 (defmacro multiple-value-list [& forms]
-  (cons '%mv-list forms))
+  (if (= (count forms) 1)
+    (list '%mv-call '(function list) (first forms))
+    (error "multiple-value-list requires one value form")))
 
 ;; (nth-value n form) — return the n-th value of form (0-indexed), or nil.
 (defmacro nth-value [& forms]
-  (cons '%nth-value forms))
+  (if (= (count forms) 2)
+    (let ((g (gensym "nth-value-")))
+      (list 'let (list (list g (first forms)))
+        (list 'if (list 'and (list 'integer? g) (list '>= g 0))
+          (list 'nth (list '%mv-call '(function list) (first (rest forms))) g)
+          (list 'error (list 'str "nth-value requires a non-negative integer index, got " g)))))
+    (error "nth-value requires an index and a value form")))
 
 ;; (multiple-value-call f forms...) — apply f to all return values of forms.
 (defmacro multiple-value-call [& forms]
@@ -171,7 +246,7 @@
 
 ;; (call-next-method args...) — invoke the next applicable method in a ZOS method combination.
 (defmacro call-next-method [& forms]
-  (cons '%call-next-method forms))
+  (cons 'call (cons '*next-method* forms)))
 
 ;; ── Layer, Update-Class & Assembly Macros (Cut 32: S8) ────────
 

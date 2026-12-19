@@ -1049,7 +1049,7 @@
                   (zi-apply descriptor
                     (loop ((i 0) (args []))
                       (if (= i (count args-nodes)) args
-                        (recur (+ i 1) (vector-conj args (syntax->data (get args-nodes i)))))))
+                        (recur (+ i 1) (vector-conj args (zio--env :macro-arg-data (get args-nodes i)))))))
                   by call-span))))
          (result (zi--expand-origin node {:kind :macro-call :by by :call-site call-span})))
     result))

@@ -4436,14 +4436,13 @@
     zio--state-bind true zio--state true zio--else true
     module true require true export true
     %defgeneric true %defclass true %defmethod true
-    %update-class true %call-next-method true defsyntax true
+    %update-class true defsyntax true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
     %define-layer true %with-layer-frame true %without-layer-frame true
     ;; ADR-089/090: the with-syntax frame head and the raw-block head
     ;; are compiler-reserved — no user macro may shadow either.
     zio--syntax-frame true %raw-block true
-    %quasiquote true %unquote true %unquote-splicing true
-    %mv-bind true %mv-list true %nth-value true %mv-call true
+    %mv-bind true %mv-call true
     %try true %with-handlers true %restart-case true %unwind-protect true
     ;; ADR-089 §2.3: the Assembly heads are compiler-reserved — no
     ;; user macro may shadow either.
@@ -4638,7 +4637,6 @@
           (let ((op (compiler/form (get x 0))) (args (zc-tail x 1)))
             (cond
               ((= op 'quote) (do (zc-check located (= (count args) 1) "quote requires one argument") (zc-constant located (compiler/datum (get args 0)))))
-              ((= op '%quasiquote) (do (zc-check located (= (count args) 1) "quasiquote requires one argument") (zc-quasi located (get args 0) 1)))
               ((= op '%let*) (zc-let located args tail 'let*))
               ((= op '%cond) (zc-zcond located args tail call-tail))
               ((= op '%and) (zc-zshort located args tail call-tail 'and))
@@ -4708,13 +4706,6 @@
                                     (+ i 1)))))
                          (body-state (put mv-emit :env body-env)))
                     (zc-sequence body-state (zc-tail args 2) tail))))
-              ((= op '%mv-list)
-                (zc-check located (= (count args) 1) "multiple-value-list requires one value form")
-                (zc-emit (zc-expr located (get args 0) false) [:mv-list]))
-              ((= op '%nth-value)
-                (zc-check located (= (count args) 2) "nth-value requires an index and a value form")
-                (zc-emit (zc-expr (zc-expr located (get args 0) false) (get args 1) false)
-                  [:nth-value]))
               ((= op '%mv-call)
                 (zc-check located (>= (count args) 1) "multiple-value-call requires a function form")
                 (let* ((s1 (put located :locals (+ (get located :locals) 1)))
@@ -4986,7 +4977,6 @@
               ((= op '%with-layer-frame) (zc-with-layers located args tail))
               ((= op '%without-layer-frame) (zc-without-layers located args tail))
               ((= op '%define-assembly) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) (zc-tail (get raw :children) 1) args))) (zc-defassembly located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) raw expanded) raw-args)))
-              ((= op '%call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
               ;; The call instruction's debug position is the CALL FORM,
               ;; not the head token: zc-head's own zc-expr leaves the head
               ;; form's position in the state, and emitting from it made
