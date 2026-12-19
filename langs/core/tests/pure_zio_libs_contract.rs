@@ -550,3 +550,69 @@ fn libs_and_toolchain_physical_separation_and_unidirectional_layers() {
         &["numa/", "rill/", "interop/", "pkg/", "plugins/"],
     );
 }
+
+
+/// Cut 43: `v0.1.0` official battery libraries (`zio/io`, `zio/proc`,
+/// `zio/http`, `zio/json`, `zio/archive`) and `libs/std/` stability matrix
+/// (`std/persistent`, `std/pipeline` Stable; `std/datalog`, `std/entity`,
+/// `numa/*`, `rill/*`, `interop/*` Experimental) must stay documented,
+/// cleanly module-scoped, and free of retired legacy special forms.
+#[test]
+fn official_v01_batteries_and_stability_matrix_contract() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .to_path_buf();
+
+    let readme = std::fs::read_to_string(root.join("libs/README.md"))
+        .expect("libs/README.md must document the v0.1.0 stability matrix");
+    for required in [
+        "zio/io",
+        "zio/proc",
+        "zio/http",
+        "zio/json",
+        "zio/archive",
+        "std/persistent",
+        "std/pipeline",
+        "std/datalog",
+        "std/entity",
+        "Stable",
+        "Experimental",
+    ] {
+        assert!(
+            readme.contains(required),
+            "libs/README.md missing stability matrix entry: {required}"
+        );
+    }
+
+    let batteries = [
+        ("libs/zio/io.zio", "(module zio/io"),
+        ("libs/zio/proc.zio", "(module zio/proc"),
+        ("libs/zio/http.zio", "(module zio/http"),
+        ("libs/zio/json.zio", "(module zio/json"),
+        ("libs/zio/archive.zio", "(module zio/archive"),
+        ("libs/std/persistent.zio", "(module std/persistent"),
+        ("libs/std/pipeline.zio", "(module std/pipeline"),
+    ];
+    for (rel, module_head) in batteries {
+        let src = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        assert!(
+            src.contains(module_head),
+            "{rel} must declare `{module_head}`"
+        );
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with(';') {
+                continue;
+            }
+            for retired in ["(error!", "(signal-condition!", "(defpackage", "(reexport"] {
+                assert!(
+                    !trimmed.contains(retired),
+                    "{rel} still contains retired form `{retired}`: {trimmed}"
+                );
+            }
+        }
+    }
+}

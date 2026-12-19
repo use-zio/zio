@@ -1,4 +1,4 @@
-;; libs/std/persistent.zio contract — every function must behave.
+;; libs/std/persistent.zio contract — every function and edge case must behave.
 (require [std/persistent :refer [conj pop peek merge contains? disj]])
 
 (defun check (label actual expected)
@@ -9,14 +9,22 @@
 (check "conj-vector" (conj [1 2] 3) [1 2 3])
 (check "conj-list" (conj (list 2 3) 1) (list 1 2 3))
 (check "conj-map" (get (conj {:a 1} [:b 2]) :b) 2)
+(check "conj-set" (contains? (conj (set 1 2) 3) 3) true)
 (check "pop-vector" (pop [1 2 3]) [1 2])
+(check "pop-empty-vector" (pop []) [])
 (check "pop-list" (pop (list 1 2 3)) (list 2 3))
+(check "pop-empty-list" (pop '()) '())
 (check "peek-vector" (peek [1 2 3]) 3)
+(check "peek-empty-vector" (peek []) nil)
 (check "peek-list" (peek (list 1 2)) 1)
+(check "peek-empty-list" (peek '()) nil)
 (check "merge" (merge {:a 1} {:b 2}) {:a 1 :b 2})
 (check "merge-override" (get (merge {:a 1} {:a 5 :b 2}) :a) 5)
 (check "set-count" (count (set 1 2 3)) 3)
 (check "contains-yes" (contains? (set 1 2) 1) true)
 (check "contains-no" (contains? (set 1 2) 9) false)
+(check "contains-map-nil-value" (contains? {:a nil} :a) true)
 (check "disj-removes" (contains? (disj (set 1 2 3) 2) 2) false)
 (check "disj-keeps" (contains? (disj (set 1 2 3) 2) 1) true)
+(check "disj-absent-idempotent" (count (disj (set 1 2) 99)) 2)
+(check "disj-map" (contains? (disj {:a 1 :b 2} :a) :a) false)

@@ -60,17 +60,25 @@ fn persistent_library_contract() {
             "conj-vector",
             "conj-list",
             "conj-map",
+            "conj-set",
             "pop-vector",
+            "pop-empty-vector",
             "pop-list",
+            "pop-empty-list",
             "peek-vector",
+            "peek-empty-vector",
             "peek-list",
+            "peek-empty-list",
             "merge",
             "merge-override",
             "set-count",
             "contains-yes",
             "contains-no",
+            "contains-map-nil-value",
             "disj-removes",
             "disj-keeps",
+            "disj-absent-idempotent",
+            "disj-map",
         ],
     );
 }
@@ -128,8 +136,11 @@ fn pipeline_library_contract() {
         &[
             "filter-map",
             "aggregate-count",
+            "extended-stages",
+            "emit-stage",
             "expansion-shape",
             "unknown-stage-detected",
+            "unsupported-aggregate-detected",
         ],
     );
 }

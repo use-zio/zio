@@ -1,8 +1,8 @@
-;; ── zio.persistent — Persistent (immutable) collections ─────────
+;; ── std/persistent — Persistent (immutable) collections ─────────
 ;; Immutable operations built on Zio's persistent im::Vector and im::HashMap.
 ;;
-;; Status: Experimental. All functions are runnable; map iteration
-;; order (and therefore merge/set ordering) is not defined.
+;; Status: Stable (v0.1.0). Map iteration order (and therefore merge/set
+;; ordering) is not defined; structural equality is always order-independent.
 ;;
 ;; ADR-069: the set semantics here are the core's — one clause, two
 ;; implementations. The set is a value type of its own (the `#{…}`
@@ -29,20 +29,30 @@
         (cons x coll)))))
 
 ;; (pop coll) → collection without its last/first element:
-;; vector drops the tail, list drops the head, other values pass through.
+;; vector drops the tail (empty vector → empty vector), list drops the
+;; head (empty list → empty list), other values pass through.
 (defun pop (coll)
   (if (vector? coll)
-    (slice coll 0 (dec (count coll)))
+    (if (= (count coll) 0)
+      []
+      (slice coll 0 (dec (count coll))))
     (if (list? coll)
-      (cdr coll)
+      (if (empty? coll)
+        '()
+        (cdr coll))
       coll)))
 
-;; (peek coll) → last element of a vector or first of a list, else nil.
+;; (peek coll) → last element of a vector or first of a list (nil when
+;; empty or not a vector/list).
 (defun peek (coll)
   (if (vector? coll)
-    (get coll (dec (count coll)))
+    (if (= (count coll) 0)
+      nil
+      (get coll (dec (count coll))))
     (if (list? coll)
-      (car coll)
+      (if (empty? coll)
+        nil
+        (car coll))
       nil)))
 
 ;; (merge & maps) → map — left-to-right key merge; later maps override
