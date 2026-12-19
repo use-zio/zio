@@ -146,6 +146,25 @@ enum ExpectedSlot {
         op_slot: u32,
         op_kind: NativeKind,
     },
+    /// Global value slot bound to a specific immutable `Arc<im::Vector<Value>>`.
+    VecValue(usize),
+}
+
+#[repr(C)]
+struct JitVecGetRes {
+    val: i64,
+    status: u64,
+}
+
+extern "C" fn zio_jit_vec_get_i64(vec_ptr: usize, idx: i64) -> JitVecGetRes {
+    if idx < 0 {
+        return JitVecGetRes { val: 0, status: 2 };
+    }
+    let v = unsafe { &*(vec_ptr as *const im::Vector<Value>) };
+    match v.get(idx as usize) {
+        Some(Value::Integer(n)) => JitVecGetRes { val: *n, status: 0 },
+        _ => JitVecGetRes { val: 0, status: 2 },
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +220,11 @@ impl SlotGuard {
                     })
                     .flatten();
                 matched == Some(true)
+            }
+            ExpectedSlot::VecValue(expected_ptr) => {
+                slot.with_resolved_value_with_root(env, root_env, |v| {
+                    matches!(v, Value::Vector(arc) if Arc::as_ptr(arc) as usize == *expected_ptr)
+                }) == Some(true)
             }
         }
     }
@@ -763,6 +787,7 @@ enum ValType {
     Int,
     Float,
     Bool,
+    Vec,
     Callee(CalleeKind),
 }
 
@@ -790,7 +815,7 @@ impl<'a> CompileCtx<'a> {
             let _ = slot.resolve_with_root(self.env, self.root_env, self.engine);
         }
         if let Some(kind) = slot.resolve_native_kind_with_root(self.env, self.root_env) {
-            if is_jit_binary_op(kind) || kind == NativeKind::OnePlus {
+            if is_jit_binary_op(kind) || kind == NativeKind::OnePlus || kind == NativeKind::Get {
                 self.push_guard(slot_index, ExpectedSlot::Native(kind));
                 return Some(CalleeKind::Native(kind));
             }
@@ -1511,7 +1536,7 @@ fn compile_fn(
         ValType::Int => 0,
         ValType::Bool => 1,
         ValType::Float => 3,
-        ValType::Callee(_) => unreachable!(),
+        ValType::Vec | ValType::Callee(_) => unreachable!(),
     };
     asm.mov_rax_imm64(ok_status);
     asm.add_rsp_imm8(8);
@@ -2072,6 +2097,7 @@ fn compile_loop(
         let ty = match observed_locals.get(idx) {
             Some(LocalSlot::Inline(BindingCell::Bound(Value::Integer(_)))) => ValType::Int,
             Some(LocalSlot::Inline(BindingCell::Bound(Value::Float(_)))) => ValType::Float,
+            Some(LocalSlot::Inline(BindingCell::Bound(Value::Vector(_)))) => ValType::Vec,
             _ => return None,
         };
         local_indices.push(idx);
@@ -2082,6 +2108,7 @@ fn compile_loop(
     // Pass 1: verify self-contained pure i64 region `[loop_start..=loop_end]`.
     let mut entry_stacks: Vec<Option<Vec<ValType>>> = vec![None; len];
     let mut resolved_callees: Vec<Option<CalleeKind>> = vec![None; len];
+    let mut resolved_vec_globals: Vec<Option<usize>> = vec![None; len];
     let mut exit_targets: Vec<usize> = Vec::new();
     let mut worklist: Vec<usize> = vec![0];
     entry_stacks[0] = Some(Vec::new());
@@ -2141,7 +2168,7 @@ fn compile_loop(
             }
             Instruction::Bind(i) => {
                 let (_, expected_ty) = register_local(*i)?;
-                if st.pop()? != expected_ty {
+                if expected_ty == ValType::Vec || st.pop()? != expected_ty {
                     return None;
                 }
                 if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
@@ -2150,7 +2177,7 @@ fn compile_loop(
             }
             Instruction::Store(i) | Instruction::SetLocal(i) => {
                 let (_, expected_ty) = register_local(*i)?;
-                if st.last()? != &expected_ty {
+                if expected_ty == ValType::Vec || st.last()? != &expected_ty {
                     return None;
                 }
                 if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
@@ -2197,6 +2224,26 @@ fn compile_loop(
                     return None;
                 }
             }
+            Instruction::Global(slot_idx) => {
+                let slot = module.slots.get(*slot_idx as usize)?;
+                let vec_ptr = slot
+                    .with_resolved_value_with_root(env, root_env, |v| match v {
+                        Value::Vector(arc) => Some(Arc::as_ptr(arc) as usize),
+                        _ => None,
+                    })
+                    .flatten()?;
+                if !ctx.guards.iter().any(|g| g.slot_index == *slot_idx) {
+                    ctx.guards.push(SlotGuard {
+                        slot_index: *slot_idx,
+                        expected: ExpectedSlot::VecValue(vec_ptr),
+                    });
+                }
+                resolved_vec_globals[rel] = Some(vec_ptr);
+                st.push(ValType::Vec);
+                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                    return None;
+                }
+            }
             Instruction::GlobalCall(slot_idx) => {
                 let callee = if let Some(c) = &resolved_callees[rel] {
                     c.clone()
@@ -2219,7 +2266,7 @@ fn compile_loop(
                 let mut arg_tys = Vec::with_capacity(argc);
                 for _ in 0..argc {
                     let t = st.pop()?;
-                    if !t.is_numeric() {
+                    if !t.is_numeric() && t != ValType::Vec {
                         return None;
                     }
                     arg_tys.push(t);
@@ -2235,8 +2282,13 @@ fn compile_loop(
                                 return None;
                             }
                             ValType::Int
+                        } else if kind == NativeKind::Get {
+                            if argc != 2 || arg_tys[0] != ValType::Vec || arg_tys[1] != ValType::Int {
+                                return None;
+                            }
+                            ValType::Int
                         } else if is_jit_binary_op(kind) {
-                            if argc != 2 {
+                            if argc != 2 || !arg_tys[0].is_numeric() || !arg_tys[1].is_numeric() {
                                 return None;
                             }
                             let any_float = arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
@@ -2739,6 +2791,85 @@ fn compile_loop(
             }
         }
 
+        // ── Tier-1.5 Peephole L5f: direct-register f64 `[GlobalCall(add/sub/mul), A, B, Call(2)]` (+ optional Bind) ──
+        if no_interior_jumps(rel, 4) {
+            if let (
+                Some(CalleeKind::Native(kind)),
+                Instruction::Call(2),
+            ) = (
+                resolved_callees[rel].as_ref(),
+                &code[abs_pc + 3],
+            ) {
+                let parse_f64_op = |instr: &Instruction| -> Option<(Option<usize>, Option<i64>, ValType)> {
+                    match instr {
+                        Instruction::Local(i) => {
+                            let pos = map_local(*i);
+                            let ty = local_types[pos].clone();
+                            if ty.is_numeric() {
+                                Some((Some(pos), None, ty))
+                            } else {
+                                None
+                            }
+                        }
+                        Instruction::Const(c) => match module.constants.get(*c) {
+                            Some(Constant::Integer(n)) => Some((None, Some(*n), ValType::Int)),
+                            Some(Constant::FloatBits(bits)) => Some((None, Some(*bits as i64), ValType::Float)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                };
+                if is_arith_op(*kind) {
+                    if let (Some((a_loc, a_imm, a_ty)), Some((b_loc, b_imm, b_ty))) = (
+                        parse_f64_op(&code[abs_pc + 1]),
+                        parse_f64_op(&code[abs_pc + 2]),
+                    ) {
+                        if a_ty == ValType::Float || b_ty == ValType::Float {
+                            match (a_loc, a_imm) {
+                                (Some(pos), _) => asm.load_loop_local_rax(pos),
+                                (_, Some(imm)) => asm.mov_rax_imm64(imm),
+                                _ => unreachable!(),
+                            }
+                            if a_ty == ValType::Float {
+                                asm.movq_xmm0_rax();
+                            } else {
+                                asm.cvtsi2sd_xmm0_rax();
+                            }
+                            match (b_loc, b_imm) {
+                                (Some(pos), _) => { asm.load_loop_local_rax(pos); asm.mov_rcx_rax(); }
+                                (_, Some(imm)) => asm.mov_rcx_imm64(imm),
+                                _ => unreachable!(),
+                            }
+                            if b_ty == ValType::Float {
+                                asm.movq_xmm1_rcx();
+                            } else {
+                                asm.cvtsi2sd_xmm1_rcx();
+                            }
+                            match *kind {
+                                NativeKind::Add => asm.addsd_xmm0_xmm1(),
+                                NativeKind::Sub => asm.subsd_xmm0_xmm1(),
+                                NativeKind::Mul => asm.mulsd_xmm0_xmm1(),
+                                _ => unreachable!(),
+                            }
+                            asm.movq_rax_xmm0();
+                            if rel + 4 < len && !is_jump_target[rel + 4] {
+                                if let Instruction::Bind(dst) = &code[abs_pc + 4] {
+                                    asm.store_loop_local_rax(map_local(*dst));
+                                    pending_fuel += 5;
+                                    rel += 5;
+                                    continue;
+                                }
+                            }
+                            asm.push_rax();
+                            pending_fuel += 4;
+                            rel += 4;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
         // ── Tier-1.5 Peephole L6: `[GlobalCall(leaf), A, Call(1)]` (+ optional Bind) ──
         if no_interior_jumps(rel, 3) {
             if let (
@@ -2803,6 +2934,11 @@ fn compile_loop(
                 asm.mov_rax_top();
                 asm.push_rax();
             }
+            Instruction::Global(_) => {
+                let vec_ptr = resolved_vec_globals[rel].unwrap();
+                asm.mov_rax_imm64(vec_ptr as i64);
+                asm.push_rax();
+            }
             Instruction::MvSeal | Instruction::GlobalCall(_) => {}
             Instruction::Jump(target) => {
                 pending_fuel += 1;
@@ -2850,6 +2986,19 @@ fn compile_loop(
                             asm.pop_rax();
                             asm.add_rax_imm(1);
                             asm.jo(deopt_mid_label);
+                            asm.push_rax();
+                        } else if *kind == NativeKind::Get {
+                            asm.pop_rsi(); // idx
+                            asm.pop_rdi(); // vec_ptr
+                            // Save caller-saved loop local registers r8..r11 and align rsp to 16B.
+                            asm.emit(&[0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53]); // push r8..r11
+                            asm.emit(&[0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xE4, 0xF0]); // push rbp; mov rbp, rsp; and rsp, -16
+                            asm.mov_rax_imm64(zio_jit_vec_get_i64 as *const () as usize as i64);
+                            asm.emit(&[0xFF, 0xD0]); // call rax -> rax=val, rdx=status
+                            asm.emit(&[0x48, 0x89, 0xEC, 0x5D]); // mov rsp, rbp; pop rbp
+                            asm.emit(&[0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58]); // pop r11..r8
+                            asm.emit(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+                            asm.jnz(deopt_mid_label);
                             asm.push_rax();
                         } else {
                             let lhs_ty = &st[st.len() - 2];
@@ -3190,6 +3339,9 @@ pub(crate) fn try_run_loop(
             (ValType::Float, Some(LocalSlot::Inline(BindingCell::Bound(Value::Float(f))))) => {
                 raw_locals[k] = f.to_bits() as i64;
             }
+            (ValType::Vec, Some(LocalSlot::Inline(BindingCell::Bound(Value::Vector(arc))))) => {
+                raw_locals[k] = Arc::as_ptr(arc) as usize as i64;
+            }
             _ => return None,
         }
     }
@@ -3217,6 +3369,7 @@ pub(crate) fn try_run_loop(
         let val = match ty {
             ValType::Int => Value::Integer(raw_locals[k]),
             ValType::Float => Value::Float(f64::from_bits(raw_locals[k] as u64)),
+            ValType::Vec => continue, // read-only invariant vector ref
             _ => unreachable!(),
         };
         locals[loc_idx] = LocalSlot::Inline(BindingCell::Bound(val));
@@ -3321,7 +3474,7 @@ pub(crate) fn try_run_map_vec(
                     *dst = Value::Float(f64::from_bits(v as u64));
                 }
             }
-            ValType::Callee(_) => return None,
+            ValType::Vec | ValType::Callee(_) => return None,
         }
     }
     Some(out)
@@ -3842,5 +3995,33 @@ mod tests {
         };
         let expected_sum: f64 = expected_vals.iter().sum();
         assert!((r1 - expected_sum).abs() < 1e-9, "got {r1}, expected {expected_sum}");
+    }
+
+    #[test]
+    fn jit_vec_get_loop_and_oob_deopt() {
+        let sum = eval_zio(
+            "(do
+               (def xs (into [] (range 1000)))
+               (loop ((i 0) (s 0))
+                 (if (< i 1000)
+                   (recur (+ i 1) (+ s (get xs i)))
+                   s)))",
+        );
+        assert_eq!(sum, Value::Integer(499500));
+
+        // Out-of-bounds index inside a hot JIT loop must deopt cleanly to exact index-out-of-bounds error.
+        let err = eval_zio_err(
+            "(do
+               (def xs2 (into [] (range 400)))
+               (loop ((i 0) (s 0))
+                 (if (< i 405)
+                   (recur (+ i 1) (+ s (get xs2 i)))
+                   s)))",
+        );
+        assert!(
+            err.to_string().to_lowercase().contains("bound")
+                || err.to_string().to_lowercase().contains("range"),
+            "unexpected OOB error: {err}"
+        );
     }
 }

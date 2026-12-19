@@ -99,6 +99,10 @@ pub(crate) enum NativeKind {
     OnePlus,
     /// ZOS `(slot-value instance slot)` with zero-barrier up-to-date fast path.
     SlotValue,
+    /// Collection `(get coll key [default])` with inline vector/JIT fast path.
+    Get,
+    /// Collection `(count coll)` with inline fast path.
+    Count,
 }
 
 impl NativeKind {
@@ -119,16 +123,16 @@ impl NativeKind {
             ("numeric", "=") => Self::NumEq,
             ("numeric", "1+") => Self::OnePlus,
             ("zos-access", "slot-value") => Self::SlotValue,
+            ("collections", "get") => Self::Get,
+            ("collections", "count") => Self::Count,
             ("numeric" | "predicates" | "strings" | "types" | "buffer" | "symbols", _) => {
                 Self::Pure
             }
             (
                 "collections",
-                "get"
-                | "nth"
+                "nth"
                 | "first"
                 | "rest"
-                | "count"
                 | "length"
                 | "vector-conj"
                 | "conj"

@@ -56,7 +56,9 @@ pub(super) fn dispatch_call_primitive<'a>(
                     | NativeKind::Gt
                     | NativeKind::Ge
                     | NativeKind::NumEq
-                    | NativeKind::OnePlus => {
+                    | NativeKind::OnePlus
+                    | NativeKind::Get
+                    | NativeKind::Count => {
                         let args = &state.stack[arg_start..];
                         let fast = match (kind, args) {
                             (NativeKind::Add, [Value::Integer(a), Value::Integer(b)]) => {
@@ -806,6 +808,40 @@ pub(super) fn exec_call<'a>(
                                     let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
                                     nf.call(&state.stack[start..], engine)?
                                 }
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::Get => {
+                            crate::mvalues::clear();
+                            let args = &state.stack[start..];
+                            let result = match args {
+                                [Value::Vector(v), Value::Integer(i)]
+                                    if *i >= 0 && (*i as usize) < v.len() =>
+                                {
+                                    v[*i as usize].clone()
+                                }
+                                _ => nf.call(args, engine)?,
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::Count => {
+                            crate::mvalues::clear();
+                            let args = &state.stack[start..];
+                            let result = match args {
+                                [Value::Vector(v)] => Value::Integer(v.len() as i64),
+                                [Value::List(lp)] => Value::Integer(lp.items.len() as i64),
+                                [Value::Nil] => Value::Integer(0),
+                                _ => nf.call(args, engine)?,
                             };
                             state.stack.truncate(start - 1);
                             if tail {
