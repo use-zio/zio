@@ -134,8 +134,8 @@ fn excluded_name_explicit_refer_wins() {
 #[test]
 fn prelude_none_keeps_special_forms() {
     let units = [
-        "(module m/t (prelude :none) (export [run]))\n(defun run (x) (if x 'yes 'no))",
-        "(require [m/t])\n(m/t/run true)",
+        "(module m/t (prelude :none) (export [run]))\n(def run (fn (x) (if x 'yes 'no)))",
+        "(require [m/t])\n(call m/t/run true)",
     ];
     for (face, value) in run_units(&units) {
         assert_eq!(
@@ -153,8 +153,8 @@ fn prelude_none_keeps_special_forms() {
 #[test]
 fn prelude_none_blocks_prelude_macro_expansion() {
     let units = [
-        "(module m/t (prelude :none) (export [run]))\n(defun run () (when true 1))",
-        "(require [m/t])\n(m/t/run)",
+        "(module m/t (prelude :none) (export [run]))\n(def run (fn () (when true 1)))",
+        "(require [m/t])\n(call m/t/run)",
     ];
     for (face, value) in run_units(&units) {
         let err = expect_err(face, value);
@@ -375,8 +375,8 @@ fn no_prelude_module_keeps_full_prelude() {
 #[test]
 fn prelude_none_explicit_refer_from_zio_core() {
     let units = [
-        "(module m/t (prelude :none) (require [zio/core :refer [count]]) (export [f]))\n(defun f () (count '(a b)))",
-        "(require [m/t])\n(m/t/f)",
+        "(module m/t (prelude :none) (require [zio/core :refer [count]]) (export [f]))\n(def f (fn () (count '(a b))))",
+        "(require [m/t])\n(call m/t/f)",
     ];
     for (face, value) in run_units(&units) {
         assert_eq!(
@@ -391,8 +391,8 @@ fn prelude_none_explicit_refer_from_zio_core() {
 #[test]
 fn prelude_none_alias_route_and_bare_miss_roles() {
     let alias = [
-        "(module m/t (prelude :none) (require [zio/core :as prelude]) (export [f]))\n(defun f () (prelude/count '(a b)))",
-        "(require [m/t])\n(m/t/f)",
+        "(module m/t (prelude :none) (require [zio/core :as prelude]) (export [f]))\n(def f (fn () (prelude/count '(a b))))",
+        "(require [m/t])\n(call m/t/f)",
     ];
     for (face, value) in run_units(&alias) {
         assert_eq!(
@@ -401,8 +401,8 @@ fn prelude_none_alias_route_and_bare_miss_roles() {
         );
     }
     let bare = [
-        "(module m/u (prelude :none) (export [g]))\n(defun g () (count '(a b)))",
-        "(require [m/u])\n(m/u/g)",
+        "(module m/u (prelude :none) (export [g]))\n(def g (fn () (count '(a b))))",
+        "(require [m/u])\n(call m/u/g)",
     ];
     for (face, value) in run_units(&bare) {
         let err = expect_err(face, value);
@@ -419,8 +419,8 @@ fn prelude_none_alias_route_and_bare_miss_roles() {
 #[test]
 fn prelude_mask_and_refer_persist_through_image() {
     let units = [
-        "(module m/t (prelude :none) (require [zio/core :refer [count]]) (export [mk]))\n(defun mk () (fn (x) x))",
-        "(require [m/t])\n(m/t/mk)",
+        "(module m/t (prelude :none) (require [zio/core :refer [count]]) (export [mk]))\n(def mk (fn () (fn (x) x)))",
+        "(require [m/t])\n(call m/t/mk)",
     ];
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
     let closure = run_units_ast(&ctx, &units).expect("module with mask");
@@ -464,8 +464,8 @@ fn prelude_mask_and_refer_persist_through_image() {
 fn masked_module_does_not_capture_the_script_macro() {
     let units = [
         "(defmacro ten [] 10)",
-        "(module m/t (prelude :none) (export [f]))\n(defun f () (ten))",
-        "(require [m/t])\n(m/t/f)",
+        "(module m/t (prelude :none) (export [f]))\n(def f (fn () (ten)))",
+        "(require [m/t])\n(call m/t/f)",
     ];
     // Both faces run before either is asserted, so a failure reports
     // the whole picture instead of the first face that leaked.
@@ -492,7 +492,7 @@ fn masked_module_does_not_capture_the_script_macro() {
 fn the_script_keeps_its_own_macro() {
     let units = [
         "(defmacro ten [] 10)",
-        "(module m/t (prelude :none) (export [f]))\n(defun f () 1)",
+        "(module m/t (prelude :none) (export [f]))\n(def f (fn () 1))",
         "(ten)",
     ];
     for (face, value) in run_units(&units) {
