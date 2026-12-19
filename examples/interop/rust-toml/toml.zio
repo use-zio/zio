@@ -1,0 +1,20 @@
+;; Thin Zio Layer-3 wrapper over the `zio-toml-bridge` Rust cdylib.
+;;
+;; Expects the host to have explicitly granted and bound the Tier-1 CFFI
+;; symbols `toml-parse-to-json-buf` (UTF-8 TOML string -> owned opaque
+;; JSON buffer handle) and `toml-buf->string` / `toml-free-buf` via
+;; `CffiRuntime::install` + `CapabilitySet`.
+;;
+;; Red lines upheld here:
+;; - Zero default authority: fails closed if the host did not bind the symbols.
+;; - Coarse-grained crossing: whole TOML document in -> JSON buffer out.
+;; - Deterministic cleanup: `unwind-protect` releases the native handle once.
+;; - Pure-Zio decoding: `zio/json` decodes the returned JSON into Zio maps.
+
+(require [zio/json :refer [json-decode]])
+
+(defun toml-parse (toml-text)
+  (let ((handle (toml-parse-to-json-buf toml-text)))
+    (unwind-protect
+      (json-decode (toml-buf->string handle))
+      (toml-free-buf handle))))

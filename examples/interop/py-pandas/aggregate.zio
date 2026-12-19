@@ -1,0 +1,43 @@
+;; Batch columnar/CSV aggregation over Zio's launcher-granted Python sidecar.
+;;
+;; Run (explicit dual grant required — plain script mode fails closed):
+;;   ZIO_APP_ENTRY=main zio --app examples/interop/py-pandas/aggregate.zio \
+;;     --app-root "$PWD/examples/interop/py-pandas" \
+;;     --app-py-python /usr/bin/python3 \
+;;     --app-py-bridge "$PWD/contribs/python/bridge.py"
+;;
+;; Red lines upheld:
+;; 1. Zero default authority: `py/start` only exists under `--app` with both
+;;    `--app-py-python` and `--app-py-bridge` explicitly granted.
+;; 2. Coarse-grained crossing: one batch CSV string crosses in, one compact
+;;    aggregated map crosses back (never per-row IPC).
+;; 3. Continuation barrier: sidecar calls are opaque foreign frames.
+;; 4. Deterministic cleanup: `unwind-protect` always executes `(py/close)`.
+
+(defun py-groupby-sum (csv-text)
+  (py/start)
+  (unwind-protect
+    (do
+      ;; Register a single batch helper in the sidecar: uses pandas when
+      ;; installed in the granted interpreter, with an identical stdlib
+      ;; csv fallback so the reference runs cleanly in minimal environments.
+      (py/eval
+        (str
+          "setattr(__import__('builtins'), '_zio_groupby_sum', "
+          "lambda text: ("
+          "(lambda pd: pd.read_csv(__import__('io').StringIO(text))"
+          ".groupby('dept')['amount'].sum().to_dict())(__import__('pandas')) "
+          "if __import__('importlib').util.find_spec('pandas') is not None else "
+          "(lambda rows: {k: sum(int(r['amount']) for r in rows if r['dept'] == k) "
+          "for k in sorted({r['dept'] for r in rows})})"
+          "(list(__import__('csv').DictReader(__import__('io').StringIO(text))))))"))
+      (py/call "builtins" "_zio_groupby_sum" [csv-text]))
+    (py/close)))
+
+(defun main (argv config)
+  (let* ((batch-csv "dept,amount\neng,120\nsales,80\neng,30\nops,50\nsales,20\n")
+         (summary (py-groupby-sum batch-csv)))
+    (println "eng:" (get summary "eng"))
+    (println "ops:" (get summary "ops"))
+    (println "sales:" (get summary "sales"))
+    nil))
