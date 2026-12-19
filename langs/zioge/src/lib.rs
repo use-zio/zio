@@ -1439,3 +1439,38 @@ pub fn convert_legacy(text: &str, limits: &ImageLimits, what: &str) -> Result<Ve
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod freeze_gate_tests {
+    use super::*;
+
+    #[test]
+    fn zioge_v1_format_version_and_runtime_compatibility_freeze_gate() {
+        assert_eq!(ZIOGE_VERSION, 1, "zioge container format version is frozen at 1");
+
+        let current = env!("CARGO_PKG_VERSION");
+        assert!(
+            runtime_compatible(current),
+            "current runtime version {current} must be compatible with itself"
+        );
+        // Same major.minor with a different patch is compatible (ADR-045 D5).
+        let mut parts = current.split('.');
+        let major: u32 = parts.next().unwrap().parse().unwrap();
+        let minor: u32 = parts.next().unwrap().parse().unwrap();
+        assert!(runtime_compatible(&format!("{major}.{minor}.999")));
+        // Different minor or major is refused.
+        assert!(!runtime_compatible(&format!("{major}.{}.0", minor + 1)));
+        assert!(!runtime_compatible(&format!("{}.{minor}.0", major + 1)));
+        assert!(!runtime_compatible("not-a-semver"));
+
+        // Manifest format-version gate rejects anything other than ZIOGE_VERSION.
+        for bad_ver in [0i64, 2i64] {
+            let text = format!("{{:schema 1 :format \"zioge\" :format-version {bad_ver}}}");
+            let err = parse_manifest(&text, "freeze-test").unwrap_err();
+            assert!(
+                err.to_string().contains("unsupported format version"),
+                "expected unsupported format version error for {bad_ver}, got: {err}"
+            );
+        }
+    }
+}
