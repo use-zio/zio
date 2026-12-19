@@ -1200,15 +1200,15 @@ fn an_outer_handler_can_resume_a_perform_raised_inside_a_generic_method() {
 // ── helpers ──────────────────────────────────────────────────────
 
 fn kw(name: &str) -> Value {
-    Value::Keyword(name.to_string())
+    Value::Keyword((name.to_string()).into())
 }
 
 fn value_list(value: &Value) -> Vec<String> {
     let mut names = Vec::new();
-    if let Value::List(items, _) = value {
-        for item in items.iter() {
+    if let Value::List(lp) = value {
+        for item in lp.items.iter() {
             if let Value::Symbol(s) = item {
-                names.push(s.clone());
+                names.push(s.to_string());
             }
         }
     }

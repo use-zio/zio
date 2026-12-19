@@ -167,7 +167,7 @@ fn tls_request(
     let roots = buffer_of(&slot(op, "roots", engine)?, "TLS roots")?;
     let mode = match (&server_name, certificate, private_key) {
         (Value::String(name), None, None) => TlsMode::Client {
-            server_name: name.clone(),
+            server_name: (name.clone()).to_string(),
             roots,
         },
         (Value::Nil, Some(certificate), Some(private_key)) => TlsMode::Server {
@@ -357,7 +357,7 @@ pub(crate) fn outcome_value(
         Arc::new(stream),
         class,
         key,
-        Value::String(address.to_string()),
+        Value::String((address.to_string()).into()),
     )
 }
 

@@ -152,7 +152,7 @@ fn descriptor_slot(instance: &ZosInstance, name: &str) -> Option<Value> {
 /// The kind keyword of a descriptor instance (reflection surface).
 fn descriptor_kind_of(instance: &ZosInstance) -> Result<String, EvalError> {
     match descriptor_slot(instance, "kind") {
-        Some(Value::Keyword(k)) => Ok(k),
+        Some(Value::Keyword(k)) => Ok((k).to_string()),
         _ => Err(EvalError::custom("malformed type descriptor: missing kind")),
     }
 }
@@ -172,8 +172,9 @@ fn descriptor_parts_of(instance: &ZosInstance) -> Result<im::Vector<Value>, Eval
 /// their name, forms in source shape, leaf symbols bare.
 pub fn render_descriptor(desc: &Value) -> String {
     match desc {
-        Value::Symbol(name) => name.clone(),
-        Value::List(items, _) => {
+        Value::Symbol(name) => (name.clone()).to_string(),
+        Value::List(lp) => {
+            let items = &lp.items;
             // A quoted form renders through its canonical kind, so a
             // `(Or Integer Symbol)` mismatch names the combinator the
             // object descriptor would name (`(or …)`), never the
@@ -181,7 +182,7 @@ pub fn render_descriptor(desc: &Value) -> String {
             let head = items
                 .front()
                 .and_then(|v| match v {
-                    Value::Symbol(s) => Some(head_kind(s)),
+                    Value::Symbol(s) => Some(head_kind((s).as_str())),
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -198,7 +199,7 @@ pub fn render_descriptor(desc: &Value) -> String {
             if kind == "named" {
                 if let Ok(parts) = descriptor_parts_of(inst) {
                     if let Some(Value::Symbol(name)) = parts.front() {
-                        return name.clone();
+                        return (name.clone()).to_string();
                     }
                 }
             }
@@ -246,7 +247,7 @@ fn type_matches_at(
     }
     match desc {
         Value::Symbol(name) => leaf_matches(name, value, engine, depth),
-        Value::List(items, None) => form_matches(items, value, engine, depth),
+        Value::List(lp) if lp.tail.is_none() => form_matches(&lp.items, value, engine, depth),
         Value::Object(_) => {
             if let Some(inst) = as_type_instance(desc) {
                 let kind = descriptor_kind_of(inst)?;
@@ -428,7 +429,7 @@ fn kind_matches(
             let inner = part(0)?;
             match value {
                 Value::Nil => Ok(true),
-                Value::List(items, None) => all_match(items.iter(), inner, engine, depth),
+                Value::List(lp) if lp.tail.is_none() => all_match(lp.items.iter(), inner, engine, depth),
                 _ => Ok(false),
             }
         }
@@ -458,7 +459,8 @@ fn kind_matches(
             }
         }
         "tuple" => match value {
-            Value::List(items, None) => {
+            Value::List(lp) if lp.tail.is_none() => {
+            let items = &lp.items;
                 if items.len() != parts.len() {
                     return Ok(false);
                 }
@@ -552,8 +554,8 @@ fn kind_matches(
 fn is_optional_descriptor(desc: &Value) -> bool {
     match desc {
         Value::Symbol(_) => false,
-        Value::List(items, None) => matches!(
-            items.front(),
+        Value::List(lp) if lp.tail.is_none() => matches!(
+            lp.items.front(),
             Some(Value::Symbol(head)) if head == "?" || head == "Optional"
         ),
         Value::Object(_) => matches!(
@@ -684,7 +686,7 @@ fn parse_fn_effects(trailing: &[Value]) -> Result<Option<Vec<Value>>, EvalError>
 /// `Nil` through quote).
 fn fn_items(value: &Value, expected: &str) -> Result<Vec<Value>, EvalError> {
     match value {
-        Value::List(items, _) => Ok(items.iter().cloned().collect()),
+        Value::List(lp) => Ok(lp.items.iter().cloned().collect()),
         Value::Vector(items) => Ok(items.iter().cloned().collect()),
         Value::Nil => Ok(Vec::new()),
         other => Err(EvalError::type_check_error(
@@ -738,7 +740,7 @@ fn call_predicate(
                 engine,
             )?
         }
-        Value::List(_, _) => {
+        Value::List(_) => {
             let sexp = crate::macros::value_to_sexp(pred)?;
             // ADR-021: the predicate form evaluates on the compiled path
             // — the same reentry `eval` uses — never the stage-0 AST
@@ -857,7 +859,7 @@ pub fn type_kind_fn(
             crate::zos::class::value_class_name(&args[0]),
         ));
     };
-    Ok(Value::Keyword(descriptor_kind_of(inst)?))
+    Ok(Value::Keyword((descriptor_kind_of(inst)?).into()))
 }
 
 /// `(type-parts T)` → vector — the descriptor's parts payload.
@@ -962,14 +964,15 @@ pub fn fn_signature_fn(
             }
             descriptor_parts_of(inst)?
         }
-        Value::List(items, _) => {
+        Value::List(lp) => {
+            let items = &lp.items;
             let Some(Value::Symbol(head)) = items.front() else {
                 return Err(EvalError::type_check_error(
                     "a Fn type descriptor or quoted (Fn …) form",
                     crate::zos::class::value_class_name(&args[0]),
                 ));
             };
-            if head_kind(head) != "fn" {
+            if head_kind((head).as_str()) != "fn" {
                 return Err(EvalError::type_check_error(
                     "a Fn type descriptor or quoted (Fn …) form",
                     format!("a ({head} …) form"),
@@ -995,7 +998,7 @@ pub fn fn_signature_fn(
         Value::Vector(Arc::new(signature.args.into_iter().collect())),
     );
     entries.insert(Value::Keyword("ret".into()), signature.ret);
-    entries.insert(Value::Keyword("keys".into()), Value::Map(keys));
+    entries.insert(Value::Keyword("keys".into()), Value::Map(std::sync::Arc::new(keys)));
     entries.insert(
         Value::Keyword("effects".into()),
         Value::Vector(Arc::new(
@@ -1011,7 +1014,7 @@ pub fn fn_signature_fn(
         Value::Keyword("closed".into()),
         Value::Boolean(signature.effects.is_some()),
     );
-    Ok(Value::Map(entries))
+    Ok(Value::Map(std::sync::Arc::new(entries)))
 }
 
 /// Recursively turn predicate forms into evaluated callables, keeping
@@ -1030,7 +1033,8 @@ fn capture_predicates(
     }
     match desc {
         Value::Symbol(_) | Value::Object(_) => Ok(desc.clone()),
-        Value::List(items, None) => {
+        Value::List(lp) if lp.tail.is_none() => {
+            let items = &lp.items;
             let Some(Value::Symbol(head)) = items.front() else {
                 return Err(EvalError::type_check_error(
                     "a type form headed by a combinator name",
@@ -1072,7 +1076,7 @@ fn capture_predicate_value(
         // definition site: the callable it names is stored, so a later
         // rebinding of that name cannot change what the type means.
         Value::Symbol(name) => resolve_predicate_name(name, engine),
-        Value::List(_, _) => {
+        Value::List(_) => {
             let sexp = crate::macros::value_to_sexp(item)?;
             // ADR-021: the same compiled reentry `eval` uses — the
             // definition-site capture must not run the form on the

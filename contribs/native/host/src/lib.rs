@@ -211,7 +211,7 @@ pub fn install_image_resources(
             move |args, _| {
                 values::arity(&args, 0)?;
                 Ok(Value::Vector(Arc::new(
-                    names.iter().map(|n| Value::String(n.clone())).collect(),
+                    names.iter().map(|n| Value::String((n.clone()).into())).collect(),
                 )))
             }
         }))),
@@ -229,7 +229,7 @@ pub fn install_image_resources(
                 let bytes = reader
                     .read(name, "host/resource-read")
                     .map_err(|error| EvalError::custom(format!("resource-read: {error}")))?;
-                Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+                Ok(Value::String((String::from_utf8_lossy(&bytes).into_owned()).into()))
             }
         }))),
     );

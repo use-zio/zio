@@ -985,7 +985,7 @@ fn legacy_artifact_does_not_guess_error_source() {
     else {
         panic!("compiled module must be a map");
     };
-    legacy.remove(&Value::Keyword("source".into()));
+    std::sync::Arc::make_mut(&mut legacy).remove(&Value::Keyword("source".into()));
     let wire = bytecode::serialize_module(&Value::Map(legacy)).unwrap();
     let module = bytecode::deserialize_module(&wire).unwrap();
     let (runtime, _) = context(&[]);

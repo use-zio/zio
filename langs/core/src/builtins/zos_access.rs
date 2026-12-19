@@ -465,7 +465,7 @@ pub fn class_of_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
         Value::Symbol(_) => "Symbol".into(),
         Value::DsRef(_) => "Symbol".into(),
         Value::Keyword(_) => "Keyword".into(),
-        Value::List(_, _) => "List".into(),
+        Value::List(_) => "List".into(),
         Value::Vector(_) => "Vector".into(),
         Value::Map(_) => "Map".into(),
         Value::Set(_) => "Set".into(),
@@ -481,7 +481,7 @@ pub fn class_of_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
         Value::Channel(_) => "Channel".into(),
         Value::OpaqueHandle(_) => "OpaqueHandle".into(),
     };
-    Ok(Value::Symbol(class_name))
+    Ok(Value::Symbol((class_name).into()))
 }
 
 /// (class-name class) → symbol
@@ -490,7 +490,7 @@ pub fn class_name_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let class_ref = value_to_class_ref(&args[0], engine)?;
-    Ok(Value::Symbol(class_ref.name.clone()))
+    Ok(Value::Symbol((class_ref.name.clone()).into()))
 }
 /// (class-direct-superclasses class) → list
 pub fn class_direct_superclasses_fn(
@@ -504,7 +504,7 @@ pub fn class_direct_superclasses_fn(
     let supers: im::Vector<Value> = class_ref
         .superclasses
         .iter()
-        .map(|c| Value::Symbol(c.name.clone()))
+        .map(|c| Value::Symbol((c.name.clone()).into()))
         .collect();
     Ok(Value::from_spine(Arc::new(supers)))
 }
@@ -521,7 +521,7 @@ pub fn class_precedence_list_fn(
     let cpl: im::Vector<Value> = class_ref
         .cpl
         .iter()
-        .map(|name| Value::Symbol(name.clone()))
+        .map(|name| Value::Symbol((name.clone()).into()))
         .collect();
     Ok(Value::from_spine(Arc::new(cpl)))
 }
@@ -535,7 +535,7 @@ pub fn class_slots_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
     let slots: im::Vector<Value> = class_ref
         .slots
         .iter()
-        .map(|s| Value::Symbol(s.name.clone()))
+        .map(|s| Value::Symbol((s.name.clone()).into()))
         .collect();
     Ok(Value::from_spine(Arc::new(slots)))
 }
@@ -548,7 +548,7 @@ pub fn gf_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
     match &args[0] {
         Value::Object(o) => {
             if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
-                Ok(Value::Symbol(gf.name.clone()))
+                Ok(Value::Symbol((gf.name.clone()).into()))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
             }
@@ -572,7 +572,7 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
                         .iter()
                         .map(|s| match s {
                             crate::zos::gf::Specializer::T => Value::Keyword("t".into()),
-                            crate::zos::gf::Specializer::Exact(name) => Value::Symbol(name.clone()),
+                            crate::zos::gf::Specializer::Exact(name) => Value::Symbol((name.clone()).into()),
                         })
                         .collect();
                     let qual = match m.qualifier {

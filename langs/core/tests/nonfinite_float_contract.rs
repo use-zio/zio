@@ -112,8 +112,8 @@ fn dispatch_refuses_everything_but_the_four_canonical_names() {
 fn arithmetic_composes_with_the_dispatch_values() {
     let value = run("(list (+ 1.5 #f(inf)) (- 0.0 #f(inf)) (* #f(inf) 0.0))").unwrap();
     match value {
-        Value::List(items, _) => {
-            let bits: Vec<u64> = items
+        Value::List(lp) => {
+            let bits: Vec<u64> = lp.items
                 .iter()
                 .map(|v| match v {
                     Value::Float(f) => f.to_bits(),

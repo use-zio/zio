@@ -253,7 +253,7 @@ pub(crate) fn assembly_seal(
     let decl = ASSEMBLY_DECL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let source = declaration_source(engine);
     let declaration = Box::new(AssemblyDeclaration::new(
-        name.clone(),
+        (name.clone()).to_string(),
         syntax,
         tags,
         layers,
@@ -297,7 +297,7 @@ pub(crate) fn assembly_view(
     let mut view = im::HashMap::new();
     view.insert(
         Value::Keyword("name".into()),
-        Value::String(declaration.name.clone()),
+        Value::String((declaration.name.clone()).into()),
     );
     view.insert(
         Value::Keyword("syntax".into()),
@@ -329,9 +329,9 @@ pub(crate) fn assembly_view(
     );
     view.insert(
         Value::Keyword("source".into()),
-        Value::String(declaration.source.clone()),
+        Value::String((declaration.source.clone()).into()),
     );
-    Ok(Value::Map(view))
+    Ok(Value::Map(std::sync::Arc::new(view)))
 }
 
 /// `(compiler/assembly-check 'Name pinned-decl pinned-source)` — the

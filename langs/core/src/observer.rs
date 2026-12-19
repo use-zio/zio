@@ -670,11 +670,11 @@ pub fn teach_render(value: &Value, depth: usize, truncated: &mut bool) -> String
                 format!("\"{}\"", s)
             }
         }
-        Value::Symbol(s) => s.clone(),
-        Value::Keyword(k) => k.clone(),
-        Value::List(items, _) | Value::Vector(items) => render_sequence(
+        Value::Symbol(s) => (s.clone()).to_string(),
+        Value::Keyword(k) => k.to_string(),
+        seq if seq.seq_items().is_some() => render_sequence(
             &format!("{}-of", value.value_type()),
-            items,
+            seq.seq_items().unwrap(),
             depth,
             truncated,
         ),

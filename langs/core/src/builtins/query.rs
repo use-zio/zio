@@ -160,14 +160,14 @@ fn base_fields(
     map.insert(map_key("schema-version"), Value::Integer(1));
     map.insert(
         map_key("runtime-version"),
-        Value::String(env!("CARGO_PKG_VERSION").to_string()),
+        Value::String((env!("CARGO_PKG_VERSION").to_string()).into()),
     );
     map.insert(map_key("status"), keyword(status));
-    map.insert(map_key("id"), Value::String(id));
-    map.insert(map_key("name"), Value::String(name));
+    map.insert(map_key("id"), Value::String((id).into()));
+    map.insert(map_key("name"), Value::String((name).into()));
     map.insert(
         map_key("module"),
-        module.map(Value::String).unwrap_or(Value::Nil),
+        module.map(|s| Value::String(s.into())).unwrap_or(Value::Nil),
     );
     // Independent module version, effects, and requirement claims have no
     // trusted source yet: nil means unknown, never "no effects/permissions".
@@ -231,11 +231,11 @@ fn special_form_description(name: &str) -> HashMap<Value, Value> {
             Value::Vector(Arc::new(
                 info.signature
                     .split_whitespace()
-                    .map(|token| Value::String(token.to_string()))
+                    .map(|token| Value::String((token.to_string()).into()))
                     .collect(),
             )),
         );
-        common.insert(map_key("doc"), Value::String(info.doc.to_string()));
+        common.insert(map_key("doc"), Value::String((info.doc.to_string()).into()));
         common.insert(map_key("documentation"), keyword("available"));
         common.insert(map_key("category"), Value::String("special-form".into()));
     }
@@ -283,12 +283,12 @@ fn module_description(
             let qualified = format!("{display}/{export}");
             exports.push((
                 export.clone(),
-                Value::Map(binding_description(
+                Value::Map(std::sync::Arc::new(binding_description(
                     engine,
                     &qualified,
                     Some(&display),
                     &value,
-                )?),
+                )?)),
             ));
         }
     }
@@ -340,7 +340,8 @@ fn module_parts_from(name: &str) -> Result<Vec<String>, EvalError> {
 
 fn module_parts(arg: &Value) -> Result<Vec<String>, EvalError> {
     let name = match arg {
-        Value::Keyword(s) | Value::Symbol(s) | Value::String(s) => s.clone(),
+        Value::Keyword(s) | Value::Symbol(s) => s.as_str(),
+        Value::String(s) => s.as_str(),
         other => {
             return Err(EvalError::type_error(
                 "module name (keyword, symbol, or string)",
@@ -363,7 +364,8 @@ fn describe_arg(engine: &dyn EvalEngine, arg: &Value) -> Result<HashMap<Value, V
                 None => Ok(unloaded_module_description(&parts)),
             }
         }
-        Value::Symbol(name) | Value::String(name) => describe_named(engine, name),
+        Value::Symbol(name) => describe_named(engine, name.as_str()),
+        Value::String(name) => describe_named(engine, name.as_str()),
         other => Err(EvalError::type_error(
             "symbol, string, or keyword",
             other.value_type(),
@@ -382,8 +384,8 @@ fn render_scalar(value: &Value) -> String {
         Value::Boolean(b) => b.to_string(),
         Value::Integer(n) => n.to_string(),
         Value::Float(f) => f.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Symbol(s) => s.clone(),
+        Value::String(s) => (s.clone()).to_string(),
+        Value::Symbol(s) => s.to_string(),
         Value::Keyword(k) => format!(":{k}"),
         Value::Char(c) => c.to_string(),
         Value::Vector(items) => items
@@ -391,9 +393,9 @@ fn render_scalar(value: &Value) -> String {
             .map(render_scalar)
             .collect::<Vec<_>>()
             .join(", "),
-        Value::List(items, _) => format!(
+        Value::List(lp) => format!(
             "({})",
-            items
+            lp.items
                 .iter()
                 .map(render_scalar)
                 .collect::<Vec<_>>()
@@ -432,7 +434,7 @@ fn render_signature(description: &HashMap<Value, Value>) -> String {
             let mut parts: Vec<String> = params.iter().map(render_scalar).collect();
             if let Value::String(rest) = description_field(description, "rest") {
                 parts.push("&".to_string());
-                parts.push(rest.clone());
+                parts.push((rest.clone()).to_string());
             }
             if parts.is_empty() {
                 format!("({name})")
@@ -522,7 +524,7 @@ fn describe_symbol_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    Ok(Value::Map(describe_arg(engine, &args[0])?))
+    Ok(Value::Map(std::sync::Arc::new(describe_arg(engine, &args[0])?)))
 }
 
 /// `(help name)` → renders the same description through the host I/O,
@@ -666,7 +668,7 @@ fn apropos_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         .iter()
         .skip(offset)
         .take(limit)
-        .map(|(_, description)| Value::Map(description.clone()))
+        .map(|(_, description)| Value::Map(std::sync::Arc::new(description.clone())))
         .collect();
     let next_offset = if offset.saturating_add(limit) < total {
         Some(Value::Integer((offset + limit) as i64))
@@ -681,9 +683,9 @@ fn apropos_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
     result.insert(map_key("schema-version"), Value::Integer(1));
     result.insert(
         map_key("runtime-version"),
-        Value::String(env!("CARGO_PKG_VERSION").to_string()),
+        Value::String((env!("CARGO_PKG_VERSION").to_string()).into()),
     );
-    Ok(Value::Map(result))
+    Ok(Value::Map(std::sync::Arc::new(result)))
 }
 
 /// `(module-exports name)` → module description plus name-sorted
@@ -694,8 +696,8 @@ fn module_exports_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
     }
     let parts = module_parts(&args[0])?;
     Ok(match engine.find_module(&parts) {
-        Some(module) => Value::Map(module_description(engine, &module)?),
-        None => Value::Map(unloaded_module_description(&parts)),
+        Some(module) => Value::Map(std::sync::Arc::new(module_description(engine, &module)?)),
+        None => Value::Map(std::sync::Arc::new(unloaded_module_description(&parts))),
     })
 }
 
@@ -709,14 +711,14 @@ fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<
     map.insert(map_key("schema-version"), Value::Integer(2));
     map.insert(
         map_key("runtime-version"),
-        Value::String(env!("CARGO_PKG_VERSION").to_string()),
+        Value::String((env!("CARGO_PKG_VERSION").to_string()).into()),
     );
     let target = if cfg!(target_arch = "wasm32") {
         "wasm"
     } else {
         "native"
     };
-    map.insert(map_key("target"), Value::String(target.to_string()));
+    map.insert(map_key("target"), Value::String((target.to_string()).into()));
     map.insert(map_key("structured-query"), Value::Boolean(true));
     // The local query service is available; remote restart of a paused
     // run is not shipped and must not be claimed.
@@ -732,8 +734,8 @@ fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<
     engines.insert(map_key("js"), engine_present("js/new"));
     engines.insert(map_key("py"), engine_present("py/start"));
     engines.insert(map_key("host"), engine_present("host/http-request"));
-    map.insert(map_key("engines"), Value::Map(engines));
-    Ok(Value::Map(map))
+    map.insert(map_key("engines"), Value::Map(std::sync::Arc::new(engines)));
+    Ok(Value::Map(std::sync::Arc::new(map)))
 }
 
 // ── Registration ───────────────────────────────────────────────────

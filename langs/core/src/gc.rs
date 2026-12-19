@@ -66,6 +66,10 @@ static COLLECT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// Every cell carries this header before its value.
 struct CellHeader {
+    /// Owning heap pointer; one `Rc<Heap>` strong count is held per live cell
+    /// (incremented in `Gc::in_heap`, decremented in `ErasedCell::dealloc`) so
+    /// every `Gc<T>` handle stays a single 8-byte pointer (`size_of::<Value>() == 16`).
+    heap: *const Heap,
     strong: Cell<usize>,
     /// Epoch of the last mark that reached this cell.
     epoch: Cell<u64>,
@@ -116,13 +120,15 @@ impl<T: ?Sized + Trace> ErasedCell for GcCell<T> {
         }
     }
     fn dealloc(self: Box<Self>) {
+        let heap_ptr = self.header.heap;
         let ptr = Box::into_raw(self);
         // Safety: allocated by `Box::new(GcCell { .. })` with the global
-        // allocator; the value was already dropped via `drop_contents`, and
-        // the header needs no drop.
+        // allocator; the value was already dropped via `drop_contents`.
+        // Decrement the per-cell `Rc<Heap>` count AFTER freeing the cell.
         unsafe {
             let layout = Layout::for_value(&*ptr);
             dealloc(std::ptr::from_mut(&mut *ptr).cast(), layout);
+            Rc::decrement_strong_count(heap_ptr);
         }
     }
 }
@@ -384,12 +390,10 @@ pub fn thread_heap_cell_types() -> Vec<(&'static str, usize)> {
 /// `O(1)` and shares the target, like `Arc`); dropping the last handle frees
 /// the cell immediately. Unreachable cycles are reclaimed by the collector.
 pub struct Gc<T: ?Sized + Trace + 'static> {
-    /// The owning heap. Escaped values keep their heap (and every cell in
-    /// it reachable from outside roots) alive for as long as they live.
-    heap: Rc<Heap>,
-    /// The cell. Points at the header; for unsized `T` this is a fat pointer
-    /// whose address is the registry key.
+    /// The cell. Points at the header (which carries the owning `*const Heap`);
+    /// for sized `T`, `size_of::<Gc<T>>() == 8`.
     cell: NonNull<GcCell<T>>,
+    _not_send_sync: std::marker::PhantomData<Rc<Heap>>,
 }
 
 impl<T: ?Sized + Trace + 'static> Gc<T> {
@@ -413,7 +417,14 @@ impl<T: ?Sized + Trace + 'static> Gc<T> {
     #[cold]
     #[inline(never)]
     fn drop_slow(&self) {
-        self.heap.erase(self.cell_addr());
+        unsafe {
+            let heap_ptr = self.cell.as_ref().header.heap;
+            // Hold a temporary strong ref to `Heap` across `erase()` so `dealloc`'s
+            // decrement cannot drop `Heap` while `erase()` is still executing.
+            Rc::increment_strong_count(heap_ptr);
+            let heap = Rc::from_raw(heap_ptr);
+            heap.erase(self.cell_addr());
+        }
     }
 }
 
@@ -426,7 +437,12 @@ impl<T: Trace + 'static> Gc<T> {
     /// uses the current thread's instance heap; keeping this private keeps
     /// the instance boundary single per thread for now.
     fn in_heap(heap: &Rc<Heap>, value: T) -> Self {
+        let heap_ptr = Rc::as_ptr(heap);
+        unsafe {
+            Rc::increment_strong_count(heap_ptr);
+        }
         let header = CellHeader {
+            heap: heap_ptr,
             strong: Cell::new(1),
             epoch: Cell::new(0),
             incoming: Cell::new(0),
@@ -444,8 +460,8 @@ impl<T: Trace + 'static> Gc<T> {
             .insert(addr, unsafe { Box::from_raw(cell.as_ptr()) });
         heap.maybe_collect();
         Gc {
-            heap: Rc::clone(heap),
             cell,
+            _not_send_sync: std::marker::PhantomData,
         }
     }
 }
@@ -456,8 +472,8 @@ impl<T: ?Sized + Trace + 'static> Clone for Gc<T> {
         let cell = unsafe { self.cell.as_ref() };
         cell.header.strong.set(cell.header.strong.get() + 1);
         Gc {
-            heap: Rc::clone(&self.heap),
             cell: self.cell,
+            _not_send_sync: std::marker::PhantomData,
         }
     }
 }

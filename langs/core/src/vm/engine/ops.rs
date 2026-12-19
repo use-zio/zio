@@ -395,7 +395,7 @@ pub(super) fn exec_stack_ops<'a>(
                 );
             }
             drop(items);
-            state.stack.push(Value::Map(map));
+            state.stack.push(Value::Map(std::sync::Arc::new(map)));
         }
         Instruction::QuasiConj(splice) => {
             let item = pop_stack(&mut state.stack)?;
@@ -407,7 +407,8 @@ pub(super) fn exec_stack_ops<'a>(
                     // ADR-040: the accumulator is the boxed handle;
                     // make_mut clones the shared root (O(1)) when
                     // another value still references it.
-                    Value::List(values, _) | Value::Vector(values) => {
+                    seq if seq.seq_items().is_some() => {
+            let values = seq.seq_items().unwrap();
                         Arc::make_mut(&mut items).extend(values.iter().cloned())
                     }
                     other => {
@@ -565,7 +566,7 @@ pub(super) fn exec_module_meta<'a>(
         }
         Instruction::MacroRules(name) => {
             let rules = pop_stack(&mut state.stack)?;
-            install_rules(&[Value::Symbol((**name).clone()), rules], state.env.clone())?;
+            install_rules(&[Value::Symbol(((**name).clone()).into()), rules], state.env.clone())?;
             state.stack.push(
                 state
                     .env

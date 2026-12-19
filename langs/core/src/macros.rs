@@ -213,15 +213,16 @@ fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, Eval
             Box::new(value_to_sexp_inner(&parts.1, preserve_dsref)?),
             None,
         )),
-        Value::String(s) => Ok(Sexp::String(s.clone(), None)),
-        Value::Symbol(s) => Ok(Sexp::Symbol(s.clone(), None)),
-        Value::Keyword(k) => Ok(Sexp::Keyword(k.clone(), None)),
+        Value::String(s) => Ok(Sexp::String((s.clone()).to_string(), None)),
+        Value::Symbol(s) => Ok(Sexp::Symbol((s.clone()).to_string(), None)),
+        Value::Keyword(k) => Ok(Sexp::Keyword((k.clone()).to_string(), None)),
         // ADR-087 定义处卫生: a published ref value lowers to its marker
         // spelling as a PLAIN symbol — deliberately lossy. Re-entering
         // the spelling through `eval` is refused at every resolution
         // seam; only a hygiene-lowered `Sexp::DsRef` resolves the lane.
-        Value::DsRef(key) => Ok(if preserve_dsref { Sexp::DsRef(key.clone(), None) } else { Sexp::Symbol(key.clone(), None) }),
-        Value::List(l, _) => {
+        Value::DsRef(key) => Ok(if preserve_dsref { Sexp::DsRef((key.clone()).to_string(), None) } else { Sexp::Symbol((key.clone()).to_string(), None) }),
+        Value::List(lp) => {
+            let l = &lp.items;
             let mut new_list = Vector::new();
             for item in l.iter() {
                 new_list.push_back(value_to_sexp_inner(item, preserve_dsref)?);
@@ -237,7 +238,7 @@ fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, Eval
         }
         Value::Map(m) => {
             let mut new_map = im::HashMap::new();
-            for (k, v) in m {
+            for (k, v) in m.iter() {
                 new_map.insert(value_to_sexp_inner(k, preserve_dsref)?, value_to_sexp_inner(v, preserve_dsref)?);
             }
             Ok(Sexp::Map(new_map, None))

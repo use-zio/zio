@@ -170,7 +170,7 @@ pub(crate) fn condition_span_value(span: Option<Span>) -> Value {
         Value::Keyword("col".into()),
         Value::Integer(span.col as i64),
     );
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 /// Closed set of the fine-grained S1 handle/effect compiler diagnostics

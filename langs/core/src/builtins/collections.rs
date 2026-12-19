@@ -49,7 +49,7 @@ fn arg_ref_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         }
     };
     let value = match &args[0] {
-        Value::List(items, None) => items.get(index),
+        Value::List(lp) if lp.tail.is_none() => lp.items.get(index),
         Value::Nil => None,
         other => return Err(EvalError::type_error("argument list", other.value_type())),
     };
@@ -485,7 +485,8 @@ end 小于 start 时得到空集合。只接受列表与向量。
 /// through `map_entries` instead.
 fn elements(value: &Value) -> Result<Vector<Value>, EvalError> {
     match value {
-        Value::List(items, _) | Value::Vector(items) => Ok((**items).clone()),
+        Value::List(lp) => Ok((*lp.items).clone()),
+        Value::Vector(items) => Ok((**items).clone()),
         Value::Nil => Ok(Vector::new()),
         Value::Set(set) => Ok(set.items().clone()),
         Value::Map(_) => Err(EvalError::custom(
@@ -511,7 +512,7 @@ fn map_entries(map: &HashMap<Value, Value>) -> Vector<Value> {
 fn pair_of(value: &Value) -> Option<(Value, Value)> {
     match value {
         Value::Vector(items) if items.len() == 2 => Some((items[0].clone(), items[1].clone())),
-        Value::List(items, None) if items.len() == 2 => Some((items[0].clone(), items[1].clone())),
+        Value::List(lp) if lp.tail.is_none() && lp.items.len() == 2 => Some((lp.items[0].clone(), lp.items[1].clone())),
         _ => None,
     }
 }
@@ -529,7 +530,8 @@ pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     match &args[0] {
-        Value::List(items, _) => {
+        Value::List(lp) => {
+            let items = &lp.items;
             let mut items = (**items).clone();
             items.push_back(args[1].clone());
             Ok(Value::from_spine(Arc::new(items)))
@@ -546,7 +548,7 @@ pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         // `[key value]` pair is one entry, a map is a batch of entries,
         // and nil is the empty batch (nothing to merge).
         Value::Map(map) => {
-            let mut merged = map.clone();
+            let mut merged = (**map).clone();
             match &args[1] {
                 Value::Map(other) => {
                     for (key, value) in other.iter() {
@@ -564,7 +566,7 @@ pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
                     merged.insert(key, value);
                 }
             }
-            Ok(Value::Map(merged))
+            Ok(Value::Map(Arc::new(merged)))
         }
         // ADR-053: nil is the empty list, so appending to it appends to
         // the empty list.
@@ -590,7 +592,8 @@ pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     match &args[0] {
-        Value::List(items, _) => {
+        Value::List(lp) => {
+            let items = &lp.items;
             let additions = elements(&args[1])?;
             let mut items = (**items).clone();
             for item in additions {
@@ -619,7 +622,7 @@ pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         // its own entries; a sequence source must hold `[key value]`
         // pairs — `(into {} [[:a 1]])` is the map-entry source.
         Value::Map(map) => {
-            let mut merged = map.clone();
+            let mut merged = (**map).clone();
             match &args[1] {
                 Value::Map(other) => {
                     for (key, value) in other.iter() {
@@ -639,7 +642,7 @@ pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
                     }
                 }
             }
-            Ok(Value::Map(merged))
+            Ok(Value::Map(Arc::new(merged)))
         }
         // ADR-053: nil is the empty list.
         Value::Nil => {
@@ -755,7 +758,7 @@ pub fn disj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         Value::Map(map) => {
             let mut out = map.clone();
             for key in &args[1..] {
-                out = out.without(key);
+                out = std::sync::Arc::new(out.without(key));
             }
             Ok(Value::Map(out))
         }
@@ -789,7 +792,7 @@ pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::List(l, _) => l
+        Value::List(lp) => lp.items
             .front()
             .cloned()
             .ok_or_else(|| EvalError::type_error("non-empty list", "nil")),
@@ -806,7 +809,8 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::List(l, tail) => {
+        Value::List(lp) => {
+            let (l, tail) = (&lp.items, &lp.tail);
             if l.is_empty() {
                 return Ok(Value::Nil);
             }
@@ -816,9 +820,9 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
                 Some(t) => {
                     if rest.is_empty() {
                         // (cdr '(1 . 2)) → 2 — the tail is the rest.
-                        Ok((**t).clone())
+                        Ok(t.clone())
                     } else {
-                        Ok(Value::dotted(rest, (**t).clone()))
+                        Ok(Value::dotted(rest, t.clone()))
                     }
                 }
                 None => Ok(Value::from_spine(Arc::new(rest))),
@@ -844,8 +848,8 @@ pub fn length(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     }
     match &args[0] {
         Value::Nil => Ok(Value::Integer(0)),
-        Value::List(items, None) => Ok(Value::Integer(items.len() as i64)),
-        Value::List(_, Some(_)) => Err(EvalError::custom(
+        Value::List(lp) if lp.tail.is_none() => Ok(Value::Integer(lp.items.len() as i64)),
+        Value::List(_) => Err(EvalError::custom(
             "length is undefined for an improper list; use car/cdr to walk it",
         )),
         Value::Vector(items) => Ok(Value::Integer(items.len() as i64)),
@@ -869,8 +873,8 @@ pub fn append(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     for prefix in prefixes {
         match prefix {
             Value::Nil => {}
-            Value::List(items, None) => spine.extend(items.iter().cloned()),
-            Value::List(_, Some(_)) => {
+            Value::List(lp) if lp.tail.is_none() => spine.extend(lp.items.iter().cloned()),
+            Value::List(_) => {
                 return Err(EvalError::custom(
                     "append accepts a proper list before the last argument",
                 ));
@@ -896,9 +900,9 @@ pub fn list_parts_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
             Value::Vector(Arc::new(Vector::new())),
             Value::Nil,
         ]))),
-        Value::List(items, tail) => Ok(Value::Vector(Arc::new(vector![
-            Value::Vector(Arc::new((**items).clone())),
-            tail.as_deref().cloned().unwrap_or(Value::Nil),
+        Value::List(lp) => Ok(Value::Vector(Arc::new(vector![
+            Value::Vector(Arc::new((*lp.items).clone())),
+            lp.tail.clone().unwrap_or(Value::Nil),
         ]))),
         // A non-list answers nil — the native is a probe the compiler
         // uses to tell a dotted list from a proper one.
@@ -927,8 +931,8 @@ pub fn member(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     let needle = &args[0];
     let items = match &args[1] {
         Value::Nil => return Ok(Value::Nil),
-        Value::List(items, None) => (**items).clone(),
-        Value::List(_, Some(_)) => {
+        Value::List(lp) if lp.tail.is_none() => (*lp.items).clone(),
+        Value::List(_) => {
             return Err(EvalError::custom(
                 "member is undefined for an improper list",
             ));
@@ -970,10 +974,11 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
             // A dotted argument list spreads its tail as the last
             // argument (ADR-053): (apply f '(1 2 . 3)) calls f with 1, 2
             // and 3.
-            Value::List(v, tail) => {
+            Value::List(lp) => {
+            let (v, tail) = (&lp.items, &lp.tail);
                 arg_list.extend(v.iter().cloned());
                 if let Some(t) = tail {
-                    arg_list.push((**t).clone());
+                    arg_list.push(t.clone());
                 }
             }
             Value::Vector(v) => arg_list.extend(v.iter().cloned()),
@@ -1414,7 +1419,8 @@ pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
             Some(d) => Ok(d.clone()),
             None => Err(EvalError::custom("index out of range")),
         },
-        Value::List(v, _) | Value::Vector(v) => {
+        seq if seq.seq_items().is_some() => {
+            let v = seq.seq_items().unwrap();
             let idx = match key {
                 Value::Integer(i) => *i as usize,
                 _ => return Err(EvalError::type_error("integer index", key.value_type())),
@@ -1453,7 +1459,8 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let result = match &args[0] {
-        Value::List(v, _) | Value::Vector(v) => v.len() as i64,
+        Value::List(lp) => lp.items.len() as i64,
+        Value::Vector(v) => v.len() as i64,
         Value::Map(m) => m.len() as i64,
         // ADR-069: a set counts its members.
         Value::Set(set) => set.len() as i64,
@@ -1483,7 +1490,7 @@ pub fn hash_map(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         m.insert(args[i].clone(), args[i + 1].clone());
         i += 2;
     }
-    Ok(Value::Map(m))
+    Ok(Value::Map(std::sync::Arc::new(m)))
 }
 
 pub fn put_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -1494,7 +1501,7 @@ pub fn put_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         Value::Map(m) => m.clone(),
         other => return Err(EvalError::type_error("map", other.value_type())),
     };
-    Ok(Value::Map(m.update(args[1].clone(), args[2].clone())))
+    Ok(Value::Map(std::sync::Arc::new(m.update(args[1].clone(), args[2].clone()))))
 }
 
 /// (keys map) → vector of keys. Iteration order is not defined.
@@ -1531,7 +1538,7 @@ pub fn dissoc_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
         other => return Err(EvalError::type_error("map", other.value_type())),
     };
     for key in args.iter().skip(1) {
-        m = m.without(key);
+        m = std::sync::Arc::new(m.without(key));
     }
     Ok(Value::Map(m))
 }
@@ -1618,7 +1625,8 @@ pub fn slice_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         }
         // ADR-053: nil is the empty list — slicing it yields nothing.
         Value::Nil => Ok(Value::Nil),
-        Value::List(l, _) => {
+        Value::List(lp) => {
+            let l = &lp.items;
             let s = start.min(l.len());
             let e = end.min(l.len()).max(s);
             Ok(Value::from_spine(Arc::new(

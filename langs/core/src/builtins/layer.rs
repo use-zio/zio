@@ -68,7 +68,7 @@ fn active_layers_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Ev
         Some(layers) => layers
             .direct
             .iter()
-            .filter_map(|id| crate::zos::layer::layer_name(*id).map(Value::String))
+            .filter_map(|id| crate::zos::layer::layer_name(*id).map(|s| Value::String(s.into())))
             .collect(),
     };
     Ok(Value::Vector(Arc::new(names.into())))

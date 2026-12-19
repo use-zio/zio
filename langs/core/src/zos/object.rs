@@ -453,7 +453,7 @@ pub fn value_short(v: &Value) -> String {
     match v {
         Value::Nil => "nil".into(),
         Value::Integer(i) => format!("{i}"),
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => (s.clone()).to_string(),
         Value::Keyword(k) => format!(":{k}"),
         Value::String(s) => format!("\"{s}\""),
         Value::Object(o) => format!("#<{}>", o.header().class.name),

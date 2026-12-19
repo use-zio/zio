@@ -496,13 +496,13 @@ impl GenericFunction {
         let mut map = im::HashMap::new();
         map.insert(
             Value::Keyword("gf".into()),
-            Value::String(self.name.clone()),
+            Value::String((self.name.clone()).into()),
         );
         let layer_names: Vec<Value> = sources
             .iter()
             .filter_map(|(source, _)| match source {
                 Source::Layer(id) => Some(Value::String(
-                    crate::zos::layer::layer_name(*id).unwrap_or_else(|| format!("layer#{id}")),
+                    (crate::zos::layer::layer_name(*id).unwrap_or_else(|| format!("layer#{id}"))).into(),
                 )),
                 Source::Base => None,
             })
@@ -522,18 +522,18 @@ impl GenericFunction {
                 .into_iter()
                 .map(|(source, specializers)| {
                     let mut entry = im::HashMap::new();
-                    entry.insert(Value::Keyword("source".into()), Value::String(source));
+                    entry.insert(Value::Keyword("source".into()), Value::String((source).into()));
                     entry.insert(
                         Value::Keyword("specializers".into()),
                         Value::Vector(std::sync::Arc::new(
                             specializers
                                 .into_iter()
-                                .map(Value::String)
+                                .map(|s| Value::String(s.into()))
                                 .collect::<Vec<_>>()
                                 .into(),
                         )),
                     );
-                    Value::Map(entry)
+                    Value::Map(std::sync::Arc::new(entry))
                 })
                 .collect();
             map.insert(
@@ -541,7 +541,7 @@ impl GenericFunction {
                 Value::Vector(std::sync::Arc::new(entries.into())),
             );
         }
-        Ok(Value::Map(map))
+        Ok(Value::Map(std::sync::Arc::new(map)))
     }
 }
 

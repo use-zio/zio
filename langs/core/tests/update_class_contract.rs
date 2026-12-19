@@ -64,20 +64,20 @@ fn error(source: &str) -> String {
 }
 
 fn kw(name: &str) -> Value {
-    Value::Keyword(name.to_string())
+    Value::Keyword((name.to_string()).into())
 }
 
 /// The slot names a class metadata call reports (a list of symbols).
 fn slot_names(value: &Value) -> Vec<String> {
     let items: Vec<Value> = match value {
         Value::Vector(items) => items.iter().cloned().collect(),
-        Value::List(items, _) => items.iter().cloned().collect(),
+        Value::List(lp) => lp.items.iter().cloned().collect(),
         other => panic!("expected a list of slot names, got {other:?}"),
     };
     items
         .iter()
         .map(|item| match item {
-            Value::Symbol(name) => name.clone(),
+            Value::Symbol(name) => name.to_string(),
             other => panic!("expected a symbol, got {other:?}"),
         })
         .collect()

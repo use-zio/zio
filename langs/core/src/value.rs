@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicU64;
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::intern::{ListPair, Sym, ZStr};
 use crate::gc::{Gc, Trace};
 use crate::sexp::Sexp;
 use im::{HashMap, HashSet, Vector};
@@ -743,9 +744,9 @@ pub enum Value {
     Boolean(bool),
     Integer(i64),
     Float(f64),
-    String(String),
-    Symbol(String),
-    Keyword(String),
+    String(ZStr),
+    Symbol(Sym),
+    Keyword(Sym),
     /// Boxed (ADR-040): the persistent vector was 64B inline; the Arc
     /// clone is O(1) shared as before, and `Trace` dereferences through
     /// the handle so collection still reaches every element.
@@ -758,10 +759,10 @@ pub enum Value {
     /// `Nil` — CL `'()` = nil), and the tail is never `Nil` (stripped to
     /// proper) nor a `List` (flattened into the spine), so a dotted tail
     /// is always an atom and every pair chain has one representation.
-    List(Arc<Vector<Value>>, Option<Box<Value>>),
+    List(Arc<ListPair>),
     /// Boxed (ADR-040), same contract as `List`.
     Vector(Arc<Vector<Value>>),
-    Map(HashMap<Value, Value>),
+    Map(Arc<HashMap<Value, Value>>),
     /// A persistent set (ADR-069): the value type the `#(…)` literal
     /// reads. Boxed behind an `Arc` handle like `List`/`Vector`, so
     /// the enum keeps its 32-byte budget; the handle is immutable
@@ -822,7 +823,7 @@ pub enum Value {
     /// lowering mints one — so an extracted expansion cannot re-enter it
     /// through `eval`. The payload is the opaque lane key (the same
     /// string the `[:ds …]` instruction and the env lane table key on).
-    DsRef(String),
+    DsRef(Sym),
 }
 
 /// ADR-040 hard gate: the value stays pointer-handle sized. Operand stack
@@ -830,8 +831,8 @@ pub enum Value {
 /// many bytes, so a new inline payload over 24 bytes (which would push the
 /// enum past 32) must be justified against this ADR, not slipped in.
 const _: () = assert!(
-    std::mem::size_of::<Value>() <= 32,
-    "ADR-040: size_of::<Value>() must stay <= 32 bytes"
+    std::mem::size_of::<Value>() == 16,
+    "ADR-040 Phase 2: size_of::<Value>() must stay == 16 bytes"
 );
 
 // ADR-087 决定 3: a `Value::Object` clone is an O(1) shared handle —
@@ -856,7 +857,7 @@ impl Clone for Value {
                 Value::String(s) => Value::String(s.clone()),
                 Value::Symbol(s) => Value::Symbol(s.clone()),
                 Value::Keyword(k) => Value::Keyword(k.clone()),
-                Value::List(l, t) => Value::List(l.clone(), t.clone()),
+                Value::List(p) => Value::List(p.clone()),
                 Value::Vector(v) => Value::Vector(v.clone()),
                 Value::Map(m) => Value::Map(m.clone()),
                 Value::Set(s) => Value::Set(s.clone()),
@@ -881,6 +882,8 @@ impl Clone for Value {
     }
 }
 
+const _: () = assert!(std::mem::size_of::<Value>() == 16);
+
 impl Value {
     /// Wrap a boxed ZOS object into a heap-tracked `Value::Object`.
     pub fn object(inner: Box<dyn crate::zos::object::ZosObject>) -> Value {
@@ -895,7 +898,7 @@ impl Value {
         if items.is_empty() {
             Value::Nil
         } else {
-            Value::List(Arc::new(items), None)
+            Value::List(Arc::new(ListPair { items: Arc::new(items), tail: None }))
         }
     }
 
@@ -906,7 +909,7 @@ impl Value {
         if items.is_empty() {
             Value::Nil
         } else {
-            Value::List(items, None)
+            Value::List(Arc::new(ListPair { items, tail: None }))
         }
     }
 
@@ -933,10 +936,10 @@ impl Value {
     pub fn dotted(items: Vector<Value>, tail: Value) -> Value {
         match tail {
             Value::Nil => Value::list(items),
-            Value::List(tail_items, tail_tail) => {
+            Value::List(pair) => {
                 let mut spine = items;
-                spine.extend(tail_items.iter().cloned());
-                match tail_tail.as_deref() {
+                spine.extend(pair.items.iter().cloned());
+                match &pair.tail {
                     Some(t) => Value::dotted(spine, t.clone()),
                     None => Value::list(spine),
                 }
@@ -945,9 +948,19 @@ impl Value {
                 if items.is_empty() {
                     atom
                 } else {
-                    Value::List(Arc::new(items), Some(Box::new(atom)))
+                    Value::List(Arc::new(ListPair { items: Arc::new(items), tail: Some(atom) }))
                 }
             }
+        }
+    }
+
+    /// Borrow the underlying spine `Arc<Vector<Value>>` for either a `Vector` or a `List`.
+    #[inline]
+    pub fn seq_items(&self) -> Option<&Arc<Vector<Value>>> {
+        match self {
+            Value::Vector(v) => Some(v),
+            Value::List(p) => Some(&p.items),
+            _ => None,
         }
     }
 
@@ -955,7 +968,7 @@ impl Value {
     /// `nil` is the empty proper list.
     pub fn list_parts(&self) -> Option<(&Arc<Vector<Value>>, Option<&Value>)> {
         match self {
-            Value::List(items, tail) => Some((items, tail.as_deref())),
+            Value::List(pair) => Some((&pair.items, pair.tail.as_ref())),
             Value::Nil => None,
             _ => None,
         }
@@ -969,7 +982,7 @@ impl Value {
     /// test `is_proper_list()` first or handle the `Nil` arm themselves.
     pub fn as_proper_list(&self) -> Option<&Arc<Vector<Value>>> {
         match self {
-            Value::List(items, None) => Some(items),
+            Value::List(pair) if pair.tail.is_none() => Some(&pair.items),
             _ => None,
         }
     }
@@ -977,7 +990,7 @@ impl Value {
     /// True for a proper list, including `nil` (CL `list?`: `nil` is the
     /// empty list). Dotted pairs and atoms are false.
     pub fn is_proper_list(&self) -> bool {
-        matches!(self, Value::List(_, None) | Value::Nil)
+        matches!(self, Value::Nil) || matches!(self, Value::List(p) if p.tail.is_none())
     }
 
     /// Build a complex value (ADR-053): both parts are REAL. A float
@@ -1026,10 +1039,11 @@ impl Value {
     /// with 1, 2, 3). `None` when the value is not a list.
     pub fn list_args(&self) -> Option<Vec<Value>> {
         match self {
-            Value::List(items, tail) => {
+            Value::List(pair) => {
+                let (items, tail) = (&pair.items, &pair.tail);
                 let mut out: Vec<Value> = items.iter().cloned().collect();
                 if let Some(t) = tail {
-                    out.push((**t).clone());
+                    out.push(t.clone());
                 }
                 Some(out)
             }
@@ -1111,7 +1125,8 @@ impl PartialEq for Value {
             // ADR-053: the spine and the improper tail compare together;
             // normalization makes the representation unique per chain, so
             // `(a b . c)` equals only itself.
-            (Value::List(a, at), Value::List(b, bt)) => {
+            (Value::List(ap), Value::List(bp)) => {
+                let (a, at, b, bt) = (&ap.items, &ap.tail, &bp.items, &bp.tail);
                 a == b
                     && match (at, bt) {
                         (None, None) => true,
@@ -1204,7 +1219,8 @@ impl Hash for Value {
                 std::mem::discriminant(self).hash(state);
                 k.hash(state);
             }
-            Value::List(l, t) => {
+            Value::List(pair) => {
+                let (l, t) = (&pair.items, &pair.tail);
                 l.hash(state);
                 match t {
                     // The `None` arm hashes a discriminant so a proper
@@ -1269,7 +1285,8 @@ unsafe impl Trace for Value {
             // ADR-082: the handle's contents are host-side (kind, id,
             // freed flag); there is no Zio value behind it to trace.
             | Value::OpaqueHandle(_) => {}
-            Value::List(l, t) => {
+            Value::List(pair) => {
+                let (l, t) = (&pair.items, &pair.tail);
                 l.trace(visit);
                 if let Some(t) = t {
                     t.trace(visit);
@@ -1374,7 +1391,7 @@ impl Value {
             Value::String(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::Keyword(_) => "keyword",
-            Value::List(_, _) => "list",
+            Value::List(_) => "list",
             Value::Vector(_) => "vector",
             Value::Map(_) => "map",
             // ADR-069: the set has its own type name — `set?` and the
@@ -1423,21 +1440,21 @@ impl From<Sexp> for Value {
                 Value::complex(Value::from((*a).clone()), Value::from((*b).clone()))
             }
             Sexp::Float(f, _) => Value::Float(f),
-            Sexp::String(s, _) => Value::String(s),
-            Sexp::Symbol(s, _) => Value::Symbol(s),
-            Sexp::Keyword(k, _) => Value::Keyword(k),
+            Sexp::String(s, _) => Value::String(s.into()),
+            Sexp::Symbol(s, _) => Value::Symbol(s.into()),
+            Sexp::Keyword(k, _) => Value::Keyword(k.into()),
             Sexp::List(l, _) => Value::list(l.into_iter().map(Value::from)),
             Sexp::Dotted(l, t, _) => {
                 let tail: Value = (*t).into();
                 Value::dotted(l.into_iter().map(Value::from).collect(), tail)
             }
             Sexp::Vector(v, _) => Value::Vector(Arc::new(v.into_iter().map(Value::from).collect())),
-            Sexp::Map(m, _) => Value::Map(
+            Sexp::Map(m, _) => Value::Map(Arc::new(
                 m.into_iter()
                     .map(|(k, v)| (Value::from(k), Value::from(v)))
                     .collect(),
-            ),
-            Sexp::DsRef(key, _) => Value::DsRef(key),
+            )),
+            Sexp::DsRef(key, _) => Value::DsRef(key.into()),
             Sexp::Char(c, _) => Value::Char(c),
         }
     }
@@ -1465,7 +1482,8 @@ impl std::fmt::Display for Value {
             Value::String(s) => write!(f, "{s:?}"),
             Value::Symbol(s) => write!(f, "{s}"),
             Value::Keyword(k) => write!(f, ":{k}"),
-            Value::List(l, t) => {
+            Value::List(pair) => {
+                let (l, t) = (&pair.items, &pair.tail);
                 write!(f, "(")?;
                 for (i, val) in l.iter().enumerate() {
                     if i > 0 {
@@ -1559,7 +1577,7 @@ impl Value {
         match self {
             // Dotted lists ride the one-line Display form: pretty_seq owns
             // the closing paren, and an improper tail has no layout rule.
-            Value::List(l, None) => pretty_seq(f, l, '(', ')', indent),
+            Value::List(p) if p.tail.is_none() => pretty_seq(f, &p.items, '(', ')', indent),
             Value::Vector(v) => pretty_seq(f, v, '[', ']', indent),
             Value::Map(m) => {
                 if m.is_empty() {
@@ -1703,8 +1721,8 @@ mod tests {
         let l2 = Value::list(vector![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(l1, l2);
 
-        let m1 = Value::Map(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)});
-        let m2 = Value::Map(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)});
+        let m1 = Value::Map(Arc::new(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)}));
+        let m2 = Value::Map(Arc::new(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)}));
         assert_eq!(m1, m2);
     }
 
@@ -1761,10 +1779,10 @@ mod tests {
         let inner = Value::dotted(vector![b.clone()], c.clone());
         assert_eq!(
             Value::dotted(vector![a.clone()], inner),
-            Value::List(
-                Arc::new(vector![a.clone(), b.clone()]),
-                Some(Box::new(c.clone()))
-            )
+            Value::List(Arc::new(crate::ListPair {
+                items: Arc::new(vector![a.clone(), b.clone()]),
+                tail: Some(c.clone()),
+            }))
         );
         // (a . (b)) ≡ (a b)
         let proper_b = Value::list([b.clone()]);

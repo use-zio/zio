@@ -1,7 +1,9 @@
 #![recursion_limit = "256"]
 pub mod bytecode;
 pub mod cffi;
+pub mod intern;
 pub mod value;
+pub use intern::{ListPair, Sym, ZStr};
 mod vm;
 #[doc(hidden)]
 pub mod im {

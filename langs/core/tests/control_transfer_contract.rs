@@ -72,7 +72,7 @@ fn log_of(value: &Value) -> Vec<String> {
         .iter()
         .map(|item| match item {
             Value::Keyword(k) => format!(":{k}"),
-            Value::String(s) => s.clone(),
+            Value::String(s) => (s.clone()).to_string(),
             Value::Nil => "nil".to_string(),
             Value::Boolean(b) => format!("{b}"),
             Value::Integer(i) => format!("{i}"),

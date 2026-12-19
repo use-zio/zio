@@ -164,7 +164,7 @@ fn load_without_frontend_refuses_capability_typed() {
     let file = dir.join("plain.zio");
     std::fs::write(&file, "(+ 1 2)\n").expect("write fixture");
     let ctx = compiler_less_context();
-    let error = zio_core::builtins::io::do_load(&[Value::String(file.display().to_string())], &ctx)
+    let error = zio_core::builtins::io::do_load(&[Value::String((file.display().to_string()).into())], &ctx)
         .expect_err("a compiler-less host must not run loaded source");
     assert_frontend_denied("load", error);
 }

@@ -78,7 +78,7 @@ fn register_gc(env: &Gc<Env>) {
                 ]
                 .into_iter()
                 .collect();
-                Ok(Value::Map(map))
+                Ok(Value::Map(std::sync::Arc::new(map)))
             })
             .with_metadata(&GC_COLLECT_META),
         )),

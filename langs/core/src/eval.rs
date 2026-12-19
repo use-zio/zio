@@ -531,7 +531,7 @@ fn eval_inner_observed(
             Value::from((**a).clone()),
             Value::from((**b).clone()),
         ))),
-        Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
+        Sexp::String(s, _) => Ok(TailResult::Value(Value::String((s.clone()).into()))),
         // ADR-087 §4.3 (R-MOD-13): `::foo` / `::alias/foo` arrive with
         // their leading colon preserved in the keyword text. Resolve at
         // this value-production seam under the defining module's lexical
@@ -541,9 +541,9 @@ fn eval_inner_observed(
         Sexp::Keyword(k, span) if k.starts_with(':') => {
             let expanded = crate::special::module_forms::expand_ns_keyword_in_env(k, env)
                 .map_err(|error| error.with_opt_span(*span))?;
-            Ok(TailResult::Value(Value::Keyword(expanded)))
+            Ok(TailResult::Value(Value::Keyword((expanded).into())))
         }
-        Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),
+        Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword((k.clone()).into()))),
         Sexp::Char(c, _) => Ok(TailResult::Value(Value::Char(*c))),
 
         // ADR-087 定义处卫生 scoped route: a hygiene-lowered defsite
@@ -954,7 +954,7 @@ fn eval_map(
         let value = eval_inner(value, env, false, engine)?.into_value();
         values.insert(key, value);
     }
-    Ok(TailResult::Value(Value::Map(values)))
+    Ok(TailResult::Value(Value::Map(std::sync::Arc::new(values))))
 }
 
 fn eval_arguments(
@@ -1505,23 +1505,23 @@ mod tests {
         // type
         assert_eq!(
             run("(type 42)").unwrap(),
-            Value::Keyword("integer".to_string())
+            Value::Keyword("integer".into())
         );
         assert_eq!(
             run("(type \"hello\")").unwrap(),
-            Value::Keyword("string".to_string())
+            Value::Keyword("string".into())
         );
         assert_eq!(
             run("(type true)").unwrap(),
-            Value::Keyword("boolean".to_string())
+            Value::Keyword("boolean".into())
         );
         assert_eq!(
             run("(type nil)").unwrap(),
-            Value::Keyword("nil".to_string())
+            Value::Keyword("nil".into())
         );
         assert_eq!(
             run("(type (fn (x) x))").unwrap(),
-            Value::Keyword("fn".to_string())
+            Value::Keyword("fn".into())
         );
 
         // mod
@@ -1532,7 +1532,7 @@ mod tests {
         // String operations
         assert_eq!(
             run("(str-trim \"  hello  \")").unwrap(),
-            Value::String("hello".to_string())
+            Value::String("hello".into())
         );
         assert_eq!(
             eval_in_context(
@@ -1540,14 +1540,14 @@ mod tests {
                 &ctx,
             )
             .unwrap(),
-            Value::String("a, b, c".to_string())
+            Value::String("a, b, c".into())
         );
         assert_eq!(
             run("(str-split \",\" \"a,b,c\")").unwrap(),
             Value::Vector(Arc::new(vector![
-                Value::String("a".to_string()),
-                Value::String("b".to_string()),
-                Value::String("c".to_string()),
+                Value::String("a".into()),
+                Value::String("b".into()),
+                Value::String("c".into()),
             ]))
         );
         assert_eq!(
@@ -1948,13 +1948,13 @@ mod tests {
         // class-precedence-list
         let s = test_read("(class-precedence-list (make-instance my-obj))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(matches!(result, Value::List(_, _)), "CPL should be a list");
+        assert!(matches!(result, Value::List(_)), "CPL should be a list");
 
         // class-slots
         let s = test_read("(class-slots (make-instance my-obj))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
         assert!(
-            matches!(result, Value::List(_, _)),
+            matches!(result, Value::List(_)),
             "slots should be a list"
         );
     }
@@ -1994,7 +1994,7 @@ mod tests {
         let s = test_read("(generic-function-methods (function collide))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
         assert!(
-            matches!(result, Value::List(_, _)),
+            matches!(result, Value::List(_)),
             "methods should be a list"
         );
     }

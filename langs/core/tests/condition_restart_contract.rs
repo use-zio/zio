@@ -22,7 +22,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
         "log-cleanup!".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("log-cleanup!", move |args, _| {
             let msg = match args.first() {
-                Some(Value::String(s)) => s.clone(),
+                Some(Value::String(s)) => s.to_string(),
                 Some(other) => other.to_string(),
                 None => String::new(),
             };

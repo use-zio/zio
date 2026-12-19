@@ -76,7 +76,7 @@ fn string_vector(value: &Value) -> Vec<String> {
         Value::Vector(items) => items
             .iter()
             .map(|item| match item {
-                Value::String(text) => text.clone(),
+                Value::String(text) => text.to_string(),
                 other => panic!("expected strings, got {other}"),
             })
             .collect(),

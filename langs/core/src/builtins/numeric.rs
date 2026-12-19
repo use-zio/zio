@@ -1840,14 +1840,14 @@ pub fn number_to_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Valu
         10
     };
     match &args[0] {
-        Value::Integer(i) if base == 10 => Ok(Value::String(i.to_string())),
+        Value::Integer(i) if base == 10 => Ok(Value::String((i.to_string()).into())),
         // Radix rendering goes through the bigint formatter, which
         // spells the sign for negative machine integers too.
         Value::Integer(i) => Ok(Value::String(
-            num_bigint::BigInt::from(*i).to_str_radix(base),
+            (num_bigint::BigInt::from(*i).to_str_radix(base)).into(),
         )),
-        Value::BigInt(b) => Ok(Value::String((**b).to_str_radix(base))),
-        Value::Float(f) if base == 10 => Ok(Value::String(format!("{f}"))),
+        Value::BigInt(b) => Ok(Value::String(((**b).to_str_radix(base)).into())),
+        Value::Float(f) if base == 10 => Ok(Value::String(format!("{f}").into())),
         Value::Float(_) => Err(EvalError::custom(
             "floats render in base 10 only; call number->string without a base",
         )),

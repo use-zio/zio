@@ -321,10 +321,7 @@ fn defsyntax_free_references_resolve_at_the_call_site() {
         );
         assert_eq!(
             value,
-            Value::List(
-                Arc::new(im::vector![Value::Integer(42), Value::Integer(21),]),
-                None,
-            ),
+            Value::from_spine(Arc::new(im::vector![Value::Integer(42), Value::Integer(21)])),
             "{}: free references resolve at the call site",
             face.name()
         );

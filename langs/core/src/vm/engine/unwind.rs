@@ -865,7 +865,7 @@ pub(super) fn handle_loop_error<'a>(
                     state.env = Gc::new(Env::new(Some(catch_env)));
                     state
                         .env
-                        .set("*error*".into(), Value::String(error.to_string()));
+                        .set("*error*".into(), Value::String((error.to_string()).into()));
                     if let Some(name) = binding {
                         let bound = match instance {
                             Some(instance) => instance,

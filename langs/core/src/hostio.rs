@@ -223,7 +223,7 @@ fn open_mode_of(mode: &Value) -> Result<OpenMode, EvalError> {
 
 fn path_of(value: &Value, what: &str) -> Result<String, EvalError> {
     match value {
-        Value::String(s) => Ok(s.clone()),
+        Value::String(s) => Ok((s.clone()).to_string()),
         other => Err(EvalError::custom(format!(
             "invalid-input: {what} needs a path string, got {}",
             other.value_type()
@@ -585,13 +585,13 @@ pub(crate) fn fs_op_outcome_value(outcome: crate::io::HostFsOpOutcome) -> Result
                 Value::Keyword("mtime-ms".into()),
                 meta.modified_ms.map(Value::Integer).unwrap_or(Value::Nil),
             );
-            Ok(Value::Map(im::HashMap::from(object)))
+            Ok(Value::Map(std::sync::Arc::new(im::HashMap::from(object))))
         }
         HostFsOpOutcome::Exists(exists) => Ok(Value::Boolean(exists)),
         HostFsOpOutcome::ListDir(names) => Ok(Value::Vector(Arc::new(
             names
                 .into_iter()
-                .map(Value::String)
+                .map(|s| Value::String(s.into()))
                 .collect::<Vec<_>>()
                 .into(),
         ))),
@@ -618,7 +618,7 @@ pub(crate) fn open_outcome_value(
             return Err(typed_open_error(class, &message));
         }
     };
-    make_host_stream(engine, stream, "FileStream", "path", Value::String(path))
+    make_host_stream(engine, stream, "FileStream", "path", Value::String((path).into()))
 }
 
 pub(crate) fn make_host_stream(
@@ -877,7 +877,7 @@ fn host_stat(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
         Value::Keyword("mtime-ms".into()),
         meta.modified_ms.map(Value::Integer).unwrap_or(Value::Nil),
     );
-    Ok(Value::Map(im::HashMap::from(object)))
+    Ok(Value::Map(std::sync::Arc::new(im::HashMap::from(object))))
 }
 
 fn host_exists(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -903,7 +903,7 @@ fn host_list_dir(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     Ok(Value::Vector(Arc::new(
         names
             .into_iter()
-            .map(Value::String)
+            .map(|s| Value::String(s.into()))
             .collect::<Vec<_>>()
             .into(),
     )))

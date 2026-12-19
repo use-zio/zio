@@ -49,7 +49,7 @@ fn op(instruction: &Value) -> String {
         panic!("instruction is not a vector: {instruction}");
     };
     match items.iter().next() {
-        Some(Value::Keyword(k)) => k.clone(),
+        Some(Value::Keyword(k)) => (k.clone()).to_string(),
         other => panic!("instruction head is not a keyword: {other:?}"),
     }
 }

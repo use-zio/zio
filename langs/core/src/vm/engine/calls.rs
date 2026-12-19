@@ -293,7 +293,8 @@ pub(super) fn dispatch_call_primitive<'a>(
             // arguments pass through, the final list/vector/nil spreads.
             let last = raw.pop().expect("len checked above");
             match last {
-                Value::List(items, spine_tail) => {
+                Value::List(lp) => {
+            let (items, spine_tail) = (&lp.items, &lp.tail);
                     raw.extend(items.iter().cloned());
                     if let Some(t) = spine_tail {
                         raw.push((*t).clone());
@@ -969,7 +970,7 @@ pub(super) fn exec_call<'a>(
                                 } else if mapped.is_empty() {
                                     Value::Nil
                                 } else {
-                                    Value::List(Arc::new(mapped), None)
+                                    Value::from_spine(Arc::new(mapped))
                                 };
                                 state.stack.truncate(start - 1);
                                 if tail {

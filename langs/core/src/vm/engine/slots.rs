@@ -243,7 +243,7 @@ pub(super) fn fold_cause(error: &EvalError, origin: Option<&EvalError>) -> EvalE
 /// symbol.
 pub(super) fn symbol_operand(value: &Value) -> Result<String, EvalError> {
     match value {
-        Value::Symbol(s) => Ok(s.clone()),
+        Value::Symbol(s) => Ok((s.clone()).to_string()),
         other => Err(EvalError::type_error("symbol", other.value_type())),
     }
 }
@@ -485,7 +485,8 @@ pub(crate) fn install_module(
         ));
     };
     let clauses = match payload.get(&Value::Keyword("clauses".into())) {
-        Some(Value::Vector(items)) | Some(Value::List(items, _)) => items,
+        Some(Value::Vector(items)) => items,
+            Some(Value::List(lp)) => &lp.items,
         _ => {
             return Err(EvalError::invalid_form(
                 "module header payload must carry a :clauses sequence",
@@ -498,8 +499,8 @@ pub(crate) fn install_module(
     // ran it; running it here keeps the runtime face authoritative.
     let mut args: Vec<Sexp> = Vec::with_capacity(clauses.len() + 1);
     args.push(match &name {
-        Value::Symbol(s) => Sexp::Symbol(s.clone(), None),
-        Value::Keyword(k) => Sexp::Keyword(k.clone(), None),
+        Value::Symbol(s) => Sexp::Symbol((s.clone()).to_string(), None),
+        Value::Keyword(k) => Sexp::Keyword((k.clone()).to_string(), None),
         other => return Err(EvalError::type_error("module name", other.value_type())),
     });
     for clause in clauses.iter() {

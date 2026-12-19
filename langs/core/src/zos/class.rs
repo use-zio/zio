@@ -50,7 +50,7 @@ impl ClassRegistry {
                 self.find_by_name("Symbol").unwrap_or_else(|| top.clone())
             }
             Value::Keyword(_) => self.find_by_name("Keyword").unwrap_or_else(|| top.clone()),
-            Value::List(_, _) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
+            Value::List(_) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
             Value::Map(_) => self.find_by_name("Map").unwrap_or_else(|| top.clone()),
             Value::Set(_) => self.find_by_name("Set").unwrap_or_else(|| top.clone()),
@@ -863,12 +863,12 @@ pub(crate) fn project_error_condition(e: &EvalError, env: &Gc<crate::env::Env>) 
 fn error_condition_data(e: &EvalError) -> Option<Value> {
     let fields: Vec<(&str, Value)> = match e {
         EvalError::TypeError { expected, got, .. } => vec![
-            ("expected", Value::String(expected.to_string())),
-            ("got", Value::String(got.clone())),
+            ("expected", Value::String((expected.to_string()).into())),
+            ("got", Value::String((got.clone()).into())),
         ],
         EvalError::TypeCheck { expected, got, .. } => vec![
-            ("expected", Value::String(expected.clone())),
-            ("got", Value::String(got.clone())),
+            ("expected", Value::String((expected.clone()).into())),
+            ("got", Value::String((got.clone()).into())),
         ],
         EvalError::FutureDeadlock { future, .. } => {
             vec![("future", Value::Integer(*future as i64))]
@@ -879,7 +879,7 @@ fn error_condition_data(e: &EvalError) -> Option<Value> {
     for (key, value) in fields {
         map.insert(Value::Keyword(key.into()), value);
     }
-    Some(Value::Map(map))
+    Some(Value::Map(std::sync::Arc::new(map)))
 }
 
 /// Mint the condition instance a projected error presents: an ordinary
@@ -897,7 +897,7 @@ pub(crate) fn error_condition_instance(
     let instance = crate::value::ZosInstance::new(class);
     {
         let mut slots = instance.slots.borrow_mut();
-        slots.insert("message".to_string(), Value::String(message.to_string()));
+        slots.insert("message".to_string(), Value::String((message.to_string()).into()));
         if !matches!(span, Value::Nil) {
             slots.insert("span".to_string(), span);
         }
@@ -921,7 +921,7 @@ pub fn value_class_name(v: &Value) -> String {
         Value::Symbol(_) => "Symbol".into(),
         Value::DsRef(_) => "Symbol".into(),
         Value::Keyword(_) => "Keyword".into(),
-        Value::List(_, _) => "List".into(),
+        Value::List(_) => "List".into(),
         Value::Vector(_) => "Vector".into(),
         Value::Map(_) => "Map".into(),
         Value::Set(_) => "Set".into(),
@@ -1556,7 +1556,7 @@ fn bind_class(env: &Gc<Env>, name: &str, class: &ClassRef) {
     instance
         .slots
         .borrow_mut()
-        .insert("__class_name__".into(), Value::Symbol(name.to_string()));
+        .insert("__class_name__".into(), Value::Symbol((name.to_string()).into()));
     env.set(name.to_string(), Value::object(Box::new(instance)));
 }
 
@@ -1599,7 +1599,7 @@ fn accessor_reader(slot_name: String, name: String) -> Value {
         if args.len() != 1 {
             return Err(EvalError::wrong_arg_count(1, args.len()));
         }
-        let read = [args[0].clone(), Value::Keyword(slot_name.clone())];
+        let read = [args[0].clone(), Value::Keyword((slot_name.clone()).into())];
         crate::builtins::zos_access::slot_value_fn(&read, engine).map_err(|error| {
             EvalError::custom(format!(
                 "accessor '{label}' for slot '{slot_name}': {error}"
@@ -1618,7 +1618,7 @@ fn accessor_writer(slot_name: String, name: String) -> Value {
         }
         let write = [
             args[0].clone(),
-            Value::Keyword(slot_name.clone()),
+            Value::Keyword((slot_name.clone()).into()),
             args[1].clone(),
         ];
         crate::builtins::zos_access::set_slot_fn(&write, engine).map_err(|error| {
@@ -1636,7 +1636,7 @@ fn accessor_reader_writer(slot_name: String, name: String) -> Value {
         name,
         move |args, engine| match args.len() {
             1 => {
-                let read = [args[0].clone(), Value::Keyword(slot_name.clone())];
+                let read = [args[0].clone(), Value::Keyword((slot_name.clone()).into())];
                 crate::builtins::zos_access::slot_value_fn(&read, engine).map_err(|error| {
                     EvalError::custom(format!(
                         "accessor '{label}' for slot '{slot_name}': {error}"
@@ -1646,7 +1646,7 @@ fn accessor_reader_writer(slot_name: String, name: String) -> Value {
             2 => {
                 let write = [
                     args[0].clone(),
-                    Value::Keyword(slot_name.clone()),
+                    Value::Keyword((slot_name.clone()).into()),
                     args[1].clone(),
                 ];
                 crate::builtins::zos_access::set_slot_fn(&write, engine).map_err(|error| {
@@ -1692,9 +1692,9 @@ pub fn evaluate_initform(
 fn shared_slot_map(class: &ClassRef) -> Value {
     let mut map = im::HashMap::new();
     for (name, value) in class.shared.borrow().iter() {
-        map.insert(Value::Keyword(name.clone()), value.clone());
+        map.insert(Value::Keyword((name.clone()).into()), value.clone());
     }
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 /// Seed a revision's class-shared slot storage (ADR-089 决定 3): a
@@ -1718,7 +1718,7 @@ fn seed_shared_slots(
         if let Some((_, function)) = migrations.iter().find(|(name, _)| name == &slot.name) {
             let old_map = old
                 .map(shared_slot_map)
-                .unwrap_or_else(|| Value::Map(im::HashMap::new()));
+                .unwrap_or_else(|| Value::Map(std::sync::Arc::new(im::HashMap::new())));
             let value = crate::bytecode::call_value(function.clone(), vec![old_map], engine)
                 .map_err(|error| {
                     EvalError::custom(format!(
@@ -2145,9 +2145,9 @@ impl Drop for VersionPin {
 fn slot_map(slots: &HashMap<String, Value>) -> Value {
     let mut map = im::HashMap::new();
     for (name, value) in slots {
-        map.insert(Value::Keyword(name.clone()), value.clone());
+        map.insert(Value::Keyword((name.clone()).into()), value.clone());
     }
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 /// The revisions between `start` and `target`, oldest first.

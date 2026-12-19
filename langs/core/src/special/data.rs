@@ -27,8 +27,8 @@ pub fn do_quote(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
 fn quoted_value(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
     Ok(match expr {
         Sexp::Keyword(k, span) if k.starts_with(':') => Value::Keyword(
-            crate::special::module_forms::expand_ns_keyword_in_env(k, env)
-                .map_err(|error| error.with_opt_span(*span))?,
+            (crate::special::module_forms::expand_ns_keyword_in_env(k, env)
+                .map_err(|error| error.with_opt_span(*span))?).into(),
         ),
         Sexp::List(items, _) => {
             let mut out = im::Vector::new();
@@ -55,7 +55,7 @@ fn quoted_value(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
             for (key, value) in entries.iter() {
                 out.insert(quoted_value(key, env)?, quoted_value(value, env)?);
             }
-            Value::Map(out)
+            Value::Map(std::sync::Arc::new(out))
         }
         other => Value::from(other.clone()),
     })
@@ -131,7 +131,8 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs, _) | Value::Vector(vs) => {
+                            seq if seq.seq_items().is_some() => {
+            let vs = seq.seq_items().unwrap();
                                 out.extend(vs.iter().cloned())
                             }
                             other => {
@@ -166,7 +167,8 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs, _) | Value::Vector(vs) => {
+                            seq if seq.seq_items().is_some() => {
+            let vs = seq.seq_items().unwrap();
                                 out.extend(vs.iter().cloned())
                             }
                             other => {
@@ -188,7 +190,7 @@ fn quasi(
             for (k, v) in m.iter() {
                 out.insert(quasi(k, depth, env, engine)?, quasi(v, depth, env, engine)?);
             }
-            Ok(Value::Map(out))
+            Ok(Value::Map(std::sync::Arc::new(out)))
         }
         // ADR-087 §4.3 (R-MOD-13): a template's literal keyword datum is
         // still a keyword datum — a namespace keyword reads as the
@@ -197,8 +199,8 @@ fn quasi(
         // at their own eval seam.
         other => Ok(match other {
             Sexp::Keyword(k, span) if k.starts_with(':') => Value::Keyword(
-                crate::special::module_forms::expand_ns_keyword_in_env(k, env)
-                    .map_err(|error| error.with_opt_span(*span))?,
+                (crate::special::module_forms::expand_ns_keyword_in_env(k, env)
+                    .map_err(|error| error.with_opt_span(*span))?).into(),
             ),
             _ => Value::from(other.clone()),
         }),

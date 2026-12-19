@@ -51,7 +51,7 @@ fn doc_of(face: Face, ctx: &EvalContext, name: &str) -> Option<String> {
         "doc-read.zio",
         &format!("(documentation '{name})"),
     ) {
-        Value::String(text) => Some(text),
+        Value::String(text) => Some((text).to_string()),
         Value::Nil => None,
         other => panic!("{face:?}: expected a doc string or nil, got {other:?}"),
     }
@@ -65,7 +65,7 @@ fn bare_doc_of(face: Face, ctx: &EvalContext, name: &str) -> Option<String> {
         "doc-read-bare.zio",
         &format!("(documentation '{name})"),
     ) {
-        Value::String(text) => Some(text),
+        Value::String(text) => Some((text).to_string()),
         Value::Nil => None,
         other => panic!("{face:?}: expected a doc string or nil, got {other:?}"),
     }

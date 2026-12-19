@@ -161,8 +161,8 @@ pub(crate) fn install_tag_handler(
         }
     };
     let tag = match &args[0] {
-        Value::Symbol(s) | Value::Keyword(s) => s.clone(),
-        Value::String(s) => s.clone(),
+        Value::Symbol(s) | Value::Keyword(s) => s.to_string(),
+        Value::String(s) => s.to_string(),
         other => {
             return Err(EvalError::type_error(
                 "symbol, keyword, or string",
@@ -323,9 +323,9 @@ pub(crate) fn expand_tag(
     crate::eval::apply(
         handler,
         vec![
-            Value::Keyword(tag.clone()),
+            Value::Keyword((tag.clone()).into()),
             params,
-            Value::String(body),
+            Value::String((body).into()),
             provenance(block_span, body_node.span),
         ],
         engine,
@@ -366,12 +366,12 @@ fn provenance(
             Value::Keyword("col".into()),
             Value::Integer(span.col as i64),
         );
-        Value::Map(map)
+        Value::Map(std::sync::Arc::new(map))
     }
     let mut map = im::HashMap::new();
     map.insert(Value::Keyword("block".into()), span_map(block_span));
     map.insert(Value::Keyword("body".into()), span_map(body_span));
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 /// Resolve a tag within the current frontend call's frame base only:
@@ -429,7 +429,7 @@ fn node_datum(node: &SyntaxNode) -> Option<Value> {
                 .map(node_datum)
                 .collect::<Option<Vec<_>>>()?,
         ),
-        NodeKind::String => Value::String(node.value.clone()?),
+        NodeKind::String => Value::String((node.value.clone()?).into()),
         _ => Value::from(node.to_sexp().ok()?),
     })
 }

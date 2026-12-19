@@ -416,7 +416,7 @@ fn apropos_all(ctx: &EvalContext) -> HashMap<String, Value> {
             let Value::String(name) = field(item, "name") else {
                 panic!("apropos item name must be a string")
             };
-            items.insert(name.clone(), item.clone());
+            items.insert(name.to_string(), item.clone());
         }
         match field(&page, "next-offset") {
             Value::Integer(next) => offset = *next,
@@ -814,7 +814,7 @@ fn every_root_native_and_special_form_is_documented() {
     for (name, item) in &items {
         let kind = match field(item, "kind") {
             Value::Keyword(k) => k.clone(),
-            _ => String::new(),
+            _ => (String::new()).into(),
         };
         if kind != "native" && kind != "special-form" {
             continue;

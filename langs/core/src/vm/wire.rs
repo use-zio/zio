@@ -50,11 +50,12 @@ impl WireValue {
                     Err(EvalError::custom("cannot serialize NaN or Infinity to JSON"))
                 }
             }
-            Value::String(s) => Ok(WireValue::String(s.clone())),
-            Value::Keyword(k) => Ok(WireValue::String(k.clone())),
-            Value::Symbol(sym) => Ok(WireValue::String(sym.clone())),
+            Value::String(s) => Ok(WireValue::String((s.clone()).to_string())),
+            Value::Keyword(k) => Ok(WireValue::String((k.clone()).to_string())),
+            Value::Symbol(sym) => Ok(WireValue::String((sym.clone()).to_string())),
             Value::Char(c) => Ok(WireValue::String(c.to_string())),
-            Value::List(items, _) | Value::Vector(items) => {
+            seq if seq.seq_items().is_some() => {
+            let items = seq.seq_items().unwrap();
                 let arr = items
                     .iter()
                     .map(Self::from_value)
@@ -65,7 +66,8 @@ impl WireValue {
                 let mut obj = std::collections::BTreeMap::new();
                 for (k, v) in map.iter() {
                     let key = match k {
-                        Value::String(s) | Value::Keyword(s) | Value::Symbol(s) => s.clone(),
+                        Value::String(s) => s.to_string(),
+                        Value::Keyword(s) | Value::Symbol(s) => s.to_string(),
                         other => {
                             return Err(EvalError::type_error(
                                 "string/keyword/symbol map key",
@@ -93,7 +95,7 @@ impl WireValue {
                 .map(Value::Integer)
                 .map_err(|_| EvalError::custom(format!("JSON integer out of i64 range: {u}"))),
             WireValue::Float(f) => Ok(Value::Float(*f)),
-            WireValue::String(s) => Ok(Value::String(s.clone())),
+            WireValue::String(s) => Ok(Value::String((s.clone()).into())),
             WireValue::Array(arr) => {
                 let items = arr
                     .iter()
@@ -104,9 +106,9 @@ impl WireValue {
             WireValue::Object(map) => {
                 let mut out = im::HashMap::new();
                 for (k, v) in map {
-                    out.insert(Value::Keyword(k.clone()), v.to_value()?);
+                    out.insert(Value::Keyword((k.clone()).into()), v.to_value()?);
                 }
-                Ok(Value::Map(out))
+                Ok(Value::Map(std::sync::Arc::new(out)))
             }
         }
     }

@@ -535,7 +535,7 @@ fn json_codec_refuses_lossy_boundaries_and_preserves_json_values() {
         Value::String("kind".into()),
         Value::Keyword("teacher-label".into()),
     );
-    let encoded = to_json(&Value::Map(with_keyword)).expect("should encode");
+    let encoded = to_json(&Value::Map(std::sync::Arc::new(with_keyword))).expect("should encode");
     assert_eq!(
         encoded
             .get("kind")
@@ -559,12 +559,12 @@ fn json_codec_refuses_lossy_boundaries_and_preserves_json_values() {
         Value::String("$keyword".into()),
         Value::String("sneaky".into()),
     );
-    assert!(to_json(&Value::Map(reserved)).is_err());
+    assert!(to_json(&Value::Map(std::sync::Arc::new(reserved))).is_err());
     assert!(from_json(serde_json::json!(u64::MAX)).is_err());
     let mut map = im::HashMap::new();
     map.insert(Value::Keyword("x".into()), Value::Integer(1));
     map.insert(Value::String("x".into()), Value::Integer(2));
-    assert!(to_json(&Value::Map(map)).is_err());
+    assert!(to_json(&Value::Map(std::sync::Arc::new(map))).is_err());
 }
 
 #[test]
@@ -631,8 +631,8 @@ fn forged_syntax_never_defaults_or_truncates() {
     let Value::Map(mut span) = tagged.get(&Value::Keyword("span".into())).unwrap().clone() else {
         unreachable!()
     };
-    span.insert(Value::Keyword("start".into()), Value::Integer(-1));
-    tagged.insert(Value::Keyword("span".into()), Value::Map(span));
+    std::sync::Arc::make_mut(&mut span).insert(Value::Keyword("start".into()), Value::Integer(-1));
+    std::sync::Arc::make_mut(&mut tagged).insert(Value::Keyword("span".into()), Value::Map(span));
     assert!(SyntaxNode::from_value(&Value::Map(tagged)).is_none());
 }
 
