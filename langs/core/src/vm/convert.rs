@@ -152,6 +152,8 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         entry_name,
         source,
         slots,
+        #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+        jit_cache: std::cell::RefCell::new(crate::vm::jit::ModuleJitCache::default()),
     })
 }
 

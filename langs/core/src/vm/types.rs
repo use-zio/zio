@@ -67,6 +67,8 @@ pub struct ModuleArtifact {
     /// so the slot table is internal structure — the wire format and
     /// module version are unchanged.
     pub(crate) slots: Vec<GlobalSlot>,
+    #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+    pub(crate) jit_cache: RefCell<crate::vm::jit::ModuleJitCache>,
 }
 
 /// One `Global` call site (ADR-039). The slot owns the wire-visible name

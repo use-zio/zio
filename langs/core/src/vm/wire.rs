@@ -720,6 +720,8 @@ impl ModuleArtifact {
                 .as_ref()
                 .map(|text| Arc::new(SourceProvenance::new(text.clone()))),
             slots,
+            #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+            jit_cache: std::cell::RefCell::new(crate::vm::jit::ModuleJitCache::default()),
         })
     }
 }
@@ -1420,6 +1422,8 @@ mod tests {
                 GlobalSlot::new("probe-global-fn".into(), SlotNs::Fn),
                 GlobalSlot::new("probe-global-call".into(), SlotNs::Call),
             ],
+            #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+            jit_cache: std::cell::RefCell::new(crate::vm::jit::ModuleJitCache::default()),
         };
 
         let wire = artifact.to_wire().unwrap();

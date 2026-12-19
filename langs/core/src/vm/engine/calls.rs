@@ -950,6 +950,42 @@ pub(super) fn exec_call<'a>(
                         return Err(EvalError::custom("closure references missing function"));
                     }
                 };
+                #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+                if arg_count == 2
+                    && matches!(
+                        target.name.as_deref(),
+                        Some("mapv") | Some("map") | Some("core--map-1")
+                    )
+                {
+                    if let (Value::Function(cb), Value::Vector(vec)) =
+                        (&state.stack[start], &state.stack[start + 1])
+                    {
+                        if let Some(mapped) = crate::vm::jit::try_run_map_vec_i64(cb, vec, engine) {
+                            let result = if target.name.as_deref() == Some("mapv") {
+                                Value::Vector(Arc::new(mapped))
+                            } else {
+                                if mapped.is_empty() { Value::Nil } else { Value::List(Arc::new(mapped), None) }
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                    }
+                }
+                #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+                if let Some(result) =
+                    crate::vm::jit::try_run_fn(&func_gc, &state.stack[start..], engine)
+                {
+                    state.stack.truncate(start - 1);
+                    if tail {
+                        return Ok(Outcome::Return(result));
+                    }
+                    state.stack.push(result);
+                    return Ok(Outcome::Continue);
+                }
                 let obs = engine.observation();
                 if obs.is_active() || obs.teaching_active() {
                     report_compiled_call(

@@ -510,6 +510,27 @@ impl Observation {
         let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
         ceiling == 0 || self.depth.load(Ordering::Relaxed) < ceiling
     }
+
+    /// Remaining recursion frames before `depth_ceiling` (or `usize::MAX` when unbounded).
+    #[inline]
+    pub fn depth_remaining(&self) -> usize {
+        let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
+        if ceiling == 0 {
+            usize::MAX
+        } else {
+            ceiling.saturating_sub(self.depth.load(Ordering::Relaxed)) as usize
+        }
+    }
+
+    /// True if cancellation, a wall-clock deadline, or a pause request is armed.
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|t| t.load(Ordering::Relaxed))
+            || self.deadline.is_some()
+            || self.pause.is_some()
+    }
 }
 
 /// The port used by a runtime that carries no observer of its own.

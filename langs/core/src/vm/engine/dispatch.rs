@@ -820,12 +820,27 @@ pub(super) fn run_loop_inner<'a>(
                         }
                     }
                     Instruction::Jump(target) => {
-                        if *target <= state.fault_pc && crate::vm::scheduler::charge_reduction() {
-                            break 'fast Err(capture_reduction_yield_error(
-                                &state,
+                        if *target <= state.fault_pc {
+                            if crate::vm::scheduler::charge_reduction() {
+                                break 'fast Err(capture_reduction_yield_error(
+                                    &state,
+                                    engine,
+                                    &mut fuel_block,
+                                ));
+                            }
+                            #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+                            if let Some(next_pc) = crate::vm::jit::try_run_loop(
+                                &state.module,
+                                state.fn_index,
+                                *target,
+                                state.fault_pc,
+                                &mut state.locals,
+                                &state.env,
                                 engine,
-                                &mut fuel_block,
-                            ));
+                            ) {
+                                state.pc = next_pc;
+                                continue 'fast;
+                            }
                         }
                         state.pc = *target;
                         continue 'fast;
