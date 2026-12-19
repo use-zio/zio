@@ -59,6 +59,8 @@
 - **Cut 55（块直写 `im::Vector::leaves()` / `leaves_mut()`）**：`map`/`mapv` 改为 O(1) `coll.clone()` + `leaves_mut()` 直接原地改写 64 元素叶子块，`filter`/`reduce` 改为 `leaves()` 直接切片遍历；`map`/`mapv_1000x1000` 27→**13 ms**、`filter` 16→**10 ms**、`reduce_native` 3→**1 ms**、`reduce_fn` 5→**2 ms**。
 - **Cut 56（`Value` 32B→16B + `Sym` 4B 驻留 + 8B `Gc<T>`）**：引入 `intern.rs`（`Sym`/`ZStr`/`ListPair`）、`Value::Map(Arc<HashMap>)` 与 8B `Gc<T>`，编译期锁定 `size_of::<Value>() == 16`；实测 `sum_10M` **7.0 ms（90.3×，领先 V8 31%）**、`fn_call_10M` **8.0 ms（104.1×，领先 SBCL `speed3` 2.1×）**、`fib_30` **4.0 ms（108.3×，领先 SBCL `speed3` 与 LuaJIT）**、`map`/`mapv_1000x1000` **11.0 ms（追平 SBCL `speed3` 与 V8）**、`reduce_native` **< 1 ms**、`filter` **8.0 ms**、`startup_scalar` 287→**214.7 ms（-25.2%）**。
 - **Cut 57（基准与路线图同步）**：同步 Cut 55–56 实测数据并交付 `dd06b35..HEAD`（Cuts 47–57）完整统一补丁包。
+- **Cut 58（Tier-1.5 SSE2 `f64` 浮点 JIT）**：为纯 `f64` 函数、混合 `i64`/`f64` OSR 循环、`f64` 叶子函数内联与 `leaves()`/`leaves_mut()` 集合快路径补齐 SSE2 机器码生成（严格保留 IEEE-754 `NaN` 比较、`f64 / ±0.0` 去优化报错与整数 `/` 有理数语义）；实测 `sum_f64_10M` **18.0 ms**、`fn_call_f64_10M` **19.0 ms（相对解释器 53.4×）**、`harmonic_10M` **58.0 ms**、`mapv_f64` **12.0 ms**、`filter_f64` **9.0 ms**、`reduce_f64` **2.0 ms**，且全部 7 项 `i64` 基准零回归。
+- **Cut 59（基准与路线图同步）**：同步 Cut 58 SSE2 `f64` 实测数据并交付 `dd06b35..HEAD`（Cuts 47–59）完整统一补丁包。
 
 #### Phase 1 基础切片明细（Cuts 47–49）
 

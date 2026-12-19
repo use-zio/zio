@@ -303,3 +303,33 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
 | `startup_scalar` (Wall) | 287 ms | 245.4 ms | 245.4 ms | **214.7 ms** (本地生成 `compiler.zbw1.b64` 后 < 50 ms) | -25.2% | — | — | — | — | — | — |
 
 - 门禁验证：`cargo check -p zio-core --no-default-features` 0 警告；`cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 0 警告；编译期断言 `size_of::<Value>() == 16`、`size_of::<Sym>() == 4`、`size_of::<ZStr>() == 8`、`size_of::<Arc<ListPair>>() == 8` 全通过；`cargo test -p zio-core --lib` **291/291** 通过（含全部 9 项 `gc::tests::*` 与 6 项 JIT 专项测试）；`effect_contract` **97/97**、`continuation_contract` **24/24**、`prelude_scope_contract` **20/20** 与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。
+
+## Tier-1.5 SSE2 `f64` 浮点 JIT 基线（Cut 58）
+
+> 硬件/系统：Intel Xeon 6985P-C（2 vCPU），7.8 GiB RAM，Debian 12 Linux x86_64，3 次中位数实测（`--release`，单顶层 `(do ...)` 排除表单间编译耗时）。
+> - **Cut 58（`e1dabf1`）**：在零依赖 Tier-1.5 x86_64 JIT（`langs/core/src/vm/jit.rs`）与集合分派（`langs/core/src/vm/engine/calls.rs`、`langs/core/src/value.rs`）中落地完整 SSE2 `f64` 支持：
+>   - **纯 `f64` 全函数 JIT + `fns_f64` 缓存槽**：支持 `Constant::FloatBits(u64)`、混合 `i64`/`f64` 自动拓宽（`cvtsi2sd`）、`addsd`/`subsd`/`mulsd`/`divsd` 与二元 `/`（`NativeKind::Div`）；纯 `(Int, Int)` 除法继续走解释器保持精确有理数语义；
+>   - **混合 `i64`/`f64` OSR 循环 + `f64` 叶子函数内联**：`compile_loop` 按运行时局部槽位推断各变量为 `ValType::Int` 或 `ValType::Float`，`LeafOperand::FloatConst(u64)` 使循环内 `(add1f acc)` 直接 SSE2 内联（`fn_call_f64_10M` 由解释器 `1014 ms` 降至 **19.00 ms**，**53.4×**）；
+>   - **精确 IEEE-754 `NaN` 与 `/ 0.0` 语义**：`ucomisd` 比较对 `NaN` 严格返回 `false`（含融合 `JumpFalse`）；二元 `f64 / ±0.0` 通过 `(bits << 1) == 0` 守卫退回解释器触发 `division-by-zero`（与 `numeric.rs:515` 及 `nonfinite_float_contract` 100% 一致）；
+>   - **块直写 `f64` 集合快路径**：`map`/`mapv`、`filter` 与 `reduce`（含原生 `+`/`-`/`*`/`/` 与 2 参 `f64` 编译函数）全面复用 `leaves()`/`leaves_mut()` 64 元素连续叶子切片。
+
+### Cut 58 实测数据（Self ms，3 次中位数）
+
+| 基准项 | 类型 | Cut 56 (16B `Value`) | **Cut 58 (SSE2 `f64` JIT)** | 备注 |
+| --- | :---: | ---: | ---: | --- |
+| `sum_10M` | `i64` | 7.00 ms | **7.00 ms** | 零回归（`[8, 7, 7]`） |
+| `fn_call_10M` | `i64` | 8.00 ms | **8.00 ms** | 零回归（`[8, 8, 8]`） |
+| `fib_30` | `i64` | 4.00 ms | **5.00 ms** | 持平（`[5, 5, 5]`） |
+| `mapv_1000x1000` | `i64` | 11.00 ms | **11.00 ms** | 零回归（`[12, 11, 11]`） |
+| `reduce_native_1000x1000` | `i64` | < 1.00 ms | **1.00 ms** | 零回归（`[1, 2, 1]`） |
+| `reduce_fn_1000x1000` | `i64` | 2.00 ms | **2.00 ms** | 零回归（`[2, 2, 2]`） |
+| `filter_1000x1000` | `i64` | 8.00 ms | **8.00 ms** | 零回归（`[8, 9, 8]`） |
+| `sum_f64_10M` | `f64` + `i64` | ~630 ms (解释器) | **18.00 ms** | 混合 OSR 循环（`[17, 18, 18]`） |
+| `fn_call_f64_10M` | `f64` + `i64` | 1014.00 ms (解释器) | **19.00 ms** | 叶子内联 **53.4×**（`[19, 19, 19]`） |
+| `harmonic_10M` (`(/ 1.0 i)`) | `f64` + `i64` | — | **58.00 ms** | 10M 次 `divsd` + `/0.0` 守卫（`[57, 58, 59]`） |
+| `mapv_f64_1000x1000` | `f64` | — | **12.00 ms** | 追平 `i64 mapv`（`[12, 12, 13]`） |
+| `filter_f64_1000x1000` | `f64` | — | **9.00 ms** | 追平 `i64 filter`（`[9, 9, 8]`） |
+| `reduce_f64_native_1000x1000` | `f64` | — | **2.00 ms** | 叶子块直读（`[3, 2, 2]`） |
+| `reduce_f64_fn_1000x1000` | `f64` | — | **2.00 ms** | 追平 `i64 reduce_fn`（`[2, 2, 3]`） |
+
+- 门禁验证：`cargo check -p zio-core --no-default-features` 0 警告；`cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 0 警告；`cargo test -p zio-core --lib` **293/293** 通过（含 8 项 JIT 专项测试，新增 `jit_f64_fn_and_mixed_loop_and_div0_nan` 与 `jit_f64_mapv_filter_reduce`）；`contracts` **151/151**（`effect_contract`、`continuation_contract`、`prelude_scope_contract`、`nonfinite_float_contract`）与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。
