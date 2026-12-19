@@ -14,7 +14,7 @@ use zio_core::value::Value;
 use crate::package_target::{CapabilityName, IOProfile, TargetDeclaration};
 
 // Cargo packages the linked file as a regular asset. The original lives
-// with the package tooling under libs/pkg.
+// with the package tooling under toolchain/pkg.
 const VALIDATOR: &str = include_str!("package-manifest.zio");
 
 pub(crate) fn check(args: &[String]) -> Result<(), String> {
@@ -46,7 +46,7 @@ pub(crate) fn validate(path: &Path) -> Result<Value, String> {
         fs::read_to_string(path).map_err(|error| format!("cannot read {label}: {error}"))?;
     let ctx = language_context(ModuleRoots::empty()).map_err(|error| error.to_string())?;
     ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
-    run_source(&ctx, "libs/pkg/manifest.zio", VALIDATOR).map_err(|error| error.to_string())?;
+    run_source(&ctx, "toolchain/pkg/manifest.zio", VALIDATOR).map_err(|error| error.to_string())?;
     let source_id = ctx.source_map.register(label.clone(), source.clone());
     let forms = read_package_manifest(&source, source_id)
         .map_err(|error| error.into_eval(&label).to_string())?;
