@@ -521,12 +521,18 @@ impl Encoder {
         let reserved = self.push_node("function", serde_json::json!({ "params": [] }));
         self.interned.insert(key, reserved);
         let payload = match &function.compiled {
-            Some(closure) => self.compiled_payload(
-                closure,
-                function.params.clone(),
-                function.rest_param.clone(),
-                path,
-            )?,
+            Some(closure) => {
+                let mut payload = self.compiled_payload(
+                    closure,
+                    function.params.clone(),
+                    function.rest_param.clone(),
+                    path,
+                )?;
+                if let Some(text) = self.doc_payload(function.doc.borrow().as_ref()) {
+                    payload["doc"] = serde_json::Value::String(text);
+                }
+                payload
+            }
             None => {
                 let body =
                     self.entry_side(&Value::from(function.body.clone()), &format!("{path}.body"))?;
