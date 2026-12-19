@@ -116,6 +116,47 @@ impl NativeKind {
             ("numeric" | "predicates" | "strings" | "types" | "buffer" | "symbols", _) => {
                 Self::Pure
             }
+            (
+                "collections",
+                "get"
+                | "nth"
+                | "first"
+                | "rest"
+                | "count"
+                | "length"
+                | "vector-conj"
+                | "conj"
+                | "cons"
+                | "list"
+                | "list*"
+                | "vector"
+                | "vec"
+                | "empty?"
+                | "assoc"
+                | "dissoc"
+                | "contains?"
+                | "keys"
+                | "vals"
+                | "hash-map"
+                | "set"
+                | "concat"
+                | "reverse"
+                | "range"
+                | "subvec"
+                | "car"
+                | "cdr"
+                | "last"
+                | "append"
+                | "nthrest"
+                | "second"
+                | "third"
+                | "disj"
+                | "union"
+                | "intersection"
+                | "difference"
+                | "subset?"
+                | "superset?",
+            ) => Self::Pure,
             _ => Self::Normal,
         }
     }

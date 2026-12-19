@@ -1608,7 +1608,7 @@
            (let ((init (apply (get rev 0) args)))
              (loop ((i 1) (acc init))
                (if (< i n)
-                 (recur (inc i) (call (get rev i) acc))
+                 (recur (+ i 1) (call (get rev i) acc))
                  acc)))))))))
 
 ;; (juxt &rest fns) → function — returns a function that applies each
@@ -1619,7 +1619,7 @@
     (fn (&rest args)
       (loop ((i 0) (acc []))
         (if (< i n)
-          (recur (inc i) (vector-conj acc (apply (get fv i) args)))
+          (recur (+ i 1) (vector-conj acc (apply (get fv i) args)))
           acc)))))
 
 ;; (mapv f coll &rest more) → vector — eager vector version of map.
@@ -1629,7 +1629,7 @@
     (let ((n (count coll)))
       (loop ((i 0) (acc []))
         (if (< i n)
-          (recur (inc i) (vector-conj acc (call f (get coll i))))
+          (recur (+ i 1) (vector-conj acc (call f (get coll i))))
           acc)))
     (into [] (apply #'map f coll more))))
 
@@ -1643,7 +1643,7 @@
        (loop ((i 0) (acc []))
          (if (< i n)
            (let ((res (call f (get coll i))))
-             (recur (inc i) (if (nil? res) acc (vector-conj acc res))))
+             (recur (+ i 1) (if (nil? res) acc (vector-conj acc res))))
            acc))))
     (else
      (loop ((c coll) (acc []))
@@ -1666,7 +1666,7 @@
      (let ((n (count coll)))
        (loop ((i 0) (acc []))
          (if (and (< i n) (call pred (get coll i)))
-           (recur (inc i) (vector-conj acc (get coll i)))
+           (recur (+ i 1) (vector-conj acc (get coll i)))
            acc))))
     (else
      (let ((taken
@@ -1714,8 +1714,8 @@
             (let* ((x (get v i))
                    (k (call f x)))
               (if (= k cur-key)
-                (recur (inc i) cur-key (vector-conj cur-grp x) acc)
-                (recur (inc i) k [x] (vector-conj acc cur-grp))))
+                (recur (+ i 1) cur-key (vector-conj cur-grp x) acc)
+                (recur (+ i 1) k [x] (vector-conj acc cur-grp))))
             (vector-conj acc cur-grp)))))))
 
 ;; (sort-by keyfn coll) / (sort-by keyfn cmp coll) → vector — returns a
@@ -1744,7 +1744,7 @@
       (loop ((i 0) (acc {}))
         (if (< i n)
           (let ((k (get kv i)))
-            (recur (inc i) (if (contains? m k) (put acc k (get m k)) acc)))
+            (recur (+ i 1) (if (contains? m k) (put acc k (get m k)) acc)))
           acc)))))
 
 ;; (merge-with f &rest maps) → map — merges maps left-to-right; when a
@@ -1776,7 +1776,7 @@
          (n (min (count kv) (count vv))))
     (loop ((i 0) (acc {}))
       (if (< i n)
-        (recur (inc i) (put acc (get kv i) (get vv i)))
+        (recur (+ i 1) (put acc (get kv i) (get vv i)))
         acc))))
 
 ;; (map-vals f m) → map — returns a new map with the same keys as m and
@@ -1789,7 +1789,7 @@
       (loop ((i 0) (acc {}))
         (if (< i n)
           (let ((k (get ks i)))
-            (recur (inc i) (put acc k (call f (get m k)))))
+            (recur (+ i 1) (put acc k (call f (get m k)))))
           acc)))))
 
 ;; ── Module export marker ─────────────────────────────────────

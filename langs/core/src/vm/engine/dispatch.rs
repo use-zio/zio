@@ -57,7 +57,7 @@ fn read_i64_operand(
 /// body is `[GlobalCall(op), op1, op2, TailCall(2)|Call(2)+Return]` on `i64`
 /// arguments. Returns `(result_value, leaf_fuel)` without allocating a frame.
 #[inline]
-fn eval_leaf_i64_call(
+pub(super) fn eval_leaf_i64_call(
     f: &crate::value::Function,
     args: &[Value],
     root_env: &Gc<Env>,
