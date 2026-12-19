@@ -975,7 +975,7 @@ fn attach_macro_span(expanded: Sexp, first: &Sexp, orig_args: &[Sexp], call_span
     match expanded {
         Sexp::List(mut items, sp) => {
             let is_direct_wrapper = if let (Some(Sexp::Symbol(exp_head, _)), Sexp::Symbol(orig_head, _)) = (items.front(), first) {
-                let direct = exp_head.starts_with('%') && &exp_head[1..] == orig_head.as_str();
+                let direct = (exp_head.starts_with('%') && &exp_head[1..] == orig_head.as_str()) || (exp_head == "def" && orig_head == "defparameter");
                 if exp_head == "%defclass" && orig_head == "defclass" && items.len() == orig_args.len() + 1 {
                     let head = items[0].clone();
                     let mut preserved = Vec::with_capacity(items.len());
