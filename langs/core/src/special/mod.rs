@@ -49,18 +49,9 @@ impl TailResult {
 /// the user-facing special-form registry minimal.
 pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
     Some(match name {
-        "%quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
-        "%unquote" => {
-            |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
-        }
-        "%unquote-splicing" => {
-            |args, _doc, env, tail, engine| unquote_splicing_outside(args, env, tail, engine)
-        }
         "%mv-bind" => |args, _doc, env, _tail, engine| {
             mvalues::do_multiple_value_bind(args, env, engine)
         },
-        "%mv-list" => |args, _doc, env, _, engine| mvalues::do_multiple_value_list(args, env, engine),
-        "%nth-value" => |args, _doc, env, _, engine| mvalues::do_nth_value(args, env, engine),
         "%mv-call" => |args, _doc, env, _tail, engine| {
             mvalues::do_multiple_value_call(args, env, engine)
         },
@@ -87,9 +78,6 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
             |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
         }
         "%defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
-        "%call-next-method" => {
-            |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
-        }
         "%update-class" => {
             |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
         }
@@ -204,31 +192,6 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // AST evaluator refuses both heads under the stage-0 rule.
         _ => return None,
     })
-}
-
-/// `unquote`/`unquote-splicing` are special in name but always an error
-/// at dispatch time; kept as table entries so [`is_special_form_name`]
-/// stays true for them.
-fn unquote_outside_quasiquote(
-    _: &[Sexp],
-    _: &Gc<Env>,
-    _: bool,
-    _: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    Err(EvalError::invalid_form(
-        "unquote (, / ,@) used outside quasiquote (`)",
-    ))
-}
-
-fn unquote_splicing_outside(
-    _: &[Sexp],
-    _: &Gc<Env>,
-    _: bool,
-    _: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    Err(EvalError::invalid_form(
-        "unquote-splicing (, / ,@) used outside quasiquote (`)",
-    ))
 }
 
 /// Whether `name` dispatches to a special form — without evaluating or

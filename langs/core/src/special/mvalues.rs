@@ -110,6 +110,7 @@ pub fn do_multiple_value_bind(
 
 /// `(multiple-value-list value-form)` — the register as a list; a plain
 /// single value yields the one-element list, zero values the empty list.
+#[allow(dead_code)]
 pub fn do_multiple_value_list(
     args: &[Sexp],
     env: &Gc<crate::env::Env>,
@@ -131,6 +132,7 @@ pub fn do_multiple_value_list(
 
 /// `(nth-value i value-form)` — value i of the delivery, nil out of
 /// range.
+#[allow(dead_code)]
 pub fn do_nth_value(
     args: &[Sexp],
     env: &Gc<crate::env::Env>,

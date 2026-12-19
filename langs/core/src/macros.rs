@@ -47,7 +47,7 @@ pub fn apply_macro(
             doc: Default::default(),
         };
         return crate::bytecode::invoke_function(&function, arg_values, engine)
-            .and_then(|value| value_to_sexp(&value));
+            .and_then(|value| value_to_sexp_macro(&value));
     }
 
     let macro_env = if m.rest_param.is_some() {
@@ -58,7 +58,7 @@ pub fn apply_macro(
 
     let result = engine.eval_expr(&m.body, &macro_env, false)?;
     let val = result.into_value();
-    value_to_sexp(&val)
+    value_to_sexp_macro(&val)
 }
 
 /// Try to expand a macro call by looking up the name in the env.
@@ -187,7 +187,20 @@ pub fn apply_macro_for_value(
 
 /// Convert a Value back to Sexp (for macro expansion results).
 /// Fails if the Value contains runtime-only types (Function, NativeFunction, Macro).
+/// Macro-expansion conversion: preserves `Value::DsRef` tokens that
+/// entered `apply_macro` from a `defsyntax` expansion so hygienic
+/// defsite references survive composition with `defmacro` (such as
+/// `quasiquote`, `and`, `cond`, `let*`), matching `expand.zio` on VM/Meta.
+/// Public `value_to_sexp` (used by `eval`/`macroexpand`) remains lossy.
+fn value_to_sexp_macro(value: &Value) -> Result<Sexp, EvalError> {
+    value_to_sexp_inner(value, true)
+}
+
 pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
+    value_to_sexp_inner(value, false)
+}
+
+fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, EvalError> {
     match value {
         Value::Nil => Ok(Sexp::Nil),
         Value::Boolean(b) => Ok(Sexp::Boolean(*b)),
@@ -196,8 +209,8 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Rational(r) => Ok(Sexp::Rational((**r).clone(), None)),
         Value::Float(f) => Ok(Sexp::Float(*f, None)),
         Value::Complex(parts) => Ok(Sexp::Complex(
-            Box::new(value_to_sexp(&parts.0)?),
-            Box::new(value_to_sexp(&parts.1)?),
+            Box::new(value_to_sexp_inner(&parts.0, preserve_dsref)?),
+            Box::new(value_to_sexp_inner(&parts.1, preserve_dsref)?),
             None,
         )),
         Value::String(s) => Ok(Sexp::String(s.clone(), None)),
@@ -207,25 +220,25 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         // spelling as a PLAIN symbol — deliberately lossy. Re-entering
         // the spelling through `eval` is refused at every resolution
         // seam; only a hygiene-lowered `Sexp::DsRef` resolves the lane.
-        Value::DsRef(key) => Ok(Sexp::Symbol(key.clone(), None)),
+        Value::DsRef(key) => Ok(if preserve_dsref { Sexp::DsRef(key.clone(), None) } else { Sexp::Symbol(key.clone(), None) }),
         Value::List(l, _) => {
             let mut new_list = Vector::new();
             for item in l.iter() {
-                new_list.push_back(value_to_sexp(item)?);
+                new_list.push_back(value_to_sexp_inner(item, preserve_dsref)?);
             }
             Ok(Sexp::List(new_list, None))
         }
         Value::Vector(v) => {
             let mut new_vec = Vector::new();
             for item in v.iter() {
-                new_vec.push_back(value_to_sexp(item)?);
+                new_vec.push_back(value_to_sexp_inner(item, preserve_dsref)?);
             }
             Ok(Sexp::Vector(new_vec, None))
         }
         Value::Map(m) => {
             let mut new_map = im::HashMap::new();
             for (k, v) in m {
-                new_map.insert(value_to_sexp(k)?, value_to_sexp(v)?);
+                new_map.insert(value_to_sexp_inner(k, preserve_dsref)?, value_to_sexp_inner(v, preserve_dsref)?);
             }
             Ok(Sexp::Map(new_map, None))
         }
@@ -236,7 +249,7 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
             let mut new_list = Vector::new();
             new_list.push_back(Sexp::Symbol("set".into(), None));
             for item in s.items().iter() {
-                new_list.push_back(value_to_sexp(item)?);
+                new_list.push_back(value_to_sexp_inner(item, preserve_dsref)?);
             }
             Ok(Sexp::List(new_list, None))
         }

@@ -520,13 +520,14 @@ pub fn register(ctx: &EvalContext) {
 /// (procedural macro callbacks run inside expansion, so no such flag
 /// can distinguish a user caller).
 fn gated_lane_op(arg: Option<&Value>) -> Option<&'static str> {
-    const LANE_OPS: [&str; 6] = [
+    const LANE_OPS: [&str; 7] = [
         "defsite",
         "defsite-fn",
         "defsite-set",
         "fn-owned",
         "owned",
         "identity",
+        "macro-arg-data",
     ];
     match arg {
         Some(Value::Keyword(op)) => LANE_OPS.iter().copied().find(|lane| lane == op),
@@ -1015,6 +1016,12 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
     if op == "root" {
         arity(args, 2)?;
         return Ok(Value::Integer(0));
+    }
+    if op == "macro-arg-data" {
+        arity(args, 2)?;
+        let node = crate::syntax::SyntaxNode::from_value(&args[1])
+            .ok_or_else(|| EvalError::invalid_form("malformed macro argument syntax node"))?;
+        return Ok(Value::from(node.to_sexp()?));
     }
     if op == "new" {
         arity(args, 2)?;

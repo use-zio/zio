@@ -67,6 +67,7 @@ fn quoted_value(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
 /// template evaluates; a `,@expr` splices a list or vector into the enclosing
 /// list or vector. A nested backquote increases depth: only the `,` at the
 /// matching depth evaluates, deeper ones are rebuilt literally.
+#[allow(dead_code)]
 pub fn do_quasiquote(
     args: &[Sexp],
     env: &Gc<Env>,
