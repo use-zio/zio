@@ -396,4 +396,76 @@ mod tests {
         let err = run_source(&c, "self_tail_overflow.zio", src).unwrap_err();
         assert!(err.to_string().contains("integer overflow"), "got: {err}");
     }
+
+    #[test]
+    fn prelude_cut42_combinators_collections_maps_effects_and_docs() {
+        let c = ctx();
+        let src = r#"
+            (def non-even? (complement #'even?))
+            (def f (comp #'inc (fn (x) (* x 2))))
+            (def g (juxt #'inc #'dec (fn (x) (* x x))))
+            [
+              (call non-even? 3)
+              (call non-even? 4)
+              (call (comp) 7)
+              (call (comp #'inc) 7)
+              (call f 5)
+              (call g 4)
+              (mapv #'inc [1 2 3])
+              (mapv #'+ [1 2] [10 20])
+              (keep (fn (x) (cond ((= x 2) nil) ((= x 3) false) (else (* x 10)))) [1 2 3 4])
+              (remove #'even? [1 2 3 4 5])
+              (remove #'even? '(1 2 3 4 5))
+              (take-while (fn (x) (< x 4)) [1 2 3 4 1])
+              (take-while (fn (x) (< x 4)) '(1 2 3 4 1))
+              (drop-while (fn (x) (< x 4)) [1 2 3 4 1])
+              (drop-while (fn (x) (< x 4)) '(1 2 3 4 1))
+              (distinct [1 2 1 3 2 4])
+              (partition-by #'even? [1 3 2 4 5])
+              (sort-by #'count ["bbb" "a" "cc"])
+              (sort-by #'identity #'> [1 3 2])
+              (= (select-keys {:a 1 :b 2 :c 3} [:a :c :z]) {:a 1 :c 3})
+              (= (merge-with #'+ {:a 1 :b 2} {:b 3 :c 4} {:a 10}) {:a 11 :b 5 :c 4})
+              (= (zipmap [:a :b :c] [1 2]) {:a 1 :b 2})
+              (= (map-vals #'inc {:a 1 :b 2}) {:a 2 :b 3})
+              ;; Effect perform/resume traverses compiled prelude callbacks
+              (handle
+                (mapv (fn (x) (+ x (perform :offset x))) [1 2 3])
+                (:on :offset (v) k (resume k (* v 10))))
+              ;; Every new prelude symbol carries documentation
+              (every? (fn (sym) (string? (documentation sym)))
+                      '(complement comp juxt mapv keep remove take-while drop-while
+                        distinct partition-by sort-by select-keys merge-with zipmap map-vals))
+            ]
+        "#;
+        let v = run_source(&c, "prelude_cut42.zio", src).unwrap();
+        let Value::Vector(items) = v else {
+            panic!("expected vector, got {v:?}");
+        };
+        assert_eq!(items[0], Value::Boolean(true));
+        assert_eq!(items[1], Value::Boolean(false));
+        assert_eq!(items[2], Value::Integer(7));
+        assert_eq!(items[3], Value::Integer(8));
+        assert_eq!(items[4], Value::Integer(11));
+        assert_eq!(items[5].to_string(), "[5 3 16]");
+        assert_eq!(items[6].to_string(), "[2 3 4]");
+        assert_eq!(items[7].to_string(), "[11 22]");
+        assert_eq!(items[8].to_string(), "[10 false 40]");
+        assert_eq!(items[9].to_string(), "[1 3 5]");
+        assert_eq!(items[10].to_string(), "(1 3 5)");
+        assert_eq!(items[11].to_string(), "[1 2 3]");
+        assert_eq!(items[12].to_string(), "(1 2 3)");
+        assert_eq!(items[13].to_string(), "[4 1]");
+        assert_eq!(items[14].to_string(), "(4 1)");
+        assert_eq!(items[15].to_string(), "[1 2 3 4]");
+        assert_eq!(items[16].to_string(), "[[1 3] [2 4] [5]]");
+        assert_eq!(items[17].to_string(), r#"["a" "cc" "bbb"]"#);
+        assert_eq!(items[18].to_string(), "[3 2 1]");
+        assert_eq!(items[19], Value::Boolean(true));
+        assert_eq!(items[20], Value::Boolean(true));
+        assert_eq!(items[21], Value::Boolean(true));
+        assert_eq!(items[22], Value::Boolean(true));
+        assert_eq!(items[23].to_string(), "[11 22 33]");
+        assert_eq!(items[24], Value::Boolean(true));
+    }
 }
