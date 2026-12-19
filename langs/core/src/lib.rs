@@ -109,3 +109,11 @@ pub fn hof_artifact_zbw1() -> &'static [u8] {
 pub fn core_artifact_zbw1() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/core.zbw1"))
 }
+
+/// Return the optional embedded precompiled self-hosted compiler artifact in
+/// `ZBW1` binary wire format (materialized from
+/// `assets/compiler/compiler.zbw1.b64` at build time when present).
+#[cfg(has_compiler_zbw1)]
+pub fn compiler_artifact_zbw1() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/compiler.zbw1"))
+}

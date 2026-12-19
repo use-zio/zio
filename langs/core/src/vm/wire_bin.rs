@@ -1512,4 +1512,56 @@ mod tests {
             eprintln!("Rebuilt {name}: json={} B, zbw1={} B", wire_json.len(), zbw1.len());
         }
     }
+
+    /// Generate `langs/core/assets/compiler/compiler.zbw1.b64` via the
+    /// Stage-0 -> Stage-1 -> Stage-2 self-hosting pipeline.
+    ///
+    /// Run locally in release mode:
+    /// `cargo test --release -p zio-core --lib rebuild_compiler_artifact -- --ignored --nocapture`
+    ///
+    /// Once generated, subsequent builds automatically detect the file in
+    /// `build.rs` (`cfg(has_compiler_zbw1)`) and boot the compiled bytecode
+    /// compiler directly.
+    #[test]
+    #[ignore]
+    fn rebuild_compiler_artifact() {
+        let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
+            .expect("bootstrap context");
+        let build = crate::vm::loader::self_build(&ctx).expect("self_build fixed point");
+        let zbw1 = crate::vm::loader::serialize_module_bin(&build.stage2)
+            .expect("serialize stage2 compiler ZBW1");
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::with_capacity(zbw1.len() * 4 / 3 + zbw1.len() / 50 + 8);
+        let mut col = 0usize;
+        let mut push_ch = |c: u8| {
+            b64.push(c as char);
+            col += 1;
+            if col == 76 {
+                b64.push('\n');
+                col = 0;
+            }
+        };
+        for chunk in zbw1.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            push_ch(TABLE[((n >> 18) & 63) as usize]);
+            push_ch(TABLE[((n >> 12) & 63) as usize]);
+            if chunk.len() > 1 { push_ch(TABLE[((n >> 6) & 63) as usize]); } else { push_ch(b'='); }
+            if chunk.len() > 2 { push_ch(TABLE[(n & 63) as usize]); } else { push_ch(b'='); }
+        }
+        if col > 0 { b64.push('\n'); }
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let out_dir = manifest_dir.join("assets/compiler");
+        std::fs::create_dir_all(&out_dir).expect("create assets/compiler");
+        let out_path = out_dir.join("compiler.zbw1.b64");
+        std::fs::write(&out_path, &b64).expect("write compiler.zbw1.b64");
+        eprintln!(
+            "Rebuilt {} (zbw1={} B, b64={} B)",
+            out_path.display(),
+            zbw1.len(),
+            b64.len()
+        );
+    }
 }

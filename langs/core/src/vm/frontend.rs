@@ -566,6 +566,15 @@ pub(crate) fn rules_value(args: &[Value], engine: &dyn EvalEngine) -> Result<Val
 /// verified to be compiled functions; anything less fails closed.
 pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<(), EvalError> {
     let artifact = value_to_artifact(module)?;
+    install_compiled_compiler_artifact(ctx, artifact)
+}
+
+/// Direct `ModuleArtifact` entry point for `install_compiled_compiler` (used
+/// by the zero-copy `compiler.zbw1` fast boot path when present).
+pub(crate) fn install_compiled_compiler_artifact(
+    ctx: &EvalContext,
+    artifact: ModuleArtifact,
+) -> Result<(), EvalError> {
     let named = |name: &str| {
         artifact
             .functions

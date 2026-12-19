@@ -577,7 +577,28 @@ fn symbol_datum_names(list: &Sexp) -> Option<Vec<String>> {
     }
     Some(names)
 }
+/// Install the self-hosted compiler frontend.
+///
+/// When `assets/compiler/compiler.zbw1.b64` was present at build time
+/// (`cfg(has_compiler_zbw1)`), installs the precompiled bytecode compiler
+/// directly from zero-copy `ZBW1` bytes. Otherwise falls back transparently to
+/// [`bootstrap_compiler_stage0`] (AST-interpreting the compiler source parts).
 pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
+    #[cfg(has_compiler_zbw1)]
+    {
+        let artifact = ModuleArtifact::from_wire_bin(crate::compiler_artifact_zbw1())?;
+        return super::frontend::install_compiled_compiler_artifact(ctx, artifact);
+    }
+    #[cfg(not(has_compiler_zbw1))]
+    {
+        bootstrap_compiler_stage0(ctx)
+    }
+}
+
+/// Always bootstrap the Stage-0 AST-interpreted compiler from source.
+/// Used by [`self_build`] so the self-hosting fixed-point proof always starts
+/// from Stage-0 source even when `compiler.zbw1.b64` is embedded.
+pub fn bootstrap_compiler_stage0(ctx: &EvalContext) -> Result<(), EvalError> {
     let mut names = Vec::new();
     for (name, part) in COMPILER_PARTS {
         let id = ctx
@@ -1294,7 +1315,7 @@ pub fn self_build(ctx: &EvalContext) -> Result<SelfBuild, EvalError> {
     if ctx.compiler_env.get_fn("zio--compile").is_none()
         && ctx.compiler_env.get("zio--compile").is_none()
     {
-        bootstrap_compiler(ctx)?;
+        bootstrap_compiler_stage0(ctx)?;
     }
     // Stage 1: the interpreted frontend compiles the bundle.
     let stage1 = compile_source(ctx, "compiler.zio", source)?;

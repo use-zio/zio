@@ -30,6 +30,30 @@ fn main() {
         fs::write(&dst, &decoded)
             .unwrap_or_else(|e| panic!("failed to write {}: {e}", dst.display()));
     }
+
+    // Optional precompiled self-hosted compiler artifact (Cut 51).
+    // When `assets/compiler/compiler.zbw1.b64` is present, decode it into
+    // `$OUT_DIR/compiler.zbw1` and enable `cfg(has_compiler_zbw1)` so cold
+    // starts install the compiled bytecode frontend directly (~30 ms) instead
+    // of AST-interpreting 345 KB of compiler source on every process launch.
+    println!("cargo:rustc-check-cfg=cfg(has_compiler_zbw1)");
+    let compiler_src = manifest_dir.join("assets/compiler/compiler.zbw1.b64");
+    println!("cargo:rerun-if-changed={}", compiler_src.display());
+    if compiler_src.exists() {
+        let encoded = fs::read_to_string(&compiler_src)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", compiler_src.display()));
+        let decoded = decode_base64(&encoded)
+            .unwrap_or_else(|e| panic!("failed to decode {}: {e}", compiler_src.display()));
+        assert!(
+            decoded.starts_with(b"ZBW1"),
+            "{} did not decode to a ZBW1 payload",
+            compiler_src.display()
+        );
+        let dst = out_dir.join("compiler.zbw1");
+        fs::write(&dst, &decoded)
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", dst.display()));
+        println!("cargo:rustc-cfg=has_compiler_zbw1");
+    }
 }
 
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
