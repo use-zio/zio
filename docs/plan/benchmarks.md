@@ -278,3 +278,28 @@ Cut 29–34 完成了特殊形式 61 → 19 一步到位收敛、`sort` 与高�
 | `startup_scalar` (Wall) | 287 ms | 259.7 ms | **245.4 ms** (本地生成 `compiler.zbw1.b64` 后 < 50 ms) | -14.5% | — | — | — | — | — | — |
 
 - 门禁验证：`cargo check -p zio-core --no-default-features` 0 警告；`cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 0 警告；`cargo test -p zio-core --lib` **291/291** 通过（含 6 项 JIT 专项测试与 `pause_capture_flushes_the_executed_tail_only`）；`effect_contract` **97/97**、`continuation_contract` **24/24**、`prelude_scope_contract` **20/20** 与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。
+
+## 块直写集合快路径 + 16B `Value` / 8B `Gc<T>` 瘦身基线（Cut 55–56）
+
+> 硬件/系统：Intel Xeon 6985P-C（2 vCPU），7.8 GiB RAM，Debian 12 Linux x86_64，3 次中位数实测（`--release`，单顶层 `(do ...)` 排除表单间编译耗时）。
+> - **Cut 55（`28b2b3c`）**：`try_run_map_vec_i64` 升级为 O(1) `coll.clone()` + `out.leaves_mut()` 直接原地改写 64 元素连续 `&mut [Value]` 叶子切片（消除逐元素 `push_back` 的 B-tree 节点分裂）；`try_run_filter_vec_i64` 与 `try_run_reduce_vec_i64` 升级为 `coll.leaves()` 直接遍历连续 `&[Value]` 叶子切片。
+> - **Cut 56（`e8740f3`）**：将核心 `Value` 从 **32B 压缩至 16B**（编译期门禁 `const _: () = assert!(std::mem::size_of::<Value>() == 16)`），操作数栈、局部槽位与 `im::Vector` 64 元素叶子块内存带宽直接减半（`2048B → 1024B`）：
+>   - 新增 `langs/core/src/intern.rs`：4B `Copy` 驻留符号 `Sym(NonZeroU32)`（`parking_lot::RwLock` 驻留表，`u32` 常数时间判等/哈希）、8B O(1) 克隆 `ZStr(Arc<String>)` 与 8B `Arc<ListPair>`（保持 `Debug` 输出字节一致）；
+>   - `Value::Map` 装箱为 `Arc<im::HashMap<Value, Value>>`；
+>   - `Gc<T>` 从 16B 压缩至 **8B**（`heap` 指针迁入 `CellHeader`，每活对象一次 `Rc` 强计数，同时减半 `Gc::clone`/`drop` 引用计数操作）。
+
+### 同机跨语言实测对比（Self ms，3 次中位数）
+
+| 基准项 | Zio Cut 46 | Zio Cut 53 (Tier-1.5) | Zio Cut 55 (`leaves`) | **Zio Cut 56 (16B `Value`)** | 相对 Cut 46 | Python 3.11 | SBCL (默认) | SBCL (`speed3`) | Node 18 (V8) | LuaJIT 2.1 | Rust (`-O`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sum_10M` | 632.00 ms | 10.00 ms | 10.00 ms | **7.00 ms** | **90.3×** | 411.82 ms | 12.00 ms | 3.00 ms | 10.20 ms | 5.29 ms | 5.25 ms |
+| `fn_call_10M` | 833.00 ms | 10.00 ms | 10.00 ms | **8.00 ms** | **104.1×** | 522.63 ms | 29.00 ms | 17.00 ms | 7.80 ms | 5.29 ms | 5.45 ms |
+| `fib_30` | 433.00 ms | 6.00 ms | 6.00 ms | **4.00 ms** | **108.3×** | 68.54 ms | 12.00 ms | 5.00 ms | 7.76 ms | 5.93 ms | 1.62 ms |
+| `mapv_1000x1000` | 1028.00 ms | 27.00 ms | 13.00 ms | **11.00 ms** | **93.5×** | 27.11 ms | 13.00 ms | 11.00 ms | 10.61 ms | 2.25 ms | 0.10 ms |
+| `map_1000x1000` (`count`) | ~1500 ms | 27.00 ms | 13.00 ms | **11.00 ms** | **~136×** | 27.11 ms | 13.00 ms | 11.00 ms | 10.61 ms | 2.25 ms | 0.10 ms |
+| `reduce_native_1000x1000` (`+`) | — | 3.00 ms | 1.00 ms | **< 1.00 ms** | — | — | — | — | — | — | — |
+| `reduce_fn_1000x1000` (`add2`) | — | 5.00 ms | 2.00 ms | **2.00 ms** | — | — | — | — | — | — | — |
+| `filter_1000x1000` (`> 500`) | — | 16.00 ms | 10.00 ms | **8.00 ms** | — | — | — | — | — | — | — |
+| `startup_scalar` (Wall) | 287 ms | 245.4 ms | 245.4 ms | **214.7 ms** (本地生成 `compiler.zbw1.b64` 后 < 50 ms) | -25.2% | — | — | — | — | — | — |
+
+- 门禁验证：`cargo check -p zio-core --no-default-features` 0 警告；`cargo check -p zio-lang --no-default-features --features host-platform,py-bridge` 0 警告；编译期断言 `size_of::<Value>() == 16`、`size_of::<Sym>() == 4`、`size_of::<ZStr>() == 8`、`size_of::<Arc<ListPair>>() == 8` 全通过；`cargo test -p zio-core --lib` **291/291** 通过（含全部 9 项 `gc::tests::*` 与 6 项 JIT 专项测试）；`effect_contract` **97/97**、`continuation_contract` **24/24**、`prelude_scope_contract` **20/20** 与 `the_freeze_boundary_charges_the_same_at_every_block_phase`（`drift == 0`）全通过。

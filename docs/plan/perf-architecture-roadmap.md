@@ -1,6 +1,6 @@
 # Zio 彻底性能优化架构路线图（Phase 1 – Phase 4）
 
-> 状态：Active（2026-12-19，已落地 Cut 47–53：零依赖 Tier-1.5 x86_64 JIT + 批处理 `map`/`filter`/`reduce` + `compiler.zbw1` 引导设施）
+> 状态：Active（2026-12-19，已落地 Cut 47–56：零依赖 Tier-1.5 x86_64 JIT + 块直写 `leaves()`/`leaves_mut()` + 16B `Value` / 8B `Gc<T>` + `compiler.zbw1` 引导设施）
 > 关联文档：`docs/plan/benchmarks.md`、`docs/plan/vm-engine-split-and-perf.md`、`docs/plan/roadmap.md`
 > 架构红线：保留 Lisp-2、AMOP 风格 ZOS、多 shot 定界续体与效应内核（ADR-088）、零 `serde_json` 核心、WASM32/ESP32-RISCV32 跨端兼容，且不膨胀 `dispatch.rs` `'fast: loop`。
 
@@ -49,13 +49,16 @@
 
 ## 三、分阶段详细工程设计
 
-### Phase 1 + 提前落地的 Tier-1 / Tier-1.5 JIT（Cuts 47–54，已完成）
+### Phase 1 + 提前落地的 Tier-1.5 JIT 与 16B `Value`（Cuts 47–57，已完成）
 
 - **Cut 50（零依赖 Tier-1 x86_64 JIT，`langs/core/src/vm/jit.rs`）**：提前跨越纯字节码解释器天花板，在零外部 crate 依赖下以 W^X `mmap`/`mprotect` 实现全函数纯 `i64` JIT（自递归、自尾调用、叶函数内联）、OSR 回边循环 JIT（256 次预热 + 基本块精确燃料计量 `drift == 0`）与 `map`/`mapv` 纯 `i64` 向量快路径；实测 `sum_10M` 632→**28 ms（22.6×）**、`fn_call_10M` 833→**26 ms（32.0×，反超 SBCL 默认 29 ms）**、`fib_30` 433→**9 ms（48.1×，反超 SBCL 默认 12 ms 并逼近 V8 7.8 ms）**、`map`/`mapv_1000x1000` 1028→**28 ms（36.7×–53×）**。
 - **Cut 51（`compiler.zbw1.b64` 零拷贝引导设施）**：`build.rs` 自动检测 `assets/compiler/compiler.zbw1.b64` 并启用 `cfg(has_compiler_zbw1)`；保留 `bootstrap_compiler_stage0` 专供 `self_build`；本地执行 `cargo test --release -p zio-core --lib rebuild_compiler_artifact -- --ignored --nocapture` 即可一键生成产物激活 ~30 ms 冷启动。
 - **Cut 52（基准与路线图同步）**：将 Cut 47–51 同机跨语言实测数据与门禁结果同步至 `docs/plan/benchmarks.md` 与本路线图。
 - **Cut 53（Tier-1.5 JIT：寄存器分配 OSR + 窥孔融合 + 批处理 `map`/`filter`/`reduce`）**：OSR 循环局部变量 `0..4` 常驻 `r8..r11` 并按静态安全条件消除每轮 `[rbx]` 写回，`compile_loop` / `compile_fn` 全面加入零栈 `push`/`pop` 窥孔融合，新增 `batch_map_entry` / `batch_reduce_entry` 与 `filter`/`reduce` 快路径；实测 `sum_10M` **10.0 ms（63.2×，追平 V8 10.2 ms、反超 SBCL 默认 12 ms）**、`fn_call_10M` **10.0 ms（83.3×，反超 SBCL `speed3` 17 ms）**、`fib_30` **6.0 ms（72.2×，反超 V8 7.76 ms、追平 LuaJIT 5.93 ms）**、`reduce_native_1000x1000` **3.0 ms**、`reduce_fn_1000x1000` **5.0 ms**、`filter_1000x1000` **16.0 ms**、`map`/`mapv_1000x1000` **27.0 ms**。
 - **Cut 54（Tier-1.5 基准与路线图同步）**：更新同机跨语言对比表、门禁验证结果并输出 `dd06b35..HEAD`（Cuts 47–54）统一 `git format-patch` 交付包。
+- **Cut 55（块直写 `im::Vector::leaves()` / `leaves_mut()`）**：`map`/`mapv` 改为 O(1) `coll.clone()` + `leaves_mut()` 直接原地改写 64 元素叶子块，`filter`/`reduce` 改为 `leaves()` 直接切片遍历；`map`/`mapv_1000x1000` 27→**13 ms**、`filter` 16→**10 ms**、`reduce_native` 3→**1 ms**、`reduce_fn` 5→**2 ms**。
+- **Cut 56（`Value` 32B→16B + `Sym` 4B 驻留 + 8B `Gc<T>`）**：引入 `intern.rs`（`Sym`/`ZStr`/`ListPair`）、`Value::Map(Arc<HashMap>)` 与 8B `Gc<T>`，编译期锁定 `size_of::<Value>() == 16`；实测 `sum_10M` **7.0 ms（90.3×，领先 V8 31%）**、`fn_call_10M` **8.0 ms（104.1×，领先 SBCL `speed3` 2.1×）**、`fib_30` **4.0 ms（108.3×，领先 SBCL `speed3` 与 LuaJIT）**、`map`/`mapv_1000x1000` **11.0 ms（追平 SBCL `speed3` 与 V8）**、`reduce_native` **< 1 ms**、`filter` **8.0 ms**、`startup_scalar` 287→**214.7 ms（-25.2%）**。
+- **Cut 57（基准与路线图同步）**：同步 Cut 55–56 实测数据并交付 `dd06b35..HEAD`（Cuts 47–57）完整统一补丁包。
 
 #### Phase 1 基础切片明细（Cuts 47–49）
 
@@ -74,7 +77,7 @@
 ### Phase 2：解释器内功极限 + 内存与启动架构革命（建议 Cuts 51–58）
 
 #### P2.1 紧凑 `Value`：32B → 16B（零 `unsafe`）→ 8B NaN-boxing
-- **过渡步（16B，零 `unsafe`）**：
+- **过渡步（16B，✅ 已在 Cut 56 落地）**：
   - 引入全局/上下文 `SymbolInterner`（`Symbol`/`Keyword`/`DsRef` 统一存 `u32` intern ID，彻底消除符号比较与拷贝的 `String` 开销）；
   - 将 `Value::String`、`Value::Map`、`Value::List` 收敛为 8B `Arc<...>` 句柄，加上编译期门禁 `assert!(size_of::<Value>() == 16)`，立减 50% 操作数栈与局部变量带宽。
 - **终态（8B `u64` NaN-boxing）**：
