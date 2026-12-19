@@ -1069,6 +1069,12 @@ pub(crate) fn decode_wire_bin(bytes: &[u8], limits: &DecodeLimits) -> Result<Wir
         )));
     }
     let flags = hdr.read_u16()?;
+    const KNOWN_FLAGS: u16 = FLAG_HAS_SPANS | FLAG_HAS_DOCS | FLAG_DOCS_STRIPPED;
+    if flags & !KNOWN_FLAGS != 0 {
+        return Err(EvalError::custom(format!(
+            "ZBW1: unsupported header flags 0x{flags:04x}"
+        )));
+    }
     let abi_epoch = hdr.read_u32()?;
     if abi_epoch != ZBW1_ABI_EPOCH {
         return Err(EvalError::custom(format!(
@@ -1406,6 +1412,44 @@ mod tests {
             ..DecodeLimits::default()
         };
         assert!(decode_wire_bin(&bin, &tiny).is_err());
+    }
+
+    #[test]
+    fn zbw1_v1_header_version_and_abi_epoch_freeze_gate() {
+        assert_eq!(ZBW1_MAGIC, *b"ZBW1");
+        assert_eq!(ZBW1_FORMAT_VERSION, 1);
+        assert_eq!(ZBW1_ABI_EPOCH, 1);
+
+        let raw = include_bytes!(concat!(env!("OUT_DIR"), "/core.zbw1"));
+        assert!(is_zbw1(raw));
+
+        // Mutating format_version (bytes 4..6) to 0 or 2 must fail closed.
+        for bad_ver in [0u16, 2u16] {
+            let mut mutated = raw.to_vec();
+            mutated[4..6].copy_from_slice(&bad_ver.to_le_bytes());
+            assert!(
+                decode_wire_bin(&mutated, &DecodeLimits::default()).is_err(),
+                "ZBW1 must reject unsupported format_version {bad_ver}"
+            );
+        }
+
+        // Mutating abi_epoch (bytes 8..12) to 0 or 2 must fail closed.
+        for bad_epoch in [0u32, 2u32] {
+            let mut mutated = raw.to_vec();
+            mutated[8..12].copy_from_slice(&bad_epoch.to_le_bytes());
+            assert!(
+                decode_wire_bin(&mutated, &DecodeLimits::default()).is_err(),
+                "ZBW1 must reject unsupported abi_epoch {bad_epoch}"
+            );
+        }
+
+        // Unknown header flag bit must fail closed.
+        let mut bad_flags = raw.to_vec();
+        bad_flags[6..8].copy_from_slice(&(1u16 << 15).to_le_bytes());
+        assert!(
+            decode_wire_bin(&bad_flags, &DecodeLimits::default()).is_err(),
+            "ZBW1 must reject unknown header flag bits"
+        );
     }
 
     #[cfg(feature = "json")]

@@ -722,16 +722,14 @@ impl Session {
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
             return self.err_result(run_id, EvalError::cancelled(0));
         }
-        let text = match std::str::from_utf8(artifact.as_ref()) {
-            Ok(text) => text,
-            Err(_) => {
-                return self.err_result(
-                    run_id,
-                    EvalError::custom("artifact is not UTF-8 .zioc text"),
-                );
-            }
-        };
-        let artifact = match crate::bytecode::deserialize_module_bytes(text.as_bytes()) {
+        let raw = artifact.as_ref();
+        if !crate::vm::wire_bin::is_zbw1(raw) && std::str::from_utf8(raw).is_err() {
+            return self.err_result(
+                run_id,
+                EvalError::custom("artifact is neither ZBW1 binary nor UTF-8 .zioc text"),
+            );
+        }
+        let artifact = match crate::bytecode::deserialize_module_bytes(raw) {
             Ok(value) => value,
             Err(e) => return self.err_result(run_id, e),
         };
@@ -1180,17 +1178,15 @@ impl ModuleSession {
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
             return LoadResult::err(run_id, self.capabilities.clone(), EvalError::cancelled(0));
         }
-        let text = match std::str::from_utf8(artifact.as_ref()) {
-            Ok(text) => text,
-            Err(_) => {
-                return LoadResult::err(
-                    run_id,
-                    self.capabilities.clone(),
-                    EvalError::custom("artifact is not UTF-8 .zioc text"),
-                );
-            }
-        };
-        let artifact = match crate::bytecode::deserialize_module_bytes(text.as_bytes()) {
+        let raw = artifact.as_ref();
+        if !crate::vm::wire_bin::is_zbw1(raw) && std::str::from_utf8(raw).is_err() {
+            return LoadResult::err(
+                run_id,
+                self.capabilities.clone(),
+                EvalError::custom("artifact is neither ZBW1 binary nor UTF-8 .zioc text"),
+            );
+        }
+        let artifact = match crate::bytecode::deserialize_module_bytes(raw) {
             Ok(artifact) => artifact,
             Err(e) => return LoadResult::err(run_id, self.capabilities.clone(), e),
         };
