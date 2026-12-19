@@ -485,3 +485,68 @@ fn pure_zio_archive_unhandled_effect_fails_closed() {
         "unexpected error for unhandled archive effect: {err}"
     );
 }
+
+#[test]
+fn libs_and_toolchain_physical_separation_and_unidirectional_layers() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let libs = root.join("libs");
+    let toolchain = root.join("toolchain");
+
+    // Toolchain modules must live under toolchain/, not libs/.
+    assert!(
+        !libs.join("pkg").exists(),
+        "libs/pkg must be relocated to toolchain/pkg (TASK-25)"
+    );
+    assert!(
+        !libs.join("plugins").exists(),
+        "libs/plugins must be relocated to toolchain/plugins (TASK-25)"
+    );
+    assert!(toolchain.join("pkg/manifest.zio").is_file());
+    assert!(toolchain.join("plugins/procs.zio").is_file());
+
+    // Enforce unidirectional layering:
+    //   libs/zio/*  cannot require std/*, numa/*, rill/*, interop/*, pkg/*, plugins/*
+    //   libs/std/*  cannot require numa/*, rill/*, interop/*, pkg/*, plugins/*
+    let check_dir = |dir: &std::path::Path, forbidden: &[&str]| {
+        if !dir.exists() {
+            return;
+        }
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).expect("read dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("zio") {
+                    let src = std::fs::read_to_string(&path).expect("read zio");
+                    for line in src.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.starts_with(';') {
+                            continue;
+                        }
+                        if trimmed.contains("require") {
+                            for bad in forbidden {
+                                assert!(
+                                    !trimmed.contains(bad),
+                                    "{} violates unidirectional layer boundary by referencing {}: {}",
+                                    path.display(),
+                                    bad,
+                                    trimmed
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    check_dir(
+        &libs.join("zio"),
+        &["std/", "numa/", "rill/", "interop/", "pkg/", "plugins/"],
+    );
+    check_dir(
+        &libs.join("std"),
+        &["numa/", "rill/", "interop/", "pkg/", "plugins/"],
+    );
+}

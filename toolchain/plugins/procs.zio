@@ -1,4 +1,4 @@
-;; 协议 worker 编排插件 —— capability pack：`(require [plugins/procs ...])`（授权根 `--lib-dir libs`）
+;; 协议 worker 编排插件 —— capability pack：`(require [plugins/procs ...])`（授权根 `--lib-dir toolchain`）
 ;; 才获得这一面。进程传输是原始字节流（zio.proc 的流式表面）；本插件在
 ;; 字节流之上提供行分隔 JSON（NDJSON）帧的启动 → 可选输入帧 → 收帧到
 ;; EOF → 收割退出码的一次性编排，对齐 loom 外部适配器的 :subprocess
