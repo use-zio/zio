@@ -1,40 +1,46 @@
-;; ── zio.pipeline — Data pipeline DSL (MVP) ──────────────────────
+;; ── std/pipeline — Data pipeline DSL ────────────────────────────
+;; Status: Stable (v0.1.0).
+;;
 ;; S-expression pipeline declarations that macro-expand into plain
-;; filter/map/count calls (design spec §10.3). The DSL owns no engine,
+;; Prelude collection calls (design spec §10.3). The DSL owns no engine,
 ;; no data types, and no side-effect permissions — capabilities belong
 ;; to the functions it expands to.
 ;;
 ;;   (pipeline xs
 ;;     (filter pred?)
 ;;     (map transform)
+;;     (keep maybe-fn)
+;;     (remove drop-pred?)
+;;     (take 10)
+;;     (drop 2)
+;;     (distinct)
 ;;     (aggregate count)
 ;;     (emit printer))
 ;;
-;; MVP stages: filter, map, aggregate (count), emit. Unknown stages and
-;; non-count aggregates expand into (error ...) calls that raise at
-;; runtime; expansion-time rejection is Planned, not current behavior.
+;; Supported stages: filter, map, keep, remove, take, drop, distinct,
+;; aggregate (count), emit. Unknown stages and unsupported aggregates
+;; expand into (error ...) calls that raise at runtime.
 
 (module std/pipeline (export [pipeline]))
 
-;; `pipeline` — 将流水线阶段宏展开为对 src 的嵌套 filter/map/count 调用。
+;; `pipeline` — 将流水线阶段宏展开为对 src 的嵌套 Prelude 集合调用。
 ;;
-;; 支持的阶段：(filter pred)、(map f)、(aggregate count)、
-;; (emit f)（展开为 (f src)）。未知阶段或非 count 的聚合展开为
-;; (error ...) 调用，在运行时报错。DSL 自身不拥有引擎、数据类型
-;; 或副作用权限，能力属于其展开目标函数。
-;;
-;;   (pipeline xs
-;;     (filter pred?)
-;;     (map transform)
-;;     (aggregate count)
-;;     (emit printer))
+;; 支持的阶段：(filter pred)、(map f)、(keep f)、(remove pred)、
+;; (take n)、(drop n)、(distinct)、(aggregate count)、(emit f)（展开为
+;; (f src)）。未知阶段或非 count 的聚合展开为 (error ...) 调用，在运行
+;; 时报错。DSL 自身不拥有引擎、数据类型或副作用权限，能力属于其展开目标。
 (defmacro pipeline [src & stages]
   (reduce (fn (acc stage)
             (let* ((op (car stage))
-                   (arg (car (cdr stage))))
+                   (arg (if (empty? (cdr stage)) nil (car (cdr stage)))))
               (cond
                 ((= op 'filter) (list 'filter arg acc))
                 ((= op 'map) (list 'map arg acc))
+                ((= op 'keep) (list 'keep arg acc))
+                ((= op 'remove) (list 'remove arg acc))
+                ((= op 'take) (list 'take arg acc))
+                ((= op 'drop) (list 'drop arg acc))
+                ((= op 'distinct) (list 'distinct acc))
                 ((= op 'aggregate)
                  (if (= arg 'count)
                    (list 'count acc)
@@ -43,4 +49,3 @@
                 (else (list 'error (str "unknown pipeline stage: " op))))))
           src
           stages))
-
