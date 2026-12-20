@@ -510,6 +510,27 @@ impl Observation {
         let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
         ceiling == 0 || self.depth.load(Ordering::Relaxed) < ceiling
     }
+
+    /// Remaining recursion frames before `depth_ceiling` (or `usize::MAX` when unbounded).
+    #[inline]
+    pub fn depth_remaining(&self) -> usize {
+        let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
+        if ceiling == 0 {
+            usize::MAX
+        } else {
+            ceiling.saturating_sub(self.depth.load(Ordering::Relaxed)) as usize
+        }
+    }
+
+    /// True if cancellation, a wall-clock deadline, or a pause request is armed.
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|t| t.load(Ordering::Relaxed))
+            || self.deadline.is_some()
+            || self.pause.is_some()
+    }
 }
 
 /// The port used by a runtime that carries no observer of its own.
@@ -649,11 +670,11 @@ pub fn teach_render(value: &Value, depth: usize, truncated: &mut bool) -> String
                 format!("\"{}\"", s)
             }
         }
-        Value::Symbol(s) => s.clone(),
-        Value::Keyword(k) => k.clone(),
-        Value::List(items, _) | Value::Vector(items) => render_sequence(
+        Value::Symbol(s) => (s.clone()).to_string(),
+        Value::Keyword(k) => k.to_string(),
+        seq if seq.seq_items().is_some() => render_sequence(
             &format!("{}-of", value.value_type()),
-            items,
+            seq.seq_items().unwrap(),
             depth,
             truncated,
         ),

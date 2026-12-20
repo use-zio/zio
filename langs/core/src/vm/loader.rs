@@ -130,7 +130,7 @@ pub fn register(ctx: &EvalContext) {
         "compiler/name".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/name", move |args, _| {
-                Ok(Value::String(compiler_name(args)?))
+                Ok(Value::String((compiler_name(args)?).into()))
             })
             .with_metadata(&COMPILER_NAME_META),
         )),
@@ -399,9 +399,9 @@ pub fn register(ctx: &EvalContext) {
 /// 一模块实例；绝不另写任何 env 槽，导出表只读（`get_fn_owned`）。
 fn compiler_shape_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let shape = match args.first() {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Symbol(s)) => s.clone(),
-        Some(Value::Keyword(k)) => k.clone(),
+        Some(Value::String(s)) => s.as_str(),
+        Some(Value::Symbol(s)) => s.as_str(),
+        Some(Value::Keyword(k)) => k.as_str(),
         Some(other) => {
             return Err(EvalError::invalid_form(format!(
                 "compiler/shape-macros needs a shape name, got {other:?}"
@@ -432,7 +432,7 @@ fn compiler_shape_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
         // compiler has nothing to expand with, so they are skipped here;
         // the runtime require still imports them.
         if let Some(Value::Macro(m)) = module.env.get_fn_owned(name) {
-            pairs.push(Value::String(name.clone()));
+            pairs.push(Value::String((name.clone()).into()));
             pairs.push(Value::Macro(m));
         }
     }
@@ -530,7 +530,7 @@ fn push_landed_claim(
     {
         return;
     }
-    pairs.push(Value::String(name.to_string()));
+    pairs.push(Value::String((name.to_string()).into()));
     pairs.push(module.env.get_fn_owned(source).unwrap_or(Value::Nil));
 }
 
@@ -577,7 +577,28 @@ fn symbol_datum_names(list: &Sexp) -> Option<Vec<String>> {
     }
     Some(names)
 }
+/// Install the self-hosted compiler frontend.
+///
+/// When `assets/compiler/compiler.zbw1.b64` was present at build time
+/// (`cfg(has_compiler_zbw1)`), installs the precompiled bytecode compiler
+/// directly from zero-copy `ZBW1` bytes. Otherwise falls back transparently to
+/// [`bootstrap_compiler_stage0`] (AST-interpreting the compiler source parts).
 pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
+    #[cfg(has_compiler_zbw1)]
+    {
+        let artifact = ModuleArtifact::from_wire_bin(crate::compiler_artifact_zbw1())?;
+        return super::frontend::install_compiled_compiler_artifact(ctx, artifact);
+    }
+    #[cfg(not(has_compiler_zbw1))]
+    {
+        bootstrap_compiler_stage0(ctx)
+    }
+}
+
+/// Always bootstrap the Stage-0 AST-interpreted compiler from source.
+/// Used by [`self_build`] so the self-hosting fixed-point proof always starts
+/// from Stage-0 source even when `compiler.zbw1.b64` is embedded.
+pub fn bootstrap_compiler_stage0(ctx: &EvalContext) -> Result<(), EvalError> {
     let mut names = Vec::new();
     for (name, part) in COMPILER_PARTS {
         let id = ctx
@@ -954,7 +975,7 @@ fn compile_and_run_unit(
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
     };
-    module.insert(
+    Arc::make_mut(&mut module).insert(
         Value::Keyword("source".into()),
         if carry_source {
             Value::String(source.into())
@@ -1088,7 +1109,7 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
     };
-    module.insert(
+    Arc::make_mut(&mut module).insert(
         Value::Keyword("source".into()),
         Value::String(source.into()),
     );
@@ -1294,7 +1315,7 @@ pub fn self_build(ctx: &EvalContext) -> Result<SelfBuild, EvalError> {
     if ctx.compiler_env.get_fn("zio--compile").is_none()
         && ctx.compiler_env.get("zio--compile").is_none()
     {
-        bootstrap_compiler(ctx)?;
+        bootstrap_compiler_stage0(ctx)?;
     }
     // Stage 1: the interpreted frontend compiles the bundle.
     let stage1 = compile_source(ctx, "compiler.zio", source)?;

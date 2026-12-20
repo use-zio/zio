@@ -257,7 +257,7 @@ impl Builder<'_> {
                     Ok(Value::Float(number.as_f64().unwrap_or_default()))
                 }
             }
-            serde_json::Value::String(inner) => Ok(Value::String(inner.clone())),
+            serde_json::Value::String(inner) => Ok(Value::String(inner.into())),
             serde_json::Value::Object(map) => {
                 if map.contains_key("$ref") {
                     let id = Self::ref_id(payload, path)?;
@@ -267,15 +267,15 @@ impl Builder<'_> {
                     let inner = self.payload_value(&map["value"], &format!("{path}.value"))?;
                     let coerced = match map.get("kind").and_then(|k| k.as_str()) {
                         Some("symbol") => match inner {
-                            Value::String(name) => Value::Symbol(name),
+                            Value::String(name) => Value::Symbol(name.as_str().into()),
                             other => other,
                         },
                         Some("dsref") => match inner {
-                            Value::String(name) => Value::DsRef(name),
+                            Value::String(name) => Value::DsRef(name.as_str().into()),
                             other => other,
                         },
                         Some("keyword") => match inner {
-                            Value::String(name) => Value::Keyword(name),
+                            Value::String(name) => Value::Keyword(name.as_str().into()),
                             other => other,
                         },
                         Some("char") => match inner {
@@ -338,7 +338,7 @@ impl Builder<'_> {
                         )?;
                         map.insert(key, value);
                     }
-                    Value::Map(map)
+                    Value::Map(Arc::new(map))
                 } else {
                     return Err(EvalError::invalid_form(format!(
                         "unrecognized inline payload at {path}"
@@ -453,7 +453,7 @@ impl Builder<'_> {
                         entries.insert(key, value);
                     }
                 }
-                Value::Map(entries)
+                Value::Map(Arc::new(entries))
             }
             "function" => self.function(id, &path)?,
             "package" => {
@@ -870,7 +870,7 @@ impl Builder<'_> {
                     }
                     _ => def["type"]
                         .as_str()
-                        .map(|declared| Value::Symbol(declared.to_string())),
+                        .map(|declared| Value::Symbol(declared.into())),
                 };
                 // The definition environment rides the env graph (the
                 // node reserves before its bindings fill, so an env ↔

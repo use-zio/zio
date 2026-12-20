@@ -140,9 +140,9 @@ fn the_compiled_compiler_compiles_programs() {
         (
             "map",
             "{:a 1 :b 2}",
-            Value::Map(
+            Value::Map(std::sync::Arc::new(
                 im::hashmap! {Value::Keyword("a".into()) => Value::Integer(1), Value::Keyword("b".into()) => Value::Integer(2)},
-            ),
+            )),
         ),
         (
             "quote",

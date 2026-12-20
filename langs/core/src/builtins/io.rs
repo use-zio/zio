@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// line). `prn` is the one that escapes.
 fn print_arg(value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
+        Value::String(text) => (text.clone()).to_string(),
         other => format!("{other}"),
     }
 }
@@ -221,7 +221,7 @@ pub fn prn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> 
     let render = |value: &Value| -> String {
         match value {
             Value::String(text) => quote_json_string(text),
-            Value::List(_, _) | Value::Vector(_) | Value::Map(_) => {
+            Value::List(_) | Value::Vector(_) | Value::Map(_) => {
                 let mut text = String::new();
                 let _ = value.pretty_print(&mut text, 0);
                 text
@@ -239,7 +239,7 @@ pub fn read_line(_args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
         Err(_) => Ok(Value::Nil),
         Ok(input) => {
             let trimmed = input.trim_end_matches('\n').trim_end_matches('\r');
-            Ok(Value::String(trimmed.to_string()))
+            Ok(Value::String((trimmed.to_string()).into()))
         }
     }
 }
@@ -277,7 +277,7 @@ pub fn read_stdin_bytes(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
             "read-stdin-bytes: n must be between 0 and {MAX_STDIN_FRAME}"
         )));
     }
-    engine.io().read_stdin_bytes(n as usize).map(Value::String)
+    engine.io().read_stdin_bytes(n as usize).map(|s| Value::String(s.into()))
 }
 
 /// (pprint value) → nil — pretty-print a value with indentation.
@@ -410,7 +410,7 @@ pub fn slurp(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
     match engine.io().read_file(&path) {
-        Ok(text) => Ok(Value::String(text)),
+        Ok(text) => Ok(Value::String((text).into())),
         Err(err) if is_typed_io_signal(&err) || matches!(err, EvalError::EncodingError { .. }) => {
             Err(err)
         }
@@ -497,7 +497,7 @@ pub fn resource_list(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
     }
     let names = engine.io().list_resources()?;
     Ok(Value::Vector(Arc::new(
-        names.into_iter().map(Value::String).collect(),
+        names.into_iter().map(|s| Value::String(s.into())).collect(),
     )))
 }
 

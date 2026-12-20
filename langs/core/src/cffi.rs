@@ -251,7 +251,7 @@ impl CffiType {
                     "type",
                     "cstring value contains an interior NUL byte; C strings are NUL-terminated",
                 )),
-                Value::String(text) => Ok(CValue::CString(text.clone())),
+                Value::String(text) => Ok(CValue::CString((text.clone()).to_string())),
                 other => Err(mismatch("cstring", other)),
             },
             CffiType::ByteBuffer => match value {
@@ -299,7 +299,7 @@ impl CffiType {
             (CffiType::CString, CValue::CString(text)) if text.contains('\0') => Err(
                 EvalError::cffi("type", "cstring value contains an interior NUL byte"),
             ),
-            (CffiType::CString, CValue::CString(text)) => Ok(Value::String(text)),
+            (CffiType::CString, CValue::CString(text)) => Ok(Value::String((text).into())),
             (CffiType::ByteBuffer, CValue::ByteBuffer(bytes)) => {
                 Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(bytes))))
             }

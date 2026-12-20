@@ -48,7 +48,7 @@ impl Origin {
 
     fn to_value(self) -> Value {
         let mut map = HashMap::new();
-        map.insert(Value::Keyword("by".into()), Value::String(self.detail()));
+        map.insert(Value::Keyword("by".into()), Value::String((self.detail()).into()));
         map.insert(
             Value::Keyword("call-site".into()),
             self.call_site().map_or(Value::Nil, span_to_value),
@@ -57,7 +57,7 @@ impl Origin {
             Value::Keyword("kind".into()),
             Value::Keyword(self.keyword().into()),
         );
-        Value::Map(map)
+        Value::Map(std::sync::Arc::new(map))
     }
 
     fn detail(&self) -> String {
@@ -105,9 +105,9 @@ impl Origin {
         Some(match kind {
             "source" => Origin::Source,
             "quoted" => Origin::Quoted,
-            "generated" => Origin::Generated { by: detail },
+            "generated" => Origin::Generated { by: (detail).to_string() },
             "macro-call" => Origin::MacroCall {
-                macro_name: detail,
+                macro_name: (detail).to_string(),
                 call_site,
             },
             _ => return None,
@@ -137,7 +137,7 @@ fn span_to_value(span: Span) -> Value {
         Value::Keyword("col".into()),
         Value::Integer(span.col as i64),
     );
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 fn span_from_value(value: &Value) -> Option<Span> {
@@ -191,7 +191,7 @@ fn ident_to_value(ctx: &crate::hygiene::IdentCtx) -> Value {
     map.insert(
         Value::Keyword("macro-name".into()),
         match &ctx.macro_name {
-            Some(name) => Value::String(name.clone()),
+            Some(name) => Value::String((name.clone()).into()),
             None => Value::Nil,
         },
     );
@@ -199,7 +199,7 @@ fn ident_to_value(ctx: &crate::hygiene::IdentCtx) -> Value {
         Value::Keyword("def-site".into()),
         ctx.def_site.map_or(Value::Nil, span_to_value),
     );
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 fn ident_ctx_from_value(value: &Value) -> Option<crate::hygiene::IdentCtx> {
@@ -228,7 +228,7 @@ fn ident_ctx_from_value(value: &Value) -> Option<crate::hygiene::IdentCtx> {
     };
     let macro_name = match map.get(&Value::Keyword("macro-name".into()))? {
         Value::Nil => None,
-        Value::String(s) => Some(s.clone()),
+        Value::String(s) => Some(s.to_string()),
         _ => return None,
     };
     let def_site = match map.get(&Value::Keyword("def-site".into()))? {
@@ -593,7 +593,7 @@ impl SyntaxNode {
         map.insert(
             Value::Keyword("value".into()),
             match &self.value {
-                Some(v) => Value::String(v.clone()),
+                Some(v) => Value::String((v.clone()).into()),
                 None => Value::Nil,
             },
         );
@@ -615,9 +615,9 @@ impl SyntaxNode {
             map.insert(Value::Keyword("ident".into()), ident_to_value(ident));
         }
         if let Some(doc) = &self.doc {
-            map.insert(Value::Keyword("doc".into()), Value::String(doc.clone()));
+            map.insert(Value::Keyword("doc".into()), Value::String((doc.clone()).into()));
         }
-        Value::Map(map)
+        Value::Map(std::sync::Arc::new(map))
     }
 
     /// Read a tagged `Value` back. `None` when the value is not a node —
@@ -665,13 +665,13 @@ impl SyntaxNode {
             None => None,
         };
         let doc = match map.get(&Value::Keyword("doc".into())) {
-            Some(Value::String(text)) => Some(text.clone()),
+            Some(Value::String(text)) => Some(text.to_string()),
             Some(Value::Nil) | None => None,
             Some(_) => return None,
         };
         let node = SyntaxNode {
             kind,
-            value: text,
+            value: text.map(String::from),
             children,
             span,
             origin,
@@ -906,7 +906,7 @@ pub fn register(env: &Gc<crate::env::Env>) {
                         args[0].value_type(),
                     ));
                 };
-                crate::fmt::format_source(source).map(Value::String)
+                crate::fmt::format_source(source).map(|s| Value::String(s.into()))
             })
             .with_metadata(&FORMAT_SOURCE_META),
         )),

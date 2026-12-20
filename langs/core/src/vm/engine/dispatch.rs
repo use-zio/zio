@@ -57,7 +57,7 @@ fn read_i64_operand(
 /// body is `[GlobalCall(op), op1, op2, TailCall(2)|Call(2)+Return]` on `i64`
 /// arguments. Returns `(result_value, leaf_fuel)` without allocating a frame.
 #[inline]
-fn eval_leaf_i64_call(
+pub(super) fn eval_leaf_i64_call(
     f: &crate::value::Function,
     args: &[Value],
     root_env: &Gc<Env>,
@@ -123,6 +123,54 @@ fn eval_leaf_i64_call(
         .resolve_native_kind_with_root(&f.env, root_env)?;
     let val = eval_binary_i64_native(kind, a, b)?;
     Some((val, leaf_fuel))
+}
+
+/// Evaluate the single `i64`-producing argument of a 1-arg self-tail-call
+/// (`GlobalCall(self) ; <arg> ; TailCall(1)`) without pushing onto the operand
+/// stack or cloning `Gc<Function>`. Returns `(arg_value, extra_fuel, reductions)`.
+#[inline]
+fn eval_self_tail_arg1(
+    rem: &[Instruction],
+    locals: &[LocalSlot],
+    module: &ModuleArtifact,
+    env: &Gc<Env>,
+    root_env: &Gc<Env>,
+) -> Option<(Value, u64, u64)> {
+    match rem {
+        [
+            Instruction::GlobalCall(arg_slot_idx),
+            op1,
+            Instruction::Call(1),
+            Instruction::TailCall(1),
+            ..,
+        ] => {
+            let arg0 = read_i64_operand(op1, locals, &module.constants)?;
+            let arg_slot = module.slots.get(*arg_slot_idx as usize)?;
+            let (val, leaf_fuel) = arg_slot
+                .with_resolved_value_with_root(env, root_env, |v| match v {
+                    Value::Function(f) => eval_unary_leaf_i64_call(f, arg0, root_env),
+                    _ => None,
+                })
+                .flatten()?;
+            Some((val, 4 + leaf_fuel, 3))
+        }
+        [
+            Instruction::GlobalCall(arg_slot_idx),
+            op1,
+            op2,
+            Instruction::Call(2),
+            Instruction::TailCall(1),
+            ..,
+        ] => {
+            let a = read_i64_operand(op1, locals, &module.constants)?;
+            let b = read_i64_operand(op2, locals, &module.constants)?;
+            let arg_slot = module.slots.get(*arg_slot_idx as usize)?;
+            let kind = arg_slot.resolve_native_kind_with_root(env, root_env)?;
+            let val = eval_binary_i64_native(kind, a, b)?;
+            Some((val, 5, 2))
+        }
+        _ => None,
+    }
 }
 
 /// Specialization of `eval_leaf_i64_call` for a single `i64` argument
@@ -725,6 +773,44 @@ pub(super) fn run_loop_inner<'a>(
                                 }
                             }
                         }
+                        // Pattern 3: zero-clone 1-arg self-tail-call superinstruction:
+                        //   GlobalCall(self) ; <i64 leaf/native arg> ; TailCall(1)
+                        if !obs.is_active()
+                            && !obs.teaching_active()
+                            && obs.has_depth_headroom()
+                            && state.stack.is_empty()
+                            && state.locals.len() == 1
+                            && record.rest.is_none()
+                            && record.params.len() == 1
+                            && record.locals == 1
+                            && record.state_locals.is_empty()
+                            && state.dyn_frames.frames.borrow().len() <= state.dyn_base
+                            && slot.fast_same_module_fn(&state.env, &state.module)
+                                == Some(state.fn_index)
+                        {
+                            if let Some((val, extra_fuel, reductions)) = eval_self_tail_arg1(
+                                rem,
+                                &state.locals,
+                                &state.module,
+                                &state.env,
+                                root_env,
+                            ) {
+                                if !crate::vm::scheduler::charge_reduction_n(reductions) {
+                                    if let Err(e) =
+                                        spend_extra_fuel(&mut fuel_block, extra_fuel, engine)
+                                    {
+                                        break 'fast Err(e);
+                                    }
+                                    crate::mvalues::clear();
+                                    state.locals[0] = LocalSlot::Inline(BindingCell::Bound(val));
+                                    if !state.error_envs.is_empty() {
+                                        state.error_envs.clear();
+                                    }
+                                    state.pc = 0;
+                                    continue 'fast;
+                                }
+                            }
+                        }
                         match slot.resolve_with_root(&state.env, root_env, engine) {
                             Ok(v) => {
                                 state.stack.push(v);
@@ -734,12 +820,27 @@ pub(super) fn run_loop_inner<'a>(
                         }
                     }
                     Instruction::Jump(target) => {
-                        if *target <= state.fault_pc && crate::vm::scheduler::charge_reduction() {
-                            break 'fast Err(capture_reduction_yield_error(
-                                &state,
+                        if *target <= state.fault_pc {
+                            if crate::vm::scheduler::charge_reduction() {
+                                break 'fast Err(capture_reduction_yield_error(
+                                    &state,
+                                    engine,
+                                    &mut fuel_block,
+                                ));
+                            }
+                            #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+                            if let Some(next_pc) = crate::vm::jit::try_run_loop(
+                                &state.module,
+                                state.fn_index,
+                                *target,
+                                state.fault_pc,
+                                &mut state.locals,
+                                &state.env,
                                 engine,
-                                &mut fuel_block,
-                            ));
+                            ) {
+                                state.pc = next_pc;
+                                continue 'fast;
+                            }
                         }
                         state.pc = *target;
                         continue 'fast;

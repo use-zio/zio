@@ -1010,13 +1010,13 @@ fn build_envelope(
     let mut entries: Vec<(&'static str, Value)> = vec![
         ("status", Value::String(status.into())),
         ("result", result_value.unwrap_or(Value::Nil)),
-        ("output", Value::String(output_text)),
+        ("output", Value::String((output_text).into())),
         ("output-truncated", Value::Boolean(truncated)),
         ("steps", Value::Integer(steps as i64)),
         ("traces", Value::Vector(Arc::new(traces))),
     ];
     if let Some(error) = error_value {
-        entries.push(("error", Value::String(error)));
+        entries.push(("error", Value::String((error).into())));
     }
     values::map(entries)
 }
@@ -1025,7 +1025,7 @@ fn refused_envelope(reason: &str, steps: u64, truncated: bool) -> Value {
     let entries: Vec<(&'static str, Value)> = vec![
         ("status", Value::String("refused".into())),
         ("result", Value::Nil),
-        ("output", Value::String(String::new())),
+        ("output", Value::String((String::new()).into())),
         ("output-truncated", Value::Boolean(truncated)),
         ("steps", Value::Integer(steps as i64)),
         ("traces", Value::Vector(Arc::new(Vector::new()))),
@@ -1072,7 +1072,7 @@ fn events_to_values(events: &[Event]) -> Vector<Value> {
         let entry = values::map([
             ("sequence", Value::Integer(event.sequence as i64)),
             ("kind", Value::String(kind.into())),
-            ("detail", Value::String(event.detail.clone())),
+            ("detail", Value::String((event.detail.clone()).into())),
             ("span", span),
         ]);
         out.push_back(entry);
@@ -1093,7 +1093,7 @@ fn json_to_value(json: serde_json::Value) -> Value {
                 Value::Nil
             }
         }
-        serde_json::Value::String(s) => Value::String(s),
+        serde_json::Value::String(s) => Value::String((s).into()),
         serde_json::Value::Array(items) => {
             let mut v = Vector::new();
             for item in items {
@@ -1104,9 +1104,9 @@ fn json_to_value(json: serde_json::Value) -> Value {
         serde_json::Value::Object(items) => {
             let mut map = HashMap::new();
             for (key, value) in items {
-                map.insert(Value::String(key), json_to_value(value));
+                map.insert(Value::String((key).into()), json_to_value(value));
             }
-            Value::Map(map)
+            Value::Map(std::sync::Arc::new(map))
         }
     }
 }
@@ -1144,7 +1144,8 @@ fn isolated_handler(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, E
             let mut out = FrozenModules::new();
             for (key, value) in m.iter() {
                 let module_name = match key {
-                    Value::String(s) | Value::Keyword(s) => s.clone(),
+                    Value::String(s) => s.to_string(),
+                    Value::Keyword(s) => s.to_string(),
                     _ => {
                         return Err(EvalError::custom(
                             "invalid-input: module name must be a string or keyword",
@@ -1152,7 +1153,7 @@ fn isolated_handler(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, E
                     }
                 };
                 let module_source = match value {
-                    Value::String(s) => s.clone(),
+                    Value::String(s) => s.to_string(),
                     Value::Buffer(b) => {
                         let bytes = b.lock();
                         String::from_utf8(bytes.clone()).map_err(|_| {

@@ -357,7 +357,7 @@ fn install_script_bindings(ctx: &EvalContext, grants: &CapabilitySet, script_arg
                 return Err(EvalError::wrong_arg_count(0, args.len()));
             }
             Ok(Value::Vector(Arc::new(
-                argv.iter().map(|arg| Value::String(arg.clone())).collect(),
+                argv.iter().map(|arg| Value::String(arg.into())).collect(),
             )))
         }))),
     );
@@ -544,7 +544,7 @@ fn envelope(
     for (key, value) in entries.drain(..) {
         map.insert(Value::Keyword(key.into()), value);
     }
-    Value::Map(map)
+    Value::Map(Arc::new(map))
 }
 
 /// Print one envelope as a single NDJSON line, so a supervisor reading
@@ -631,7 +631,7 @@ impl AppLaunch {
         let mut map = zio_core::im::HashMap::new();
         let mut put = |key: &str, value: Option<String>| {
             if let Some(value) = value {
-                map.insert(Value::Keyword(key.into()), Value::String(value));
+                map.insert(Value::Keyword(key.into()), Value::String(value.into()));
             }
         };
         put(
@@ -728,12 +728,12 @@ impl AppLaunch {
         }
         for (key, value) in &self.extra {
             map.insert(
-                Value::Keyword(key.clone().into()),
-                Value::String(value.clone()),
+                Value::Keyword(key.into()),
+                Value::String(value.into()),
             );
         }
         map.insert(Value::Keyword("argv".into()), string_vector(argv));
-        Value::Map(map)
+        Value::Map(Arc::new(map))
     }
 
     /// The store root, if the launcher named one.
@@ -744,7 +744,7 @@ impl AppLaunch {
 
 fn string_vector(values: &[String]) -> Value {
     Value::Vector(Arc::new(
-        values.iter().map(|v| Value::String(v.clone())).collect(),
+        values.iter().map(|v| Value::String(v.into())).collect(),
     ))
 }
 
@@ -1145,7 +1145,7 @@ fn run_repl() {
                 ctx.env.set("*1".into(), val.clone());
                 // Pretty-print compound values for readability
                 match &val {
-                    Value::List(_, _) | Value::Vector(_) | Value::Map(_) => {
+                    Value::List(_) | Value::Vector(_) | Value::Map(_) => {
                         let mut output = String::new();
                         let _ = val.pretty_print(&mut output, 0);
                         println!("{output}");
@@ -1154,7 +1154,7 @@ fn run_repl() {
                 }
             }
             Err(e) => {
-                ctx.env.set("*e".into(), Value::String(format!("{e}")));
+                ctx.env.set("*e".into(), Value::String(format!("{e}").into()));
                 eprintln!("Error: {e}");
             }
         }

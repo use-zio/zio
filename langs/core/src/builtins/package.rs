@@ -24,8 +24,8 @@ fn expect_package(_name: &str, value: &Value) -> Result<Gc<Package>, EvalError> 
 /// their name without the colon, matching `defpackage` parsing.
 fn expect_symbol_name(arg: &Value) -> Result<String, EvalError> {
     match arg {
-        Value::Symbol(s) => Ok(s.clone()),
-        Value::Keyword(k) => Ok(k.clone()),
+        Value::Symbol(s) => Ok((s.clone()).to_string()),
+        Value::Keyword(k) => Ok((k.clone()).to_string()),
         other => Err(EvalError::type_error("symbol", other.value_type())),
     }
 }
@@ -68,7 +68,8 @@ fn make_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
             ));
         }
         let items: Vec<Value> = match &args[i] {
-            Value::List(l, _) | Value::Vector(l) => l.iter().cloned().collect(),
+            Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Vector(l) => l.iter().cloned().collect(),
             Value::Nil => Vec::new(),
             other => {
                 return Err(EvalError::invalid_form(format!(
@@ -81,9 +82,9 @@ fn make_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
             match item {
                 Value::Symbol(sym) | Value::Keyword(sym) => {
                     if option == "use" {
-                        uses.push(sym.clone());
+                        uses.push((sym.clone()).to_string());
                     } else {
-                        exports.push(sym.clone());
+                        exports.push((sym.clone()).to_string());
                     }
                 }
                 other => {
@@ -269,7 +270,7 @@ fn package_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let pkg = expect_package("package", &args[0])?;
-    Ok(Value::Keyword(pkg.name.clone()))
+    Ok(Value::Keyword((pkg.name.clone()).into()))
 }
 
 /// (package-exports pkg) — owned-and-exported names as a sorted vector
@@ -279,7 +280,7 @@ fn package_exports_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let pkg = expect_package("package", &args[0])?;
-    let names: Vector<Value> = pkg.exports().into_iter().map(Value::Symbol).collect();
+    let names: Vector<Value> = pkg.exports().into_iter().map(|s| Value::Symbol(s.into())).collect();
     Ok(Value::Vector(Arc::new(names)))
 }
 
@@ -304,12 +305,12 @@ fn package_lookup_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
     match Package::lookup(&pkg, &name).map_err(EvalError::custom)? {
         None => Ok(Value::Nil),
         Some(status) => Ok(Value::Keyword(
-            match status {
+            (match status {
                 SymbolStatus::External => "external",
                 SymbolStatus::Internal => "internal",
                 SymbolStatus::Inherited => "inherited",
             }
-            .to_string(),
+            .to_string()).into(),
         )),
     }
 }
@@ -323,7 +324,7 @@ fn intern_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
             let pkg = expect_package("package", &args[0])?;
             let name = expect_symbol_name(&args[1])?;
             pkg.intern(&name);
-            Ok(Value::Symbol(name))
+            Ok(Value::Symbol((name).into()))
         }
         1 => {
             let name = expect_symbol_name(&args[0])?;
@@ -333,7 +334,7 @@ fn intern_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
                 )
             })?;
             pkg.intern(&name);
-            Ok(Value::Symbol(name))
+            Ok(Value::Symbol((name).into()))
         }
         n => Err(EvalError::wrong_arg_count_min(1, n)),
     }

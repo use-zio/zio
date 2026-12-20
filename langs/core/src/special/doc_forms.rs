@@ -90,7 +90,7 @@ pub fn do_set_documentation(
 /// returns: `nil` when missing or stripped (empty), string otherwise.
 fn doc_to_value(doc: Option<Doc>) -> Value {
     match doc {
-        Some(doc) if !doc.as_str().trim().is_empty() => Value::String(doc.text.to_string()),
+        Some(doc) if !doc.as_str().trim().is_empty() => Value::String((doc.text.to_string()).into()),
         _ => Value::Nil,
     }
 }
@@ -123,7 +123,7 @@ fn parse_doc_value(doc_value: &Value) -> Result<(Doc, Value), EvalError> {
     // explicitly unknown, exactly like a native's registration doc.
     Ok((
         Doc::new(text.to_string(), DocFormat::Unknown),
-        Value::String(text.to_string()),
+        Value::String((text.to_string()).into()),
     ))
 }
 

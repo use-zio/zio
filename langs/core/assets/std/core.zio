@@ -95,29 +95,129 @@
                   (list 'let (list (get pairs i)) acc)))))
           (error "let* bindings must be a list or vector"))))))
 
+;; ── Quasiquote Macro Expander (Cut 36: Batch A) ──────────────
+;; Pure-Zio macro expansion of quasiquote/unquote/unquote-splicing.
+;; Walks lists via car/cdr so dotted tails like `(a . ,(list 1 2))
+;; (which normalize to (a unquote (list 1 2)) as a datum) expand cleanly
+;; into (cons 'a (list 1 2)), and literal namespace keywords stay inside
+;; (quote ::k) so quote resolves them in the caller's defining scope.
+(%defun core--qq-tagged? (form sym)
+  (and (list? form)
+       (not (nil? form))
+       (= (count form) 2)
+       (= (first form) sym)))
+
+(%defun core--qq-splice (x)
+  (if (list? x)
+    x
+    (if (vector? x)
+      (apply (function list) x)
+      (error (str "unquote-splicing requires a sequential value, got " (type x))))))
+
+(%defun core--qq-vec (v depth)
+  (let ((n (count v)))
+    (if (= n 0)
+      []
+      (loop ((i (- n 1)) (acc (list 'quote nil)))
+        (if (< i 0)
+          (list 'into [] acc)
+          (let ((item (get v i)))
+            (if (and (= depth 1) (core--qq-tagged? item 'unquote-splicing))
+              (recur (- i 1) (list 'append (list 'core--qq-splice (first (rest item))) acc))
+              (recur (- i 1) (list 'cons (core--qq item depth) acc)))))))))
+
+(%defun core--qq-map (m depth)
+  (let ((ks (keys m)))
+    (let ((n (count ks)))
+      (loop ((i 0) (args []))
+        (if (= i n)
+          (cons 'hash-map (apply (function list) args))
+          (let ((k (get ks i)))
+            (recur (+ i 1)
+              (vector-conj (vector-conj args (core--qq k depth))
+                (core--qq (get m k) depth)))))))))
+
+(%defun core--qq (form depth)
+  (if (core--qq-tagged? form 'unquote)
+    (if (= depth 1)
+      (first (rest form))
+      (list 'list (list 'quote 'unquote) (core--qq (first (rest form)) (- depth 1))))
+    (if (core--qq-tagged? form 'unquote-splicing)
+      (if (= depth 1)
+        (error "unquote-splicing (,@) outside of a list or vector template")
+        (list 'list (list 'quote 'unquote-splicing) (core--qq (first (rest form)) (- depth 1))))
+      (if (core--qq-tagged? form 'quasiquote)
+        (list 'list (list 'quote 'quasiquote) (core--qq (first (rest form)) (+ depth 1)))
+        (if (= (type form) :list)
+          (let ((h (car form))
+                (t (cdr form)))
+            (if (and (= depth 1) (core--qq-tagged? h 'unquote-splicing))
+              (list 'append (list 'core--qq-splice (first (rest h))) (core--qq t depth))
+              (list 'cons (core--qq h depth) (core--qq t depth))))
+          (if (vector? form)
+            (core--qq-vec form depth)
+            (if (map? form)
+              (core--qq-map form depth)
+              (list 'quote form))))))))
+
 ;; (quasiquote template) — template quotation with unquote / unquote-splicing.
 (defmacro quasiquote [& forms]
-  (cons '%quasiquote forms))
+  (if (= (count forms) 1)
+    (core--qq (first forms) 1)
+    (error "quasiquote requires one argument")))
 
 ;; (unquote expr) — template escape; invalid outside quasiquote.
 (defmacro unquote [& forms]
-  (cons '%unquote forms))
+  (error "unquote (, / ~) used outside quasiquote (`)"))
 
 ;; (unquote-splicing expr) — template splice; invalid outside quasiquote.
 (defmacro unquote-splicing [& forms]
-  (cons '%unquote-splicing forms))
+  (error "unquote-splicing (,@ / ~@) used outside quasiquote (`)"))
 
 ;; (multiple-value-bind (vars...) form body...) — bind multiple return values.
 (defmacro multiple-value-bind [& forms]
-  (cons '%mv-bind forms))
+  (if (< (count forms) 2)
+    (error "multiple-value-bind requires binding names and a value form")
+    (let ((names (first forms))
+          (val-form (first (rest forms)))
+          (body (rest (rest forms))))
+      (if (not (list? names))
+        (error "multiple-value-bind requires a list of binding names")
+        (let ((nv (into [] names)))
+          (let ((k (count nv)))
+            (loop ((i 0))
+              (if (= i k)
+                nil
+                (if (symbol? (get nv i))
+                  (recur (+ i 1))
+                  (error "multiple-value-bind binding names must be symbols"))))
+            (let ((mv-sym (gensym "mv-")))
+              (let ((bindings
+                     (loop ((i 0) (acc []))
+                       (if (= i k)
+                         (apply (function list) acc)
+                         (recur (+ i 1)
+                           (vector-conj acc (list (get nv i) (list 'nth mv-sym i))))))))
+                (list '%mv-call
+                  (list 'fn (list '&rest mv-sym)
+                    (cons 'let (cons bindings (if (nil? body) (list nil) body))))
+                  val-form)))))))))
 
 ;; (multiple-value-list form) — collect all return values of form into a list.
 (defmacro multiple-value-list [& forms]
-  (cons '%mv-list forms))
+  (if (= (count forms) 1)
+    (list '%mv-call '(function list) (first forms))
+    (error "multiple-value-list requires one value form")))
 
 ;; (nth-value n form) — return the n-th value of form (0-indexed), or nil.
 (defmacro nth-value [& forms]
-  (cons '%nth-value forms))
+  (if (= (count forms) 2)
+    (let ((g (gensym "nth-value-")))
+      (list 'let (list (list g (first forms)))
+        (list 'if (list 'and (list 'integer? g) (list '>= g 0))
+          (list 'nth (list '%mv-call '(function list) (first (rest forms))) g)
+          (list 'error (list 'str "nth-value requires a non-negative integer index, got " g)))))
+    (error "nth-value requires an index and a value form")))
 
 ;; (multiple-value-call f forms...) — apply f to all return values of forms.
 (defmacro multiple-value-call [& forms]
@@ -151,7 +251,11 @@
 
 ;; (defparameter name init) — define or reset a dynamic parameter.
 (defmacro defparameter [& forms]
-  (cons '%defparameter forms))
+  (if (= (count forms) 2)
+    (if (symbol? (first forms))
+      (list 'def (first forms) (first (rest forms)))
+      (error "defparameter requires a symbol"))
+    (error "defparameter requires two arguments")))
 
 ;; (defconstant name value) — define a constant value.
 (defmacro defconstant [& forms]
@@ -171,7 +275,7 @@
 
 ;; (call-next-method args...) — invoke the next applicable method in a ZOS method combination.
 (defmacro call-next-method [& forms]
-  (cons '%call-next-method forms))
+  (cons 'call (cons '*next-method* forms)))
 
 ;; ── Layer, Update-Class & Assembly Macros (Cut 32: S8) ────────
 
@@ -1480,6 +1584,213 @@
      (core--dot-fnref-bound
       (apply #'list (symbol ".") (map #'symbol (str-split "." (str x))))))
     (else (error "function requires a symbol or a (fn …) expression"))))
+
+
+;; ── Combinators & High-Frequency Collection / Map Utilities (Cut 42) ────────
+
+;; (complement f) → function — returns a function taking the same
+;; arguments as f and returning the logical negation of (apply f args).
+(defun complement (f)
+  (fn (&rest args)
+    (not (apply f args))))
+
+;; (comp &rest fns) → function — right-to-left function composition.
+;; (comp) returns identity; (comp f) returns f; (comp f g h) calls h
+;; with the incoming arguments, then threads the result through g and f.
+(defun comp (&rest fns)
+  (let ((n (count fns)))
+    (cond
+      ((= n 0) #'identity)
+      ((= n 1) (first fns))
+      (else
+       (let ((rev (reverse fns)))
+         (fn (&rest args)
+           (let ((init (apply (get rev 0) args)))
+             (loop ((i 1) (acc init))
+               (if (< i n)
+                 (recur (+ i 1) (call (get rev i) acc))
+                 acc)))))))))
+
+;; (juxt &rest fns) → function — returns a function that applies each
+;; function in fns to its arguments and returns a vector of the results.
+(defun juxt (&rest fns)
+  (let ((fv (into [] fns))
+        (n (count fns)))
+    (fn (&rest args)
+      (loop ((i 0) (acc []))
+        (if (< i n)
+          (recur (+ i 1) (vector-conj acc (apply (get fv i) args)))
+          acc)))))
+
+;; (mapv f coll &rest more) → vector — eager vector version of map.
+;; Applies f positionally across one or more collections and returns a vector.
+(defun mapv (f coll &rest more)
+  (if (and (nil? more) (vector? coll))
+    (let ((n (count coll)))
+      (loop ((i 0) (acc []))
+        (if (< i n)
+          (recur (+ i 1) (vector-conj acc (call f (get coll i))))
+          acc)))
+    (into [] (apply #'map f coll more))))
+
+;; (keep f coll) → vector — returns a vector of the non-nil results of
+;; calling f on each element of coll (false values are kept).
+(defun keep (f coll)
+  (cond
+    ((nil? coll) [])
+    ((vector? coll)
+     (let ((n (count coll)))
+       (loop ((i 0) (acc []))
+         (if (< i n)
+           (let ((res (call f (get coll i))))
+             (recur (+ i 1) (if (nil? res) acc (vector-conj acc res))))
+           acc))))
+    (else
+     (loop ((c coll) (acc []))
+       (if (empty? c)
+         acc
+         (let ((res (call f (first c))))
+           (recur (rest c) (if (nil? res) acc (vector-conj acc res)))))))))
+
+;; (remove pred coll) → collection — returns elements of coll for which
+;; pred returns a falsy value, preserving coll's kind (vector/list/nil).
+(defun remove (pred coll)
+  (filter (complement pred) coll))
+
+;; (take-while pred coll) → collection — returns leading elements of coll
+;; while pred returns truthy, preserving coll's kind (vector/list/nil).
+(defun take-while (pred coll)
+  (cond
+    ((nil? coll) nil)
+    ((vector? coll)
+     (let ((n (count coll)))
+       (loop ((i 0) (acc []))
+         (if (and (< i n) (call pred (get coll i)))
+           (recur (+ i 1) (vector-conj acc (get coll i)))
+           acc))))
+    (else
+     (let ((taken
+            (loop ((c coll) (acc []))
+              (if (and (not (empty? c)) (call pred (first c)))
+                (recur (rest c) (vector-conj acc (first c)))
+                acc))))
+       (apply #'list taken)))))
+
+;; (drop-while pred coll) → collection — drops leading elements of coll
+;; while pred returns truthy and returns the rest, preserving coll's kind.
+(defun drop-while (pred coll)
+  (cond
+    ((nil? coll) nil)
+    ((vector? coll)
+     (let ((n (count coll)))
+       (loop ((i 0))
+         (if (and (< i n) (call pred (get coll i)))
+           (recur (inc i))
+           (slice coll i n)))))
+    (else
+     (loop ((c coll))
+       (if (and (not (empty? c)) (call pred (first c)))
+         (recur (rest c))
+         c)))))
+
+;; (distinct coll) → vector — returns a vector of the elements of coll
+;; with duplicates removed, preserving first-occurrence order.
+(defun distinct (coll)
+  (unique coll))
+
+;; (partition-by f coll) → vector of vectors — splits coll into consecutive
+;; groups whenever (f x) changes value (compared with =).
+(defun partition-by (f coll)
+  (let* ((v (cond
+             ((nil? coll) [])
+             ((vector? coll) coll)
+             (else (into [] coll))))
+        (n (count v)))
+    (if (= n 0)
+      []
+      (let ((x0 (get v 0)))
+        (loop ((i 1) (cur-key (call f x0)) (cur-grp [x0]) (acc []))
+          (if (< i n)
+            (let* ((x (get v i))
+                   (k (call f x)))
+              (if (= k cur-key)
+                (recur (+ i 1) cur-key (vector-conj cur-grp x) acc)
+                (recur (+ i 1) k [x] (vector-conj acc cur-grp))))
+            (vector-conj acc cur-grp)))))))
+
+;; (sort-by keyfn coll) / (sort-by keyfn cmp coll) → vector — returns a
+;; stably sorted vector of coll's elements ordered by (keyfn x), using
+;; the default total order or an optional binary comparator cmp.
+(defun sort-by (keyfn &rest more)
+  (let ((n (count more)))
+    (cond
+      ((= n 1)
+       (let ((coll (first more)))
+         (sort (fn (a b) (%default-lt (call keyfn a) (call keyfn b))) coll)))
+      ((= n 2)
+       (let ((cmp (first more))
+             (coll (second more)))
+         (sort (fn (a b) (call cmp (call keyfn a) (call keyfn b))) coll)))
+      (else
+       (error "sort-by expects 2 or 3 arguments: (sort-by keyfn [cmp] coll)")))))
+
+;; (select-keys m ks) → map — returns a new map containing only those
+;; entries in m whose keys are present in sequence ks.
+(defun select-keys (m ks)
+  (if (not (map? m))
+    (error (str "select-keys expects a map, got " (type m)))
+    (let* ((kv (if (nil? ks) [] (into [] ks)))
+          (n (count kv)))
+      (loop ((i 0) (acc {}))
+        (if (< i n)
+          (let ((k (get kv i)))
+            (recur (+ i 1) (if (contains? m k) (put acc k (get m k)) acc)))
+          acc)))))
+
+;; (merge-with f &rest maps) → map — merges maps left-to-right; when a
+;; key occurs in more than one map, combines values with (f old new).
+(defun merge-with (f &rest maps)
+  (reduce
+   (fn (acc m)
+     (if (not (map? m))
+       (error (str "merge-with expects maps, got " (type m)))
+       (let* ((ks (keys m))
+              (n (count ks)))
+         (loop ((i 0) (res acc))
+           (if (< i n)
+             (let* ((k (get ks i))
+                    (v (get m k)))
+               (recur (inc i)
+                      (if (contains? res k)
+                        (put res k (call f (get res k) v))
+                        (put res k v))))
+             res)))))
+   {}
+   maps))
+
+;; (zipmap ks vs) → map — returns a map with keys mapped to corresponding
+;; values from ks and vs, stopping at the shorter sequence.
+(defun zipmap (ks vs)
+  (let* ((kv (if (nil? ks) [] (into [] ks)))
+         (vv (if (nil? vs) [] (into [] vs)))
+         (n (min (count kv) (count vv))))
+    (loop ((i 0) (acc {}))
+      (if (< i n)
+        (recur (+ i 1) (put acc (get kv i) (get vv i)))
+        acc))))
+
+;; (map-vals f m) → map — returns a new map with the same keys as m and
+;; each value transformed by (f v).
+(defun map-vals (f m)
+  (if (not (map? m))
+    (error (str "map-vals expects a map, got " (type m)))
+    (let* ((ks (keys m))
+           (n (count ks)))
+      (loop ((i 0) (acc {}))
+        (if (< i n)
+          (let ((k (get ks i)))
+            (recur (+ i 1) (put acc k (call f (get m k)))))
+          acc)))))
 
 ;; ── Module export marker ─────────────────────────────────────
 

@@ -70,7 +70,7 @@ fn as_protocol(value: &Value) -> Result<&ZosInstance, EvalError> {
 
 fn protocol_name(instance: &ZosInstance) -> String {
     match private_slot(instance, "name") {
-        Some(Value::Symbol(name)) => name.clone(),
+        Some(Value::Symbol(name)) => (name.clone()).to_string(),
         _ => "?".into(),
     }
 }
@@ -81,7 +81,7 @@ fn protocol_methods(instance: &ZosInstance) -> Result<Vec<String>, EvalError> {
             let mut names = Vec::with_capacity(items.len());
             for item in items.iter() {
                 match item {
-                    Value::Symbol(name) => names.push(name.clone()),
+                    Value::Symbol(name) => names.push(name.to_string()),
                     other => {
                         return Err(EvalError::type_check_error(
                             "a method name symbol",
@@ -100,7 +100,7 @@ fn protocol_methods(instance: &ZosInstance) -> Result<Vec<String>, EvalError> {
 
 fn protocol_impls(instance: &ZosInstance) -> Result<im::HashMap<Value, Value>, EvalError> {
     match private_slot(instance, "impls") {
-        Some(Value::Map(entries)) => Ok(entries.clone()),
+        Some(Value::Map(entries)) => Ok((*entries).clone()),
         _ => Err(EvalError::custom(
             "malformed protocol: missing implementation table",
         )),
@@ -111,7 +111,7 @@ fn set_protocol_impls(instance: &ZosInstance, impls: im::HashMap<Value, Value>) 
     instance
         .slots
         .borrow_mut()
-        .insert("impls".into(), Value::Map(impls));
+        .insert("impls".into(), Value::Map(std::sync::Arc::new(impls)));
 }
 
 // ── Identity pinning ─────────────────────────────────────────────
@@ -198,7 +198,7 @@ pub fn protocol_make_fn(
                 format!("duplicate method {method}"),
             ));
         }
-        methods.push(Value::Symbol(method));
+        methods.push(Value::Symbol((method).into()));
     }
     let mut instance = ZosInstance::new(protocol_class());
     instance
@@ -212,7 +212,7 @@ pub fn protocol_make_fn(
     instance
         .slots
         .borrow_mut()
-        .insert("impls".into(), Value::Map(im::HashMap::new()));
+        .insert("impls".into(), Value::Map(std::sync::Arc::new(im::HashMap::new())));
     instance
         .slots
         .borrow_mut()
@@ -225,9 +225,9 @@ pub fn protocol_make_fn(
 /// of a `(name …)` specification. Anything else is a typed refusal.
 fn protocol_method_name(spec: &Value) -> Result<String, EvalError> {
     match spec {
-        Value::Symbol(name) => Ok(name.clone()),
-        Value::List(items, _) => match items.front() {
-            Some(Value::Symbol(name)) => Ok(name.clone()),
+        Value::Symbol(name) => Ok((name.clone()).to_string()),
+        Value::List(lp) => match lp.items.front() {
+            Some(Value::Symbol(name)) => Ok((name.clone()).to_string()),
             _ => Err(EvalError::type_check_error(
                 "a method name symbol or (name …) specification",
                 crate::zos::class::value_class_name(spec),
@@ -271,7 +271,7 @@ pub fn protocol_extend_fn(
         ));
     }
     let declared = protocol_methods(protocol)?;
-    if !declared.contains(&method) {
+    if !declared.iter().any(|m| m == method.as_str()) {
         return Err(EvalError::type_check_error(
             format!("a method declared by protocol {}", protocol_name(protocol)),
             format!("undeclared method {method}"),
@@ -284,7 +284,7 @@ pub fn protocol_extend_fn(
             let bound = engine.env().get(name);
             match bound {
                 Some(bound_value) => match identity_of_class_object(&bound_value) {
-                    Some(identity) => (name.clone(), identity),
+                    Some(identity) => (name.to_string(), identity),
                     None => {
                         return Err(EvalError::type_check_error(
                             "a class object or builtin class name",
@@ -292,7 +292,7 @@ pub fn protocol_extend_fn(
                         ));
                     }
                 },
-                None => (name.clone(), Value::Nil),
+                None => (name.to_string(), Value::Nil),
             }
         }
         other => match identity_of_class_object(other) {
@@ -314,13 +314,13 @@ pub fn protocol_extend_fn(
         },
     };
     let mut impls = protocol_impls(protocol)?;
-    let mut entry = match impls.get(&Value::String(class_name.clone())) {
-        Some(Value::Map(entry)) => entry.clone(),
+    let mut entry = match impls.get(&Value::String(class_name.as_str().into())) {
+        Some(Value::Map(entry)) => (**entry).clone(),
         _ => im::HashMap::new(),
     };
     entry.insert(Value::Symbol(method), callable.clone());
     entry.insert(Value::String("identity".into()), identity);
-    impls.insert(Value::String(class_name.clone()), Value::Map(entry));
+    impls.insert(Value::String(class_name.into()), Value::Map(std::sync::Arc::new(entry)));
     set_protocol_impls(protocol, impls);
     // Epoch bump: redefinition/extension invalidation hook (ADR-093 §2).
     let epoch = match private_slot(protocol, "epoch") {
@@ -346,7 +346,7 @@ fn find_impl(
     let impls = protocol_impls(protocol)?;
     let value_class = class_of(value, engine)?;
     for name in &value_class.cpl {
-        if let Some(Value::Map(entry)) = impls.get(&Value::String(name.clone())) {
+        if let Some(Value::Map(entry)) = impls.get(&Value::String((name.clone()).into())) {
             let identity = entry.get(&Value::String("identity".into()));
             let identity_ok = match identity {
                 Some(recorded) => identity_matches(recorded, &value_class),
@@ -418,7 +418,7 @@ pub fn satisfies_q_fn(
     for method in protocol_methods(protocol)? {
         let mut found = false;
         for name in &value_class.cpl {
-            if let Some(Value::Map(entry)) = impls.get(&Value::String(name.clone())) {
+            if let Some(Value::Map(entry)) = impls.get(&Value::String((name.clone()).into())) {
                 let identity_ok = match entry.get(&Value::String("identity".into())) {
                     Some(recorded) => identity_matches(recorded, &value_class),
                     None => true,

@@ -684,7 +684,7 @@ pub(super) fn exec_dynamic<'a>(
             let callable = pop_stack(&mut state.stack)?;
             let args: Vec<Value> = match &args_value {
                 Value::Vector(v) => v.iter().cloned().collect(),
-                Value::List(l, _) => l.iter().cloned().collect(),
+                Value::List(lp) => lp.items.iter().cloned().collect(),
                 _ => {
                     return Err(EvalError::type_error("sequential", args_value.value_type()));
                 }
@@ -704,7 +704,7 @@ pub(super) fn exec_dynamic<'a>(
                         .transpose()?;
                     let arg_count = match &args_value {
                         Value::Vector(v) => v.len(),
-                        Value::List(l, _) => l.len(),
+                        Value::List(lp) => lp.items.len(),
                         _ => 0,
                     };
                     let mut next_locals = Vec::new();

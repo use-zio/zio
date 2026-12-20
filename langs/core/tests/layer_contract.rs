@@ -64,7 +64,7 @@ fn strings_of(value: &Value) -> Vec<String> {
     items
         .iter()
         .map(|item| match item {
-            Value::String(s) => s.clone(),
+            Value::String(s) => s.to_string(),
             other => format!("{other:?}"),
         })
         .collect()

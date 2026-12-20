@@ -79,7 +79,8 @@ portable-atomic = { version = "1", features = ["critical-section"] }
 stacker = "0.1"
 
 [features]
-default = ["archive", "json"]
+default = ["archive", "json", "jit"]
+jit = []
 json = ["dep:serde_json"]
 archive = ["dep:zip", "dep:flate2", "dep:tar", "json"]
 wasm = ["wasm-bindgen", "js-sys", "web-sys", "json"]

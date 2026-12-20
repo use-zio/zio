@@ -60,12 +60,12 @@ fn shape_with(kind: &str, params: &Vector<String>, rest: &Option<String>) -> Has
     map.insert(
         keyword("params"),
         Value::Vector(Arc::new(
-            params.iter().map(|p| Value::String(p.clone())).collect(),
+            params.iter().map(|p| Value::String((p.clone()).into())).collect(),
         )),
     );
     map.insert(
         keyword("rest"),
-        rest.clone().map(Value::String).unwrap_or(Value::Nil),
+        rest.clone().map(|s| Value::String(s.into())).unwrap_or(Value::Nil),
     );
     map
 }
@@ -124,7 +124,7 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
             if !meta.category.is_empty() {
                 map.insert(
                     keyword("category"),
-                    Value::String(meta.category.to_string()),
+                    Value::String((meta.category.to_string()).into()),
                 );
             }
             map.insert(
@@ -132,14 +132,14 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
                 Value::Vector(Arc::new(
                     meta.params
                         .iter()
-                        .map(|p| Value::String((*p).to_string()))
+                        .map(|p| Value::String(((*p).to_string()).into()))
                         .collect(),
                 )),
             );
             map.insert(
                 keyword("rest"),
                 meta.rest
-                    .map(|r| Value::String(r.to_string()))
+                    .map(|r| Value::String((r.to_string()).into()))
                     .unwrap_or(Value::Nil),
             );
             let (doc_text, examples) = crate::reader::doc::doc_and_examples(
@@ -151,7 +151,7 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
             } else {
                 map.insert(
                     keyword("doc"),
-                    Value::String(doc_text.trim_end().to_string()),
+                    Value::String((doc_text.trim_end().to_string()).into()),
                 );
                 map.insert(keyword("documentation"), keyword("available"));
             }
@@ -218,7 +218,7 @@ fn object_metadata(object: &dyn ZosObject) -> HashMap<Value, Value> {
                     crate::zos::gf::MethodQualifier::Around => "around",
                 }),
             );
-            methods.push(Value::Map(entry));
+            methods.push(Value::Map(std::sync::Arc::new(entry)));
         }
         map.insert(
             keyword("methods"),
@@ -231,9 +231,9 @@ fn object_metadata(object: &dyn ZosObject) -> HashMap<Value, Value> {
         for slot in &instance.header.class.slots {
             let carried = slot.doc.borrow().clone();
             let mut entry = HashMap::new();
-            entry.insert(keyword("name"), Value::String(slot.name.clone()));
+            entry.insert(keyword("name"), Value::String((slot.name.clone()).into()));
             fill_object_doc(&mut entry, carried.as_ref());
-            slots.push(Value::Map(entry));
+            slots.push(Value::Map(std::sync::Arc::new(entry)));
         }
         map.insert(
             keyword("slots"),
@@ -260,7 +260,7 @@ fn fill_object_doc(map: &mut HashMap<Value, Value>, carried: Option<&crate::doc:
     );
     // The summary convention (ADR-080 §4): the first non-empty line of
     // the body is the summary. A convention, not a parse.
-    map.insert(keyword("summary"), Value::String(doc.summary().to_string()));
+    map.insert(keyword("summary"), Value::String((doc.summary().to_string()).into()));
     if doc.as_str().trim().is_empty() {
         // The documentation was stripped from an artifact (ADR-080
         // `--strip-doc`): the slot survived, the text did not.
@@ -270,7 +270,7 @@ fn fill_object_doc(map: &mut HashMap<Value, Value>, carried: Option<&crate::doc:
         map.insert(keyword("documentation"), keyword("available"));
         map.insert(
             keyword("doc"),
-            Value::String(doc_text.trim_end().to_string()),
+            Value::String((doc_text.trim_end().to_string()).into()),
         );
     }
     map.insert(
@@ -465,10 +465,10 @@ fn example_map(block: &[String], source: Value) -> Value {
     let mut map = HashMap::new();
     map.insert(
         keyword("text"),
-        Value::String(crate::reader::doc::dedent(block)),
+        Value::String((crate::reader::doc::dedent(block)).into()),
     );
     map.insert(keyword("source"), source);
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 fn fill_source_docs(
@@ -507,7 +507,7 @@ fn fill_source_docs(
             if block.doc_text.trim().is_empty() {
                 Value::Nil
             } else {
-                Value::String(block.doc_text.trim_end().to_string())
+                Value::String((block.doc_text.trim_end().to_string()).into())
             },
         );
     } else {
@@ -531,7 +531,7 @@ fn fill_source_docs(
 /// The source location map of a described value.
 fn source_value(info: &SourceInfo) -> Value {
     let mut source_map = HashMap::new();
-    source_map.insert(keyword("name"), Value::String(info.file.name.clone()));
+    source_map.insert(keyword("name"), Value::String((info.file.name.clone()).into()));
     source_map.insert(keyword("revision"), Value::Integer(info.revision as i64));
     source_map.insert(
         keyword("start"),
@@ -543,7 +543,7 @@ fn source_value(info: &SourceInfo) -> Value {
         keyword("column"),
         Value::Integer(info.definition.col as i64),
     );
-    Value::Map(source_map)
+    Value::Map(std::sync::Arc::new(source_map))
 }
 
 /// Fill the doc fields of a described value.
@@ -571,7 +571,7 @@ fn fill_docs(
     );
     // The summary convention (ADR-080 §4): the first non-empty line of
     // the body is the summary. A convention, not a parse.
-    map.insert(keyword("summary"), Value::String(doc.summary().to_string()));
+    map.insert(keyword("summary"), Value::String((doc.summary().to_string()).into()));
     if doc.as_str().trim().is_empty() {
         // The documentation was stripped from an artifact (ADR-080
         // `--strip-doc`): the slot survived, the text did not. `:missing`
@@ -582,7 +582,7 @@ fn fill_docs(
         map.insert(keyword("documentation"), keyword("available"));
         map.insert(
             keyword("doc"),
-            Value::String(doc_text.trim_end().to_string()),
+            Value::String((doc_text.trim_end().to_string()).into()),
         );
     }
     map.insert(

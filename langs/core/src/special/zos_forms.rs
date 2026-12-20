@@ -450,12 +450,12 @@ fn parse_slot_definitions(
                         match &slot_items[i] {
                             Sexp::Symbol(name, _) => {
                                 type_name = Some(name.clone());
-                                type_form = Some(Value::Symbol(name.clone()));
+                                type_form = Some(Value::Symbol((name.clone()).into()));
                             }
                             Sexp::Keyword(name, _) => {
                                 let name = name.trim_start_matches(':').to_string();
                                 type_name = Some(name.clone());
-                                type_form = Some(Value::Symbol(name));
+                                type_form = Some(Value::Symbol((name).into()));
                             }
                             Sexp::List(..) => {
                                 let form = Value::from(slot_items[i].clone());
@@ -540,10 +540,10 @@ fn eval_migration_map(
         Value::Nil => Ok(Vec::new()),
         Value::Map(map) => {
             let mut migrations: Vec<(String, Value)> = Vec::new();
-            for (key, function) in map {
+            for (key, function) in map.iter() {
                 let name = match key {
-                    Value::Keyword(name) => name,
-                    Value::String(name) => name,
+                    Value::Keyword(name) => name.to_string(),
+                    Value::String(name) => name.to_string(),
                     other => {
                         return Err(EvalError::type_error(
                             "keyword or string",
@@ -567,10 +567,10 @@ pub(crate) fn migration_map_from_value(value: &Value) -> Result<Vec<(String, Val
         Value::Nil => Ok(Vec::new()),
         Value::Map(map) => {
             let mut migrations: Vec<(String, Value)> = Vec::new();
-            for (key, function) in map {
+            for (key, function) in map.iter() {
                 let name = match key {
-                    Value::Keyword(name) => name,
-                    Value::String(name) => name,
+                    Value::Keyword(name) => name.to_string(),
+                    Value::String(name) => name.to_string(),
                     other => {
                         return Err(EvalError::type_error(
                             "keyword or string",
@@ -785,6 +785,7 @@ pub fn do_defmethod(
 /// (call-next-method) → value
 /// Calls the next method in the method combination chain.
 /// Must be called from within a method body bound to a GF dispatch.
+#[allow(dead_code)]
 pub fn do_call_next_method(
     _args: &[Sexp],
     env: &Gc<Env>,
@@ -1168,7 +1169,7 @@ pub fn do_try(
                 if matched {
                     let catch_env = Gc::new(Env::new(Some(env.clone())));
                     catch_env.mark_frame();
-                    catch_env.set("*error*".into(), Value::String(e.to_string()));
+                    catch_env.set("*error*".into(), Value::String((e.to_string()).into()));
                     if let Some(name) = binding {
                         // A class clause binds the INSTANCE the match
                         // tested (eq?-identical with an explicit
@@ -1222,11 +1223,11 @@ pub(crate) fn error_object(e: &EvalError) -> Value {
     let mut object = im::HashMap::new();
     object.insert(
         Value::Keyword("type".into()),
-        Value::String(error_object_type(e).to_string()),
+        Value::String((error_object_type(e).to_string()).into()),
     );
     object.insert(
         Value::Keyword("message".into()),
-        Value::String(e.to_string()),
+        Value::String((e.to_string()).into()),
     );
     // ADR-093 决定 7: a type error is inspectable — the declared type
     // description and the offending value's class ride the object.
@@ -1236,8 +1237,8 @@ pub(crate) fn error_object(e: &EvalError) -> Value {
         _ => None,
     };
     if let Some((expected, got)) = fields {
-        object.insert(Value::Keyword("expected".into()), Value::String(expected));
-        object.insert(Value::Keyword("got".into()), Value::String(got));
+        object.insert(Value::Keyword("expected".into()), Value::String((expected).into()));
+        object.insert(Value::Keyword("got".into()), Value::String((got).into()));
     }
     // ADR-067: the typed self-deref deadlock names the future it is
     // about (`{:type :deadlock :future <id>}`).
@@ -1259,7 +1260,7 @@ pub(crate) fn error_object(e: &EvalError) -> Value {
             );
         }
     }
-    Value::Map(object)
+    Value::Map(std::sync::Arc::new(object))
 }
 
 /// ADR-087 决定 2 / R-ERR-09: the ONE class-catch projection — the

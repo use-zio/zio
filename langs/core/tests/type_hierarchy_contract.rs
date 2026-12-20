@@ -65,7 +65,7 @@ fn error(source: &str) -> String {
 }
 
 fn kw(name: &str) -> Value {
-    Value::Keyword(name.to_string())
+    Value::Keyword((name.to_string()).into())
 }
 
 // ── 1. 类型判定唯一入口 `is-a` ────────────────────────────────────────

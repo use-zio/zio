@@ -79,7 +79,8 @@ pub fn bytes_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
     let data = match &args[0] {
         Value::Integer(n) => vec![0u8; (*n).max(0) as usize],
         Value::String(s) => s.as_bytes().to_vec(),
-        Value::Vector(vec) | Value::List(vec, _) => {
+        seq if seq.seq_items().is_some() => {
+            let vec = seq.seq_items().unwrap();
             let mut buf = Vec::with_capacity(vec.len());
             for item in vec.iter() {
                 match item {
@@ -170,7 +171,7 @@ pub fn buffer_to_string_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<V
     };
     let lock = buf.lock();
     match std::str::from_utf8(&lock) {
-        Ok(text) => Ok(Value::String(text.to_string())),
+        Ok(text) => Ok(Value::String((text.to_string()).into())),
         Err(_) => Err(EvalError::custom(
             "invalid-input: buffer is not valid UTF-8",
         )),

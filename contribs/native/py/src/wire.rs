@@ -58,9 +58,9 @@ fn prepare(value: &Value, depth: usize) -> Result<Value, EvalError> {
             let mut envelope = HashMap::new();
             envelope.insert(
                 Value::String(BYTES_KEY.into()),
-                Value::String(zio_core::bundle::base64_encode(&bytes.lock())),
+                Value::String(zio_core::bundle::base64_encode(&bytes.lock()).into()),
             );
-            Value::Map(envelope)
+            Value::Map(Arc::new(envelope))
         }
         Value::Vector(items) => Value::Vector(Arc::new(
             items
@@ -68,26 +68,28 @@ fn prepare(value: &Value, depth: usize) -> Result<Value, EvalError> {
                 .map(|item| prepare(item, depth + 1))
                 .collect::<Result<Vector<Value>, EvalError>>()?,
         )),
-        Value::List(items, tail) => Value::List(
-            Arc::new(
-                items
+        Value::List(lp) => Value::List(Arc::new(zio_core::ListPair {
+            items: Arc::new(
+                lp.items
                     .iter()
                     .map(|item| prepare(item, depth + 1))
                     .collect::<Result<Vector<Value>, EvalError>>()?,
             ),
-            tail.clone(),
-        ),
+            tail: lp.tail.clone(),
+        })),
         Value::Map(items) => {
             let mut prepared = HashMap::new();
-            for (key, item) in items {
-                if matches!(key, Value::String(name) | Value::Keyword(name) if name == BYTES_KEY) {
+            for (key, item) in items.iter() {
+                if matches!(key, Value::String(name) if name == BYTES_KEY)
+                    || matches!(key, Value::Keyword(name) if name == BYTES_KEY)
+                {
                     return Err(invalid(format!(
                         "reserved JSON object key: {BYTES_KEY} (it marks a binary envelope)"
                     )));
                 }
                 prepared.insert(key.clone(), prepare(item, depth + 1)?);
             }
-            Value::Map(prepared)
+            Value::Map(Arc::new(prepared))
         }
         other => other.clone(),
     })
@@ -113,6 +115,7 @@ fn decode(value: Value, depth: usize) -> Result<Value, EvalError> {
                 .collect::<Result<Vector<Value>, EvalError>>()?,
         )),
         Value::Map(items) => {
+            let items = Arc::unwrap_or_clone(items);
             if items.contains_key(&Value::String(BYTES_KEY.into())) {
                 return envelope(items);
             }
@@ -120,7 +123,7 @@ fn decode(value: Value, depth: usize) -> Result<Value, EvalError> {
             for (key, item) in items {
                 decoded.insert(key, decode(item, depth + 1)?);
             }
-            Value::Map(decoded)
+            Value::Map(Arc::new(decoded))
         }
         other => other,
     })

@@ -140,16 +140,16 @@ fn json_to_value(json: &Json) -> Value {
             Some(i) => Value::Integer(i),
             None => Value::Float(n.as_f64().unwrap_or(0.0)),
         },
-        Json::String(s) => Value::String(s.clone()),
+        Json::String(s) => Value::String((s.clone()).into()),
         Json::Array(items) => Value::Vector(Arc::new(items.iter().map(json_to_value).collect())),
         Json::Object(map) => {
             let mut out = ImHashMap::new();
             for (key, item) in map {
                 // Keyword keys: the events cross into Zio code, and the
                 // zio-side shape for a record map is keyword-keyed.
-                out.insert(Value::Keyword(key.clone()), json_to_value(item));
+                out.insert(Value::Keyword((key.clone()).into()), json_to_value(item));
             }
-            Value::Map(out)
+            Value::Map(std::sync::Arc::new(out))
         }
     }
 }
@@ -223,6 +223,6 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             Value::Keyword("dropped".into()),
             Value::Integer(dropped as i64),
         );
-        Ok(Value::Map(out))
+        Ok(Value::Map(std::sync::Arc::new(out)))
     });
 }

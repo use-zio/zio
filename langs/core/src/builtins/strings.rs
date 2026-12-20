@@ -20,7 +20,7 @@ pub fn str_contains(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, E
         Value::String(s) => s.clone(),
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
-    Ok(Value::Boolean(haystack.contains(&needle)))
+    Ok(Value::Boolean(haystack.contains(needle.as_str())))
 }
 
 /// (str-starts-with? s prefix) → boolean.
@@ -36,7 +36,7 @@ pub fn str_starts_with(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value
         Value::String(p) => p.clone(),
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
-    Ok(Value::Boolean(s.starts_with(&prefix)))
+    Ok(Value::Boolean(s.starts_with(prefix.as_str())))
 }
 
 /// (str-ends-with? s suffix) → boolean.
@@ -52,7 +52,7 @@ pub fn str_ends_with(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
         Value::String(suf) => suf.clone(),
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
-    Ok(Value::Boolean(s.ends_with(&suffix)))
+    Ok(Value::Boolean(s.ends_with(suffix.as_str())))
 }
 
 /// (char->string c) → string — the single-character string holding c.
@@ -64,7 +64,7 @@ pub fn char_to_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::Char(c) => Ok(Value::String(c.to_string())),
+        Value::Char(c) => Ok(Value::String((c.to_string()).into())),
         other => Err(EvalError::type_error("character", other.value_type())),
     }
 }
@@ -212,7 +212,7 @@ pub fn str_upper(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::String(s) => Ok(Value::String(s.to_uppercase())),
+        Value::String(s) => Ok(Value::String((s.to_uppercase()).into())),
         other => Err(EvalError::type_error("string", format!("{other}"))),
     }
 }
@@ -229,7 +229,7 @@ pub fn str_lower(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::String(s) => Ok(Value::String(s.to_lowercase())),
+        Value::String(s) => Ok(Value::String((s.to_lowercase()).into())),
         other => Err(EvalError::type_error("string", format!("{other}"))),
     }
 }
@@ -245,11 +245,11 @@ pub fn str_capitalize(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         Value::String(s) => {
             let mut chars = s.chars();
             match chars.next() {
-                None => Ok(Value::String(String::new())),
+                None => Ok(Value::String((String::new()).into())),
                 Some(first) => {
                     let mut out: String = first.to_uppercase().collect();
                     out.push_str(chars.as_str());
-                    Ok(Value::String(out))
+                    Ok(Value::String((out).into()))
                 }
             }
         }
@@ -273,7 +273,7 @@ pub fn str_index_of(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, E
         Value::String(s) => s.clone(),
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
-    let index = match s.find(&needle) {
+    let index = match s.find(needle.as_str()) {
         Some(byte_offset) => s[..byte_offset].chars().count() as i64,
         None => -1,
     };

@@ -48,11 +48,11 @@ pub fn gensym(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     }
     let prefix = match args.first() {
         None => "G__".to_string(),
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => (s.clone()).to_string(),
         Some(other) => return Err(EvalError::type_error("string", other.value_type())),
     };
     let n = GENSYM_COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(Value::Symbol(format!("{prefix}{n}")))
+    Ok(Value::Symbol(format!("{prefix}{n}").into()))
 }
 
 pub fn register(env: &Gc<Env>) {

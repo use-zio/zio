@@ -16,7 +16,7 @@ use zio_core::error::EvalError;
 use zio_core::value::Value;
 
 fn kw(text: &str) -> Value {
-    Value::Keyword(text.to_string())
+    Value::Keyword((text.to_string()).into())
 }
 
 struct Root {

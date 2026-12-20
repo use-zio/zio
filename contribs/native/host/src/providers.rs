@@ -531,7 +531,7 @@ impl ExternalResolver {
             .to_string();
         let declared = entry.str_field("type").unwrap_or("string");
         let value = match declared {
-            "string" => Value::String(raw),
+            "string" => Value::String((raw).into()),
             "integer" => match raw.parse::<i64>() {
                 Ok(number) => Value::Integer(number),
                 Err(_) => {

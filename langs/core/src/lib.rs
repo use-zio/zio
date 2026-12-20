@@ -1,7 +1,9 @@
 #![recursion_limit = "256"]
 pub mod bytecode;
 pub mod cffi;
+pub mod intern;
 pub mod value;
+pub use intern::{ListPair, Sym, ZStr};
 mod vm;
 #[doc(hidden)]
 pub mod im {
@@ -108,4 +110,12 @@ pub fn hof_artifact_zbw1() -> &'static [u8] {
 /// `assets/std/core.zbw1.b64` at build time).
 pub fn core_artifact_zbw1() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/core.zbw1"))
+}
+
+/// Return the optional embedded precompiled self-hosted compiler artifact in
+/// `ZBW1` binary wire format (materialized from
+/// `assets/compiler/compiler.zbw1.b64` at build time when present).
+#[cfg(has_compiler_zbw1)]
+pub fn compiler_artifact_zbw1() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/compiler.zbw1"))
 }

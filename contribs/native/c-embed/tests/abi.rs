@@ -26,9 +26,10 @@ fn build_artifact(dir: &Path) -> PathBuf {
         .expect("compiler context");
     let module = zio_core::bytecode::compile_source(&ctx, "embed-demo.zio", DEMO_SOURCE)
         .expect("compile artifact");
-    let text = zio_core::bytecode::serialize_module(&module).expect("serialize artifact");
+    let bytes = zio_core::bytecode::serialize_module_bin(&module).expect("serialize ZBW1 artifact");
+    assert!(bytes.starts_with(b"ZBW1"), "c-embed artifact must be ZBW1 binary");
     let path = dir.join("demo.zioc");
-    std::fs::write(&path, text).expect("write artifact");
+    std::fs::write(&path, bytes).expect("write artifact");
     path
 }
 
@@ -149,4 +150,20 @@ fn c_abi_contract() {
         &baseline,
     );
     run_example(&baseline, &artifact);
+}
+
+#[test]
+fn published_header_matches_frozen_abi_baseline() {
+    let current = std::fs::read_to_string(manifest_dir().join("include/zio.h"))
+        .expect("read include/zio.h");
+    let baseline = std::fs::read_to_string(manifest_dir().join("tests/abi-baseline/zio.h"))
+        .expect("read tests/abi-baseline/zio.h");
+    assert!(
+        current.contains("#define ZIO_EMBED_ABI_MAJOR 0u") && current.contains("#define ZIO_EMBED_ABI_MINOR 1u"),
+        "published include/zio.h must pin ADR-094 ABI 0.1"
+    );
+    assert_eq!(
+        current, baseline,
+        "include/zio.h drifted from frozen tests/abi-baseline/zio.h without an explicit ABI bump"
+    );
 }

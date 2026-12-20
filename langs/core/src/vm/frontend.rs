@@ -20,7 +20,7 @@ pub(crate) fn compiler_name(args: &[Value]) -> Result<String, EvalError> {
         .first()
         .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
     Ok(match one {
-        Value::Keyword(k) | Value::Symbol(k) => k.clone(),
+        Value::Keyword(k) | Value::Symbol(k) => (k.clone()).to_string(),
         other => format!("{other}"),
     })
 }
@@ -53,7 +53,7 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
                     children.next().expect("validated syntax map").to_value(),
                 );
             }
-            Value::Map(map)
+            Value::Map(std::sync::Arc::new(map))
         }
         // ADR-087 定义处卫生 scoped route: a dsref node lowers to its
         // marker spelling as a plain symbol, so the compiler's ordinary
@@ -62,7 +62,7 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
         // plain symbol read of that spelling is refused, so no user
         // route re-enters it).
         NodeKind::DsRef => Value::Symbol(match node.value.as_deref() {
-            Some(key) => key.to_string(),
+            Some(key) => (key.to_string()).into(),
             None => {
                 return Err(crate::error::EvalError::invalid_form(
                     "malformed definition-site reference node",
@@ -78,18 +78,18 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
         return Ok(Value::from(node.to_sexp()?));
     }
     Ok(match value {
-        Value::List(items, _) => Value::from_spine(Arc::new(
-            items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
+        Value::List(lp) => Value::from_spine(Arc::new(
+            lp.items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
         )),
         Value::Vector(items) => Value::Vector(Arc::new(
             items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
         )),
-        Value::Map(items) => Value::Map(
+        Value::Map(items) => Value::Map(Arc::new(
             items
                 .iter()
                 .map(|(k, v)| Ok((compiler_datum(k)?, compiler_datum(v)?)))
                 .collect::<Result<_, EvalError>>()?,
-        ),
+        )),
         _ => value.clone(),
     })
 }
@@ -193,7 +193,8 @@ pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
     out.push_str(&quote_json_string(value.value_type()));
     out.push(',');
     match value {
-        Value::List(items, _) | Value::Vector(items) => {
+        seq if seq.seq_items().is_some() => {
+            let items = seq.seq_items().unwrap();
             out.push('[');
             for (idx, item) in items.iter().enumerate() {
                 if idx > 0 {
@@ -323,7 +324,7 @@ pub(crate) fn compiler_fail(
         "invalid-form" => EvalError::invalid_form(message),
         _ if fine_category.is_some() => EvalError::CompilerDiagnostic {
             category: fine_category.expect("checked above"),
-            message: message.clone(),
+            message: (message.clone()).to_string(),
             associated: None,
             span: crate::error::SpanContext::DUMMY,
         },
@@ -393,10 +394,15 @@ pub(crate) fn capture_from_wire(value: &WireValue) -> Result<Value, EvalError> {
         return Err(EvalError::invalid_form("invalid capture descriptor"));
     }
     let kind = match &parts[0] {
-        Value::String(kind) | Value::Keyword(kind)
+        Value::String(kind)
             if kind == "local" || kind == "capture" || kind == "state-load" =>
         {
-            kind.clone()
+            crate::Sym::intern(kind.as_str())
+        }
+        Value::Keyword(kind)
+            if kind == "local" || kind == "capture" || kind == "state-load" =>
+        {
+            *kind
         }
         _ => return Err(EvalError::invalid_form("invalid capture kind")),
     };
@@ -433,7 +439,7 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
         None => macros::value_to_sexp(body_val)?,
     };
     let macro_val = Value::Macro(Gc::new(Macro {
-        name: name.clone(),
+        name: (name.clone()).to_string(),
         params: vector![],
         rest_param: None,
         body: body_sexp,
@@ -441,7 +447,7 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
         compiled: None,
         doc: std::cell::RefCell::new(doc),
     }));
-    env.set_fn(name.clone(), macro_val);
+    env.set_fn((name.clone()).to_string(), macro_val);
     Ok(())
 }
 
@@ -458,7 +464,7 @@ pub(crate) fn install_macro(
     // compiled macro occupies the function namespace exclusively — the
     // same two steps install_macro_function applies to a raw Function.
     env.check_definition_shadow(name)?;
-    env.set_fn(name.clone(), value);
+    env.set_fn((name.clone()).to_string(), value);
     Ok(())
 }
 
@@ -542,7 +548,7 @@ pub(crate) fn rules_value(args: &[Value], engine: &dyn EvalEngine) -> Result<Val
         None => macros::value_to_sexp(body_val)?,
     };
     Ok(Value::Macro(Gc::new(Macro {
-        name: name.clone(),
+        name: (name.clone()).to_string(),
         params: vector![],
         rest_param: None,
         body: body_sexp,
@@ -566,6 +572,15 @@ pub(crate) fn rules_value(args: &[Value], engine: &dyn EvalEngine) -> Result<Val
 /// verified to be compiled functions; anything less fails closed.
 pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<(), EvalError> {
     let artifact = value_to_artifact(module)?;
+    install_compiled_compiler_artifact(ctx, artifact)
+}
+
+/// Direct `ModuleArtifact` entry point for `install_compiled_compiler` (used
+/// by the zero-copy `compiler.zbw1` fast boot path when present).
+pub(crate) fn install_compiled_compiler_artifact(
+    ctx: &EvalContext,
+    artifact: ModuleArtifact,
+) -> Result<(), EvalError> {
     let named = |name: &str| {
         artifact
             .functions

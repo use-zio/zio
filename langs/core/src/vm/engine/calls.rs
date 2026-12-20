@@ -23,6 +23,7 @@ pub(super) fn is_core_native_primitive(nf: &crate::value::NativeFn, name: &str, 
 /// barrier domain for natives, no cross-`run_loop` continuation bridge
 /// for HOF callbacks — those stay the ADR-043 S1 boundary until S6b
 /// moves `map`/`reduce` into core.zio bytecode).
+#[inline(never)]
 pub(super) fn dispatch_call_primitive<'a>(
     state: &mut RunState<'a>,
     engine: &'a dyn EvalEngine,
@@ -34,6 +35,245 @@ pub(super) fn dispatch_call_primitive<'a>(
     // ADR-050 §3: every call entry clears the register (the staleness
     // bound) — same discipline as the faces below.
     crate::mvalues::clear();
+    // Zero-alloc fast path for `(call f args...)` when callee is a compiled
+    // function or a pure/arithmetic native: avoids draining into a heap Vec
+    // and shifting with `remove(0)` on every HOF callback (`map`, `mapv`,
+    // `reduce`, `filter`, `sort`).
+    if !spread && start < state.stack.len() {
+        let arg_start = start + 1;
+        match &state.stack[start] {
+            Value::NativeFunction(nf) => {
+                use crate::value::NativeKind;
+                let kind = nf.kind();
+                match kind {
+                    NativeKind::Pure
+                    | NativeKind::Add
+                    | NativeKind::Sub
+                    | NativeKind::Mul
+                    | NativeKind::Div
+                    | NativeKind::Lt
+                    | NativeKind::Le
+                    | NativeKind::Gt
+                    | NativeKind::Ge
+                    | NativeKind::NumEq
+                    | NativeKind::OnePlus
+                    | NativeKind::Get
+                    | NativeKind::Count => {
+                        let args = &state.stack[arg_start..];
+                        let fast = match (kind, args) {
+                            (NativeKind::Add, [Value::Integer(a), Value::Integer(b)]) => {
+                                a.checked_add(*b).map(Value::Integer)
+                            }
+                            (NativeKind::Sub, [Value::Integer(a), Value::Integer(b)]) => {
+                                a.checked_sub(*b).map(Value::Integer)
+                            }
+                            (NativeKind::Mul, [Value::Integer(a), Value::Integer(b)]) => {
+                                a.checked_mul(*b).map(Value::Integer)
+                            }
+                            (NativeKind::OnePlus, [Value::Integer(a)]) => {
+                                a.checked_add(1).map(Value::Integer)
+                            }
+                            (NativeKind::Lt, [Value::Integer(a), Value::Integer(b)]) => {
+                                Some(Value::Boolean(a < b))
+                            }
+                            (NativeKind::Le, [Value::Integer(a), Value::Integer(b)]) => {
+                                Some(Value::Boolean(a <= b))
+                            }
+                            (NativeKind::Gt, [Value::Integer(a), Value::Integer(b)]) => {
+                                Some(Value::Boolean(a > b))
+                            }
+                            (NativeKind::Ge, [Value::Integer(a), Value::Integer(b)]) => {
+                                Some(Value::Boolean(a >= b))
+                            }
+                            (NativeKind::NumEq, [Value::Integer(a), Value::Integer(b)]) => {
+                                Some(Value::Boolean(a == b))
+                            }
+                            _ => None,
+                        };
+                        let result = match fast {
+                            Some(val) => val,
+                            None => nf.call(args, engine)?,
+                        };
+                        state.stack.truncate(start - 1);
+                        if tail {
+                            return Ok(Outcome::Return(result));
+                        }
+                        state.stack.push(result);
+                        return Ok(Outcome::Continue);
+                    }
+                    _ => {}
+                }
+            }
+            Value::Function(f) if f.compiled.is_some() => {
+                let obs = engine.observation();
+                if !obs.is_active() && !obs.teaching_active() && obs.has_depth_headroom() {
+                    if let Some((val, leaf_fuel)) = super::dispatch::eval_leaf_i64_call(
+                        f,
+                        &state.stack[arg_start..],
+                        engine.env(),
+                    ) {
+                        if !crate::vm::scheduler::charge_reduction() {
+                            engine.spend(leaf_fuel)?;
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(val));
+                            }
+                            state.stack.push(val);
+                            return Ok(Outcome::Continue);
+                        }
+                    }
+                }
+                let arg_count = state.stack.len() - arg_start;
+                let func_gc = match std::mem::replace(&mut state.stack[start], Value::Nil) {
+                    Value::Function(f) => f,
+                    _ => unreachable!(),
+                };
+                let closure = func_gc.compiled.as_ref().expect("checked compiled");
+                let target = match closure.module.functions.get(closure.fn_index) {
+                    Some(t) => t,
+                    None => {
+                        state.stack[start] = Value::Function(func_gc);
+                        return Err(EvalError::custom("closure references missing function"));
+                    }
+                };
+                if obs.is_active() || obs.teaching_active() {
+                    report_compiled_call(
+                        engine,
+                        target.name.as_deref(),
+                        tail,
+                        &state.stack[arg_start..],
+                        &state.module.name,
+                        record
+                            .debug
+                            .get(state.fault_pc)
+                            .copied()
+                            .flatten()
+                            .unwrap_or((0, 0)),
+                        state.calls.len(),
+                    );
+                }
+                let tail = tail && !tail_discards_dynamic_scope(state);
+                let same_module = Arc::ptr_eq(&state.module, &closure.module);
+                let next_source = if same_module {
+                    state.source_id
+                } else {
+                    match closure
+                        .module
+                        .source
+                        .as_ref()
+                        .map(|source| source.bind(&closure.module.name, engine))
+                        .transpose()
+                    {
+                        Ok(src) => src,
+                        Err(err) => {
+                            state.stack[start] = Value::Function(func_gc);
+                            return Err(err);
+                        }
+                    }
+                };
+                if tail {
+                    let bind_res = {
+                        let args_iter = state.stack.drain(arg_start..);
+                        bind_locals_iter(
+                            target,
+                            &closure.captures,
+                            args_iter,
+                            arg_count,
+                            &mut state.locals,
+                        )
+                    };
+                    if let Err(err) = bind_res {
+                        state.stack[start] = Value::Function(func_gc);
+                        return Err(err);
+                    }
+                    state.stack.clear();
+                    state.error_envs.clear();
+                    if !same_module {
+                        stamp_tail_origin(state, engine, source_is_user(next_source, engine));
+                    }
+                    state.source_id = next_source;
+                    state.fn_index = closure.fn_index;
+                    if !crate::gc::ptr_eq(&state.env, &func_gc.env) {
+                        if let Some(top) = state.calls.last_mut() {
+                            if top.env.is_none() {
+                                top.env = Some(state.env.clone());
+                            }
+                        }
+                        state.env = func_gc.env.clone();
+                    }
+                    state.pc = 0;
+                    let switched = if same_module {
+                        None
+                    } else {
+                        Some(Arc::clone(&closure.module))
+                    };
+                    return Ok(Outcome::Tail { module: switched });
+                }
+                let mut next_locals = state.locals_pool.pop().unwrap_or_default();
+                if target.rest.is_none()
+                    && closure.captures.is_empty()
+                    && target.state_locals.is_empty()
+                    && target.params.len() == arg_count
+                    && target.locals == arg_count
+                    && (arg_count == 1 || arg_count == 2)
+                {
+                    next_locals.clear();
+                    if arg_count == 1 {
+                        let a0 = state.stack.pop().unwrap();
+                        next_locals.push(LocalSlot::Inline(BindingCell::Bound(a0)));
+                    } else {
+                        let a1 = state.stack.pop().unwrap();
+                        let a0 = state.stack.pop().unwrap();
+                        next_locals.push(LocalSlot::Inline(BindingCell::Bound(a0)));
+                        next_locals.push(LocalSlot::Inline(BindingCell::Bound(a1)));
+                    }
+                    state.stack.truncate(start - 1);
+                } else {
+                    let bind_res = {
+                        let args_iter = state.stack.drain(arg_start..);
+                        bind_locals_iter(
+                            target,
+                            &closure.captures,
+                            args_iter,
+                            arg_count,
+                            &mut next_locals,
+                        )
+                    };
+                    if let Err(err) = bind_res {
+                        state.stack[start] = Value::Function(func_gc);
+                        return Err(err);
+                    }
+                    if !target.state_locals.is_empty() {
+                        if let Err(err) = consume_staged_state_locals(state, target, &mut next_locals) {
+                            state.stack[start] = Value::Function(func_gc);
+                            return Err(err);
+                        }
+                    }
+                    state.stack.truncate(start - 1);
+                }
+                let depth_guard = match engine.observation().enter_depth() {
+                    Ok(guard) => guard,
+                    Err(()) => {
+                        return Err(EvalError::stack_depth_exhausted(
+                            engine.observation().depth_reached(),
+                            engine.observation().depth_ceiling(),
+                        ));
+                    }
+                };
+                let same_env = crate::gc::ptr_eq(&state.env, &func_gc.env);
+                return Ok(Outcome::Call {
+                    module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
+                    fn_index: closure.fn_index,
+                    locals: next_locals,
+                    env: if same_env { None } else { Some(func_gc.env.clone()) },
+                    source_id: next_source,
+                    depth: depth_guard,
+                    decline_token: None,
+                });
+            }
+            _ => {}
+        }
+    }
     let mut raw: Vec<Value> = state.stack.drain(start..).collect();
     // The primitive itself pops too: from here on the stack is the exact
     // post-call shape, which is what every capture below snapshots.
@@ -56,7 +296,8 @@ pub(super) fn dispatch_call_primitive<'a>(
             // arguments pass through, the final list/vector/nil spreads.
             let last = raw.pop().expect("len checked above");
             match last {
-                Value::List(items, spine_tail) => {
+                Value::List(lp) => {
+            let (items, spine_tail) = (&lp.items, &lp.tail);
                     raw.extend(items.iter().cloned());
                     if let Some(t) = spine_tail {
                         raw.push((*t).clone());
@@ -227,31 +468,40 @@ pub(super) fn dispatch_value<'a>(
                 .as_ref()
                 .map(|c| (Arc::clone(c), f.env.clone()))
                 .expect("compiled checked by the match guard");
-            let next_module = closure.module.clone();
-            let target = next_module
+            let same_module = Arc::ptr_eq(&state.module, &closure.module);
+            let target = closure
+                .module
                 .functions
                 .get(closure.fn_index)
                 .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-            let next_source = next_module
-                .source
-                .as_ref()
-                .map(|source| source.bind(&next_module.name, engine))
-                .transpose()?;
+            let next_source = if same_module {
+                state.source_id
+            } else {
+                closure
+                    .module
+                    .source
+                    .as_ref()
+                    .map(|source| source.bind(&closure.module.name, engine))
+                    .transpose()?
+            };
             let arg_count = args.len();
-            report_compiled_call(
-                engine,
-                target.name.as_deref(),
-                tail,
-                &args,
-                &state.module.name,
-                record
-                    .debug
-                    .get(state.fault_pc)
-                    .copied()
-                    .flatten()
-                    .unwrap_or((0, 0)),
-                state.calls.len(),
-            );
+            let obs = engine.observation();
+            if obs.is_active() || obs.teaching_active() {
+                report_compiled_call(
+                    engine,
+                    target.name.as_deref(),
+                    tail,
+                    &args,
+                    &state.module.name,
+                    record
+                        .debug
+                        .get(state.fault_pc)
+                        .copied()
+                        .flatten()
+                        .unwrap_or((0, 0)),
+                    state.calls.len(),
+                );
+            }
             if tail && !tail_discards_dynamic_scope(state) {
                 bind_locals_iter(
                     target,
@@ -274,14 +524,14 @@ pub(super) fn dispatch_value<'a>(
                     state.env = callee_env.clone();
                 }
                 state.pc = 0;
-                let switched = if Arc::ptr_eq(&state.module, &next_module) {
+                let switched = if same_module {
                     None
                 } else {
-                    Some(next_module)
+                    Some(Arc::clone(&closure.module))
                 };
                 return Ok(Outcome::Tail { module: switched });
             }
-            let mut next_locals = Vec::new();
+            let mut next_locals = state.locals_pool.pop().unwrap_or_default();
             bind_locals_iter(
                 target,
                 &closure.captures,
@@ -294,7 +544,9 @@ pub(super) fn dispatch_value<'a>(
             // `[:call]` — consumes the staged prompt view here, exactly
             // once, at the generic frame bind (shared with the direct
             // fast path below).
-            consume_staged_state_locals(state, target, &mut next_locals)?;
+            if !target.state_locals.is_empty() {
+                consume_staged_state_locals(state, target, &mut next_locals)?;
+            }
             let depth_guard = match engine.observation().enter_depth() {
                 Ok(guard) => guard,
                 Err(()) => {
@@ -312,11 +564,12 @@ pub(super) fn dispatch_value<'a>(
                     classes,
                 });
             }
+            let same_env = crate::gc::ptr_eq(&state.env, &callee_env);
             return Ok(Outcome::Call {
-                module: Some(next_module),
+                module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
                 fn_index: closure.fn_index,
                 locals: next_locals,
-                env: Some(callee_env),
+                env: if same_env { None } else { Some(callee_env) },
                 source_id: next_source,
                 depth: depth_guard,
                 decline_token: None,
@@ -496,6 +749,7 @@ pub(super) fn exec_call<'a>(
                         NativeKind::Add
                         | NativeKind::Sub
                         | NativeKind::Mul
+                        | NativeKind::Div
                         | NativeKind::Lt
                         | NativeKind::Le
                         | NativeKind::Gt
@@ -538,6 +792,56 @@ pub(super) fn exec_call<'a>(
                                 Some(val) => val,
                                 // Pure numeric leaf: never re-enters Zio or captures continuations.
                                 None => nf.call(args, engine)?,
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::SlotValue => {
+                            crate::mvalues::clear();
+                            let result = match crate::builtins::zos_access::try_fast_slot_value(&state.stack[start..]) {
+                                Some(res) => res?,
+                                None => {
+                                    let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
+                                    nf.call(&state.stack[start..], engine)?
+                                }
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::Get => {
+                            crate::mvalues::clear();
+                            let args = &state.stack[start..];
+                            let result = match args {
+                                [Value::Vector(v), Value::Integer(i)]
+                                    if *i >= 0 && (*i as usize) < v.len() =>
+                                {
+                                    v[*i as usize].clone()
+                                }
+                                _ => nf.call(args, engine)?,
+                            };
+                            state.stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Outcome::Return(result));
+                            }
+                            state.stack.push(result);
+                            return Ok(Outcome::Continue);
+                        }
+                        NativeKind::Count => {
+                            crate::mvalues::clear();
+                            let args = &state.stack[start..];
+                            let result = match args {
+                                [Value::Vector(v)] => Value::Integer(v.len() as i64),
+                                [Value::List(lp)] => Value::Integer(lp.items.len() as i64),
+                                [Value::Nil] => Value::Integer(0),
+                                _ => nf.call(args, engine)?,
                             };
                             state.stack.truncate(start - 1);
                             if tail {
@@ -713,6 +1017,98 @@ pub(super) fn exec_call<'a>(
                         return Err(EvalError::custom("closure references missing function"));
                     }
                 };
+                #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+                if closure.module.name == "core.zio" || closure.module.name == "hof.zio" {
+                    if arg_count == 2
+                        && matches!(
+                            target.name.as_deref(),
+                            Some("mapv") | Some("map") | Some("core--map-1")
+                        )
+                    {
+                        if let (Value::Function(cb), Value::Vector(vec)) =
+                            (&state.stack[start], &state.stack[start + 1])
+                        {
+                            if let Some(mapped) =
+                                crate::vm::jit::try_run_map_vec(cb, vec, engine)
+                            {
+                                let result = if target.name.as_deref() == Some("mapv") {
+                                    Value::Vector(Arc::new(mapped))
+                                } else if mapped.is_empty() {
+                                    Value::Nil
+                                } else {
+                                    Value::from_spine(Arc::new(mapped))
+                                };
+                                state.stack.truncate(start - 1);
+                                if tail {
+                                    return Ok(Outcome::Return(result));
+                                }
+                                state.stack.push(result);
+                                return Ok(Outcome::Continue);
+                            }
+                        }
+                    } else if arg_count == 2 && target.name.as_deref() == Some("filter") {
+                        if let (Value::Function(cb), Value::Vector(vec)) =
+                            (&state.stack[start], &state.stack[start + 1])
+                        {
+                            if let Some(filtered) =
+                                crate::vm::jit::try_run_filter_vec(cb, vec, engine)
+                            {
+                                let result = Value::Vector(Arc::new(filtered));
+                                state.stack.truncate(start - 1);
+                                if tail {
+                                    return Ok(Outcome::Return(result));
+                                }
+                                state.stack.push(result);
+                                return Ok(Outcome::Continue);
+                            }
+                        }
+                    } else if arg_count == 3 && target.name.as_deref() == Some("reduce") {
+                        match (
+                            &state.stack[start],
+                            &state.stack[start + 1],
+                            &state.stack[start + 2],
+                        ) {
+                            (cb_val, Value::Integer(init), Value::Vector(vec)) => {
+                                if let Some(acc) =
+                                    crate::vm::jit::try_run_reduce_vec_i64(cb_val, *init, vec, engine)
+                                {
+                                    let result = Value::Integer(acc);
+                                    state.stack.truncate(start - 1);
+                                    if tail {
+                                        return Ok(Outcome::Return(result));
+                                    }
+                                    state.stack.push(result);
+                                    return Ok(Outcome::Continue);
+                                }
+                            }
+                            (cb_val, Value::Float(init), Value::Vector(vec)) => {
+                                if let Some(acc) =
+                                    crate::vm::jit::try_run_reduce_vec_f64(cb_val, *init, vec, engine)
+                                {
+                                    let result = Value::Float(acc);
+                                    state.stack.truncate(start - 1);
+                                    if tail {
+                                        return Ok(Outcome::Return(result));
+                                    }
+                                    state.stack.push(result);
+                                    return Ok(Outcome::Continue);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+                if let Some(result) =
+                    crate::vm::jit::try_run_fn(&func_gc, &state.stack[start..], engine)
+                {
+                    state.stack.truncate(start - 1);
+                    if tail {
+                        return Ok(Outcome::Return(result));
+                    }
+                    state.stack.push(result);
+                    return Ok(Outcome::Continue);
+                }
                 let obs = engine.observation();
                 if obs.is_active() || obs.teaching_active() {
                     report_compiled_call(
@@ -788,27 +1184,47 @@ pub(super) fn exec_call<'a>(
                     return Ok(Outcome::Tail { module: switched });
                 }
                 let mut next_locals = state.locals_pool.pop().unwrap_or_default();
-                let bind_res = {
-                    let args_iter = state.stack.drain(start..);
-                    bind_locals_iter(
-                        target,
-                        &closure.captures,
-                        args_iter,
-                        arg_count,
-                        &mut next_locals,
-                    )
-                };
-                if let Err(err) = bind_res {
-                    state.stack[start - 1] = Value::Function(func_gc);
-                    return Err(err);
-                }
-                if !target.state_locals.is_empty() {
-                    if let Err(err) = consume_staged_state_locals(state, target, &mut next_locals) {
+                if target.rest.is_none()
+                    && closure.captures.is_empty()
+                    && target.state_locals.is_empty()
+                    && target.params.len() == arg_count
+                    && target.locals == arg_count
+                    && (arg_count == 1 || arg_count == 2)
+                {
+                    next_locals.clear();
+                    if arg_count == 1 {
+                        let a0 = state.stack.pop().unwrap();
+                        next_locals.push(LocalSlot::Inline(BindingCell::Bound(a0)));
+                    } else {
+                        let a1 = state.stack.pop().unwrap();
+                        let a0 = state.stack.pop().unwrap();
+                        next_locals.push(LocalSlot::Inline(BindingCell::Bound(a0)));
+                        next_locals.push(LocalSlot::Inline(BindingCell::Bound(a1)));
+                    }
+                    state.stack.pop();
+                } else {
+                    let bind_res = {
+                        let args_iter = state.stack.drain(start..);
+                        bind_locals_iter(
+                            target,
+                            &closure.captures,
+                            args_iter,
+                            arg_count,
+                            &mut next_locals,
+                        )
+                    };
+                    if let Err(err) = bind_res {
                         state.stack[start - 1] = Value::Function(func_gc);
                         return Err(err);
                     }
+                    if !target.state_locals.is_empty() {
+                        if let Err(err) = consume_staged_state_locals(state, target, &mut next_locals) {
+                            state.stack[start - 1] = Value::Function(func_gc);
+                            return Err(err);
+                        }
+                    }
+                    pop_stack(&mut state.stack)?;
                 }
-                pop_stack(&mut state.stack)?;
                 let depth_guard = match engine.observation().enter_depth() {
                     Ok(guard) => guard,
                     Err(()) => {

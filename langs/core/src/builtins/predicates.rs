@@ -216,7 +216,7 @@ pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Keyword(_) => "keyword",
         Value::Symbol(_) => "symbol",
         Value::DsRef(_) => "dsref",
-        Value::List(_, _) => "list",
+        Value::List(_) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
         // ADR-069: the set is named "set", never "map".
@@ -233,7 +233,7 @@ pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Channel(_) => "channel",
         Value::OpaqueHandle(_) => "cffi-handle",
     };
-    Ok(Value::Keyword(kw.to_string()))
+    Ok(Value::Keyword((kw.to_string()).into()))
 }
 
 // ── Type Conversion ────────────────────────────────────────────────
@@ -243,11 +243,11 @@ pub fn str_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     let result: String = args
         .iter()
         .map(|v| match v {
-            Value::String(s) => s.clone(),
+            Value::String(s) => s.to_string(),
             other => format!("{other}"),
         })
         .collect();
-    Ok(Value::String(result))
+    Ok(Value::String(result.into()))
 }
 
 /// (keyword x) → keyword — convert string or symbol to keyword.
@@ -256,9 +256,9 @@ pub fn keyword_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let s = match &args[0] {
-        Value::String(s) => s.clone(),
-        Value::Symbol(s) => s.clone(),
-        Value::Keyword(k) => return Ok(Value::Keyword(k.clone())),
+        Value::String(s) => s.as_str(),
+        Value::Symbol(s) => s.as_str(),
+        Value::Keyword(k) => return Ok(Value::Keyword(*k)),
         other => {
             return Err(EvalError::type_error(
                 "string, symbol, or keyword",
@@ -266,7 +266,7 @@ pub fn keyword_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
             ));
         }
     };
-    Ok(Value::Keyword(s))
+    Ok(Value::Keyword(s.into()))
 }
 
 /// (symbol x) → symbol — convert string or keyword to symbol.
@@ -275,9 +275,9 @@ pub fn symbol_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let s = match &args[0] {
-        Value::String(s) => s.clone(),
-        Value::Symbol(s) => return Ok(Value::Symbol(s.clone())),
-        Value::Keyword(k) => k.clone(),
+        Value::String(s) => s.as_str(),
+        Value::Symbol(s) => return Ok(Value::Symbol(*s)),
+        Value::Keyword(k) => k.as_str(),
         other => {
             return Err(EvalError::type_error(
                 "string, symbol, or keyword",
@@ -285,7 +285,7 @@ pub fn symbol_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
             ));
         }
     };
-    Ok(Value::Symbol(s))
+    Ok(Value::Symbol(s.into()))
 }
 
 /// `(name x)` — the bare text of a keyword or symbol.
@@ -298,7 +298,7 @@ pub fn name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::Keyword(k) | Value::Symbol(k) => Ok(Value::String(k.clone())),
+        Value::Keyword(k) | Value::Symbol(k) => Ok(Value::String(k.as_str().into())),
         Value::String(s) => Ok(Value::String(s.clone())),
         other => Err(EvalError::type_error(
             "keyword, symbol, or string",
@@ -342,7 +342,7 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         // ADR-053: a list's identity is its spine handle — two lists
         // with the same elements are still two objects (CL's `eq` on
         // cons cells has the same shape).
-        (Value::List(x, _), Value::List(y, _)) => Arc::ptr_eq(x, y),
+        (Value::List(x), Value::List(y)) => Arc::ptr_eq(&x.items, &y.items),
         // ADR-087 决定 3: vectors and sets are Arc handles, so the
         // same handle (a clone's origin) is `eq?` to itself while
         // independently built collections stay distinct.
@@ -414,7 +414,8 @@ pub fn is_equalp(a: &Value, b: &Value) -> bool {
         | (Value::Rational(_), Value::Float(_))
         | (Value::Float(_), Value::Rational(_)) => numeric_cross_type_eq(a, b),
         (Value::Complex(x), Value::Complex(y)) => is_equalp(&x.0, &y.0) && is_equalp(&x.1, &y.1),
-        (Value::List(x, xt), Value::List(y, yt)) => {
+        (Value::List(xp), Value::List(yp)) => {
+            let (x, xt, y, yt) = (&xp.items, &xp.tail, &yp.items, &yp.tail);
             x.len() == y.len()
                 && x.iter().zip(y.iter()).all(|(a, b)| is_equalp(a, b))
                 && match (xt, yt) {

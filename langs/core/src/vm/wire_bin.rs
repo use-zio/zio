@@ -1069,6 +1069,12 @@ pub(crate) fn decode_wire_bin(bytes: &[u8], limits: &DecodeLimits) -> Result<Wir
         )));
     }
     let flags = hdr.read_u16()?;
+    const KNOWN_FLAGS: u16 = FLAG_HAS_SPANS | FLAG_HAS_DOCS | FLAG_DOCS_STRIPPED;
+    if flags & !KNOWN_FLAGS != 0 {
+        return Err(EvalError::custom(format!(
+            "ZBW1: unsupported header flags 0x{flags:04x}"
+        )));
+    }
     let abi_epoch = hdr.read_u32()?;
     if abi_epoch != ZBW1_ABI_EPOCH {
         return Err(EvalError::custom(format!(
@@ -1408,6 +1414,44 @@ mod tests {
         assert!(decode_wire_bin(&bin, &tiny).is_err());
     }
 
+    #[test]
+    fn zbw1_v1_header_version_and_abi_epoch_freeze_gate() {
+        assert_eq!(ZBW1_MAGIC, *b"ZBW1");
+        assert_eq!(ZBW1_FORMAT_VERSION, 1);
+        assert_eq!(ZBW1_ABI_EPOCH, 1);
+
+        let raw = include_bytes!(concat!(env!("OUT_DIR"), "/core.zbw1"));
+        assert!(is_zbw1(raw));
+
+        // Mutating format_version (bytes 4..6) to 0 or 2 must fail closed.
+        for bad_ver in [0u16, 2u16] {
+            let mut mutated = raw.to_vec();
+            mutated[4..6].copy_from_slice(&bad_ver.to_le_bytes());
+            assert!(
+                decode_wire_bin(&mutated, &DecodeLimits::default()).is_err(),
+                "ZBW1 must reject unsupported format_version {bad_ver}"
+            );
+        }
+
+        // Mutating abi_epoch (bytes 8..12) to 0 or 2 must fail closed.
+        for bad_epoch in [0u32, 2u32] {
+            let mut mutated = raw.to_vec();
+            mutated[8..12].copy_from_slice(&bad_epoch.to_le_bytes());
+            assert!(
+                decode_wire_bin(&mutated, &DecodeLimits::default()).is_err(),
+                "ZBW1 must reject unsupported abi_epoch {bad_epoch}"
+            );
+        }
+
+        // Unknown header flag bit must fail closed.
+        let mut bad_flags = raw.to_vec();
+        bad_flags[6..8].copy_from_slice(&(1u16 << 15).to_le_bytes());
+        assert!(
+            decode_wire_bin(&bad_flags, &DecodeLimits::default()).is_err(),
+            "ZBW1 must reject unknown header flag bits"
+        );
+    }
+
     #[cfg(feature = "json")]
     #[test]
     #[ignore]
@@ -1467,5 +1511,57 @@ mod tests {
             ).expect("write zbw1.b64");
             eprintln!("Rebuilt {name}: json={} B, zbw1={} B", wire_json.len(), zbw1.len());
         }
+    }
+
+    /// Generate `langs/core/assets/compiler/compiler.zbw1.b64` via the
+    /// Stage-0 -> Stage-1 -> Stage-2 self-hosting pipeline.
+    ///
+    /// Run locally in release mode:
+    /// `cargo test --release -p zio-core --lib rebuild_compiler_artifact -- --ignored --nocapture`
+    ///
+    /// Once generated, subsequent builds automatically detect the file in
+    /// `build.rs` (`cfg(has_compiler_zbw1)`) and boot the compiled bytecode
+    /// compiler directly.
+    #[test]
+    #[ignore]
+    fn rebuild_compiler_artifact() {
+        let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
+            .expect("bootstrap context");
+        let build = crate::vm::loader::self_build(&ctx).expect("self_build fixed point");
+        let zbw1 = crate::vm::loader::serialize_module_bin(build.modules.last().expect("stage2 module"))
+            .expect("serialize stage2 compiler ZBW1");
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::with_capacity(zbw1.len() * 4 / 3 + zbw1.len() / 50 + 8);
+        let mut col = 0usize;
+        let mut push_ch = |c: u8| {
+            b64.push(c as char);
+            col += 1;
+            if col == 76 {
+                b64.push('\n');
+                col = 0;
+            }
+        };
+        for chunk in zbw1.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            push_ch(TABLE[((n >> 18) & 63) as usize]);
+            push_ch(TABLE[((n >> 12) & 63) as usize]);
+            if chunk.len() > 1 { push_ch(TABLE[((n >> 6) & 63) as usize]); } else { push_ch(b'='); }
+            if chunk.len() > 2 { push_ch(TABLE[(n & 63) as usize]); } else { push_ch(b'='); }
+        }
+        if col > 0 { b64.push('\n'); }
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let out_dir = manifest_dir.join("assets/compiler");
+        std::fs::create_dir_all(&out_dir).expect("create assets/compiler");
+        let out_path = out_dir.join("compiler.zbw1.b64");
+        std::fs::write(&out_path, &b64).expect("write compiler.zbw1.b64");
+        eprintln!(
+            "Rebuilt {} (zbw1={} B, b64={} B)",
+            out_path.display(),
+            zbw1.len(),
+            b64.len()
+        );
     }
 }

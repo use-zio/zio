@@ -614,6 +614,13 @@ thread_local! {
     static SLICE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// True when a scheduler fiber turn is currently running with an active reduction slice.
+#[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+#[inline]
+pub(crate) fn is_preemption_active() -> bool {
+    SLICE_REMAINING.with(|slot| slot.get() != 0)
+}
+
 /// A park can capture the fiber's VM frames, but cannot retain a native caller's stack.
 pub(crate) fn in_fiber_root_loop() -> bool {
     SLICE_DEPTH.with(|slot| {

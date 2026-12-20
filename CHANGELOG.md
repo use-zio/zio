@@ -3,6 +3,13 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## Unreleased（v0.1.0 预发布收敛｜开发基线仍保持 0.0.1）
+
+- **核心语义收敛与 `%` 内部原语清减（Cut 29–38）**：`special_form_handler` 收敛并锁定为 19 个保留头（18 规范核心原语 + `handle`）；`%` 内部原语由 25 精简至 17（退役 `%quasiquote`、`%unquote`、`%unquote-splicing`、`%mv-list`、`%nth-value`、`%call-next-method`、`%defparameter`、`%mv-bind`）；`sort` 与 `str-split`/`str-trim`/`str-replace` 迁入纯 Zio 字节码，`zio-core --no-default-features` 实现零 `serde_json` 依赖；补齐 `call-cc`/`dynamic-wind`/`%with-extent`/`%default-lt` 文档字符串，并修复 `prelude_scope_contract` 在 `(prelude :none)` 下对已宏化 `defun` 的断言。
+- **编译器、VM 热路径与 ABI/格式冻结（Cut 34–35、39–40）**：单值上下文省略冗余 `MvSeal` 并补充轻量常量折叠；向量 `map`/`reduce` 改用 O(1) 下标访问；ZOS 增加零分配直接分派快路径；VM 新增零克隆自尾调用快路径与同模块 `GlobalSlot` 缓存（`tail_loop_unit` -21.55%、`plain_loop_baseline` -23.69%）；冻结 `ZBW1` v1 字节码线格式（增加未知头标志位 fail-closed 校验）、`.zioge` v1 容器版本与 semver 兼容门禁、以及 ADR-094 `include/zio.h` 基线守卫。
+- **官方 Prelude、电池库分层与 FFI 范例（Cut 41–44）**：`toolchain/pkg/` 与 `toolchain/plugins/` 物理迁出 `libs/` 并以合同强制四层单向依赖（`Prelude → libs/zio/* → libs/std/* → libs/{numa,rill,interop}`）；Prelude（`core.zio`）补齐 15 个高频组合子/集合/Map API（`complement`、`comp`、`juxt`、`mapv`、`keep`、`remove`、`take-while`、`drop-while`、`distinct`、`partition-by`、`sort-by`、`select-keys`、`merge-with`、`zipmap`、`map-vals`）并重建标准库字节码；新增 `libs/README.md` 明确 `v0.1.0` 稳定面（`zio/io`、`zio/proc`、`zio/http`、`zio/json`、`zio/archive`、`std/persistent`、`std/pipeline`）与实验面；新增 Layer 3 FFI 架构说明与可运行参考示例 `examples/interop/rust-toml/` 及 `examples/interop/py-pandas/`。
+- **升级与兼容提示（`0.0.1 → 0.1.0`）**：`ZBW1` 字节码与 `.zioge` 容器已启用严格版本与头标志位门禁；从 `0.0.1` 升级至 `0.1.0` 时，既有 `.zioge` / `.zioc` 制品不向后兼容，需从源码重新编译构建。
+
 ## 0.0.1 — 2026-12-09
 
 - **版本基线重置**：workspace、内部 crate 要求、两个 npm 包、Python crate 与构建身份统一为 `0.0.1`；`tools/bump-version.sh --check` 纳入快速门，版本变更只允许走专门 release MR，禁止普通 MR 直接改版本。

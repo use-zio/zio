@@ -78,7 +78,7 @@ fn register_gc(env: &Gc<Env>) {
                 ]
                 .into_iter()
                 .collect();
-                Ok(Value::Map(map))
+                Ok(Value::Map(std::sync::Arc::new(map)))
             })
             .with_metadata(&GC_COLLECT_META),
         )),
@@ -192,29 +192,56 @@ message 可省略（默认 \"error\"），只使用第一个参数并按显示�
         };
         engine.find_restart(&name)
     }
+    static CALL_CC_META: NativeMetadata = NativeMetadata {
+        params: &["receiver"],
+        rest: None,
+        category: "continuations",
+        doc: "(call-cc receiver) — capture the current continuation and pass it to receiver (VM-only, ADR-021).",
+    };
+    static DYNAMIC_WIND_META: NativeMetadata = NativeMetadata {
+        params: &["before", "thunk", "after"],
+        rest: None,
+        category: "continuations",
+        doc: "(dynamic-wind before thunk after) — run thunk with before/after entry and exit guards across continuation jumps (VM-only, ADR-021).",
+    };
+    static WITH_EXTENT_META: NativeMetadata = NativeMetadata {
+        params: &["opts", "thunk"],
+        rest: None,
+        category: "effects",
+        doc: "(%with-extent opts thunk) — internal extent installer for structured cleanup and re-entry policy (VM-only, ADR-088 §5.1).",
+    };
     env.set_fn(
         "call-cc".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("call-cc", |_, _| {
-            Err(EvalError::invalid_form(
-                "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-            ))
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("call-cc", |_, _| {
+                Err(EvalError::invalid_form(
+                    "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+                ))
+            })
+            .with_metadata(&CALL_CC_META),
+        )),
     );
     env.set_fn(
         "dynamic-wind".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("dynamic-wind", |_, _| {
-            Err(EvalError::invalid_form(
-                "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-            ))
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("dynamic-wind", |_, _| {
+                Err(EvalError::invalid_form(
+                    "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+                ))
+            })
+            .with_metadata(&DYNAMIC_WIND_META),
+        )),
     );
     env.set_fn(
         "%with-extent".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("%with-extent", |_, _| {
-            Err(EvalError::invalid_form(
-                "%with-extent requires the instruction VM (ADR-088 §5.1); the AST evaluator is stage-0 mechanism only",
-            ))
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("%with-extent", |_, _| {
+                Err(EvalError::invalid_form(
+                    "%with-extent requires the instruction VM (ADR-088 §5.1); the AST evaluator is stage-0 mechanism only",
+                ))
+            })
+            .with_metadata(&WITH_EXTENT_META),
+        )),
     );
     env.set_fn(
         "find-restart".into(),

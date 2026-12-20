@@ -77,7 +77,7 @@ pub fn savability(value: &Value) -> Savability {
         | Value::DsRef(_)
         | Value::Keyword(_)
         | Value::Char(_)
-        | Value::List(_, _)
+        | Value::List(_)
         | Value::Rational(_)
         | Value::Complex(_)
         | Value::Vector(_)
@@ -280,21 +280,21 @@ impl Encoder {
                 }
             }
             Value::String(inner) => Ok(Encoded::Inline(serde_json::json!({
-                "value": inner,
+                "value": inner.as_str(),
                 "kind": "string",
             }))),
             Value::Symbol(inner) => Ok(Encoded::Inline(serde_json::json!({
-                "value": inner,
+                "value": inner.as_str(),
                 "kind": "symbol",
             }))),
             // ADR-087 定义处卫生: a lane key rides as pure data under its
             // own kind, restoring to the same opaque ref value.
             Value::DsRef(inner) => Ok(Encoded::Inline(serde_json::json!({
-                "value": inner,
+                "value": inner.as_str(),
                 "kind": "dsref",
             }))),
             Value::Keyword(inner) => Ok(Encoded::Inline(serde_json::json!({
-                "value": inner,
+                "value": inner.as_str(),
                 "kind": "keyword",
             }))),
             Value::Char(inner) => Ok(Encoded::Inline(
@@ -319,9 +319,9 @@ impl Encoder {
                     "imag": side(&c.1, format!("{path}.imag"))?,
                 })))
             }
-            Value::List(items, tail) => {
-                let mut spine = self.sequence(items.iter(), "list", path)?;
-                if let Some(t) = tail {
+            Value::List(lp) => {
+                let mut spine = self.sequence(lp.items.iter(), "list", path)?;
+                if let Some(t) = lp.tail.as_ref() {
                     let Encoded::Inline(payload) = &mut spine else {
                         return Err(EvalError::invalid_form(format!(
                             "improper list spine is not inline at {path}"
@@ -521,12 +521,18 @@ impl Encoder {
         let reserved = self.push_node("function", serde_json::json!({ "params": [] }));
         self.interned.insert(key, reserved);
         let payload = match &function.compiled {
-            Some(closure) => self.compiled_payload(
-                closure,
-                function.params.clone(),
-                function.rest_param.clone(),
-                path,
-            )?,
+            Some(closure) => {
+                let mut payload = self.compiled_payload(
+                    closure,
+                    function.params.clone(),
+                    function.rest_param.clone(),
+                    path,
+                )?;
+                if let Some(text) = self.doc_payload(function.doc.borrow().as_ref()) {
+                    payload["doc"] = serde_json::Value::String(text);
+                }
+                payload
+            }
             None => {
                 let body =
                     self.entry_side(&Value::from(function.body.clone()), &format!("{path}.body"))?;
@@ -957,7 +963,7 @@ fn root_kind(value: &Value) -> &'static str {
         Value::Char(_) => "char",
         Value::Rational(_) => "rational",
         Value::Complex(_) => "complex",
-        Value::List(_, _) => "list",
+        Value::List(_) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
         Value::Set(_) => "set",

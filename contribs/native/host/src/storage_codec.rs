@@ -11,7 +11,8 @@ use zio_core::value::Value;
 
 fn kind(value: &Value) -> Result<&str, EvalError> {
     match value {
-        Value::Keyword(name) | Value::String(name) => Ok(name),
+        Value::Keyword(name) => Ok(name.as_str()),
+        Value::String(name) => Ok(name.as_str()),
         other => Err(EvalError::type_error(
             "binary kind keyword or string",
             other.value_type(),
@@ -21,7 +22,7 @@ fn kind(value: &Value) -> Result<&str, EvalError> {
 
 fn sequence<'a>(value: &'a Value, expected: &'static str) -> Result<&'a Vector<Value>, EvalError> {
     match value {
-        Value::Vector(items) | Value::List(items, _) => Ok(items),
+        seq if seq.seq_items().is_some() => Ok(seq.seq_items().unwrap()),
         other => Err(EvalError::type_error(expected, other.value_type())),
     }
 }
@@ -155,7 +156,8 @@ fn ordered_object(pairs: &Value) -> Result<Vec<u8>, EvalError> {
             ));
         }
         let key = match &entry[0] {
-            Value::String(key) | Value::Keyword(key) => key,
+            Value::String(key) => key.as_str(),
+            Value::Keyword(key) => key.as_str(),
             other => return Err(EvalError::type_error("string key", other.value_type())),
         };
         if !seen.insert(key) {
@@ -167,7 +169,7 @@ fn ordered_object(pairs: &Value) -> Result<Vec<u8>, EvalError> {
             out.push(b',');
         }
         out.extend(
-            serde_json::to_vec(&serde_json::Value::String(key.clone()))
+            serde_json::to_vec(&serde_json::Value::String(key.to_string()))
                 .map_err(|e| EvalError::custom(format!("JSON encoding error: {e}")))?,
         );
         out.push(b':');

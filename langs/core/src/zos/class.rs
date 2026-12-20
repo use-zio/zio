@@ -50,7 +50,7 @@ impl ClassRegistry {
                 self.find_by_name("Symbol").unwrap_or_else(|| top.clone())
             }
             Value::Keyword(_) => self.find_by_name("Keyword").unwrap_or_else(|| top.clone()),
-            Value::List(_, _) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
+            Value::List(_) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
             Value::Map(_) => self.find_by_name("Map").unwrap_or_else(|| top.clone()),
             Value::Set(_) => self.find_by_name("Set").unwrap_or_else(|| top.clone()),
@@ -863,12 +863,12 @@ pub(crate) fn project_error_condition(e: &EvalError, env: &Gc<crate::env::Env>) 
 fn error_condition_data(e: &EvalError) -> Option<Value> {
     let fields: Vec<(&str, Value)> = match e {
         EvalError::TypeError { expected, got, .. } => vec![
-            ("expected", Value::String(expected.to_string())),
-            ("got", Value::String(got.clone())),
+            ("expected", Value::String((expected.to_string()).into())),
+            ("got", Value::String((got.clone()).into())),
         ],
         EvalError::TypeCheck { expected, got, .. } => vec![
-            ("expected", Value::String(expected.clone())),
-            ("got", Value::String(got.clone())),
+            ("expected", Value::String((expected.clone()).into())),
+            ("got", Value::String((got.clone()).into())),
         ],
         EvalError::FutureDeadlock { future, .. } => {
             vec![("future", Value::Integer(*future as i64))]
@@ -879,7 +879,7 @@ fn error_condition_data(e: &EvalError) -> Option<Value> {
     for (key, value) in fields {
         map.insert(Value::Keyword(key.into()), value);
     }
-    Some(Value::Map(map))
+    Some(Value::Map(std::sync::Arc::new(map)))
 }
 
 /// Mint the condition instance a projected error presents: an ordinary
@@ -897,7 +897,7 @@ pub(crate) fn error_condition_instance(
     let instance = crate::value::ZosInstance::new(class);
     {
         let mut slots = instance.slots.borrow_mut();
-        slots.insert("message".to_string(), Value::String(message.to_string()));
+        slots.insert("message".to_string(), Value::String((message.to_string()).into()));
         if !matches!(span, Value::Nil) {
             slots.insert("span".to_string(), span);
         }
@@ -921,7 +921,7 @@ pub fn value_class_name(v: &Value) -> String {
         Value::Symbol(_) => "Symbol".into(),
         Value::DsRef(_) => "Symbol".into(),
         Value::Keyword(_) => "Keyword".into(),
-        Value::List(_, _) => "List".into(),
+        Value::List(_) => "List".into(),
         Value::Vector(_) => "Vector".into(),
         Value::Map(_) => "Map".into(),
         Value::Set(_) => "Set".into(),
@@ -1209,10 +1209,49 @@ pub fn readonly_slot_error(slot: &str, class: &str) -> EvalError {
 /// 3. nil（绑定值为 `Value::Nil`）→ 返回 `Ok(Value::Nil)`
 /// 4. 只读 → 读正常（违约写由 `set-slot!` 报类型化错误，ADR-089）
 /// 5. 被拒 → Tier1 载体未达（无槽级授权策略）
+#[inline]
+pub fn is_up_to_date(instance: &crate::value::ZosInstance) -> bool {
+    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
+        return true;
+    }
+    let Some(version) = instance.header.class.version.as_ref() else {
+        return true;
+    };
+    if instance.migrated.borrow().is_some() {
+        return false;
+    }
+    let current = version.identity.current();
+    match current.version.as_ref() {
+        Some(cv) => cv.number <= version.number,
+        None => true,
+    }
+}
+
 pub fn read_instance_slot(
     instance: &crate::value::ZosInstance,
     slot_name: &str,
 ) -> Result<Value, EvalError> {
+    // Fast path: unmigrated instance reading a direct `:scope :instance` slot
+    // on its own class — zero Vec<ClassRef> allocation and zero SlotDefinition clone.
+    if instance.migrated.borrow().is_none() {
+        if let Some(slot_def) = instance
+            .header
+            .class
+            .slots
+            .iter()
+            .find(|slot| slot.name == slot_name)
+        {
+            if slot_def.scope == SlotScope::Instance {
+                return match instance.slots.borrow().get(slot_name).cloned() {
+                    Some(val) => Ok(val),
+                    None => Err(EvalError::uninitialized_binding(
+                        slot_name,
+                        slot_def.definition_site,
+                    )),
+                };
+            }
+        }
+    }
     let class = instance_view_class(instance);
     let Some((slot_def, owner)) = find_effective_slot(&class, slot_name) else {
         return Err(EvalError::custom(format!("slot not found: {slot_name}")));
@@ -1556,7 +1595,7 @@ fn bind_class(env: &Gc<Env>, name: &str, class: &ClassRef) {
     instance
         .slots
         .borrow_mut()
-        .insert("__class_name__".into(), Value::Symbol(name.to_string()));
+        .insert("__class_name__".into(), Value::Symbol((name.to_string()).into()));
     env.set(name.to_string(), Value::object(Box::new(instance)));
 }
 
@@ -1599,7 +1638,7 @@ fn accessor_reader(slot_name: String, name: String) -> Value {
         if args.len() != 1 {
             return Err(EvalError::wrong_arg_count(1, args.len()));
         }
-        let read = [args[0].clone(), Value::Keyword(slot_name.clone())];
+        let read = [args[0].clone(), Value::Keyword((slot_name.clone()).into())];
         crate::builtins::zos_access::slot_value_fn(&read, engine).map_err(|error| {
             EvalError::custom(format!(
                 "accessor '{label}' for slot '{slot_name}': {error}"
@@ -1618,7 +1657,7 @@ fn accessor_writer(slot_name: String, name: String) -> Value {
         }
         let write = [
             args[0].clone(),
-            Value::Keyword(slot_name.clone()),
+            Value::Keyword((slot_name.clone()).into()),
             args[1].clone(),
         ];
         crate::builtins::zos_access::set_slot_fn(&write, engine).map_err(|error| {
@@ -1636,7 +1675,7 @@ fn accessor_reader_writer(slot_name: String, name: String) -> Value {
         name,
         move |args, engine| match args.len() {
             1 => {
-                let read = [args[0].clone(), Value::Keyword(slot_name.clone())];
+                let read = [args[0].clone(), Value::Keyword((slot_name.clone()).into())];
                 crate::builtins::zos_access::slot_value_fn(&read, engine).map_err(|error| {
                     EvalError::custom(format!(
                         "accessor '{label}' for slot '{slot_name}': {error}"
@@ -1646,7 +1685,7 @@ fn accessor_reader_writer(slot_name: String, name: String) -> Value {
             2 => {
                 let write = [
                     args[0].clone(),
-                    Value::Keyword(slot_name.clone()),
+                    Value::Keyword((slot_name.clone()).into()),
                     args[1].clone(),
                 ];
                 crate::builtins::zos_access::set_slot_fn(&write, engine).map_err(|error| {
@@ -1692,9 +1731,9 @@ pub fn evaluate_initform(
 fn shared_slot_map(class: &ClassRef) -> Value {
     let mut map = im::HashMap::new();
     for (name, value) in class.shared.borrow().iter() {
-        map.insert(Value::Keyword(name.clone()), value.clone());
+        map.insert(Value::Keyword((name.clone()).into()), value.clone());
     }
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 /// Seed a revision's class-shared slot storage (ADR-089 决定 3): a
@@ -1718,7 +1757,7 @@ fn seed_shared_slots(
         if let Some((_, function)) = migrations.iter().find(|(name, _)| name == &slot.name) {
             let old_map = old
                 .map(shared_slot_map)
-                .unwrap_or_else(|| Value::Map(im::HashMap::new()));
+                .unwrap_or_else(|| Value::Map(std::sync::Arc::new(im::HashMap::new())));
             let value = crate::bytecode::call_value(function.clone(), vec![old_map], engine)
                 .map_err(|error| {
                     EvalError::custom(format!(
@@ -2145,9 +2184,9 @@ impl Drop for VersionPin {
 fn slot_map(slots: &HashMap<String, Value>) -> Value {
     let mut map = im::HashMap::new();
     for (name, value) in slots {
-        map.insert(Value::Keyword(name.clone()), value.clone());
+        map.insert(Value::Keyword((name.clone()).into()), value.clone());
     }
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 /// The revisions between `start` and `target`, oldest first.
@@ -2259,23 +2298,33 @@ pub fn ensure_migrated(
     let Some(version) = instance.header.class.version.as_ref() else {
         return Ok(());
     };
-    let identity = version.identity.clone();
-    let current = identity.current();
+    let current = version.identity.current();
     let Some(current_version) = current.version.as_ref() else {
         return Ok(());
     };
+    // Fast path: check revision numbers BEFORE cloning the slot HashMap or querying TLS pins.
+    let start = match &*instance.migrated.borrow() {
+        Some(view) => view.number,
+        None => {
+            if current_version.number <= version.number {
+                return Ok(());
+            }
+            version.number
+        }
+    };
+    let identity = version.identity.clone();
     let pinned = pinned_version(&identity);
     let target = match pinned {
         Some(pinned) => pinned.min(current_version.number),
         None => current_version.number,
     };
-    let (start, mut slots) = match &*instance.migrated.borrow() {
-        Some(view) => (view.number, view.slots.clone()),
-        None => (version.number, instance.slots.borrow().clone()),
-    };
     if target <= start {
         return Ok(());
     }
+    let mut slots = match &*instance.migrated.borrow() {
+        Some(view) => view.slots.clone(),
+        None => instance.slots.borrow().clone(),
+    };
     for revision in revision_chain(&current, start, target) {
         slots = apply_plan(&revision, &slots, engine)?;
     }

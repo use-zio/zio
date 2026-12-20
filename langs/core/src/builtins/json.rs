@@ -73,17 +73,18 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
         // tagged form the keyword/symbol values use — the rational
         // reads back exactly, with no value drift.
         Value::Rational(r) => tagged("$rational", &r.to_string()),
-        Value::String(v) => Json::String(v.clone()),
-        Value::List(items, _) | Value::Vector(items) => {
-            Json::Array(items.iter().map(to_json).collect::<Result<_, _>>()?)
+        Value::String(v) => Json::String(v.to_string()),
+        seq if seq.seq_items().is_some() => {
+            Json::Array(seq.seq_items().unwrap().iter().map(to_json).collect::<Result<_, _>>()?)
         }
         Value::Map(items) => {
             // Sort explicitly even when a consumer enables
             // serde_json/preserve_order.
             let mut ordered = std::collections::BTreeMap::new();
-            for (key, value) in items {
+            for (key, value) in items.iter() {
                 let key = match key {
-                    Value::String(s) | Value::Keyword(s) => s.clone(),
+                    Value::String(s) => s.to_string(),
+                    Value::Keyword(s) => s.to_string(),
                     other => {
                         return Err(EvalError::custom(format!(
                             "unsupported JSON object key: {}",
@@ -106,8 +107,8 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
                 // position is unambiguous and every existing consumer
                 // already reads it as a string.
                 let encoded = match value {
-                    Value::Keyword(name) => tagged("$keyword", name),
-                    Value::Symbol(name) => tagged("$symbol", name),
+                    Value::Keyword(name) => tagged("$keyword", name.as_str()),
+                    Value::Symbol(name) => tagged("$symbol", name.as_str()),
                     other => to_json(other)?,
                 };
                 if ordered.insert(key.clone(), encoded).is_some() {
@@ -123,8 +124,8 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
         // Tagging it would turn `[:teacher-label]` into
         // `[{"$keyword":"teacher-label"}]` and break every consumer that
         // already reads such a list.
-        Value::Keyword(name) => Json::String(name.clone()),
-        Value::Symbol(name) => Json::String(name.clone()),
+        Value::Keyword(name) => Json::String(name.to_string()),
+        Value::Symbol(name) => Json::String(name.to_string()),
         other => {
             return Err(EvalError::custom(format!(
                 "unsupported JSON value: {}",
@@ -189,7 +190,7 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
                 )
             }
         }
-        Json::String(v) => Value::String(v),
+        Json::String(v) => Value::String(v.into()),
         Json::Array(items) => Value::Vector(Arc::new(
             items.into_iter().map(from_json).collect::<Result<_, _>>()?,
         )),
@@ -199,10 +200,10 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
             // object never has one, because `to_json` refuses such a key.
             if items.len() == 1 {
                 if let Some(Json::String(name)) = items.get("$keyword") {
-                    return Ok(Value::Keyword(name.clone()));
+                    return Ok(Value::Keyword(name.into()));
                 }
                 if let Some(Json::String(name)) = items.get("$symbol") {
-                    return Ok(Value::Symbol(name.clone()));
+                    return Ok(Value::Symbol(name.into()));
                 }
                 if let Some(Json::String(display)) = items.get("$rational") {
                     if let Some(rational) = rational_from_display(display) {
@@ -210,12 +211,12 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
                     }
                 }
             }
-            Value::Map(
+            Value::Map(Arc::new(
                 items
                     .into_iter()
-                    .map(|(k, v)| Ok((Value::String(k), from_json(v)?)))
+                    .map(|(k, v)| Ok((Value::String(k.into()), from_json(v)?)))
                     .collect::<Result<_, EvalError>>()?,
-            )
+            ))
         }
     })
 }
@@ -233,7 +234,7 @@ pub fn json_stringify_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Val
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     serde_json::to_string(&to_json(&args[0])?)
-        .map(Value::String)
+        .map(|s| Value::String(s.into()))
         .map_err(|e| EvalError::custom(format!("JSON encoding error: {e}")))
 }
 

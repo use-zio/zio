@@ -16,6 +16,8 @@ pub(crate) mod assembly;
 mod convert;
 pub(crate) mod engine;
 pub(crate) mod frontend;
+#[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+pub(crate) mod jit;
 pub(crate) mod loader;
 pub(crate) mod scheduler;
 mod syntax_frame;

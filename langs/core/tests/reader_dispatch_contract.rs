@@ -595,7 +595,7 @@ fn meta_reader_agrees_with_native_reader_on_foreign_block_spans() {
     };
     assert_eq!(
         body_map.get(&Value::Keyword("value".into())),
-        Some(&Value::String(body.clone()))
+        Some(&Value::String((body.clone()).into()))
     );
     assert_eq!(
         node_span(&body_node),
@@ -883,7 +883,7 @@ fn meta_reader_agrees_with_native_reader_on_foreign_module_spans() {
     };
     assert_eq!(
         name_map.get(&Value::Keyword("value".into())),
-        Some(&Value::String(name.clone()))
+        Some(&Value::String((name.clone()).into()))
     );
     assert_eq!(
         node_span(&name_node),

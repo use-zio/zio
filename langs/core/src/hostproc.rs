@@ -251,7 +251,7 @@ fn exit_map(success: bool, code: Option<i32>, signal: Option<i32>, stderr_tail: 
         Value::Keyword("stderr".into()),
         Value::Buffer(Arc::new(parking_lot::Mutex::new(stderr_tail.to_vec()))),
     );
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 fn read_bytes(read: ProcRead) -> Result<Vec<u8>, EvalError> {

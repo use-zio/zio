@@ -217,7 +217,7 @@ fn open_database(
 }
 fn parameters(value: &Value) -> Result<Vec<SqlValue>, EvalError> {
     let items = match value {
-        Value::Vector(items) | Value::List(items, _) => items,
+        seq if seq.seq_items().is_some() => seq.seq_items().unwrap(),
         _ => {
             return Err(EvalError::type_error(
                 "SQL parameter vector/list",
@@ -230,7 +230,7 @@ fn parameters(value: &Value) -> Result<Vec<SqlValue>, EvalError> {
         Value::Boolean(value) => Ok(SqlValue::Integer(i64::from(*value))),
         Value::Integer(value) => Ok(SqlValue::Integer(*value)),
         Value::Float(value) if value.is_finite() => Ok(SqlValue::Real(*value)),
-        Value::String(value) => Ok(SqlValue::Text(value.clone())),
+        Value::String(value) => Ok(SqlValue::Text((value.clone()).to_string())),
         Value::Buffer(bytes) => Ok(SqlValue::Blob(bytes.lock().clone())),
         _ => Err(EvalError::custom("invalid-input: SQL parameters must be nil, boolean, finite number, string or buffer")),
     }).collect()
@@ -269,9 +269,9 @@ fn query(connection: &Connection, sql: &str, params: &[SqlValue]) -> Result<Valu
                 ),
                 ValueRef::Blob(value) => buffer(value.to_vec()),
             };
-            values.insert(Value::Keyword(name.clone()), value);
+            values.insert(Value::Keyword((name.clone()).into()), value);
         }
-        output.push_back(Value::Map(values));
+        output.push_back(Value::Map(std::sync::Arc::new(values)));
     }
     Ok(Value::Vector(Arc::new(output)))
 }
@@ -442,7 +442,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             };
             if options
                 .keys()
-                .any(|key| !matches!(key,Value::Keyword(s) | Value::String(s) if s == "read-only"))
+                .any(|key| !(matches!(key, Value::Keyword(s) if s == "read-only") || matches!(key, Value::String(s) if s == "read-only")))
             {
                 return Err(EvalError::custom("invalid-input: unknown database option"));
             }
@@ -515,7 +515,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                     authority
                         .list(path)?
                         .into_iter()
-                        .map(Value::String)
+                        .map(|s| Value::String(s.into()))
                         .collect(),
                 ))),
                 "host/remove" => {
@@ -567,7 +567,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     bind(ctx, "host/sha256", |args, _| {
         values::arity(&args, 1)?;
         values::with_bytes(&args[0], |bytes| {
-            Value::String(filesystem::hex(&Sha256::digest(bytes)))
+            Value::String((filesystem::hex(&Sha256::digest(bytes))).into())
         })
     });
     bind(ctx, "host/random-bytes", |args, _| {
@@ -601,7 +601,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     bind(ctx, "host/argv", move |args, _| {
         values::arity(&args, 0)?;
         Ok(Value::Vector(Arc::new(
-            argv.iter().cloned().map(Value::String).collect(),
+            argv.iter().map(|s| Value::String(s.into())).collect(),
         )))
     });
     let environment = policy.environment.clone();
@@ -614,7 +614,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             )));
         }
         match std::env::var(name) {
-            Ok(value) => Ok(Value::String(value)),
+            Ok(value) => Ok(Value::String((value).into())),
             Err(std::env::VarError::NotPresent) => Ok(Value::Nil),
             Err(_) => Err(EvalError::custom(
                 "invalid-input: environment value is not UTF-8",

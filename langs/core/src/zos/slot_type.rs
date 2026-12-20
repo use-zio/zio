@@ -106,7 +106,8 @@ fn walk(
                 mode,
             ),
         },
-        Value::List(items, None) => {
+        Value::List(lp) if lp.tail.is_none() => {
+            let items = &lp.items;
             let Some(Value::Symbol(head)) = items.front() else {
                 return match mode {
                     Walk::Capture | Walk::Materialize => Err(EvalError::type_check_error(
@@ -135,7 +136,7 @@ fn walk(
                 // Literal positions pass through untouched in both
                 // modes: a literal that shares a name with a bound type
                 // is never swapped for it.
-                if !is_type_position(head, index) {
+                if !is_type_position((head).as_str(), index) {
                     walked.push(item.clone());
                     continue;
                 }
@@ -156,7 +157,7 @@ fn walk(
             for (key, value) in sorted_map_entries(entries) {
                 walked.insert(key, walk(&value, env, engine, mode, depth + 1, factories)?);
             }
-            Ok(Value::Map(walked))
+            Ok(Value::Map(std::sync::Arc::new(walked)))
         }
         other => match mode {
             Walk::Capture | Walk::Materialize => Err(EvalError::type_check_error(
@@ -205,21 +206,24 @@ fn walk_fn_args(
     depth: u32,
     factories: &mut VecDeque<Value>,
 ) -> Result<Value, EvalError> {
-    let Value::List(args, None) = item else {
+    let Value::List(args_lp) = item else {
         return walk(item, env, engine, mode, depth + 1, factories);
     };
+    let args = &args_lp.items;
     let mut walked = Vec::with_capacity(args.len());
     for arg in args.iter() {
         match arg {
-            Value::List(section, None) if section.front().is_some_and(is_key_marker) => {
+            Value::List(sec_lp) if sec_lp.tail.is_none() && sec_lp.items.front().is_some_and(is_key_marker) => {
+                    let section = &sec_lp.items;
                 let mut walked_section = Vec::with_capacity(section.len());
                 for (index, entry) in section.iter().enumerate() {
                     if index == 0 {
                         // The `&key` marker itself.
                         walked_section.push(entry.clone());
-                    } else if let Value::List(doublet, None) = entry
-                        && doublet.len() == 2
+                    } else if let Value::List(dbl_lp) = entry
+                        && dbl_lp.items.len() == 2
                     {
+                        let doublet = &dbl_lp.items;
                         // (literal key, type): only the second is a type.
                         let walked_type =
                             walk(&doublet[1], env, engine, mode, depth + 1, factories)?;
@@ -286,12 +290,14 @@ pub fn resolve_with_predicates(
 pub fn extract_predicates(slots: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     let slot_list = match slots {
-        Value::List(l, _) | Value::Vector(l) => l.iter().cloned().collect::<Vec<_>>(),
+        Value::List(lp) => lp.items.iter().cloned().collect::<Vec<_>>(),
+        Value::Vector(l) => l.iter().cloned().collect::<Vec<_>>(),
         _ => return out,
     };
     for slot in slot_list {
         let items = match &slot {
-            Value::List(l, _) | Value::Vector(l) => l.iter().cloned().collect::<Vec<_>>(),
+            Value::List(lp) => lp.items.iter().cloned().collect::<Vec<_>>(),
+        Value::Vector(l) => l.iter().cloned().collect::<Vec<_>>(),
             _ => continue,
         };
         // The same option scan `parse_slot_definitions` runs: `:type`
@@ -320,7 +326,8 @@ pub fn extract_predicates(slots: &Value) -> Vec<Value> {
 /// `Fn` effects clause, or a `&key` literal key.
 fn collect_predicates(form: &Value, out: &mut Vec<Value>) {
     match form {
-        Value::List(items, None) => {
+        Value::List(lp) if lp.tail.is_none() => {
+            let items = &lp.items;
             let Some(Value::Symbol(head)) = items.front() else {
                 return;
             };
@@ -329,12 +336,12 @@ fn collect_predicates(form: &Value, out: &mut Vec<Value>) {
                     continue;
                 }
                 if head == "Where" && index == 2 {
-                    if matches!(item, Value::List(_, None)) {
+                    if matches!(item, Value::List(lp) if lp.tail.is_none()) {
                         out.push(item.clone());
                     }
                     continue;
                 }
-                if !is_type_position(head, index) {
+                if !is_type_position((head).as_str(), index) {
                     continue;
                 }
                 if head == "Fn" && index == 1 {
@@ -354,16 +361,19 @@ fn collect_predicates(form: &Value, out: &mut Vec<Value>) {
 }
 
 fn collect_fn_args(item: &Value, out: &mut Vec<Value>) {
-    let Value::List(args, None) = item else {
+    let Value::List(args_lp) = item else {
         return collect_predicates(item, out);
     };
+    let args = &args_lp.items;
     for arg in args.iter() {
         match arg {
-            Value::List(section, None) if section.front().is_some_and(is_key_marker) => {
+            Value::List(sec_lp) if sec_lp.tail.is_none() && sec_lp.items.front().is_some_and(is_key_marker) => {
+                    let section = &sec_lp.items;
                 for entry in section.iter().skip(1) {
-                    if let Value::List(doublet, None) = entry
-                        && doublet.len() == 2
+                    if let Value::List(dbl_lp) = entry
+                        && dbl_lp.items.len() == 2
                     {
+                        let doublet = &dbl_lp.items;
                         collect_predicates(&doublet[1], out);
                     }
                 }
@@ -418,7 +428,7 @@ fn capture_predicate(
 ) -> Result<Value, EvalError> {
     match item {
         Value::Function(_) | Value::NativeFunction(_) => Ok(item.clone()),
-        Value::List(_, None) => match mode {
+        Value::List(lp) if lp.tail.is_none() => match mode {
             Walk::Capture => {
                 let sexp = crate::macros::value_to_sexp(item)?;
                 let result = engine.eval_expr(&sexp, env, false)?;

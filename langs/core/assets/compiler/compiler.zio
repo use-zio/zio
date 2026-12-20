@@ -4425,7 +4425,7 @@
 (def zc-special-ops
   '{quote true if true do true fn true
     def true %defun true
-    %defparameter true %defconstant true %defvar true flet true labels true
+    %defconstant true %defvar true flet true labels true
     function true set! true let true loop true recur true
     defmacro true
     handle true handler true
@@ -4436,14 +4436,13 @@
     zio--state-bind true zio--state true zio--else true
     module true require true export true
     %defgeneric true %defclass true %defmethod true
-    %update-class true %call-next-method true defsyntax true
+    %update-class true defsyntax true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
     %define-layer true %with-layer-frame true %without-layer-frame true
     ;; ADR-089/090: the with-syntax frame head and the raw-block head
     ;; are compiler-reserved — no user macro may shadow either.
     zio--syntax-frame true %raw-block true
-    %quasiquote true %unquote true %unquote-splicing true
-    %mv-bind true %mv-list true %nth-value true %mv-call true
+    %mv-call true
     %try true %with-handlers true %restart-case true %unwind-protect true
     ;; ADR-089 §2.3: the Assembly heads are compiler-reserved — no
     ;; user macro may shadow either.
@@ -4638,7 +4637,6 @@
           (let ((op (compiler/form (get x 0))) (args (zc-tail x 1)))
             (cond
               ((= op 'quote) (do (zc-check located (= (count args) 1) "quote requires one argument") (zc-constant located (compiler/datum (get args 0)))))
-              ((= op '%quasiquote) (do (zc-check located (= (count args) 1) "quasiquote requires one argument") (zc-quasi located (get args 0) 1)))
               ((= op '%let*) (zc-let located args tail 'let*))
               ((= op '%cond) (zc-zcond located args tail call-tail))
               ((= op '%and) (zc-zshort located args tail call-tail 'and))
@@ -4681,40 +4679,6 @@
                     "zio--assembly-frame is compiler-reserved: write with-assembly")
                   (zc-assembly-frame located (get raw-children 1)
                     (zc-tail raw-children 2) tail call-tail)))
-              ((= op '%mv-bind)
-                (zc-check located (>= (count args) 2) "multiple-value-bind requires names and a value form")
-                (let ((names (compiler/datum (get args 0))))
-                  (zc-check located (list? names) "multiple-value-bind requires a list of binding names")
-                  (zc-check located (loop ((i 0) (ok true))
-                                  (if (= i (count names)) ok
-                                    (recur (+ i 1) (if (symbol? (get names i)) ok false))))
-                           "multiple-value-bind binding names must be symbols")
-                  (let* ((k (count names))
-                         ;; k consecutive value slots, allocated without
-                         ;; touching :env — the value form compiles in the
-                         ;; OUTER environment (CL semantics); the body scope
-                         ;; overlays the names as plain value slots.
-                         (slot-alloc (loop ((st located) (i 0))
-                                  (if (= i k) st
-                                    (recur (put st :locals (+ (get st :locals) 1))
-                                      (+ i 1)))))
-                         (first-slot (- (get slot-alloc :locals) k))
-                         (value-compiled (zc-expr slot-alloc (get args 1) false))
-                         (mv-emit (zc-emit value-compiled [:mv-bind [first-slot k]]))
-                         (body-env (loop ((env (get mv-emit :env)) (i 0))
-                                (if (= i k) env
-                                  (recur (put env (get names i)
-                                            [:local (+ first-slot i)])
-                                    (+ i 1)))))
-                         (body-state (put mv-emit :env body-env)))
-                    (zc-sequence body-state (zc-tail args 2) tail))))
-              ((= op '%mv-list)
-                (zc-check located (= (count args) 1) "multiple-value-list requires one value form")
-                (zc-emit (zc-expr located (get args 0) false) [:mv-list]))
-              ((= op '%nth-value)
-                (zc-check located (= (count args) 2) "nth-value requires an index and a value form")
-                (zc-emit (zc-expr (zc-expr located (get args 0) false) (get args 1) false)
-                  [:nth-value]))
               ((= op '%mv-call)
                 (zc-check located (>= (count args) 1) "multiple-value-call requires a function form")
                 (let* ((s1 (put located :locals (+ (get located :locals) 1)))
@@ -4739,11 +4703,10 @@
                          (name (compiler/datum name-node))
                          (name-position (zc-position name-node))
                          (def-state (if name-position (put located :position name-position) located)))
-                    (zc-def def-state expanded name (get args 1)))))
+                    (zc-def def-state (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded) name (get args 1)))))
               ((= op 'defn)
                 (zc-fail located "defn is retired (ADR-096 S2): write defun"))
               ((= op '%defun) (zc-defun located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun")) raw expanded) args))
-              ((= op '%defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def-plain located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded) (compiler/datum (get args 0)) (get args 1))))
               ((= op '%defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let ((nm (compiler/datum (get args 0)))) (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-defconstant located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defconstant")) raw expanded) nm (get args 1)))))
               ((= op '%defvar)
                 (do
@@ -4986,7 +4949,6 @@
               ((= op '%with-layer-frame) (zc-with-layers located args tail))
               ((= op '%without-layer-frame) (zc-without-layers located args tail))
               ((= op '%define-assembly) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) (zc-tail (get raw :children) 1) args))) (zc-defassembly located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) raw expanded) raw-args)))
-              ((= op '%call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
               ;; The call instruction's debug position is the CALL FORM,
               ;; not the head token: zc-head's own zc-expr leaves the head
               ;; form's position in the state, and emitting from it made

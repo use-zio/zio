@@ -140,28 +140,19 @@ fn vector(items: &[i64]) -> Value {
 }
 
 fn list(items: &[i64]) -> Value {
-    Value::List(
-        Arc::new(im::Vector::from_iter(
-            items.iter().map(|i| Value::Integer(*i)),
-        )),
-        None,
-    )
+    Value::from_spine(Arc::new(im::Vector::from_iter(
+        items.iter().map(|i| Value::Integer(*i)),
+    )))
 }
 
 /// A two-element list: `head` and the `tail` list as one element.
 fn list_of(head: i64, tail: &[i64]) -> Value {
-    Value::List(
-        Arc::new(im::Vector::from_iter([
-            Value::Integer(head),
-            Value::List(
-                Arc::new(im::Vector::from_iter(
-                    tail.iter().map(|i| Value::Integer(*i)),
-                )),
-                None,
-            ),
-        ])),
-        None,
-    )
+    Value::from_spine(Arc::new(im::Vector::from_iter([
+        Value::Integer(head),
+        Value::from_spine(Arc::new(im::Vector::from_iter(
+            tail.iter().map(|i| Value::Integer(*i)),
+        ))),
+    ])))
 }
 
 /// A vector holding the two given values.

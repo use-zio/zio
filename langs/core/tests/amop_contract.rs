@@ -105,7 +105,7 @@ fn category(source: &str) -> String {
             panic!("{face:?}: expected the error type, got {caught:?}");
         };
         match &seen {
-            None => seen = Some(category),
+            None => seen = Some((category).to_string()),
             Some(first) => assert_eq!(first, &category, "{face:?}: {source}"),
         }
     }
@@ -113,7 +113,7 @@ fn category(source: &str) -> String {
 }
 
 fn kw(name: &str) -> Value {
-    Value::Keyword(name.to_string())
+    Value::Keyword((name.to_string()).into())
 }
 
 #[test]

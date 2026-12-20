@@ -46,7 +46,7 @@ pub fn map<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
     for (key, value) in entries {
         map.insert(Value::Keyword(key.into()), value);
     }
-    Value::Map(map)
+    Value::Map(std::sync::Arc::new(map))
 }
 
 pub fn invoke(
@@ -86,7 +86,8 @@ pub fn with_bytes<T>(value: &Value, operation: impl FnOnce(&[u8]) -> T) -> Resul
     match value {
         Value::Buffer(buffer) => Ok(operation(&buffer.lock())),
         Value::String(text) => Ok(operation(text.as_bytes())),
-        Value::Vector(items) | Value::List(items, _) => {
+        seq if seq.seq_items().is_some() => {
+            let items = seq.seq_items().unwrap();
             let mut bytes = Vec::with_capacity(items.len());
             for item in items.iter() {
                 let number = integer(item)?;

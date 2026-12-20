@@ -426,3 +426,18 @@ ADR-087 D7 最终降为普通内置函数时，AST 面的拒绝合同须在 S7 �
 
 最终锁定的 19 个保留头：
 `quote`, `if`, `do`, `let`, `fn`, `def`, `set!`, `function`, `flet`, `labels`, `loop`, `recur`, `defmacro`, `defsyntax`, `module`, `require`, `export`, `handler`, `handle`。
+
+### 8.1 `%` 内部特殊原语清减（Cut 36: Batch A，25 → 19）
+
+在 `special_form_handler` 锁定 19 头的基础上，开始收敛 `internal_primitive_handler` 中的 `%` 内部特殊原语：
+
+- **Cut 36（Batch A，25 → 19）**：从 `internal_primitive_handler`、`compiler.zio` 与 `evaluator.zio` 移除 6 个低风险原语：
+  - `%quasiquote` / `%unquote` / `%unquote-splicing`：迁入 `core.zio` 纯 Zio 宏展开器（`core--qq` 系列辅助函数），通过 `car`/`cdr` 递归对偶展开同步修复了 Cut 30 引入的点对尾部回归（`cl_pair_contract::quasiquote_keeps_the_tail_position`），并在 AST（`macros.rs::value_to_sexp_macro`）与 Meta（`expand.zio` + 私有 `zio--env :macro-arg-data`）两侧补齐 `defsyntax` → `defmacro` 的 `DsRef` 定义处卫生透传（保持公开 `value_to_sexp` / `syntax->data` 的 ADR-087 失真安全门禁不变）。
+  - `%mv-list` / `%nth-value`：在 `core.zio` 宏中直接展开至 `%mv-call` + `(function list)` 与 `nth`（保留非负整数索引校验与求值顺序）。
+  - `%call-next-method`：在 `core.zio` 宏中直接展开至 `(call *next-method* ...)`，保持 ZOS 直接分派快路径对 `*next-method*` 全局槽的检测语义不变。
+  - 重建 `core.wire.json` / `core.zbw1.b64` / `hof.wire.json` / `hof.zbw1.b64` 资产。
+- **Cut 38（Batch B/D 首批，19 → 17 + 文档补齐）**：
+  - `%defparameter`：在 `core.zio` 直接展开至 `(def name init)`，在 `compiler.zio` 的 `def` 臂保留 `raw` 头为 `"defparameter"` 时的源码文档 span。
+  - `%mv-bind`：在 `core.zio` 直接展开至 `(%mv-call (fn (&rest g) (let (...) ...)) val-form)`，完全复用 `%mv-call` 协议。
+  - 补齐 `call-cc`、`dynamic-wind`、`%with-extent`、`%default-lt` 四个内置函数的 `NativeMetadata` 文档，`query_contract::every_root_native_and_special_form_is_documented` 恢复全绿。
+  - 其余 17 个内部 `%` 原语中，5 个为动态帧/控制流核心（`%mv-call`、`%try`、`%with-handlers`、`%restart-case`、`%unwind-protect`），其余 12 个涉及编译期文档附着/命名槽位/续体穿透动态帧（`LayerBegin`/`LayerEnd`/`zio--assembly-frame`），在保证三面等价与既有契约绿灯前提下保持冻结。
