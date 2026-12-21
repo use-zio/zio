@@ -3,6 +3,10 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-alpha.5 — 2026-12-21（`.deb`/`.rpm` 打包模板渲染修复）
+
+- **Linux `.deb`/`.rpm` 打包**：`.github/workflows/release.yml` 在调用 `nfpm package` 前将 `contribs/packaging/nfpm.yaml` 中的 `${ZIO_NFPM_*}` 占位符显式渲染到临时配置文件并校验无未展开占位符，修复 `nfpm` v2.41.2 未自动展开 `contents[].src` 环境变量导致 `glob failed` 的问题。
+
 ## 0.1.0-alpha.4 — 2026-12-21（Windows MSVC 外部 C 宿主探针修复）
 
 - **Windows C 嵌入探针**：`tools/c-embed-probe.sh` 在生成 `build.bat` 时通过 `cygpath -w` 将 `vcvars64.bat` 路径转为原生 Windows 格式并校验调用返回值，修复 Windows CI 下 `cmd.exe` 无法识别 MSYS 路径导致找不到 `cl` 的问题。

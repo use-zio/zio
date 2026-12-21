@@ -1,9 +1,9 @@
 {
   "name": "zio",
-  "version": "0.1.0-alpha.4",
-  "commit": "76444839f6f266276a757146427a0c21173c19e9",
+  "version": "0.1.0-alpha.5",
+  "commit": "464ca7a0f0f9619148cf26a5bcff6bdaaabc0b34",
   "ref": "main",
-  "build_time": "2026-12-21T13:28:04Z",
+  "build_time": "2026-12-21T15:15:34Z",
   "target": "linux-x86_64",
   "profile": "release",
   "dirty": true
