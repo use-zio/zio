@@ -33,7 +33,6 @@ description: |
 vendor: use-zio
 homepage: https://github.com/use-zio/zio
 license: MIT
-changelog: https://github.com/use-zio/zio/blob/main/CHANGELOG.md
 
 contents:
   # Explicit launcher binary with executable permissions.
