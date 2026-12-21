@@ -3597,7 +3597,7 @@
          (outer-safety (get s :safety-mode nil))
          (s (let ((tc (zc-module-mode-clause clauses 'typecheck [:off :warn :strict]))
                  (sf (zc-module-mode-clause clauses 'safety [:strict :boundary :trust])))
-             (put (put s :typecheck-mode (or tc :off)) :safety-mode (or sf :boundary))))
+             (put (put s :typecheck-mode (or tc :warn)) :safety-mode (or sf :boundary))))
          (s (let ((s (put s :module-macros (zc-module-macros clauses)))
                   (shape (zc-module-shape clauses))
                   (prelude (zc-module-prelude clauses)))
@@ -4428,7 +4428,7 @@
     %defconstant true %defvar true flet true labels true
     function true set! true let true loop true recur true
     defmacro true
-    handle true handler true
+    %handle true handler true
     zio--body-end true zio--effect-install true zio--clause-resume true
     ;; ADR-088 §1.1: the state markers are compiler-reserved — a user
     ;; macro must not capture the state bind or the per-install state
@@ -4748,7 +4748,13 @@
                         ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
               ((= op '%with-extent) (zc-with-extent located args tail))
-              ((= op 'handle) (zc-handle located args tail))
+              ((= op '%handle)
+                (let ((handle-args
+                        (if (and (map? raw)
+                                 (= (get (get (get raw :children []) 0) :value nil) "handle"))
+                          (zc-tail (get raw :children) 1)
+                          args)))
+                  (zc-handle located handle-args tail)))
               ((= op 'handler) (zc-handler-form located args tail))
               ;; ADR-088 §1: the install sequence shared by the
               ;; first-class (handler ...) closure body and the inlined

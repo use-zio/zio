@@ -30,6 +30,7 @@ use zio_core::value::{NativeFn, Value};
 mod build_info;
 mod bundle;
 mod commands;
+mod test_runner;
 // The lifecycle module consumes the trusted-host providers (check /
 // prepare / run pre-validation); lean builds keep the plain run only.
 mod foreign_require;
@@ -1326,6 +1327,11 @@ fn main() {
     // Top-level package verbs: `zio add/install/…` are shorthand for
     // the matching `zio pkg …` command. Returns false on a first word
     // that is not a pkg verb, so the script runner below is untouched.
+    if args.first().is_some_and(|arg| arg == "check")
+        && args[1..].iter().any(|a| a == "--json" || a.ends_with(".zio"))
+    {
+        std::process::exit(test_runner::run_check(&args[1..]));
+    }
     match pkg::run_top_level(&args) {
         Ok(true) => return,
         Ok(false) => {}
@@ -1351,6 +1357,9 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if args.first().is_some_and(|arg| arg == "test") {
+        std::process::exit(test_runner::run_test(&args[1..]));
     }
     if args.first().is_some_and(|arg| arg == "fmt") {
         if let Err(error) = commands::run_fmt(&args[1..]) {

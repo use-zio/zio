@@ -46,7 +46,29 @@ const BUILTINS: &[&str] = &[
     "defclass",
     "defgeneric",
     "defmethod",
+    "deflayer",
+    "defsyntax",
+    "sealed-class?",
+    "make-instance",
+    "slot-value",
+    "set-slot!",
     "new",
+    "handle",
+    "handler",
+    "with-handler",
+    "perform",
+    "resume",
+    "error",
+    "signal",
+    "with-handlers",
+    "restart-case",
+    "declare",
+    "deftest",
+    "expect",
+    "expect-true",
+    "expect-false",
+    "expect-error",
+    "with-mock",
     "nil",
     "true",
     "false",
@@ -272,10 +294,12 @@ impl Server {
         // A headerless file is a script: it exports nothing and is not
         // importable, so only files with a module header enter the map.
         let mut modules = BTreeMap::new();
+        let mut sealed_targets = std::collections::BTreeSet::new();
         for a in self.analyses.values() {
             modules.extend(a.modules.clone());
+            sealed_targets.extend(a.sealed_targets.iter().cloned());
         }
-        for a in self.analyses.values_mut() {
+        for (uri, a) in self.analyses.iter_mut() {
             let imports = a.imports.clone();
             for import in imports {
                 if let Some(exports) = modules.get(&import.module) {
@@ -283,6 +307,9 @@ impl Server {
                 }
             }
             a.resolve();
+            if let Some(source) = self.sources.get(uri) {
+                a.check_cross_file_sealed(source, &sealed_targets);
+            }
         }
     }
     fn diagnostics(&self, uri: &str, w: &mut impl Write) -> io::Result<()> {
@@ -310,6 +337,49 @@ impl Server {
             .get(uri)
             .ok_or((-32602, "document is not open or indexed".into()))?;
         let source = &self.sources[uri];
+        if method == "textDocument/codeAction" {
+            let req_start = p["range"]["start"]
+                .as_object()
+                .and_then(|_| offset(source, &p["range"]["start"]));
+            let req_end = p["range"]["end"]
+                .as_object()
+                .and_then(|_| offset(source, &p["range"]["end"]));
+            let mut actions = Vec::new();
+            for diag in &a.diagnostics {
+                let Some(qf) = diag["data"]["quickFix"].as_object() else {
+                    continue;
+                };
+                let (Some(title), Some(new_text)) = (
+                    qf.get("title").and_then(|v| v.as_str()),
+                    qf.get("newText").and_then(|v| v.as_str()),
+                ) else {
+                    continue;
+                };
+                let d_start = offset(source, &diag["range"]["start"]).unwrap_or(0);
+                let d_end = offset(source, &diag["range"]["end"]).unwrap_or(d_start);
+                let overlaps = match (req_start, req_end) {
+                    (Some(rs), Some(re)) => d_start <= re && rs <= d_end,
+                    _ => true,
+                };
+                if overlaps {
+                    actions.push(json!({
+                        "title": title,
+                        "kind": "quickfix",
+                        "diagnostics": [diag],
+                        "isPreferred": true,
+                        "edit": {
+                            "changes": {
+                                uri: [{
+                                    "range": diag["range"],
+                                    "newText": new_text,
+                                }]
+                            }
+                        }
+                    }));
+                }
+            }
+            return Ok(Value::Array(actions));
+        }
         if method == "textDocument/documentSymbol" {
             return Ok(Value::Array(a.bindings.iter().filter(|b|b.target.uri==uri&&b.visible==0&&b.detail!="parameter"&&b.detail!="condition").map(|b|json!({"name":b.name,"kind":b.kind,"detail":b.detail,"range":range(source,b.target.start,b.target.end),"selectionRange":range(source,b.target.start,b.target.end)})).collect()));
         }
@@ -496,7 +566,7 @@ impl Server {
                     }
                 }
                 Ok(
-                    json!({"serverInfo":{"name":"zio-lsp","version":env!("CARGO_PKG_VERSION")},"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"documentSymbolProvider":true,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":["/",":"]},"semanticTokensProvider":{"legend":{"tokenTypes":TOKEN_TYPES,"tokenModifiers":["declaration"]},"full":true}}}),
+                    json!({"serverInfo":{"name":"zio-lsp","version":env!("CARGO_PKG_VERSION")},"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"documentSymbolProvider":true,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"codeActionProvider":true,"completionProvider":{"triggerCharacters":["/",":"]},"semanticTokensProvider":{"legend":{"tokenTypes":TOKEN_TYPES,"tokenModifiers":["declaration"]},"full":true}}}),
                 )
             }
         } else if !self.initialized {

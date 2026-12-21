@@ -634,6 +634,7 @@ mod tests {
             doc: Default::default(),
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
         });
         let int_cls = Gc::new(Class {
             version: None,
@@ -644,6 +645,7 @@ mod tests {
             doc: Default::default(),
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
         });
         let str_cls = Gc::new(Class {
             version: None,
@@ -654,6 +656,7 @@ mod tests {
             doc: Default::default(),
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
         });
 
         let gf = GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
@@ -710,6 +713,7 @@ impl GFObject {
                     version: None,
                     shared: Default::default(),
                     metaclass: Default::default(),
+                    sealed: false,
                     doc: Default::default(),
                     name: "GenericFunction".into(),
                     superclasses: Vec::new(),

@@ -164,6 +164,51 @@ pub struct Class {
     /// Interior so an image restore can link it after the metaclass
     /// node itself is published (a class may be its own metaclass).
     pub metaclass: std::cell::RefCell<Option<ClassRef>>,
+    /// ADR-011 D5: closed-layout class hint. A sealed class forbids
+    /// subclassing, custom metaclasses, and layout-mutating updates so
+    /// the VM and JIT can resolve its slots at fixed offsets.
+    pub sealed: bool,
+}
+
+impl Class {
+    /// Whether this class was declared `(:sealed true)` (ADR-011 D5).
+    pub fn is_sealed(&self) -> bool {
+        self.sealed
+    }
+
+    /// Whether this class guarantees a closed, non-extensible slot layout
+    /// suitable for dense fixed-offset storage and JIT/AOT slot reads (ADR-011 D5).
+    /// Requires both `(:sealed true)` and no superclasses so no open ancestor
+    /// can alter the effective slot layout via `defclass` redefinition.
+    pub fn is_layout_closed(&self) -> bool {
+        self.sealed && self.superclasses.is_empty()
+    }
+
+    /// Number of instance-scoped slots for a closed-layout class, or `None`
+    /// if the class layout is open.
+    pub fn fixed_slot_count(&self) -> Option<usize> {
+        if !self.is_layout_closed() {
+            return None;
+        }
+        Some(
+            self.slots
+                .iter()
+                .filter(|s| s.scope == SlotScope::Instance)
+                .count(),
+        )
+    }
+
+    /// Deterministic instance-slot offset for a closed-layout class, or
+    /// `None` if the class is open or the slot is not an instance slot.
+    pub fn fixed_slot_index(&self, slot_name: &str) -> Option<usize> {
+        if !self.is_layout_closed() {
+            return None;
+        }
+        self.slots
+            .iter()
+            .filter(|s| s.scope == SlotScope::Instance)
+            .position(|s| s.name == slot_name)
+    }
 }
 
 /// The class, its revision and its identity form a cycle (a revision
@@ -181,6 +226,7 @@ impl std::fmt::Debug for Class {
                 "revision",
                 &self.version.as_ref().map(|version| version.number),
             )
+            .field("sealed", &self.sealed)
             .finish()
     }
 }
@@ -476,6 +522,7 @@ mod tests {
             cpl: vec!["base".into()],
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             doc: Default::default(),
         });
         let sub = Gc::new(Class {
@@ -486,6 +533,7 @@ mod tests {
             cpl: vec!["sub".into(), "base".into()],
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             doc: Default::default(),
         });
         let mut seen = 0usize;

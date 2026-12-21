@@ -179,6 +179,7 @@ fn every_instance_is_one_node_and_an_alias_shares_it() {
         shared: Default::default(),
         doc: Default::default(),
         metaclass: Default::default(),
+        sealed: false,
     });
     let first = zio_core::value::ZosInstance::new(class.clone());
     let second = zio_core::value::ZosInstance::new(class);

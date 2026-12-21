@@ -323,7 +323,7 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
             // ADR-093 L1: an explicit constructor value is judged by the
             // slot's declared type BEFORE it lands.
             crate::zos::slot_type::check_slot(slot, &class_ref.name, &val, engine)?;
-            instance.slots.borrow_mut().insert(slot.name.clone(), val);
+            instance.set_slot_raw(&slot.name, val);
         } else if slot.required {
             return Err(EvalError::type_error(
                 "required constructor argument",
@@ -337,7 +337,7 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
             // ADR-093 L1: the evaluated `:init` default is judged too —
             // a refusal aborts construction atomically.
             crate::zos::slot_type::check_slot(slot, &class_ref.name, &val, engine)?;
-            instance.slots.borrow_mut().insert(slot.name.clone(), val);
+            instance.set_slot_raw(&slot.name, val);
         }
     }
 
@@ -504,6 +504,22 @@ pub fn class_of_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
         Value::OpaqueHandle(_) => "OpaqueHandle".into(),
     };
     Ok(Value::Symbol((class_name).into()))
+}
+
+static SEALED_CLASS_Q_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: None,
+    category: "zos",
+    doc: "(sealed-class? class) — 返回类对象 class 是否声明为 (:sealed true)（ADR-011 D5）。",
+};
+
+/// (sealed-class? class) → boolean
+pub fn sealed_class_q_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let class_ref = value_to_class_ref(&args[0], engine)?;
+    Ok(Value::Boolean(class_ref.is_sealed()))
 }
 
 /// (class-name class) → symbol
@@ -678,6 +694,12 @@ pub fn register(env: &Gc<Env>) {
         "class-name".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("class-name", class_name_fn).with_metadata(&CLASS_NAME_META),
+        )),
+    );
+    env.set_fn(
+        "sealed-class?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("sealed-class?", sealed_class_q_fn).with_metadata(&SEALED_CLASS_Q_META),
         )),
     );
     env.set_fn(

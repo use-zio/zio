@@ -216,6 +216,21 @@ impl CompilerDiagnosticKind {
             Self::UndeclaredExport => "undeclared-export",
         }
     }
+
+    /// Stable ADR-013 diagnostic code for compiler diagnostics.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidHandleClause => "ZIO-E101",
+            Self::DuplicateEffectClause => "ZIO-E102",
+            Self::InvalidHandleOption => "ZIO-E103",
+            Self::UnsupportedHandleOption => "ZIO-E104",
+            Self::InvalidEffectParameters => "ZIO-E105",
+            Self::InvalidDeclareClause => "ZIO-E106",
+            Self::DeclareConflict => "ZIO-E107",
+            Self::OpenEffectCall => "ZIO-E108",
+            Self::UndeclaredExport => "ZIO-E109",
+        }
+    }
 }
 
 /// Evaluation errors with optional source location.
@@ -1853,6 +1868,185 @@ impl EvalError {
         } else {
             self
         }
+    }
+}
+
+impl EvalError {
+    /// Stable ADR-013 machine-readable diagnostic error code.
+    pub fn diagnostic_code(&self) -> &'static str {
+        match self {
+            Self::SymbolNotFound(_, _)
+            | Self::UndefinedFunction(_, _)
+            | Self::GenericFunctionNotFound(_, _) => "ZIO-E001",
+            Self::FunctionHint(_, _)
+            | Self::HeadValueHint(_, _)
+            | Self::SpecialFormHint(_, _) => "ZIO-E002",
+            Self::UninitializedBinding { .. } => "ZIO-E003",
+            Self::InvalidForm(_, _) => "ZIO-E004",
+            Self::MacroError(_, _) => "ZIO-E005",
+            Self::TypeError { .. }
+            | Self::TypeCheck { .. }
+            | Self::NotAFunction { .. }
+            | Self::NotAGenericFunction { .. } => "ZIO-E006",
+            Self::WrongArgCount { .. }
+            | Self::WrongArgCountMin { .. }
+            | Self::MissingRequiredArg { .. }
+            | Self::WrongArgCountRange { .. } => "ZIO-E007",
+            Self::IndexOutOfBounds { .. } | Self::DivisionByZero { .. } => "ZIO-E008",
+            Self::RecurNotTail { .. } | Self::RecurWithoutLoop { .. } => "ZIO-E009",
+            Self::UnhandledEffect(_, _)
+            | Self::EffectCannotResume { .. }
+            | Self::ContinuationBarrier { .. }
+            | Self::EffectContinuationWrongRun { .. }
+            | Self::EffectContinuationWrongFiber { .. }
+            | Self::CleanupSuspensionRefused { .. }
+            | Self::ReleasedResourceReentered { .. }
+            | Self::InvalidExtentOptionCombination { .. } => "ZIO-E010",
+            Self::CapabilityDenied { .. }
+            | Self::ReadOnlyPath { .. }
+            | Self::QuotaExceeded { .. } => "ZIO-E011",
+            Self::LoadError(_, _) | Self::EncodingError { .. } => "ZIO-E012",
+            Self::Cancelled { .. }
+            | Self::FiberCancelled { .. }
+            | Self::TimedOut { .. }
+            | Self::FutureDeadlock { .. } => "ZIO-E013",
+            Self::Condition { .. } => "ZIO-E014",
+            Self::Cffi { .. } => "ZIO-E015",
+            Self::CompilerDiagnostic { category, .. } => category.code(),
+            _ => "ZIO-E999",
+        }
+    }
+
+    /// Stable ADR-013 machine-readable diagnostic category slug.
+    pub fn diagnostic_category(&self) -> &'static str {
+        match self {
+            Self::SymbolNotFound(_, _)
+            | Self::UndefinedFunction(_, _)
+            | Self::GenericFunctionNotFound(_, _) => "symbol-not-found",
+            Self::FunctionHint(_, _)
+            | Self::HeadValueHint(_, _)
+            | Self::SpecialFormHint(_, _) => "lisp2-namespace-hint",
+            Self::UninitializedBinding { .. } => "uninitialized-binding",
+            Self::InvalidForm(_, _) => "invalid-form",
+            Self::MacroError(_, _) => "macro-error",
+            Self::TypeError { .. } | Self::TypeCheck { .. } => "type-error",
+            Self::NotAFunction { .. } => "not-a-function",
+            Self::NotAGenericFunction { .. } => "not-a-generic-function",
+            Self::WrongArgCount { .. }
+            | Self::WrongArgCountMin { .. }
+            | Self::MissingRequiredArg { .. }
+            | Self::WrongArgCountRange { .. } => "wrong-arg-count",
+            Self::IndexOutOfBounds { .. } => "index-out-of-bounds",
+            Self::DivisionByZero { .. } => "division-by-zero",
+            Self::RecurNotTail { .. } => "recur-not-tail",
+            Self::RecurWithoutLoop { .. } => "recur-without-loop",
+            Self::UnhandledEffect(_, _) => "unhandled-effect",
+            Self::EffectCannotResume { .. } => "effect-cannot-resume",
+            Self::ContinuationBarrier { .. } => "continuation-barrier",
+            Self::EffectContinuationWrongRun { .. }
+            | Self::EffectContinuationWrongFiber { .. } => "effect-continuation-mismatch",
+            Self::CleanupSuspensionRefused { .. } => "cleanup-suspension-refused",
+            Self::ReleasedResourceReentered { .. } => "released-resource-reentered",
+            Self::InvalidExtentOptionCombination { .. } => "invalid-extent-option",
+            Self::CapabilityDenied { .. } => "capability-denied",
+            Self::ReadOnlyPath { .. } => "read-only-path",
+            Self::QuotaExceeded { .. } => "quota-exceeded",
+            Self::LoadError(_, _) => "load-error",
+            Self::EncodingError { .. } => "encoding-error",
+            Self::Cancelled { .. } | Self::FiberCancelled { .. } => "cancelled",
+            Self::TimedOut { .. } => "timed-out",
+            Self::FutureDeadlock { .. } => "future-deadlock",
+            Self::Condition { .. } => "condition",
+            Self::Cffi { .. } => "cffi-error",
+            Self::CompilerDiagnostic { category, .. } => category.as_str(),
+            _ => "runtime-error",
+        }
+    }
+
+    /// Optional ADR-013 actionable repair hint for IDEs and AI coding tools.
+    pub fn diagnostic_hint(&self) -> Option<String> {
+        match self {
+            Self::FunctionHint(name, _) => Some(format!(
+                "use #'{name} to reference function '{name}' as a value (Lisp-2)"
+            )),
+            Self::HeadValueHint(name, _) => Some(format!(
+                "use (call {name} ...) to invoke a function stored in value binding '{name}'"
+            )),
+            Self::SpecialFormHint(name, _) => Some(format!(
+                "special forms are not first-class values; inspect with (help '{name})"
+            )),
+            Self::RecurNotTail { .. } => Some(
+                "move (recur ...) to the tail position of its enclosing (loop ...)".to_string(),
+            ),
+            Self::RecurWithoutLoop { .. } => {
+                Some("wrap (recur ...) inside a (loop (...) ...) form".to_string())
+            }
+            Self::CompilerDiagnostic {
+                category: CompilerDiagnosticKind::OpenEffectCall,
+                ..
+            } => Some(
+                "declare the callee's closed :effects set or wrap the call in a matching (handle ...)"
+                    .to_string(),
+            ),
+            Self::CompilerDiagnostic {
+                category: CompilerDiagnosticKind::UndeclaredExport,
+                ..
+            } => Some(
+                "add (declare #'<fn> (Fn ...)) before exporting under (typecheck :strict)"
+                    .to_string(),
+            ),
+            Self::CompilerDiagnostic {
+                category: CompilerDiagnosticKind::InvalidDeclareClause,
+                ..
+            } => Some(
+                "place (declare ...) at module top level or at the head of defun/fn/let/let*/loop/flet/labels"
+                    .to_string(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Serialize this error into an ADR-013 structured diagnostic JSON object.
+    pub fn to_diagnostic_json(&self, file: Option<&str>) -> String {
+        fn esc(s: &str) -> String {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+
+        let mut out = String::new();
+        out.push_str(&format!(
+            "{{\"code\":{},\"category\":{},\"severity\":\"error\",\"message\":{}",
+            esc(self.diagnostic_code()),
+            esc(self.diagnostic_category()),
+            esc(&self.to_string())
+        ));
+        if let Some(f) = file {
+            out.push_str(&format!(",\"file\":{}", esc(f)));
+        }
+        if let Some(span) = self.span_context().span {
+            out.push_str(&format!(
+                ",\"span\":{{\"line\":{},\"col\":{},\"start\":{},\"end\":{}}}",
+                span.line, span.col, span.start.0, span.end.0
+            ));
+        }
+        if let Some(hint) = self.diagnostic_hint() {
+            out.push_str(&format!(",\"hint\":{}", esc(&hint)));
+        }
+        out.push('}');
+        out
     }
 }
 

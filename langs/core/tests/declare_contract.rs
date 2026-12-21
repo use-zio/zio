@@ -51,7 +51,7 @@ fn expect_category(src: &str, category: &str) {
 }
 
 /// A block-head declare constrains the parameter at the call boundary
-/// (default modes: typecheck :off, safety :boundary).
+/// (default modes: typecheck :warn, safety :boundary — ADR-012).
 #[test]
 fn parameter_declaration_is_checked_at_entry() {
     let ok =
@@ -286,7 +286,7 @@ fn closed_effects_gate_unknown_open_callees() {
     // the effect gate's compile-time open-effect-call refusal. The
     // call still fails later (runtime unbound, or the loader's global
     // resolution refusal) — that is the point, the gate was off.
-    let err = run("(module app/eff-off (edition 1))\n\
+    let err = run("(module app/eff-off (edition 1) (typecheck :off))\n\
          (defun f () (declare (effects ())) (unknown-fn))\n\
          (def main (f))
 ")
@@ -400,4 +400,98 @@ fn declaration_scope_is_lexical() {
     let err = run("(def s 1) (let () (declare (type String s)) s)")
         .expect_err("free variable assertion mismatch");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
+}
+
+
+/// ADR-012: annotated units default to `typecheck :warn` in both modules
+/// without an explicit `(typecheck ...)` header and top-level REPL/script
+/// units; unannotated units stay silent, and `(typecheck :off)` silences
+/// warnings explicitly.
+#[test]
+fn default_typecheck_mode_is_warn_for_annotated_units_and_off_silences() {
+    // 1. Top-level script / REPL unit (no module header) defaults to :warn.
+    let host_top = CapturingIoHost::new();
+    let ctx_top = bootstrap::language_context_with_io(
+        ModuleRoots::empty(),
+        std::sync::Arc::new(host_top.clone()),
+    )
+    .expect("ctx");
+    let v = bytecode::run_source(
+        &ctx_top,
+        "repl-warn",
+        "(defun g () 42)\n(defun f () (declare (effects ())) (g))\n(f)",
+    )
+    .expect("default :warn must not block execution");
+    assert_eq!(v, Value::Integer(42));
+    assert!(
+        host_top.text().contains("warning:"),
+        "top-level annotated unit should emit a warning by default, got: {:?}",
+        host_top.text()
+    );
+
+    // 2. Module without (typecheck ...) header also defaults to :warn.
+    let host_mod = CapturingIoHost::new();
+    let ctx_mod = bootstrap::language_context_with_io(
+        ModuleRoots::empty(),
+        std::sync::Arc::new(host_mod.clone()),
+    )
+    .expect("ctx");
+    let v = bytecode::run_source(
+        &ctx_mod,
+        "mod-default-warn",
+        "(module app/default-warn (edition 1))\n\
+         (defun g () 7)\n\
+         (defun f () (declare (effects ())) (g))\n\
+         (def main (f))",
+    )
+    .expect("module default :warn must not block execution");
+    assert_eq!(v, Value::Integer(7));
+    assert!(
+        host_mod.text().contains("warning:"),
+        "module without typecheck clause should warn on annotated open-effect call, got: {:?}",
+        host_mod.text()
+    );
+
+    // 3. Unannotated unit produces zero warnings.
+    let host_plain = CapturingIoHost::new();
+    let ctx_plain = bootstrap::language_context_with_io(
+        ModuleRoots::empty(),
+        std::sync::Arc::new(host_plain.clone()),
+    )
+    .expect("ctx");
+    let v = bytecode::run_source(
+        &ctx_plain,
+        "plain-silent",
+        "(defun g () 9)\n(defun f () (g))\n(f)",
+    )
+    .expect("unannotated unit runs cleanly");
+    assert_eq!(v, Value::Integer(9));
+    assert!(
+        !host_plain.text().contains("warning:"),
+        "unannotated unit must not emit warnings, got: {:?}",
+        host_plain.text()
+    );
+
+    // 4. Explicit (typecheck :off) silences warnings completely.
+    let host_off = CapturingIoHost::new();
+    let ctx_off = bootstrap::language_context_with_io(
+        ModuleRoots::empty(),
+        std::sync::Arc::new(host_off.clone()),
+    )
+    .expect("ctx");
+    let v = bytecode::run_source(
+        &ctx_off,
+        "mod-explicit-off",
+        "(module app/explicit-off (edition 1) (typecheck :off))\n\
+         (defun g () 11)\n\
+         (defun f () (declare (effects ())) (g))\n\
+         (def main (f))",
+    )
+    .expect("explicit :off runs cleanly");
+    assert_eq!(v, Value::Integer(11));
+    assert!(
+        !host_off.text().contains("warning:"),
+        "explicit (typecheck :off) must silence warnings, got: {:?}",
+        host_off.text()
+    );
 }

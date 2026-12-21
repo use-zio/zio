@@ -89,6 +89,7 @@ pub fn kernel_class(name: &'static str) -> ClassRef {
         let class = Gc::new(crate::zos::object::Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             doc: Default::default(),
             name: name.into(),

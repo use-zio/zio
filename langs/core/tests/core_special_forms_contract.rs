@@ -94,7 +94,6 @@ const DISPATCH_ARMS: &[&str] = &[
     "module",
     "require",
     "export",
-    "handle",
     "handler",
 ];
 
@@ -215,7 +214,7 @@ fn the_help_table_gap_list_is_empty() {
         "help-table gaps reopened: {:?}",
         HELP_TABLE_WHITELIST
     );
-    assert_eq!(DISPATCH_ARMS.len(), 19, "special_form_handler locked at 19 reserved heads");
+    assert_eq!(DISPATCH_ARMS.len(), 18, "special_form_handler locked at 18 reserved heads (ADR-002 D5)");
     for name in ADOPTED_RESERVED {
         assert!(
             SPECIAL_FORMS.iter().any(|info| info.name == *name),
@@ -248,7 +247,6 @@ const ADOPTED_RESERVED: &[&str] = &[
     "require",
     "export",
     "handler",
-    "handle",
 ];
 
 #[test]
@@ -262,6 +260,17 @@ fn adopted_core_names_are_reserved_heads() {
 }
 
 // ── 3. with-handler is an ordinary function ─────────────────────────
+
+#[test]
+fn handle_is_a_macro_not_a_reserved_head() {
+    assert!(
+        !is_special_form_name("handle"),
+        "handle must be a standard prelude macro, not a core special form (ADR-002 D5)"
+    );
+    let value = vm_eval("handle-macro", "(handle (perform :ping) (:ping () :pong))")
+        .expect("handle macro must compile and run on VM");
+    assert_eq!(value, Value::Keyword("pong".into()));
+}
 
 #[test]
 fn with_handler_is_not_a_reserved_head() {
@@ -391,7 +400,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
 #[test]
 fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     let names = registry_arm_names();
-    assert_eq!(names.len(), 19, "Cut 32 should leave 19 special form arms");
+    assert_eq!(names.len(), 18, "ADR-002 D5 leaves 18 core special form arms");
     for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
         assert!(
             !names.contains(&retired),
@@ -409,4 +418,19 @@ fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     let vm_val = vm_eval("err.zio", prog).expect("VM error symbol condition");
     assert_eq!(ast_val.to_string(), "99");
     assert_eq!(vm_val.to_string(), "99");
+
+    for retired_form in [
+        "(error! 'boom 1)",
+        "(signal-condition! 'boom 1)",
+        "(defpackage :legacy)",
+    ] {
+        assert!(
+            bootstrap_eval("retired.zio", retired_form).is_err(),
+            "AST must refuse retired form: {retired_form}"
+        );
+        assert!(
+            vm_eval("retired.zio", retired_form).is_err(),
+            "VM must refuse retired form: {retired_form}"
+        );
+    }
 }

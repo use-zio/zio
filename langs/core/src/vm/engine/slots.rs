@@ -408,7 +408,6 @@ pub(crate) fn handle_metadata(
     let result = match op {
         "require" => crate::special::module_forms::do_require(&forms, env, engine),
         "export" => crate::special::module_forms::do_export(&forms, env, engine),
-        "package" => crate::special::zos_forms::do_defpackage(&forms, env, engine),
         "generic" => crate::special::zos_forms::do_defgeneric(&forms, &None, env, engine),
         "deflayer" => crate::special::layer_forms::do_deflayer(&forms, &None, env, engine),
         other => return Err(EvalError::custom(format!("unknown metadata op: {other}"))),

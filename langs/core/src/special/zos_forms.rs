@@ -74,13 +74,15 @@ pub fn do_defclass_at(
     // the ZOS layer (ADR-068): `defclass` on a name that already denotes
     // a class is a redefinition — a new revision of the same identity,
     // committed as one transaction.
+    let options = parse_class_options(args, slots_idx + 1, env)?;
     let class = crate::zos::class::define_class(
         env,
         &class_name,
         resolved_supers,
         slots,
         doc.clone(),
-        parse_class_options(args, slots_idx + 1, env)?,
+        options.metaclass,
+        options.sealed,
         engine,
     )?;
 
@@ -192,15 +194,21 @@ fn split_class_operands(tail: &[Sexp]) -> Result<(Vec<String>, usize), EvalError
     Ok((super_names, slots_idx))
 }
 
+struct ClassOptions {
+    metaclass: Option<crate::zos::object::ClassRef>,
+    sealed: bool,
+}
+
 /// The class-option tail of a `defclass` form: `(keyword value…)` forms
-/// after the slot list. Only `:metaclass MC` is defined (ADR-089); an
-/// unknown option is rejected so a typo cannot silently define nothing.
+/// after the slot list. Supports `(:metaclass MC)` (ADR-011) and
+/// `(:sealed true|false)` (ADR-011 D5); unknown options are rejected.
 fn parse_class_options(
     args: &[Sexp],
     from: usize,
     env: &Gc<Env>,
-) -> Result<Option<crate::zos::object::ClassRef>, EvalError> {
+) -> Result<ClassOptions, EvalError> {
     let mut metaclass = None;
+    let mut sealed: Option<bool> = None;
     for option in &args[from.min(args.len())..] {
         let Sexp::List(items, _) = option else {
             return Err(EvalError::invalid_form(format!(
@@ -220,6 +228,24 @@ fn parse_class_options(
                 }
                 metaclass = Some(crate::zos::class::resolve_metaclass(env, name)?);
             }
+            Some(Sexp::Keyword(keyword, _)) if keyword == "sealed" => {
+                if items.len() != 2 {
+                    return Err(EvalError::invalid_form(
+                        "(:sealed bool) requires true or false",
+                    ));
+                }
+                let Some(Sexp::Boolean(flag)) = items.get(1) else {
+                    return Err(EvalError::invalid_form(
+                        "(:sealed bool) requires true or false",
+                    ));
+                };
+                if sealed.is_some() {
+                    return Err(EvalError::invalid_form(
+                        ":sealed given twice in one defclass",
+                    ));
+                }
+                sealed = Some(*flag);
+            }
             _ => {
                 return Err(EvalError::invalid_form(format!(
                     "unknown class option: {}",
@@ -228,7 +254,10 @@ fn parse_class_options(
             }
         }
     }
-    Ok(metaclass)
+    Ok(ClassOptions {
+        metaclass,
+        sealed: sealed.unwrap_or(false),
+    })
 }
 
 /// Parse a slot definition list into slot definitions.
@@ -802,126 +831,6 @@ pub fn do_call_next_method(
         )),
     }
 }
-/// (defpackage :name :use [:pkg1 :pkg2] :export [sym1 sym2])
-/// Declare a first-class symbol package (WP-07 slice 2, ADR-024 细则 2):
-/// create or update by name in the context package table and return the
-/// package value. Keyword-option surface; the old CL-style list-clause
-/// stub is not kept.
-pub fn do_defpackage(
-    args: &[Sexp],
-    _env: &Gc<Env>,
-    engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::invalid_form("defpackage requires a name"));
-    }
-
-    let pkg_name = match &args[0] {
-        Sexp::Keyword(s, _) | Sexp::Symbol(s, _) => s.clone(),
-        other => return Err(EvalError::type_error("keyword or symbol", other.kind())),
-    };
-
-    let mut uses: Vec<String> = Vec::new();
-    let mut exports: Vec<String> = Vec::new();
-
-    let mut i = 1;
-    while i < args.len() {
-        let option = match &args[i] {
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "use" || k == ":use" => "use",
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "export" || k == ":export" => "export",
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "defpackage: unexpected argument {}, expected :use or :export",
-                    other.kind()
-                )));
-            }
-        };
-        i += 1;
-        if i >= args.len() {
-            return Err(EvalError::invalid_form(
-                "defpackage :use/:export expects a list or vector of names",
-            ));
-        }
-        let names = match &args[i] {
-            Sexp::List(list, _) | Sexp::Vector(list, _) => list,
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "defpackage :{option} expects a list or vector, got {}",
-                    other.kind()
-                )));
-            }
-        };
-        for name in names {
-            match name {
-                Sexp::Symbol(s, _) => {
-                    if option == "use" {
-                        uses.push(s.clone())
-                    } else {
-                        exports.push(s.clone())
-                    }
-                }
-                Sexp::Keyword(k, _) => {
-                    if option == "use" {
-                        uses.push(k.clone())
-                    } else {
-                        exports.push(k.clone())
-                    }
-                }
-                other => {
-                    return Err(EvalError::invalid_form(format!(
-                        "defpackage :{option} names must be symbols or keywords, got {}",
-                        other.kind()
-                    )));
-                }
-            }
-        }
-        i += 1;
-    }
-
-    // Real first-class package (WP-07 slice 2, ADR-024 细则 2): create or
-    // update by name in the context package table. Re-declaration
-    // replaces the use/export sets and keeps the interned symbols.
-    // Re-declaration mints a NEW identity carrying the old interned set
-    // over (ADR-024 细则 2): the previous object survives as a value but
-    // is no longer the registered name — same discipline as module
-    // re-registration.
-    let pkg = match engine.find_package(&pkg_name) {
-        Some(existing) => {
-            let carried = existing.interned();
-            let fresh = Gc::new(crate::zos::package::Package::new(pkg_name.clone()));
-            for name in carried {
-                fresh.intern(&name);
-            }
-            fresh
-        }
-        None => Gc::new(crate::zos::package::Package::new(pkg_name.clone())),
-    };
-
-    // :use targets must already be registered — a typed error, not a
-    // dangling reference.
-    let mut used = Vec::with_capacity(uses.len());
-    for use_name in &uses {
-        let target = engine.find_package(use_name).ok_or_else(|| {
-            EvalError::custom(format!(
-                "defpackage :{pkg_name} uses :{use_name}, but no package with that name is registered"
-            ))
-        })?;
-        used.push(target);
-    }
-    for target in &used {
-        crate::zos::package::Package::add_use(&pkg, target).map_err(EvalError::custom)?;
-    }
-
-    // Exported names are interned here first (declare-then-export).
-    for sym_name in &exports {
-        pkg.intern(sym_name);
-        pkg.export(sym_name).map_err(EvalError::custom)?;
-    }
-
-    engine.register_package(pkg.clone());
-    Ok(TailResult::Value(Value::Package(pkg)))
-}
-
 /// Condition types the legacy `catch` can match. `extract_error_type`
 /// produces exactly these names, so a clause naming anything else was a
 /// handler that could never fire — a silent dead clause until 0.3 L5,

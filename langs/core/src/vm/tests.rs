@@ -186,7 +186,7 @@ mod tests {
             "the refusal must be the typed compound-head error: {error}"
         );
         // The head never evaluates: the argument would blow up if it ran.
-        let error = run_source(&c, "t", "((error! 'head-ran) 1)").unwrap_err();
+        let error = run_source(&c, "t", "((error 'head-ran) 1)").unwrap_err();
         assert!(
             !error.to_string().contains("head-ran"),
             "the head expression must not evaluate: {error}"

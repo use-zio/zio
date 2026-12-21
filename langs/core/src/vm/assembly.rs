@@ -89,6 +89,7 @@ impl AssemblyDeclaration {
                     version: None,
                     shared: Default::default(),
                     metaclass: Default::default(),
+                    sealed: false,
                     doc: Default::default(),
                     name: "Assembly".into(),
                     superclasses: Vec::new(),

@@ -19,8 +19,13 @@
            expect-error
            with-mock
            deftest
+           register-test!
+           registered-tests
+           clear-registered-tests!
            run-test
-           run-suite]))
+           run-suite
+           run-registered-tests
+           test--fail]))
 
 ;; ── 结构化断言失败条件类 ───────────────────────────────────────
 
@@ -48,7 +53,7 @@
            (,exp ,expected))
        (if (= ,act ,exp)
          ,act
-         (test--fail ',expr ,exp ,act
+         (zio/test/test--fail ',expr ,exp ,act
                      (str "expect failed for " ',expr
                           ": expected " ,exp ", got " ,act))))))
 
@@ -58,7 +63,7 @@
     `(let ((,act ,expr))
        (if ,act
          ,act
-         (test--fail ',expr true ,act
+         (zio/test/test--fail ',expr true ,act
                      (str "expect-true failed for " ',expr
                           ": got " ,act))))))
 
@@ -67,7 +72,7 @@
   (let ((act (gensym "actual")))
     `(let ((,act ,expr))
        (if ,act
-         (test--fail ',expr false ,act
+         (zio/test/test--fail ',expr false ,act
                      (str "expect-false failed for " ',expr
                           ": got " ,act))
          true))))
@@ -85,7 +90,7 @@
            (cell-set! ,caught e)))
        (if (cell-get ,raised)
          (cell-get ,caught)
-         (test--fail ',expr :error :no-error
+         (zio/test/test--fail ',expr :error :no-error
                      (str "expect-error failed for " ',expr
                           ": expected an error, but completed normally"))))))
 
@@ -98,11 +103,31 @@
 
 ;; ── 测试定义与结构化运行器 ────────────────────────────────────
 
-;; (deftest name body...) — 定义无参测试函数，全部断言通过返回 :pass。
+;; ── 自动注册表（供 `zio test` CLI 零配置发现）──────────────────
+
+(def test--registry (make-cell []))
+
+;; (register-test! name thunk) — 向当前上下文测试注册表登记一条测试。
+(defun register-test! (name thunk)
+  (cell-set! test--registry (conj (cell-get test--registry) [name thunk]))
+  name)
+
+;; (registered-tests) — 返回当前上下文已注册的 [[name thunk] ...] 列表。
+(defun registered-tests ()
+  (cell-get test--registry))
+
+;; (clear-registered-tests!) — 清空当前上下文测试注册表。
+(defun clear-registered-tests! ()
+  (cell-set! test--registry [])
+  nil)
+
+;; (deftest name body...) — 定义无参测试函数并自动登记到测试注册表，全部断言通过返回 :pass。
 (defmacro deftest (name & body)
-  `(defun ,name ()
-     ,@body
-     :pass))
+  `(do
+     (defun ,name ()
+       ,@body
+       :pass)
+     (zio/test/register-test! ',name (function ,name))))
 
 ;; (run-test name thunk) — 运行单个测试 thunk，返回结构化结果映射。
 (defun run-test (name thunk)
@@ -110,6 +135,12 @@
     (do
       (call thunk)
       {:name name :status :pass})
+    (catch TestFailure tf
+      {:name name
+       :status :fail
+       :error (slot-value tf 'message)
+       :expected (slot-value tf 'expected)
+       :actual (slot-value tf 'actual)})
     (catch :any e
       {:name name :status :fail :error e})))
 
@@ -131,3 +162,37 @@
         (if (= (get res :status) :pass)
           (recur (+ i 1) (+ passed 1) failed failures)
           (recur (+ i 1) passed (+ failed 1) (conj failures res)))))))
+
+;; (run-registered-tests &optional filter-substr) — 运行已通过 deftest 注册的测试，
+;; 可选按子串过滤测试名，返回 {:total :passed :failed :results :failures}。
+(defun run-registered-tests (&optional filter-substr)
+  (let* ((all (registered-tests))
+         (selected
+           (if (or (nil? filter-substr) (= filter-substr ""))
+             all
+             (loop ((i 0) (acc []))
+               (if (= i (count all))
+                 acc
+                 (let* ((entry (get all i))
+                        (tname (str (get entry 0))))
+                   (if (str-contains? tname filter-substr)
+                     (recur (+ i 1) (conj acc entry))
+                     (recur (+ i 1) acc))))))))
+    (loop ((i 0)
+           (passed 0)
+           (failed 0)
+           (results [])
+           (failures []))
+      (if (= i (count selected))
+        {:total (count selected)
+         :passed passed
+         :failed failed
+         :results results
+         :failures failures}
+        (let* ((entry (get selected i))
+               (tname (get entry 0))
+               (thunk (get entry 1))
+               (res (run-test tname thunk)))
+          (if (= (get res :status) :pass)
+            (recur (+ i 1) (+ passed 1) failed (conj results res) failures)
+            (recur (+ i 1) passed (+ failed 1) (conj results res) (conj failures res))))))))

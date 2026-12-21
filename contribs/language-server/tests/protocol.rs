@@ -212,3 +212,210 @@ fn retired_and_headerless_module_names_never_resolve_across_files() {
     assert!(child.wait().unwrap().success());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// ADR-011 / ADR-013 / ADR-016: structured diagnostic codes & hints,
+/// retired form checks, sealed class static validation & hover detail,
+/// deftest document symbols, and updated completion surface.
+#[test]
+fn adr_diagnostics_sealed_classes_deftest_and_completions() {
+    let root = std::env::temp_dir().join(format!("zio-lsp-adr-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zio-lsp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut w = child.stdin.take().unwrap();
+    let mut r = BufReader::new(child.stdout.take().unwrap());
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":format!("file://{}",root.display())}}),
+    );
+    recv(&mut r);
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+    );
+
+    let uri = format!("file://{}/adr.zio", root.display());
+    let text = concat!(
+        "(defclass Point () ((x :initarg :x)) (:sealed true))\n",
+        "(defclass BadSub (Point) ())\n",
+        "(defclass BadMeta () () (:sealed true) (:metaclass CustomMeta))\n",
+        "(defclass BadFlag () () (:sealed 42))\n",
+        "(deftest point-test (expect true))\n",
+        "(error! \"boom\")\n",
+        "(defpackage legacy)\n",
+        "sealed-\n",
+    );
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"zio","version":1,"text":text}}}),
+    );
+    let diag_msg = recv(&mut r);
+    let diags = diag_msg["params"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 5, "expected 5 static diagnostics, got {diags:?}");
+    for d in diags {
+        assert_eq!(d["code"], "ZIO-E004", "missing ADR-013 code in {d:?}");
+        assert!(
+            d["data"]["hint"].as_str().is_some_and(|h| !h.is_empty()),
+            "missing hint in {d:?}"
+        );
+    }
+    let messages: Vec<&str> = diags
+        .iter()
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert!(messages.iter().any(|m| m.contains("cannot subclass sealed class `Point`")));
+    assert!(messages.iter().any(|m| m.contains("custom `:metaclass`")));
+    assert!(messages.iter().any(|m| m.contains("`:sealed` option must be a boolean")));
+    assert!(messages.iter().any(|m| m.contains("retired form `error!`")));
+    assert!(messages.iter().any(|m| m.contains("retired form `defpackage`")));
+
+    // Hover on `Point` surfaces `:sealed` in detail.
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":11}}}),
+    );
+    let hover = recv(&mut r);
+    let hover_text = hover["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        hover_text.contains(":sealed"),
+        "expected :sealed in hover, got: {hover_text}"
+    );
+
+    // `deftest` appears in documentSymbol.
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":uri}}}),
+    );
+    let symbols = recv(&mut r);
+    let names: Vec<&str> = symbols["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert!(names.contains(&"point-test"), "expected deftest in symbols: {names:?}");
+
+    // Completion returns `sealed-class?` for `sealed-`.
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":uri},"position":{"line":7,"character":7}}}),
+    );
+    let comp = recv(&mut r);
+    let labels: Vec<&str> = comp["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"sealed-class?"),
+        "expected sealed-class? in completion: {labels:?}"
+    );
+
+    // Parse error carries ADR-013 code + hint.
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"(def x [1 2)"}]}}),
+    );
+    let parse_diag = recv(&mut r);
+    let p0 = &parse_diag["params"]["diagnostics"][0];
+    assert_eq!(p0["code"], "ZIO-E004");
+    assert!(p0["data"]["hint"].as_str().is_some());
+
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}),
+    );
+    recv(&mut r);
+    send(&mut w, json!({"jsonrpc":"2.0","method":"exit"}));
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Cross-file ADR-011 D5 sealed class inheritance check and LSP codeAction
+/// quick-fixes for retired forms.
+#[test]
+fn cross_file_sealed_subclass_and_code_actions() {
+    let root = std::env::temp_dir().join(format!("zio-lsp-cross-sealed-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    std::fs::write(
+        root.join("geom.zio"),
+        "(module geom (export [Point OpenShape]))\n(defclass Point () ((x :initarg :x)) (:sealed true))\n(defclass OpenShape () ())\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zio-lsp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut w = child.stdin.take().unwrap();
+    let mut r = BufReader::new(child.stdout.take().unwrap());
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":format!("file://{}",root.display())}}),
+    );
+    let init = recv(&mut r);
+    assert_eq!(init["result"]["capabilities"]["codeActionProvider"], true);
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+    );
+
+    let uri = format!("file://{}/app.zio", root.display());
+    let text = concat!(
+        "(require [geom :as g :refer [Point OpenShape]])\n",
+        "(defclass Sub1 (Point) ())\n",
+        "(defclass Sub2 (g/Point) ())\n",
+        "(defclass OkSub (OpenShape) ())\n",
+        "(error! \"boom\")\n",
+    );
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"zio","version":1,"text":text}}}),
+    );
+    let diag_msg = recv(&mut r);
+    let diags = diag_msg["params"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 3, "expected 2 cross-file sealed + 1 retired form, got {diags:?}");
+    let msgs: Vec<&str> = diags.iter().filter_map(|d| d["message"].as_str()).collect();
+    assert!(msgs.iter().any(|m| m.contains("cannot subclass sealed class `Point`")));
+    assert!(msgs.iter().any(|m| m.contains("cannot subclass sealed class `g/Point`")));
+    assert!(msgs.iter().any(|m| m.contains("retired form `error!`")));
+
+    // Request codeAction on line 4 (`(error! "boom")`).
+    send(
+        &mut w,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 4, "character": 1},
+                    "end": {"line": 4, "character": 7}
+                },
+                "context": {"diagnostics": []}
+            }
+        }),
+    );
+    let actions = recv(&mut r);
+    let arr = actions["result"].as_array().unwrap();
+    assert_eq!(arr.len(), 1, "expected 1 quickfix action, got {arr:?}");
+    assert_eq!(arr[0]["kind"], "quickfix");
+    assert_eq!(arr[0]["edit"]["changes"][&uri][0]["newText"], "error");
+
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}),
+    );
+    recv(&mut r);
+    send(&mut w, json!({"jsonrpc":"2.0","method":"exit"}));
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(root).unwrap();
+}

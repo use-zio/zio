@@ -55,57 +55,6 @@ fn finish_protected(
     Ok(result)
 }
 
-// ── signal-condition! / error! ─────────────────────────────────────
-
-/// `(signal-condition! <name> <payload>...)` — raise a condition
-/// (contract §2). The condition name is a symbol; remaining args are the
-/// payload values.
-#[allow(dead_code)]
-pub fn do_signal_condition(
-    args: &[Sexp],
-    env: &Gc<Env>,
-    _tail: bool,
-    engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    signal(args, env, engine)
-}
-
-/// `(error! <name> <payload>...)` — raise a condition marked as an error.
-/// In this slice both forms behave identically: the signal path, handler
-/// dispatch, and the uncaught report are the same.
-#[allow(dead_code)]
-pub fn do_error_bang(
-    args: &[Sexp],
-    env: &Gc<Env>,
-    _tail: bool,
-    engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    signal(args, env, engine)
-}
-
-fn signal(args: &[Sexp], env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<TailResult, EvalError> {
-    if args.is_empty() {
-        return Err(EvalError::invalid_form(
-            "condition name required: (signal-condition! <name> <payload>...)",
-        ));
-    }
-    let name_val = engine.eval_expr(&args[0], env, false)?.into_value();
-    let name = match &name_val {
-        Value::Symbol(s) => s.clone(),
-        other => {
-            return Err(EvalError::type_error("symbol", other.value_type()));
-        }
-    };
-    let mut payload = Vector::new();
-    for arg in &args[1..] {
-        payload.push_back(engine.eval_expr(arg, env, false)?.into_value());
-    }
-    engine.signal_condition(Condition::new(name, payload, args[0].span()))?;
-    // Unreachable on a condition-capable engine: recovery transfers
-    // control via Err, declines end in the uncaught error above.
-    Ok(TailResult::Value(Value::Nil))
-}
-
 /// ADR-087 决定 2 / R-ERR-09: the legacy `Value::Condition` face under
 /// the unified error projection. A signalled legacy condition (the
 /// condition contract §2 shape `signal-condition!` / `error!` / the

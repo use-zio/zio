@@ -1630,32 +1630,35 @@
 ;; (nil = the standard metaclass) and is resolved to the class object
 ;; where the class identity lives — the same parse shape as the AST and
 ;; instruction faces (zos_forms::parse_class_options).
-(defun zi-e-class-metaclass (s args from)
-  (loop ((i from) (found nil))
+(defun zi-e-class-options (s args from)
+  (loop ((i from) (found-mc nil) (found-sealed nil))
     (if (< i (count args))
       (let ((option (get args i)))
         (if (= (get option :kind) :list)
-          ;; `head` reads `items`: the binding order is lexical, so
-          ;; this must be a sequential let — a parallel let would
-          ;; read `items` before it is bound.
           (let* ((items (get option :children))
                  (head (get items 0)))
-            (if (and (= (get head :kind) :keyword) (= (get head :value) "metaclass"))
-              (if (nil? found)
-                ;; The option must NAME a class: an empty
-                ;; `(:metaclass)` is the same typed refusal the AST
-                ;; face gives (zos_forms::parse_class_options), not an
-                ;; index-out-of-range on the option's children.
-                (if (< (count items) 2)
-                  (zi-e-fail s :invalid-form "(:metaclass MC) names a class")
-                  (let ((mc (get items 1)))
-                    (if (= (get mc :kind) :symbol)
-                      (recur (+ i 1) (get mc :value))
-                      (zi-e-fail s :invalid-form "(:metaclass MC) names a class"))))
-                (zi-e-fail s :invalid-form ":metaclass given twice in one defclass"))
-              (zi-e-fail s :invalid-form "unknown class option")))
+            (cond
+              ((and (= (get head :kind) :keyword) (= (get head :value) "metaclass"))
+                (if (nil? found-mc)
+                  (if (< (count items) 2)
+                    (zi-e-fail s :invalid-form "(:metaclass MC) names a class")
+                    (let ((mc (get items 1)))
+                      (if (= (get mc :kind) :symbol)
+                        (recur (+ i 1) (get mc :value) found-sealed)
+                        (zi-e-fail s :invalid-form "(:metaclass MC) names a class"))))
+                  (zi-e-fail s :invalid-form ":metaclass given twice in one defclass")))
+              ((and (= (get head :kind) :keyword) (= (get head :value) "sealed"))
+                (if (nil? found-sealed)
+                  (if (= (count items) 2)
+                    (let ((flag (get items 1)))
+                      (if (= (get flag :kind) :boolean)
+                        (recur (+ i 1) found-mc (= (get flag :value) "true"))
+                        (zi-e-fail s :invalid-form "(:sealed bool) requires true or false")))
+                    (zi-e-fail s :invalid-form "(:sealed bool) requires true or false"))
+                  (zi-e-fail s :invalid-form ":sealed given twice in one defclass")))
+              (else (zi-e-fail s :invalid-form "unknown class option"))))
           (zi-e-fail s :invalid-form "class option must be a (keyword value…) form")))
-      found)))
+      [found-mc (if (nil? found-sealed) false found-sealed)])))
 
 (defun zi-e-zos (s op args)
   (let ((env (get s :env)))
@@ -1674,23 +1677,25 @@
                     (vector-conj xs (get n :value)) xs)) [] (get super :children)))
                 (else [])))
               (slots (get args slots-index))
-              (metaclass (zi-e-class-metaclass s args (+ slots-index 1))))
+              (opts (zi-e-class-options s args (+ slots-index 1)))
+              (metaclass (get opts 0))
+              (sealed (get opts 1)))
           ;; ADR-053: an empty slot list IS nil.
           (if (or (zi-e-sequential slots) (nil? slots)) true
             (zi-e-type s "list or vector" (str "slots: " (zi-e-kind slots))))
-          ;; ADR-089: the class face takes the doc SPAN first and the
-          ;; metaclass NAME last — the same order the AST face's
-          ;; define_class call uses (doc, metaclass). With no
-          ;; `(:metaclass MC)` option the old six-argument signature
-          ;; stands, so an ordinary defclass never sends a nil
-          ;; metaclass slot.
-          (if (nil? metaclass)
-            (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
-              (reduce (fn (out n) (vector-conj out (zi-e-slot s n))) [] (get slots :children))
-              (zi-e-form-span s)))
-            (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
-              (reduce (fn (out n) (vector-conj out (zi-e-slot s n))) [] (get slots :children))
-              (zi-e-form-span s) metaclass)))))
+          (cond
+            (sealed
+              (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
+                (reduce (fn (out n) (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+                (zi-e-form-span s) metaclass true)))
+            ((nil? metaclass)
+              (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
+                (reduce (fn (out n) (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+                (zi-e-form-span s))))
+            (else
+              (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
+                (reduce (fn (out n) (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+                (zi-e-form-span s) metaclass))))))
       ((= op "%defgeneric")
         (zi-e-min s 2 (count args))
         (if (= (get (get args 0) :kind) :symbol) true
@@ -1734,30 +1739,6 @@
               (if qualified (interpreter/scalar :keyword (get q :value)) :primary)
               (get parsed 1) (get parsed 0) stored (zi-e-form-span s))
             (zi-e-value s nil))))
-      ((= op "defpackage")
-        ;; Keyword-option surface (WP-07 slice 2, ADR-024 细则 2):
-        ;; (defpackage :name :use [...] :export [...])
-        (zi-e-check s (> (count args) 0) "defpackage requires a name")
-        (let ((name (get args 0)))
-          (if (or (= (get name :kind) :keyword) (= (get name :kind) :symbol)) true
-            (zi-e-type s "keyword or symbol" (zi-e-kind name)))
-          (let ((parsed
-            (loop ((i 1) (uses []) (exports []))
-              (if (= i (count args)) [uses exports]
-                (let* ((label-node (get args i))
-                      (raw (get label-node :value))
-                      (label (if (= raw ":use") "use" (if (= raw ":export") "export" raw)))
-                      (names-node (get args (+ i 1)))
-                      (names (reduce (fn (out n)
-                                (if (or (= (get n :kind) :keyword) (= (get n :kind) :symbol))
-                                  (vector-conj out (get n :value)) out))
-                              [] (get names-node :children))))
-                  (zi-e-check s (or (= label "use") (= label "export"))
-                    (str "defpackage: unexpected option " raw ", expected :use or :export"))
-                  (recur (+ i 2)
-                    (if (= label "use") names uses)
-                    (if (= label "export") names exports)))))))
-          (zi-e-value s (interpreter/zos :package env (get name :value) (get parsed 0) (get parsed 1))))))
       (else (zi-e-fail s :invalid-form "invalid ZOS dispatch")))))
 (defun zi-e-synthetic-list (children)
   {:kind :list :value nil :children children :span nil
@@ -2021,13 +2002,13 @@
       (zi-e-check s (> (count args) 3) "update-class requires name, supers, slots and migrations")
       (zi-e-many s [(get args 3)] {:op :update-class :args args}))
     ((or (= op "%defclass") (= op "%defgeneric") (= op "%defmethod")
-         (= op "defpackage")) (zi-e-zos s op args))
+         ) (zi-e-zos s op args))
     ((or (= op "call-cc") (= op "dynamic-wind"))
       (zi-e-fail s :invalid-form
         (str op " requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only")))
-    ((or (= op "handle") (= op "perform"))
+    ((or (= op "%handle") (= op "handle") (= op "perform"))
       (zi-e-fail s :invalid-form
-        (str op " requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only")))
+        (str (if (= op "%handle") "handle" op) " requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only")))
     (else (zi-e-condition-special s op args))))
 ;; ADR-087 D1: the strict head namespace. ADR-096 S6 retires the keyword
 ;; call head — `get` is the main face.
