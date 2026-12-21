@@ -733,7 +733,7 @@ jobs:
           });
 
           // pacman and Guix wrap the x86_64 glibc archive only. makepkg rejects
-          # a pkgver with `-`, so only pkgver takes the rewritten form; the
+          // a pkgver with `-`, so only pkgver takes the rewritten form; the
           // archive URL and directory keep the tag version.
           render('contribs/packaging/pacman/PKGBUILD.in', 'dist/PKGBUILD', {
             PKGVER: version.replaceAll('-', '.'),

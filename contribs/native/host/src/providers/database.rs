@@ -718,6 +718,7 @@ fn postgres_safe_identity(conninfo: &str) -> String {
                 .first()
                 .map(|host| match host {
                     postgres::config::Host::Tcp(host) => host.clone(),
+                    #[cfg(unix)]
                     postgres::config::Host::Unix(path) => path.display().to_string(),
                 })
                 .unwrap_or_else(|| "?".to_string());

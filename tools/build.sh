@@ -171,16 +171,48 @@ if [ "$COMPONENT" = "lsp" ]; then
   echo "==> $dest"
 elif [ "$COMPONENT" = "c-embed" ]; then
   src="$BIN/$STATICLIB"
+  if [ ! -f "$src" ]; then
+    die "missing library $src"
+  fi
+  artifact="$src"
+  case "${TARGET:-}" in
+    *-musl)
+      # Rust staticlibs for *-unknown-linux-musl omit Rust's musl-compiled
+      # libunwind.a, so musl-gcc falls back to host glibc's libgcc_eh.a
+      # (which references glibc-only `_dl_find_object` on GCC 13+). Merge
+      # Rust's self-contained musl libunwind.a into the static archive so
+      # any musl C host links cleanly with plain `musl-gcc`.
+      target_libdir="$(rustc --print target-libdir --target "$TARGET")"
+      musl_unwind="$target_libdir/self-contained/libunwind.a"
+      if [ ! -f "$musl_unwind" ]; then
+        die "missing musl self-contained unwind archive $musl_unwind"
+      fi
+      tmp_merge="$(mktemp -d)"
+      trap 'rm -rf "$tmp_merge"' EXIT
+      merged="$tmp_merge/$STATICLIB"
+      ar -M <<EOF
+CREATE $merged
+ADDLIB $src
+ADDLIB $musl_unwind
+SAVE
+END
+EOF
+      ranlib "$merged"
+      if [ -n "$OUTPUT" ]; then
+        artifact="$merged"
+      else
+        mv "$merged" "$src"
+        artifact="$src"
+      fi
+      ;;
+  esac
   if [ -n "$OUTPUT" ]; then
-    if [ ! -f "$src" ]; then
-      die "missing library $src"
-    fi
     dest="$(resolve_output "$STATICLIB")"
     mkdir -p "$(dirname "$dest")"
-    install -m 0644 "$src" "$dest"
+    install -m 0644 "$artifact" "$dest"
     echo "==> $dest"
   else
-    echo "==> $src"
+    echo "==> $artifact"
   fi
 else
   # cargo names the artifact after the bin target, not the package: the

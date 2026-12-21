@@ -14,7 +14,7 @@ name = "zio_embed"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
-zio-core = { workspace = true }
+zio-core = { workspace = true, features = ["json"] }
 libc = "0.2"
 num-bigint = "0.4"
 parking_lot = "0.12"
