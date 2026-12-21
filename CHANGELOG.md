@@ -3,6 +3,10 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-alpha.6 — 2026-12-21（修复 `nfpm.yaml` `changelog` 字段导致 `.deb`/`.rpm` 打包失败）
+
+- **Linux `.deb`/`.rpm` 打包**：移除 `contribs/packaging/nfpm.yaml` 中误填为 HTTP URL 的 `changelog` 字段（`nfpm` 将该字段视为本地 YAML 文件路径并执行 `stat`），已在本地使用 `nfpm` v2.41.2 实测产出 `zio_0.1.0~alpha.6_amd64.deb` 与 `zio-0.1.0~alpha.6-1.x86_64.rpm`。
+
 ## 0.1.0-alpha.5 — 2026-12-21（`.deb`/`.rpm` 打包模板渲染修复）
 
 - **Linux `.deb`/`.rpm` 打包**：`.github/workflows/release.yml` 在调用 `nfpm package` 前将 `contribs/packaging/nfpm.yaml` 中的 `${ZIO_NFPM_*}` 占位符显式渲染到临时配置文件并校验无未展开占位符，修复 `nfpm` v2.41.2 未自动展开 `contents[].src` 环境变量导致 `glob failed` 的问题。
