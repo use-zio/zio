@@ -664,10 +664,11 @@ jobs:
             archive="${spec%:*}"
             arch="${spec#*:}"
             tar -xzf "dist/$archive.tar.gz" -C "$stage"
-            export ZIO_NFPM_ARCH="$arch" ZIO_NFPM_STAGE="$stage/$archive"
+            export ZIO_NFPM_ARCH="$arch" ZIO_NFPM_STAGE="$stage/$archive" ZIO_NFPM_CONFIG="$stage/nfpm-$arch.yaml"
             : "${ZIO_NFPM_ARCH:?nfpm arch is unset}" "${ZIO_NFPM_STAGE:?nfpm stage is unset}"
-            nfpm package --config contribs/packaging/nfpm.yaml --packager deb --target dist/
-            nfpm package --config contribs/packaging/nfpm.yaml --packager rpm --target dist/
+            python3 -c 'import os, pathlib, re; t = pathlib.Path("contribs/packaging/nfpm.yaml").read_text(); out = re.sub(r"\$\{(ZIO_NFPM_[A-Z_]+)\}", lambda m: os.environ[m.group(1)], t); assert "${ZIO_NFPM_" not in out; pathlib.Path(os.environ["ZIO_NFPM_CONFIG"]).write_text(out)'
+            nfpm package --config "$ZIO_NFPM_CONFIG" --packager deb --target dist/
+            nfpm package --config "$ZIO_NFPM_CONFIG" --packager rpm --target dist/
           done
 
       - name: Build official package packs from native release artifacts
