@@ -40,7 +40,7 @@ PYPROJECT="contribs/python/zio-lang/pyproject.toml"
 # The internal crates that carry a version requirement next to their
 # path: a member published to crates.io cannot depend on a path
 # dependency without one.
-DEP_CRATES="zio-core zio-host zio-js zio-py zio-proc"
+DEP_CRATES="zio-core zio-zioge zio-host zio-js zio-py zio-proc"
 
 die() { printf 'bump-version: %s\n' "$1" >&2; exit "${2:-1}"; }
 
@@ -299,7 +299,7 @@ bump_mode() {
       s/(version[ \t]*=[ \t]*")[^"]*(")/$1$ENV{NEW_VERSION}$2/;
     }
     elsif ($section eq "workspace.dependencies"
-           && /^[ \t]*(zio-core|zio-host|zio-js|zio-py|zio-proc)[ \t]*=/) {
+           && /^[ \t]*(zio-core|zio-zioge|zio-host|zio-js|zio-py|zio-proc)[ \t]*=/) {
       s/(version[ \t]*=[ \t]*")[^"]*(")/$1$ENV{NEW_VERSION}$2/;
     }
   ' "$CARGO_TOML" > "$tmp"

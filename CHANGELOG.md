@@ -3,12 +3,19 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
-## Unreleased（v0.1.0 预发布收敛｜开发基线仍保持 0.0.1）
+## 0.1.0-alpha.1 — 2026-12-21（首个 v0.1.0 预发布版本）
 
-- **核心语义收敛与 `%` 内部原语清减（Cut 29–38）**：`special_form_handler` 收敛并锁定为 19 个保留头（18 规范核心原语 + `handle`）；`%` 内部原语由 25 精简至 17（退役 `%quasiquote`、`%unquote`、`%unquote-splicing`、`%mv-list`、`%nth-value`、`%call-next-method`、`%defparameter`、`%mv-bind`）；`sort` 与 `str-split`/`str-trim`/`str-replace` 迁入纯 Zio 字节码，`zio-core --no-default-features` 实现零 `serde_json` 依赖；补齐 `call-cc`/`dynamic-wind`/`%with-extent`/`%default-lt` 文档字符串，并修复 `prelude_scope_contract` 在 `(prelude :none)` 下对已宏化 `defun` 的断言。
-- **编译器、VM 热路径与 ABI/格式冻结（Cut 34–35、39–40）**：单值上下文省略冗余 `MvSeal` 并补充轻量常量折叠；向量 `map`/`reduce` 改用 O(1) 下标访问；ZOS 增加零分配直接分派快路径；VM 新增零克隆自尾调用快路径与同模块 `GlobalSlot` 缓存（`tail_loop_unit` -21.55%、`plain_loop_baseline` -23.69%）；冻结 `ZBW1` v1 字节码线格式（增加未知头标志位 fail-closed 校验）、`.zioge` v1 容器版本与 semver 兼容门禁、以及 ADR-094 `include/zio.h` 基线守卫。
-- **官方 Prelude、电池库分层与 FFI 范例（Cut 41–44）**：`toolchain/pkg/` 与 `toolchain/plugins/` 物理迁出 `libs/` 并以合同强制四层单向依赖（`Prelude → libs/zio/* → libs/std/* → libs/{numa,rill,interop}`）；Prelude（`core.zio`）补齐 15 个高频组合子/集合/Map API（`complement`、`comp`、`juxt`、`mapv`、`keep`、`remove`、`take-while`、`drop-while`、`distinct`、`partition-by`、`sort-by`、`select-keys`、`merge-with`、`zipmap`、`map-vals`）并重建标准库字节码；新增 `libs/README.md` 明确 `v0.1.0` 稳定面（`zio/io`、`zio/proc`、`zio/http`、`zio/json`、`zio/archive`、`std/persistent`、`std/pipeline`）与实验面；新增 Layer 3 FFI 架构说明与可运行参考示例 `examples/interop/rust-toml/` 及 `examples/interop/py-pandas/`。
-- **升级与兼容提示（`0.0.1 → 0.1.0`）**：`ZBW1` 字节码与 `.zioge` 容器已启用严格版本与头标志位门禁；从 `0.0.1` 升级至 `0.1.0` 时，既有 `.zioge` / `.zioc` 制品不向后兼容，需从源码重新编译构建。
+- **版本跃迁与兼容说明（`0.0.1 → 0.1.0-alpha.1`）**：由开发基线 `0.0.1` 升级至首个 `v0.1.0` 预发布版本 `0.1.0-alpha.1`。因次版本号由 `0.0` 升至 `0.1`（`runtime_compatible` 要求同 `major.minor`）且标准库 prelude 与 `ZBW1` 制品已收敛更新，既有 `0.0.1` 产出的 `.zioge` / `.zioc` 制品不向后兼容，需使用 `0.1.0-alpha.1` 工具链从源码重新构建。
+- **A1–A5 语言设计收敛与规范化**：
+  - **VM 唯一权威面（A1）**：退役三面对账矩阵（`conformance_three_face_contract`、`FACE_GAPS`、`face_probe`、`evaluator.zio`、`meta_*_contract`），确立字节码 VM 为唯一权威语义面，Rust Stage-0 AST 仅保留最小冷启动子集，并在 Stage-0 引导期预展开控制宏。
+  - **词法、数值与 Round-trip（A2）**：有限浮点 Display 保持类型（`1.0`、`-0.0`、`#c(3.0 0.0)`），字符串控制字符严格 round-trip；`reader.rs` 与 `reader.zio` 统一支持 `\0`/`\xNN`/`\u{...}` 并拒绝未知转义、溢出浮点字面量与空关键字 `:`。
+  - **规范语法、相等性分层与 `handle` 宏化（A3）**：`defmacro` 统一为圆括号形参 + `&rest`；核心 prelude 仅保留 `eq?`/`=`/`==`，CL/Scheme 相等谓词分别迁入 `(shape cl)`（`libs/zio/shape/cl.zio`）与 `(shape scheme)`（`libs/zio/shape/scheme.zio`）；`handle` 重写为卫生 `defsyntax` 宏并移除 `%handle`；直接 `%` 包装宏全链路保留子表达式 span 与 `()`。
+  - **ZOS 与会话隔离（A4）**：CLOS 自左向右多派发、`update-class` 级联子类 CPL 重算与缓存失效、拒绝畸形 `defmethod` 特化子、子类 `:arg` 覆盖父类别名、per-session `LayerRegistry`。
+  - **脚本预算、`typecheck` 与诊断工具链（A5）**：普通脚本默认仅设递归深度上限（`100000`），`--step-limit` 与 `--timeout-ms` 可独立启用且不强制进入 bounded NDJSON 模式；`typecheck` 普通脚本默认 `:off`，`zio check`/`zio test`/REPL 默认 `:warn` 且不污染 stdout；CLI/MCP 主线程与会话线程配置 64 MiB 栈。
+- **工程质量与预发布修复**：修复 32-bit `wasm32-wasip1` `ZStr`/`Arc<ListPair>` 静态断言与 `wasm.rs` `ZStr` 转换、为 `zio-wasi` 启用 `json` feature 修复 WASI bundle 解码、消除 `disk_queue_contract` 双车道并发竞态、清零全仓 `cargo fmt` 与 clippy 警告、同步 39 处 `.org` 可执行示例块、落地 Issue #93 Phase 1 随仓 Skill 与预发布 CI/打包模板（`.github/workflows/release.yml`、pacman `PKGBUILD.in`、`nfpm.yaml`）。
+- **核心语义收敛与 `%` 内部原语清减（Cut 29–38）**：`special_form_handler` 收敛并锁定为 18 个规范核心特殊形式；`%` 内部原语精简清减；`sort` 与 `str-split`/`str-trim`/`str-replace` 迁入纯 Zio 字节码，`zio-core --no-default-features` 实现零 `serde_json` 依赖。
+- **编译器、VM 热路径与 ABI/格式冻结（Cut 34–35、39–40）**：单值上下文省略冗余 `MvSeal` 并补充轻量常量折叠；向量 `map`/`reduce` 改用 O(1) 下标访问；ZOS 增加零分配直接分派快路径；VM 新增零克隆自尾调用快路径与同模块 `GlobalSlot` 缓存；冻结 `ZBW1` v1 字节码线格式、`.zioge` v1 容器版本与 semver 兼容门禁、以及 ADR-094 `include/zio.h` 基线守卫。
+- **官方 Prelude、电池库分层与 FFI 范例（Cut 41–44）**：`toolchain/pkg/` 与 `toolchain/plugins/` 物理迁出 `libs/` 并以合同强制四层单向依赖；Prelude（`core.zio`）补齐 15 个高频组合子/集合/Map API 并重建规范标准库字节码；新增 `libs/README.md` 与 Layer 3 FFI 范例 `examples/interop/{rust-toml,py-pandas}/`。
 
 ## 0.0.1 — 2026-12-09
 
