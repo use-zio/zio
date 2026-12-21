@@ -928,6 +928,7 @@ impl Builder<'_> {
             // slot may hold an instance of this very class.
             shared: std::cell::RefCell::new(std::collections::HashMap::new()),
             metaclass: Default::default(),
+            sealed: node.payload["sealed"].as_bool().unwrap_or(false),
             cpl: node.payload["cpl"]
                 .as_array()
                 .map(|items| {
@@ -1067,7 +1068,7 @@ impl Builder<'_> {
         if let Some(slots) = node.payload["slots"].as_object() {
             for (name, encoded) in slots {
                 let value = self.payload_value(encoded, &format!("{path}.{name}"))?;
-                instance.slots.borrow_mut().insert(name.clone(), value);
+                instance.set_slot_raw(name, value);
             }
         }
         Ok(())

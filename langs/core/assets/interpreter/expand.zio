@@ -22,6 +22,11 @@
       ((nil? data) (zi--expand-node :nil nil [] origin))
       ((list? data)
         (zi--expand-node :list nil (zi--expand-data-items data by call-span) origin))
+      ((= kind :list)
+        (let ((parts (list-parts data)))
+          (zi--expand-node :dotted nil
+            (zi--expand-data-items (vector-conj (get parts 0) (get parts 1)) by call-span)
+            origin)))
       ((vector? data)
         (zi--expand-node :vector nil (zi--expand-data-items data by call-span) origin))
       ((map? data)

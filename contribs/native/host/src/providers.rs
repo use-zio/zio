@@ -79,6 +79,7 @@ impl SecretHandle {
             slots: Vec::new(),
             cpl: vec![class_name],
             metaclass: Default::default(),
+            sealed: false,
 
             doc: Default::default(),
         });
@@ -194,6 +195,7 @@ impl PublicKeyHandle {
             slots: Vec::new(),
             cpl: vec![class_name],
             metaclass: Default::default(),
+            sealed: false,
 
             doc: Default::default(),
         });

@@ -177,6 +177,7 @@ fn class_shared_instance_cycle_is_collected_when_unrooted() {
             shared: std::cell::RefCell::new(std::collections::HashMap::new()),
             version: None,
             metaclass: Default::default(),
+            sealed: false,
         });
         let instance = zio_core::value::ZosInstance::new(class.clone());
         // Class → Instance → Class, with the return edge ONLY in the
@@ -221,6 +222,7 @@ fn an_instance_self_cycle_is_collected_when_unrooted() {
             shared: std::cell::RefCell::new(std::collections::HashMap::new()),
             version: None,
             metaclass: Default::default(),
+            sealed: false,
         });
         let instance = Value::object(Box::new(zio_core::value::ZosInstance::new(class)));
         let Value::Object(cell) = &instance else {

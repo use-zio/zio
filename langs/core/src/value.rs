@@ -286,6 +286,12 @@ pub struct Macro {
 pub struct ZosInstance {
     pub header: crate::zos::object::ObjectHeader,
     pub slots: std::cell::RefCell<std::collections::HashMap<String, Value>>,
+    /// ADR-011 D5: dense fixed-offset storage for closed-layout sealed
+    /// classes (`class.is_layout_closed()`). When `Some`, instance-scoped
+    /// slots live directly in this `Vec<Option<Value>>` indexed by
+    /// `Class::fixed_slot_index`, avoiding `HashMap` allocation and
+    /// `InstanceView` materialization on reads/writes.
+    pub dense_slots: std::cell::RefCell<Option<Vec<Option<Value>>>>,
     /// ADR-068: the upgraded view of this instance. `None` until the
     /// first touch after its class was committed to a new revision; the
     /// upgrade is computed once and cached here.
@@ -294,6 +300,7 @@ pub struct ZosInstance {
 
 impl ZosInstance {
     pub fn new(class: crate::zos::object::ClassRef) -> Self {
+        let dense_slots = class.fixed_slot_count().map(|count| vec![None; count]);
         let header = crate::zos::object::ObjectHeader {
             class,
             flags: crate::zos::object::ObjectFlags::NONE,
@@ -306,8 +313,61 @@ impl ZosInstance {
         ZosInstance {
             header,
             slots: std::cell::RefCell::new(std::collections::HashMap::new()),
+            dense_slots: std::cell::RefCell::new(dense_slots),
             migrated: std::cell::RefCell::new(None),
         }
+    }
+
+    /// Whether this instance uses dense fixed-offset slot storage (ADR-011 D5).
+    pub fn is_dense(&self) -> bool {
+        self.dense_slots.borrow().is_some()
+    }
+
+    /// Write a raw slot value directly into dense storage when available,
+    /// falling back to the `HashMap` for open classes or metadata keys.
+    pub fn set_slot_raw(&self, name: &str, value: Value) {
+        if let Some(idx) = self.header.class.fixed_slot_index(name) {
+            if let Some(dense) = self.dense_slots.borrow_mut().as_mut() {
+                if idx < dense.len() {
+                    dense[idx] = Some(value);
+                    return;
+                }
+            }
+        }
+        self.slots.borrow_mut().insert(name.to_string(), value);
+    }
+
+    /// Read a raw slot value from dense storage when available, falling back
+    /// to the `HashMap`.
+    pub fn get_slot_raw(&self, name: &str) -> Option<Value> {
+        if let Some(idx) = self.header.class.fixed_slot_index(name) {
+            if let Some(dense) = self.dense_slots.borrow().as_ref() {
+                return dense.get(idx).and_then(|v| v.clone());
+            }
+        }
+        self.slots.borrow().get(name).cloned()
+    }
+
+    /// Materialize a `HashMap<String, Value>` view of all currently bound slots
+    /// (used for image serialization and legacy view fallback).
+    pub fn to_slot_map(&self) -> std::collections::HashMap<String, Value> {
+        if let Some(dense) = self.dense_slots.borrow().as_ref() {
+            let mut map = self.slots.borrow().clone();
+            for (slot_def, maybe_val) in self
+                .header
+                .class
+                .slots
+                .iter()
+                .filter(|s| s.scope == crate::zos::object::SlotScope::Instance)
+                .zip(dense.iter())
+            {
+                if let Some(val) = maybe_val {
+                    map.insert(slot_def.name.clone(), val.clone());
+                }
+            }
+            return map;
+        }
+        self.slots.borrow().clone()
     }
 }
 
@@ -336,11 +396,19 @@ impl crate::zos::object::ZosObject for ZosInstance {
         Box::new(ZosInstance {
             header: self.header.clone(),
             slots: std::cell::RefCell::new(self.slots.borrow().clone()),
+            dense_slots: std::cell::RefCell::new(self.dense_slots.borrow().clone()),
             migrated: std::cell::RefCell::new(self.migrated.borrow().clone()),
         })
     }
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.slots.borrow().trace(visit);
+        if let Some(dense) = self.dense_slots.borrow().as_ref() {
+            for slot in dense {
+                if let Some(val) = slot {
+                    val.trace(visit);
+                }
+            }
+        }
         if let Some(view) = &*self.migrated.borrow() {
             view.trace(visit);
         }
@@ -1863,6 +1931,7 @@ mod tests {
             shared: Default::default(),
             doc: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
         });
         let a = Value::Object(Gc::new(ObjectCell::new(Box::new(ZosInstance::new(
             class.clone(),

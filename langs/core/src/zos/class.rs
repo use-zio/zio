@@ -86,6 +86,7 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
     let top = Gc::new(Class {
         shared: Default::default(),
         metaclass: Default::default(),
+        sealed: false,
         version: None,
         doc: Default::default(),
         name: "TObject".into(),
@@ -119,6 +120,7 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
         let c = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             doc: Default::default(),
             name: name.to_string(),
@@ -176,6 +178,7 @@ pub fn builtin_class_ref(name: &str) -> ClassRef {
     let tobject = Gc::new(Class {
         shared: Default::default(),
         metaclass: Default::default(),
+        sealed: false,
         version: None,
         doc: Default::default(),
         name: "TObject".into(),
@@ -189,6 +192,7 @@ pub fn builtin_class_ref(name: &str) -> ClassRef {
     Gc::new(Class {
         shared: Default::default(),
         metaclass: Default::default(),
+        sealed: false,
         version: None,
         doc: Default::default(),
         name: name.to_string(),
@@ -373,6 +377,7 @@ pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
     let standard = Gc::new(Class {
         shared: Default::default(),
         metaclass: Default::default(),
+        sealed: false,
         version: None,
         doc: Default::default(),
         name: "StandardClass".into(),
@@ -665,6 +670,7 @@ pub fn install_effect_roots(env: &Gc<crate::env::Env>) {
         let class = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: Some(ClassVersion {
                 identity: identity.clone(),
                 number: 1,
@@ -1211,7 +1217,9 @@ pub fn readonly_slot_error(slot: &str, class: &str) -> EvalError {
 /// 5. 被拒 → Tier1 载体未达（无槽级授权策略）
 #[inline]
 pub fn is_up_to_date(instance: &crate::value::ZosInstance) -> bool {
-    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
+    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT)
+        || instance.header.class.is_layout_closed()
+    {
         return true;
     }
     let Some(version) = instance.header.class.version.as_ref() else {
@@ -1231,6 +1239,45 @@ pub fn read_instance_slot(
     instance: &crate::value::ZosInstance,
     slot_name: &str,
 ) -> Result<Value, EvalError> {
+    // ADR-011 D5 closed-layout fast path: sealed root classes never migrate and
+    // store instance-scoped slots in a dense fixed-offset Vec.
+    if instance.header.class.is_layout_closed() {
+        let mut dense_idx = 0usize;
+        for slot_def in &instance.header.class.slots {
+            if slot_def.name == slot_name {
+                return match slot_def.scope {
+                    SlotScope::Instance => {
+                        let val = instance
+                            .dense_slots
+                            .borrow()
+                            .as_ref()
+                            .and_then(|v| v.get(dense_idx).and_then(|s| s.clone()));
+                        match val {
+                            Some(v) => Ok(v),
+                            None => Err(EvalError::uninitialized_binding(
+                                slot_name,
+                                slot_def.definition_site,
+                            )),
+                        }
+                    }
+                    SlotScope::Class => {
+                        let storage = committed_class(&instance.header.class);
+                        match storage.shared.borrow().get(slot_name).cloned() {
+                            Some(v) => Ok(v),
+                            None => Err(EvalError::uninitialized_binding(
+                                slot_name,
+                                slot_def.definition_site,
+                            )),
+                        }
+                    }
+                };
+            }
+            if slot_def.scope == SlotScope::Instance {
+                dense_idx += 1;
+            }
+        }
+        return Err(EvalError::custom(format!("slot not found: {slot_name}")));
+    }
     // Fast path: unmigrated instance reading a direct `:scope :instance` slot
     // on its own class — zero Vec<ClassRef> allocation and zero SlotDefinition clone.
     if instance.migrated.borrow().is_none() {
@@ -1283,6 +1330,50 @@ pub fn write_instance_slot(
     value: Value,
     engine: &dyn EvalEngine,
 ) -> Result<(), EvalError> {
+    // ADR-011 D5 closed-layout fast path: sealed root classes cannot migrate,
+    // so writes update dense_slots in place without allocating an InstanceView.
+    if instance.header.class.is_layout_closed() {
+        let mut dense_idx = 0usize;
+        let mut found: Option<(SlotDefinition, usize)> = None;
+        for slot_def in &instance.header.class.slots {
+            if slot_def.name == slot_name {
+                found = Some((slot_def.clone(), dense_idx));
+                break;
+            }
+            if slot_def.scope == SlotScope::Instance {
+                dense_idx += 1;
+            }
+        }
+        let Some((slot_def, idx)) = found else {
+            return Err(EvalError::custom(format!("slot not found: {slot_name}")));
+        };
+        crate::zos::slot_type::check_slot(&slot_def, &instance.header.class.name, &value, engine)?;
+        match slot_def.scope {
+            SlotScope::Class => {
+                let storage = committed_class(&instance.header.class);
+                if slot_def.readonly && storage.shared.borrow().contains_key(slot_name) {
+                    return Err(readonly_slot_error(slot_name, &storage.name));
+                }
+                storage
+                    .shared
+                    .borrow_mut()
+                    .insert(slot_name.to_string(), value);
+            }
+            SlotScope::Instance => {
+                if slot_def.readonly {
+                    return Err(readonly_slot_error(slot_name, &instance.header.class.name));
+                }
+                if let Some(dense) = instance.dense_slots.borrow_mut().as_mut() {
+                    if idx < dense.len() {
+                        dense[idx] = Some(value);
+                        return Ok(());
+                    }
+                }
+                instance.slots.borrow_mut().insert(slot_name.to_string(), value);
+            }
+        }
+        return Ok(());
+    }
     ensure_migrated(instance, engine)?;
     let class = instance_view_class(instance);
     let Some((slot_def, owner)) = find_effective_slot(&class, slot_name) else {
@@ -1574,6 +1665,7 @@ where
             _ => resolved.push(Gc::new(Class {
                 shared: Default::default(),
                 metaclass: Default::default(),
+                sealed: false,
                 version: None,
                 doc: Default::default(),
                 name: name.clone(),
@@ -1811,10 +1903,32 @@ fn build_revision(
     slots: Vec<SlotDefinition>,
     doc: Option<crate::doc::Doc>,
     metaclass: Option<ClassRef>,
+    sealed: bool,
     migrations: Vec<(String, Value)>,
     engine: &dyn EvalEngine,
 ) -> Result<ClassRef, EvalError> {
     let name = identity.name.clone();
+    // ADR-011 D5: reject inheriting from any sealed superclass.
+    for superclass in &supers {
+        if superclass.sealed {
+            return Err(EvalError::custom(format!(
+                "class {name} cannot inherit from sealed class {}",
+                superclass.name
+            )));
+        }
+    }
+    // ADR-011 D5: a sealed class uses the standard closed layout and
+    // rejects custom metaclasses (StandardClass is allowed).
+    if sealed {
+        if let Some(mc) = metaclass.as_ref() {
+            if mc.name != "StandardClass" {
+                return Err(EvalError::custom(format!(
+                    "sealed class {name} cannot use custom metaclass {}",
+                    mc.name
+                )));
+            }
+        }
+    }
     let cpl = if supers.is_empty() {
         vec![name.clone()]
     } else {
@@ -1841,6 +1955,7 @@ fn build_revision(
         cpl,
         doc: RefCell::new(doc),
         metaclass: RefCell::new(metaclass),
+        sealed,
         version: Some(ClassVersion {
             identity: identity.clone(),
             number,
@@ -1867,7 +1982,7 @@ pub fn instance_view_class(instance: &crate::value::ZosInstance) -> ClassRef {
 pub fn instance_view_slots(instance: &crate::value::ZosInstance) -> HashMap<String, Value> {
     match &*instance.migrated.borrow() {
         Some(view) => view.slots.clone(),
-        None => instance.slots.borrow().clone(),
+        None => instance.to_slot_map(),
     }
 }
 
@@ -1876,7 +1991,7 @@ pub fn instance_view_slots(instance: &crate::value::ZosInstance) -> HashMap<Stri
 pub fn instance_view_slot(instance: &crate::value::ZosInstance, name: &str) -> Option<Value> {
     match &*instance.migrated.borrow() {
         Some(view) => view.slots.get(name).cloned(),
-        None => instance.slots.borrow().get(name).cloned(),
+        None => instance.get_slot_raw(name),
     }
 }
 
@@ -1907,6 +2022,7 @@ pub fn define_class(
     slots: Vec<SlotDefinition>,
     doc: Option<crate::doc::Doc>,
     metaclass: Option<ClassRef>,
+    sealed: bool,
     engine: &dyn EvalEngine,
 ) -> Result<ClassRef, EvalError> {
     // A class NAME denotes one logical class: a definition for a name
@@ -1937,6 +2053,19 @@ pub fn define_class(
                 return Err(kernel_root_refusal(name));
             }
             let current = identity.current();
+            // ADR-011 D5: sealed classes have an immutable closed layout —
+            // neither redefining a sealed class nor sealing an already-open
+            // class in-place is permitted.
+            if current.sealed {
+                return Err(EvalError::custom(format!(
+                    "class {name} is sealed and cannot be redefined"
+                )));
+            }
+            if sealed {
+                return Err(EvalError::custom(format!(
+                    "class {name} is already defined as open — cannot change :sealed on redefinition"
+                )));
+            }
             // ADR-089: a redefinition keeps the metaclass it committed
             // with — swapping a class's metaclass is not a slot change
             // and has no migration story, so it is refused (the old
@@ -1972,6 +2101,7 @@ pub fn define_class(
                 slots,
                 doc,
                 committed_metaclass,
+                false,
                 Vec::new(),
                 engine,
             )?;
@@ -1995,6 +2125,7 @@ pub fn define_class(
                 slots,
                 doc,
                 metaclass.or_else(|| canonical_standard_class(env)),
+                sealed,
                 Vec::new(),
                 engine,
             )?;
@@ -2054,6 +2185,12 @@ pub fn update_class(
         return Err(kernel_root_refusal(name));
     }
     let current = identity.current();
+    // ADR-011 D5: sealed classes cannot be mutated by update-class.
+    if current.sealed {
+        return Err(EvalError::custom(format!(
+            "class {name} is sealed and cannot be updated with update-class"
+        )));
+    }
     // ADR-089: the metaclass a class committed with is part of that
     // class's identity — a transaction cannot swap it (the old
     // revision stays in effect). An unrecorded metaclass IS the
@@ -2083,6 +2220,7 @@ pub fn update_class(
         slots,
         doc,
         committed_metaclass,
+        false,
         migrations,
         engine,
     )?;
@@ -2292,7 +2430,9 @@ pub fn ensure_migrated(
     instance: &crate::value::ZosInstance,
     engine: &dyn EvalEngine,
 ) -> Result<(), EvalError> {
-    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
+    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT)
+        || instance.header.class.is_layout_closed()
+    {
         return Ok(());
     }
     let Some(version) = instance.header.class.version.as_ref() else {
@@ -2323,7 +2463,7 @@ pub fn ensure_migrated(
     }
     let mut slots = match &*instance.migrated.borrow() {
         Some(view) => view.slots.clone(),
-        None => instance.slots.borrow().clone(),
+        None => instance.to_slot_map(),
     };
     for revision in revision_chain(&current, start, target) {
         slots = apply_plan(&revision, &slots, engine)?;
@@ -2346,6 +2486,7 @@ mod tests {
         let o = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             name: "O".into(),
             superclasses: vec![],
@@ -2357,6 +2498,7 @@ mod tests {
         let a = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             name: "A".into(),
             superclasses: vec![o.clone()],
@@ -2368,6 +2510,7 @@ mod tests {
         let b = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             name: "B".into(),
             superclasses: vec![o.clone()],
@@ -2390,6 +2533,7 @@ mod tests {
             Gc::new(Class {
                 shared: Default::default(),
                 metaclass: Default::default(),
+                sealed: false,
                 version: None,
                 name: name.into(),
                 superclasses: supers,
@@ -2402,6 +2546,7 @@ mod tests {
             Gc::new(Class {
                 shared: Default::default(),
                 metaclass: Default::default(),
+                sealed: false,
                 version: None,
                 name: name.into(),
                 superclasses: vec![],
@@ -2426,6 +2571,7 @@ mod tests {
         let q_placeholder = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             name: "Q".into(),
             superclasses: vec![],
@@ -2436,6 +2582,7 @@ mod tests {
         let p = Gc::new(Class {
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
             version: None,
             name: "P".into(),
             superclasses: vec![q_placeholder],

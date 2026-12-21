@@ -135,6 +135,7 @@ thread_local! {
             cpl: vec!["js-object".into()],
             shared: Default::default(),
             metaclass: Default::default(),
+            sealed: false,
         });
 }
 

@@ -283,6 +283,7 @@ impl LayerObject {
                     version: None,
                     shared: Default::default(),
                     metaclass: Default::default(),
+                    sealed: false,
                     doc: Default::default(),
                     name: "Layer".into(),
                     superclasses: Vec::new(),

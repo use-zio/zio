@@ -745,7 +745,7 @@
                               (list 'if (list 'zio/io/exclusive-resource? name)
                                     (list '%with-extent
                                           {:cleanup :once :reentry :deny}
-                                          (list 'error! (list 'quote 'InvalidResourceOption)
+                                          (list 'error (list 'quote 'InvalidResourceOption)
                                                 "invalid-resource-option: with-file :reentry :allow is refused for an exclusive resource"))
                                     (cons 'do body))))
                   (list 'let (list (list name open))
@@ -945,7 +945,7 @@
                                     ;; 无 :after，由外层 cleanup 关闭一次。
                                     (list '%with-extent
                                           {:cleanup :once :reentry :deny}
-                                    (list 'error! (list 'quote 'InvalidResourceOption)
+                                    (list 'error (list 'quote 'InvalidResourceOption)
                                           "invalid-resource-option: with-open :reentry :allow is refused for an exclusive resource"))
                                     (cons 'do body))))
                   (list 'let (list (list name init))

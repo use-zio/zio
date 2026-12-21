@@ -2056,16 +2056,26 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             // `(:metaclass MC)` option as the metaclass NAME (nil =
             // the standard metaclass), resolved to the class object
             // where the class identity lives (ADR-089).
-            if args.len() != 6 && args.len() != 7 {
-                return Err(EvalError::wrong_arg_count_range(6, 7, args.len()));
+            if args.len() < 6 || args.len() > 8 {
+                return Err(EvalError::wrong_arg_count_range(6, 8, args.len()));
             }
-            let metaclass = if args.len() == 7 {
+            let metaclass = if args.len() >= 7 {
                 match &args[6] {
                     Value::Nil => None,
                     other => Some(crate::zos::class::resolve_metaclass(&env, string(other)?)?),
                 }
             } else {
                 None
+            };
+            let sealed = if args.len() == 8 {
+                match &args[7] {
+                    Value::Boolean(b) => *b,
+                    other => {
+                        return Err(EvalError::type_error("boolean", format!("{other}")));
+                    }
+                }
+            } else {
+                false
             };
             let name = string(&args[2])?.to_string();
             let parent_names = strings(&args[3])?;
@@ -2076,7 +2086,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             // live in the ZOS layer (ADR-068) — the meta face shares them
             // with the AST and instruction faces.
             let class = crate::zos::class::define_class(
-                &env, &name, parents, slots, doc, metaclass, engine,
+                &env, &name, parents, slots, doc, metaclass, sealed, engine,
             )?;
             Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
@@ -2167,41 +2177,6 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                     root: env,
                 },
             )
-        }
-        "package" => {
-            // Real first-class package through the underlying engine
-            // (WP-07 slice 2, ADR-024 细则 2): the same semantics as the
-            // compiled surface's defpackage, so both paths share one
-            // name system instead of a second stub.
-            arity(args, 5)?;
-            let name = string(&args[2])?.to_string();
-            let uses = strings(&args[3])?;
-            let exports = strings(&args[4])?;
-            let pkg = match engine.find_package(&name) {
-                Some(existing) => {
-                    let carried = existing.interned();
-                    let fresh = Gc::new(crate::zos::package::Package::new(name.clone()));
-                    for interned in carried {
-                        fresh.intern(&interned);
-                    }
-                    fresh
-                }
-                None => Gc::new(crate::zos::package::Package::new(name.clone())),
-            };
-            for use_name in &uses {
-                let target = engine.find_package(use_name).ok_or_else(|| {
-                    EvalError::custom(format!(
-                        "defpackage :{name} uses :{use_name}, but no package with that name is registered"
-                    ))
-                })?;
-                crate::zos::package::Package::add_use(&pkg, &target).map_err(EvalError::custom)?;
-            }
-            for sym in &exports {
-                pkg.intern(sym);
-                pkg.export(sym).map_err(EvalError::custom)?;
-            }
-            engine.register_package(pkg.clone());
-            Ok(Value::Package(pkg))
         }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter object operation",

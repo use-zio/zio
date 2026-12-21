@@ -826,6 +826,9 @@ impl Encoder {
             let meta_id = self.class(metaclass, &format!("{path}.metaclass"))?;
             payload["metaclass"] = serde_json::json!({ "$ref": meta_id });
         }
+        if class.sealed {
+            payload["sealed"] = serde_json::json!(true);
+        }
         if let Some(text) = self.doc_payload(class.doc.borrow().as_ref()) {
             payload["doc"] = serde_json::Value::String(text);
         }

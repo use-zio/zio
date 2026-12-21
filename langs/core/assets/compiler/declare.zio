@@ -44,12 +44,12 @@
 
 ;; ── 2. Modes ────────────────────────────────────────────────────────
 ;; Defensive accessors: a state key explicitly holding nil falls back to
-;; the ADR default (:off / :boundary), same as a missing key.
+;; the ADR-012 default (:warn / :boundary), same as a missing key.
 
 (defun zd-safety-mode (s)
   (let ((m (get s :safety-mode nil))) (if m m :boundary)))
 (defun zd-typecheck-mode (s)
-  (let ((m (get s :typecheck-mode nil))) (if m m :off)))
+  (let ((m (get s :typecheck-mode nil))) (if m m :warn)))
 
 ;; Function entry is the dynamic↔static call boundary.
 (defun zd-entry-check? (s) (not (= (zd-safety-mode s) :trust)))

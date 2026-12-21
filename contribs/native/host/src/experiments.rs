@@ -153,6 +153,7 @@ impl ExperimentHandle {
             slots: Vec::new(),
             cpl: vec![class_name],
             metaclass: Default::default(),
+            sealed: false,
 
             doc: Default::default(),
         });

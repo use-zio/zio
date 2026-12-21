@@ -92,6 +92,11 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
                 "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
             ))
         },
+        "%handle" => |_, _doc, _, _, _| {
+            Err(EvalError::invalid_form(
+                "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
         _ => return None,
     })
 }
@@ -168,14 +173,9 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // compiler lowers it to [:with-extent …] + [:end-dynamic-wind]);
         // the AST evaluator rejects it under the same rule as
         // call-cc/dynamic-wind instead of faking a second surface.
-        // perform / handle are VM-only control forms (ADR-043 S1, same
-        // rule as call-cc/dynamic-wind): delimited continuations are
-        // frame-machine mechanism, not a second AST semantic surface.
-        "handle" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
+        // handler is the VM-only delimited effect value form (ADR-007);
+        // `handle` is now a standard prelude macro expanding to `%handle`
+        // (ADR-002 D5, locking special_form_handler at 18 core heads).
         "handler" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "handler requires the instruction VM (ADR-088); the AST evaluator is stage-0 mechanism only",

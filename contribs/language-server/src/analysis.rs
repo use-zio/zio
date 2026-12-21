@@ -13,7 +13,7 @@ pub struct Node {
     pub end: usize,
     pub children: Vec<Node>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Target {
     pub uri: String,
     pub start: usize,
@@ -56,12 +56,21 @@ pub struct Import {
     pub scope: usize,
     pub start: usize,
 }
+#[derive(Clone)]
+pub struct SuperclassUse {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
 pub struct Analysis {
     pub bindings: Vec<Binding>,
     pub references: Vec<Reference>,
     pub scopes: Vec<Scope>,
     pub modules: BTreeMap<String, BTreeMap<String, Target>>,
     pub imports: Vec<Import>,
+    pub sealed_classes: BTreeSet<String>,
+    pub sealed_targets: BTreeSet<Target>,
+    pub superclass_uses: Vec<SuperclassUse>,
     pub diagnostics: Vec<Value>,
     pub tokens: Vec<Token>,
 }
@@ -102,8 +111,65 @@ pub fn offset(source: &str, pos: &Value) -> Option<usize> {
 pub fn range(source: &str, start: usize, end: usize) -> Value {
     json!({"start":position(source,start),"end":position(source,end)})
 }
+fn diagnostic_with_code(
+    source: &str,
+    start: usize,
+    end: usize,
+    severity: u32,
+    code: &str,
+    message: String,
+    hint: Option<&str>,
+) -> Value {
+    let mut obj = json!({
+        "range": range(source, start, end),
+        "severity": severity,
+        "code": code,
+        "source": "zio",
+        "message": message,
+    });
+    if let Some(hint) = hint {
+        obj["data"] = json!({"hint": hint});
+    }
+    obj
+}
+fn diagnostic_with_quickfix(
+    source: &str,
+    start: usize,
+    end: usize,
+    severity: u32,
+    code: &str,
+    message: String,
+    hint: &str,
+    fix_title: &str,
+    new_text: &str,
+) -> Value {
+    json!({
+        "range": range(source, start, end),
+        "severity": severity,
+        "code": code,
+        "source": "zio",
+        "message": message,
+        "data": {
+            "hint": hint,
+            "quickFix": {
+                "title": fix_title,
+                "newText": new_text,
+            }
+        }
+    })
+}
 fn diagnostic(source: &str, start: usize, end: usize, message: String) -> Value {
-    json!({"range":range(source,start,end),"severity":1,"source":"zio","message":message})
+    diagnostic_with_code(source, start, end, 1, "ZIO-E004", message, None)
+}
+fn defclass_sealed_option(children: &[Node]) -> Option<&Node> {
+    children.iter().skip(4).find(|opt| {
+        opt.text == "(" && opt.children.first().is_some_and(|h| h.text == ":sealed")
+    })
+}
+fn defclass_is_sealed(children: &[Node]) -> bool {
+    defclass_sealed_option(children)
+        .and_then(|opt| opt.children.get(1))
+        .is_some_and(|v| v.text == "true")
 }
 fn tree(tokens: &[Token], index: &mut usize, depth: usize) -> Option<Node> {
     if depth > MAX_DEPTH {
@@ -175,6 +241,9 @@ impl Analysis {
 
             modules: BTreeMap::new(),
             imports: Vec::new(),
+            sealed_classes: BTreeSet::new(),
+            sealed_targets: BTreeSet::new(),
+            superclass_uses: Vec::new(),
             diagnostics: Vec::new(),
             tokens: Vec::new(),
         };
@@ -221,8 +290,15 @@ impl Analysis {
             let (start, end) = error
                 .span()
                 .map_or((source.len(), source.len()), |s| (s.start.0, s.end.0));
-            a.diagnostics
-                .push(diagnostic(source, start, end, error.to_string()));
+            a.diagnostics.push(diagnostic_with_code(
+                source,
+                start,
+                end,
+                1,
+                "ZIO-E004",
+                error.to_string(),
+                Some("check matching delimiters, string quotes, and reader syntax"),
+            ));
         }
         let mut index = 0;
         let mut nodes = Vec::new();
@@ -284,7 +360,7 @@ impl Analysis {
         }
         a.predeclare(uri, body, module_scope);
         for n in body {
-            a.walk(uri, n, module_scope);
+            a.walk(uri, source, n, module_scope);
         }
         // Only a legal ADR-098 `/`-path registers a module: a dotted or
         // otherwise malformed name is refused by the runtime, so it must
@@ -346,22 +422,29 @@ impl Analysis {
             let head = c.first().map(|n| n.text.as_str()).unwrap_or("");
             if matches!(
                 head,
-                "def" | "defun" | "defmacro" | "defclass" | "defgeneric"
+                "def"
+                    | "defun"
+                    | "defmacro"
+                    | "defclass"
+                    | "defgeneric"
+                    | "deftest"
+                    | "defsyntax"
+                    | "deflayer"
             ) {
                 if let Some(name) = c.get(1) {
-                    let kind = if matches!(head, "defun" | "defmacro" | "defgeneric") {
+                    let kind = if matches!(
+                        head,
+                        "defun" | "defmacro" | "defgeneric" | "deftest" | "defsyntax"
+                    ) {
                         12
-                    } else if head == "defclass" {
+                    } else if matches!(head, "defclass" | "deflayer") {
                         5
                     } else {
                         13
                     };
-                    self.bind(
-                        uri,
-                        name,
-                        scope,
-                        0,
-                        kind,
+                    let mut detail = if head == "deftest" {
+                        format!("(deftest {})", display(name))
+                    } else {
                         format!(
                             "({} {})",
                             head,
@@ -371,8 +454,20 @@ impl Analysis {
                                 .map(display)
                                 .collect::<Vec<_>>()
                                 .join(" ")
-                        ),
-                    );
+                        )
+                    };
+                    if head == "defclass" && defclass_is_sealed(c) {
+                        if symbol(name) {
+                            self.sealed_classes.insert(name.text.clone());
+                            self.sealed_targets.insert(Target {
+                                uri: uri.into(),
+                                start: name.start,
+                                end: name.end,
+                            });
+                        }
+                        detail.push_str(" :sealed");
+                    }
+                    self.bind(uri, name, scope, 0, kind, detail);
                 }
             }
             if head == "do" {
@@ -434,14 +529,14 @@ impl Analysis {
         }
         self.imports.push(import);
     }
-    fn walk(&mut self, uri: &str, n: &Node, scope: usize) {
+    fn walk(&mut self, uri: &str, source: &str, n: &Node, scope: usize) {
         if n.text == "'" {
             return;
         }
         if n.text == "#" {
             if let Some(c) = n.children.first() {
                 for child in &c.children {
-                    self.walk(uri, child, scope);
+                    self.walk(uri, source, child, scope);
                 }
             }
             return;
@@ -470,7 +565,7 @@ impl Analysis {
                 "export" => return,
                 "def" => {
                     if let Some(x) = c.get(2) {
-                        self.walk(uri, x, scope);
+                        self.walk(uri, source, x, scope);
                     }
                     return;
                 }
@@ -493,7 +588,7 @@ impl Analysis {
                             if branch.children.len() > 1 {
                                 self.predeclare(uri, &branch.children[1..], inner);
                                 for body in branch.children.iter().skip(1) {
-                                    self.walk(uri, body, inner);
+                                    self.walk(uri, source, body, inner);
                                 }
                             }
                         }
@@ -507,7 +602,7 @@ impl Analysis {
                     if parameter + 1 < c.len() {
                         self.predeclare(uri, &c[parameter + 1..], inner);
                         for body in &c[parameter + 1..] {
-                            self.walk(uri, body, inner);
+                            self.walk(uri, source, body, inner);
                         }
                     }
                     return;
@@ -528,7 +623,7 @@ impl Analysis {
                                 .collect()
                         };
                         for (binding, init) in pairs {
-                            self.walk(uri, init, if head == "let*" { inner } else { scope });
+                            self.walk(uri, source, init, if head == "let*" { inner } else { scope });
                             self.bind(
                                 uri,
                                 binding,
@@ -544,7 +639,7 @@ impl Analysis {
                         }
                     }
                     for body in c.iter().skip(2) {
-                        self.walk(uri, body, inner);
+                        self.walk(uri, source, body, inner);
                     }
                     return;
                 }
@@ -554,9 +649,132 @@ impl Analysis {
                         self.bind(uri, binding, inner, 0, 13, "condition".into());
                     }
                     for body in c.iter().skip(3) {
-                        self.walk(uri, body, inner);
+                        self.walk(uri, source, body, inner);
                     }
                     return;
+                }
+                "deftest" => {
+                    let inner = self.scope(scope, n);
+                    if c.len() > 2 {
+                        self.predeclare(uri, &c[2..], inner);
+                        for body in &c[2..] {
+                            self.walk(uri, source, body, inner);
+                        }
+                    }
+                    return;
+                }
+                "defclass" => {
+                    if let Some(supers) = c.get(2) {
+                        if supers.text == "(" {
+                            for sup in &supers.children {
+                                if symbol(sup) {
+                                    self.superclass_uses.push(SuperclassUse {
+                                        name: sup.text.clone(),
+                                        start: sup.start,
+                                        end: sup.end,
+                                    });
+                                    if self.sealed_classes.contains(&sup.text) {
+                                        self.diagnostics.push(diagnostic_with_code(
+                                            source,
+                                            sup.start,
+                                            sup.end,
+                                            1,
+                                            "ZIO-E004",
+                                            format!("cannot subclass sealed class `{}`", sup.text),
+                                            Some(
+                                                "remove the sealed class from superclasses or declare it with `(:sealed false)`",
+                                            ),
+                                        ));
+                                    }
+                                }
+                                self.walk(uri, source, sup, scope);
+                            }
+                        }
+                    }
+                    let is_sealed = defclass_is_sealed(c);
+                    for opt in c.iter().skip(4) {
+                        if opt.text != "(" {
+                            continue;
+                        }
+                        match opt.children.first().map(|h| h.text.as_str()) {
+                            Some(":sealed") => {
+                                let valid = opt.children.len() == 2
+                                    && matches!(opt.children[1].text.as_str(), "true" | "false");
+                                if !valid {
+                                    self.diagnostics.push(diagnostic_with_code(
+                                        source,
+                                        opt.start,
+                                        opt.end,
+                                        1,
+                                        "ZIO-E004",
+                                        "`:sealed` option must be a boolean (`true` or `false`)"
+                                            .into(),
+                                        Some("use `(:sealed true)` or `(:sealed false)`"),
+                                    ));
+                                }
+                            }
+                            Some(":metaclass") if is_sealed => {
+                                let custom = opt
+                                    .children
+                                    .get(1)
+                                    .is_some_and(|m| m.text != "StandardClass");
+                                if custom {
+                                    self.diagnostics.push(diagnostic_with_code(
+                                        source,
+                                        opt.start,
+                                        opt.end,
+                                        1,
+                                        "ZIO-E004",
+                                        "sealed class cannot specify a custom `:metaclass`".into(),
+                                        Some("omit `(:metaclass ...)` or set `(:sealed false)`"),
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
+                "error!" => {
+                    self.diagnostics.push(diagnostic_with_quickfix(
+                        source,
+                        c[0].start,
+                        c[0].end,
+                        1,
+                        "ZIO-E004",
+                        "retired form `error!`: removed in favor of `error`".into(),
+                        "replace `(error! ...)` with `(error ...)`",
+                        "Replace `error!` with `error`",
+                        "error",
+                    ));
+                }
+                "signal-condition!" => {
+                    self.diagnostics.push(diagnostic_with_quickfix(
+                        source,
+                        c[0].start,
+                        c[0].end,
+                        1,
+                        "ZIO-E004",
+                        "retired form `signal-condition!`: removed in favor of `signal` / `error`"
+                            .into(),
+                        "replace `(signal-condition! ...)` with `(error ...)` or `(signal ...)`",
+                        "Replace `signal-condition!` with `error`",
+                        "error",
+                    ));
+                }
+                "defpackage" => {
+                    self.diagnostics.push(diagnostic_with_quickfix(
+                        source,
+                        c[0].start,
+                        c[0].end,
+                        1,
+                        "ZIO-E004",
+                        "retired form `defpackage`: replaced by `(module ...)` and `(make-package ...)`"
+                            .into(),
+                        "use a file-level `(module path ...)` header or `(make-package ...)`",
+                        "Replace `defpackage` with `make-package`",
+                        "make-package",
+                    ));
                 }
                 _ => {}
             }
@@ -571,7 +789,7 @@ impl Analysis {
             });
         }
         for c in &n.children {
-            self.walk(uri, c, scope);
+            self.walk(uri, source, c, scope);
         }
     }
     fn exported(&self, scope: usize, names: &BTreeSet<String>) -> BTreeMap<String, Target> {
@@ -598,6 +816,36 @@ impl Analysis {
                 scope = self.scopes[s].parent;
             }
         }
+    }
+
+    /// Emit cross-file ADR-011 D5 diagnostics when a `defclass` inherits from
+    /// an imported sealed class defined in another module.
+    pub fn check_cross_file_sealed(&mut self, source: &str, sealed_targets: &BTreeSet<Target>) {
+        let mut extra = Vec::new();
+        for use_site in &self.superclass_uses {
+            if self.sealed_classes.contains(&use_site.name) {
+                continue;
+            }
+            let target = self
+                .references
+                .iter()
+                .find(|r| r.start == use_site.start && r.end == use_site.end)
+                .and_then(|r| r.target.as_ref());
+            if target.is_some_and(|t| sealed_targets.contains(t)) {
+                extra.push(diagnostic_with_code(
+                    source,
+                    use_site.start,
+                    use_site.end,
+                    1,
+                    "ZIO-E004",
+                    format!("cannot subclass sealed class `{}`", use_site.name),
+                    Some(
+                        "remove the sealed class from superclasses or declare it with `(:sealed false)`",
+                    ),
+                ));
+            }
+        }
+        self.diagnostics.extend(extra);
     }
 
     /// Install one require spec's bindings (R-MOD-13): the `:refer`
