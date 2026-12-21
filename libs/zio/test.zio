@@ -1,0 +1,133 @@
+;; ── zio/test — 原生测试、内联 expect 断言与 Effect Mock（ADR-016）──
+;;
+;; 纯 Zio 标准库模块（Layer 2，零 Rust 依赖）：
+;; - `expect` / `expect-true` / `expect-false` / `expect-error`：零依赖内联快照断言，
+;;   失败时抛出携带表达式、期望值与实际值的结构化 `TestFailure` 错误；
+;; - `with-mock`：直接基于 ADR-007 `handler`/`with-handler` 拦截代数效应，
+;;   无需篡改业务函数签名即可确定性模拟 FS/Net/Clock/自定义 Effect；
+;; - `deftest` / `run-test` / `run-suite`：结构化返回 `{:total :passed :failed :failures}`，
+;;   可直接供 CLI 与 AI/MCP 工具消费。
+;;
+;; 装载：(require [zio/test :refer [expect expect-true expect-false expect-error
+;;                                   with-mock deftest run-test run-suite]])
+
+(module zio/test
+  (export [TestFailure
+           expect
+           expect-true
+           expect-false
+           expect-error
+           with-mock
+           deftest
+           run-test
+           run-suite]))
+
+;; ── 结构化断言失败条件类 ───────────────────────────────────────
+
+(defclass TestFailure (Error)
+  ((expr     :arg :expr     :init nil)
+   (expected :arg :expected :init nil)
+   (actual   :arg :actual   :init nil)
+   (message  :arg :message  :init "assertion failed")))
+
+(defun test--fail (expr expected actual msg)
+  (error (make-instance TestFailure
+                        :expr expr
+                        :expected expected
+                        :actual actual
+                        :message msg)))
+
+;; ── 内联 expect 断言宏 ────────────────────────────────────────
+
+;; (expect expr expected) — 求值 expr 一次并断言与 expected 结构相等（=）。
+;; 断言通过时返回 actual，可直接用于内联表达式检查。
+(defmacro expect (expr expected)
+  (let ((act (gensym "actual"))
+        (exp (gensym "expected")))
+    `(let ((,act ,expr)
+           (,exp ,expected))
+       (if (= ,act ,exp)
+         ,act
+         (test--fail ',expr ,exp ,act
+                     (str "expect failed for " ',expr
+                          ": expected " ,exp ", got " ,act))))))
+
+;; (expect-true expr) — 断言 expr 为真值（非 nil 且非 false）。
+(defmacro expect-true (expr)
+  (let ((act (gensym "actual")))
+    `(let ((,act ,expr))
+       (if ,act
+         ,act
+         (test--fail ',expr true ,act
+                     (str "expect-true failed for " ',expr
+                          ": got " ,act))))))
+
+;; (expect-false expr) — 断言 expr 为假值（nil 或 false）。
+(defmacro expect-false (expr)
+  (let ((act (gensym "actual")))
+    `(let ((,act ,expr))
+       (if ,act
+         (test--fail ',expr false ,act
+                     (str "expect-false failed for " ',expr
+                          ": got " ,act))
+         true))))
+
+;; (expect-error expr) — 断言 expr 抛出任意错误条件，并返回捕获的错误值。
+(defmacro expect-error (expr)
+  (let ((caught (gensym "caught"))
+        (raised (gensym "raised")))
+    `(let ((,raised (make-cell false))
+           (,caught (make-cell nil)))
+       (try
+         ,expr
+         (catch :any e
+           (cell-set! ,raised true)
+           (cell-set! ,caught e)))
+       (if (cell-get ,raised)
+         (cell-get ,caught)
+         (test--fail ',expr :error :no-error
+                     (str "expect-error failed for " ',expr
+                          ": expected an error, but completed normally"))))))
+
+;; ── Effect Mock 宏（基于 ADR-007 handler / with-handler）────────
+
+;; (with-mock (clause...) body...) — 安装局部效应处理器拦截测试体内的 perform。
+(defmacro with-mock (clauses & body)
+  `(with-handler (handler ,@clauses)
+     (fn () ,@body)))
+
+;; ── 测试定义与结构化运行器 ────────────────────────────────────
+
+;; (deftest name body...) — 定义无参测试函数，全部断言通过返回 :pass。
+(defmacro deftest (name & body)
+  `(defun ,name ()
+     ,@body
+     :pass))
+
+;; (run-test name thunk) — 运行单个测试 thunk，返回结构化结果映射。
+(defun run-test (name thunk)
+  (try
+    (do
+      (call thunk)
+      {:name name :status :pass})
+    (catch :any e
+      {:name name :status :fail :error e})))
+
+;; (run-suite specs) — 运行测试列表 [[name thunk] ...]，返回结构化汇总。
+(defun run-suite (specs)
+  (loop ((i 0)
+         (passed 0)
+         (failed 0)
+         (failures []))
+    (if (= i (count specs))
+      {:total (count specs)
+       :passed passed
+       :failed failed
+       :failures failures}
+      (let* ((entry (get specs i))
+             (tname (get entry 0))
+             (thunk (get entry 1))
+             (res (run-test tname thunk)))
+        (if (= (get res :status) :pass)
+          (recur (+ i 1) (+ passed 1) failed failures)
+          (recur (+ i 1) passed (+ failed 1) (conj failures res)))))))

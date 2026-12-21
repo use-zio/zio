@@ -245,3 +245,6 @@ mod namespace_keyword_contract;
 mod prelude_artifact;
 #[path = "prelude_scope_contract.rs"]
 mod prelude_scope_contract;
+
+#[path = "zio_test_lib_contract.rs"]
+mod zio_test_lib_contract;
