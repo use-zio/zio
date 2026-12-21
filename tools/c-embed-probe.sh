@@ -74,12 +74,13 @@ if [ "${OS:-}" = "Windows_NT" ]; then
   fi
   [ -n "$vcvars" ] || die "no vcvars64.bat found"
 
+  vcvars_win="$(cygpath -w "$vcvars")"
   cat > "$WORK/build.bat" <<BAT
 @echo off
-call "$vcvars" >nul
+call "$vcvars_win" >nul || exit /b 1
 cl /nologo /std:c11 /MD /I "$(cygpath -w "$SDK/include")" "$(cygpath -w "$SOURCE")" "$(cygpath -w "$LIB")" /Fe:"$(cygpath -w "$WORK/embed-host-probe.exe")" advapi32.lib bcrypt.lib ntdll.lib userenv.lib ws2_32.lib
 BAT
-  cmd //c "$(cygpath -m "$WORK/build.bat")"
+  cmd //c "$(cygpath -w "$WORK/build.bat")"
   "$WORK/embed-host-probe.exe" "$ARTIFACT"
   exit $?
 fi
