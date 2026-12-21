@@ -51,17 +51,27 @@ if [ "${OS:-}" = "Windows_NT" ]; then
   # MSVC: the Rust static library is an MSVC import library, so the host
   # is built with the same toolchain inside a Developer Command Prompt.
   vcvars=""
-  for base in "/c/Program Files/Microsoft Visual Studio/2022" \
-              "/c/Program Files/Microsoft Visual Studio/2019" \
-              "/c/Program Files (x86)/Microsoft Visual Studio/2022"; do
-    for edition in Enterprise Professional Community BuildTools; do
-      candidate="$base/$edition/VC/Auxiliary/Build/vcvars64.bat"
-      if [ -f "$candidate" ]; then
-        vcvars="$candidate"
-        break 2
-      fi
+  vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+  if [ -x "$vswhere" ]; then
+    vs_install="$("$vswhere" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')"
+    if [ -n "$vs_install" ]; then
+      candidate="$(cygpath -u "$vs_install")/VC/Auxiliary/Build/vcvars64.bat"
+      [ -f "$candidate" ] && vcvars="$candidate"
+    fi
+  fi
+  if [ -z "$vcvars" ]; then
+    for base in "/c/Program Files/Microsoft Visual Studio/2022" \
+                "/c/Program Files/Microsoft Visual Studio/2019" \
+                "/c/Program Files (x86)/Microsoft Visual Studio/2022"; do
+      for edition in Enterprise Professional Community BuildTools; do
+        candidate="$base/$edition/VC/Auxiliary/Build/vcvars64.bat"
+        if [ -f "$candidate" ]; then
+          vcvars="$candidate"
+          break 2
+        fi
+      done
     done
-  done
+  fi
   [ -n "$vcvars" ] || die "no vcvars64.bat found"
 
   cat > "$WORK/build.bat" <<BAT

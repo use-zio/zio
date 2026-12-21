@@ -52,7 +52,7 @@ dest = Path(sys.argv[2]).resolve()
 dest.mkdir(parents=True, exist_ok=True)
 
 def safe(name: str) -> str:
-    member = PurePosixPath(name)
+    member = PurePosixPath(name.replace('\\', '/'))
     if member.is_absolute() or '..' in member.parts:
         raise SystemExit(f"unsafe archive member: {name!r}")
     return str(member)
@@ -60,7 +60,7 @@ def safe(name: str) -> str:
 if archive.name.endswith('.zip'):
     with zipfile.ZipFile(archive) as bundle:
         for name in bundle.namelist():
-            if name.endswith('/'):
+            if name.replace('\\', '/').endswith('/'):
                 continue
             safe(name)
         bundle.extractall(dest)
@@ -91,7 +91,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 for candidate in sorted(root.rglob('include/zio.h')):
-    print(candidate.parent.parent)
+    print(candidate.parent.parent.as_posix(), end='')
     break
 PY
 )"
@@ -103,7 +103,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 for candidate in sorted(root.rglob('bin/zio')) + sorted(root.rglob('bin/zio.exe')):
-    print(candidate.parent.parent)
+    print(candidate.parent.parent.as_posix(), end='')
     break
 PY
 )"

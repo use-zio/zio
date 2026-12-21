@@ -288,7 +288,7 @@ jobs:
           library = 'lib/zio_embed.lib' if os.name == 'nt' else 'lib/libzio_embed.a'
           payload = ['include/zio.h', 'examples/host.c', 'examples/demo.zio', library]
           expected = sorted(payload + ['manifest.json'])
-          files = sorted(str(p.relative_to(tree)) for p in tree.rglob('*') if p.is_file())
+          files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob('*') if p.is_file())
           assert files == expected, files
           manifest = json.loads((tree / 'manifest.json').read_text(encoding='utf-8'))
           assert manifest['name'] == 'zio-c-embed', manifest
@@ -322,7 +322,7 @@ jobs:
           archive = Path('dist') / os.environ['ARCHIVE']
           suffix = '.exe' if os.name == 'nt' else ''
           expected = sorted([f"bin/{os.environ['TOOL']}{suffix}", 'manifest.json'])
-          files = sorted(str(p.relative_to(archive)) for p in archive.rglob('*') if p.is_file())
+          files = sorted(p.relative_to(archive).as_posix() for p in archive.rglob('*') if p.is_file())
           assert files == expected, files
           manifest = json.loads((archive / 'manifest.json').read_text(encoding='utf-8'))
           assert manifest['name'] == os.environ['TOOL'], manifest
@@ -446,7 +446,8 @@ jobs:
           cd dist
           case "${{ matrix.os }}" in
             windows*)
-              powershell.exe -NoProfile -Command "Compress-Archive -Path '$ARCHIVE' -DestinationPath 'assets/$ARCHIVE.zip' -Force"
+              python -c "import sys, zipfile; from pathlib import Path; src = Path(sys.argv[1]); zf = zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED); [zf.write(p, p.as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; zf.close()" \
+                "$ARCHIVE" "assets/$ARCHIVE.zip"
               cd assets
               sha256sum "$ARCHIVE.zip" > "$ARCHIVE.zip.sha256"
               ;;
@@ -469,7 +470,8 @@ jobs:
           cd dist
           case "${{ matrix.os }}" in
             windows*)
-              powershell.exe -NoProfile -Command "Compress-Archive -Path '$SDK_ARCHIVE' -DestinationPath 'assets/$SDK_ARCHIVE.zip' -Force"
+              python -c "import sys, zipfile; from pathlib import Path; src = Path(sys.argv[1]); zf = zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED); [zf.write(p, p.as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; zf.close()" \
+                "$SDK_ARCHIVE" "assets/$SDK_ARCHIVE.zip"
               cd assets
               sha256sum "$SDK_ARCHIVE.zip" > "$SDK_ARCHIVE.zip.sha256"
               ;;
@@ -524,7 +526,7 @@ jobs:
             exit 1
           }
           tree="dist/$SDK_ARCHIVE"
-          printf '#include "zio.h"\nint main(void){return (int)zio_embed_abi_version();}\n' \
+          printf '#include "zio.h"\nint main(void){uint32_t v=zio_embed_abi_version();return ((v>>16)!=ZIO_EMBED_ABI_MAJOR||(v&0xffffu)!=ZIO_EMBED_ABI_MINOR);}\n' \
             > "$RUNNER_TEMP/link-check.c"
           musl-gcc -std=c11 -I "$tree/include" "$RUNNER_TEMP/link-check.c" \
             "$tree/lib/libzio_embed.a" -lpthread -ldl -lm -o "$RUNNER_TEMP/link-check"
@@ -540,6 +542,10 @@ jobs:
           sha256sum -c "$ARCHIVE.tar.gz.sha256"
           tar -xzf "$ARCHIVE.tar.gz" -C "$RUNNER_TEMP"
           tree="$RUNNER_TEMP/$ARCHIVE"
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
+             && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           bash "$tree/share/zio/examples/acceptance/cli-tool/run.sh" "$tree" "$RUNNER_TEMP/delivery"
 
       - uses: actions/upload-artifact@v4
