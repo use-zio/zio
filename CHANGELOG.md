@@ -3,6 +3,14 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-alpha.2 — 2026-12-21（预发布流水线修复）
+
+- **跨平台发布流水线修复**：
+  - **Windows MSVC**：`contribs/native/host/src/providers/database.rs` 为 `postgres::config::Host::Unix` 匹配分支补充 `#[cfg(unix)]`，修复 Windows 目标编译失败。
+  - **C 嵌入 SDK 独立构建**：`contribs/native/c-embed/Cargo.toml` 为 `zio-core` 显式启用 `json` feature，修复独立打包 `zio-c-embed` 加载 `.zioc` 制品时触发 `legacy JSON wire requires zio-core 'json' feature` 报错。
+  - **Linux musl 静态链接**：`tools/build.sh` 为 `*-musl` 目标的 `libzio_embed.a` 合入 Rust `self-contained/libunwind.a` 并重建符号索引，避免 Ubuntu GCC 13+ 下 `musl-gcc` 回退到宿主 glibc `libgcc_eh.a` 触发 `_dl_find_object` 未定义符号。
+  - **发布元数据脚本**：修复 `.github/workflows/release.yml` 内嵌 `node <<'JS'` 通道模板渲染块中误写 `#` 注释导致的 JS 语法错误。
+
 ## 0.1.0-alpha.1 — 2026-12-21（首个 v0.1.0 预发布版本）
 
 - **版本跃迁与兼容说明（`0.0.1 → 0.1.0-alpha.1`）**：由开发基线 `0.0.1` 升级至首个 `v0.1.0` 预发布版本 `0.1.0-alpha.1`。因次版本号由 `0.0` 升至 `0.1`（`runtime_compatible` 要求同 `major.minor`）且标准库 prelude 与 `ZBW1` 制品已收敛更新，既有 `0.0.1` 产出的 `.zioge` / `.zioc` 制品不向后兼容，需使用 `0.1.0-alpha.1` 工具链从源码重新构建。
