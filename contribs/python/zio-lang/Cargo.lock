@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "zio-core"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "im",
  "num-bigint",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "zio-lang"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "parking_lot",
  "pyo3",

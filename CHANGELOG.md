@@ -3,6 +3,13 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-alpha.3 — 2026-12-21（跨平台验收探针修复）
+
+- **发布流水线与跨平台探针修复**：
+  - **Windows 归档与路径校验**：`.github/workflows/release.yml` 使用 `Path.as_posix()` 统一校验 staged 树路径并改用 Python `zipfile` 生成标准 POSIX `/` 路径 `.zip`；`tools/c-embed-archive-probe.sh` 与 `tools/c-embed-probe.sh` 消除 Windows Python `\r` 尾随符并支持 `vswhere.exe` 自动定位 Visual Studio。
+  - **Linux musl 链接自检**：修正 `release.yml` `link-check.c` 将非零 ABI 版本号误作 `main()` 退出码的问题（改为比对 `ZIO_EMBED_ABI_MAJOR`/`MINOR` 匹配返回 `0`）。
+  - **Ubuntu 24.04 userns 验收**：`release.yml` 在执行 `cli-tool/run.sh` 前于受限 Runner 上关闭 `kernel.apparmor_restrict_unprivileged_userns`，使 `unshare` 与进程沙箱验收在 `ubuntu-latest` 正常执行。
+
 ## 0.1.0-alpha.2 — 2026-12-21（预发布流水线修复）
 
 - **跨平台发布流水线修复**：
