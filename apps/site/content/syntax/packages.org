@@ -7,7 +7,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defpackage :demo :export (:run))
+(make-package :demo :export '(:run))
 (find-package :demo)
 #+END_SRC
 #+RESULTS:
@@ -17,7 +17,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defpackage :demo :export (:run))
+(make-package :demo :export '(:run))
 (in-package :demo)
 (current-package)
 (intern (quote helper))

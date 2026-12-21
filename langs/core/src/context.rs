@@ -389,6 +389,14 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     /// exit path.
     fn pop_layer_frame(&self) {}
 
+    /// Per-session Layer registry (ADR-009 D1): isolates layer definitions
+    /// and interned active sets across independent contexts.
+    fn layer_registry(
+        &self,
+    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::zos::layer::LayerRegistry>>> {
+        None
+    }
+
     // ── host-only default tag-handler registry (ADR-090 §2.1) ──
 
     /// The host-installed default tag handler for a raw foreign block
@@ -402,6 +410,20 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     /// defining a same-named function.
     fn tag_default(&self, _tag: &str) -> Option<Value> {
         None
+    }
+
+    /// Default compile-time typecheck mode when a source unit does not
+    /// explicitly declare `(typecheck :off|:warn|:strict)`. Plain scripts
+    /// default to `None` (`:off`); `zio check`, `zio test`, REPL and MCP opt
+    /// into `Some("warn")` (ADR-012 D4).
+    fn default_typecheck_mode(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Emit a compile-time `:warn` diagnostic. Warnings MUST go to stderr or
+    /// the host's structured diagnostics collector, never stdout (ADR-012 D4).
+    fn emit_compile_warning(&self, message: &str) {
+        eprintln!("warning: {message}");
     }
 }
 
@@ -558,6 +580,9 @@ pub struct EvalContext {
     /// re-entry see one consistent snapshot.
     pub layer_frames: std::cell::RefCell<Vec<crate::zos::layer::LayerFrame>>,
     pub active_layers: std::cell::RefCell<Option<std::rc::Rc<crate::zos::layer::ActiveLayers>>>,
+    /// Per-session Layer registry (ADR-009 D1): shared across module loads
+    /// within one session, isolated across independent contexts.
+    pub layer_registry: std::rc::Rc<std::cell::RefCell<crate::zos::layer::LayerRegistry>>,
     /// ADR-091 §3.2: the host stream handles opened by THIS context,
     /// keyed by the minted opaque handle object's run identity. The
     /// only reader is the root handler's bridge, which resolves a
@@ -610,6 +635,15 @@ pub struct EvalContext {
     /// binding or Zio code — so the default is exactly what the host
     /// assembled, never a program-minted env name.
     pub(crate) tag_defaults: std::cell::RefCell<std::collections::BTreeMap<String, Value>>,
+    /// Default typecheck mode when a unit omits `(typecheck ...)`: `None`
+    /// means `:off` (plain scripts); `zio check` / `zio test` / REPL / MCP
+    /// set `Some("warn")`.
+    pub default_typecheck_mode: std::cell::Cell<Option<&'static str>>,
+    /// Compile-time `:warn` messages collected during compilation.
+    pub compile_warnings: std::cell::RefCell<Vec<String>>,
+    /// When true, `emit_compile_warning` buffers warnings into
+    /// `compile_warnings` without writing to stderr (for `--json` / MCP).
+    pub capture_warnings_only: std::cell::Cell<bool>,
 }
 
 impl EvalContext {
@@ -643,6 +677,9 @@ impl EvalContext {
             restart_frames: std::cell::RefCell::new(Vec::new()),
             layer_frames: std::cell::RefCell::new(Vec::new()),
             active_layers: std::cell::RefCell::new(None),
+            layer_registry: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::zos::layer::LayerRegistry::new(),
+            )),
             installed_bundle_names: std::cell::RefCell::new(Vec::new()),
             current_package: std::cell::RefCell::new(None),
             capabilities: std::cell::RefCell::new(CapabilitySet::empty()),
@@ -655,6 +692,9 @@ impl EvalContext {
             host_stream_class: std::cell::RefCell::new(None),
             host_streams: std::cell::RefCell::new(std::collections::HashMap::new()),
             tag_defaults: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            default_typecheck_mode: std::cell::Cell::new(None),
+            compile_warnings: std::cell::RefCell::new(Vec::new()),
+            capture_warnings_only: std::cell::Cell::new(false),
         }
     }
 
@@ -691,6 +731,23 @@ impl EvalContext {
     /// this; script and application contexts keep the production refusal.
     pub fn set_dev_module_reload(&self, allowed: bool) {
         self.dev_module_reload.set(allowed);
+    }
+
+    /// Set the default compile-time typecheck mode when a source unit does not
+    /// declare `(typecheck ...)` (e.g. `Some("warn")` for `zio check` / `zio test` / REPL).
+    pub fn set_default_typecheck_mode(&self, mode: Option<&'static str>) {
+        self.default_typecheck_mode.set(mode);
+    }
+
+    /// Buffer compile warnings silently (for `--json` / MCP structured output)
+    /// instead of echoing to stderr.
+    pub fn set_capture_warnings_only(&self, capture: bool) {
+        self.capture_warnings_only.set(capture);
+    }
+
+    /// Drain all compile warnings emitted on this context so far.
+    pub fn take_compile_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.compile_warnings.borrow_mut())
     }
 
     /// Install the root-level IO handler (ADR-091 §3.1). Only the
@@ -894,6 +951,12 @@ impl EvalContext {
         self.observation.set_fuel_ceiling(ceiling);
     }
 
+    /// Impose a wall-clock deadline on this context, independent of step
+    /// and depth ceilings.
+    pub fn set_deadline(&self, duration: std::time::Duration) {
+        self.observation.set_deadline(duration);
+    }
+
     /// Nodes evaluated against the current ceiling.
     pub fn steps_spent(&self) -> u64 {
         self.observation.fuel_spent()
@@ -918,6 +981,8 @@ impl EvalContext {
     pub fn spend(&self, units: u64) -> Result<(), EvalError> {
         if self.observation.spend_fuel_by(units) {
             Ok(())
+        } else if self.observation.is_deadline_expired() {
+            Err(EvalError::custom("execution stopped: timeout exceeded"))
         } else {
             Err(EvalError::custom("execution stopped: step ceiling reached"))
         }

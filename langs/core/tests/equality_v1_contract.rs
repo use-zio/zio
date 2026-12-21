@@ -228,8 +228,8 @@ fn quot_truncates_toward_zero_exactly() {
     faces_display("(list (quot 7/2 2) (quot -7/2 2))", "(1 -1)");
     // Beyond the machine range the ratio form has no edge.
     faces_display("(quot 18446744073709551616 2)", "9223372036854775808");
-    // A float pair floats the quotient.
-    faces_display("(quot 7.5 2.0)", "3");
+    // A float pair floats the quotient (type-preserving Display: 3.0).
+    faces_display("(quot 7.5 2.0)", "3.0");
     faces_refuse("(quot 1 0)");
     faces_refuse("(quot 1.5 0.0)");
 }

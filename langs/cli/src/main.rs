@@ -124,6 +124,9 @@ fn repl_ctx_from(parts: (ModuleRoots, Option<Rc<PackageGraph>>)) -> Result<EvalC
     // replace-on-redefine semantics. Script and application contexts
     // keep the production refusal.
     ctx.set_dev_module_reload(true);
+    // ADR-012 D4: interactive REPL defaults to :warn on annotated units
+    // (warnings go to stderr, never stdout).
+    ctx.set_default_typecheck_mode(Some("warn"));
     Ok(ctx)
 }
 
@@ -153,6 +156,8 @@ fn run_script(
     path: &str,
     extra_roots: &[PathBuf],
     depth_limit: Option<u64>,
+    step_limit: Option<u64>,
+    timeout_ms: Option<u64>,
     grants: &CapabilitySet,
     py: Option<foreign_require::PyGrant>,
     script_args: &[String],
@@ -188,6 +193,12 @@ fn run_script(
     match depth_limit {
         None => ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH),
         Some(n) => ctx.set_depth_ceiling(n),
+    }
+    if let Some(steps) = step_limit {
+        ctx.set_step_ceiling(steps);
+    }
+    if let Some(ms) = timeout_ms {
+        ctx.set_deadline(std::time::Duration::from_millis(ms));
     }
     // A script `load`s siblings by relative path for the same reason an
     // application does: the file it was handed may be anywhere, and the
@@ -477,6 +488,9 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         let ctx = language_context_with_io(ModuleRoots::empty(), io)?;
         ctx.set_step_ceiling(limit);
         ctx.set_depth_ceiling(depth_limit);
+        if run.timeout_ms > 0 {
+            ctx.set_deadline(std::time::Duration::from_millis(run.timeout_ms));
+        }
         zio_core::bytecode::run_source(&ctx, &run.source_name, source)?;
         let value = match &run.entry {
             Some(entry) => call_entry(&ctx, entry, None)?,
@@ -728,10 +742,7 @@ impl AppLaunch {
             map.insert(Value::Keyword("workers".into()), Value::Integer(workers));
         }
         for (key, value) in &self.extra {
-            map.insert(
-                Value::Keyword(key.into()),
-                Value::String(value.into()),
-            );
+            map.insert(Value::Keyword(key.into()), Value::String(value.into()));
         }
         map.insert(Value::Keyword("argv".into()), string_vector(argv));
         Value::Map(Arc::new(map))
@@ -1002,7 +1013,7 @@ fn run_app_image(
     ctx: EvalContext,
 ) -> Result<Value, EvalError> {
     use zio_core::image::{ImageLimits, restore};
-use zio_zioge as zioge;
+    use zio_zioge as zioge;
     let bytes = std::fs::read(path)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", path.display())))?;
     let product = zioge::open_zioge(bytes, &ImageLimits::default(), "--app container")
@@ -1155,7 +1166,8 @@ fn run_repl() {
                 }
             }
             Err(e) => {
-                ctx.env.set("*e".into(), Value::String(format!("{e}").into()));
+                ctx.env
+                    .set("*e".into(), Value::String(format!("{e}").into()));
                 eprintln!("Error: {e}");
             }
         }
@@ -1184,9 +1196,9 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        zio compile PROGRAM.zio -o OUT\n\
        zio build INPUT --target native|browser|wasm-wasi -o APP [--entry NAME] [--module PATH=PATH]...\n\
        \n\
-       --entry NAME     call NAME after the source loads, with no arguments\n\
-       --step-limit N   stop after N evaluator steps (required with --entry)\n\
-       --timeout-ms N   wall-clock ceiling for the run (default 30000)\n\
+       --entry NAME     call NAME after the source loads, with no arguments (bounded mode)\n\
+       --step-limit N   stop after N evaluator steps (opt-in on plain scripts; required with --entry/--emit-framed)\n\
+       --timeout-ms N   wall-clock ceiling in ms (opt-in on plain scripts; default 30000 in bounded mode)\n\
        --depth-limit N  max recursion depth (default 100000; 0 is refused)\n\
        --emit-framed    print one NDJSON result envelope instead of the value\n\
        --args ARG       pass ARG to the application entry (repeatable)\n\
@@ -1304,6 +1316,24 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
 
 /// `zio [--flags] [script]` — flags may precede the script path.
 fn main() {
+    // Run the CLI (including bundled apps such as `zio-lsp`, `zio compile`,
+    // and self-hosted compiler stages) on a 64 MiB stack so unoptimized debug
+    // builds never hit the OS 8 MiB main-thread limit.
+    match std::thread::Builder::new()
+        .name("zio-main".to_string())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_main)
+    {
+        Ok(handle) => {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+        Err(_) => run_main(),
+    }
+}
+
+fn run_main() {
     // A bundled application runs its payload; a plain runtime continues.
     if let Some(result) = bundle::maybe_run_bundled() {
         if let Err(error) = result {
@@ -1328,7 +1358,9 @@ fn main() {
     // the matching `zio pkg …` command. Returns false on a first word
     // that is not a pkg verb, so the script runner below is untouched.
     if args.first().is_some_and(|arg| arg == "check")
-        && args[1..].iter().any(|a| a == "--json" || a.ends_with(".zio"))
+        && args[1..]
+            .iter()
+            .any(|a| a == "--json" || a.ends_with(".zio"))
     {
         std::process::exit(test_runner::run_check(&args[1..]));
     }
@@ -1425,6 +1457,8 @@ fn main() {
         depth_limit: None,
         source_name: "candidate.zio".to_string(),
     };
+    let mut step_limit_explicit: Option<u64> = None;
+    let mut timeout_explicit: Option<u64> = None;
     let mut framed = false;
     let mut launch = AppLaunch::default();
     let mut app_argv: Vec<String> = Vec::new();
@@ -1496,8 +1530,16 @@ fn main() {
             "--py-bridge" => py_bridge = Some(path()),
             "--lib-dir" => extra_roots.push(PathBuf::from(value())),
             "--entry" => bounded.entry = Some(value()),
-            "--step-limit" => bounded.step_limit = number("--step-limit").max(0) as u64,
-            "--timeout-ms" => bounded.timeout_ms = number("--timeout-ms").max(0) as u64,
+            "--step-limit" => {
+                let n = number("--step-limit").max(0) as u64;
+                bounded.step_limit = n;
+                step_limit_explicit = Some(n);
+            }
+            "--timeout-ms" => {
+                let ms = number("--timeout-ms").max(0) as u64;
+                bounded.timeout_ms = ms;
+                timeout_explicit = Some(ms);
+            }
             "--depth-limit" => bounded.depth_limit = Some(number("--depth-limit").max(0) as u64),
             "--emit-framed" => framed = true,
             "--grant" => {
@@ -1552,7 +1594,7 @@ fn main() {
         );
         std::process::exit(2);
     }
-    if (bounded.entry.is_some() || bounded.step_limit > 0 || framed) && py_grant.is_some() {
+    if (bounded.entry.is_some() || framed) && py_grant.is_some() {
         eprintln!("invalid-input: a bounded run grants no host capabilities\n{USAGE}");
         std::process::exit(2);
     }
@@ -1577,7 +1619,7 @@ fn main() {
         return;
     }
 
-    if bounded.entry.is_some() || bounded.step_limit > 0 || framed {
+    if bounded.entry.is_some() || framed {
         if bounded.step_limit == 0 {
             eprintln!("invalid-input: --step-limit is required for a bounded run\n{USAGE}");
             std::process::exit(2);
@@ -1624,10 +1666,20 @@ fn main() {
         eprintln!("Error: invalid-input: --depth-limit must be greater than zero");
         std::process::exit(2);
     }
+    if let Some(0) = step_limit_explicit {
+        eprintln!("Error: invalid-input: --step-limit must be greater than zero");
+        std::process::exit(2);
+    }
+    if let Some(0) = timeout_explicit {
+        eprintln!("Error: invalid-input: --timeout-ms must be greater than zero");
+        std::process::exit(2);
+    }
     let result = run_script(
         &path,
         &extra_roots,
         bounded.depth_limit,
+        step_limit_explicit,
+        timeout_explicit,
         &grants,
         py_grant,
         &script_args,

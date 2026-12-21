@@ -25,6 +25,7 @@
            run-test
            run-suite
            run-registered-tests
+           run-registered-test-raw
            test--fail]))
 
 ;; ── 结构化断言失败条件类 ───────────────────────────────────────
@@ -97,7 +98,7 @@
 ;; ── Effect Mock 宏（基于 ADR-007 handler / with-handler）────────
 
 ;; (with-mock (clause...) body...) — 安装局部效应处理器拦截测试体内的 perform。
-(defmacro with-mock (clauses & body)
+(defmacro with-mock (clauses &rest body)
   `(with-handler (handler ,@clauses)
      (fn () ,@body)))
 
@@ -122,7 +123,7 @@
   nil)
 
 ;; (deftest name body...) — 定义无参测试函数并自动登记到测试注册表，全部断言通过返回 :pass。
-(defmacro deftest (name & body)
+(defmacro deftest (name &rest body)
   `(do
      (defun ,name ()
        ,@body
@@ -196,3 +197,17 @@
           (if (= (get res :status) :pass)
             (recur (+ i 1) (+ passed 1) failed (conj results res) failures)
             (recur (+ i 1) passed (+ failed 1) (conj results res) (conj failures res))))))))
+
+;; (run-registered-test-raw target-name) — 按名执行单条已注册测试，不捕获异常，
+;; 由 CLI 运行器在 Rust 侧直接采集真实耗时、诊断码与源码位置。
+(defun run-registered-test-raw (target-name)
+  (let ((all (registered-tests)))
+    (loop ((i 0))
+      (if (= i (count all))
+        (error (str "registered test not found: " target-name))
+        (let* ((entry (get all i))
+               (tname (str (get entry 0)))
+               (thunk (get entry 1)))
+          (if (= tname target-name)
+            (do (call thunk) :pass)
+            (recur (+ i 1))))))))

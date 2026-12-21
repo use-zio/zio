@@ -390,12 +390,12 @@ pub(crate) fn resume_snapshot_raising(
     )
 }
 
-pub(super) fn run_loop_inner<'a>(
+pub(super) fn run_loop_inner(
     module: Arc<ModuleArtifact>,
     fn_index: usize,
     locals: Vec<LocalSlot>,
     lexical_env: &Gc<Env>,
-    engine: &'a dyn EvalEngine,
+    engine: &dyn EvalEngine,
     resume_from: Option<&Continuation>,
     mut inject: Option<EvalError>,
 ) -> Result<Value, EvalError> {
@@ -611,18 +611,16 @@ pub(super) fn run_loop_inner<'a>(
                 };
                 state.pc += 1;
                 match instr {
-                    Instruction::Local(i) | Instruction::Capture(i) => {
-                        match state.locals.get(*i) {
-                            Some(slot) => match slot.read(engine) {
-                                Ok(v) => {
-                                    state.stack.push(v);
-                                    continue 'fast;
-                                }
-                                Err(e) => break 'fast Err(e),
-                            },
-                            None => break 'fast Err(EvalError::custom("local index out of range")),
-                        }
-                    }
+                    Instruction::Local(i) | Instruction::Capture(i) => match state.locals.get(*i) {
+                        Some(slot) => match slot.read(engine) {
+                            Ok(v) => {
+                                state.stack.push(v);
+                                continue 'fast;
+                            }
+                            Err(e) => break 'fast Err(e),
+                        },
+                        None => break 'fast Err(EvalError::custom("local index out of range")),
+                    },
                     Instruction::Const(i) => {
                         let v = match state.module.constants.get(*i) {
                             Some(Constant::Integer(n)) => Value::Integer(*n),
@@ -630,7 +628,11 @@ pub(super) fn run_loop_inner<'a>(
                             Some(Constant::Nil) => Value::Nil,
                             Some(Constant::FloatBits(bits)) => Value::Float(f64::from_bits(*bits)),
                             Some(Constant::Char(c)) => Value::Char(*c),
-                            _ => match indexed_constant(&state.module.constants, *i, Some(&state.env)) {
+                            _ => match indexed_constant(
+                                &state.module.constants,
+                                *i,
+                                Some(&state.env),
+                            ) {
                                 Ok(v) => v,
                                 Err(e) => break 'fast Err(e),
                             },
@@ -711,10 +713,7 @@ pub(super) fn run_loop_inner<'a>(
                         //   GlobalCall(f) ; op1 ; [MvSeal] ; Call(1) ; [JumpFalse | MvSeal]
                         // Borrows the compiled `Function` directly from the cached global slot
                         // without cloning `Gc<Function>` or pushing intermediate operands.
-                        if !obs.is_active()
-                            && !obs.teaching_active()
-                            && obs.has_depth_headroom()
-                        {
+                        if !obs.is_active() && !obs.teaching_active() && obs.has_depth_headroom() {
                             let unary_pat = match rem {
                                 [op1, Instruction::Call(1), ..] => Some((op1, 2usize)),
                                 _ => None,
@@ -724,16 +723,14 @@ pub(super) fn run_loop_inner<'a>(
                                     read_i64_operand(op1, &state.locals, &state.module.constants)
                                 {
                                     let leaf = slot
-                                        .with_resolved_value_with_root(
-                                            &state.env,
-                                            root_env,
-                                            |v| match v {
+                                        .with_resolved_value_with_root(&state.env, root_env, |v| {
+                                            match v {
                                                 Value::Function(f) => {
                                                     eval_unary_leaf_i64_call(f, arg0, root_env)
                                                 }
                                                 _ => None,
-                                            },
-                                        )
+                                            }
+                                        })
                                         .flatten();
                                     if let Some((val, leaf_fuel)) = leaf {
                                         if !crate::vm::scheduler::charge_reduction_n(2) {
@@ -927,11 +924,7 @@ pub(super) fn run_loop_inner<'a>(
                                         crate::mvalues::clear();
                                         state.stack.truncate(start - 1);
                                         if let Some((cond, target_pc)) = fuse_jf {
-                                            state.pc = if cond {
-                                                state.pc + 1
-                                            } else {
-                                                target_pc
-                                            };
+                                            state.pc = if cond { state.pc + 1 } else { target_pc };
                                         } else {
                                             state.stack.push(val);
                                         }
@@ -1015,20 +1008,16 @@ pub(super) fn run_loop_inner<'a>(
                                         {
                                             let frame = state.calls.pop().unwrap();
                                             let prev_fn = state.fn_index;
-                                            let mut old_locals = std::mem::replace(
-                                                &mut state.locals,
-                                                frame.locals,
-                                            );
+                                            let mut old_locals =
+                                                std::mem::replace(&mut state.locals, frame.locals);
                                             if state.locals_pool.len() < FRAME_BUFFER_POOL_CAP
                                                 && old_locals.capacity() > 0
                                             {
                                                 old_locals.clear();
                                                 state.locals_pool.push(old_locals);
                                             }
-                                            let mut old_stack = std::mem::replace(
-                                                &mut state.stack,
-                                                frame.stack,
-                                            );
+                                            let mut old_stack =
+                                                std::mem::replace(&mut state.stack, frame.stack);
                                             if state.stack_pool.len() < FRAME_BUFFER_POOL_CAP
                                                 && old_stack.capacity() > 0
                                             {
@@ -1091,15 +1080,12 @@ pub(super) fn run_loop_inner<'a>(
                                 if state.locals.len() == size && argc <= 2 {
                                     if argc == 1 {
                                         let a0 = state.stack.pop().unwrap();
-                                        state.locals[0] =
-                                            LocalSlot::Inline(BindingCell::Bound(a0));
+                                        state.locals[0] = LocalSlot::Inline(BindingCell::Bound(a0));
                                     } else if argc == 2 {
                                         let a1 = state.stack.pop().unwrap();
                                         let a0 = state.stack.pop().unwrap();
-                                        state.locals[0] =
-                                            LocalSlot::Inline(BindingCell::Bound(a0));
-                                        state.locals[1] =
-                                            LocalSlot::Inline(BindingCell::Bound(a1));
+                                        state.locals[0] = LocalSlot::Inline(BindingCell::Bound(a0));
+                                        state.locals[1] = LocalSlot::Inline(BindingCell::Bound(a1));
                                     }
                                     for slot in &mut state.locals[argc..] {
                                         *slot = LocalSlot::Inline(BindingCell::Bound(Value::Nil));
@@ -1162,8 +1148,7 @@ pub(super) fn run_loop_inner<'a>(
                         {
                             let frame = state.calls.pop().unwrap();
                             let prev_fn = state.fn_index;
-                            let mut old_locals =
-                                std::mem::replace(&mut state.locals, frame.locals);
+                            let mut old_locals = std::mem::replace(&mut state.locals, frame.locals);
                             if state.locals_pool.len() < FRAME_BUFFER_POOL_CAP
                                 && old_locals.capacity() > 0
                             {
@@ -1227,8 +1212,12 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::VectorN(_)
                     | Instruction::MapN(_)
                     | Instruction::QuasiConj(_)
-                    | Instruction::QuasiList => break 'fast exec_stack_ops(&mut state, instr, engine),
-                    Instruction::CallCC(_) => break 'fast exec_call(&mut state, record, instr, engine),
+                    | Instruction::QuasiList => {
+                        break 'fast exec_stack_ops(&mut state, instr, engine);
+                    }
+                    Instruction::CallCC(_) => {
+                        break 'fast exec_call(&mut state, record, instr, engine);
+                    }
                     Instruction::Values(_)
                     | Instruction::MvBind(_, _)
                     | Instruction::MvList
@@ -1262,11 +1251,15 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::StateLoad(_)
                     | Instruction::StateStore(_)
                     | Instruction::ExtractResume(_)
-                    | Instruction::DeliverPending => break 'fast exec_dynamic(&mut state, instr, engine),
+                    | Instruction::DeliverPending => {
+                        break 'fast exec_dynamic(&mut state, instr, engine);
+                    }
                     Instruction::Signal(_)
                     | Instruction::InvokeRestart(_)
                     | Instruction::FindRestart
-                    | Instruction::ConditionQ => break 'fast exec_condition(&mut state, instr, engine),
+                    | Instruction::ConditionQ => {
+                        break 'fast exec_condition(&mut state, instr, engine);
+                    }
                     Instruction::Metadata(_)
                     | Instruction::Macro(_)
                     | Instruction::MacroRules(_)
@@ -1283,7 +1276,7 @@ pub(super) fn run_loop_inner<'a>(
                     | Instruction::AttachClassDoc(_)
                     | Instruction::MethodDoc(_)
                     | Instruction::ModuleDoc(_) => {
-                        break 'fast exec_module_meta(&mut state, instr, engine)
+                        break 'fast exec_module_meta(&mut state, instr, engine);
                     }
                 }
             },
@@ -1598,4 +1591,3 @@ pub(super) fn capture_reduction_yield_error<'a>(
     }
     EvalError::reduction_yield(capture_reduction_slice(state))
 }
-

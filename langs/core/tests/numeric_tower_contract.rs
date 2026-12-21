@@ -74,9 +74,9 @@ fn complex_literals_normalize() {
     faces_display("#C(1 2)", "#c(1 2)");
     // An exactly-zero imaginary part is the real part (CL).
     faces_display("#c(3 0)", "3");
-    // A float part floats BOTH halves.
-    faces_display("#c(1.0 2)", "#c(1 2)");
-    faces_display("#c(3 0.0)", "#c(3 0)");
+    // A float part floats BOTH halves (type-preserving Display: 1.0, 2.0, 0.0).
+    faces_display("#c(1.0 2)", "#c(1.0 2.0)");
+    faces_display("#c(3 0.0)", "#c(3.0 0.0)");
 }
 
 // ── exact division ───────────────────────────────────────────────
@@ -96,8 +96,8 @@ fn exact_arithmetic_stays_exact() {
     faces_display("(* 1/2 4)", "2");
     faces_display("(+ 1/2 1)", "3/2");
     faces_display("(- 1/2 1/2)", "0");
-    // A rational times a float is a float (the int precedent).
-    faces_display("(* 1/2 2.0)", "1");
+    // A rational times a float is a float (type-preserving Display: 1.0).
+    faces_display("(* 1/2 2.0)", "1.0");
     faces_display("(* 1/2 0.5)", "0.25");
 }
 
@@ -147,7 +147,7 @@ fn abs_and_sqrt_climb_the_tower() {
     faces_display("(abs #c(3 4))", "5");
     faces_display("(abs -3)", "3");
     faces_display("(abs -1/2)", "1/2");
-    faces_display("(sqrt 4)", "2");
+    faces_display("(sqrt 4)", "2.0");
     faces_display("(sqrt -1)", "#c(0 1)");
     faces_display("(sqrt -4)", "#c(0 2)");
 }
@@ -169,11 +169,11 @@ fn mod_is_floor_and_rem_is_truncated() {
 
 #[test]
 fn rounding_family() {
-    faces_display("(floor 1.7)", "1");
-    faces_display("(ceiling 1.2)", "2");
-    faces_display("(truncate -1.7)", "-1");
-    faces_display("(round 2.5)", "2");
-    faces_display("(round 3.5)", "4");
+    faces_display("(floor 1.7)", "1.0");
+    faces_display("(ceiling 1.2)", "2.0");
+    faces_display("(truncate -1.7)", "-1.0");
+    faces_display("(round 2.5)", "2.0");
+    faces_display("(round 3.5)", "4.0");
     faces_display("(floor 7/2)", "3");
     faces_display("(truncate 7/2)", "3");
     faces_display("(floor -1/2)", "-1");
@@ -218,22 +218,22 @@ fn faces_close(probe: &str, expected: f64) {
 fn transcendental_constants_and_ids() {
     faces_close("(pi)", std::f64::consts::PI);
     faces_close("(e)", std::f64::consts::E);
-    faces_display("(cos 0)", "1");
-    faces_display("(exp 0)", "1");
-    faces_display("(log 1)", "0");
+    faces_display("(cos 0)", "1.0");
+    faces_display("(exp 0)", "1.0");
+    faces_display("(log 1)", "0.0");
     faces_close("(sin (/ (pi) 2))", 1.0);
     faces_close("(atan2 1 1)", std::f64::consts::FRAC_PI_4);
     faces_close("(atan2 0 -1)", std::f64::consts::PI);
-    faces_display("(pow 2 10)", "1024");
-    faces_display("(log10 1000)", "3");
-    faces_display("(log (exp 2))", "2");
+    faces_display("(pow 2 10)", "1024.0");
+    faces_display("(log10 1000)", "3.0");
+    faces_display("(log (exp 2))", "2.0");
 }
 
 #[test]
 fn transcendental_negative_domains_climb_to_complex() {
     // The sqrt convention: a restricted real domain answers with the
     // complex principal value on every face.
-    faces_display("(log -1)", "#c(0 3.141592653589793)");
+    faces_display("(log -1)", "#c(0.0 3.141592653589793)");
     faces_display("(sqrt -1)", "#c(0 1)");
     faces_refuse("(log 0)");
     faces_refuse("(atan2 0 0)");

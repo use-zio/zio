@@ -385,6 +385,30 @@ S1、S2 先列依赖，S6 可并行审查。S3、S4、S5 各按直接前置推�
 
 证据要求：每次替换或删除记录日期、修订、命令、退出码与未测范围；等价快路径须有基准；自举相关改动须复跑 `just test-self-host-raw`。
 
+## 12. 2026-12-21 设计评审收口切片与线上 Issue 同步
+
+> 关联已同步权威文档：[adrs.org](../design/adrs.org)（26 条 ADR）、[spec/](../design/spec/00-conventions.org)、[book/](../book/index.org)。本节为**待实施规划**（文档现行，尚未开始代码改动）。
+
+### 12.1 本轮代码优化与架构收口切片（M1 收尾，发 `v0.1.0` 前完成）
+
+| 批次 | 范围 | 依据与验收口径 |
+| --- | --- | --- |
+| **P0 · 编译修复与退场三面** | ① 修复 `zio-js` 28 处编译错误（适配 16B `Value` 瘦身）；② 退场三面矩阵、`conformance_three_face_contract`、`FACE_GAPS` 与 `evaluator.zio` 元解释器；③ Stage-0 Rust AST 仅留冷自举最小子集，所有行为合同与一致性套件收敛至 VM 唯一权威面 | [ADR-017](../design/adrs.org#adr-017)、[R-CONF-03](../design/spec/15-conformance.org)；`just check` + `conformance_contract` 全绿 |
+| **P1 · 词法、往返与唯一语法收口** | ① 有限浮点保类型打印（`1.0`→`1.0`、`-0.0`→`-0.0`、`#c(3 0.0)`→`#c(3 0.0)`）与 `number->string` 对齐；② 字符串新增 `\0`/`\xNN`/`\u{...}` 并拒绝未知转义，`Value::String` Display 严格往返（含控制字符）；③ reader 拒绝 `1e400` 溢出浮点字面量与空名关键字 `:`；④ 修复 `Sexp::Float` `±0.0` Hash/Eq 不一致；⑤ `defmacro` 全面清退裸 `&` 与 `[]` 参数表（同步迁移 `core.zio` 与 `libs/`）；⑥ 将 `eql`/`equalp`/`eqv?` 迁出核心 prelude 进 `(shape cl)`/`(shape scheme)`；⑦ `handle` 真展开为 `with-handler` + `handler` 并删 `%handle` 臂 | [ADR-001](../design/adrs.org#adr-001)、[ADR-002](../design/adrs.org#adr-002)、[ADR-003](../design/adrs.org#adr-003)；新增往返与拒绝负例合同 |
+| **P2 · ZOS、模块、诊断与工具链** | ① `defmethod` 畸形特化项报类型化错误；② 子类显式 `:arg` 覆盖父类别名（`SlotDefinition` 记录 `arg_given`）；③ `update-class` 修改超类时级联重算全部受影响子类 CPL 并失效分派缓存；④ `Layer` 注册表迁入会话独占（去进程级 static）；⑤ 脚本首次 `require` 前封死全局模块表回退（同步让 `zio test` 显式 `require`）；⑥ `typecheck :warn` 脚本默认 `:off`、`zio test`/`zio check`/REPL/MCP 对已标注单元默认 `:warn`，警告走 `stderr` / JSON `diagnostics` 数组绝不污染 `stdout`；⑦ CLI plain 路径独立支持 `--timeout-ms` 与 `--step-limit`；⑧ 修 `zio test` 主线程/worker 栈大小、每用例隔离、实测 `duration_ms`、透传真实 `ZIO-E*` 诊断码与位置、捕获用例 `stdout`；⑨ 消除 parse error 重复位置尾缀；⑩ **闭环 Issue #74**（`.zioge` `:features`/`:target` 兼容检查 + `zio image save` provenance 旗标） | [ADR-009](../design/adrs.org#adr-009)、[ADR-011](../design/adrs.org#adr-011)、[ADR-012](../design/adrs.org#adr-012)、[ADR-013](../design/adrs.org#adr-013)、[ADR-016](../design/adrs.org#adr-016)、[ADR-022](../design/adrs.org#adr-022) |
+| **P3 · 随仓 Skill 基线（Issue #93 阶段一）** | 随 26-ADR 与 `ZIO-E*` 码表定版，新增 `.agents/skills/zio/SKILL.md` 及 `references/{errors,patterns,boundaries,large-project}.md`，与当前规范/源码零漂移（清除旧编号与退役 `letfn` 引用） | Issue #93 第一阶段；按真实报错字符串与新 ADR 编号逐条核对 |
+
+### 12.2 线上 Open Issues 同步台账（2026-12-21 盘点，共 6 条）
+
+| Issue | 标题摘要 | 归属里程碑 | 同步动作与边界 |
+| --- | --- | --- | --- |
+| **#74** | `.zioge` `:features`/`:target` 只解析不检查，`save` 无 provenance 旗标 | **M1（本轮 P2 必达）** | 安全/兼容门漏洞（[ADR-022](../design/adrs.org#adr-022)）；纳入本轮 P2 闭环并补合同 |
+| **#71** | HTTP 传输整缓冲物化后才分发，缺增量 body 流式迭代宿主能力 | **M1（按项声明门 / 并发 HTTP 面）** | 从 `v0.1-convergence-and-release.md`“已完成的 Cut 43”中显式剥离单列，未闭环前不宣称流式 HTTP 上传 |
+| **#93** | 随仓 Agent Skill 体系 + `zio doc --sexpr` / `--diag-format=sexpr` / 局部编译 | **拆段：Skill 入 M1（P3）；工具链入 M2** | Phase 1（`.agents/skills/zio/`）随本轮收尾落地；`zio doc --sexpr`、`--diag-format=sexpr` 与局部编译并入 [m2-m4-plan.md](m2-m4-plan.md) M2 工具链切片 |
+| **#75** | 发行记录体系（release record 与多制品目录层） | **M2（v1.0）** | 不阻断 v0.1.0 单发行必达链；归入 [m2-m4-plan.md](m2-m4-plan.md) M2 兼容回归与多发行目录切片 |
+| **#94** | 窄口强契约、三态渐进边界（`:shallow`/`:deep`/`:optional`）、能力令牌与 Effect `:one-shot`（ADR-012 深化） | **M2（L2 检查）→ M3（JIT 守卫）** | 归入 [m2-m4-plan.md](m2-m4-plan.md) M2 ADR-012 Stage 2 与 M3 Stage 3；具体声明语法目前为**提议**，须先经 ADR 裁决再落代码，不破 v0.1.0 冻结 |
+| **#97** | Level 2 轻量自动验证层：JIT Translation Validation、`Model` 规约与可选 SMT 反例引擎 | **M3（轨道 A）→ M3+/实验（轨道 B）** | 轨道 A（JIT/编译器等价翻译验证）直接服务 M3“优化开关 `drift == 0`”门禁；轨道 B（`:verify` + 区间分析/可选外部 SMT）为 `toolchain/` 独立实验工具，严禁污染 `zio-core` |
+
 ## 历史范围（已归档，保留证据）
 
 以下各节是**旧范围的实跑记录**，按当时的措辞与计数原样保留，不再回改，也不作为当前计划。里面的「下一步」「已知前置」等措辞属于当时；当前的退出条件、工作包状态与风险以本文件 §2、§3、§8 为准。原文在 git 历史（`5f84d33` 及之前）与项目 Notes 冷备份中。

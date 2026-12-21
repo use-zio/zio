@@ -671,9 +671,16 @@ impl Server {
         let session_defaults = SessionDefaults::with_budgets(budgets);
         let (ready_tx, ready_rx) = mpsc::channel();
         let (commands, command_rx) = mpsc::channel();
-        thread::spawn(move || {
-            session_worker(session_capabilities, session_defaults, ready_tx, command_rx)
-        });
+        if thread::Builder::new()
+            .name("zio-mcp-session".to_string())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                session_worker(session_capabilities, session_defaults, ready_tx, command_rx)
+            })
+            .is_err()
+        {
+            return tool_error(id, CODE_SESSION_NOT_FOUND, "session thread failed to start");
+        }
         let ready = match ready_rx.recv() {
             Ok(ready) => ready,
             Err(_) => {
@@ -1043,11 +1050,14 @@ impl Server {
         let source = source.to_string();
         let runner = entry.runner.clone();
         let out = out.clone();
-        thread::spawn(move || {
-            let outcome = runner.run(&name, &source);
-            let payload = experiment_outcome_payload(&outcome);
-            let _ = out.send(tool_result(id, payload));
-        });
+        let _ = thread::Builder::new()
+            .name("zio-mcp-experiment".to_string())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let outcome = runner.run(&name, &source);
+                let payload = experiment_outcome_payload(&outcome);
+                let _ = out.send(tool_result(id, payload));
+            });
     }
 
     /// 最近观察：runner 子进程缓存面，不重放求值。
@@ -1334,13 +1344,13 @@ fn value_json(value: &Value) -> Json {
         // prints as its read syntax.
         Value::Rational(r) => json!({ "kind": "rational", "value": r.to_string() }),
         Value::Complex(_) => json!({ "kind": "complex", "value": value.to_string() }),
-        Value::String(s) => json!({ "kind": "string", "value": s }),
+        Value::String(s) => json!({ "kind": "string", "value": s.as_str() }),
         Value::Nil => json!({ "kind": "nil", "value": Json::Null }),
         Value::Boolean(b) => json!({ "kind": "boolean", "value": b }),
         Value::Float(f) => json!({ "kind": "float", "value": f }),
-        Value::Symbol(s) => json!({ "kind": "symbol", "value": s }),
-        Value::Keyword(k) => json!({ "kind": "keyword", "value": k }),
-        Value::List(_, _) => json!({ "kind": "list", "value": value.to_string() }),
+        Value::Symbol(s) => json!({ "kind": "symbol", "value": s.as_str() }),
+        Value::Keyword(k) => json!({ "kind": "keyword", "value": k.as_str() }),
+        Value::List(_) => json!({ "kind": "list", "value": value.to_string() }),
         Value::Vector(_) => json!({ "kind": "vector", "value": value.to_string() }),
         Value::Map(_) => json!({ "kind": "map", "value": value.to_string() }),
         Value::Function(_) => json!({ "kind": "function", "value": value.to_string() }),

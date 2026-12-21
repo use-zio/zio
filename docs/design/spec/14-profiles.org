@@ -14,40 +14,25 @@ profile 差异必须可探查。profile 定义见 [[../glossary.org]]；嵌入�
 *** R-PROF-01 CapabilitySet 与 Session 预算
 
 - 级别：必须（harness 嵌入面）
-- 正文：harness =Session= 持*不可变* CapabilitySet（u64 位集，六个
-  能力位：=FileRead=0=／=FileWrite=1=／=Network=2=／=ProcessSpawn=3=
-  ／=JsEngine=4=／=ContinuationEscape=5=）；=union= 只组合调用方给的集合，*harness 永不自
-  行授权*。=ContinuationEscape=（ADR-079
-  条文 9.4，会话例外位——宿主声明「此会话允许 barrier 域内捕获的
-  续体越界重入」，见 [[13-ffi-embed.org][R-FFI-07]]）位序已定稿为 5
-  （2026-11-29 随批次二 065 落地）：它是**会话位**——发布与撤销在
-  会话进入/退出时生效（嵌套会话互不污染），例外**只**解除 invoke 点
-  拒绝，不解除跨 run 归属检查（run_token）。预算四类分别记账、不得互相替代：=fuel=（步数，None=求值
-  器默认）、=max_duration=（墙钟，超限返回类型化 =TimedOut=）、
-  =max_output_bytes=（每流输出上限）、=depth=（解释调用帧，
-  None==DEFAULT_RUN_DEPTH= = 100000；尾循环不耗深度；reader 另拒
-  4096 层源码嵌套 =NestingTooDeep=）。暂停的 run 经 resume handle
-  恢复（ADR-032），pause_ttl 默认 5 分钟。
+- 正文：harness =Session= 持*不可变* CapabilitySet（u64 位集，*八个*能力位：
+  =FileRead=0=／=FileWrite=1=／=Network=2=／=ProcessSpawn=3=／=JsEngine=4=／
+  =ContinuationEscape=5=／=Argv=6=／=Exit=7=）；=union= 只组合调用方给的集合，
+  *harness 永不自行授权*。=ContinuationEscape=（[[../adrs.org::#adr-019][ADR-019]]，会话例外位——宿主声明「此会话允许 barrier 域内捕获的续体越界重入」，见 [[13-ffi-embed.org][R-FFI-07]]）位序为 5：它是**会话位**——发布与撤销在会话进入/退出时生效（嵌套会话互不污染），例外**只**解除 invoke 点拒绝，不解除跨 run 归属检查（run_token）。预算四类分别记账、不得互相替代：=fuel=（步数，None=不限）、=max_duration=（墙钟，超限返回类型化 =TimedOut=）、=max_output_bytes=（每流输出上限）、=depth=（解释调用帧，None==DEFAULT_RUN_DEPTH= = 100000；尾循环不耗深度；reader 另拒 4096 层源码嵌套 =NestingTooDeep=）；取消（=cancel=）是独立的终止信号而非预算类。暂停的 run 经 resume handle 恢复（[[../adrs.org::#adr-019][ADR-019]]），pause_ttl 默认 5 分钟。
 - 适用：harness 嵌入面（native/wasm 同源）
 - 实现锚点：langs/core/src/harness.rs:45-96（CapabilitySet/Capability）、:163-175（SessionDefaults）、:391/427（compile/eval）、:459-464（fuel/deadline 检查点）
 - 合同测试：langs/core/tests/harness_contract.rs（16 contracts）、langs/core/tests/bounded_execution.rs（9 深度合同）
 - 验证用例：待补用例
-- 相关决定：docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md §8/§9；[[../adrs.org][ADR-032]]
+- 相关决定：docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md §8/§9；[[../adrs.org][ADR-019]]
 
 *** R-PROF-02 CLI 限额旗标
 
 - 级别：必须
-- 正文：脚本面无 harness 信封，由 CLI 旗标兜底：=--step-limit=
-  （默认 100000）、=--timeout-ms=（默认 30000）、=--depth-limit=
-  （默认 100000）。超限报 =execution stopped: …=（如
-  =execution stopped: step ceiling reached at …=）并以非零退出。
-  这些是进程兜底不是语言语义：嵌入方必须用自己的 IoHost/预算实现
-  等价兜底（[[13-ffi-embed.org][R-FFI-05]]）。
+- 正文：CLI 常规脚本默认仅启用递归深度上限（=--depth-limit=，默认 100000，传 0 拒绝）；不设默认的步数或墙钟上限，以免误伤正常长跑脚本。=--step-limit=（燃料步数）与 =--timeout-ms=（墙钟超时，单位毫秒）由调用方显式指定后*各自独立生效*（传 =--timeout-ms= 不依赖 =--step-limit= 亦必须生效，不得静默忽略）；有界入口（=--entry= / =--emit-framed=）仍要求显式给出 =--step-limit=。超限报 =execution stopped: …= 并以非零退出。这些是宿主兜底不是语言语义：嵌入方须通过自身 IoHost/预算配置实现等价边界（[[13-ffi-embed.org][R-FFI-05]]）。
 - 适用：CLI（native）
-- 实现锚点：langs/cli/src/main.rs（旗标默认值与超限文案）
-- 合同测试：待补合同
-- 验证用例：tests/conformance/03-numbers/（无界循环用例属宿主职责，不在语言合同内钉）
-- 相关决定：[[../adrs.org][ADR-040]]
+- 实现锚点：langs/cli/src/main.rs
+- 合同测试：待补合同（覆盖 plain 路径独立 =--timeout-ms= 与 =--step-limit=）
+- 验证用例：—
+- 相关决定：[[../adrs.org::#adr-009][ADR-009]]
 
 * 构建目标
 
@@ -64,7 +49,7 @@ profile 差异必须可探查。profile 定义见 [[../glossary.org]]；嵌入�
 - 实现锚点：langs/cli/src/bundle.rs:177-181（target 校验与文案）、:289-302（native）、:303-315（browser）、:316-318（wasm-wasi）
 - 合同测试：langs/cli/tests/bundle_contract.rs（A00/A01/A02 验收行见 docs/plan/feature-matrix.md）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-049]]（构建携带真实 git 信息）
+- 相关决定：[[../adrs.org][ADR-022]]（构建携带真实 git 信息）
 
 *** R-PROF-04 profile 差异（哪些面在哪个 target 存在）
 

@@ -10,37 +10,34 @@ Edition、实现锚点、合同测试与一致性用例锚点；规则 ID 方案
 条款模板见 [[spec/00-conventions.org][00 约定与读法]]。
 
 规范层只记录语义与稳定性；决定是否成立只在 [[adrs.org]] 记，实现与验证只在
-[[../plan/README.md][plan]] 记（[[adrs.org::#adr-095][ADR-095]] 决定 4）。
+[[../plan/README.md][plan]] 记（[[adrs.org::#adr-026][ADR-026]] 决定 2）。
 
 | 章节 | 主题 | 状态 |
 |---|---|---|
 | [[spec/00-conventions.org][00 约定与读法]] | 规范怎么读、规则 ID 与级别、稳定性与 Edition、条款↔ADR | 已定 |
-| [[spec/01-notation.org][01 记法与 reader]] | token、集合字面量（ADR-058 现行合同；ADR-097 定目标读法）、引用、注释、span | 草案 |
-| [[spec/02-values.org][02 值域与相等]] | 类型集合、eq?/eqv?/equal?/eql/equalp、不可变性、往返 | 草案 |
-| [[spec/03-numbers.org][03 数值塔与算术]] | 塔、精确除法（ADR-053）、溢出、比较、取整、域错误 | 草案 |
-| [[spec/04-evaluation.org][04 求值、特殊形式与绑定]] | 真值性、let/let*（ADR-051）、loop/recur、尾调用帧复用、def 族、闭包 | 草案 |
-| [[spec/05-callables.org][05 可调用与调用]] | 函数值、funcall/apply、参数绑定三形态、case-lambda、多值协议（ADR-050） | 草案 |
-| [[spec/06-macros.org][06 宏]] | defmacro、macroexpand(-1)、quasiquote（ADR-052）、展开时机、卫生现状与展开深度风险 | 草案 |
-| [[spec/07-control.org][07 控制流]] | do/序列、if/cond/and/or、loop/recur 引用、call-cc/dynamic-wind/perform 现状、提前退出 | 草案 |
-| [[spec/08-concurrency.org][08 并发]] | future/promise、通道、协作调度器、取消与预算兜底；FIX-CONC-1 同步占位缺陷 | 草案 |
-| [[spec/09-objects-zos.org][09 对象与 ZOS]] | defclass/槽/defgeneric/defmethod、C3 继承、方法组合、反射面现状、类重定义时点未定 | 草案 |
-| [[spec/10-modules.org][10 模块]] | module/require/export、:refer/:as、限定名、循环依赖、模块根序、load 分工、defpackage、脚本授权面 | 草案 |
-| [[spec/11-errors.org][11 错误与条件]] | 错误形态与 span、try/catch 六类别、条件/restart/unwind-protect | 草案 |
-| [[spec/12-stdlib.org][12 标准库]] | 来源分层与遮蔽、集合/序列/字符串、IO、JSON、时间与随机 | 草案 |
-| [[spec/13-ffi-embed.org][13 外语前缀与反向嵌入]] | rs//host//py//js/ 四族、嵌入入口、跨界值语义、capability-denied | 草案 |
-| [[spec/14-profiles.org][14 运行 profile 与预算]] | CapabilitySet、四类预算、--target 三形态差异、可探查性 | 草案 |
-| [[spec/15-conformance.org][15 一致性套件]] | 目录组织、manifest 三列制、三面跑法现状、稳定性与 Edition 的一致性要求、用例流程 | 草案 |
+| [[spec/01-notation.org][01 记法与 reader]] | token、转义与往返、集合/对象字面量（ADR-002/003）、引用、注释、span | 草案 |
+| [[spec/02-values.org][02 值域与相等]] | 类型集合、=eq?= / === / ==== 正交三原语、不可变性、往返 | 草案 |
+| [[spec/03-numbers.org][03 数值塔与算术]] | 塔、精确除法（ADR-003）、浮点往返、溢出、比较、取整、域错误 | 草案 |
+| [[spec/04-evaluation.org][04 求值、特殊形式与绑定]] | 真值性、18 核心特殊形式、=let=/=let*=、=loop=/=recur=、尾调用帧复用、=def= 族、闭包 | 草案 |
+| [[spec/05-callables.org][05 可调用与调用]] | 函数值、=call=/=apply=、统一圆括号参数表、多分支、多值协议（ADR-005） | 草案 |
+| [[spec/06-macros.org][06 宏]] | =defmacro=、=defsyntax=、=macroexpand(-1)=、=quasiquote=（ADR-001/004）、展开时机与卫生 | 草案 |
+| [[spec/07-control.org][07 控制流]] | =do=/序列、=if=/=cond=/=and=/=or=、=handler=/=handle=/=perform=/=Extent=/=Fluid=（ADR-007） | 草案 |
+| [[spec/08-concurrency.org][08 并发]] | future/promise、通道、协作调度器、四级调度与隔离（ADR-010） | 草案 |
+| [[spec/09-objects-zos.org][09 对象与 ZOS]] | =defclass=/槽/=defgeneric=/=defmethod=、C3 继承、CLOS 参数优先、前向超类、=update-class= 事务与封闭类（ADR-011） | 草案 |
+| [[spec/10-modules.org][10 模块]] | 唯一文件头 =module=/=require=/=export=、=:refer=/=:as=、限定名、循环依赖、模块根序（ADR-013） | 草案 |
+| [[spec/11-errors.org][11 错误与条件]] | 错误形态与 span、=ZIO-E*= 诊断码表、=try/catch=、条件/restart/unwind-protect | 草案 |
+| [[spec/12-stdlib.org][12 标准库]] | 来源分层与遮蔽、集合/序列/字符串、Effect-First IO、JSON、原生测试（ADR-008/014/016） | 草案 |
+| [[spec/13-ffi-embed.org][13 外语前缀与反向嵌入]] | =#js=/=#py=/=#c=、固定词法外语块、C ABI 与版本化嵌入接口、capability-denied（ADR-006/020） | 草案 |
+| [[spec/14-profiles.org][14 运行 profile 与预算]] | 8 能力位 =CapabilitySet=、四类独立预算、脚本预算边界、=--target= 差异（ADR-009/021） | 草案 |
+| [[spec/15-conformance.org][15 一致性套件]] | 目录组织、manifest 三列制、VM 唯一权威面（ADR-017）、稳定性与 Edition 的一致性要求、用例流程 | 草案 |
 
 语义口径：条款分*稳定*与*实验*（定义见 [[spec/00-conventions.org][00 章]]）；未决语义
 显式标为 *待裁决* 并列出选项，不替读者选择；「已采纳待实现」= 决策已采纳 +
-稳定性已定 + plan 记为未兑现，不是第三种稳定性。正文的存放结构见
-[[adrs.org][ADR-060]]；分层、稳定性、Edition 与破坏性变更治理见
-[[adrs.org::#adr-095][ADR-095]]。
+稳定性已定 + plan 记为未兑现，不是第三种稳定性。规范分层、稳定性、Edition 与
+破坏性变更治理见 [[adrs.org::#adr-026][ADR-026]]。
 
-尚需用户拍板的语义问题集中登记于 [[spec/00-conventions.org][00 章「待裁决登记」]]（宏卫生边界、
-前向/未初始化绑定、multi-shot 续体×dynamic-wind、预算耗尽 vs 清理失败、
-续体跨宿主 callback、多值 funcall/apply、future-call 正式化、类重定义时点）；
-各章内部的待裁决与待核实条目见各章末节。
+历史全局待裁决项（OPEN-1..8）已全部裁决并整合收编进 [[adrs.org][ADR-001..026]]；
+各章局部待核实条目见各章末节，远期应用与生态提案见 [[rfcs.org][rfcs.org]]。
 
 * 附录：构想
 
@@ -110,14 +107,10 @@ tests/conformance/ 的一致性用例（登记于 manifest.tsv，由 conformance
 
 ** 发行产物怎样构建
 
-- 一致性合同是发行产物的核心：core、自举面与发行 CLI 必须在同一套合同上
-  验收。
-- 发行产物携带版本与来源信息（ADR-049）。版本号只表示发行批次与制品身份，
-  不承担语义兼容承诺；破坏稳定语义走显式 Edition（[[adrs.org::#adr-095][ADR-095]]），
-  `zioge` 兼容门（same major.minor）与 C ABI 版本（ADR-094）是另外两条正交轴。
-  开发语法的一次性切换例外见 [[spec/00-conventions.org][00 章「语言 Edition 与破坏性变更」]]
-  与 [[adrs.org::#adr-096][ADR-096]]、[[adrs.org::#adr-097][ADR-097]]，本页不复述其规则。
-- 数值塔、点对与 CL 别名层的破坏性变化已经 ADR-053 处理，作为 edition 1 的
-  既有稳定语义收编；此后同类变化开新 Edition（ADR-095 决定 5）。
+- 一致性合同是发行产物的核心：字节码 VM 唯一权威面（[[adrs.org::#adr-017][ADR-017]]）与发行 CLI 必须在同一套合同上验收。
+- 发行产物携带版本与来源信息（[[adrs.org::#adr-022][ADR-022]]）。版本号只表示发行批次与制品身份，
+  不承担语义兼容承诺；破坏稳定语义走显式 Edition（[[adrs.org::#adr-026][ADR-026]]），
+  `zioge` 兼容门（same major.minor）与 C ABI 版本（[[adrs.org::#adr-020][ADR-020]]）是另外两条正交轴。
+- 数值塔、点对与核心语法收口已作为 edition 1 的稳定语义收编（[[adrs.org::#adr-002][ADR-002]]、[[adrs.org::#adr-003][ADR-003]]）；此后破坏性变化开新 Edition（[[adrs.org::#adr-026][ADR-026]]）。
 - 工具链与站点对语法的呈现以 [[spec/01-notation.org]] 为准，旧文档与规范
   冲突时按 [[spec/00-conventions.org]] 的「已知文档偏差」处理。

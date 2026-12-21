@@ -49,7 +49,8 @@
 (defun zd-safety-mode (s)
   (let ((m (get s :safety-mode nil))) (if m m :boundary)))
 (defun zd-typecheck-mode (s)
-  (let ((m (get s :typecheck-mode nil))) (if m m :warn)))
+  (let ((m (get s :typecheck-mode nil)))
+    (if m m (or (compiler/default-typecheck-mode) :off))))
 
 ;; Function entry is the dynamic↔static call boundary.
 (defun zd-entry-check? (s) (not (= (zd-safety-mode s) :trust)))
@@ -480,7 +481,7 @@
   (let ((mode (zd-typecheck-mode s)))
     (cond
       ((= mode :strict) (zc-fail s (str "open-effect-call: " message)))
-      ((= mode :warn) (do (println (str "warning: " message)) s))
+      ((= mode :warn) (do (compiler/warn message) s))
       (else s))))
 
 (defun zd-closed-effects? (s) (not (nil? (get s :decl-effects nil))))

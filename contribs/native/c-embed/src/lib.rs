@@ -386,7 +386,7 @@ fn c_to_value(
             let utf8 = unsafe { value.data.utf8 };
             let bytes = unsafe { borrow_bytes(utf8.ptr as *const u8, utf8.len) }?;
             match std::str::from_utf8(bytes) {
-                Ok(text) => Ok(Value::String(text.to_string())),
+                Ok(text) => Ok(Value::String(text.to_string().into())),
                 Err(_) => Err((
                     zio_status::ZIO_ERR_INVALID_ARGUMENT,
                     "UTF-8 value is not valid UTF-8".into(),

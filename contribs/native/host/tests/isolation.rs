@@ -24,7 +24,7 @@ fn field(envelope: &Value, key: &str) -> String {
         panic!("envelope must be a keyword-keyed map, got {envelope:?}");
     };
     match map.get(&Value::Keyword(key.into())) {
-        Some(Value::String(text)) => text.clone(),
+        Some(Value::String(text)) => text.to_string(),
         Some(other) => format!("{other}"),
         None => "<missing>".to_string(),
     }

@@ -147,20 +147,53 @@ fn member_returns_the_tail_sublist() {
     all_faces_display("(member 1 '(1.0 2))", "nil");
 }
 
-// ── the equality family ───────────────────────────────────────────
+// ── the equality family (migrated to zio/shape/cl & zio/shape/scheme) ──
 
 #[test]
-fn cl_equality_spellings() {
-    all_faces_display("(eq 'a 'a)", "true");
-    all_faces_display("(eql 1 1)", "true");
-    all_faces_display("(eql 1 1.0)", "false");
-    faces_display("(eql 1/2 1/2)", "true");
-    faces_display("(eql 1/2 0.5)", "false");
-    all_faces_display("(equal '(1 2) '(1 2))", "true");
-    all_faces_display("(equalp 1 1.0)", "true");
-    all_faces_display("(equalp \"ABC\" \"abc\")", "true");
-    all_faces_display("(equalp '(1 2) '(1 2))", "true");
-    all_faces_display("(equalp \"abc\" \"abd\")", "false");
+fn cl_equality_spellings_live_in_shape_cl_not_core_prelude() {
+    // Core prelude no longer exposes CL/Scheme dialect equality aliases.
+    for bare in [
+        "(eq 'a 'a)",
+        "(eql 1 1)",
+        "(equal '(1 2) '(1 2))",
+        "(equalp 1 1.0)",
+        "(eqv? \"a\" \"a\")",
+        "(equal? [1] [1])",
+    ] {
+        faces_refuse(bare);
+    }
+
+    // Importing zio/shape/cl brings eq/eql/equal/equalp into module scope.
+    let libs = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs");
+    let ctx = bootstrap::language_context(ModuleRoots::new(vec![libs.clone()]).expect("roots"))
+        .expect("ctx");
+    let v = zio_core::bytecode::run_source(
+        &ctx,
+        "cl-eq-shape.zio",
+        "(module app/cl-eq (edition 1) (shape cl))\n\
+         (def out [(eq 'a 'a) (eql 1 1) (eql 1 1.0) (eql 1/2 1/2) (eql 1/2 0.5)\n\
+                   (equal '(1 2) '(1 2)) (equalp 1 1.0) (equalp \"ABC\" \"abc\")\n\
+                   (equalp '(1 2) '(1 2)) (equalp \"abc\" \"abd\")])\n\
+         out",
+    )
+    .expect("shape cl equality");
+    assert_eq!(
+        v.to_string(),
+        "[true true false true false true true true true false]"
+    );
+
+    // Importing zio/shape/scheme brings eqv?/equal? into module scope.
+    let ctx_s =
+        bootstrap::language_context(ModuleRoots::new(vec![libs]).expect("roots")).expect("ctx_s");
+    let vs = zio_core::bytecode::run_source(
+        &ctx_s,
+        "scheme-eq-shape.zio",
+        "(module app/scheme-eq (edition 1) (shape scheme))\n\
+         (def out [(eqv? \"a\" \"a\") (eqv? [1] [1]) (equal? [1 \"s\"] [1 \"s\"])])\n\
+         out",
+    )
+    .expect("shape scheme equality");
+    assert_eq!(vs.to_string(), "[true false true]");
 }
 
 // ── quoted pairs and form position ────────────────────────────────

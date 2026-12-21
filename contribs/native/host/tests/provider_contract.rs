@@ -10,18 +10,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
-use zio_zioge::bindings::{parse_bindings, validate_bindings};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
 use zio_core::image::ImageLimits;
-use zio_zioge::{
-    ExternalEntry, ZData, open_zioge, parse_external, parse_zdata, save_zioge,
-};
 use zio_core::io::{BufferIoHost, IoHost};
 use zio_core::vfs::VfsHost;
 use zio_host::HostPolicy;
 use zio_host::providers::database::{DatabaseDriver, bind_database, check_database};
 use zio_host::providers::{ExternalResolver, PublicKeyHandle, Resolved, SecretHandle};
+use zio_zioge::bindings::{parse_bindings, validate_bindings};
+use zio_zioge::{ExternalEntry, ZData, open_zioge, parse_external, parse_zdata, save_zioge};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 

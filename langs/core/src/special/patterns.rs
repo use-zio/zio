@@ -975,7 +975,7 @@ mod tests {
         // `(list)` yields nil, so a macro-built parameter position arrives
         // as Sexp::Nil, not an empty list — still the zero-parameter table.
         assert_eq!(
-            run("(do (defmacro make-zero [] (list 'fn (list) 42)) (def z (make-zero)) (call z))")
+            run("(do (defmacro make-zero () (list 'fn (list) 42)) (def z (make-zero)) (call z))")
                 .unwrap(),
             Value::Integer(42)
         );
@@ -984,7 +984,7 @@ mod tests {
     #[test]
     fn macro_built_zero_param_branch_and_empty_bindings_are_accepted() {
         let branch_macro =
-            "(defmacro make-branch [] (list 'fn (list (list) 1) (list (list 'x) 'x)))";
+            "(defmacro make-branch () (list 'fn (list (list) 1) (list (list 'x) 'x)))";
         assert_eq!(
             run(&format!(
                 "(do {branch_macro} (def b (make-branch)) (call b))"
@@ -1000,7 +1000,7 @@ mod tests {
             Value::Integer(5)
         );
         assert_eq!(
-            run("(do (defmacro make-let [] (list 'let (list) 7)) (make-let))").unwrap(),
+            run("(do (defmacro make-let () (list 'let (list) 7)) (make-let))").unwrap(),
             Value::Integer(7)
         );
     }

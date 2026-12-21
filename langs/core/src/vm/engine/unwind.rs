@@ -35,8 +35,7 @@ pub(super) fn handle_loop_error<'a>(
         if !resuming
             && !matches!(
                 error,
-                EvalError::ContinuationTransfer { .. }
-                    | EvalError::RestartRequested { .. }
+                EvalError::ContinuationTransfer { .. } | EvalError::RestartRequested { .. }
             )
             && state
                 .hooks
@@ -52,11 +51,7 @@ pub(super) fn handle_loop_error<'a>(
             crate::mvalues::clear();
             if let Some(unwind) = hook.unwind {
                 episode = unwind.episode;
-                error = combine_cleanup_failure(
-                    unwind.error,
-                    Some(error),
-                    episode.origin.as_ref(),
-                );
+                error = combine_cleanup_failure(unwind.error, Some(error), episode.origin.as_ref());
             }
         }
         // FIX-LIB-2: frames in engine-shipped stdlib source do
@@ -245,8 +240,7 @@ pub(super) fn handle_loop_error<'a>(
                                             let run = policy
                                                 .as_ref()
                                                 .is_none_or(|p| p.consume_for_exit())
-                                                && (policy.is_none()
-                                                    || after != Value::Nil);
+                                                && (policy.is_none() || after != Value::Nil);
                                             if run {
                                                 Some(DynStep::RunThunk(after.clone()))
                                             } else {
@@ -256,9 +250,7 @@ pub(super) fn handle_loop_error<'a>(
                                     }
                                 }
                             }
-                            DynFrame::RestartCase { owner, .. }
-                                if owner != state.calls.len() =>
-                            {
+                            DynFrame::RestartCase { owner, .. } if owner != state.calls.len() => {
                                 Some(DynStep::Continue)
                             }
                             DynFrame::RestartCase {
@@ -269,26 +261,17 @@ pub(super) fn handle_loop_error<'a>(
                                 ..
                             } => {
                                 let transfer = match &error {
-                                    EvalError::RestartRequested {
-                                        name, args, ..
-                                    } => clauses
-                                        .iter()
-                                        .rev()
-                                        .find(|(n, _, _)| n == &**name)
-                                        .map(|(n, arity, target)| {
-                                            (
-                                                n.clone(),
-                                                args.as_ref().clone(),
-                                                *arity,
-                                                *target,
-                                            )
-                                        }),
+                                    EvalError::RestartRequested { name, args, .. } => {
+                                        clauses.iter().rev().find(|(n, _, _)| n == &**name).map(
+                                            |(n, arity, target)| {
+                                                (n.clone(), args.as_ref().clone(), *arity, *target)
+                                            },
+                                        )
+                                    }
                                     _ => None,
                                 };
                                 match transfer {
-                                    Some((_, args, arity, target))
-                                        if args.len() == arity =>
-                                    {
+                                    Some((_, args, arity, target)) if args.len() == arity => {
                                         Some(DynStep::Transfer {
                                             target,
                                             args,
@@ -307,9 +290,7 @@ pub(super) fn handle_loop_error<'a>(
                                     None => Some(DynStep::Continue),
                                 }
                             }
-                            DynFrame::Catch { owner, .. }
-                                if owner != state.calls.len() =>
-                            {
+                            DynFrame::Catch { owner, .. } if owner != state.calls.len() => {
                                 Some(DynStep::Continue)
                             }
                             DynFrame::Catch {
@@ -344,9 +325,7 @@ pub(super) fn handle_loop_error<'a>(
                                     Some(DynStep::Continue)
                                 } else {
                                     let kind =
-                                        crate::special::zos_forms::extract_error_type(
-                                            &error,
-                                        );
+                                        crate::special::zos_forms::extract_error_type(&error);
                                     // ADR-087 决定 2: ONE pass over the table in
                                     // WRITTEN order — category entries match by
                                     // extract_error_type exactly as before, class
@@ -356,26 +335,18 @@ pub(super) fn handle_loop_error<'a>(
                                     // reorders; an unmatched error pops the table and
                                     // propagates to the next boundary.
                                     let mut class_rank = 0usize;
-                                    let mut hit: Option<(
-                                        usize,
-                                        Option<String>,
-                                        Option<Value>,
-                                    )> = None;
+                                    let mut hit: Option<(usize, Option<String>, Option<Value>)> =
+                                        None;
                                     for (selector, target, binding) in &table {
                                         match selector {
                                             CatchSelector::Category(name) => {
                                                 if *name == kind || *name == "any" {
-                                                    hit = Some((
-                                                        *target,
-                                                        binding.clone(),
-                                                        None,
-                                                    ));
+                                                    hit = Some((*target, binding.clone(), None));
                                                     break;
                                                 }
                                             }
                                             CatchSelector::Class => {
-                                                let selector_value =
-                                                    &classes[class_rank];
+                                                let selector_value = &classes[class_rank];
                                                 class_rank += 1;
                                                 // Lazy materialization: only a table
                                                 // that actually consults a class entry
@@ -387,51 +358,44 @@ pub(super) fn handle_loop_error<'a>(
                                                                 ),
                                                             );
                                                 }
-                                                if let Some(instance) = episode
-                                                    .class_condition
-                                                    .as_ref()
-                                                    .unwrap()
+                                                if let Some(instance) =
+                                                    episode.class_condition.as_ref().unwrap()
                                                 {
                                                     if let Some(instance_class) =
-                                                                crate::zos::class::effect_instance_class(
-                                                                    instance,
-                                                                )
-                                                            {
-                                                                if crate::zos::class::class_object_ref(
-                                                                    selector_value,
-                                                                )
-                                                                .is_some_and(
-                                                                    |selector_class| {
-                                                                        crate::zos::class::is_subclass_of(
-                                                                            &instance_class,
-                                                                            &selector_class,
-                                                                        )
-                                                                    },
-                                                                )
-                                                                {
-                                                                    hit = Some((
-                                                                        *target,
-                                                                        binding.clone(),
-                                                                        Some(instance.clone()),
-                                                                    ));
-                                                                    break;
-                                                                }
-                                                            }
+                                                        crate::zos::class::effect_instance_class(
+                                                            instance,
+                                                        )
+                                                    {
+                                                        if crate::zos::class::class_object_ref(
+                                                            selector_value,
+                                                        )
+                                                        .is_some_and(|selector_class| {
+                                                            crate::zos::class::is_subclass_of(
+                                                                &instance_class,
+                                                                &selector_class,
+                                                            )
+                                                        }) {
+                                                            hit = Some((
+                                                                *target,
+                                                                binding.clone(),
+                                                                Some(instance.clone()),
+                                                            ));
+                                                            break;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                     match hit {
-                                        Some((target, binding, instance)) => {
-                                            Some(DynStep::Catch {
-                                                target,
-                                                binding,
-                                                instance,
-                                                stack_len,
-                                                env: catch_env,
-                                                error_depth,
-                                            })
-                                        }
+                                        Some((target, binding, instance)) => Some(DynStep::Catch {
+                                            target,
+                                            binding,
+                                            instance,
+                                            stack_len,
+                                            env: catch_env,
+                                            error_depth,
+                                        }),
                                         None => Some(DynStep::Continue),
                                     }
                                 }
@@ -456,8 +420,7 @@ pub(super) fn handle_loop_error<'a>(
                         ..
                     } = error
                     {
-                        let owned =
-                            continuation.run_token == state.dyn_frames.run_token.get();
+                        let owned = continuation.run_token == state.dyn_frames.run_token.get();
                         if !owned {
                             if continuation.delimited {
                                 return Err(EvalError::EffectContinuationWrongRun {
@@ -467,9 +430,7 @@ pub(super) fn handle_loop_error<'a>(
                                     span: crate::error::SpanContext::DUMMY,
                                 });
                             }
-                            return Err(EvalError::custom(
-                                "continuation escaped its run",
-                            ));
+                            return Err(EvalError::custom("continuation escaped its run"));
                         }
                         let here = crate::vm::scheduler::current_fiber();
                         if continuation.fiber != here {
@@ -544,22 +505,15 @@ pub(super) fn handle_loop_error<'a>(
                                     // delivery pushes; the thunk's
                                     // Return supplies the value.
                                     caller.stack.pop();
-                                    let caller_guard =
-                                        match engine.observation().enter_depth() {
-                                            Ok(guard) => guard,
-                                            Err(()) => {
-                                                return Err(
-                                                    EvalError::stack_depth_exhausted(
-                                                        engine
-                                                            .observation()
-                                                            .depth_reached(),
-                                                        engine
-                                                            .observation()
-                                                            .depth_ceiling(),
-                                                    ),
-                                                );
-                                            }
-                                        };
+                                    let caller_guard = match engine.observation().enter_depth() {
+                                        Ok(guard) => guard,
+                                        Err(()) => {
+                                            return Err(EvalError::stack_depth_exhausted(
+                                                engine.observation().depth_reached(),
+                                                engine.observation().depth_ceiling(),
+                                            ));
+                                        }
+                                    };
                                     state.calls.push(CallFrame {
                                         module: Some(caller.module.clone()),
                                         fn_index: caller.fn_index,
@@ -584,24 +538,18 @@ pub(super) fn handle_loop_error<'a>(
                                     // exit, S1), so it is a typed refusal;
                                     // throw delivery gets its own face
                                     // next window.
-                                    let Some((
-                                        next_module,
-                                        thunk_fn_index,
-                                        captures,
-                                        thunk_env,
-                                    )) = (match &thunk {
-                                        Value::Function(f) => {
-                                            f.compiled.as_ref().map(|c| {
+                                    let Some((next_module, thunk_fn_index, captures, thunk_env)) =
+                                        (match &thunk {
+                                            Value::Function(f) => f.compiled.as_ref().map(|c| {
                                                 (
                                                     c.module.clone(),
                                                     c.fn_index,
                                                     c.captures.clone(),
                                                     f.env.clone(),
                                                 )
-                                            })
-                                        }
-                                        _ => None,
-                                    })
+                                            }),
+                                            _ => None,
+                                        })
                                     else {
                                         return Err(EvalError::invalid_form(
                                             "resume-with thunk must be a compiled function",
@@ -611,16 +559,12 @@ pub(super) fn handle_loop_error<'a>(
                                         .functions
                                         .get(thunk_fn_index)
                                         .ok_or_else(|| {
-                                            EvalError::custom(
-                                                "closure references missing function",
-                                            )
+                                            EvalError::custom("closure references missing function")
                                         })?;
                                     let next_source = next_module
                                         .source
                                         .as_ref()
-                                        .map(|source| {
-                                            source.bind(&next_module.name, engine)
-                                        })
+                                        .map(|source| source.bind(&next_module.name, engine))
                                         .transpose()?;
                                     let mut next_locals = Vec::new();
                                     bind_locals_iter(
@@ -701,19 +645,16 @@ pub(super) fn handle_loop_error<'a>(
                                         engine,
                                     ) {
                                         Err(EvalError::PerformRequest(request)) => {
-                                            state.pending_raise = Some(
-                                                EvalError::PerformRequest(request),
-                                            );
+                                            state.pending_raise =
+                                                Some(EvalError::PerformRequest(request));
                                         }
                                         Err(other) => {
                                             state.pending_raise = Some(other);
                                         }
                                         Ok(_) => {
-                                            state.pending_raise = Some(
-                                                EvalError::custom(
-                                                    "internal: the error entry produced a value for a throw-to delivery",
-                                                ),
-                                            );
+                                            state.pending_raise = Some(EvalError::custom(
+                                                "internal: the error entry produced a value for a throw-to delivery",
+                                            ));
                                         }
                                     }
                                     return Ok(());
@@ -781,11 +722,7 @@ pub(super) fn handle_loop_error<'a>(
                         &state.env,
                         engine,
                     );
-                    error = combine_cleanup_failure(
-                        error,
-                        first_failure,
-                        episode.origin.as_ref(),
-                    );
+                    error = combine_cleanup_failure(error, first_failure, episode.origin.as_ref());
                 }
                 DynStep::RunThunk(after) => {
                     // ADR-088 §5.1: the exit hook runs as an
@@ -816,8 +753,7 @@ pub(super) fn handle_loop_error<'a>(
                         // A native (or interpreted) hook keeps the
                         // established ADR-043 S1 typed boundary.
                         Ok(None) => {
-                            let cleanup_failure =
-                                call_value(after, Vec::new(), engine).err();
+                            let cleanup_failure = call_value(after, Vec::new(), engine).err();
                             error = combine_cleanup_failure(
                                 error,
                                 cleanup_failure,
@@ -896,7 +832,11 @@ pub(super) fn handle_loop_error<'a>(
 /// (`is_language_catchable`) keeps control transfers, cancels, pauses
 /// and budgets out: they are not program failures riding the error
 /// channel (error.rs).
-pub(super) fn report_episode_error(reported: &mut bool, engine: &dyn EvalEngine, error: &EvalError) {
+pub(super) fn report_episode_error(
+    reported: &mut bool,
+    engine: &dyn EvalEngine,
+    error: &EvalError,
+) {
     if *reported || !engine.observation().is_active() || !error.is_language_catchable() {
         return;
     }
@@ -1303,4 +1243,3 @@ pub(crate) fn run_loop_resumed(
         Some(snapshot),
     )
 }
-

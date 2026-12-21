@@ -77,7 +77,8 @@ pub(super) fn exec_stack_ops<'a>(
         // public name — an extracted expansion fed through user eval
         // must hit the typed capture-conflict refusal, never a silent
         // shadow of a private binding.
-        Instruction::Declare(boxed) if crate::hygiene::is_defsite_spelling(&boxed.1) => { let (i, name, fallback) = &**boxed;
+        Instruction::Declare(boxed) if crate::hygiene::is_defsite_spelling(&boxed.1) => {
+            let (i, name, fallback) = &**boxed;
             let _ = (i, fallback);
             return Err(crate::hygiene::defsite_capture_conflict(name));
         }
@@ -90,7 +91,8 @@ pub(super) fn exec_stack_ops<'a>(
         Instruction::DefineFn(name) if crate::hygiene::is_defsite_spelling(name) => {
             return Err(crate::hygiene::defsite_capture_conflict(name));
         }
-        Instruction::Declare(boxed) => { let (i, name, fallback) = &**boxed;
+        Instruction::Declare(boxed) => {
+            let (i, name, fallback) = &**boxed;
             let definition_site = if fallback.is_none() {
                 instruction_source_span(
                     &state.module,
@@ -156,9 +158,12 @@ pub(super) fn exec_stack_ops<'a>(
                 state.fault_pc,
                 state.source_id,
             );
-            state.env.begin_definition((**name).clone(), definition_site)?;
+            state
+                .env
+                .begin_definition((**name).clone(), definition_site)?;
         }
-        Instruction::DefineBeginLocal(boxed) => { let (index, name) = &**boxed;
+        Instruction::DefineBeginLocal(boxed) => {
+            let (index, name) = &**boxed;
             let definition_site = instruction_source_span(
                 &state.module,
                 state.fn_index,
@@ -171,7 +176,8 @@ pub(super) fn exec_stack_ops<'a>(
                 .ok_or_else(|| EvalError::invalid_form("local definition index out of range"))?
                 .begin_definition(name.clone(), definition_site);
         }
-        Instruction::DefineIfUnboundBegin(boxed) => { let (name, target) = &**boxed;
+        Instruction::DefineIfUnboundBegin(boxed) => {
+            let (name, target) = &**boxed;
             let current = match state.env.get_checked(name)? {
                 Some(value) => Some(value),
                 None if !state.env.in_module_scope() => engine.env().get_checked(name)?,
@@ -236,7 +242,8 @@ pub(super) fn exec_stack_ops<'a>(
                 }
             }
         }
-        Instruction::DefineConstant(boxed) => { let (name, doc) = &**boxed;
+        Instruction::DefineConstant(boxed) => {
+            let (name, doc) = &**boxed;
             // R-EVAL-10: the compiled face's defconstant — an unbound
             // name binds (and only then attaches its doc), a same-value
             // redefinition is idempotent (the current value stays and is
@@ -268,7 +275,8 @@ pub(super) fn exec_stack_ops<'a>(
                 }
             }
         }
-        Instruction::DefineConstantLocal(boxed) => { let (slot, name) = &**boxed;
+        Instruction::DefineConstantLocal(boxed) => {
+            let (slot, name) = &**boxed;
             // R-EVAL-10 in a lexical scope: the slot was reserved with a
             // fallback to the outer binding, so an unbound cell's
             // fallback IS the chain-wide existing value. Equal keeps the
@@ -334,7 +342,8 @@ pub(super) fn exec_stack_ops<'a>(
             // Legacy strict-head artifact: preserve its typed rejection.
             return Err(EvalError::head_value_hint((**name).clone()));
         }
-        Instruction::HeadNotFunctionBinding(boxed) => { let (source, name) = &**boxed;
+        Instruction::HeadNotFunctionBinding(boxed) => {
+            let (source, name) = &**boxed;
             // The lexical slot may be pending (ADR-062) before it becomes a
             // non-callable value (ADR-072). Read it first so all faces report
             // UninitializedBinding during that interval.
@@ -408,7 +417,7 @@ pub(super) fn exec_stack_ops<'a>(
                     // make_mut clones the shared root (O(1)) when
                     // another value still references it.
                     seq if seq.seq_items().is_some() => {
-            let values = seq.seq_items().unwrap();
+                        let values = seq.seq_items().unwrap();
                         Arc::make_mut(&mut items).extend(values.iter().cloned())
                     }
                     other => {
@@ -566,7 +575,10 @@ pub(super) fn exec_module_meta<'a>(
         }
         Instruction::MacroRules(name) => {
             let rules = pop_stack(&mut state.stack)?;
-            install_rules(&[Value::Symbol(((**name).clone()).into()), rules], state.env.clone())?;
+            install_rules(
+                &[Value::Symbol(((**name).clone()).into()), rules],
+                state.env.clone(),
+            )?;
             state.stack.push(
                 state
                     .env
@@ -617,7 +629,8 @@ pub(super) fn exec_module_meta<'a>(
                 crate::special::doc_forms::set_on_value(&target, &doc_val, &state.env, engine)?;
             state.stack.push(result);
         }
-        Instruction::AttachBindingDoc(boxed) => { let (name, idx) = &**boxed;
+        Instruction::AttachBindingDoc(boxed) => {
+            let (name, idx) = &**boxed;
             let doc = state.module.docs[*idx].clone();
             state.env.set_doc(name, Some(doc));
         }
@@ -629,7 +642,8 @@ pub(super) fn exec_module_meta<'a>(
                 .ok_or_else(|| EvalError::custom("attach-value-doc on empty stack"))?;
             crate::doc::set_value_documentation(target, Some(doc));
         }
-        Instruction::AttachNameDoc(boxed) => { let (name, idx) = &**boxed;
+        Instruction::AttachNameDoc(boxed) => {
+            let (name, idx) = &**boxed;
             let doc = state.module.docs[*idx].clone();
             if let Some(value) = state
                 .env
@@ -656,7 +670,8 @@ pub(super) fn exec_module_meta<'a>(
                 crate::doc::set_value_documentation(&value, Some(doc));
             }
         }
-        Instruction::AttachClassDoc(boxed) => { let (class_doc, slot_docs) = &**boxed;
+        Instruction::AttachClassDoc(boxed) => {
+            let (class_doc, slot_docs) = &**boxed;
             let Some(Value::Object(object)) = state.stack.last() else {
                 return Err(EvalError::type_error("class", "non-object"));
             };
@@ -800,4 +815,3 @@ pub(super) fn predicate_factories(value: Value) -> Result<VecDeque<Value>, EvalE
 /// poll is NOT block-batched — it stays per-instruction (ADR-032 freeze
 /// semantics). Contract revision: docs/plan/history/audit-remediation.md P-4.
 pub const FUEL_BLOCK: u64 = 16;
-

@@ -29,7 +29,7 @@
 03-numbers/002-exact-division-reduces.zio|output|2
 03-numbers/003-integer-overflow.zio|error|outside the 64-bit integer range
 03-numbers/004-sqrt-negative-complex.zio|output|#c(0 1)
-03-numbers/005-round-half-to-even.zio|output|(2 4 -2)
+03-numbers/005-round-half-to-even.zio|output|(2.0 4.0 -2.0)
 03-numbers/006-signed-zero-equal.zio|output|true
 03-numbers/007-rem-mod-signs.zio|output|(-1 1)
 03-numbers/008-multiplicative-inverse.zio|output|(#f(inf) #f(-inf) 0.5 -0.25)

@@ -60,12 +60,17 @@ fn shape_with(kind: &str, params: &Vector<String>, rest: &Option<String>) -> Has
     map.insert(
         keyword("params"),
         Value::Vector(Arc::new(
-            params.iter().map(|p| Value::String((p.clone()).into())).collect(),
+            params
+                .iter()
+                .map(|p| Value::String((p.clone()).into()))
+                .collect(),
         )),
     );
     map.insert(
         keyword("rest"),
-        rest.clone().map(|s| Value::String(s.into())).unwrap_or(Value::Nil),
+        rest.clone()
+            .map(|s| Value::String(s.into()))
+            .unwrap_or(Value::Nil),
     );
     map
 }
@@ -260,7 +265,10 @@ fn fill_object_doc(map: &mut HashMap<Value, Value>, carried: Option<&crate::doc:
     );
     // The summary convention (ADR-080 §4): the first non-empty line of
     // the body is the summary. A convention, not a parse.
-    map.insert(keyword("summary"), Value::String((doc.summary().to_string()).into()));
+    map.insert(
+        keyword("summary"),
+        Value::String((doc.summary().to_string()).into()),
+    );
     if doc.as_str().trim().is_empty() {
         // The documentation was stripped from an artifact (ADR-080
         // `--strip-doc`): the slot survived, the text did not.
@@ -531,7 +539,10 @@ fn fill_source_docs(
 /// The source location map of a described value.
 fn source_value(info: &SourceInfo) -> Value {
     let mut source_map = HashMap::new();
-    source_map.insert(keyword("name"), Value::String((info.file.name.clone()).into()));
+    source_map.insert(
+        keyword("name"),
+        Value::String((info.file.name.clone()).into()),
+    );
     source_map.insert(keyword("revision"), Value::Integer(info.revision as i64));
     source_map.insert(
         keyword("start"),
@@ -571,7 +582,10 @@ fn fill_docs(
     );
     // The summary convention (ADR-080 §4): the first non-empty line of
     // the body is the summary. A convention, not a parse.
-    map.insert(keyword("summary"), Value::String((doc.summary().to_string()).into()));
+    map.insert(
+        keyword("summary"),
+        Value::String((doc.summary().to_string()).into()),
+    );
     if doc.as_str().trim().is_empty() {
         // The documentation was stripped from an artifact (ADR-080
         // `--strip-doc`): the slot survived, the text did not. `:missing`

@@ -63,6 +63,9 @@ contents:
     type: tree
 
 overrides:
+  # A pre-release is already spelled per packager by nfpm's default semver
+  # schema (`0.1.0-alpha.1` -> `0.1.0~alpha.1` for deb and rpm), so `version`
+  # above keeps the tag's `-`; `overrides` has no version field.
   deb:
     depends:
       - libc6

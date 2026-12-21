@@ -1,3 +1,3 @@
 ;; 钉宏值不是函数值（R-CALL-03）：call 拒绝宏值（NotAFunction→error 兜底类）
-(defmacro twice [f] (list f f))
+(defmacro twice (f) (list f f))
 (try (call #'twice 1) (catch any :refused))

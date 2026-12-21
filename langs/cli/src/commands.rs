@@ -9,6 +9,7 @@
 //! against what the target context actually holds, and the restored
 //! context's I/O is the granted host — never the source-tree one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 // The plain run path is lean-build only; default builds run through the
 // lifecycle module.
@@ -24,14 +25,17 @@ use zio_core::error::EvalError;
 #[cfg(not(feature = "host-platform"))]
 use zio_core::image::restore;
 use zio_core::image::{ImageLimits, save, wire};
-use zio_zioge as zioge;
 use zio_core::io::IoHost;
 use zio_core::value::Value;
+use zio_zioge as zioge;
 
-pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]... [--kind app --entry NAME] [--resource NAME=PATH]...\n       zio image inspect IMAGE\n       zio image check IMAGE --bindings ENV [--env NAME]... [--grant-dir DIR]...\n       zio image prepare IMAGE --bindings ENV [--prepare-root DIR] [--authorize-destructive]\n       zio image run IMAGE [--bindings ENV] [--eval EXPR] [--grant-dir DIR]... [--env NAME]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
+pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]... [--kind app --entry NAME] [--resource NAME=PATH]...\n                  [--feature NAME]... [--target TRIPLE]\n                  [--provenance-source-revision REV] [--provenance-build-ref REF] [--provenance-built-at TIME]\n       zio image inspect IMAGE\n       zio image check IMAGE --bindings ENV [--env NAME]... [--grant-dir DIR]...\n       zio image prepare IMAGE --bindings ENV [--prepare-root DIR] [--authorize-destructive]\n       zio image run IMAGE [--bindings ENV] [--eval EXPR] [--grant-dir DIR]... [--env NAME]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
        \n\
        save      evaluate PROGRAM and write a still image; roots default to the\n\
-       \x20        program result (name root-0); --root NAME stores the binding NAME\n       inspect   print header, roots, modules and required capabilities (no restore)\n       check     resolve every external contract against its binding and verify\n\
+       \x20        program result (name root-0); --root NAME stores the binding NAME;\n\
+       \x20        --feature/--target declare what the runner must have (a runner\n\
+       \x20        lacking them refuses to open); --provenance-* record the explicit\n\
+       \x20        build inputs\n       inspect   print header, roots, modules and required capabilities (no restore)\n       check     resolve every external contract against its binding and verify\n\
        \x20        read-only; never modifies external data; reports per resource\n       prepare   the only phase that expands, creates, imports or migrates; prints\n\
        \x20        the operation plan; destructive actions need --authorize-destructive\n       run       verify preconditions (read-only), restore, execute recovery hooks\n\
        \x20        (depends+order, step budget), then evaluate --eval (default: the\n\
@@ -103,10 +107,25 @@ struct SaveArgs {
     /// `--resource NAME=PATH` rides the file into the container's
     /// application-resource region (name rules per archive).
     resources: Vec<(String, PathBuf)>,
+    /// `--feature NAME` (repeatable) and `--target TRIPLE` declare what
+    /// the runner must have; open refuses a runner lacking either.
+    features: Vec<String>,
+    target: Option<String>,
+    /// `--provenance-*` record the explicit build inputs (zioge.org
+    /// `:source-revision :build-ref :built-at`); nothing else stamps them.
+    provenance: BTreeMap<String, String>,
     /// ADR-080 `--strip-doc`: drop the documentation text from the
     /// artifact. The documentation slots stay, so a restored definition
     /// reports `:missing` (stripped) and never `:unknown`.
     strip_doc: bool,
+}
+
+/// The value after a save flag (`--feature NAME`): a missing one is a
+/// named usage error.
+fn flag_value(argv: &[String], index: usize, flag: &str) -> Result<String, EvalError> {
+    argv.get(index)
+        .cloned()
+        .ok_or_else(|| EvalError::invalid_form(format!("image save: {flag} needs a value")))
 }
 
 fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
@@ -116,6 +135,9 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
     let mut kind_flag: Option<zioge::ImageKind> = None;
     let mut entry_flag: Option<String> = None;
     let mut resources: Vec<(String, PathBuf)> = Vec::new();
+    let mut features = Vec::new();
+    let mut target: Option<String> = None;
+    let mut provenance = BTreeMap::new();
     let mut strip_doc = false;
     let mut index = 0;
     while index < argv.len() {
@@ -173,6 +195,36 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
                 })?;
                 resources.push((name.to_string(), PathBuf::from(path)));
             }
+            "--feature" => {
+                index += 1;
+                features.push(flag_value(argv, index, "--feature")?);
+            }
+            "--target" => {
+                index += 1;
+                target = Some(flag_value(argv, index, "--target")?);
+            }
+            // zioge.org provenance fields: one explicit build input each.
+            "--provenance-source-revision" => {
+                index += 1;
+                provenance.insert(
+                    "source-revision".into(),
+                    flag_value(argv, index, "--provenance-source-revision")?,
+                );
+            }
+            "--provenance-build-ref" => {
+                index += 1;
+                provenance.insert(
+                    "build-ref".into(),
+                    flag_value(argv, index, "--provenance-build-ref")?,
+                );
+            }
+            "--provenance-built-at" => {
+                index += 1;
+                provenance.insert(
+                    "built-at".into(),
+                    flag_value(argv, index, "--provenance-built-at")?,
+                );
+            }
             other if program.is_none() => program = Some(other.to_string()),
             other => {
                 return Err(EvalError::invalid_form(format!(
@@ -207,6 +259,9 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
         kind: Some(kind),
         entry,
         resources,
+        features,
+        target,
+        provenance,
         strip_doc,
     })
 }
@@ -278,6 +333,11 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         .and_then(|e| e.to_str())
         .is_some_and(|e| e == "zio-image");
     if is_legacy {
+        if !args.features.is_empty() || args.target.is_some() || !args.provenance.is_empty() {
+            return Err(EvalError::invalid_form(
+                "image save: --feature/--target/--provenance-* record manifest fields; .zio-image has no manifest (write .zioge)",
+            ));
+        }
         // The old extension remains writable only as the conversion
         // boundary: the graph is exactly what `zio image convert` reads.
         // The container is legacy; the graph inside it keeps the current
@@ -314,9 +374,18 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
     let spec = zioge::SaveSpec {
         kind: args.kind,
         entry: args.entry.clone(),
-        features: Vec::new(),
-        target: None,
-        provenance: None,
+        features: args.features,
+        target: args.target,
+        provenance: if args.provenance.is_empty() {
+            None
+        } else {
+            Some(zioge::ZData::Map(
+                args.provenance
+                    .iter()
+                    .map(|(key, value)| (key.clone(), zioge::ZData::Str(value.clone())))
+                    .collect(),
+            ))
+        },
         external: Vec::new(),
         hooks: Vec::new(),
         extra_entries,
@@ -335,6 +404,29 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         roots.len()
     );
     Ok(())
+}
+
+/// The features this runner can vouch for (zioge.org 清单字段： the host
+/// reports honestly what it lacks). They are cfg facts of this crate —
+/// the engine families are its Cargo features, and zio-core compiles its
+/// JIT in only on x86_64 unix — so the list lives here, not in the zioge
+/// layer, and every door that knows the host passes it to
+/// [`zioge::open_zioge_with_runner`].
+pub(crate) fn current_runner_features() -> Vec<&'static str> {
+    let mut features = zioge::current_runner_features();
+    if cfg!(all(target_arch = "x86_64", unix)) {
+        features.push("jit");
+    }
+    if cfg!(feature = "js-engine") {
+        features.push("js-engine");
+    }
+    if cfg!(feature = "host-platform") {
+        features.push("host-platform");
+    }
+    if cfg!(feature = "py-bridge") {
+        features.push("py-bridge");
+    }
+    features
 }
 
 /// `zio image convert LEGACY -o OUT.zioge`: one-time explicit legacy
@@ -398,8 +490,13 @@ fn inspect_command(argv: &[String]) -> Result<(), EvalError> {
     // Metadata only — zioge containers print their manifest, legacy
     // graphs print their header; neither runs the restorer.
     if bytes.starts_with(b"PK\x03\x04") {
-        let product = zioge::open_zioge(bytes, &ImageLimits::default(), "image inspect")
-            .map_err(|error| EvalError::custom(format!("image inspect: {error}")))?;
+        let product = zioge::open_zioge_with_runner(
+            bytes,
+            &ImageLimits::default(),
+            "image inspect",
+            &current_runner_features(),
+        )
+        .map_err(|error| EvalError::custom(format!("image inspect: {error}")))?;
         let manifest = &product.manifest;
         println!("format: {} v{}", zioge::ZIOGE_FORMAT, zioge::ZIOGE_VERSION);
         println!(
@@ -419,6 +516,11 @@ fn inspect_command(argv: &[String]) -> Result<(), EvalError> {
         }
         if let Some(target) = &manifest.target {
             println!("target: {target}");
+        }
+        if let Some(zioge::ZData::Map(provenance)) = &manifest.provenance {
+            for (key, value) in provenance {
+                println!("provenance {key}: {}", zioge::emit_zdata(value, 0));
+            }
         }
         println!(
             "snapshot: {} nodes, sha256 {}",
@@ -538,9 +640,14 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
     // manifest chain; a UTF-8 JSON text is the legacy zio-image
     // container, which keeps exactly one door — `zio image convert`.
     let image = if bytes.starts_with(b"PK\x03\x04") {
-        zioge::open_zioge(bytes, &ImageLimits::default(), "image run")
-            .map_err(|error| EvalError::custom(format!("image run: {error}")))?
-            .graph
+        zioge::open_zioge_with_runner(
+            bytes,
+            &ImageLimits::default(),
+            "image run",
+            &current_runner_features(),
+        )
+        .map_err(|error| EvalError::custom(format!("image run: {error}")))?
+        .graph
     } else {
         let text = String::from_utf8(bytes)
             .map_err(|error| EvalError::custom(format!("image is not UTF-8: {error}")))?;

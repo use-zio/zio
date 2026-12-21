@@ -442,9 +442,9 @@
 (defun http--body-read (b max)
   (let ((mode (slot-value b :mode)))
     (cond
-      ((eq mode :none) (bytes 0))
-      ((eq mode :eof) (bytes (http--conn-take (slot-value b :conn) max)))
-      ((eq mode :length)
+      ((eq? mode :none) (bytes 0))
+      ((eq? mode :eof) (bytes (http--conn-take (slot-value b :conn) max)))
+      ((eq? mode :length)
        (let ((remaining (slot-value b :remaining)))
          (if (= remaining 0)
            (bytes 0)
@@ -742,7 +742,7 @@
                          (do (http--respond-error conn (http--status-of e)
                                                   (get e :message))
                              :close)))))
-        (if (eq outcome :keep)
+        (if (eq? outcome :keep)
           (recur (http--read-request conn))
           (do (close conn) nil))))))
 

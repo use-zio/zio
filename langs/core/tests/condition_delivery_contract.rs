@@ -491,7 +491,9 @@ fn ast_face_signal_instance_request_hits_the_typed_boundary() {
     .expect_err("a signal instance request must hit the S1 boundary on the AST face");
     let text = format!("{error}");
     assert!(
-        text.contains("handle exit") || text.contains("native callback"),
+        text.contains("handle exit")
+            || text.contains("native callback")
+            || text.contains("requires the instruction VM"),
         "{text}"
     );
 }

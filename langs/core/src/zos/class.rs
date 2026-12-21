@@ -666,6 +666,7 @@ pub fn install_effect_roots(env: &Gc<crate::env::Env>) {
             current: std::cell::RefCell::new(None),
             next_number: std::cell::Cell::new(1),
             kernel: std::cell::Cell::new(kind),
+            subclasses: RefCell::new(Vec::new()),
         });
         let class = Gc::new(Class {
             shared: Default::default(),
@@ -697,6 +698,7 @@ pub fn install_effect_roots(env: &Gc<crate::env::Env>) {
         reader: None,
         writer: None,
         arg_banned: false,
+        arg_given: initarg.is_some(),
         scope: SlotScope::Instance,
         required: false,
         readonly,
@@ -903,7 +905,10 @@ pub(crate) fn error_condition_instance(
     let instance = crate::value::ZosInstance::new(class);
     {
         let mut slots = instance.slots.borrow_mut();
-        slots.insert("message".to_string(), Value::String((message.to_string()).into()));
+        slots.insert(
+            "message".to_string(),
+            Value::String((message.to_string()).into()),
+        );
         if !matches!(span, Value::Nil) {
             slots.insert("span".to_string(), span);
         }
@@ -1167,8 +1172,10 @@ pub fn effective_slots(class: &ClassRef) -> Vec<SlotDefinition> {
                 // spoken about the constructor surface at all. A
                 // specific definition that says `:arg nil` BARS the
                 // constructor argument — an inherited alias must not
-                // slip past that ban (ADR-089 决定 3).
-                if !existing.arg_banned {
+                // slip past that ban (ADR-089 决定 3) — and one that
+                // says `:arg :k` is the whole surface: a parent's
+                // auto-inferred `:x` is not merged into it (ADR-011 D4).
+                if !existing.arg_banned && !existing.arg_given {
                     for initarg in &slot.initargs {
                         if !existing.initargs.contains(initarg) {
                             existing.initargs.push(initarg.clone());
@@ -1369,7 +1376,10 @@ pub fn write_instance_slot(
                         return Ok(());
                     }
                 }
-                instance.slots.borrow_mut().insert(slot_name.to_string(), value);
+                instance
+                    .slots
+                    .borrow_mut()
+                    .insert(slot_name.to_string(), value);
             }
         }
         return Ok(());
@@ -1684,10 +1694,10 @@ where
 fn bind_class(env: &Gc<Env>, name: &str, class: &ClassRef) {
     let mut instance = crate::value::ZosInstance::new(class.clone());
     instance.header.flags = ObjectFlags::MUTABLE.with(ObjectFlags::CLASS_OBJECT);
-    instance
-        .slots
-        .borrow_mut()
-        .insert("__class_name__".into(), Value::Symbol((name.to_string()).into()));
+    instance.slots.borrow_mut().insert(
+        "__class_name__".into(),
+        Value::Symbol((name.to_string()).into()),
+    );
     env.set(name.to_string(), Value::object(Box::new(instance)));
 }
 
@@ -2106,7 +2116,7 @@ pub fn define_class(
                 engine,
             )?;
             validate_superclasses(&next, engine)?;
-            commit(&identity, &next);
+            commit_transaction(env, &identity, &next)?;
             bind_class(&owner, name, &next);
             bind_slot_accessors(&owner, &next.slots);
             Ok(next)
@@ -2117,6 +2127,7 @@ pub fn define_class(
                 current: RefCell::new(None),
                 next_number: Cell::new(1),
                 kernel: Cell::new(None),
+                subclasses: RefCell::new(Vec::new()),
             });
             let first = build_revision(
                 &identity,
@@ -2225,10 +2236,152 @@ pub fn update_class(
         engine,
     )?;
     validate_superclasses(&next, engine)?;
-    commit(&identity, &next);
+    commit_transaction(env, &identity, &next)?;
     bind_class(&owner, name, &next);
     bind_slot_accessors(&owner, &next.slots);
     Ok(next)
+}
+
+/// Commit a transaction (ADR-068 决定 1, ADR-011 D1): the candidate's
+/// descendants are relinearized BEFORE anything is published, so an
+/// inconsistent hierarchy rolls the whole transaction back with every
+/// old revision still in effect; then the candidate and every cascaded
+/// revision are published in one pass, each as a new revision of its own
+/// identity. A call that pinned an older revision (ADR-068 决定 2) keeps
+/// reading its own frozen precedence list. The new revisions are also
+/// what retires the generic-function dispatch caches for the affected
+/// classes: every cache key carries the argument class (its `Gc` identity
+/// and its CPL contents), so no entry can serve a stale plan.
+fn commit_transaction(
+    env: &Gc<Env>,
+    identity: &ClassIdentityRef,
+    next: &ClassRef,
+) -> Result<(), EvalError> {
+    let cascaded = cascade_revisions(identity, next)?;
+    commit(identity, next);
+    for (child, revision) in cascaded {
+        commit(&child, &revision);
+        // The class object presents the committed revision, so the name
+        // is re-published where it denotes THIS identity; an inner scope
+        // shadowing the same name is another class and stays untouched.
+        if let Some((scope, bound)) = bound_class_object(env, &revision.name)
+            && class_identity_matches(&bound, &revision)
+        {
+            bind_class(&scope, &revision.name, &revision);
+        }
+    }
+    Ok(())
+}
+
+/// The scope that binds the class object `name` denotes and the class
+/// that object's header denotes — where a commit re-publishes the name.
+fn bound_class_object(env: &Gc<Env>, name: &str) -> Option<(Gc<Env>, ClassRef)> {
+    let scope = owning_scope(env, name)?;
+    match scope.get_owned(name)? {
+        Value::Object(object) => Some((scope, object.header().class.clone())),
+        _ => None,
+    }
+}
+
+/// Whether two direct-superclass lists denote the same classes in the same
+/// order (one identity for versioned classes, the name otherwise).
+fn same_supers(a: &[ClassRef], b: &[ClassRef]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| class_identity_matches(x, y))
+}
+
+/// ADR-011 D1 (超类变更级联重算): the revisions every defined descendant
+/// of a superclass-changing candidate needs. Each descendant's CPL is
+/// recomputed by C3 over the NEW precedence lists of its affected
+/// ancestors — depth-first over the superclass direction, so an ancestor
+/// is always relinearized before a class that inherits it — and a
+/// descendant whose precedence list comes out unchanged is left alone.
+/// Pure (nothing is committed here): an inconsistent hierarchy rejects
+/// the whole transaction with every old revision still in effect (整体回滚).
+fn cascade_revisions(
+    identity: &ClassIdentityRef,
+    next: &ClassRef,
+) -> Result<Vec<(ClassIdentityRef, ClassRef)>, EvalError> {
+    let Some(version) = next.version.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let Some(previous) = version.previous.as_ref() else {
+        return Ok(Vec::new());
+    };
+    if same_supers(&previous.superclasses, &next.superclasses) || previous.cpl == next.cpl {
+        return Ok(Vec::new());
+    }
+    // Every descendant identity, over the subclass registry.
+    let mut affected: std::collections::HashSet<usize> = [identity.cell_id()].into();
+    let mut descendants: Vec<ClassIdentityRef> = Vec::new();
+    let mut queue: std::collections::VecDeque<ClassIdentityRef> =
+        identity.subclasses.borrow().clone().into();
+    while let Some(child) = queue.pop_front() {
+        if !affected.insert(child.cell_id()) {
+            continue;
+        }
+        queue.extend(child.subclasses.borrow().iter().cloned());
+        descendants.push(child);
+    }
+    // The revision each affected identity contributes to a merge.
+    let mut pending: HashMap<usize, ClassRef> = HashMap::from([(identity.cell_id(), next.clone())]);
+    let mut cascaded = Vec::new();
+    fn relinearize(
+        child: &ClassIdentityRef,
+        affected: &std::collections::HashSet<usize>,
+        pending: &mut HashMap<usize, ClassRef>,
+        cascaded: &mut Vec<(ClassIdentityRef, ClassRef)>,
+        root: &str,
+    ) -> Result<ClassRef, EvalError> {
+        if let Some(done) = pending.get(&child.cell_id()) {
+            return Ok(done.clone());
+        }
+        let current = child.current();
+        let mut supers = Vec::with_capacity(current.superclasses.len());
+        for superclass in &current.superclasses {
+            let relinearized = superclass
+                .version
+                .as_ref()
+                .filter(|version| affected.contains(&version.identity.cell_id()))
+                .map(|version| relinearize(&version.identity, affected, pending, cascaded, root))
+                .transpose()?;
+            supers.push(relinearized.unwrap_or_else(|| committed_class(superclass)));
+        }
+        let cpl = c3_linearize(&current.name, &supers).map_err(|error| {
+            EvalError::custom(format!(
+                "class {root} redefinition is incompatible: {error}"
+            ))
+        })?;
+        let revision = if cpl == current.cpl {
+            current.clone()
+        } else {
+            // Same slots, supers and shared storage: only the precedence
+            // list moves, so there is no migration plan.
+            let revision = Gc::new(Class {
+                shared: RefCell::new(current.shared.borrow().clone()),
+                name: current.name.clone(),
+                superclasses: current.superclasses.clone(),
+                slots: current.slots.clone(),
+                cpl,
+                doc: RefCell::new(current.doc.borrow().clone()),
+                metaclass: RefCell::new(current.metaclass.borrow().clone()),
+                sealed: current.sealed,
+                version: Some(ClassVersion {
+                    identity: child.clone(),
+                    number: child.next_number.get(),
+                    previous: Some(current.clone()),
+                    migration: None,
+                }),
+            });
+            cascaded.push((child.clone(), revision.clone()));
+            revision
+        };
+        pending.insert(child.cell_id(), revision.clone());
+        Ok(revision)
+    }
+    for child in &descendants {
+        relinearize(child, &affected, &mut pending, &mut cascaded, &next.name)?;
+    }
+    Ok(cascaded)
 }
 
 /// The atomic switch: one pointer swap publishes the new revision — and
@@ -2239,6 +2392,19 @@ fn commit(identity: &ClassIdentityRef, class: &ClassRef) {
     *identity.current.borrow_mut() = Some(class.clone());
     if let Some(number) = class.version.as_ref().map(|version| version.number) {
         identity.next_number.set(number + 1);
+    }
+    // ADR-011 D1: record each committed direct-superclass relation in
+    // the parent's subclass registry — the walk the CPL cascade makes.
+    // Only a committed relation is recorded; a revision-less super (a
+    // forward placeholder, a built-in) has no identity to register under.
+    for superclass in &class.superclasses {
+        let Some(version) = superclass.version.as_ref() else {
+            continue;
+        };
+        let mut subclasses = version.identity.subclasses.borrow_mut();
+        if !subclasses.iter().any(|child| ptr_eq(child, identity)) {
+            subclasses.push(identity.clone());
+        }
     }
 }
 

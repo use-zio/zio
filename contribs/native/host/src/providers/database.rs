@@ -19,8 +19,8 @@
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use zio_zioge::bindings::Binding;
 use zio_core::error::EvalError;
+use zio_zioge::bindings::Binding;
 use zio_zioge::{ExternalEntry, ZData};
 
 use super::validate_sql_identifier;

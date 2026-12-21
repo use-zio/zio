@@ -6,9 +6,9 @@
 //! This is the M00 format premise — restore lives in M01.
 
 pub mod restore;
+pub mod runtime_zioge;
 pub mod save;
 pub mod wire;
-pub mod runtime_zioge;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -763,6 +763,7 @@ impl Encoder {
                 "reader": slot.reader,
                 "writer": slot.writer,
                 "arg_banned": slot.arg_banned,
+                "arg_given": slot.arg_given,
                 "scope": match slot.scope {
                     crate::zos::object::SlotScope::Class => "class",
                     crate::zos::object::SlotScope::Instance => "instance",

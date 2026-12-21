@@ -216,7 +216,7 @@ pub(crate) fn assembly_seal(
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     let name = match &args[0] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error(
                 "assembly name symbol",
@@ -286,7 +286,7 @@ pub(crate) fn assembly_view(
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     let name = match &args[1] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error(
                 "assembly name symbol",
@@ -351,7 +351,7 @@ pub(crate) fn assembly_check(
         return Err(EvalError::wrong_arg_count(3, args.len()));
     }
     let name = match &args[0] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error(
                 "assembly name symbol",
@@ -454,7 +454,7 @@ pub(crate) fn assembly_lane(
         return Err(EvalError::wrong_arg_count(3, args.len()));
     }
     let key = match &args[1] {
-        Value::Keyword(k) if k == "layers" || k == "handlers" => k.clone(),
+        Value::Keyword(k) if k == "layers" || k == "handlers" => *k,
         other => {
             return Err(EvalError::type_error(
                 ":layers or :handlers",

@@ -8,8 +8,8 @@
 langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 表示）。字面量*语法*在 [[01-notation.org]]；值表示与相等在 [[02-values.org]]。
 
-决定性 ADR：[[../adrs.org][ADR-028]]（机器整数与浮点边界）、[[../adrs.org][ADR-036]]
-（位运算）、[[../adrs.org][ADR-053]] 决定 2/3（数值塔、精确除法、取整族——
+决定性 ADR：[[../adrs.org][ADR-003]]（机器整数与浮点边界）、[[../adrs.org][ADR-003]]
+（位运算）、[[../adrs.org][ADR-003]] 决定 2/3（数值塔、精确除法、取整族——
 取代旧「整数除法向零截断」表述）。
 
 * 塔
@@ -26,7 +26,7 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 实现锚点：langs/core/src/builtins/numeric.rs:1218-1240（rational_p/complex_p）、:58-77（rat_value/big_value 吸收）
 - 合同测试：numeric_tower_contract.rs::tower_predicates、::rational_literals_are_exact_and_reduced
 - 验证用例：tests/conformance/01-notation/002-rational-literal.zio（=1/2= 是 Rational）
-- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+- 相关决定：[[../adrs.org][ADR-003]] 决定 2
 
 *** R-NUM-02 复数规范化
 
@@ -38,7 +38,7 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 实现锚点：langs/core/src/value.rs:534-544（Value::complex）、:378-383（变体注释）
 - 合同测试：numeric_tower_contract.rs::complex_literals_normalize
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+- 相关决定：[[../adrs.org][ADR-003]] 决定 2
 
 * 算术
 
@@ -47,13 +47,13 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 级别：必须
 - 正文：Integer×Integer 运算溢出 64 位时*必须*报类型化错误（文案含
   =outside the 64-bit integer range=），*必须不*静默回绕，*必须不*静默加宽
-  为 BigInt（ADR-028 细则）。字面量层面超出 i64 的整数则读为精确 BigInt
+  为 BigInt（ADR-003 细则）。字面量层面超出 i64 的整数则读为精确 BigInt
   （R-NOTA-09），两条边界互不混淆：运算不自动上塔，字面量直接精确。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:193-197（int_overflow）、:215-259（num_add/mul/sub checked）、:287-298（num_neg）
 - 合同测试：numeric_boundary_contract.rs::checked_overflow_is_a_reported_error_not_wraparound、::integers（端点精确读回）
 - 验证用例：tests/conformance/03-numbers/003-integer-overflow.zio（=(+ 9223372036854775807 1)= 报错）
-- 相关决定：[[../adrs.org][ADR-028]]
+- 相关决定：[[../adrs.org][ADR-003]]
 
 *** R-NUM-04 精确除法
 
@@ -62,34 +62,34 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
   不可整除时产出约简 Rational（=(/ 7 2)= → =7/2=），可整除时吸收回整数
   （=(/ 6 3)= → =2=）。单参 =( / x)= 为倒数（=(/ 2)= → =1/2=，=(/ 1)= → =1=）。
   精确除以零是类型化错误（=division by zero=）。本条取代一切旧「向零截断」
-  表述（ADR-053 决定 2，0.7.0 破坏性）。
+  表述（ADR-003 决定 2，0.7.0 破坏性）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:261-284（num_div）、:508-538（div 入口）
 - 合同测试：numeric_tower_contract.rs::division_is_exact；numeric_boundary_contract.rs::exact_division_and_floor_remainder_hold；runtime_contract.rs::integer_division_contract_is_exact
 - 验证用例：tests/conformance/03-numbers/001-exact-division.zio（=7/2=）、tests/conformance/03-numbers/002-exact-division-reduces.zio（=2=）
-- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+- 相关决定：[[../adrs.org][ADR-003]] 决定 2
 
 *** R-NUM-05 混合算术边界
 
 - 级别：必须
 - 正文：任一操作数为 Float 时，运算走双精度浮点（Rational×Float 亦然，
-  经精确比值转浮点）；BigInt×Float 混合*必须*类型化拒绝（ADR-028 边界，
-  ADR-053 未开放）。精确×精确运算*必须不*引入浮点中间值。
+  经精确比值转浮点）；BigInt×Float 混合*必须*类型化拒绝（ADR-003 边界，
+  ADR-003 未开放）。精确×精确运算*必须不*引入浮点中间值。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:208-213（mix_refusal）、:215-284（Num 分派）
 - 合同测试：numeric_tower_contract.rs::exact_arithmetic_stays_exact
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-028]]、[[../adrs.org][ADR-053]] 决定 2
+- 相关决定：[[../adrs.org][ADR-003]]、[[../adrs.org][ADR-003]] 决定 2
 
 *** R-NUM-06 浮点域与 Inf/NaN
 
 - 级别：必须
 - 正文：单参 =(/ x)= 是*乘法逆*而非除法：浮点域按 IEEE 语义产出
   =#f(inf)= 系（=(/ 0.0)= → =#f(inf)=、=(/ -0.0)= → =#f(-inf)=，打印经
-  [[../adrs.org][ADR-070]] dispatch 读法严格往返）——乘法逆在 IEEE 语义下
+  [[../adrs.org][ADR-003]] dispatch 读法严格往返）——乘法逆在 IEEE 语义下
   天然产出 Inf，这不是「除零不报错」的豁免；二元除法与精确域除零*报错*
   （=division by zero=）。「单参倒数产 Inf、二元除零报错」的不对称由此
-  消解：它们是两条不同的运算（[[../adrs.org][ADR-071]] 定版）。非有限浮点
+  消解：它们是两条不同的运算（[[../adrs.org][ADR-003]] 定版）。非有限浮点
   *必须不*参与有序比较（=<= 等报错），*必须不*进入 sqrt 等要求有限的域
   函数；=inf= 与 =nan= 裸名不是 zio 数值字面量（R-NOTA-02，读作符号），
   =string->number= 对它们拒绝（R-NUM-13）。Float×Float 的相等在 1.0 按
@@ -98,15 +98,15 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
   不等）属历史范围，已由 R-NUM-07 取代。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:261-284（除零）、:483-538（单参 div 注释）、:936-1044（compare/numeric_eq 非有限分支）
-- 合同测试：runtime_contract.rs::float_ordering_rejects_non_finite_operands；numeric_boundary_contract.rs（=(/ 0.0 0.0)= 除零行）；nonfinite_float_contract.rs::single_argument_division_is_the_multiplicative_inverse 与 ::binary_and_exact_division_refuse_a_zero_divisor（ADR-071 正式合同）
+- 合同测试：runtime_contract.rs::float_ordering_rejects_non_finite_operands；numeric_boundary_contract.rs（=(/ 0.0 0.0)= 除零行）；nonfinite_float_contract.rs::single_argument_division_is_the_multiplicative_inverse 与 ::binary_and_exact_division_refuse_a_zero_divisor（ADR-003 正式合同）
 - 验证用例：tests/conformance/03-numbers/008-multiplicative-inverse.zio、009-binary-float-div-zero.zio、010-exact-div-zero.zio
-- 相关决定：[[../adrs.org][ADR-028]]；[[../adrs.org][ADR-071]]（除零定版）；[[../adrs.org][ADR-070]]（非有限浮点打印）
+- 相关决定：[[../adrs.org][ADR-003]]；[[../adrs.org][ADR-003]]（除零定版）；[[../adrs.org][ADR-003]]（非有限浮点打印）
 
 * 比较
 
 *** R-NUM-07 相等原语 =（结构）、==（跨型数值）
 
-- 级别：必须（[[../adrs.org][ADR-087]] 决定 3）
+- 级别：必须（[[../adrs.org][ADR-002]] 决定 3）
 - 正文：相等收敛为三个正交原语。①==（结构值相等，与 Map/Set
   的 Hash 100% 绑定）：同一键/成员判定，精确整数跨宽度相等（=(= 1 1n)= 真），
   精确数与浮点分属精确/非精确两侧（=(= 1 1.0)= 与 =(= 1/2 0.5)= 假），
@@ -122,7 +122,7 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 实现锚点：langs/core/src/builtins/numeric.rs（numeric_eq、cross_type_eq、eq/not=）；langs/core/src/value.rs（Value 的 PartialEq/Hash，即 = 的唯一实现）
 - 合同测试：equality_v1_contract.rs；numeric_tower_contract.rs::equality_is_structural_within_a_tower_level
 - 验证用例：tests/conformance/03-numbers/006-signed-zero-equal.zio、011-cross-type-equal.zio
-- 相关决定：[[../adrs.org][ADR-087]] 决定 3；[[../adrs.org][ADR-053]] 决定 2（旧跨型 = 语义）
+- 相关决定：[[../adrs.org][ADR-002]] 决定 3；[[../adrs.org][ADR-003]] 决定 2（旧跨型 = 语义）
 
 *** R-NUM-08 有序比较限定实数
 
@@ -133,12 +133,12 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
   对可排序的成对实数，比较结果为「相等」时与 ===（跨型数值相等）同义
   ——精确数与浮点在结构 = 下分属两侧（=(= 1 1.0)= 假），但在同一数值
   线上相等（=(<= 1 1.0)= 真、=(== 1 1.0)= 真）。=min=/=max= 并列时保留
-  首个实参（ADR-035）。非数值进入比较是类型化错误（字符串不是有序类型）。
+  首个实参（ADR-003）。非数值进入比较是类型化错误（字符串不是有序类型）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:936-1044（compare）、:1105-1134（cmp/lt/gt/le/ge）、:1136-1165（min/max）
 - 合同测试：numeric_tower_contract.rs::ordering_stays_real；runtime_contract.rs::non_numeric_ordering_is_a_type_error；stdlib_surface_contract.rs::min_and_max_pick_by_the_existing_numeric_ordering
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-035]]（min/max）
+- 相关决定：[[../adrs.org][ADR-003]]（min/max）
 
 * 取整与余数
 
@@ -153,7 +153,7 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 实现锚点：langs/core/src/builtins/numeric.rs:757-858（RoundingMode/rounding/round_ratio_ties_even）、:1919-1941（注册）
 - 合同测试：numeric_tower_contract.rs::rounding_family
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 3
+- 相关决定：[[../adrs.org][ADR-003]] 决定 3
 
 *** R-NUM-10 mod 与 rem 与 quot
 
@@ -162,12 +162,12 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
   被除数）；=quot= 取 truncated 商（向零取整，与 =rem= 配套，a − b·quot =
   余数）。均为二元；精确对按 r = a − b·q 计算；浮点对先按 Rust =%= 再按
   各自规则修正符号；除以零报 =division by zero=；BigInt×Float 拒绝。
-  =(mod i64-min -1)= 是 0（除尽）。=quot= 按 [[../adrs.org][ADR-087]] 决定 3 定义。
+  =(mod i64-min -1)= 是 0（除尽）。=quot= 按 [[../adrs.org][ADR-002]] 决定 3 定义。
 - 适用：core / 全 profile；Edition 1（=mod= 为 floor 语义；=rem= 为 truncated 余数；=quot= 为 truncated 商）
 - 实现锚点：langs/core/src/builtins/numeric.rs:694-755（remainder 共享核心、mod_fn/rem_fn）、quot（截断商）
 - 合同测试：numeric_tower_contract.rs::mod_is_floor_and_rem_is_truncated；numeric_boundary_contract.rs::exact_division_and_floor_remainder_hold（i64-min mod -1）；equality_v1_contract.rs::quot_truncates_toward_zero_exactly
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 3；[[../adrs.org][ADR-087]] 决定 3
+- 相关决定：[[../adrs.org][ADR-003]] 决定 3；[[../adrs.org][ADR-002]] 决定 3
 
 * 函数与转换
 
@@ -183,7 +183,7 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 实现锚点：langs/core/src/builtins/numeric.rs:544-681（isqrt/perfect_square_ratio/sqrt_negative_exact/sqrt）、:1167-1206（abs）
 - 合同测试：numeric_tower_contract.rs::abs_and_sqrt_climb_the_tower
 - 验证用例：tests/conformance/03-numbers/004-sqrt-negative-complex.zio（=(sqrt -1)= → =#c(0 1)=）
-- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+- 相关决定：[[../adrs.org][ADR-003]] 决定 2
 
 *** R-NUM-12 位运算限定机器整数
 
@@ -191,24 +191,22 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 正文：=bit-and=、=bit-or=、=bit-xor=、=bit-not=、=bit-shift-left=、
   =bit-shift-right= 仅接受 Integer；BigInt 与 Float 一律类型化拒绝。位移量
   必须*在 0..=63*（越界类型化拒绝）；左移丢弃溢出位（不升 BigInt），右移
-  为算术移位（ADR-036）。
+  为算术移位（ADR-003）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/numeric.rs:1310-1393（int_operand/shifted/bit 系列）
 - 合同测试：stdlib_surface_contract.rs（bit 系列注册与行为面）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-036]]
+- 相关决定：[[../adrs.org][ADR-003]]
 
 *** R-NUM-13 number->string 与 string->number
 
 - 级别：必须
-- 正文：=number->string= 支持 base 2..=36（Float 仅 base 10）。=string->number=
-  只接受数值字面量（Integer→BigInt→有限 Float 链）；非字面量类型化拒绝；
-  =inf= 与 =NaN= 不是 zio 数，不接受。
+- 正文：=number->string= 支持 base 2..=36（Float 仅 base 10，输出遵守 [[02-values.org][R-VAL-06]] 保类型格式，如 =1.0=→="1.0"=、=-0.0=→="-0.0"=）。=string->number= 只接受标准数值文本（十进制整数 / BigInt / 有限浮点，与非有限字面量 =inf=/=NaN= 及溢出浮点均类型化拒绝；进制前缀与有理数解析另经 reader 入口）。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/builtins/numeric.rs:1242-1308
+- 实现锚点：langs/core/src/builtins/numeric.rs（number->string / string->number）
 - 合同测试：stdlib_surface_contract.rs::number_and_string_convert_round_trip
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]]（字面量族）
+- 相关决定：[[../adrs.org::#adr-003][ADR-003]]
 
 *** R-NUM-14 随机序列为实现自由
 
@@ -223,19 +221,9 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 - 验证用例：待补用例
 - 相关决定：无
 
-* 待裁决与待核实
+* 待核实
 
-- *已裁决·已落地 OPEN-NUM-A（[[../adrs.org][ADR-070]]，2026-11-28）*：
-  非有限浮点 =#f(inf)= 系 dispatch 读法已实现（reader、打印、wire/image、
-  meta 面全链一致）；合同 nonfinite_float_contract.rs + 三面 conformance
-  01-notation/004。
-- *已裁决·已落地 OPEN-NUM-B（[[../adrs.org][ADR-071]]，2026-11-28）*：
-  定版现状（A 案）——单参 =(/ x)= 定义为*乘法逆*（浮点域按 IEEE 产出 Inf，
-  衔接 ADR-070 读法），二元除法与精确域除零报错；乘法逆解释已写进 R-NUM-06
-  正文。独立合同 nonfinite_float_contract.rs + conformance 008/009/010 已钉。
-- *已核实 VERIFY-NUM-1*：R-NUM-06 单参 =(/ 0.0)= → +Inf 已由
-  [[../adrs.org][ADR-071]] 定版为「乘法逆」语义并落正式合同
-  （nonfinite_float_contract.rs）。
-- *待补用例*：R-NUM-02（复数规范化）、R-NUM-05（BigInt×Float 拒绝）、
+- *已裁决*：非有限浮点 =#f(inf)= 系 dispatch 读法、有限浮点保类型往返与单参浮点乘法逆 =(/ 0.0)= → =#f(inf)= 特例均已收编入 [[../adrs.org::#adr-003][ADR-003]]。
+- *待补用例*：R-NUM-02（复数规范化与 =#c(3 0.0)= 往返）、R-NUM-05（BigInt×Float 拒绝）、
   R-NUM-06（除零不对称）、R-NUM-07（= 跨型）、R-NUM-08（complex 拒绝排序）、
-  R-NUM-09/10（取整与 mod/rem）、R-NUM-12（位运算）、R-NUM-13（转换）。
+  R-NUM-09/10（取整与 mod/rem）、R-NUM-12（位运算）、R-NUM-13（转换与整值浮点往返）。

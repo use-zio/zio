@@ -489,7 +489,6 @@ pub(crate) struct CallFrame<'a> {
     _depth: crate::observer::DepthGuard<'a>,
 }
 
-
 mod calls;
 mod dispatch;
 mod dyn_frame;
@@ -499,21 +498,21 @@ mod perform;
 mod slots;
 mod unwind;
 
+pub(crate) use dispatch::{resume_snapshot_raising, run_loop, unwind_snapshot};
 pub use dyn_frame::{
     Continuation, PausedRunState, ResumeDelivery, effect_pending_peak, effect_pending_probe_reset,
 };
-pub use ops::FUEL_BLOCK;
-pub(crate) use dispatch::{resume_snapshot_raising, run_loop, unwind_snapshot};
 pub(crate) use dyn_frame::{
-    DynFrame, ExtentPayload, ExtentPolicy, ExtentRelease, SliceCloseState,
-    VmDynamicState, current_layer_frames, discard_ownership_check, handles_effect_current,
+    DynFrame, ExtentPayload, ExtentPolicy, ExtentRelease, SliceCloseState, VmDynamicState,
+    current_layer_frames, discard_ownership_check, handles_effect_current,
     install_fiber_layer_base, outermost_method_pin, resolve_perform_op, run_loop_depth,
 };
 pub(crate) use dynamic::fill_state_locals;
+pub use ops::FUEL_BLOCK;
 pub(crate) use slots::{
     attach_instruction_span, discard_owned_extents, handle_metadata, install_macro_function,
-    install_method, install_module, lookup_global, make_function_value,
-    metadata_forms, pop_stack, set_global, span_at,
+    install_method, install_module, lookup_global, make_function_value, metadata_forms, pop_stack,
+    set_global, span_at,
 };
 pub(crate) use unwind::{resume_snapshot_with, run_loop_resumed};
 
@@ -871,4 +870,3 @@ pub(super) fn tail_discards_dynamic_scope(state: &RunState<'_>) -> bool {
             .find(|frame| !frame_is_grafted(frame))
             .is_some_and(|frame| frame.owner_depth() == state.calls.len())
 }
-

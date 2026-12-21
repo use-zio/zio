@@ -198,7 +198,7 @@ fn macro_arity_error_span_lands_in_the_user_file() {
     let s = session();
     let r = s.eval(
         "defect1a",
-        "(defmacro shadow-when [test body] (list 'if test body nil))\n(shadow-when true)",
+        "(defmacro shadow-when (test body) (list 'if test body nil))\n(shadow-when true)",
     );
     let error = r.error.expect("mis-arity macro call must fail");
     let message = format!("{error}");
@@ -255,7 +255,7 @@ fn user_macro_body_errors_keep_their_own_span() {
     let s = session();
     let r = s.eval(
         "own-span",
-        "(defmacro boom [] (error \"inside-macro\"))\n(boom)",
+        "(defmacro boom () (error \"inside-macro\"))\n(boom)",
     );
     let error = r.error.expect("the macro must fail");
     let message = format!("{error}");

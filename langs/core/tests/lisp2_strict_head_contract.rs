@@ -193,7 +193,7 @@ fn macro_expansion_head_resolves_by_the_same_clause() {
     // lexical world, so the strict clause applies to it — the rejection
     // fires with the `(call …)` hint.
     let src = "
-(defmacro with-f [] (list 'let (list (list 'f (list 'fn '(x) 'x))) (list 'f 1)))
+(defmacro with-f () (list 'let (list (list 'f (list 'fn '(x) 'x))) (list 'f 1)))
 (try (with-f) (catch symbol-not-found e (get e :message)))";
     let value = bootstrap_eval("s4-macro", src).unwrap_or_else(|e| panic!("bootstrap: {e}"));
     let text = format!("{value}");
@@ -203,7 +203,7 @@ fn macro_expansion_head_resolves_by_the_same_clause() {
     );
     let vm_error = match vm_eval(
         "s4-macro",
-        "(defmacro with-f [] (list 'let (list (list 'f (list 'fn '(x) 'x))) (list 'f 1)))\n(with-f)",
+        "(defmacro with-f () (list 'let (list (list 'f (list 'fn '(x) 'x))) (list 'f 1)))\n(with-f)",
     ) {
         Ok(value) => panic!("vm: expansion head must be rejected, got {value:?}"),
         Err(error) => error,
@@ -220,7 +220,7 @@ fn macro_expansion_head_of_global_function_still_calls() {
     // function keeps calling — expansion does not narrow the head tier.
     let src = "
 (defun g (x) (+ x 100))
-(defmacro call-g [v] (list 'g v))
+(defmacro call-g (v) (list 'g v))
 (call-g 5)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s4-global", src)),

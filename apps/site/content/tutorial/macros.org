@@ -6,7 +6,7 @@
 #+FUNCTIONS: quote defmacro macroexpand-1
 
 
-=quote= 让代码变数据；=quasiquote=（反引号）搭 =,=（unquote）与 =,@=（splice）写模板（ADR-052：逗号是 unquote 记号）。
+=quote= 让代码变数据；=quasiquote=（反引号）搭 =,=（unquote）与 =,@=（splice）写模板（ADR-001：逗号是 unquote 记号）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -24,11 +24,11 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defmacro unless [test body]
+(defmacro unless (test body)
   (list 'if test nil body))
 (unless false :ran)
 
-(defmacro infix [a op b]
+(defmacro infix (a op b)
   (list op a b))
 (infix 2 + 3)
 #+END_SRC

@@ -1,9 +1,9 @@
 #+TITLE: 第 3 章：统一控制流、代数效应与条件重启
-#+DESCRIPTION: 全面讲解 Zio 的基础分支循环与尾调用优化、代数效应内核（handle/perform/resume/discard/%handles-effect?）、可配置 Extent 清理与 Fluid 动态变量、call-cc 与 Continuation Barrier，以及 try/catch/finally 与 Condition/Restart 体系；逐项区分当前基线与已采纳目标（ADR-088 等）。
+#+DESCRIPTION: 全面讲解 Zio 的基础分支循环与尾调用优化、代数效应内核（handle/perform/resume/discard/%handles-effect?）、可配置 Extent 清理与 Fluid 动态变量、call-cc 与 Continuation Barrier，以及 try/catch/finally 与 Condition/Restart 体系；逐项区分当前基线与已采纳目标（ADR-007 等）。
 #+ORDER: 4
 
 #+BEGIN_QUOTE
-*阅读指南*：先用当前 CLI 练习分支、循环与 S1/S2 标签化效应，再读 [[file:../design/adrs.org::#adr-088][ADR-088]] 已采纳的一等处理器设计，以及 Extent、Fluid 和条件重启的演进。
+*阅读指南*：先用当前 CLI 练习分支、循环与 S1/S2 标签化效应，再读 [[file:../design/adrs.org::#adr-007][ADR-007]] 已采纳的一等处理器设计，以及 Extent、Fluid 和条件重启的演进。
 #+END_QUOTE
 
 * 本章能力状态总表
@@ -13,12 +13,12 @@
 | =if= / =do= / =and= / =or= / =cond= / =when= / =unless= 与 =loop=/=recur= + TCO | *当前基线* | =loop= 入口并行绑定、体为单式；真尾位保证常量栈空间 |
 | 标签化 =handle=（主体在前、=(:options)=、=:on=、尾置 =:return=） | *当前基线* | S1 已合入主干；子句在当前 handler 外侧运行，支持 multi-shot 与 O(1) 尾链 |
 | 普通函数化 =perform= / =resume= / =%handles-effect?= 与 =call=/=apply= 穿透 | *当前基线* | S2 已合入主干；=zio/error= 效应续体禁止 =resume= |
-| =call-cc=、=dynamic-wind=、=unwind-protect= 与 Continuation Barrier 5 标签 | *当前基线* | 捕获即深拷贝（ADR-079）；屏障四关卡已落地 |
+| =call-cc=、=dynamic-wind=、=unwind-protect= 与 Continuation Barrier 5 标签 | *当前基线* | 捕获即深拷贝（ADR-019）；屏障四关卡已落地 |
 | 现行 =try/catch=（按具名错误类别正序匹配）与 =with-handlers=/=restart-case= | *当前基线* | 当前仍由 VM 旧动态帧承载，待 M1 宏化到效应内核 |
 | 可配置 =Extent=：VM 底层原语 =%with-extent=（=:cleanup= × =:reentry= 双轴、=:before=/=:after= 钩子与一次性放电；三合法格 + 一拒绝格） | *当前基线* | 资源宏配置槽与 =(discard k)= 联动待后续收口 |
-| =DynFrame::Fluid= 动态变量与 Fiber 继承隔离（=binding=） | *已采纳目标（ADR-088；未落地）* | 当前基线无此面 |
-| 结构化 ZOS 条件与控制流宏化 | *已采纳目标（ADR-088；未落地）* | 按 ADR-088 以条件实例分派 |
-| =handler=、=with-handler=、局部 =resume=、=&result= 与多值恢复 | *部分落地* | ADR-088 文法已上 CLI：&else／纯 &result／&shallow／&once 单步、make-effect 标签分派、ZOS 条件类（DivisionByZero）实例分派与子句局部函数槽 =resume= 已落地（例见 3.2.4 末与 3.4.2）；&state 集成、跨闭包 resume 逃逸与多值恢复归 M1 |
+| =DynFrame::Fluid= 动态变量与 Fiber 继承隔离（=binding=） | *已采纳目标（ADR-007；未落地）* | 当前基线无此面 |
+| 结构化 ZOS 条件与控制流宏化 | *已采纳目标（ADR-007；未落地）* | 按 ADR-007 以条件实例分派 |
+| =handler=、=with-handler=、局部 =resume=、=&result= 与多值恢复 | *部分落地* | ADR-007 文法已上 CLI：&else／纯 &result／&shallow／&once 单步、make-effect 标签分派、ZOS 条件类（DivisionByZero）实例分派与子句局部函数槽 =resume= 已落地（例见 3.2.4 末与 3.4.2）；&state 集成、跨闭包 resume 逃逸与多值恢复归 M1 |
 
 * 3.1 基础分支、顺序与 =loop=/=recur=
 
@@ -91,7 +91,7 @@
 - =(perform op arg...)=：普通函数（在函数槽，可取 =#'perform=，可经 =call=/=apply= 调用），=op= 在运行期求值为符号或关键字。
 - =(resume k val)=：恢复效应续体 =k=，等价 =(call k val)=。*效应续体严格单参*（无载荷传 =nil=，多值仅投递主值）；默认支持 *multi-shot*（可多次调用，每次均重新套回当前深处理器并返回该分支的 =handle= 结果）。
 - =(%handles-effect? op)=：私有查询原语，检查外层动态链是否存在处理 =op= 的语言处理器（不含当前子句自身，也不混同调度器内置操作）。
-- *【已采纳目标（ADR-088；未落地）】* =(discard k)=：显式关闭效应续体 =k= 并立即触发其截获栈段中全部存活 =Extent= 的清理钩子（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
+- *【已采纳目标（ADR-007；未落地）】* =(discard k)=：显式关闭效应续体 =k= 并立即触发其截获栈段中全部存活 =Extent= 的清理钩子（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -164,15 +164,15 @@ Error: unhandled effect: ask
 
 ** 3.2.3 续体捕获、回调穿透与 =Extent= / =Fluid= 边界
 
-- *当前帧表示*：续体捕获涉及帧段克隆。S1/S2 合同覆盖特定尾链；四级快路径见 ADR-088。
+- *当前帧表示*：续体捕获涉及帧段克隆。S1/S2 合同覆盖特定尾链；四级快路径见 ADR-007。
 - *回调穿透边界（2026-12-03 方案 A）*：
   - =call= / =apply= / =#'perform= 已下沉至 VM 帧内分发，无缝穿透外层 =handle=（*当前基线*）。
-  - =map= / =reduce= / =mapcar= 已迁入 Zio 字节码（S6b，ADR-087 §2.3 补丁 6：源 =assets/std/hof.zio=，bootstrap 安装编译产物），回调经 VM 帧内 Lisp-2 调用原语分发，=perform= / =resume= 无缝穿透外层 =handle=（*当前基线*）。
+  - =map= / =reduce= / =mapcar= 已迁入 Zio 字节码（S6b，ADR-002 §2.3 补丁 6：源 =assets/std/hof.zio=，bootstrap 安装编译产物），回调经 VM 帧内 Lisp-2 调用原语分发，=perform= / =resume= 无缝穿透外层 =handle=（*当前基线*）。
   - =Extent= 钩子与外语/宿主 native 回调严守 Continuation Barrier，始终禁止越界逃逸。
 
-** 3.2.4 一等处理器、纯 CL 参数表与局部 =resume=（ADR-088 已采纳终版设计）
+** 3.2.4 一等处理器、纯 CL 参数表与局部 =resume=（ADR-007 已采纳终版设计）
 
-[[file:../design/adrs.org::#adr-088][ADR-088]] 将代数效应内核重设计为*一等处理器*、*纯 CL 参数表 + 子句局部函数槽 =resume=*、*三态效应身份*与*四级自动低开销执行路径*（一等 =handler= 文法与下述多数切片已在当前 CLI 实测可用，逐块处置见各示例的 =#+ZIO_TEST= 标注；=&state= 集成、跨闭包 =resume= 逃逸与多值／注入面仍随 M1 收口）：
+[[file:../design/adrs.org::#adr-007][ADR-007]] 将代数效应内核重设计为*一等处理器*、*纯 CL 参数表 + 子句局部函数槽 =resume=*、*三态效应身份*与*四级自动低开销执行路径*（一等 =handler= 文法与下述多数切片已在当前 CLI 实测可用，逐块处置见各示例的 =#+ZIO_TEST= 标注；=&state= 集成、跨闭包 =resume= 逃逸与多值／注入面仍随 M1 收口）：
 
 #+BEGIN_SRC text
 (handler clause+)
@@ -192,7 +192,7 @@ params := (required* [&optional opt-spec*] [&rest rest-name]
 state-bindings := ((name init) ...) | [name init ...]
 #+END_SRC
 
-核心语义速览（完整条款见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]] 与 [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-088 全文]]）：
+核心语义速览（完整条款见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]] 与 [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-007 全文]]）：
 
 | 子句写法与 =resume= 使用方式 | 语义与恢复能力 | 目标执行路径 |
 |---|---|---|
@@ -234,7 +234,7 @@ state-bindings := ((name init) ...) | [name init ...]
 ((:ok 43) (:ok 44))
 #+END_EXAMPLE
 
-=&state= 状态槽与分支隔离基本面已落地实测：每次 =(with-handler h thunk)= 安装都重新求值初值、从零开始；子句内用普通 =set!= 更新当前激活槽；每次 =(resume ...)= 从当前激活槽分叉独立分支槽，分支间互不污染、分支槽也不回流激活槽。两个独立最小实跑例（前者即 ADR-088 §3.1 例 1 的实跑形态；其余子句面见上方实跑例与下方 =&else= 例）：
+=&state= 状态槽与分支隔离基本面已落地实测：每次 =(with-handler h thunk)= 安装都重新求值初值、从零开始；子句内用普通 =set!= 更新当前激活槽；每次 =(resume ...)= 从当前激活槽分叉独立分支槽，分支间互不污染、分支槽也不回流激活槽。两个独立最小实跑例（前者即 ADR-007 §3.1 例 1 的实跑形态；其余子句面见上方实跑例与下方 =&else= 例）：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -279,11 +279,11 @@ state-bindings := ((name init) ...) | [name init ...]
 (1 100)
 #+END_EXAMPLE
 
-复合形态（=:choose= 双分支恢复后主体继续走 =:add=／=:get= 链）已实装：按 ADR-088 §1.1 分支隔离，=acc= 在两个恢复分支各得 10／20，外层 =total= 跨分支累进为 2（真实 CLI 实跑 =((10 20) 2)=）。
+复合形态（=:choose= 双分支恢复后主体继续走 =:add=／=:get= 链）已实装：按 ADR-007 §1.1 分支隔离，=acc= 在两个恢复分支各得 10／20，外层 =total= 跨分支累进为 2（真实 CLI 实跑 =((10 20) 2)=）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【ADR-088 目标示例 1】&state 分支隔离 与普通 set! 对比
+;; 【ADR-007 目标示例 1】&state 分支隔离 与普通 set! 对比
 (let ((total 0))
   (let ((search
           (handler
@@ -302,7 +302,7 @@ state-bindings := ((name init) ...) | [name init ...]
                      (perform :add x 10)
                      (perform :get))))))
       (println (list res total)))))
-;; 按 ADR-088 §1.1 分支隔离推导（acc 按分支隔离得 10 与 20，外层 total 跨分支共享累进为 2）:
+;; 按 ADR-007 §1.1 分支隔离推导（acc 按分支隔离得 10 与 20，外层 total 跨分支共享累进为 2）:
 ;; ((10 20) 2)
 #+END_SRC
 
@@ -418,9 +418,9 @@ state-bindings := ((name init) ...) | [name init ...]
 ((3 2) 42 :caught-by-inner (:caught "timeout") :closed)
 #+END_EXAMPLE
 
-=throw-to= 快捷（=(resume-with k (fn () (error err)))= 的等价形）在当前基线的 stdlib 形态下其 thunk 未编译，运行期报 =expected compiled zero-arg thunk=，故上例第 4 段直接写等价的 =resume-with= 形式；=throw-to= 自身归 M1 S6c 收口。
+=throw-to= 快捷（=(throw-to k err)=，等价于 =(resume-with k (fn () (error err)))=）已作为原生函数直接可用。
 
-*已落地切片（当前基线）*：=&else= 兜底子句、纯 =&result= 完成变换与子句局部函数槽 =resume= 已在指令 VM 落地——精确子句按书写序胜出，未命中的 =op= 连同实参列表交给 =&else=，其体可像普通操作子句一样 =resume=；同层精确子句优先于本层 =&else=，内层 =&else= 优先于外层精确命中（ADR-088 §1／§4.1）。=&shallow= 命中即卸载本层分派与 =&result=、=&once= 线性单次、=make-effect= 词法标签子句分派与 ZOS 条件类（=DivisionByZero=）实例分派同样已实测可用（最短例见下方）。
+*已落地切片（当前基线）*：=&else= 兜底子句、纯 =&result= 完成变换与子句局部函数槽 =resume= 已在指令 VM 落地——精确子句按书写序胜出，未命中的 =op= 连同实参列表交给 =&else=，其体可像普通操作子句一样 =resume=；同层精确子句优先于本层 =&else=，内层 =&else= 优先于外层精确命中（ADR-007 §1／§4.1）。=&shallow= 命中即卸载本层分派与 =&result=、=&once= 线性单次、=make-effect= 词法标签子句分派与 ZOS 条件类（=DivisionByZero=）实例分派同样已实测可用（最短例见下方）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -460,9 +460,9 @@ state-bindings := ((name init) ...) | [name init ...]
 
 上文复合目标示例中，=&state= 状态槽与跨闭包 =resume= 逃逸（=take-steps= 例）仍属 planned（逐块剩余子部件见各 skip 理由）；多值 =resume=／=resume-with=／=discard= 与三态效应身份例已晋升实跑（见上）。
 
-** 3.2.5 Effect-First 文件读写与网络操作实战（ADR-091 目标设计）
+** 3.2.5 Effect-First 文件读写与网络操作实战（ADR-008 目标设计）
 
-[[file:../design/drafts/adr-091-effect-first-io.org][ADR-091]] 将文件、流、控制台与网络 IO 完整收口到 ADR-088 代数效应与 ADR-089 ZOS 协议之上：
+[[file:../design/drafts/adr-091-effect-first-io.org][ADR-008]] 将文件、流、控制台与网络 IO 完整收口到 ADR-007 代数效应与 ADR-011 ZOS 协议之上：
 
 - *统一 =IOStream= 资源族*：=FileStream=、=TCPSocket=、=TLSSocket=、=BufferedStream=、=MemoryStream= 共享同一套 ZOS 流泛型操作（=read-chunk= / =write-all= / =read-line= / =each-line= / =copy-stream= / =flush= / =seek= / =close=）。
 - *效应协议与库面*：路径与目录走 =FSEffect=（=FSOpen= / =FSStat= / =FSExists= / =FSListDir= / =FSMkdir= / =FSRemove= / =FSRename=），流读写走通用 =StreamEffect=（=StreamRead= / =StreamWrite= / =StreamFlush= / =StreamSeek= / =StreamClose=），网络建连与监听走 =NetEffect=（=TCPConnect= / =TCPListen= / =TCPAccept=）。=zio/io= 以 =read-text= / =write-text= / =read-bytes= / =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=）为主名并保留 =slurp= / =spit= 兼容别名，提供 =(with-file ...)= 与 =(with-tcp-connect ...)= / =(with-tcp-listen ...)=。
@@ -512,7 +512,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 #+ZIO_TEST: skip host 示例 1 依赖真实目录/文件初态：notes/、data/、assets/、tmp/ 及其中 data/access.log、data/index.bin、assets/logo.png、tmp/cache/new.tmp 须预先存在并带内容，doc runner 每例 cwd 是全新空目录、仅授 --lib-dir libs 根，无夹具可挂靠
 #+BEGIN_SRC zio :eval never
-;; 【ADR-091 目标设计，待实现】示例 1：文件读写全谱（整文件、流式缓冲、随机 seek、目录元数据）
+;; 【ADR-008 目标设计，待实现】示例 1：文件读写全谱（整文件、流式缓冲、随机 seek、目录元数据）
 (module app/io-demo
   (require [zio/io :as io]))
 
@@ -643,7 +643,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 #+ZIO_TEST: skip host 本例把重写后的 FSOpen 交回根级 HostIOHandler 打开 cwd 授权根下的真实文件，需要既有文件夹具（doc runner 每例 cwd 是全新空目录、仅授 --lib-dir libs 根）；且宿主 FileStream 读取路径当前在 with-file 退出时报 continuation-reentered-released-resource，缺文件另报 artifact-unavailable（FSNotFound/FSPermissionDenied 类未绑定）——均已实测
 #+BEGIN_SRC zio :eval never
-;; 【ADR-091 目标设计，需宿主授权根与真实文件夹具】
+;; 【ADR-008 目标设计，需宿主授权根与真实文件夹具】
 (require [zio/io :as io])
 
 (defun load-user-profile (name)
@@ -670,9 +670,9 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
     "{\"role\":\"guest\"}"))
 #+END_SRC
 
-#+ZIO_TEST: skip planned Effect-First IO（TCP/TLS 网络面）属 ADR-091 目标态，M1 收口前不执行
+#+ZIO_TEST: skip planned Effect-First IO（TCP/TLS 网络面）属 ADR-008 目标态，M1 收口前不执行
 #+BEGIN_SRC zio :eval never
-;; 【ADR-091 目标设计，待实现】示例 3：TCP / TLS 网络客户端、服务端与统一 IOStream 复用
+;; 【ADR-008 目标设计，待实现】示例 3：TCP / TLS 网络客户端、服务端与统一 IOStream 复用
 ;; 1) TCP 客户端（带 TLS 升级、缓冲读行与结构化错误捕获）
 (defun http-get-head (host port path)
   (handle
@@ -709,9 +709,9 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
     (io/copy-stream net dst)))
 #+END_SRC
 
-#+ZIO_TEST: skip planned ParkEffect 调度交接与 Assembly 热替换属 ADR-088/089/091 目标态，M1 收口前不执行
+#+ZIO_TEST: skip planned ParkEffect 调度交接与 Assembly 热替换属 ADR-007/089/091 目标态，M1 收口前不执行
 #+BEGIN_SRC zio :eval never
-;; 【ADR-088/089/091 目标设计，待实现】示例 4：异步非阻塞 Reactor（原 VM 线程 ParkEffect 所有权交接）+ Assembly 热替换
+;; 【ADR-007/089/091 目标设计，待实现】示例 4：异步非阻塞 Reactor（原 VM 线程 ParkEffect 所有权交接）+ Assembly 热替换
 ;; 原 VM 线程经 %scheduler-park-io! 登记等待记录并保有挂起激活与 Extent 义务（严禁提前退出子句或把 #'resume 交给后台线程）；
 ;; 后台 Reactor 仅收发 (request-id, raw-host-result)，由原 VM 线程独占裁决完成与取消并以 Tier 2 恢复或 throw-to 注入错误。
 (defun run-with-reactor (thunk)
@@ -738,7 +738,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
             (resume res)))))
     thunk))
 
-;; 结合 ADR-089 Assembly：单测中一键切换为内存假网 + 计量层，外部零污染
+;; 结合 ADR-011 Assembly：单测中一键切换为内存假网 + 计量层，外部零污染
 (with-assembly [MockNetAssembly]
   (http-get-head "api.internal" 443 "/health"))
 #+END_SRC
@@ -751,7 +751,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 - =(dynamic-wind before thunk after)=：每次进入执行 =before=、每次离开执行 =after=；通过 =call-cc= 跳出再跳回时自动配对重放。
 - =(unwind-protect body cleanup...)=：无论 =body= 正常返回还是异常逃逸，保证 =cleanup= 至多执行一次（一次性放电，续体重入不再重跑）。
-- =(call-cc (fn (k) ...))=：捕获整个当前续体（支持多值返回，见 ADR-073；注意 =resume= 仅接受 =handle= 效应续体，调用 =call-cc= 续体请用 =call=）。
+- =(call-cc (fn (k) ...))=：捕获整个当前续体（支持多值返回，见 ADR-005；注意 =resume= 仅接受 =handle= 效应续体，调用 =call-cc= 续体请用 =call=）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -781,7 +781,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 ** 3.3.2 可配置 =Extent= 四格与资源宏配置槽（当前基线）
 
-ADR-088 的目标是把 =dynamic-wind=、=unwind-protect= 与独占资源清理合并为单一 VM 帧 =DynFrame::Extent=（底层原语 =%with-extent=），统一使用正交短词表 =:cleanup= × =:reentry= 与进入/退出钩子函数 =:before= / =:after=（ADR-088 §5.1、ADR-091 §2.3 拼写）。该目标尚未完全落地；当前基线 VM 原语已实测*三合法格*与*一拒绝格*，上层资源宏 =with-open= / =with-file= 已落地配置槽（默认 =:cleanup :once=、=:reentry :deny=），逐例验收见 =langs/cli/tests/io_stream_contract.rs= 等合同。
+ADR-007 的目标是把 =dynamic-wind=、=unwind-protect= 与独占资源清理合并为单一 VM 帧 =DynFrame::Extent=（底层原语 =%with-extent=），统一使用正交短词表 =:cleanup= × =:reentry= 与进入/退出钩子函数 =:before= / =:after=（ADR-007 §5.1、ADR-008 §2.3 拼写）。该目标尚未完全落地；当前基线 VM 原语已实测*三合法格*与*一拒绝格*，上层资源宏 =with-open= / =with-file= 已落地配置槽（默认 =:cleanup :once=、=:reentry :deny=），逐例验收见 =langs/cli/tests/io_stream_contract.rs= 等合同。
 
 | =:cleanup= | =:reentry= | 合法性 | 语义与对应上层原语 |
 |---|---|---|---|
@@ -790,7 +790,7 @@ ADR-088 的目标是把 =dynamic-wind=、=unwind-protect= 与独占资源清理�
 | =:once= | =:deny= | 合法 | =:after= 至多执行一次；释放后若续体试图重入立即报 =continuation-reentered-released-resource=（当前已实现的 =with-open=／=with-file= 默认；=with-lock=／=with-transaction= 仍是目标宏） |
 | =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
 
-- *ADR-088 清理合同*：可恢复操作先暂挂，原激活继续时无需重跑钩子；中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌防止重复执行。
+- *ADR-007 清理合同*：可恢复操作先暂挂，原激活继续时无需重跑钩子；中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌防止重复执行。
 - *资源宏配置槽*：置于绑定向量第 3 项（=(:options key value ...)=），固定资源宏只接受 =:once=（传入 =:each-exit= 报 =invalid-resource-option=）：
 
 #+ZIO_TEST: stdout libs
@@ -939,10 +939,10 @@ Error: continuation-reentered-released-resource: a continuation tried to re-ente
 Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :reentry :before :after at line 1, col 1
 #+END_EXAMPLE
 
-** 3.3.3 =Fluid= 动态变量（已采纳目标，ADR-088；未落地）
+** 3.3.3 =Fluid= 动态变量（已采纳目标，ADR-007；未落地）
 
 - =defvar= / =defparameter= 声明动态变量，=(binding [*log-level* :debug] body...)= 压入 =DynFrame::Fluid=。
-- 新建 Fiber 继承创建时的只读冻结快照，子 Fiber 的重绑与父 Fiber 隔离。ADR-088 将切片的 Prompt 内 Fluid 叠放在目标调用点外链上。
+- 新建 Fiber 继承创建时的只读冻结快照，子 Fiber 的重绑与父 Fiber 隔离。ADR-007 将切片的 Prompt 内 Fluid 叠放在目标调用点外链上。
 
 * 3.4 错误处理、Condition 与 Restart
 
@@ -963,7 +963,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 (defun safe-div (a b)
   (restart-case
     (if (= b 0)
-      (signal-condition! 'division-by-zero "divide by zero")
+      (error 'division-by-zero "divide by zero")
       (/ a b))
     (use-value (v) v)
     (skip () :skipped)))
@@ -985,7 +985,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 [[:div0 "division-by-zero"] 1000]
 #+END_EXAMPLE
 
-（每个 stdout 块在独立进程里运行，块内自带定义。）=find-restart= 的可执行面：在 =restart-case= 动态范围内返回对应 restart 的*函数值*（ADR-072 严格 Lisp-2 之下须经 =call= 调用），离开该范围后同名检查得 =nil=；=condition?= 在真实命中的 =with-handlers= 处理器上断言信号点交付的是条件值：
+（每个 stdout 块在独立进程里运行，块内自带定义。）=find-restart= 的可执行面：在 =restart-case= 动态范围内返回对应 restart 的*函数值*（ADR-002 严格 Lisp-2 之下须经 =call= 调用），离开该范围后同名检查得 =nil=；=condition?= 在真实命中的 =with-handlers= 处理器上断言信号点交付的是条件值：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -993,7 +993,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 (defun safe-div (a b)
   (restart-case
     (if (= b 0)
-      (signal-condition! 'division-by-zero "divide by zero")
+      (error 'division-by-zero "divide by zero")
       (/ a b))
     (use-value (v) v)
     (skip () :skipped)))
@@ -1014,10 +1014,10 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 100
 #+END_EXAMPLE
 
-** 3.4.2 统一结构化错误与控制流全宏化（已采纳目标，ADR-088；未落地）
+** 3.4.2 统一结构化错误与控制流全宏化（已采纳目标，ADR-007；未落地）
 
 目标态下，全部错误与控制流统一归口到代数效应内核之上：
-- *结构化条件实例*：非致命运行时错误统一构造为 ZOS 条件类实例（=Condition= → =Error= → =ArithmeticError= → =DivisionByZero= 等），按 ADR-088 用 =Effect= 根下的 =Condition= 实例分派。=:message= 为纯文本，位置归 =:span=，载荷归 =:data=。=error= 所发事件不可恢复，尝试恢复报 =effect-cannot-resume=。
+- *结构化条件实例*：非致命运行时错误统一构造为 ZOS 条件类实例（=Condition= → =Error= → =ArithmeticError= → =DivisionByZero= 等），按 ADR-007 用 =Effect= 根下的 =Condition= 实例分派。=:message= 为纯文本，位置归 =:span=，载荷归 =:data=。=error= 所发事件不可恢复，尝试恢复报 =effect-cannot-resume=。
 - *普通 =signal= vs =error=*：可继续条件 =(signal cond)= 一路未被处理时原地返回 =nil=、不触发清理；=(error cond)= 未被处理则以原条件逃逸并触发 =Extent= 清理（旧 =error!= 退役，魔术变量 =*error*= 移除）。
 - =with-handlers= 的回调使用原信号点的动态域，拒绝后继续向外查找。=(perform instance)= 要求唯一实参为 =Effect= 实例，普通对象仍可作为关键字效应的载荷。
 - *全部上层控制流宏化*：=try/catch/finally=（按 ZOS 类层级正序匹配）、=with-handlers=、=restart-case=、=unwind-protect=、=with-open=/=with-lock=/=with-transaction=、=block=/=return-from=、=generator=/=yield=、=await=（=(perform 'zio/await p)=）全部以 =zio/core= 宏实现（=dynamic-wind= 保留薄普通函数）。
@@ -1173,16 +1173,16 @@ cleanup
 
 * 3.5 Continuation Barrier 四关卡（当前基线）
 
-当 Zio 代码运行在宿主或外语回调（如 JS 事件、C 回调、WASM 导出）内部时，若把内部捕获的续体带出回调之后再调用，会破坏宿主的栈帧与生命周期不变式。Zio 通过统一 *Continuation Barrier* 四关卡（ADR-065 / ADR-079 / ADR-082）防止越界：
+当 Zio 代码运行在宿主或外语回调（如 JS 事件、C 回调、WASM 导出）内部时，若把内部捕获的续体带出回调之后再调用，会破坏宿主的栈帧与生命周期不变式。Zio 通过统一 *Continuation Barrier* 四关卡（ADR-019 / ADR-019 / ADR-020）防止越界：
 
 1. *Gate 1（捕获标记）*：在回调动态域内捕获的续体自动打上边界标签（固定 5 入口词表：=:host-callback=、=:js-callback=、=:py-sidecar=、=:wasm-export=、=:c-callback=）。
 2. *Gate 2（调用越界拒绝）*：域退出后在任何 invoke 点重入该续体即报 ={:type :continuation-barrier :boundary <入口>}=（span 指向捕获点；仅会话级例外能力位 =ContinuationEscape= 可解除 Gate 2）。
 3. *Gate 3（归属校验，不可豁免）*：跨运行轮次（=run_token=）或跨 Fiber 调用续体一律报 =effect-continuation-wrong-run= / =effect-continuation-wrong-fiber=。
 4. *Gate 4（表示边界）*：续体不可序列化进 =.zioge= 静止镜像，也无 JSON / FFI 值形态。
 
-ADR-088 的 Gate 3 放行同一会话、同一 VM 堆和线程内经验证的纯定界切片。目标 Fiber 保有自己的外层 Fluid、预算、权限与取消归属，切片叠放内部 Fluid。一次性放电令牌随逻辑 Extent 共享。
+ADR-007 的 Gate 3 放行同一会话、同一 VM 堆和线程内经验证的纯定界切片。目标 Fiber 保有自己的外层 Fluid、预算、权限与取消归属，切片叠放内部 Fluid。一次性放电令牌随逻辑 Extent 共享。
 
 * 导航与权威参考
 
 - 上一章：[[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]]
-- 权威设计规范：[[file:../design/spec/07-control.org][spec/07-control]] · [[file:../design/spec/11-errors.org][spec/11-errors]] · [[file:../design/drafts/adr-079-stack-cont.org][ADR-079]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]] · [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-088]]
+- 权威设计规范：[[file:../design/spec/07-control.org][spec/07-control]] · [[file:../design/spec/11-errors.org][spec/11-errors]] · [[file:../design/drafts/adr-079-stack-cont.org][ADR-019]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-002]] · [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-007]]

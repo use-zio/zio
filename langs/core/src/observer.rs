@@ -178,11 +178,12 @@ pub struct Observation {
     /// did not write arms this so runaway recursion reports a
     /// structured error instead of aborting the process.
     depth_ceiling: Arc<AtomicU64>,
-    /// Wall-clock deadline, `(start, duration)`. Crate hosts arm it to
-    /// bound a run's time; `None` = no deadline. `Copy`, so the
-    /// hot-path check costs one branch and no allocation or lock when
+    /// Wall-clock deadline, `(start, duration)`. Hosts arm it to bound a
+    /// run's time; `None` = no deadline. Guarded by an `AtomicBool` fast
+    /// path so the hot-path check pays one relaxed load and no lock when
     /// absent.
-    deadline: Option<(Instant, Duration)>,
+    deadline: parking_lot::RwLock<Option<(Instant, Duration)>>,
+    has_deadline: AtomicBool,
     /// Cooperative cancellation. A host that owns the `Arc` sets it from
     /// another thread; the fuel checkpoint refuses further work. `None`
     /// = no cancellation requested, so the hot path pays one branch.
@@ -200,6 +201,7 @@ impl Clone for Observation {
     fn clone(&self) -> Self {
         let obs = self.observer.read().clone();
         let teach = self.teaching.read().clone();
+        let deadline = *self.deadline.read();
         Observation {
             has_observer: AtomicBool::new(obs.is_some()),
             observer: parking_lot::RwLock::new(obs),
@@ -211,7 +213,8 @@ impl Clone for Observation {
             fuel_ceiling: Arc::clone(&self.fuel_ceiling),
             depth: Arc::clone(&self.depth),
             depth_ceiling: Arc::clone(&self.depth_ceiling),
-            deadline: self.deadline,
+            has_deadline: AtomicBool::new(deadline.is_some()),
+            deadline: parking_lot::RwLock::new(deadline),
             cancel: self.cancel.clone(),
             pause: self.pause.clone(),
         }
@@ -327,11 +330,20 @@ impl Observation {
 
     /// Impose a wall-clock deadline, counted from now. The fuel
     /// checkpoint refuses work once it expires, so a runaway program is
-    /// stopped even when fuel is unbounded. Crate-private: `Session`
-    /// arms it at a run boundary; embedders that budget time go through
-    /// the harness.
-    pub(crate) fn set_deadline(&mut self, duration: Duration) {
-        self.deadline = Some((Instant::now(), duration));
+    /// stopped even when fuel is unbounded.
+    pub fn set_deadline(&self, duration: Duration) {
+        *self.deadline.write() = Some((Instant::now(), duration));
+        self.has_deadline.store(true, Ordering::Release);
+    }
+
+    /// Whether an armed wall-clock deadline has expired.
+    pub fn is_deadline_expired(&self) -> bool {
+        if !self.has_deadline.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.deadline
+            .read()
+            .is_some_and(|(start, duration)| start.elapsed() > duration)
     }
 
     /// Arm cooperative cancellation. A concurrent host sets the token;
@@ -416,11 +428,13 @@ impl Observation {
             }
         }
         // Deadline next: fuel may be unbounded, but a deadline is a
-        // promise the fuel ceiling has no opinion on. Absent: one Copy
-        // branch, nothing allocated, nothing locked.
-        if let Some((start, duration)) = self.deadline {
-            if start.elapsed() > duration {
-                return false;
+        // promise the fuel ceiling has no opinion on. Absent: one relaxed
+        // atomic load, nothing allocated, nothing locked.
+        if self.has_deadline.load(Ordering::Relaxed) {
+            if let Some((start, duration)) = *self.deadline.read() {
+                if start.elapsed() > duration {
+                    return false;
+                }
             }
         }
         let ceiling = self.fuel_ceiling.load(Ordering::Relaxed);
@@ -528,7 +542,7 @@ impl Observation {
         self.cancel
             .as_ref()
             .is_some_and(|t| t.load(Ordering::Relaxed))
-            || self.deadline.is_some()
+            || self.has_deadline.load(Ordering::Relaxed)
             || self.pause.is_some()
     }
 }

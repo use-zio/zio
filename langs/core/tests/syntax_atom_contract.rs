@@ -6,9 +6,9 @@ use zio_core::{
 };
 
 #[test]
-fn reader_supported_nonfinite_numbers_and_empty_keyword_round_trip() {
+fn reader_supported_nonfinite_numbers_round_trip_and_empty_keyword_refused() {
     let map = SourceMap::new();
-    for source in ["inf", "-inf", "NaN", ":"] {
+    for source in ["inf", "-inf", "NaN"] {
         let original = inspect_source(&map, "atoms.zio", source).unwrap().remove(0);
         let rebuilt = SyntaxNode::from_value(&original.to_value()).unwrap_or_else(|| {
             panic!("reader-supported atom rejected by syntax boundary: {source}")
@@ -19,6 +19,11 @@ fn reader_supported_nonfinite_numbers_and_empty_keyword_round_trip() {
             (a, b) => assert_eq!(a, b, "{source}"),
         }
     }
+    // R-NOTA-09: bare `:` is a typed refusal, never an empty-name keyword.
+    assert!(
+        inspect_source(&map, "atoms.zio", ":").is_err(),
+        "bare ':' must be refused by reader"
+    );
 }
 
 #[test]

@@ -160,7 +160,7 @@ message 可省略（默认 \"error\"），只使用第一个参数并按显示�
             return Err(EvalError::wrong_arg_count_min(1, 0));
         }
         let name = match &args[0] {
-            Value::Symbol(s) => s.clone(),
+            Value::Symbol(s) => *s,
             other => return Err(EvalError::type_error("symbol", other.value_type())),
         };
         let mut vals = im::Vector::new();
@@ -187,7 +187,7 @@ message 可省略（默认 \"error\"），只使用第一个参数并按显示�
             return Err(EvalError::wrong_arg_count(1, args.len()));
         }
         let name = match &args[0] {
-            Value::Symbol(s) => s.clone(),
+            Value::Symbol(s) => *s,
             other => return Err(EvalError::type_error("symbol", other.value_type())),
         };
         engine.find_restart(&name)

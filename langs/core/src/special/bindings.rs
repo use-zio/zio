@@ -6,7 +6,7 @@ use crate::sexp::Sexp;
 use crate::special::patterns::{
     compose_body, dispatcher_function, is_branch_form, parse_param_table,
 };
-use crate::special::{FormDoc, TailResult, parse_params};
+use crate::special::{FormDoc, TailResult, parse_macro_params};
 use crate::value::{Function, Macro, Value};
 
 // ── def ────────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ pub fn do_defmacro(
         if args.len() < 3 {
             return Err(EvalError::wrong_arg_count_min(3, args.len()));
         }
-        let (params, rest_param) = parse_params(&args[1])?;
+        let (params, rest_param) = parse_macro_params(&args[1])?;
         let body = if args.len() == 3 {
             args[2].clone()
         } else {

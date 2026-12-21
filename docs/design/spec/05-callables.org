@@ -21,14 +21,14 @@
   头位（复合表达式的首元素）求值后应用；头位写 =#'f= 引用函数绑定。
   =(#'car '(1 2))= → =1=、=(#'(fn (x) (* x 2)) 21)= → =42=。flet/labels 绑定的函数同样
   经 =#'f= 引用（=(flet ((f (x) (* x 2))) (call #'f 5))= → =10=）。
-  *拼写面*：=lambda= 退出核心表面（[[../adrs.org::#adr-096][ADR-096]]
+  *拼写面*：=lambda= 退出核心表面（[[../adrs.org::#adr-002][ADR-002]]
   决定 2），核心匿名函数拼写只有 =fn=；=lambda= 曾是永久别名
-  （[[../adrs.org][ADR-053]] 决定 5），只作历史指针。
+  （[[../adrs.org][ADR-003]] 决定 5），只作历史指针。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/bindings.rs:80-112（do_fn）；langs/core/src/special/bindings.rs:190-230（do_defun 函数槽）；langs/core/src/builtins/query.rs:89（切换前的 lambda 别名；现行合同下该别名退场）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org::#adr-096][ADR-096]] 决定 2、4
+- 相关决定：[[../adrs.org][ADR-002]]（Lisp-2）；[[../adrs.org::#adr-002][ADR-002]] 决定 2、4
 
 *** R-CALL-02 头位/值位的 Lisp-2 提示
 
@@ -41,7 +41,7 @@
 - 实现锚点：langs/core/src/special/bindings.rs:238-292（do_function，special_form_hint/FunctionHint）、langs/core/src/error.rs:151-156（FunctionHint）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]
+- 相关决定：[[../adrs.org][ADR-002]]
 
 *** R-CALL-03 call（高阶调用入口）
 
@@ -51,13 +51,13 @@
   普通应用；f 是宏时拒绝而不展开（宏不是一等函数值）。多值实参在
   调用边界收为主值：示例 =(call #'+ (values 1 2))= → =1=。
   *拼写面*：=call= 是唯一的高阶调用入口，它*取代* =funcall=
-  （[[../adrs.org::#adr-096][ADR-096]] 决定 4）；=funcall= 退出核心表面，
+  （[[../adrs.org::#adr-002][ADR-002]] 决定 4）；=funcall= 退出核心表面，
   只作历史指针。=apply= 的展开实参序列能力保留不变（R-CALL-04）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs:770-799（切换前的 funcall_fn：Continuation→call_value、其余 eval::apply）、:174-178（doc）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 4；[[../adrs.org][ADR-043]]（S1 续体调用面）；[[../adrs.org][ADR-044]]
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 4；[[../adrs.org][ADR-007]]（S1 续体调用面）；[[../adrs.org][ADR-002]]
 
 *** R-CALL-04 apply 与尾列表展开
 
@@ -73,13 +73,13 @@
 - 实现锚点：langs/core/src/builtins/collections.rs:723-764（apply_fn）、:1163-1165（注册）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-036]]（混合形态）、[[../adrs.org][ADR-053]]（点对尾展开）
+- 相关决定：[[../adrs.org][ADR-003]]（混合形态）、[[../adrs.org][ADR-003]]（点对尾展开）
 
 * 参数表形制与 CL lambda-list
 
 *** R-CALL-05 参数表两形态（单参数表／多分支）与判别
 
-- 级别：必须（[[../adrs.org::#adr-097][ADR-097]]）
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
 - 正文：=defun=／=fn=／=flet=／=labels= 的参数位接受
   *单参数表*与*多分支*两种形制。记 P 为参数位上的那个 form（=fn= 的首元素、
   =defun= 名字之后的 form、=flet=／=labels= 每个 spec 的参数位）。
@@ -132,23 +132,23 @@
   *向量子句* =([x] …) ([x y] …)= case-lambda、*括号列表且首元素是符号*
   =(a &optional b &rest r)= CL lambda-list）；切换前的 =([x y] z)= 是
   旧式分支，目标是单参数表（两个参数）。这些旧形态已由
-  [[../adrs.org::#adr-096][ADR-096]] 决定 3 与 [[../adrs.org::#adr-097][ADR-097]]
+  [[../adrs.org::#adr-002][ADR-002]] 决定 3 与 [[../adrs.org::#adr-002][ADR-002]]
   决定 1–3 清退，只作历史指针；本条不宣告切换已执行，执行状态见
   [[../../plan/current.md][plan]]。*拼写面*：核心定义拼写只有 =defun= 与
-  =fn=；=defn=／=lambda= 退出核心表面（ADR-096 决定 2，切换前曾是永久别名）。
-- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
+  =fn=；=defn=／=lambda= 退出核心表面（ADR-002 决定 2，切换前曾是永久别名）。
+- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-002][ADR-002]]）
 - 实现锚点：langs/core/src/special/bindings.rs:94-112（fn 判别）、:45-90
   （切换前的 defn）、:261-312（defun）、:423-509（flet/labels）；
   langs/core/src/special/patterns.rs:46-51（is_clause_list，切换前判别）、
   :344-401（expand_fn_params）
 - 合同测试：multi_arity_contract.rs（切换前现状）；lambda_list_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-097][ADR-097]] 决定 1–3；[[../adrs.org::#adr-096][ADR-096]]
-  决定 2、3（拼写面与参数表一律括号）；[[../adrs.org][ADR-044]]（B0/B3 三态，切换前）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 1–3；[[../adrs.org::#adr-002][ADR-002]]
+  决定 2、3（拼写面与参数表一律括号）；[[../adrs.org][ADR-002]]（B0/B3 三态，切换前）
 
 *** R-CALL-06 多分支分派：固定数优先、不依赖源序
 
-- 级别：必须（[[../adrs.org::#adr-097][ADR-097]]）
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
 - 正文：多分支函数按*实参数量*分派，*固定参数数优先*，且**不依赖分支在
   源码中的先后**——固定数分支总先于 =&rest= 分支被选中。=&rest= 分支只在
   实参数**不少于**该分支的必需参数数时才参与匹配。分支集合封闭：不与
@@ -161,7 +161,7 @@
   匹配**不再回退**到其他分支或更宽的分支，直接报类型化错误。先数量后
   解构的顺序与「不回退」一起保证同一调用在**直接调用、=call= 与
   =apply=** 下得到同一结论（=call= 取代 =funcall= 见
-  [[../adrs.org][ADR-096]] 决定 4）。
+  [[../adrs.org][ADR-002]] 决定 4）。
   *拒绝形态*（定义期，类型化拒绝）：
   - 重复的固定参数数——两个**固定**分支的必需参数数相同，拒绝（含两个
     零参分支）。
@@ -188,69 +188,48 @@
 - *历史指针*：切换前的规则是*按源序*逐子句匹配——固定 arity 子句匹配
   实参个数恰等，=&rest= 子句匹配实参个数 ≥ n，命中即用、不再看后续子句；
   因此**依赖源序**、**允许重复固定 arity**（先命中者胜），期望 arity 向量
-  按子句书写顺序给出。该形态已由 [[../adrs.org::#adr-097][ADR-097]] 决定 4–6
+  按子句书写顺序给出。该形态已由 [[../adrs.org::#adr-002][ADR-002]] 决定 4–6
   清退，只作历史指针；本条不宣告切换已执行。
-- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
+- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-002][ADR-002]]）
 - 实现锚点：langs/core/src/special/patterns.rs:428-497（dispatcher_function；
   切换前的源序匹配）、:100-112（no-matching-arity 展开模板，携带期望
   arity 向量与实参个数）
 - 合同测试：multi_arity_contract.rs（切换前现状：
   ::clauses_are_tried_in_source_order、::zero_matching_arity_raises_the_typed_condition）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-097][ADR-097]] 决定 4–6；[[../adrs.org][ADR-096]]
-  决定 4（S4 高阶调用入口 =call=）；[[../adrs.org][ADR-044]]（B3，切换前）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 4–6；[[../adrs.org][ADR-002]]
+  决定 4（S4 高阶调用入口 =call=）；[[../adrs.org][ADR-002]]（B3，切换前）
 
 *** R-CALL-07 单参数表内的 CL lambda-list
 
-- 级别：必须（[[../adrs.org::#adr-097][ADR-097]]）
-- 正文：*单参数表形制*下，括号参数表支持 =&optional=（可带 initform，未给
-  实参时求值）、=&rest=（收集余参成 list）、=&key=（关键词实参）。
-  =&key= 收到未声明的键在*函数体执行前*抛 =invalid-keyword-arg= 条件
-  （诊断形如 =uncaught-condition: invalid-keyword-arg at line L, col C
-  :zz=，即带未声明键名）。*多分支形制不接受
-  =&optional=/=&key=*（定义期拒绝，见 R-CALL-05／R-CALL-06）；分支内只
-  有固定数与至多一个 =&rest=。
-  *判词（[[../adrs.org][ADR-087]] 决定 1）*：=&optional=
-  与 =&key= 的 =initform= 必须按序
-  *惰性求值*（仅当对应实参未传入时求值，可引用前序参数），修复现行
-  =(get %args i default)= 急切求值缺陷；脱糖引用卫生内部原语
-  （=%arg-ref=/=%key-ref=），禁止生成裸 =get=/=count= 符号，且收敛至展开层
-  单点完成。
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
+- 正文：*单参数表形制*下，所有可调用与宏定义（含 =defun=、=fn=、=flet=、=labels=、=defmacro=）统一使用圆括号参数表与严格段序 =Required → &optional → &rest → &key=（彻底清退裸 =&= 与方括号 =[...] = 参数表，错序或重复段标记在定义期类型化拒绝）。=&optional=（可带 initform，未给实参时按序惰性求值）、=&rest=（收集余参成 list）、=&key=（关键词实参）。
+  - *&optional 与 &key 并存*：当同一单参数表同时含 =&optional= 与 =&key= 时，调用期在满足必需参数后，遇到首个关键字实参即进入键区（未提供的 =&optional= 取其 initform）；键区按键值对步进校验（关键字值本身允许为关键字，如 =(f :k :v)= 合法），奇数尾、非关键字键位、未声明键以及无 =&rest= 时的多余非键值对位置实参均在函数体执行前报 =invalid-keyword-arg=。
+  - *多分支形制不接受 =&optional=/=&key=*（定义期拒绝，见 R-CALL-05／R-CALL-06）；分支内只有固定数与至多一个 =&rest=。
+  - *惰性求值与卫生脱糖*：=&optional= 与 =&key= 的 =initform= 按序惰性求值（仅当对应实参未传入时求值，可引用前序参数）；脱糖引用卫生内部原语（=%arg-ref=/=%key-ref=），禁止生成裸 =get=/=count= 符号。
   *选择例*：
-  - =(defun f (a &optional b) (list a b))= —— 单参数表；不给 =b= 时 =b=
-    得 =nil=（initform 缺省）。
-  - =(defun g (a &optional (b 10)) (+ a b))= —— 单参数表；=b= 的 initform
-    只在未传入时求值，可引用前序参数 =a=。
-  - =(defun h (a &rest r) (list a r))= —— 单参数表；余参收成 list。
-  - =(defun k (a &key k) (list a k))= —— 单参数表；未声明键报
-    =invalid-keyword-arg=。
-  - =(defun m ([x y] z) (+ x y z))= —— 单参数表，普通必需位是解构模式
-    （它不是分支形制：P 的首项是向量，不是圆括号列表）。
+  - =(defun f (a &optional b) (list a b))= —— 单参数表；不给 =b= 时 =b= 得 =nil=。
+  - =(defun g (a &optional (b 10)) (+ a b))= —— =b= 的 initform 只在未传入时求值，可引用前序参数 =a=。
+  - =(defun h (a &rest r) (list a r))= —— 余参收成 list；=(defmacro m (a &rest body) ...)= 同形。
+  - =(defun k (a &key k) (list a k))= —— =(k 1 :k :v)= 返回 =(1 :v)=；未声明键、奇数尾或多余位置实参报 =invalid-keyword-arg=。
+  - =(defun j (a &optional b &key k) (list a b k))= —— =(j 1 :k 2)= 返回 =(1 nil 2)=。
+  - =(defun m ([x y] z) (+ x y z))= —— 单参数表，普通必需位是解构模式。
   *拒绝例*：
-  - =(defun f ((a &optional b) a))= —— 多分支形制内的 =&optional=：
-    定义期拒绝。
-  - =(defun f (a &optional [x y]) …)= —— lambda-list 的 &optional/&key 项
-    只接受名称或 =(name initform)=，不接受解构模式。
-- *历史指针*：切换前括号形态是独立的第三种判别形态（首元素为符号的括号
-  列表），其表项只认名称与 lambda-list 修饰符，括号形态不支持向量形态的
-  解构语法；现行合同统一为「单参数表／多分支」两形态，普通必需位均可
-  解构（含 =[…]= 与 ={…}=），而 =&optional=/=&key= 项自身仍只接受名称或
-  =(name initform)=。首元素为符号的括号参数表读作单参数表（不是分支标记），
-  因为分支标记要求 P 的首项是*一个圆括号列表*；P 本身 =()= 时读作单零参
-  形制，P = =(() …)= 时读作多分支的零参分支，三者互不重叠。
-- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
-- 实现锚点：langs/core/src/special/patterns.rs:580-652（expand_lambda_list，
-  Section Required/Optional/Rest/Key）、:766-778（invalid-keyword-arg）
+  - =(defun f (a &rest r &optional o) ...)= —— 违反段序，定义期拒绝。
+  - =(defmacro m (a & body) ...)= —— 已退役的裸 =&=，定义期拒绝。
+  - =(defun f ((a &optional b) a))= —— 多分支形制内的 =&optional=，定义期拒绝。
+  - =(defun f (a &optional [x y]) …)= —— lambda-list 的 &optional/&key 项只接受名称或 =(name initform)=。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/assets/compiler/compiler.zio（VM 权威面参数表编译）；langs/core/tests/lambda_list_contract.rs
 - 合同测试：lambda_list_contract.rs；lambda_list_lazy_initform_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-097][ADR-097]] 决定 5；[[../adrs.org][ADR-087]]
-  决定 1；[[../adrs.org][ADR-044]]（B3，切换前）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org::#adr-017][ADR-017]]
 
 * 多值返回协议
 
 *** R-CALL-08 values 与单值上下文
 
-- 级别：必须（ADR-066 已落地，2026-11-28）
+- 级别：必须（ADR-005 已落地，2026-11-28）
 - 正文：=(values a b …)= 产生多值返回。每个函数调用默认恰返回一值；
   多值落入*单值上下文*时取主值（第一个值）：示例 =(+ 1 (values 10 20))=
   → =11=、=(call #'+ (values 1 2))= → =1=。REPL/CLI 顶层回显多值为
@@ -263,9 +242,9 @@
   头位多值操作数截断到主值。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/mod.rs 注册表（values 特殊形式）；assets/compiler/compiler.zio（zc-call-site 封印标记）；assets/interpreter/evaluator.zio（funcall 拦截臂）+ src/interpreter.rs intrinsic_ids；src/eval.rs + src/special/*（AST 消费点封印）
-- 合同测试：multiple_values_contract.rs（ADR-066 六测：尾转发 funcall/apply、非尾截断、exit 封印、头位截断、组合子）
+- 合同测试：multiple_values_contract.rs（ADR-005 六测：尾转发 funcall/apply、非尾截断、exit 封印、头位截断、组合子）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-050]]（多值返回协议）；[[../adrs.org][ADR-066]]（尾转发/非尾截断）；[[../adrs.org][ADR-073]]（续体多值衔接）
+- 相关决定：[[../adrs.org][ADR-005]]（多值返回协议）；[[../adrs.org][ADR-005]]（尾转发/非尾截断）；[[../adrs.org][ADR-005]]（续体多值衔接）
 
 *** R-CALL-09 多值接收形式
 
@@ -281,7 +260,7 @@
 - 实现锚点：langs/core/src/special/mod.rs 注册表（multiple-value-bind/list/call、nth-value）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-050]]
+- 相关决定：[[../adrs.org][ADR-005]]
 
 * 错误面
 
@@ -299,14 +278,14 @@
 - 实现锚点：langs/core/src/error.rs:171-174（NotAFunction）、:175-200（WrongArgCount 族）；langs/core/src/builtins/collections.rs:773-775（切换前的 funcall 空参检查）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 4；[[11-errors.org]]（错误形态）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 4；[[11-errors.org]]（错误形态）
 
 * 待核实
 
 - *待补用例*：R-CALL-01..10 各至少一条（目录建议
   tests/conformance/05-callables/；R-CALL-02/06/07/09/10 优先，含
   error 类）。
-- *待补用例（ADR-097 现行合同）*：R-CALL-05 的形制判别（单参数表／
+- *待补用例（ADR-002 现行合同）*：R-CALL-05 的形制判别（单参数表／
   多分支、零参子句与空参数表的区别）与选择／拒绝例、R-CALL-06 的
   固定数优先与源序无关性、=no-matching-arity= 的期望 arity 向量与实参
   个数，均需与现行合同同步补齐一致性用例；切换前的现状用例保持不变

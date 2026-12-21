@@ -231,7 +231,7 @@ fn bench_macro_expansion(c: &mut Criterion) {
     let ctx = make_ctx();
     eval_str(
         &ctx,
-        "(defmacro unless [test body] (list 'if test nil body))",
+        "(defmacro unless (test body) (list 'if test nil body))",
     );
 
     c.bench_function("stage0_ast/macro_expand", |b| {
@@ -320,7 +320,7 @@ fn bench_error_handling(c: &mut Criterion) {
 const VM_SOURCE_SUM: &str = "(def total (loop ((i 0) (total 0)) (if (< i 10000) (recur (inc i) (+ total i)) total))) (println total)";
 const VM_SOURCE_CALLS: &str = "(defun add (a b) (+ a b)) (defun drive (n) (if (zero? n) 0 (add (drive (- n 1)) 1))) (drive 500)";
 const VM_SOURCE_MACRO: &str =
-    "(defmacro unless [test body] (list 'if test nil body)) (unless false 42)";
+    "(defmacro unless (test body) (list 'if test nil body)) (unless false 42)";
 
 fn bench_vm_compile(c: &mut Criterion) {
     let ctx = make_language_ctx();

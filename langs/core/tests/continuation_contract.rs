@@ -543,7 +543,7 @@ fn form_matrix_multi_shot_in_argument_position() {
 fn ast_surface_rejects_callcc_with_a_typed_error() {
     let ctx = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
         .expect("bootstrap");
-    let r = zio_core::interpreter::eval_source(&ctx, "ast.zio", "(call-cc (fn (c) c))");
+    let r = zio_core::bootstrap::eval_source(&ctx, "ast.zio", "(call-cc (fn (c) c))");
     assert!(
         r.is_err(),
         "the meta-circular/AST surface must reject call-cc instead of faking it: {:?}",

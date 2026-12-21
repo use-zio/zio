@@ -189,7 +189,7 @@ fn cross_width_integer_keys_hit_both_ways() {
 
     // Structural equality agrees with the key behavior.
     let value = run(&format!(
-        "{KEYS_DEF}[(equal? machine-5 bignum-5) (= machine-5 bignum-5)]"
+        "{KEYS_DEF}[(core--equal? machine-5 bignum-5) (= machine-5 bignum-5)]"
     ));
     assert_eq!(
         value,

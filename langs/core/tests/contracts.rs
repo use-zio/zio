@@ -135,10 +135,6 @@ mod local_syntax_contract;
 mod macro_hygiene_contract;
 #[path = "macro_param_table_contract.rs"]
 mod macro_param_table_contract;
-#[path = "meta_condition_contract.rs"]
-mod meta_condition_contract;
-#[path = "meta_interpreter_contract.rs"]
-mod meta_interpreter_contract;
 #[path = "module_contract.rs"]
 mod module_contract;
 #[path = "multi_arity_contract.rs"]
@@ -231,6 +227,7 @@ mod async_fs_open_contract;
 mod class_catch_contract;
 #[path = "declare_contract.rs"]
 mod declare_contract;
+mod diagnostic_contract;
 #[path = "macro_defsite_contract.rs"]
 mod macro_defsite_contract;
 #[path = "module_identity_graph.rs"]
@@ -248,4 +245,3 @@ mod prelude_scope_contract;
 mod sealed_class_contract;
 #[path = "zio_test_lib_contract.rs"]
 mod zio_test_lib_contract;
-mod diagnostic_contract;

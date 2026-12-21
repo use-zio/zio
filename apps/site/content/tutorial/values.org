@@ -29,7 +29,7 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-12
+12.0
 #+END_EXAMPLE
 
 整数超宽不静默降级——精确值一直保持。

@@ -15,7 +15,9 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
     for name in ["core", "hof"] {
-        let src = manifest_dir.join("assets/std").join(format!("{name}.zbw1.b64"));
+        let src = manifest_dir
+            .join("assets/std")
+            .join(format!("{name}.zbw1.b64"));
         println!("cargo:rerun-if-changed={}", src.display());
         let encoded = fs::read_to_string(&src)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", src.display()));
@@ -37,9 +39,10 @@ fn main() {
     // starts install the compiled bytecode frontend directly (~30 ms) instead
     // of AST-interpreting 345 KB of compiler source on every process launch.
     println!("cargo:rustc-check-cfg=cfg(has_compiler_zbw1)");
-    let compiler_src = manifest_dir.join("assets/compiler/compiler.zbw1.b64");
-    println!("cargo:rerun-if-changed={}", compiler_src.display());
+    let compiler_dir = manifest_dir.join("assets/compiler");
+    let compiler_src = compiler_dir.join("compiler.zbw1.b64");
     if compiler_src.exists() {
+        println!("cargo:rerun-if-changed={}", compiler_src.display());
         let encoded = fs::read_to_string(&compiler_src)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", compiler_src.display()));
         let decoded = decode_base64(&encoded)
@@ -53,6 +56,8 @@ fn main() {
         fs::write(&dst, &decoded)
             .unwrap_or_else(|e| panic!("failed to write {}: {e}", dst.display()));
         println!("cargo:rustc-cfg=has_compiler_zbw1");
+    } else {
+        println!("cargo:rerun-if-changed={}", compiler_dir.display());
     }
 }
 

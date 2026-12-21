@@ -11,13 +11,13 @@ use zio_core::archive::{ArchiveEntry, ArchiveReader, write_archive};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
 use zio_core::image::ImageLimits;
-use zio_zioge::{SaveSpec, open_zioge, save_zioge};
 use zio_core::io::{BufferIoHost, IoHost, StdIoHost};
 use zio_core::value::Value;
 use zio_core::vfs::{
     ExternalMount, MirrorMount, VfsHost, normalize_entry_name, normalize_vfs_path,
 };
 use zio_core::{Capability, CapabilitySet, RunResult, Session, SessionDefaults};
+use zio_zioge::{SaveSpec, open_zioge, save_zioge};
 
 // ── Fixtures ─────────────────────────────────────────────────────
 

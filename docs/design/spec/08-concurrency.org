@@ -10,7 +10,7 @@
 
 *目标分层调度架构（已采纳方向）*：面向纤程软抢占（L0）、Share-Nothing
 多核多 VM 线程池（L1）、OS 多进程隔离池（L2）及基于 =zioge= 摘要的分
-布式计算（L3）的统一效应调度架构见 [[../adrs.org::#adr-092][ADR-092]]
+布式计算（L3）的统一效应调度架构见 [[../adrs.org::#adr-010][ADR-010]]
 （全文 [[../drafts/adr-092-tiered-scheduling.org][adr-092-tiered-scheduling.org]]）；随各阶段实施落地时，本章同步占位条款按阶段替换为正式并发合同。
 
 * future 与 promise
@@ -31,10 +31,10 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-012]]（同步占位）
 
-*** R-CONC-02 future-call（FIX-CONC-1 已修，2026-11-27；ADR-067 并发面已落地）
+*** R-CONC-02 future-call（FIX-CONC-1 已修，2026-11-27；ADR-010 并发面已落地）
 
 - 级别：必须（并发面已落地·落地中；降级面保留同步占位合同）
-- 正文：=(future-call f)= 把 thunk f 交给 ADR-032 调度器执行并返回
+- 正文：=(future-call f)= 把 thunk f 交给 ADR-019 调度器执行并返回
   =#<future>= 句柄；=(deref f)= 在句柄就绪时交付其值、未就绪时
   **park**（等待交付，不是忙等）；错误存进句柄并在 deref 处**重抛**；
   自 deref（在同一纤程里等自己）是**类型化死锁**
@@ -56,7 +56,7 @@
 - 合同测试：langs/core/tests/future_contract.rs（13 条：交付值 / 降级面同值 / deref park 不展开 extent / 失败重抛 / scope 取消取消 future 并唤醒 waiter / 自 deref 类型化死锁 / 跨纤程非死锁 / 跨调度器不 park / 降级面急切与重抛 / promise 原语不变）；langs/core/tests/concurrency_contract.rs（6 测试：三面 deref⇒42、def 过的编译面 thunk、错误即调用错误、带参 arity、promise/deliver/deref 不回退、未交付报错）
 - 验证用例：tests/conformance/08-concurrency/006-future-call-deref.zio
   （manifest 同步登记）
-- 相关决定：[[../adrs.org][ADR-012]]；[[../adrs.org][ADR-067]]（OPEN-7 判词）；[[../adrs.org][ADR-079]]（条文 7 park 行口径）
+- 相关决定：[[../adrs.org][ADR-012]]；[[../adrs.org][ADR-010]]（OPEN-7 判词）；[[../adrs.org][ADR-019]]（条文 7 park 行口径）
 
 * 通道
 
@@ -90,7 +90,7 @@
 - 实现锚点：langs/core/src/builtins/scheduler.rs:219-229（scheduler_run）；langs/core/src/vm/scheduler.rs:247-340（run_quiescent：FIFO/park 回队/无上限）；langs/core/src/builtins/scheduler.rs:51-56（doc「协作式，无抢占」）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-032]]（纤程/暂停）、[[../adrs.org][ADR-014]]（句柄本线程有效）
+- 相关决定：[[../adrs.org::#adr-019][ADR-019]]（纤程/暂停）、[[../adrs.org::#adr-010][ADR-010]]（句柄本线程有效）
 
 *** R-CONC-05 取消
 
@@ -107,23 +107,23 @@
 - 实现锚点：langs/core/src/builtins/scheduler.rs:243-256（scheduler_cancel）、:317-331（scope_enter）、注册 :357-399
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-032]]
+- 相关决定：[[../adrs.org][ADR-019]]
 
 *** R-CONC-06 纤程内的错误传播
 
-- 级别：必须（现状记录）；纤程错误隔离随 ADR-067 落地重审
+- 级别：必须（现状记录）；纤程错误隔离随 ADR-010 落地重审
 - 正文：*现状*：纤程内未捕获错误会终止整个进程而不是只失败该纤程
   （实测 =(scheduler-spawn! s (fn [] (error "in-fiber")))= 后 run!
   直接以 =Error: "in-fiber"= 退出）。并发化后纤程级错误隔离随
-  [[../adrs.org][ADR-067]] 落地重审；取消与清理的优先级已裁决
-  （[[../adrs.org][ADR-064]]：终止优先、清理耗剩余预算、失败并入
+  [[../adrs.org][ADR-010]] 落地重审；取消与清理的优先级已裁决
+  （[[../adrs.org][ADR-007]]：终止优先、清理耗剩余预算、失败并入
   单层双报）；程序不
   得依赖「run! 会兜住纤程错误」。
 - 适用：core / 全 profile；Edition 1（现状）
 - 实现锚点：langs/core/src/builtins/scheduler.rs:227（run_quiescent 直接 ? 透传错误）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-064]]（预算/清理优先级判词）、[[../adrs.org][ADR-065]]（续体跨宿主 barrier）
+- 相关决定：[[../adrs.org][ADR-007]]（预算/清理优先级判词）、[[../adrs.org][ADR-019]]（续体跨宿主 barrier）
 
 * 资源上限
 
@@ -131,15 +131,15 @@
 
 - 级别：应当
 - 正文：调度器与通道内建*没有*内部 fuel/步数预算；无界计算由宿主
-  层兜底：CLI 提供 =--timeout-ms=（默认 30000）、=--step-limit=
-  （默认 100000）、=--depth-limit=（默认 100000），超限报
-  =execution stopped: …= 并以非零退出。并发正式化后 fuel、deadline、
-  递归深度必须分别记账（执行外架合同 §8/§9），不得相互替代。
+  层兜底：CLI 常规脚本默认仅限递归深度（=--depth-limit=，默认 100000），
+  =--timeout-ms= 与 =--step-limit= 由调用方显式指定后独立生效（见
+  [[14-profiles.org][R-PROF-02]]），超限报 =execution stopped: …= 并以非零退出。
+  fuel、deadline、取消与递归深度必须分别记账，不得相互替代（[[../adrs.org::#adr-009][ADR-009]]）。
 - 适用：core + CLI；Edition 1
-- 实现锚点：langs/cli/src/main.rs（--timeout-ms/--step-limit/--depth-limit 默认值）；langs/core/src/vm/scheduler.rs:247-340（无内部预算）
+- 实现锚点：langs/cli/src/main.rs（--timeout-ms/--step-limit/--depth-limit）；langs/core/src/vm/scheduler.rs（协作循环）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md §8/§9
+- 相关决定：[[../adrs.org::#adr-009][ADR-009]]；[[../adrs.org::#adr-010][ADR-010]]
 
 * 待核实
 

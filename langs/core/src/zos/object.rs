@@ -277,6 +277,12 @@ pub struct ClassIdentity {
     /// one thread each keep their own roots and a boot cannot mutate
     /// another context's. Plain `Copy` data; `Trace` ignores it.
     pub kernel: std::cell::Cell<Option<crate::zos::class::KernelRoot>>,
+    /// ADR-011 D1 (超类变更级联重算): the identities of every class
+    /// committed with this identity among its direct superclasses —
+    /// the subclass registry a superclass change walks to relinearize
+    /// the descendants' CPLs. Registered by `commit` only, so a
+    /// rejected transaction never records a child.
+    pub subclasses: std::cell::RefCell<Vec<ClassIdentityRef>>,
 }
 
 impl ClassIdentity {
@@ -308,6 +314,11 @@ unsafe impl Trace for ClassIdentity {
         // while the swap is in flight must not panic on the borrow.
         if let Ok(current) = self.current.try_borrow() {
             current.trace(visit);
+        }
+        if let Ok(subclasses) = self.subclasses.try_borrow() {
+            for child in &*subclasses {
+                child.trace(visit);
+            }
         }
     }
 }
@@ -440,6 +451,11 @@ pub struct SlotDefinition {
     /// nil`). An inherited definition must not re-introduce an alias
     /// past that ban.
     pub arg_banned: bool,
+    /// ADR-011 D4: the definition SPOKE about its constructor surface
+    /// (`:arg …` / `:initarg …`), so its `initargs` are the whole
+    /// surface — a parent's (inferred or explicit) aliases are not merged
+    /// in. `false` when the initarg was auto-inferred as `:<slot-name>`.
+    pub arg_given: bool,
     /// ADR-089: storage scope — `:scope :instance` (default) or
     /// `:scope :class`.
     pub scope: SlotScope,

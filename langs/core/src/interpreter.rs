@@ -20,7 +20,7 @@ use crate::special::TailResult;
 use crate::syntax::SyntaxNode;
 use crate::value::{Condition, Function, Macro, NativeFn, NativeMetadata, Value};
 
-const SOURCES: [(&str, &str); 3] = [
+const SOURCES: [(&str, &str); 2] = [
     (
         "<zio-interpreter/reader>",
         include_str!("../assets/interpreter/reader.zio"),
@@ -28,10 +28,6 @@ const SOURCES: [(&str, &str); 3] = [
     (
         "<zio-interpreter/expand>",
         include_str!("../assets/interpreter/expand.zio"),
-    ),
-    (
-        "<zio-interpreter/evaluator>",
-        include_str!("../assets/interpreter/evaluator.zio"),
     ),
 ];
 
@@ -102,13 +98,7 @@ impl State {
         for (name, source) in SOURCES {
             self.install_source(engine, name, source)?;
         }
-        for name in [
-            "zi-read",
-            "zi-eval",
-            "zi-apply",
-            "zi-expand",
-            "zi-expand-data",
-        ] {
+        for name in ["zi-read", "zi-apply", "zi-expand", "zi-expand-data"] {
             let bound = self.implementation.get_fn(name);
             if !matches!(bound, Some(Value::Function(_))) {
                 return Err(EvalError::invalid_form(format!(
@@ -596,6 +586,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         "reader-error",
         "env",
         "callable-info",
+        "apply-macro",
         "function",
         "macro",
         "call",
@@ -715,9 +706,9 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
     }
 }
 
-/// Execute source through the source-defined reader and evaluator, never Rust target eval.
+/// Execute source through the authoritative bytecode VM (ADR-001: evaluator.zio retired).
 pub fn eval_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
-    public_entry(ctx, "zio--meta-eval", name, source)
+    crate::bytecode::run_source(ctx, name, source)
 }
 
 /// Read source through the source-defined lexer/reader into strict syntax nodes.
@@ -810,6 +801,7 @@ fn mechanism(
                 "odd-map" => ReaderError::OddMapElements,
                 "quote" => ReaderError::MissingQuoteExpr,
                 "string" => ReaderError::MalformedString(string(&args[1])?.into()),
+                "empty-keyword" => ReaderError::EmptyKeyword(string(&args[1])?.into()),
                 "number" => ReaderError::IntegerOutOfRange(string(&args[1])?.into()),
                 // ADR-037: number-shaped tokens that violate the
                 // grouping/radix rules, and `#|` comments that never
@@ -847,6 +839,27 @@ fn mechanism(
             arity(&args, 1)?;
             callable_info(state, &args[0], engine)
         }
+        "apply-macro" => {
+            arity(&args, 2)?;
+            let Value::Map(desc) = &args[0] else {
+                return Err(EvalError::type_error(
+                    "macro descriptor map",
+                    args[0].value_type(),
+                ));
+            };
+            let call_args: Vec<Value> = match &args[1] {
+                Value::Vector(v) => v.iter().cloned().collect(),
+                Value::List(pair) => pair.items.iter().cloned().collect(),
+                Value::Nil => Vec::new(),
+                other => return Err(EvalError::type_error("vector", other.value_type())),
+            };
+            let callable = desc
+                .get(&Value::Keyword("compiled-callable".into()))
+                .or_else(|| desc.get(&Value::Keyword("callable".into())))
+                .cloned()
+                .ok_or_else(|| EvalError::invalid_form("macro descriptor missing callable"))?;
+            crate::bytecode::call_value(callable, call_args, engine)
+        }
         "future-info" => {
             arity(&args, 1)?;
             let function = match &args[0] {
@@ -859,7 +872,12 @@ fn mechanism(
                 (
                     "params",
                     Value::Vector(Arc::new(
-                        function.params.iter().cloned().map(|s| Value::String(s.into())).collect(),
+                        function
+                            .params
+                            .iter()
+                            .cloned()
+                            .map(|s| Value::String(s.into()))
+                            .collect(),
                     )),
                 ),
                 ("env", state.retain_env(&function.env)),
@@ -1396,7 +1414,7 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
         "make" => {
             arity(args, 4)?;
             let name = match &args[1] {
-                Value::Symbol(name) => name.clone(),
+                Value::Symbol(name) => *name,
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let payload = vector_value(&args[2])?.clone();
@@ -1430,7 +1448,7 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
         "restart" => {
             arity(args, 4)?;
             let name = match &args[1] {
-                Value::Symbol(name) => name.clone(),
+                Value::Symbol(name) => *name,
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let restart_args = vector_value(&args[2])?.clone();
@@ -1440,7 +1458,7 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
         "callable" => {
             arity(args, 2)?;
             let name = match &args[1] {
-                Value::Symbol(name) => name.clone(),
+                Value::Symbol(name) => *name,
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let captured = name;
@@ -1448,7 +1466,7 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
                 format!("restart:{captured}"),
                 move |call_args, _| {
                     Err(EvalError::restart_requested(
-                        &captured,
+                        captured,
                         call_args.iter().cloned().collect(),
                     ))
                 },
@@ -1574,12 +1592,18 @@ fn callable_info(
                 (
                     "params",
                     Value::Vector(Arc::new(
-                        mac.params.iter().cloned().map(|s| Value::String(s.into())).collect(),
+                        mac.params
+                            .iter()
+                            .cloned()
+                            .map(|s| Value::String(s.into()))
+                            .collect(),
                     )),
                 ),
                 (
                     "rest",
-                    mac.rest_param.clone().map_or(Value::Nil, |s| Value::String(s.into())),
+                    mac.rest_param
+                        .clone()
+                        .map_or(Value::Nil, |s| Value::String(s.into())),
                 ),
                 ("env", state.retain_env(&mac.env)),
                 ("body", Value::Vector(Arc::new(body))),
@@ -1638,18 +1662,34 @@ fn callable_info(
     };
     let syntax = SyntaxNode::from_sexp(body);
     validate_node(&syntax, engine)?;
+    let callable = Value::Function(Gc::new(Function {
+        params: params.clone(),
+        rest_param: rest.clone(),
+        body: body.clone(),
+        env: env.clone(),
+        compiled: None,
+        doc: Default::default(),
+    }));
     Ok(map([
         ("kind", keyword(kind)),
         ("name", Value::String(name.into())),
         (
             "params",
             Value::Vector(Arc::new(
-                params.iter().cloned().map(|s| Value::String(s.into())).collect(),
+                params
+                    .iter()
+                    .cloned()
+                    .map(|s| Value::String(s.into()))
+                    .collect(),
             )),
         ),
-        ("rest", rest.clone().map_or(Value::Nil, |s| Value::String(s.into()))),
+        (
+            "rest",
+            rest.clone().map_or(Value::Nil, |s| Value::String(s.into())),
+        ),
         ("body", Value::Vector(Arc::new(vector![syntax.to_value()]))),
         ("env", state.retain_env(env)),
+        ("callable", callable),
     ]))
 }
 
@@ -1801,12 +1841,27 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
         // emits `#f(inf)`-shaped text, and the same text must read back
         // through the scalar channel in the meta face.
         "float" => parse_float_scalar(text),
-        "integer-text" => text
-            .parse::<i64>()
-            .map_or(Value::Nil, |value| Value::String((value.to_string()).into())),
-        "float-text" => text
-            .parse::<f64>()
-            .map_or(Value::Nil, |value| Value::String((value.to_string()).into())),
+        "integer-text" => text.parse::<i64>().map_or(Value::Nil, |value| {
+            Value::String((value.to_string()).into())
+        }),
+        "float-text" => match text.parse::<f64>() {
+            Ok(value) if value.is_finite() => {
+                Value::String(crate::value::format_finite_float(value).into())
+            }
+            Ok(_) => Value::Keyword("overflow".into()),
+            Err(_) => Value::Nil,
+        },
+        "unescape-string" => match crate::reader::reader::unescape_string_literal(text) {
+            Ok(s) => Value::String(s.into()),
+            Err(ReaderError::MalformedString(msg)) => Value::Vector(Arc::new(im::vector![
+                Value::Keyword("err".into()),
+                Value::String(msg.into()),
+            ])),
+            Err(other) => Value::Vector(Arc::new(im::vector![
+                Value::Keyword("err".into()),
+                Value::String(other.to_string().into()),
+            ])),
+        },
         // Syntax classification for the Zio reader's literal policy: an
         // integer-syntax token outside i64 must be refused there, not
         // silently re-read as an approximate float.
@@ -1840,7 +1895,7 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
             crate::reader::IntegerLiteral::Malformed => Value::Keyword("malformed".into()),
             crate::reader::IntegerLiteral::NotInteger => Value::Nil,
         },
-        "string-debug" => Value::String(format!("{text:?}").into()),
+        "string-debug" => Value::String(crate::value::format_escaped_string(text).into()),
         "symbol" if !text.is_empty() => Value::Symbol(text.into()),
         "keyword" => Value::Keyword(text.into()),
         "string" => Value::String(text.into()),
@@ -2021,7 +2076,12 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                 crate::special::module_forms::open_module(engine, &name, &header)?;
             Ok(Value::Vector(Arc::new(vector![
                 state.retain_env(&module_env),
-                Value::Vector(Arc::new(exports.into_iter().map(|s| Value::String(s.into())).collect())),
+                Value::Vector(Arc::new(
+                    exports
+                        .into_iter()
+                        .map(|s| Value::String(s.into()))
+                        .collect()
+                )),
             ])))
         }
         _ => Err(EvalError::invalid_form(
@@ -2712,6 +2772,12 @@ fn interpreter_slots(
             // inherited alias must not slip past that ban.
             arg_banned: matches!(
                 fields.get(&keyword("arg-banned")),
+                Some(Value::Boolean(true))
+            ),
+            // ADR-011 D4: an explicit `:arg` spec is the slot's whole
+            // constructor surface — parent aliases are not merged in.
+            arg_given: matches!(
+                fields.get(&keyword("arg-given")),
                 Some(Value::Boolean(true))
             ),
             reader: match fields.get(&keyword("reader")) {

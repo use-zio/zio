@@ -196,7 +196,7 @@ fn js_to_value(value: JsValue) -> Value {
             Value::Float(n)
         }
     } else if let Some(s) = value.as_string() {
-        Value::String(s)
+        Value::String(s.into())
     } else {
         Value::object(Box::new(ForeignJs::new(value)))
     }
@@ -536,7 +536,7 @@ fn register_js_builtins(env: &Gc<Env>) {
                 };
                 let text = match &args[1] {
                     Value::String(s) => s.clone(),
-                    _ => format!("{}", args[1]),
+                    _ => format!("{}", args[1]).into(),
                 };
                 if let Some(window) = web_sys::window() {
                     if let Some(doc) = window.document() {
@@ -670,7 +670,7 @@ impl ZioSession {
                 let message = error.to_string();
                 self.ctx
                     .env
-                    .set("*e".into(), Value::String(message.clone()));
+                    .set("*e".into(), Value::String(message.clone().into()));
                 (format!("Error: {message}"), true)
             }
         };

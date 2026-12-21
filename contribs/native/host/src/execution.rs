@@ -452,6 +452,15 @@ fn run_candidate(
     let env = Gc::new(Env::new(Some(base.clone())));
     let mut ctx = EvalContext::with_io(env, Arc::clone(&io));
 
+    // The safe surface: pure helper natives plus typed refusals for
+    // every capability name, installed on the shared base BEFORE
+    // `bootstrap::bootstrap(&ctx)` so stdlib/HOF artifacts and the
+    // `zio/core` prelude record see the isolated builtins. The base is
+    // the only parent, so neither the candidate nor a frozen module can
+    // reach a real filesystem / concurrency implementation through a
+    // parent lookup.
+    install_isolated_bindings(&base);
+
     // Trusted pure bootstrap — the same assembly `bootstrap::bootstrap`
     // performs for a production launcher: stdlib into the base, syntax,
     // the compiler mechanism natives, the compiled HOF artifacts and the
@@ -468,13 +477,6 @@ fn run_candidate(
             ctx.steps_spent(),
         );
     }
-
-    // The safe surface: pure helper natives plus typed refusals for
-    // every capability name, installed on the shared base. The base is
-    // the only parent, so neither the candidate nor a frozen module can
-    // reach a real filesystem / concurrency implementation through a
-    // parent lookup.
-    install_isolated_bindings(&base);
 
     let started = std::time::Instant::now();
     // Watchdog: if the candidate burns more wall-clock than the
@@ -656,6 +658,7 @@ fn install_isolated_bindings(base: &Gc<Env>) {
     builtins::json::register(&base);
     builtins::zos_access::register(&base);
     builtins::macroexpand::register(&base);
+    builtins::symbols::register(&base);
     // Console output: the print family routes through the context's
     // IoHost — here the bounded, refusing IsolatedIoHost. The rest of
     // builtins::io (slurp, load, read-string, …) is never registered;

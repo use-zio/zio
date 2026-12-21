@@ -220,7 +220,11 @@ fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, Eval
         // spelling as a PLAIN symbol — deliberately lossy. Re-entering
         // the spelling through `eval` is refused at every resolution
         // seam; only a hygiene-lowered `Sexp::DsRef` resolves the lane.
-        Value::DsRef(key) => Ok(if preserve_dsref { Sexp::DsRef((key.clone()).to_string(), None) } else { Sexp::Symbol((key.clone()).to_string(), None) }),
+        Value::DsRef(key) => Ok(if preserve_dsref {
+            Sexp::DsRef((key.clone()).to_string(), None)
+        } else {
+            Sexp::Symbol((key.clone()).to_string(), None)
+        }),
         Value::List(lp) => {
             let l = &lp.items;
             let mut new_list = Vector::new();
@@ -239,7 +243,10 @@ fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, Eval
         Value::Map(m) => {
             let mut new_map = im::HashMap::new();
             for (k, v) in m.iter() {
-                new_map.insert(value_to_sexp_inner(k, preserve_dsref)?, value_to_sexp_inner(v, preserve_dsref)?);
+                new_map.insert(
+                    value_to_sexp_inner(k, preserve_dsref)?,
+                    value_to_sexp_inner(v, preserve_dsref)?,
+                );
             }
             Ok(Sexp::Map(new_map, None))
         }

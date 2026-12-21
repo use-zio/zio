@@ -216,7 +216,7 @@ fn invalid_extent_option_combination_is_refused_before_install() {
 fn ast_surface_rejects_with_extent() {
     let ctx = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
         .expect("bootstrap");
-    let r = zio_core::interpreter::eval_source(
+    let r = zio_core::bootstrap::eval_source(
         &ctx,
         "ast.zio",
         "(%with-extent {:cleanup :once :after (fn () nil)} :body)",

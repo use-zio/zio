@@ -334,7 +334,10 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
                 }
             } else {
                 let text = String::from_utf8(raw).map_err(|error| {
-                    EvalError::custom(format!("{} is not valid UTF-8: {error}", args.input.display()))
+                    EvalError::custom(format!(
+                        "{} is not valid UTF-8: {error}",
+                        args.input.display()
+                    ))
                 })?;
                 if args.strip_doc {
                     zio_core::bytecode::strip_wire_docs(&text)?

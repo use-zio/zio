@@ -12,8 +12,8 @@ use std::sync::atomic::AtomicU64;
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::intern::{ListPair, Sym, ZStr};
 use crate::gc::{Gc, Trace};
+use crate::intern::{ListPair, Sym, ZStr};
 use crate::sexp::Sexp;
 use im::{HashMap, HashSet, Vector};
 use num_rational::Ratio;
@@ -130,42 +130,11 @@ impl NativeKind {
             }
             (
                 "collections",
-                "nth"
-                | "first"
-                | "rest"
-                | "length"
-                | "vector-conj"
-                | "conj"
-                | "cons"
-                | "list"
-                | "list*"
-                | "vector"
-                | "vec"
-                | "empty?"
-                | "assoc"
-                | "dissoc"
-                | "contains?"
-                | "keys"
-                | "vals"
-                | "hash-map"
-                | "set"
-                | "concat"
-                | "reverse"
-                | "range"
-                | "subvec"
-                | "car"
-                | "cdr"
-                | "last"
-                | "append"
-                | "nthrest"
-                | "second"
-                | "third"
-                | "disj"
-                | "union"
-                | "intersection"
-                | "difference"
-                | "subset?"
-                | "superset?",
+                "nth" | "first" | "rest" | "length" | "vector-conj" | "conj" | "cons" | "list"
+                | "list*" | "vector" | "vec" | "empty?" | "assoc" | "dissoc" | "contains?" | "keys"
+                | "vals" | "hash-map" | "set" | "concat" | "reverse" | "range" | "subvec" | "car"
+                | "cdr" | "last" | "append" | "nthrest" | "second" | "third" | "disj" | "union"
+                | "intersection" | "difference" | "subset?" | "superset?",
             ) => Self::Pure,
             _ => Self::Normal,
         }
@@ -403,10 +372,8 @@ impl crate::zos::object::ZosObject for ZosInstance {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.slots.borrow().trace(visit);
         if let Some(dense) = self.dense_slots.borrow().as_ref() {
-            for slot in dense {
-                if let Some(val) = slot {
-                    val.trace(visit);
-                }
+            for val in dense.iter().flatten() {
+                val.trace(visit);
             }
         }
         if let Some(view) = &*self.migrated.borrow() {
@@ -932,8 +899,8 @@ impl Clone for Value {
                 Value::Integer(i) => Value::Integer(*i),
                 Value::Float(f) => Value::Float(*f),
                 Value::String(s) => Value::String(s.clone()),
-                Value::Symbol(s) => Value::Symbol(s.clone()),
-                Value::Keyword(k) => Value::Keyword(k.clone()),
+                Value::Symbol(s) => Value::Symbol(*s),
+                Value::Keyword(k) => Value::Keyword(*k),
                 Value::List(p) => Value::List(p.clone()),
                 Value::Vector(v) => Value::Vector(v.clone()),
                 Value::Map(m) => Value::Map(m.clone()),
@@ -952,7 +919,7 @@ impl Clone for Value {
                 Value::Complex(c) => Value::Complex(c.clone()),
                 Value::Continuation(c) => Value::Continuation(c.clone()),
                 Value::OpaqueHandle(h) => Value::OpaqueHandle(h.clone()),
-                Value::DsRef(s) => Value::DsRef(s.clone()),
+                Value::DsRef(s) => Value::DsRef(*s),
                 Value::Object(_) => unreachable!("handled above"),
             },
         }
@@ -975,7 +942,10 @@ impl Value {
         if items.is_empty() {
             Value::Nil
         } else {
-            Value::List(Arc::new(ListPair { items: Arc::new(items), tail: None }))
+            Value::List(Arc::new(ListPair {
+                items: Arc::new(items),
+                tail: None,
+            }))
         }
     }
 
@@ -1025,7 +995,10 @@ impl Value {
                 if items.is_empty() {
                     atom
                 } else {
-                    Value::List(Arc::new(ListPair { items: Arc::new(items), tail: Some(atom) }))
+                    Value::List(Arc::new(ListPair {
+                        items: Arc::new(items),
+                        tail: Some(atom),
+                    }))
                 }
             }
         }
@@ -1537,6 +1510,66 @@ impl From<Sexp> for Value {
     }
 }
 
+/// The Display spelling of a finite float (R-VAL-06): Rust's shortest
+/// round-trip digits, always with a `.` so an integral float never
+/// prints as an integer (`1.0`, never `1`); the signed zero is kept.
+pub fn format_finite_float(fl: f64) -> String {
+    if fl == 0.0 && fl.is_sign_negative() {
+        return "-0.0".into();
+    }
+    let text = format!("{fl}");
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        text
+    } else {
+        format!("{text}.0")
+    }
+}
+
+/// The Display spelling of a string (R-NOTA-08 / R-VAL-06): exactly the
+/// escape set `unescape_string_literal` reads back, so printing round
+/// trips through the reader — `\\` `\"` `\n` `\t` `\r` `\0`, every
+/// other ASCII control character as `\xNN`, anything else verbatim.
+pub fn write_escaped_string(f: &mut std::fmt::Formatter<'_>, s: &str) -> std::fmt::Result {
+    f.write_str("\"")?;
+    for c in s.chars() {
+        match c {
+            '\\' => f.write_str("\\\\")?,
+            '"' => f.write_str("\\\"")?,
+            '\n' => f.write_str("\\n")?,
+            '\t' => f.write_str("\\t")?,
+            '\r' => f.write_str("\\r")?,
+            '\0' => f.write_str("\\0")?,
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => write!(f, "\\x{:02x}", c as u32)?,
+            c => write!(f, "{c}")?,
+        }
+    }
+    f.write_str("\"")
+}
+
+/// Format a string with canonical Zio escapes (R-NOTA-08 / R-VAL-06) into an
+/// owned `String`.
+pub fn format_escaped_string(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1545,18 +1578,18 @@ impl std::fmt::Display for Value {
             Value::Integer(i) => write!(f, "{i}"),
             Value::BigInt(b) => write!(f, "{b}"),
             // ADR-070: non-finite floats print in their dispatch reading
-            // so Display stays strict round trip; the finite format keeps
-            // Rust's {f} (its own notation is a separate small ADR).
+            // so Display stays strict round trip; finite ones always carry
+            // a `.` (R-VAL-06: `1.0` never reads back as an integer).
             Value::Float(fl) if fl.is_nan() => {
                 write!(f, "#f({}nan)", if fl.is_sign_negative() { "-" } else { "" })
             }
             Value::Float(fl) if fl.is_infinite() => {
                 write!(f, "#f({}inf)", if fl.is_sign_negative() { "-" } else { "" })
             }
-            Value::Float(fl) => write!(f, "{fl}"),
+            Value::Float(fl) => write!(f, "{}", format_finite_float(*fl)),
             Value::Rational(r) => write!(f, "{r}"),
             Value::Complex(c) => write!(f, "#c({} {})", c.0, c.1),
-            Value::String(s) => write!(f, "{s:?}"),
+            Value::String(s) => write_escaped_string(f, s),
             Value::Symbol(s) => write!(f, "{s}"),
             Value::Keyword(k) => write!(f, ":{k}"),
             Value::List(pair) => {

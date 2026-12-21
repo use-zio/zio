@@ -74,16 +74,16 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   （Phase A），然后*一起*变为可见（Phase B）——后面的 initializer 引用
   前面的绑定名看到的是外层绑定，未绑定则报 =symbol not found=。
   bindings 形态是成对分组括号 =((name init) …)=；旧扁平形态
-  =​[name init …]= 已由 [[../adrs.org::#adr-096][ADR-096]] 决定 5 退出
-  核心表面，只作历史指针（切换前它是对齐 ADR-044 双形态的永久别名，
-  见 [[../adrs.org][ADR-051]]）。绑定槽必须是符号或
+  =​[name init …]= 已由 [[../adrs.org::#adr-002][ADR-002]] 决定 5 退出
+  核心表面，只作历史指针（切换前它是对齐 ADR-002 双形态的永久别名，
+  见 [[../adrs.org][ADR-002]]）。绑定槽必须是符号或
   解构 pattern。形态错误（绑定槽非符号/pattern、缺 bindings、缺 body）
   在*任何* initializer 求值前拒绝。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/letloop.rs:12-90（do_let；Phase A :56-60、Phase B :62-88、形态先行 :33-54）
 - 合同测试：bindings_semantics_contract.rs::let_binds_in_parallel_seeing_the_outer_binding、::initializer_closures_capture_the_outer_environment
 - 验证用例：tests/conformance/04-evaluation/002-let-parallel-bindings.zio（=(let ((x 1) (y x)) y)= 报 symbol not found）
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 5；[[../adrs.org][ADR-051]]（并行绑定）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 5；[[../adrs.org][ADR-002]]（并行绑定）
 
 *** R-EVAL-06 let* 顺序绑定
 
@@ -96,14 +96,14 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 实现锚点：langs/core/src/special/letloop.rs:92-126（do_let_star；顺序注释 :98-104）
 - 合同测试：bindings_semantics_contract.rs::let_star_binds_sequentially、::destructuring_patterns_work_in_both_shapes、::grouped_shape_is_the_primary_surface
 - 验证用例：tests/conformance/04-evaluation/001-letstar-sequential.zio（=y= 看到 =x=）
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 5；[[../adrs.org][ADR-051]]
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 5；[[../adrs.org][ADR-002]]
 
 *** R-EVAL-07 已知文档偏差：book 的绑定顺序表述（已废止）
 
 - 级别：未定义（已废止条目）
 - 正文：本条曾登记 docs/book/syntax-reference.org 把 =let= 与 =let*=
   写成「两者当前均顺序绑定」的文档偏差；该书现已改为「let 并行、
-  let* 顺序绑定（ADR-051）」并附并行示例，偏差失效。按 00 章规则
+  let* 顺序绑定（ADR-002）」并附并行示例，偏差失效。按 00 章规则
   保留编号不重用；绑定语义见 R-EVAL-05／R-EVAL-06。
 
 *** R-EVAL-08 loop 与 recur
@@ -120,7 +120,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 实现锚点：langs/core/src/special/letloop.rs:130-177（do_loop）、:179-196（do_recur）
 - 合同测试：bindings_semantics_contract.rs::loop_keeps_parallel_entry_and_the_strict_symbol_contract；let_loop_tail_contract.rs::loop_recur_still_iterates_after_the_fix
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 5；[[../adrs.org][ADR-051]]（并行入口）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 5；[[../adrs.org][ADR-002]]（并行入口）
 
 * 尾调用与帧复用
 
@@ -139,7 +139,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 实现锚点：langs/core/assets/compiler/compiler.zio:525-570（zc-let 记录 :real-tail）、:681-693（zc-call-op 第二道门）
 - 合同测试：let_loop_tail_contract.rs（全套：2/3/4/5 绑定、let/let*、def 初始化器、实参位置、多表达式 body、recur 迭代保真；::let_binding_value_with_three_variable_loop_keeps_subsequent_body 为最小复现）
 - 验证用例：tests/conformance/04-evaluation/004-loop-in-let-initializer.zio（由 conformance 维护方登记）
-- 相关决定：[[../adrs.org][ADR-021]]（VM 权威面）；缺陷修复记录见本章末「已知偏差」
+- 相关决定：[[../adrs.org::#adr-017][ADR-017]]（VM 权威面）；缺陷修复记录见本章末「已知偏差」
 
 * 定义与命名空间
 
@@ -169,7 +169,7 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 实现锚点：langs/core/src/env.rs（pending/get_checked）；langs/core/src/special/bindings.rs（AST）；langs/core/src/vm/engine.rs、vm/types.rs、vm/wire.rs 与 compiler/analyze.zio/compiler.zio（VM）；langs/core/src/interpreter.rs 与 assets/interpreter/evaluator.zio（meta）
 - 合同测试：uninitialized_binding_contract.rs（三面）；toolchain_contract.rs（局部前向声明与闭包）；cl_compat_contract.rs（defvar 族）
 - 验证用例：自读报 UninitializedBinding；定义后读成功；缺名仍报 SymbolNotFound；未初始化类别可被 catch；并行 let 仍读外层
-- 相关决定：[[../adrs.org][ADR-044]]（B4 动态变量族）、[[../adrs.org][ADR-062]]（UninitializedBinding）
+- 相关决定：[[../adrs.org][ADR-002]]（B4 动态变量族）、[[../adrs.org][ADR-002]]（UninitializedBinding）
 
 *** R-EVAL-11 fn 闭包
 
@@ -181,57 +181,57 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   lambda-list）。本章只记闭包语义与位置，不复制参数面规则。
   *参数面*：单参数表／多分支两形态的判别、分派与选择／拒绝例见
   R-CALL-05…07；切换前的三态形态已由
-  [[../adrs.org::#adr-097][ADR-097]] 清退，只作历史指针；本章不复述，
+  [[../adrs.org::#adr-002][ADR-002]] 清退，只作历史指针；本章不复述，
   也不宣告切换已执行。
   =(fn ())= 允许无 body（返回 =nil=）。
-  *拼写面*：=lambda= 退出核心表面（[[../adrs.org::#adr-096][ADR-096]]
+  *拼写面*：=lambda= 退出核心表面（[[../adrs.org::#adr-002][ADR-002]]
   决定 2），切换后核心匿名函数拼写只有 =fn=；=lambda= 曾是 =fn= 的永久
-  别名（[[../adrs.org][ADR-044]] L1 增补注），该口径只作历史指针。
+  别名（[[../adrs.org][ADR-002]] L1 增补注），该口径只作历史指针。
 - 适用：core / 全 profile；Edition 1（参数面见 R-CALL-05..07）
 - 实现锚点：langs/core/src/special/bindings.rs:80-112（do_fn；lambda-list 展开 :94-97）
 - 合同测试：bindings_semantics_contract.rs::initializer_closures_capture_the_outer_environment；lambda_list_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 2；[[../adrs.org::#adr-097][ADR-097]]（参数面细则见 R-CALL-05..07）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 2；[[../adrs.org::#adr-002][ADR-002]]（参数面细则见 R-CALL-05..07）
 
-*** R-EVAL-12 defun 的命名空间（随 ADR-087 修订，随 ADR-096 改写拼写面）
+*** R-EVAL-12 defun 的命名空间（随 ADR-002 修订，随 ADR-002 改写拼写面）
 
 - 级别：必须
 - 正文：=(defun name params body…)= 绑定*函数槽*——它不是 Lisp-1 兼容形态。
-  *拼写面*：按 [[../adrs.org::#adr-096][ADR-096]] 决定 1、2，=defun= 是核心
+  *拼写面*：按 [[../adrs.org::#adr-002][ADR-002]] 决定 1、2，=defun= 是核心
   唯一的具名函数定义拼写，=defn= 退出核心表面（不作永久别名，也不作旧实现
   的兼容兜底）；切换前 =defn= 是 =defun= 的永久拼写别名，该口径只作历史指针。
   函数绑定不在值命名空间：头位直接调用（严格
   Lisp-2，见 R-EVAL-14），把函数作为值传递须写 =#'name=；=set!= 对
   函数槽名类型化拒绝。0.7.x 早期「defn 写值槽」的基线已被
-  [[../adrs.org][ADR-087]] 决定 1 取代；本条按规则保留原 ID，语义随
+  [[../adrs.org][ADR-002]] 决定 1 取代；本条按规则保留原 ID，语义随
   其修订。头位调用解析见 R-EVAL-14。
   *参数表形制与多 arity 分派*不在本章定义：单参数表／多分支两形态的
   判别、选择与拒绝例见 [[05-callables.org][R-CALL-05]] 与
   [[05-callables.org][R-CALL-06]]，CL lambda-list 见
   [[05-callables.org][R-CALL-07]]。*历史指针*：切换前 defun／defn 还接受
   向量参数表、向量多 arity 子句表与括号 CL lambda-list 三态，已由
-  [[../adrs.org::#adr-097][ADR-097]] 与 [[../adrs.org::#adr-096][ADR-096]]
+  [[../adrs.org::#adr-002][ADR-002]] 与 [[../adrs.org::#adr-002][ADR-002]]
   决定 3 清退，只作历史指针；本章不宣告切换已执行。
-- 适用：core / 全 profile；Edition 1（函数槽绑定随 ADR-087 Phase 1 生效；参数面见 R-CALL-05..07）
+- 适用：core / 全 profile；Edition 1（函数槽绑定随 ADR-002 Phase 1 生效；参数面见 R-CALL-05..07）
 - 实现锚点：langs/core/src/special/bindings.rs:45-85（do_defn →
   set_fn）、:251-297（do_defun → set_fn）
 - 合同测试：lisp2_pure_contract.rs::defn_and_defgeneric_install_function_slot_bindings；
   lisp2_contract.rs；lambda_list_contract.rs；multi_arity_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org][ADR-087]]（决定 1）；[[../adrs.org::#adr-096][ADR-096]] 决定 1、2；[[../adrs.org::#adr-097][ADR-097]]（参数面，细则见 R-CALL-05..07）
+- 相关决定：[[../adrs.org][ADR-002]]（Lisp-2）；[[../adrs.org][ADR-002]]（决定 1）；[[../adrs.org::#adr-002][ADR-002]] 决定 1、2；[[../adrs.org::#adr-002][ADR-002]]（参数面，细则见 R-CALL-05..07）
 
 
 *** R-EVAL-13 function / #' 解析顺序
 
 - 级别：必须
 - 正文：=(function x)=（读作 =#'x=）只读*函数命名空间*——词法函数槽链
-  → 引擎根函数槽 → 限定模块函数名 → wasm 符号（ADR-087 摘除值槽
+  → 引擎根函数槽 → 限定模块函数名 → wasm 符号（ADR-002 摘除值槽
   回退）。全部未中：若 x 是特殊形式名则给出带内省提示的
   =symbol-not-found= 类错误（特殊形式不在槽中，没有函数值）；其余
   解析未中是 =symbol-not-found= 类错误（文案统一 "symbol not
   found"）。值槽中的函数值（含 =def= 绑定的函数值）不能作 =#'=
   引用，须 =call=/=apply= 调用（高阶调用入口按
-  [[../adrs.org::#adr-096][ADR-096]] 决定 4 是 =call=；=funcall= 退出
+  [[../adrs.org::#adr-002][ADR-002]] 决定 4 是 =call=；=funcall= 退出
   核心表面，只作历史指针）。=(function (fn …))= 求值该
   匿名函数；=function= 作用于其他 list 形态是 invalid form。
 - 适用：core / 全 profile；Edition 1
@@ -240,24 +240,24 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 合同测试：lisp2_pure_contract.rs；lisp2_contract.rs；
   reader_dispatch_contract.rs::known_dispatch_still_reads（#' 读法）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]；[[../adrs.org][ADR-087]]（决定 1，取代 ADR-059 的值槽回退过渡）
+- 相关决定：[[../adrs.org][ADR-002]]；[[../adrs.org][ADR-002]]（决定 1，取代 ADR-002 的值槽回退过渡）
 
 *** R-EVAL-14 flet / labels 与求值边界
 
-- 级别：必须（头位严格 Lisp-2 已落地：[[../adrs.org][ADR-072]] 判词，ADR-087 Phase 1 摘除值槽豁免）
+- 级别：必须（头位严格 Lisp-2 已落地：[[../adrs.org][ADR-002]] 判词，ADR-002 Phase 1 摘除值槽豁免）
 - 正文：=(flet ((name params body…) …) body…)= 把闭包绑入子作用域的
   *函数槽*，闭包捕获*外层*作用域（兄弟与自身在 flet body 中不可见）；
   =labels= 的闭包捕获 labels 自己的作用域（自身与相互递归可见）。
   头位符号的求值边界：先查特殊形式注册表（special/mod.rs:65-146），
   命中即特殊形式语义；未命中才进入调用/宏展开路径——宏机制与卫生边界
   见 06-macros.org。
-  *头位严格 Lisp-2（ADR-072）*：头位只查*函数命名空间*；值槽中的
+  *头位严格 Lisp-2（ADR-002）*：头位只查*函数命名空间*；值槽中的
   函数值必须经 =call=/=apply= 显式调用，头位**不再静默回退**读值
   槽；头位查不到函数时报类型化错误——若值槽存在同名值，错误消息点明
   该值并指引 =(call name …)=（错误形态 =HeadValueHint=，catch 类别
   与 =FunctionHint= 同族 =symbol-not-found=）。词法遮蔽与宏展开内的
-  头位解析同一条款；=#'= 读法语义不变（ADR-059）。
-  *实现（已落地）*：ADR-087 Phase 1 摘除全局层值槽可调用豁免——
+  头位解析同一条款；=#'= 读法语义不变（ADR-002）。
+  *实现（已落地）*：ADR-002 Phase 1 摘除全局层值槽可调用豁免——
   词法帧层与全局层的值绑定一视同仁：头位查不到函数而值槽存在同名
   值时报 =HeadValueHint= 类型化拒绝，值可调用与否不再放行；其后
   依次限定模块 → wasm 符号 → 未命中。上段「头位严格 Lisp-2」即
@@ -266,31 +266,31 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 实现锚点：langs/core/src/special/bindings.rs:388-405（flet/labels）、:302-383（do_flet_labels）；special/mod.rs:42-68（分发先于调用）；langs/core/src/eval.rs（头位严格解析）；langs/core/src/vm/engine.rs（VM 面头位解析）；langs/core/src/error.rs（HeadValueHint）
 - 合同测试：lisp2_contract.rs（flet/labels 函数槽面）；lisp2_strict_head_contract.rs（头位严格 Lisp-2 19 测：头位函数 / 值槽 × funcall / 同名值槽提示 / 宏展开内头位 / #' 与遮蔽）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（B3.2）；[[../adrs.org][ADR-072]]（严格 Lisp-2 头位解析）
+- 相关决定：[[../adrs.org][ADR-002]]（B3.2）；[[../adrs.org][ADR-002]]（严格 Lisp-2 头位解析）
 
-*** R-EVAL-15 letfn（已退场，ADR-096 决定 5）
+*** R-EVAL-15 letfn（已退场，ADR-002 决定 5）
 
-- 级别：必须（[[../adrs.org::#adr-096][ADR-096]] 决定 5；letfn 退场）
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]] 决定 5；letfn 退场）
 - 正文：=letfn= *退出核心表面*，不作永久别名，也不作旧实现的兼容兜底：
   局部自递归与互递归由 =labels= 承担（=labels= 的闭包捕获 labels 自己的
   作用域，组内互相可见，见 R-EVAL-14），只捕获外层的局部函数由 =flet=
   承担。*历史指针*：letfn 曾是 CL 的 letfn——每个名字进*函数槽*，与
-  =flet=/=labels= 同一规则（[[../adrs.org][ADR-044]] B3.2），所有名字在
+  =flet=/=labels= 同一规则（[[../adrs.org][ADR-002]] B3.2），所有名字在
   body 运行前全部绑完，故 spec 体可互相调用（自/互/前向递归）；该形态展开
   为 =labels= 特殊形式，三面一致（AST 面 special/bindings.rs
   =do_flet_labels=、编译面 assets/compiler/compiler.zio =zc-flet-labels=、
-  元求值面 assets/interpreter/evaluator.zio）。ADR-086 的函数槽归属结论不变，
+  元求值面 assets/interpreter/evaluator.zio）。ADR-002 的函数槽归属结论不变，
   只是该结论改由 =labels= 表达。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/assets/std/core.zio:604-633（letfn 的 labels 展开与形状检查）
 - 合同测试：langs/core/tests/stdlib_surface_contract.rs（切换前现状：头位调用/互递归/空 specs/#' 读法/值读拒绝/形状拒绝；同文件含编译面端到端例）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 5（letfn 退场）；[[../adrs.org][ADR-086]]（letfn 绑函数命名空间，历史指针）；[[../adrs.org][ADR-059]]（决定 7 的 letfn 子句由 ADR-086 取代，历史指针）；[[../adrs.org][ADR-072]]（严格 Lisp-2 头位解析）；[[../adrs.org][ADR-044]]（Lisp-2 与 #' 读法）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 5（letfn 退场）；[[../adrs.org][ADR-002]]（letfn 绑函数命名空间，历史指针）；[[../adrs.org][ADR-002]]（决定 7 的 letfn 子句由 ADR-002 取代，历史指针）；[[../adrs.org][ADR-002]]（严格 Lisp-2 头位解析）；[[../adrs.org][ADR-002]]（Lisp-2 与 #' 读法）
 
-*** R-EVAL-16 彻底 Lisp-2 与 18 核心特殊形式（ADR-087／ADR-096）
+*** R-EVAL-16 彻底 Lisp-2 与 18 核心特殊形式（ADR-002／ADR-002）
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 1、7）
-- 正文：*彻底 Lisp-2*（取代 [[../adrs.org][ADR-044]] 决定 2 的值槽回退）：
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-002]] 决定 1、7）
+- 正文：*彻底 Lisp-2*（取代 [[../adrs.org][ADR-002]] 决定 2 的值槽回退）：
   头位符号严格按「词法函数槽 → 当前模块函数槽 → 导入函数槽 → prelude
   函数槽 → 类型化错误」解析，*永不回退读值槽*（摘除 eval.rs 全局层
   可调用豁免段）。全部 211 个原生函数、=defun=（=defn= 退出核心表面，
@@ -301,12 +301,12 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   =defvar=/=defparameter= 与 =(binding [*x* 1] …)= 走续体可捕获的
   =Fluid= 帧。*核心特殊形式收敛为 18 个*：=quote=/=if=/=do=/=let=/=fn=/
   =def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/
-  =defsyntax=/=module=/=require=/=export=/=handler=（ADR-088 将 =handle=
+  =defsyntax=/=module=/=require=/=export=/=handler=（ADR-007 将 =handle=
   换为构造一等处理器的 =handler=，总数仍为 18，保留 =handle= 作等义内联语法）；其余移出为普通内置函数
   或 =zio/core= 宏，解构与语法糖收敛至展开层单点完成。
 
-  *名单口径*：这里的 18 是 v1 的*规范化语法目标*（源语言表面，ADR-087 与
-  ADR-088 定名、ADR-093 声明该表面不变），不是 VM 原语、动态帧种类或指令
+  *名单口径*：这里的 18 是 v1 的*规范化语法目标*（源语言表面，ADR-002 与
+  ADR-007 定名、ADR-012 声明该表面不变），不是 VM 原语、动态帧种类或指令
   条数，也不是首版发行门。VM 的原语与指令集属于实现选择。收敛表面不削减
   语义义务：完整多次续体、ZOS 对象与分派、清理次序以及跨宿主回调边界
   全部保留。
@@ -318,21 +318,21 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 合同测试：lisp2_pure_contract.rs（bootstrap/VM 双面，Phase 1：函数槽、
   线程宏 =(call f)=、HOF =#'=、模块双槽、pending =#'=、flet 槽不可
   =set!=）；core_special_forms_contract.rs 待补
-- 相关决定：[[../adrs.org][ADR-087]]（决定 1、7）；[[file:../adrs.org::#adr-088][ADR-088]]；[[file:../adrs.org::#adr-093][ADR-093]]；[[../adrs.org][ADR-072]]
+- 相关决定：[[../adrs.org][ADR-002]]（决定 1、7）；[[file:../adrs.org::#adr-007][ADR-007]]；[[file:../adrs.org::#adr-012][ADR-012]]；[[../adrs.org][ADR-002]]
 
 * 待裁决与待核实
 
-- *已裁决并已实现运行期合同（[[../adrs.org][ADR-062]]，2026-11-30）*：Env pending 状态、AST/meta/VM 三面 UninitializedBinding 读错误、定义点 span、defvar 条件初始化、VM begin-definition op 与 wire/compiler 配对、catch 类别 `uninitialized-binding` 均已集成主 checkout；`uninitialized_binding_contract.rs` 10 条与相关 toolchain/try-catch 合同定向通过。编译器警告级「定义前读取」静态诊断仍依赖诊断通道，按 ADR-062 分阶段排期；运行期条款 R-EVAL-10 已升级为必须级。
-- *已裁决并已实现（[[../adrs.org][ADR-072]]，ADR-059 L01；2026-11-29 实现已集成主 checkout，待合并）*：头位解析采纳严格
+- *已裁决并已实现运行期合同（[[../adrs.org][ADR-002]]，2026-11-30）*：Env pending 状态、AST/meta/VM 三面 UninitializedBinding 读错误、定义点 span、defvar 条件初始化、VM begin-definition op 与 wire/compiler 配对、catch 类别 `uninitialized-binding` 均已集成主 checkout；`uninitialized_binding_contract.rs` 10 条与相关 toolchain/try-catch 合同定向通过。编译器警告级「定义前读取」静态诊断仍依赖诊断通道，按 ADR-002 分阶段排期；运行期条款 R-EVAL-10 已升级为必须级。
+- *已裁决并已实现（[[../adrs.org][ADR-002]]，ADR-002 L01；2026-11-29 实现已集成主 checkout，待合并）*：头位解析采纳严格
   Lisp-2——头位只查函数命名空间，值槽中的函数值须 =call=/=apply=
   显式调用（现行合同的高阶调用入口是 =call=，见
-  [[../adrs.org::#adr-096][ADR-096]] 决定 4；=funcall= 是切换前的拼写，
+  [[../adrs.org::#adr-002][ADR-002]] 决定 4；=funcall= 是切换前的拼写，
   只作历史指针），头位查不到函数时类型化报错并提示值槽同名值，不再静默回退；
   迁移三步已完成（盘点→全仓显式高阶调用→摘回退），R-EVAL-14 的
   「头位严格 Lisp-2」段已升「已裁决·落地中」。*（2026-11-29 补记：整包
   回归实测语料迁移尚漏 4 处——协议提供的可调用值（find-restart 的
   重启过程、handler 子句的 resume）与普通参数（筛法例的 p）仍以头位
-  形态调用，已改为高阶调用；letfn 例由 [[../adrs.org][ADR-086]] 改绑
+  形态调用，已改为高阶调用；letfn 例由 [[../adrs.org][ADR-002]] 改绑
   函数命名空间，不再走值槽。）*
 - *待核实 VERIFY-EVAL-1*：R-EVAL-09 的一致性用例
   tests/conformance/04-evaluation/004-loop-in-let-initializer.zio 由

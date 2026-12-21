@@ -21,7 +21,7 @@ fn compiling_a_macro_releases_its_environment_handles() {
     let value = zio_core::bytecode::run_source(
         &ctx,
         "macro-heap",
-        "(defmacro twice [x] (list (quote +) x x)) (twice 3)",
+        "(defmacro twice (x) (list (quote +) x x)) (twice 3)",
     )
     .unwrap();
     assert_eq!(value, Value::Integer(6));
@@ -87,7 +87,7 @@ fn thread_exit_reclaims_cycles_unrooted_during_sweep() {
         let outer = Gc::new(Env::new(None));
         for env in [&inner, &outer] {
             let ctx = zio_core::context::EvalContext::new(env.clone());
-            zio_core::bootstrap::eval_source(&ctx, "cycle", "(defun cycle () (cycle))").unwrap();
+            zio_core::bootstrap::eval_source(&ctx, "cycle", "(%defun cycle () (cycle))").unwrap();
         }
         outer.set_fn(
             "hold".into(),

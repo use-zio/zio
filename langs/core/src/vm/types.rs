@@ -453,7 +453,7 @@ impl SourceProvenance {
 /// The self-hosted frontend bundle, in load order. Stage 0 evaluates each
 /// part as ordinary Zio source; every later stage executes the same
 /// content as one compiled artifact.
-pub(crate) const COMPILER_PARTS: [(&str, &str); 6] = [
+pub(crate) const COMPILER_PARTS: [(&str, &str); 5] = [
     (
         "reader.zio",
         include_str!("../../assets/interpreter/reader.zio"),
@@ -461,10 +461,6 @@ pub(crate) const COMPILER_PARTS: [(&str, &str); 6] = [
     (
         "expand.zio",
         include_str!("../../assets/interpreter/expand.zio"),
-    ),
-    (
-        "evaluator.zio",
-        include_str!("../../assets/interpreter/evaluator.zio"),
     ),
     (
         "analyze.zio",

@@ -79,7 +79,10 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
     }
     Ok(match value {
         Value::List(lp) => Value::from_spine(Arc::new(
-            lp.items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
+            lp.items
+                .iter()
+                .map(compiler_datum)
+                .collect::<Result<_, _>>()?,
         )),
         Value::Vector(items) => Value::Vector(Arc::new(
             items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
@@ -394,14 +397,10 @@ pub(crate) fn capture_from_wire(value: &WireValue) -> Result<Value, EvalError> {
         return Err(EvalError::invalid_form("invalid capture descriptor"));
     }
     let kind = match &parts[0] {
-        Value::String(kind)
-            if kind == "local" || kind == "capture" || kind == "state-load" =>
-        {
+        Value::String(kind) if kind == "local" || kind == "capture" || kind == "state-load" => {
             crate::Sym::intern(kind.as_str())
         }
-        Value::Keyword(kind)
-            if kind == "local" || kind == "capture" || kind == "state-load" =>
-        {
+        Value::Keyword(kind) if kind == "local" || kind == "capture" || kind == "state-load" => {
             *kind
         }
         _ => return Err(EvalError::invalid_form("invalid capture kind")),

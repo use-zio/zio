@@ -406,8 +406,8 @@ fn non_tail_consumption_seals_the_register_for_exit_display() {
         let value = interpreter::eval_source(&ctx, "mv-tail-meta", tail_probe).expect("meta tail");
         assert_eq!(
             zio_core::mvalues::exit_display(&value),
-            "1",
-            "meta: exit channel documents the primary (machine-state register is not exposed)"
+            "1; 2",
+            "interpreter::eval_source now routes to authoritative VM, preserving tail multi-value delivery"
         );
     }
 }

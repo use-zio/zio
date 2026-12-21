@@ -922,8 +922,10 @@ fn build_foreign_module(
 
 /// The unescaping of one string-literal token (quotes included), shared
 /// by ordinary strings and the ADR-087 foreign module name: the same
-/// escape set and the same typed refusals on both paths.
-fn unescape_string_literal(token: &str) -> Result<String, ReaderError> {
+/// escape set and the same typed refusals on both paths (R-NOTA-08:
+/// `\n` `\t` `\r` `\\` `\"` `\0` `\xNN` `\u{…}`; an unknown escape or a
+/// malformed `\x`/`\u` is a typed refusal, never a pass-through).
+pub(crate) fn unescape_string_literal(token: &str) -> Result<String, ReaderError> {
     let escaped_last_quote = token.as_bytes()[..token.len().saturating_sub(1)]
         .iter()
         .rev()
@@ -934,26 +936,73 @@ fn unescape_string_literal(token: &str) -> Result<String, ReaderError> {
     if token.len() < 2 || !token.ends_with('"') || escaped_last_quote {
         return Err(ReaderError::MalformedString("unterminated literal".into()));
     }
-    // Basic unescaping for common characters
     let s = &token[1..token.len() - 1];
     let mut unescaped = String::new();
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => unescaped.push('\n'),
-                Some('t') => unescaped.push('\t'),
-                Some('r') => unescaped.push('\r'),
-                Some('\\') => unescaped.push('\\'),
-                Some('"') => unescaped.push('"'),
-                Some(c) => {
-                    unescaped.push('\\');
-                    unescaped.push(c);
-                }
-                None => return Err(ReaderError::MalformedString("dangling escape".into())),
-            }
-        } else {
+        if c != '\\' {
             unescaped.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => unescaped.push('\n'),
+            Some('t') => unescaped.push('\t'),
+            Some('r') => unescaped.push('\r'),
+            Some('\\') => unescaped.push('\\'),
+            Some('"') => unescaped.push('"'),
+            Some('0') => unescaped.push('\0'),
+            // `\xNN`: exactly two hex digits, the byte as a char.
+            Some('x') => {
+                let byte = match (
+                    chars.next().and_then(|d| d.to_digit(16)),
+                    chars.next().and_then(|d| d.to_digit(16)),
+                ) {
+                    (Some(high), Some(low)) => (high * 16 + low) as u8,
+                    _ => {
+                        return Err(ReaderError::MalformedString(
+                            "\\x escape needs exactly two hex digits".into(),
+                        ));
+                    }
+                };
+                unescaped.push(char::from(byte));
+            }
+            // `\u{…}`: 1–6 hex digits naming a Unicode scalar value.
+            Some('u') => {
+                let malformed = || {
+                    ReaderError::MalformedString(
+                        "\\u escape must be \\u{1-6 hex digits} naming a Unicode scalar value"
+                            .into(),
+                    )
+                };
+                if chars.next() != Some('{') {
+                    return Err(malformed());
+                }
+                let (mut scalar, mut digits) = (0u32, 0usize);
+                let mut closed = false;
+                for d in chars.by_ref() {
+                    if d == '}' {
+                        closed = true;
+                        break;
+                    }
+                    match (d.to_digit(16), digits < 6) {
+                        (Some(v), true) => {
+                            scalar = scalar * 16 + v;
+                            digits += 1;
+                        }
+                        _ => return Err(malformed()),
+                    }
+                }
+                if !closed || digits == 0 {
+                    return Err(malformed());
+                }
+                unescaped.push(char::from_u32(scalar).ok_or_else(malformed)?);
+            }
+            Some(c) => {
+                return Err(ReaderError::MalformedString(format!(
+                    "unknown escape sequence: \\{c}"
+                )));
+            }
+            None => return Err(ReaderError::MalformedString("dangling escape".into())),
         }
     }
     Ok(unescaped)
@@ -963,6 +1012,12 @@ fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
     Ok(if token.starts_with('"') {
         Sexp::String(unescape_string_literal(token)?, span)
     } else if let Some(name) = token.strip_prefix(':') {
+        // R-NOTA-09: a keyword must carry a non-empty name — the bare `:`
+        // is a typed refusal, never an empty-name keyword (the bare `::`
+        // stays with the eval layer's "empty member" refusal).
+        if name.is_empty() {
+            return Err(ReaderError::EmptyKeyword(token.to_string()));
+        }
         Sexp::Keyword(name.to_string(), span)
     } else {
         match token {
@@ -1006,6 +1061,11 @@ fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderErro
     }
     if is_float_syntax(token) {
         if let Ok(f) = token.parse::<f64>() {
+            // R-NOTA-09: a literal that overflows f64 (`1e400`) is a typed
+            // refusal — non-finite floats enter only through `#f(...)`.
+            if !f.is_finite() {
+                return Err(ReaderError::MalformedNumber(token.to_string()));
+            }
             return Ok(Sexp::Float(f, span));
         }
     }
@@ -1338,6 +1398,51 @@ mod tests {
         assert_eq!(
             parse_for_test(":foo"),
             Ok(Sexp::Keyword("foo".into(), None))
+        );
+    }
+
+    #[test]
+    fn string_escapes_round_trip_and_malformed_ones_are_typed() {
+        // R-NOTA-08: every supported escape reads, and Display reads back.
+        let read = parse_for_test(r#""\n\t\r\\\"\0\x1b\u{4e2d} \" \x7f""#).unwrap();
+        assert_eq!(
+            read,
+            Sexp::String("\n\t\r\\\"\0\u{1b}\u{4e2d} \" \u{7f}".into(), None)
+        );
+        assert_eq!(parse_for_test(&read.to_string()), Ok(read));
+        for bad in [
+            r#""\q""#,
+            r#""\x1""#,
+            r#""\x""#,
+            r#""\u""#,
+            r#""\u{}""#,
+            r#""\u{d800}""#,
+            r#""\u{110000}""#,
+        ] {
+            let error = parse_for_test(bad).expect_err(bad);
+            assert!(
+                matches!(error.root_cause(), ReaderError::MalformedString(_)),
+                "{bad}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overflowing_float_and_bare_colon_are_typed_refusals() {
+        assert_eq!(parse_for_test("1.5"), Ok(Sexp::Float(1.5, None)));
+        let error = parse_for_test("1e400").expect_err("f64 overflow must refuse");
+        assert!(
+            matches!(error.root_cause(), ReaderError::MalformedNumber(t) if t == "1e400"),
+            "{error:?}"
+        );
+        let error = parse_for_test(":").expect_err("bare colon must refuse");
+        assert!(
+            matches!(error.root_cause(), ReaderError::EmptyKeyword(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            parse_for_test("::json/"),
+            Ok(Sexp::Keyword(":json/".into(), None))
         );
     }
 

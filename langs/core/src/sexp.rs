@@ -61,7 +61,11 @@ impl Hash for Sexp {
                 r.numer().hash(state);
                 r.denom().hash(state);
             }
-            Sexp::Float(f, _) => f.to_bits().hash(state),
+            Sexp::Float(f, _) => {
+                // The signed zeros are one value under PartialEq, so they
+                // hash alike (mirrors Value::Float, R-VAL-11).
+                (if *f == 0.0 { 0.0_f64 } else { *f }).to_bits().hash(state)
+            }
             Sexp::Complex(a, b, _) => {
                 a.hash(state);
                 b.hash(state);
@@ -92,16 +96,17 @@ impl std::fmt::Display for Sexp {
             Sexp::Rational(r, _) => write!(f, "{r}"),
             // ADR-070: same dispatch reading as Value::Float — macro
             // expansion output and other Sexp-level displays stay strict
-            // round trip for non-finite floats.
+            // round trip for non-finite floats; finite ones share the
+            // value layer's `1.0` spelling (R-VAL-06).
             Sexp::Float(fl, _) if fl.is_nan() => {
                 write!(f, "#f({}nan)", if fl.is_sign_negative() { "-" } else { "" })
             }
             Sexp::Float(fl, _) if fl.is_infinite() => {
                 write!(f, "#f({}inf)", if fl.is_sign_negative() { "-" } else { "" })
             }
-            Sexp::Float(fl, _) => write!(f, "{fl}"),
+            Sexp::Float(fl, _) => write!(f, "{}", crate::value::format_finite_float(*fl)),
             Sexp::Complex(a, b, _) => write!(f, "#c({a} {b})"),
-            Sexp::String(s, _) => write!(f, "{s:?}"),
+            Sexp::String(s, _) => crate::value::write_escaped_string(f, s),
             Sexp::Symbol(s, _) => write!(f, "{s}"),
             Sexp::Keyword(k, _) => write!(f, ":{k}"),
             Sexp::List(l, _) => {

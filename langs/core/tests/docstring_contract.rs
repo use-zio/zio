@@ -98,7 +98,7 @@ fn defn_defun_defmacro_and_defvar_lift_their_attached_doc() {
 ;; Subtracts one from x.
 (defun sub-one (x) (- x 1))
 ;; Expands to its argument.
-(defmacro twice [x] x)
+(defmacro twice (x) x)
 ;; Expands via syntax-rules.
 (defmacro rule-id (syntax-rules () ((_ x) x)))
 ;; The seed counter.
@@ -489,12 +489,12 @@ fn the_accessor_reads_and_the_setter_writes() {
             &ctx,
             "doc-macro-gen.zio",
             r#"
-(defmacro make-fn [name]
+(defmacro make-fn (name)
   `(defun ,name (x) x))
 ;; Call-site comment that must not leak.
 (make-fn macro-no-doc)
 ;; Another call-site comment that must not leak.
-(defmacro make-fn-doc [name doc]
+(defmacro make-fn-doc (name doc)
   `(do
      (defun ,name (x) x)
      (set-documentation ',name ,doc)))
@@ -690,7 +690,7 @@ fn the_wire_carries_the_doc_of_a_compiled_definition() {
 ;; The compiled defun.
 (defun compiled-documented (x) x)
 ;; The compiled macro.
-(defmacro compiled-macro [x] x)
+(defmacro compiled-macro (x) x)
 ;; The compiled def.
 (def compiled-def 10)
 ;; The compiled defvar.

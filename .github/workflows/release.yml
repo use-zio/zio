@@ -19,8 +19,9 @@ name: Release
 # an external C host that compiles and links against the unpacked archive
 # alone.
 #
-# A workflow_dispatch run is always a rehearsal: it validates and assembles the
-# same assets but publishes no GitHub Release.
+# A workflow_dispatch run is a rehearsal: it validates and assembles the same
+# assets but publishes no GitHub Release, unless publish_prerelease is ticked
+# for a pre-release tag.
 
 on:
   push:
@@ -34,12 +35,17 @@ on:
         required: true
         default: core
       ref:
-        description: "Ref to rehearse (branch, tag, or commit); dispatch is always dry run"
+        description: "Ref to build (branch, tag, or commit); a dispatch is a dry run unless publish_prerelease is ticked"
         required: true
         default: release
       tag:
-        description: "Expected tag (for example v0.1.0, lsp-v0.7.5, or mcp-v0.7.5)"
+        description: "Expected tag (for example v0.1.0, v0.1.0-alpha.1, lsp-v0.7.5, or mcp-v0.7.5)"
         required: true
+      publish_prerelease:
+        description: "Publish the GitHub Release as a pre-release when the tag is a pre-release (creates the tag at ref); unchecked keeps the run a rehearsal"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -107,7 +113,7 @@ jobs:
             # A tool keeps its own release cadence: its version is validated
             # as semver on its own, not against the workspace version. The
             # manifest still records the workspace version it was built from.
-            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
               echo "tag '$tag' does not pair $component with a semver version" >&2
               exit 1
             fi
@@ -118,17 +124,20 @@ jobs:
             exit 1
           fi
 
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+
           commit="$(git rev-parse HEAD)"
           if [ "$EVENT_NAME" = push ]; then
-            git fetch --no-tags origin refs/heads/release:refs/remotes/origin/release
-            if ! git rev-list --first-parent origin/release | grep -Fx "$commit" >/dev/null; then
-              echo "$commit is not on origin/release first-parent history" >&2
+            # A stable release ships from the squash-managed `release` branch; a
+            # pre-release is cut from a commit merged to `main`.
+            if [ "$prerelease" = true ]; then branch=main; else branch=release; fi
+            git fetch --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch"
+            if ! git rev-list --first-parent "origin/$branch" | grep -Fx "$commit" >/dev/null; then
+              echo "$commit is not on origin/$branch first-parent history" >&2
               exit 1
             fi
           fi
-
-          prerelease=false
-          case "$version" in *-*) prerelease=true ;; esac
           {
             echo "component=$component"
             echo "tag=$tag"
@@ -723,9 +732,11 @@ jobs:
             SHA256_LINUX_X86_64: sha('x86_64-unknown-linux-gnu'),
           });
 
-          // pacman and Guix wrap the x86_64 glibc archive only.
+          // pacman and Guix wrap the x86_64 glibc archive only. makepkg rejects
+          # a pkgver with `-`, so only pkgver takes the rewritten form; the
+          // archive URL and directory keep the tag version.
           render('contribs/packaging/pacman/PKGBUILD.in', 'dist/PKGBUILD', {
-            VERSION: version,
+            PKGVER: version.replaceAll('-', '.'),
             URL: linuxUrl,
             SHA256: sha('x86_64-unknown-linux-gnu'),
             ARCHIVE_DIR: linuxX86,
@@ -864,9 +875,10 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_prerelease == true && needs.plan.outputs.prerelease == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           # The language release owns the repository's "latest" badge. A
@@ -879,13 +891,24 @@ jobs:
             title="zio-$COMPONENT $VERSION"
             latest=false
           fi
+          # A pushed tag already exists. A dispatch pre-release may have none yet:
+          # the release then creates the tag at the built commit, and a tag that
+          # does exist must already point there.
+          tag_args=(--verify-tag)
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            tag_args=(--target "$COMMIT")
+            if remote="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null)" && [ "$remote" != "$COMMIT" ]; then
+              echo "tag $TAG already points at $remote, not the built commit $COMMIT" >&2
+              exit 1
+            fi
+          fi
           if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"; then
             if [ "$draft" = false ]; then
               echo "Release $TAG has already been published."
               exit 0
             fi
           else
-            gh release create "$TAG" --verify-tag --draft --title "$title" \
+            gh release create "$TAG" "${tag_args[@]}" --draft --title "$title" \
               --generate-notes --prerelease="$PRERELEASE" --latest="$latest"
           fi
           gh release upload "$TAG" dist/* --clobber

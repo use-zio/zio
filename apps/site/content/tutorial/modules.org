@@ -30,7 +30,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defpackage :demo :export (:run))
+(make-package :demo :export '(:run))
 (find-package :demo)
 (in-package :demo)
 (current-package)

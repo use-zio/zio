@@ -187,7 +187,7 @@ fn the_lexical_lane_outranks_the_host_default_and_restores() {
          (call #js(s)< return s.length; ># \"abcd\"))",
     )
     .expect("both lanes assemble");
-    let Value::List(items, None) = &value else {
+    let Some(items) = value.as_proper_list() else {
         panic!("expected the two results, got {value:?}");
     };
     assert_eq!(items.len(), 2);
@@ -340,7 +340,7 @@ fn a_macro_data_block_assembles_with_nil_provenance() {
     let value = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(defmacro mk-block [] (quote (def g #js(s)< return s.length; >#))) \
+        "(defmacro mk-block () (quote (def g #js(s)< return s.length; >#))) \
          (do (mk-block) (call g \"zio\"))",
     )
     .expect("macro-generated block data assembles");
@@ -353,7 +353,7 @@ fn a_macro_data_block_assembles_with_nil_provenance() {
     let error = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(defmacro mk-throws [] (quote (def h #js(s)< throw new Error('late'); >#))) \
+        "(defmacro mk-throws () (quote (def h #js(s)< throw new Error('late'); >#))) \
          (do (mk-throws) (call h \"zio\"))",
     )
     .err()

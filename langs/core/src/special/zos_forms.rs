@@ -543,6 +543,7 @@ fn parse_slot_definitions(
             reader,
             writer,
             arg_banned,
+            arg_given,
             scope,
             required,
             readonly,
@@ -756,13 +757,18 @@ pub fn do_defmethod(
                 param_names.push(s.clone());
             }
             Sexp::List(inner, _) if inner.len() == 2 => {
-                // ((name TypeName))
-                if let Sexp::Symbol(name_s, _) = &inner[0] {
-                    if let Sexp::Symbol(type_s, _) = &inner[1] {
-                        specializers.push(Specializer::Exact(type_s.clone()));
-                        param_names.push(name_s.clone());
-                    }
-                }
+                // ((name TypeName)): both positions must be symbols. A
+                // keyword or nested form in either slot is a malformed
+                // specializer — never a silently dropped parameter that
+                // shifts every later specializer one position.
+                let pair = (&inner[0], &inner[1]);
+                let (Sexp::Symbol(name_s, _), Sexp::Symbol(type_s, _)) = pair else {
+                    return Err(EvalError::invalid_form(format!(
+                        "invalid specializer: {item}"
+                    )));
+                };
+                specializers.push(Specializer::Exact(type_s.clone()));
+                param_names.push(name_s.clone());
             }
             _ => {
                 return Err(EvalError::invalid_form(format!(
@@ -1146,7 +1152,10 @@ pub(crate) fn error_object(e: &EvalError) -> Value {
         _ => None,
     };
     if let Some((expected, got)) = fields {
-        object.insert(Value::Keyword("expected".into()), Value::String((expected).into()));
+        object.insert(
+            Value::Keyword("expected".into()),
+            Value::String((expected).into()),
+        );
         object.insert(Value::Keyword("got".into()), Value::String((got).into()));
     }
     // ADR-067: the typed self-deref deadlock names the future it is
@@ -1331,11 +1340,7 @@ pub fn do_error_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
         for arg in &args[1..] {
             payload.push_back(arg.clone());
         }
-        _engine.signal_condition(crate::value::Condition::new(
-            name.clone(),
-            payload,
-            None,
-        ))?;
+        _engine.signal_condition(crate::value::Condition::new(*name, payload, None))?;
         return Ok(Value::Nil);
     }
     let msg = if args.is_empty() {

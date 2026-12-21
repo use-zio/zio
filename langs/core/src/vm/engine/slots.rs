@@ -354,7 +354,11 @@ pub(super) fn report_return(
 ///   branch, so a hot user→user tail pays no span work — PerfReview
 ///   fix 1);
 /// - caller is itself stdlib/unbound → the chain's origin rides through.
-pub(super) fn stamp_tail_origin(state: &mut RunState<'_>, engine: &dyn EvalEngine, callee_is_user: bool) {
+pub(super) fn stamp_tail_origin(
+    state: &mut RunState<'_>,
+    engine: &dyn EvalEngine,
+    callee_is_user: bool,
+) {
     state.tail_origin = if callee_is_user {
         None
     } else if source_is_user(state.source_id, engine) {
@@ -485,7 +489,7 @@ pub(crate) fn install_module(
     };
     let clauses = match payload.get(&Value::Keyword("clauses".into())) {
         Some(Value::Vector(items)) => items,
-            Some(Value::List(lp)) => &lp.items,
+        Some(Value::List(lp)) => &lp.items,
         _ => {
             return Err(EvalError::invalid_form(
                 "module header payload must carry a :clauses sequence",
@@ -1093,11 +1097,7 @@ impl SlotEvidence {
     }
 
     #[inline]
-    fn verify_holder<'a>(
-        &self,
-        env: &'a Gc<Env>,
-        root_env: &'a Gc<Env>,
-    ) -> Option<&'a Gc<Env>> {
+    fn verify_holder<'a>(&self, env: &'a Gc<Env>, root_env: &'a Gc<Env>) -> Option<&'a Gc<Env>> {
         let mut cursor: Option<&'a Gc<Env>> = Some(env);
         let mut holder: Option<&'a Gc<Env>> = None;
         for (id, generation) in &self.path {
@@ -1231,11 +1231,7 @@ impl GlobalSlot {
 
     #[cold]
     #[inline(never)]
-    fn resolve_slow(
-        &self,
-        env: &Gc<Env>,
-        engine: &dyn EvalEngine,
-    ) -> Result<Value, EvalError> {
+    fn resolve_slow(&self, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
         let mut path = self
             .evidence
             .borrow_mut()
@@ -1254,13 +1250,15 @@ impl GlobalSlot {
                     self.fast_env_gen.set(path[0].1);
                     self.fast_native.set(native_kind);
                     let (fn_mod, fn_idx) = match &value {
-                        Value::Function(f) if f.env.id() == path[0].0 => match f.compiled.as_ref() {
-                            Some(c) if c.captures.is_empty() => (
-                                std::sync::Arc::as_ptr(&c.module) as usize,
-                                c.fn_index as u32,
-                            ),
-                            _ => (0, u32::MAX),
-                        },
+                        Value::Function(f) if f.env.id() == path[0].0 => {
+                            match f.compiled.as_ref() {
+                                Some(c) if c.captures.is_empty() => (
+                                    std::sync::Arc::as_ptr(&c.module) as usize,
+                                    c.fn_index as u32,
+                                ),
+                                _ => (0, u32::MAX),
+                            }
+                        }
                         _ => (0, u32::MAX),
                     };
                     self.fast_fn_mod.set(fn_mod);

@@ -69,7 +69,7 @@ fn make_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
         }
         let items: Vec<Value> = match &args[i] {
             Value::List(lp) => lp.items.iter().cloned().collect(),
-        Value::Vector(l) => l.iter().cloned().collect(),
+            Value::Vector(l) => l.iter().cloned().collect(),
             Value::Nil => Vec::new(),
             other => {
                 return Err(EvalError::invalid_form(format!(
@@ -280,7 +280,11 @@ fn package_exports_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let pkg = expect_package("package", &args[0])?;
-    let names: Vector<Value> = pkg.exports().into_iter().map(|s| Value::Symbol(s.into())).collect();
+    let names: Vector<Value> = pkg
+        .exports()
+        .into_iter()
+        .map(|s| Value::Symbol(s.into()))
+        .collect();
     Ok(Value::Vector(Arc::new(names)))
 }
 
@@ -310,7 +314,8 @@ fn package_lookup_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
                 SymbolStatus::Internal => "internal",
                 SymbolStatus::Inherited => "inherited",
             }
-            .to_string()).into(),
+            .to_string())
+            .into(),
         )),
     }
 }

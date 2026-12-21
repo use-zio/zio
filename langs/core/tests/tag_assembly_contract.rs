@@ -279,8 +279,8 @@ fn the_reserved_heads_cannot_be_shadowed_by_user_macros() {
     // zio--syntax-frame and %raw-block are compiler-reserved: a user
     // macro of either name never expands over them.
     let source = r#"
-(defmacro zio--syntax-frame [specs & body] (list 'quote :hijacked-frame))
-(defmacro %raw-block [& args] (list 'quote :hijacked-block))
+(defmacro zio--syntax-frame (specs &rest body) (list 'quote :hijacked-frame))
+(defmacro %raw-block (&rest args) (list 'quote :hijacked-block))
 (defun h (tag params body spans) (list 'quote :ok))
 (with-syntax [(js h)] :ok)
 "#;

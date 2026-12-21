@@ -8,14 +8,14 @@
 
 * 表达式与值
 
-程序是零个或多个表达式；顶层依次求值，结果为最后一个值，空程序返回 =nil=​。​=;=​ 开始行注释。非空列表 =(head arg...)=​ 是调用、特殊形式或宏调用；空调用列表 =()=​ 求值为 =nil=​，引用的空列表 ='()=​ **就是** =nil=​（ADR-053：空表即 nil，CL =NIL=​ 语义）——空表不再是与 nil 并列的第二个值。
+程序是零个或多个表达式；顶层依次求值，结果为最后一个值，空程序返回 =nil=​。​=;=​ 开始行注释。非空列表 =(head arg...)=​ 是调用、特殊形式或宏调用；空调用列表 =()=​ 求值为 =nil=​，引用的空列表 ='()=​ **就是** =nil=​（ADR-003：空表即 nil，CL =NIL=​ 语义）——空表不再是与 nil 并列的第二个值。
 
 | 名义值类别 | 写法／获得方式 | 求值规则 |
 |---+---+---|
 | 空值、布尔 | =nil=​、​=true=​、​=false= | 自求值 |
 | 整数、浮点 | =42=​、​=-3=​、​=1.5=​、​=1e3= | 自求值；有符号 64 位整数与双精度浮点是不同类别；超出 64 位整数范围的整数字面量是精确的任意精度整数 |
-| 有理数 | =1/2=​、​=-3/4= | 自求值（ADR-053）：精确约简、分母为正，整数值吸收为整数（​=4/2=​ 是 =2=​）；分母 0 类型化拒绝 |
-| 复数 | =​#​C(1 2)= | 自求值（ADR-053）：real／imag 均为 real 且同类——任一部分浮点则双方浮点化；恰为整数 0 的 imag 剥离为实数（浮点 =0.0=​ 保留）；打印小写 =​#​c(a b)= |
+| 有理数 | =1/2=​、​=-3/4= | 自求值（ADR-003）：精确约简、分母为正，整数值吸收为整数（​=4/2=​ 是 =2=​）；分母 0 类型化拒绝 |
+| 复数 | =​#​C(1 2)= | 自求值（ADR-003）：real／imag 均为 real 且同类——任一部分浮点则双方浮点化；恰为整数 0 的 imag 剥离为实数（浮点 =0.0=​ 保留）；打印小写 =​#​c(a b)= |
 | 字符串、字符 | ="hello"=​、​=#\a=​、​=#\space=​、​=#\newline=​、​=#\tab= | 自求值；字符是单个 Unicode 字符 |
 | 关键字 | =:ready= | 自求值的名称值，不查找变量 |
 | 符号 | =x=​；作为数据写 ='x= | 未引用时按环境查找 |
@@ -24,38 +24,38 @@
 | 具名对象构造 | =#{Point :x 1 :y 2}= | reader 只生成构造语法，与 =(make-instance Point :x 1 :y 2)= 等义；=quote= 不构造；类名必填、键必须是 keyword |
 | 函数、宿主函数、宏 | =fn=​、预装原语、​=defmacro= | 可传递的值；宏接收未求值的形式 |
 | 对象、可变字节缓冲 | ZOS 构造、​=bytes=​ 等原语 | 对象／缓冲操作由对应接口提供 |
-| future／promise、channel | =future-call=​、​=promise=​、​=chan= | future 在调度器宿主内派生纤程、deref 未交付时 park，无调度器宿主降级为急切同步求值（ADR-067）；promise 交付与 channel 消息传递见 I/O 章节 |
+| future／promise、channel | =future-call=​、​=promise=​、​=chan= | future 在调度器宿主内派生纤程、deref 未交付时 park，无调度器宿主降级为急切同步求值（ADR-010）；promise 交付与 channel 消息传递见 I/O 章节 |
 
 *只有 =nil=​ 与 =false=​ 为假。* =0=​、​=""=​、空向量、空集合、空映射都为真；空列表（=nil=​）为假——它就是 nil，不是另一个值。集合成员用 =contains?= 判定（=(contains? #(:a :b) :a)= 为 =true=，缺项 =false=）；=get= 对集合类型化拒绝（set 无关联值，错误提示改用 contains?）。​=get=​ 的两参形式缺键是类型化错误（不是 =nil=​）；三参形式 =(get m k default)=​ 才提供默认值；关键字调用头 =(:k m)= 已退场，统一写 =(get m :k)=。
 
 字符串支持 =\n=​、​=\r=​、​=\t=​、​=\\=​、​=\"=​；未知转义保留反斜线与后续字符，不宣称 JSON 的全部转义语法。未闭合字符串、缺失括号、奇数映射项及 quote 后缺少表达式是 reader 错误。映射迭代／打印的键顺序不属于语义合同，不要依赖它组织副作用。
 
-常用字符串入口有与 Clojure 不同的当前规则：​=str=​ 对字符返回可读形式，​=(str #\a)=​ 是三字符字符串 =#\a=​，需要原始单字符字符串用 =char->string=​（ADR-033；与 Clojure =(str \a)=​ 得 ="a"=​ 不同）。​=str-split=​／​=str-join=​ 分隔符在前——=(str-split "," "a,b")=​、​=(str-join sep s...)=​（​=str-join=​ 是变参）——与 Clojure =(split s re)=​／​=(join coll sep)=​ 参数序相反。​=format=​ 仅支持 ={}=​ 位置占位与 ={{=​／​=}}=​ 字面转义。
+常用字符串入口有与 Clojure 不同的当前规则：​=str=​ 对字符返回可读形式，​=(str #\a)=​ 是三字符字符串 =#\a=​，需要原始单字符字符串用 =char->string=​（ADR-001；与 Clojure =(str \a)=​ 得 ="a"=​ 不同）。​=str-split=​／​=str-join=​ 分隔符在前——=(str-split "," "a,b")=​、​=(str-join sep s...)=​（​=str-join=​ 是变参）——与 Clojure =(split s re)=​／​=(join coll sep)=​ 参数序相反。​=format=​ 仅支持 ={}=​ 位置占位与 ={{=​／​=}}=​ 字面转义。
 
-映射与序列库入口取严格拒绝语义：​=merge=​／​=update=​／​=update-in=​ 对非 map、缺失键／路径是类型化拒绝（Clojure 容忍 =nil=​ 并跳过，zio 按 =get=​ 缺键先例显式报错）。​=into=​ 对向量目标把来源元素逐个 conj；对列表目标按 CL =append=​ 语义把来源元素**按序接到尾部**（列表／向量来源皆可；空来源——=nil=​、空表、空向量——返回目标不变）。同值跨宽度的整数键在映射中命中同一槽（ADR-028 细则：​=(= 5 some-bigint)=​ 可为真，映射键随之）。来源或目标非序列是类型化拒绝。​=sort=​ 无比较器时默认按 =<=​ 升序且稳定；​=zip=​ 以最短集合为准；​=partition=​ 保留尾部不足的短块（​=n=​ 须为正整数）。
+映射与序列库入口取严格拒绝语义：​=merge=​／​=update=​／​=update-in=​ 对非 map、缺失键／路径是类型化拒绝（Clojure 容忍 =nil=​ 并跳过，zio 按 =get=​ 缺键先例显式报错）。​=into=​ 对向量目标把来源元素逐个 conj；对列表目标按 CL =append=​ 语义把来源元素**按序接到尾部**（列表／向量来源皆可；空来源——=nil=​、空表、空向量——返回目标不变）。同值跨宽度的整数键在映射中命中同一槽（ADR-003 细则：​=(= 5 some-bigint)=​ 可为真，映射键随之）。来源或目标非序列是类型化拒绝。​=sort=​ 无比较器时默认按 =<=​ 升序且稳定；​=zip=​ 以最短集合为准；​=partition=​ 保留尾部不足的短块（​=n=​ 须为正整数）。
 
 ** 数值合同
 
-全整数的 =+=​、​=-=​、​=*=​ 保持整数；二元／多元整数 =/=​ 是精确除法（ADR-053，破坏性翻转）：除尽回落整数（=(/ 6 2)=​ 是 =3=​），否则精确有理数（=(/ 7 2)=​ 是 =7/2=​，替代旧截断 =3=​）。混入浮点时算术转为浮点；单参数 =/=​ 是乘法逆——精确数保持精确（=(/ 2)=​ 是 =1/2=），浮点得浮点（=(/ 2.0)=​ 是 =0.5=）——而单参数 =-=​ 是取负。​=+=​、​=*=​ 要求至少一个参数。除零报错。​=mod=​ 是 floor 语义——结果符号随除数，​=(mod -7 3)=​ 是 =2=​（**破坏性翻转**，旧实现是截断 =-1=​）；​=rem=​ 是截断余数——符号随被除数，​=(rem -7 3)=​ 是 =-1=​（旧 =mod=​ 行为的名下延续）。二者扩展到全 real（整数／任意精度／有理数／浮点）。配套单值舍入原生：​=floor=​／​=ceiling=​／​=truncate=​／​=round=​（半到偶；保型返回）。
+全整数的 =+=​、​=-=​、​=*=​ 保持整数；二元／多元整数 =/=​ 是精确除法（ADR-003，破坏性翻转）：除尽回落整数（=(/ 6 2)=​ 是 =3=​），否则精确有理数（=(/ 7 2)=​ 是 =7/2=​，替代旧截断 =3=​）。混入浮点时算术转为浮点；单参数 =/=​ 是乘法逆——精确数保持精确（=(/ 2)=​ 是 =1/2=），浮点得浮点（=(/ 2.0)=​ 是 =0.5=）——而单参数 =-=​ 是取负。​=+=​、​=*=​ 要求至少一个参数。除零报错。​=mod=​ 是 floor 语义——结果符号随除数，​=(mod -7 3)=​ 是 =2=​（**破坏性翻转**，旧实现是截断 =-1=​）；​=rem=​ 是截断余数——符号随被除数，​=(rem -7 3)=​ 是 =-1=​（旧 =mod=​ 行为的名下延续）。二者扩展到全 real（整数／任意精度／有理数／浮点）。配套单值舍入原生：​=floor=​／​=ceiling=​／​=truncate=​／​=round=​（半到偶；保型返回）。
 
 
-整数与任意精度整数（ADR-028 细则，2026-11-07）都是精确整数类别：​=integer?=​ 对两者为真，​=bigint?=​ 只识别超出机器 64 位范围的表示。整数语法超出 64 位的字面量保持写入的每一位数字（精确值，不近似为浮点）；范围内字面量仍是机器整数。任意两个精确整数之间的算术、比较与 ~=~​ 按数值精确计算（跨宽度：​~(= 5 some-bigint)~​ 可为真）；任一操作数为任意精度整数时结果仍是任意精度整数，两个机器整数之间的溢出保持既有的类型化错误，不静默加宽。任意精度整数与浮点不混合：算术与排序都是类型错误，精确与近似的边界不静默穿越。除法是精确除法（ADR-053）：除尽回落整数，否则精确有理数；取余的 =mod= 是 floor 语义、=rem= 是截断。​~=~ 结构值相等（ADR-087 决定 3）：与 Map/Set 的 =Hash= 100% 绑定，精确整数跨位宽相等，精确数与浮点分侧——~(= 1 1.0)~ 是 =false=；跨型数值相等是 =(== a b …)= 的问题：~(== 1 1.0)~ 与 ~(== 1/2 0.5)~ 都是 =true=（跨精确/浮点按真实数值比较），=NaN= 不等于任何数，非数值是类型化拒绝（旧基线 0.7.x 中 ~=~ 曾按 ADR-053 的 CL 语义跨型翻转，历史记录保留）。
+整数与任意精度整数（ADR-003 细则，2026-11-07）都是精确整数类别：​=integer?=​ 对两者为真，​=bigint?=​ 只识别超出机器 64 位范围的表示。整数语法超出 64 位的字面量保持写入的每一位数字（精确值，不近似为浮点）；范围内字面量仍是机器整数。任意两个精确整数之间的算术、比较与 ~=~​ 按数值精确计算（跨宽度：​~(= 5 some-bigint)~​ 可为真）；任一操作数为任意精度整数时结果仍是任意精度整数，两个机器整数之间的溢出保持既有的类型化错误，不静默加宽。任意精度整数与浮点不混合：算术与排序都是类型错误，精确与近似的边界不静默穿越。除法是精确除法（ADR-003）：除尽回落整数，否则精确有理数；取余的 =mod= 是 floor 语义、=rem= 是截断。​~=~ 结构值相等（ADR-002 决定 3）：与 Map/Set 的 =Hash= 100% 绑定，精确整数跨位宽相等，精确数与浮点分侧——~(= 1 1.0)~ 是 =false=；跨型数值相等是 =(== a b …)= 的问题：~(== 1 1.0)~ 与 ~(== 1/2 0.5)~ 都是 =true=（跨精确/浮点按真实数值比较），=NaN= 不等于任何数，非数值是类型化拒绝（旧基线 0.7.x 中 ~=~ 曾按 ADR-003 的 CL 语义跨型翻转，历史记录保留）。
 
 显示相同不等于类别相同：浮点 =1.0=​ 的打印可以是 =1=​。理解数值时要同时区分值与类别，不能只看打印文本。
 
 ** 相等与身份
 
-核心三原语 =eq?=／~=~／~==~（ADR-087 决定 3，已落地）各管一层；旧拼写 =eqv?=／=eql=／=equal?=／=equal=／=equalp= 仍注册在核心、待经 =(shape cl)= 移出（下表旧拼写行为为 0.7.x 基线的历史实跑记录，2026-11-10 核对）：
+核心三原语 =eq?=／~=~／~==~（ADR-002 决定 3，已落地）各管一层；旧拼写 =eqv?=／=eql=／=equal?=／=equal=／=equalp= 仍注册在核心、待经 =(shape cl)= 移出（下表旧拼写行为为 0.7.x 基线的历史实跑记录，2026-11-10 核对）：
 
 | 谓词 | 语义 | 实跑示例 |
 |---+---+---|
 | =eq?= | 堆单元身份：同一对象才为真；符号与关键字按拼写命中同一对象，字符串与列表每次求值都是新对象 | =(eq? 'a 'a)=​ → =true=​；​=(eq? :a :a)=​ → =true=​；​=(eq? "x" "x")=​ → =false=​；​=(eq? '(1 2) '(1 2))=​ → =false= |
-| =eqv?= | =eq?=​ 之上加精确数值等价，跨机器整数与任意精度整数宽度（ADR-028） | =(eqv? 1 1)=​ → =true=​；​=(eqv? 1 1.0)=​ → =false=​（类别不同）；​=(eqv? 1 (- 0xfffffffffffffffff 0xffffffffffffffffe))=​ → =true=​（bigint 与机器整数同值即等） |
-| =eql= | CL 拼写（ADR-053 别名层）：数值**同型**相等（(eql 1 1.0)→false）；字符串按内容（zio 无暴露身份，偏离 CL 记录在案） | =(eql 1/2 1/2)=​ → =true=​；​=(eql 1/2 0.5)=​ → =false=​ |
+| =eqv?= | =eq?=​ 之上加精确数值等价，跨机器整数与任意精度整数宽度（ADR-003） | =(eqv? 1 1)=​ → =true=​；​=(eqv? 1 1.0)=​ → =false=​（类别不同）；​=(eqv? 1 (- 0xfffffffffffffffff 0xffffffffffffffffe))=​ → =true=​（bigint 与机器整数同值即等） |
+| =eql= | CL 拼写（ADR-003 别名层）：数值**同型**相等（(eql 1 1.0)→false）；字符串按内容（zio 无暴露身份，偏离 CL 记录在案） | =(eql 1/2 1/2)=​ → =true=​；​=(eql 1/2 0.5)=​ → =false=​ |
 | =equalp= | 深结构 + 数值跨型 =​=​= 语义 + 字符串大小写不敏感 | =(equalp 1 1.0)=​ → =true=​；​=(equalp "ABC" "abc")=​ → =true= |
 | =equal?= | 深结构递归相等，容器逐元素、字符串逐字符 | =(equal? [1 2] [1 2])=​ → =true=​；​=(equal? '(1 (2)) '(1 (2)))=​ → =true=​；​=(equal? "x" "x")=​ → =true= |
-| ~=~ | *结构值相等*（ADR-087 决定 3）——与 Map/Set 的 =Hash= 100% 绑定：精确整数跨位宽相等，精确数与浮点分侧，浮点按值相等（有符号零同值），复数逐部分 | ~(= 1 1.0)~ → =false=；~(= 1/2 0.5)~ → =false=；~(= 0.0 -0.0)~ → =true=；~(= [1 2] [1 2])~ → =true=；~(= :a :a)~ → =true=；~(= "x" "x")~ → =true= |
-| ===~ | *跨类型数值相等*（ADR-087 决定 3）——仅接受数值（非数值报 =type-error=）：精确层互相比较、有理数对浮点按精确二进制展开；浮点对浮点按数值；=NaN= 不等任何数 | =(== 1 1.0)= → =true=；=(== 1/2 0.5)= → =true=；=(== #f(nan) #f(nan))= → =false= |
+| ~=~ | *结构值相等*（ADR-002 决定 3）——与 Map/Set 的 =Hash= 100% 绑定：精确整数跨位宽相等，精确数与浮点分侧，浮点按值相等（有符号零同值），复数逐部分 | ~(= 1 1.0)~ → =false=；~(= 1/2 0.5)~ → =false=；~(= 0.0 -0.0)~ → =true=；~(= [1 2] [1 2])~ → =true=；~(= :a :a)~ → =true=；~(= "x" "x")~ → =true= |
+| ===~ | *跨类型数值相等*（ADR-002 决定 3）——仅接受数值（非数值报 =type-error=）：精确层互相比较、有理数对浮点按精确二进制展开；浮点对浮点按数值；=NaN= 不等任何数 | =(== 1 1.0)= → =true=；=(== 1/2 0.5)= → =true=；=(== #f(nan) #f(nan))= → =false= |
 
 cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?=​/​=eqv?=​；Map 的键按"相等与 hash 一致"取 ~=~​ 的语义——= 与键哈希同源，(= a b) ⇔ 同一键/成员。目标正负例（实跑期望，统一实跑前先钉契约）：
 
@@ -98,7 +98,7 @@ Error: type error: expected number, got string at line 1, col 1
 [0 1 2]
 #+END_SRC
 
-反引号是 =quasiquote=​，逗号 =,​ 是 =unquote=​，​=,@=​ 是 =unquote-splicing=​——Common Lisp 正字（ADR-052；=~​/=​~@=​ 拼写已退役，且逗号不是空白、不是符号字符）。在匹配的模板深度，=,​ 求值；=,@=​ 将列表或向量的元素插入外围列表／向量。嵌套反引号增加深度，内层 unquote 保留为数据，直到对应深度被处理。映射模板可对键和值作 unquote，但不支持将 =,@=​ 当作映射键值拼接。模板外 unquote、模板根处拼接或拼接非序列值均拒绝。
+反引号是 =quasiquote=​，逗号 =,​ 是 =unquote=​，​=,@=​ 是 =unquote-splicing=​——Common Lisp 正字（ADR-001；=~​/=​~@=​ 拼写已退役，且逗号不是空白、不是符号字符）。在匹配的模板深度，=,​ 求值；=,@=​ 将列表或向量的元素插入外围列表／向量。嵌套反引号增加深度，内层 unquote 保留为数据，直到对应深度被处理。映射模板可对键和值作 unquote，但不支持将 =,@=​ 当作映射键值拼接。模板外 unquote、模板根处拼接或拼接非序列值均拒绝。
 
 * 求值次序与控制流
 
@@ -147,7 +147,7 @@ false
 
 符号查找从当前词法作用域向外；闭包保留定义处环境，不使用调用者局部变量替代它。
 
-=(let ((name init) …) body…)=​ 按​*并行*​绑定（ADR-051，CL／Scheme／Clojure 一致的语义）：所有 initializer 在外层环境求值，随后绑定一起生效——init 引用的名字读外层绑定，没有外层绑定则类型化报未绑定。顺序依赖是 =(let* ((name init) …) body…)=​ 的合同：每个 initializer 能引用此前绑定。绑定节主形状是括号对 =((x 1) (y 2))=​；扁平形状 =[x 1 y 2]=​ 与 =(x 1 y 2)=​ 是永久别名。body 在新局部作用域内顺序执行（隐式 progn）。
+=(let ((name init) …) body…)=​ 按​*并行*​绑定（ADR-002，CL／Scheme／Clojure 一致的语义）：所有 initializer 在外层环境求值，随后绑定一起生效——init 引用的名字读外层绑定，没有外层绑定则类型化报未绑定。顺序依赖是 =(let* ((name init) …) body…)=​ 的合同：每个 initializer 能引用此前绑定。绑定节主形状是括号对 =((x 1) (y 2))=​；扁平形状 =[x 1 y 2]=​ 与 =(x 1 y 2)=​ 是永久别名。body 在新局部作用域内顺序执行（隐式 progn）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
@@ -167,7 +167,7 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 
 =(def name expr)=​ 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。​=(set! name expr)=​ 更新最近的已有绑定；若整条环境链没有该名称，则类型化报错 `cannot set! undefined variable`，不创建新绑定（与 Scheme／CL 一致）。闭包读取和更新的是所捕获的绑定。
 
-*双命名空间（Lisp-2，ADR-087）*：每个环境分值槽与函数槽。=defun= 写函数槽（=defn= 已退场）。符号调用头只解析词法函数绑定、全局函数槽及显式导出的限定函数，不从值槽回退；同名值绑定不会遮蔽函数调用。若没有函数绑定，调用以可捕获的类型化错误拒绝，并提示通过 =call= 显式调用值。裸值引用只查值槽；引用命名函数必须写 =#'name= 或 =(function name)=，再用 =(call f …)= 调用。函数值可传给 HOF，例如 =(map #'inc [1 2])=；裸的 =inc= 不会自动转成函数值。=#'(fn ...)= 是匿名函数值，=function?= 判别函数值。*调用头合法形态*（ADR-096 S4/S6）：符号（只查函数槽）；=(fn ...)= 匿名函数本身；其余复合头（如 =((make-adder 1) 2)=）运行期类型化拒绝，诊断只说明「调用头必须是符号或 =(fn …)=」，把函数值放进调用位置请写 =(call f …)=；拒绝发生在头位表达式与任何实参求值之前。
+*双命名空间（Lisp-2，ADR-002）*：每个环境分值槽与函数槽。=defun= 写函数槽（=defn= 已退场）。符号调用头只解析词法函数绑定、全局函数槽及显式导出的限定函数，不从值槽回退；同名值绑定不会遮蔽函数调用。若没有函数绑定，调用以可捕获的类型化错误拒绝，并提示通过 =call= 显式调用值。裸值引用只查值槽；引用命名函数必须写 =#'name= 或 =(function name)=，再用 =(call f …)= 调用。函数值可传给 HOF，例如 =(map #'inc [1 2])=；裸的 =inc= 不会自动转成函数值。=#'(fn ...)= 是匿名函数值，=function?= 判别函数值。*调用头合法形态*（ADR-002 S4/S6）：符号（只查函数槽）；=(fn ...)= 匿名函数本身；其余复合头（如 =((make-adder 1) 2)=）运行期类型化拒绝，诊断只说明「调用头必须是符号或 =(fn …)=」，把函数值放进调用位置请写 =(call f …)=；拒绝发生在头位表达式与任何实参求值之前。
 调用头不回退值槽——值槽名字按头位调用是类型化拒绝（stderr 合同）：
 
 #+ZIO_TEST: stderr
@@ -240,7 +240,7 @@ Error: cannot set! undefined variable: nope at line 1, col 12
 
 参数表一律圆括号；​=&rest rest-name=​ 收集多余参数为​*列表*​，包括空列表。固定参数要求精确个数；rest 函数至少需要固定参数个数。单参数表支持 =&optional= 与 =&key= 的惰性 initform：实参已提供时不求值；缺省时按参数顺序求值，后续 initform 可读取先前绑定的参数。函数体多个表达式按 =do=​ 顺序执行；函数是一等值，可通过 =#'name=​ 显式传给 =map=、​=reduce=​、​=apply=​ 等库函数。
 
-*参数表两形态*​（ADR-097 A）：*单参数表* =(a b)= 支持 =&optional= 带 initform、=&rest= 收集余参、=&key= 关键词实参（未声明的键报 =invalid-keyword-arg=），必需模式位可写解构（={:keys …}=／=[a b & r :as all]=）；*多分支* =((x) body…) ((x y) body…)= 按实参个数分派，固定数分支优先且与书写顺序无关，零匹配报类型化 =no-matching-arity=（携带期望 arity 向量与实参个数）。=fn= 与 =flet=／=labels= 的 spec 同形。=defn=／=lambda=／=letfn= 已退场（ADR-096）。Multiple Values 为核心返回协议（ADR-050）：=values=​／​=multiple-value-bind=​／​=multiple-value-list=​／​=nth-value=​／​=multiple-value-call=​，默认每函数恰一值，单值上下文取主值。
+*参数表两形态*​（ADR-002 A）：*单参数表* =(a b)= 支持 =&optional= 带 initform、=&rest= 收集余参、=&key= 关键词实参（未声明的键报 =invalid-keyword-arg=），必需模式位可写解构（={:keys …}=／=[a b & r :as all]=）；*多分支* =((x) body…) ((x y) body…)= 按实参个数分派，固定数分支优先且与书写顺序无关，零匹配报类型化 =no-matching-arity=（携带期望 arity 向量与实参个数）。=fn= 与 =flet=／=labels= 的 spec 同形。=defn=／=lambda=／=letfn= 已退场（ADR-002）。Multiple Values 为核心返回协议（ADR-005）：=values=​／​=multiple-value-bind=​／​=multiple-value-list=​／​=nth-value=​／​=multiple-value-call=​，默认每函数恰一值，单值上下文取主值。
 
 *局部函数绑定*​：​=(flet ((name params body...) ...) body...)=​ 中的闭包捕获外层作用域，因此函数体内看不到同组绑定。​=(labels ((name params body...) ...) body...)=​ 中的闭包捕获组内绑定，可以自递归或互递归。两者均只写函数槽。对应的函数值可用 =#'name=​ 读取，并交给 =call=​ 调用。
 
@@ -285,7 +285,7 @@ Error: cannot set! undefined variable: nope at line 1, col 12
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
-(defmacro twice [e] `(+ ,e ,e))
+(defmacro twice (e) `(+ ,e ,e))
 (println (macroexpand-1 '(twice 3)))  ;; 预期 (+ 3 3)
 (println (eval '(+ 1 2)))             ;; 预期 3
 #+END_SRC
@@ -323,7 +323,7 @@ Error: cannot set! undefined variable: nope at line 1, col 12
 
 * 模块、命名空间与授权
 
-v1 的模块面只有一种形态（ADR-098）：可导入源文件的*唯一字面第一 form* 是文件头 =(module app/util (require …) (export …))=，其后同级顶层 form 直到 EOF 是模块体。头部只接受静态字面量、不做运行期求值，让包解析器、LSP 与静态分析无需执行用户代码即可构建依赖图；=(export [names...])=​ 只公开​*模块自身绑定*​，不存在的名称、仅继承自父环境的名称不能合法导出，空导出列表公开零个名称；=export=​ 不是隐式导出所有定义。=require=／=export=／=reexport= 只出现在头部；无头文件只作脚本或 REPL 输入。
+v1 的模块面只有一种形态（ADR-013）：可导入源文件的*唯一字面第一 form* 是文件头 =(module app/util (require …) (export …))=，其后同级顶层 form 直到 EOF 是模块体。头部只接受静态字面量、不做运行期求值，让包解析器、LSP 与静态分析无需执行用户代码即可构建依赖图；=(export [names...])=​ 只公开​*模块自身绑定*​，不存在的名称、仅继承自父环境的名称不能合法导出，空导出列表公开零个名称；=export=​ 不是隐式导出所有定义。=require=／=export=／=reexport= 只出现在头部；无头文件只作脚本或 REPL 输入。
 
 一个完整模块文件（文件单元；需与读者分两个文件，doc runner 跳过）：
 
@@ -375,7 +375,7 @@ Error: invalid form: namespace keyword ::ready outside a module
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defpackage :geo :export [point line])
+(make-package :geo :export '[point line])
 (def pkg (find-package :geo))
 (intern pkg 'origin)
 (println (package-lookup pkg 'point))   ;; :external
@@ -396,12 +396,12 @@ Package 是一等身份值（WP-07 切片 2，ADR-024 细则 2）：内容 = 名
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defpackage :prims :export [zeta alpha])
+(make-package :prims :export '[zeta alpha])
 (def p (find-package :prims))
 (intern p 'mu)                                            ;; 变更：幂等 intern owned 符号
 (println (package-export p 'mu))                          ;; 变更：导出 owned 符号，成功返回 nil
 (println (package-exports p))                             ;; 访问：稳定升序 [alpha mu zeta]
-(defpackage :client)
+(make-package :client)
 (package-use (find-package :client) p)                    ;; 变更：use 列表引用其他包对象
 (println (package-lookup (find-package :client) 'alpha))  ;; 访问：use 包导出 :inherited
 (println (package-name p))                                ;; 访问
@@ -441,7 +441,7 @@ nil
 7
 #+END_SRC
 
-父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表；实例构造按传入关键字存槽，示例使用同名 =:value=​，=slot-value=​ 读槽、=set-slot!=​ 写槽并返回实例。槽选项 =:reader=​／=:writer=​／=:accessor=​ 带程序写下的名字时安装同名可调用绑定（读、写、读写；ADR-089 不按槽名自动生成访问函数，默认读写面仍是 =slot-value=​／=set-slot!=​）。=:initarg=​ 是构造关键字的元数据，不能据此推断任意 initarg 映射。方法参数可为无约束符号或 =(name ClassName)=​，支持 primary、​=:before=​、​=:after=​、​=:around=​ 方法及方法中的 =call-next-method=​。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 =do=​，不要套用 fn 的多 body 形式。​=defpackage=​ 声明一等符号 Package（见[[#符号-package][符号 Package]]），不替代 module 的加载与授权，也不管理依赖版本。
+父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表；实例构造按传入关键字存槽，示例使用同名 =:value=​，=slot-value=​ 读槽、=set-slot!=​ 写槽并返回实例。槽选项 =:reader=​／=:writer=​／=:accessor=​ 带程序写下的名字时安装同名可调用绑定（读、写、读写；ADR-011 不按槽名自动生成访问函数，默认读写面仍是 =slot-value=​／=set-slot!=​）。=:initarg=​ 是构造关键字的元数据，不能据此推断任意 initarg 映射。方法参数可为无约束符号或 =(name ClassName)=​，支持 primary、​=:before=​、​=:after=​、​=:around=​ 方法及方法中的 =call-next-method=​。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 =do=​，不要套用 fn 的多 body 形式。​=defpackage=​ 声明一等符号 Package（见[[#符号-package][符号 Package]]），不替代 module 的加载与授权，也不管理依赖版本。
 具名 =:reader=​／=:writer=​／=:accessor=​ 与 =set-slot!=​ 的现行面（stdout 合同）：
 
 #+ZIO_TEST: stdout
@@ -465,7 +465,7 @@ y
 
 ** 类型代数与声明
 
-ADR-093 的 L1 面不增加特殊形式与 reader 语法：类型描述符是一等 =Type= 对象，全部类型写法都是 =core.zio= 的普通宏，判定由 =(type? v T)=、=(check-type v T)= 与协议谓词 =(satisfies? v P)= 完成。=deftype= 命名类型，=(the T expr)= 是表达式级断言；组合子 =Or=／=And=／=Not=／=?=／=OneOf=／=Vector=／=List=／=Set=／=Map=／=Tuple=／=MapShape=／=Fn=／=Where= 只描述类型，不执行值。=Where= 的谓词位与 =MapShape= 的形状映射是*字面位置*：谓词在书写处求值为可调用值，形状映射按数据判定（允许额外键，只有 =(? T)= 声明的键可缺席）。=Fn= 在 Stage 1 验证可调用性与可证元数下界，深签名检查归 L2。断言失败是类型化 =type-error=，可被 =try= 捕获。
+ADR-012 的 L1 面不增加特殊形式与 reader 语法：类型描述符是一等 =Type= 对象，全部类型写法都是 =core.zio= 的普通宏，判定由 =(type? v T)=、=(check-type v T)= 与协议谓词 =(satisfies? v P)= 完成。=deftype= 命名类型，=(the T expr)= 是表达式级断言；组合子 =Or=／=And=／=Not=／=?=／=OneOf=／=Vector=／=List=／=Set=／=Map=／=Tuple=／=MapShape=／=Fn=／=Where= 只描述类型，不执行值。=Where= 的谓词位与 =MapShape= 的形状映射是*字面位置*：谓词在书写处求值为可调用值，形状映射按数据判定（允许额外键，只有 =(? T)= 声明的键可缺席）。=Fn= 在 Stage 1 验证可调用性与可证元数下界，深签名检查归 L2。断言失败是类型化 =type-error=，可被 =try= 捕获。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -516,7 +516,7 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
 =(call-cc f)=​ 捕获当前顶层表单的剩余计算，并把续体传给函数值 =f=​。调用 =(call k v)=​ 时，=v=​ 成为该 =call-cc=​ 表达式的值，计算从捕获点继续。续体在捕获它的运行内可多次调用，每次恢复同一个快照。环境仍然共享，=set!=​ 的效果会保留，捕获前的副作用也不会重跑。运行结束后调用该续体会报类型化错误。重入继续消耗同一份执行预算。
 
 - =(call-cc f)=​ 接收一个函数值。该函数的参数 =k=​ 是捕获的续体。用 =(call k v)=​ 传递一个值，用 =(call k)=​ 传递 =nil=​。续体不可序列化进镜像。
-- 续体只能由指令 VM 捕获与恢复（ADR-021）；元循环／AST 机制面显式拒绝该形式，不提供第二套语义。
+- 续体与效应处理统一运行在字节码 VM 唯一权威面（[[../design/adrs.org::#adr-017][ADR-017]]、[[../design/adrs.org::#adr-007][ADR-007]]）。
 - 在 =unwind-protect=​ 范围内逃逸会先运行被放弃范围的 cleanup（由内向外），再从捕获点继续。
 
 #+ZIO_TEST: stdout
@@ -531,7 +531,7 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
 41
 #+END_SRC
 
-=(dynamic-wind before thunk after)=​ 建立带进入／退出钩子的动态范围（WP-06 切片 2，ADR-023）：​=before=​ 求值后运行，随后执行 =thunk=​，其返回值即该形式的值；​=after=​ 在范围退出时运行。任何逃逸——错误、restart 转移、续体调用——对被放弃的范围先运行 =after=​（由内向外）；经续体从范围之外重入时，对重新建立的范围运行 =before=​（由外向内）。范围按激活识别：同一形式的两次激活是不同范围；在范围仍然活跃的调用点上调用续体（公共前缀）既不重跑 =before=​ 也不重跑 =after=​。钩子是普通的一等函数值，被捕获的续体连同钩子一起在堆上存活；​=before=​ 钩子的错误属于外围范围（此时范围尚未建立），​=after=​ 钩子的错误同样按普通错误传播。
+=(dynamic-wind before thunk after)=​ 建立带进入／退出钩子的动态范围（[[../design/adrs.org::#adr-007][ADR-007]]）：​=before=​ 求值后运行，随后执行 =thunk=​，其返回值即该形式的值；​=after=​ 在范围退出时运行。任何逃逸——错误、restart 转移、续体调用——对被放弃的范围先运行 =after=​（由内向外）；经续体从范围之外重入时，对重新建立的范围运行 =before=​（由外向内）。范围按激活识别：同一形式的两次激活是不同范围；在范围仍然活跃的调用点上调用续体（公共前缀）既不重跑 =before=​ 也不重跑 =after=​。钩子是普通的一等函数值，被捕获的续体连同钩子一起在堆上存活；​=before=​ 钩子的错误属于外围范围（此时范围尚未建立），​=after=​ 钩子的错误同样按普通错误传播。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -552,7 +552,7 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
 
 以下形式处理本地、同步计算中的 condition 与恢复：
 
-- =(signal-condition! name payload...)=​／​=(error! name payload...)=​：name 求值后必须为符号；payload 从左到右求值。未恢复时返回结构化 condition 错误，并保留信号来源。
+- =(signal-condition! name payload...)=​／​=(error name payload...)=​：name 求值后必须为符号；payload 从左到右求值。未恢复时返回结构化 condition 错误，并保留信号来源。
 - =(condition? value)=​：判断是否为 condition 值。
 - =(with-handlers ((name handler-fn) ...) body...)=​：handler 按动态范围查找，最近匹配优先；函数接收一个 condition。正常返回表示拒绝处理，继续查找外层；handler 选择发生在清理和退栈之前。
 - =(restart-case body (name [params...] clause-body...) ...)=​：提供固定参数个数的恢复入口，最近的同名入口优先。​=(invoke-restart 'name args...)=​ 退出至绑定入口，先清理途经的受保护范围，再执行子句；子句结果替代 body 结果。
@@ -565,7 +565,7 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
   (restart-case
     (with-handlers ((read-failure (fn (c) (invoke-restart 'use-value 42))))
       (unwind-protect
-        (error! 'read-failure "unavailable")
+        (error 'read-failure "unavailable")
         (println "cleanup")))
     (use-value [value] value)))
 ;; 输出 cleanup，结果 42
@@ -582,7 +582,7 @@ cleanup
 
 =print=​／​=println=​ 对字符串输出原内容，参数间空格，println 加换行；​=prn=​ 输出可读表示（字符串含引号／转义）。这些调用返回 =nil=​。​=read-line=​ 去掉行尾 CR／LF，读取失败当前返回 =nil=​。​=slurp=​、​=spit=​、​=load=​ 通过宿主 I/O；​=load=​ 顺序求值全部形式并返回最后值。宿主能力的拒绝是错误，不是静默读取宿主任意路径。
 
-=future-call=​ 按 ADR-067 双面同一合同：在 ADR-032 调度器宿主内，thunk 交给调度器纤程执行，=deref= 未交付时 park 当前纤程（自 deref 报死锁）；在无调度器的宿主（如 CLI 脚本运行面）降级为当场急切求值，thunk 错误在调用点浮现。promise 经 deliver 后可 deref，未交付时快速报错而不是等待。channel 提供同步消息队列，空队列 recv 与满的有界队列 send 可能阻塞。不能从这些名称推断并发调度、取消或不会阻塞。
+=future-call=​ 按 ADR-010 双面同一合同：在 ADR-019 调度器宿主内，thunk 交给调度器纤程执行，=deref= 未交付时 park 当前纤程（自 deref 报死锁）；在无调度器的宿主（如 CLI 脚本运行面）降级为当场急切求值，thunk 错误在调用点浮现。promise 经 deliver 后可 deref，未交付时快速报错而不是等待。channel 提供同步消息队列，空队列 recv 与满的有界队列 send 可能阻塞。不能从这些名称推断并发调度、取消或不会阻塞。
 
 浏览器会话保留自己的语言环境，输出进入浏览器 console，不是原生 stdout。浏览器没有原生 stdin、工作目录或文件写入；文件读取限已注册虚拟源码。无 stdin 时 =read-line=​ 返回 nil。DOM、fetch、计时器与 JS 句柄桥属于浏览器宿主能力，不属于所有 Zio 程序的隐含环境。
 

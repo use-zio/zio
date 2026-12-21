@@ -410,7 +410,7 @@ fn before_hook_error_opens_no_extent() {
 fn ast_surface_rejects_dynamic_wind_with_a_typed_error() {
     let ctx = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
         .expect("bootstrap");
-    let r = zio_core::interpreter::eval_source(
+    let r = zio_core::bootstrap::eval_source(
         &ctx,
         "ast.zio",
         "(dynamic-wind (fn () nil) (fn () :b) (fn () nil))",

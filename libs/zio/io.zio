@@ -195,9 +195,9 @@
     (error 'StreamArgument "seek requires an integer offset")
     (let* ((len (count (slot-value s :data)))
            (base (cond
-                  ((eq whence :start) 0)
-                  ((eq whence :current) (slot-value s :pos))
-                  ((eq whence :end) len)
+                  ((eq? whence :start) 0)
+                  ((eq? whence :current) (slot-value s :pos))
+                  ((eq? whence :end) len)
                   (else
                     (error 'StreamArgument
                             "seek whence must be :start, :current or :end"))))
@@ -332,7 +332,7 @@
        (error 'EncodingError "UTF-8 code point out of range"))
       (else cp))
     (let ((b (io--utf8-next-byte s)))
-      (if (eq b 'eof)
+      (if (eq? b 'eof)
         (error 'EncodingError "truncated UTF-8 sequence at end of stream")
         (if (not (io--utf8-cont? b))
           (error 'EncodingError "invalid UTF-8 continuation byte")
@@ -341,7 +341,7 @@
 ;; 解码下一个 Unicode 标量值；EOF 返回 'eof，非法序列发 EncodingError。
 (defun io--utf8-decode (s)
   (let ((b0 (io--utf8-next-byte s)))
-    (if (eq b0 'eof)
+    (if (eq? b0 'eof)
       'eof
       (cond
         ((< b0 128) b0)
@@ -365,7 +365,7 @@
   (loop ((chars nil))
     (let ((cp (io--utf8-decode s)))
       (cond
-        ((eq cp 'eof)
+        ((eq? cp 'eof)
          (if (nil? chars) nil (io--line-join chars)))
         ((= cp 10) (io--line-join chars))
         (else
@@ -675,7 +675,7 @@
   (io--ensure-open s)
   (if (not (= (type offset) :integer))
     (error 'StreamArgument "seek requires an integer offset")
-    (if (not (or (eq whence :start) (eq whence :current) (eq whence :end)))
+    (if (not (or (eq? whence :start) (eq? whence :current) (eq? whence :end)))
       (error 'StreamArgument "seek whence must be :start, :current or :end")
       (perform (make-instance StreamSeek :stream s :offset offset :whence whence)))))
 
@@ -689,8 +689,8 @@
 ;; ── FSOpen 模式词表与 open-file ──────────────────────────────────
 
 (defun io--fs-mode (mode)
-  (if (or (eq mode :read) (eq mode :write) (eq mode :append)
-          (eq mode :read-write) (eq mode :create-new))
+  (if (or (eq? mode :read) (eq? mode :write) (eq? mode :append)
+          (eq? mode :read-write) (eq? mode :create-new))
     mode
     (error 'StreamArgument
             "FSOpen mode must be one of :read :write :append :read-write :create-new")))
@@ -710,7 +710,7 @@
 ;; :reentry :allow 遇独占资源（FileStream 必然是）在 body 前拒绝，
 ;; cleanup 同一路径恰好关闭一次。
 
-(defmacro with-file [bindings & body]
+(defmacro with-file (bindings &rest body)
   (if (not (vector? bindings))
     (error 'InvalidResourceOption
             "invalid-resource-option: with-file requires a [resource path mode (:options ...)] binding vector")
@@ -727,17 +727,17 @@
                       "invalid-resource-option: with-file requires a non-empty body")
               (let* ((third (get bindings 2))
                      (opts (if (= n 4) (get bindings 3) nil))
-                     (opts (if (and (= n 3) (list? third) (eq (get third 0) :options))
+                     (opts (if (and (= n 3) (list? third) (eq? (get third 0) :options))
                             third
                             opts))
-                     (mode (if (and (= n 3) (list? third) (eq (get third 0) :options))
+                     (mode (if (and (= n 3) (list? third) (eq? (get third 0) :options))
                             :read
                             (if (>= n 3) third :read)))
                      (parsed (if (nil? opts) (vector :once :deny) (io--with-open-options opts)))
                      (cleanup (get parsed 0))
                      (reentry (get parsed 1))
                      (open (list 'zio/io/open-file (get bindings 1) mode)))
-                (if (eq reentry :allow)
+                (if (eq? reentry :allow)
                   (list 'let (list (list name open))
                         (list '%with-extent
                               {:cleanup cleanup :reentry :allow
@@ -772,9 +772,9 @@
 
 (defun io--write-mode (mode)
   (cond
-    ((eq mode :truncate) :write)
-    ((eq mode :append) :append)
-    ((eq mode :create-new) :create-new)
+    ((eq? mode :truncate) :write)
+    ((eq? mode :append) :append)
+    ((eq? mode :create-new) :create-new)
     (else
       (error 'StreamArgument
               "write mode must be one of :truncate :append :create-new :atomic"))))
@@ -814,7 +814,7 @@
 ;; (write-bytes path buf &key (mode :truncate)) — 整文件字节写入。
 (defun write-bytes (path buf &key (mode :truncate))
   (io--require-buffer buf "write-bytes")
-  (if (eq mode :atomic)
+  (if (eq? mode :atomic)
     (io--write-atomic path buf)
     (with-file [s path (io--write-mode mode)]
       (do (write-all s buf)
@@ -875,7 +875,7 @@
 ;; 具名 typed 诊断。语法 (:options key value ...)：键必须是已知关键字
 ;; （:cleanup :reentry），不重复；值必须存在且为合法关键字。
 (defun io--with-open-options (opts)
-  (if (or (nil? opts) (not (list? opts)) (not (eq (get opts 0) :options)))
+  (if (or (nil? opts) (not (list? opts)) (not (eq? (get opts 0) :options)))
     (error 'InvalidResourceOption
             "invalid-resource-option: with-open options clause must be (:options key value ...)")
     (let ((n (count opts)))
@@ -884,17 +884,17 @@
                 "invalid-resource-option: with-open option is missing a value (odd key/value count)")
         (loop ((i 1) (cleanup :unseen) (reentry :unseen))
           (if (>= i n)
-            (vector (if (eq cleanup :unseen) :once cleanup)
-                    (if (eq reentry :unseen) :deny reentry))
+            (vector (if (eq? cleanup :unseen) :once cleanup)
+                    (if (eq? reentry :unseen) :deny reentry))
             (let ((k (get opts i)))
               (if (not (keyword? k))
                 (error 'InvalidResourceOption
                         (str "invalid-resource-option: with-open option key must be a keyword, got " (str k)))
-                (if (not (or (eq k :cleanup) (eq k :reentry)))
+                (if (not (or (eq? k :cleanup) (eq? k :reentry)))
                   (error 'InvalidResourceOption
                           (str "invalid-resource-option: unknown with-open option key " (str k)
                                " (known: :cleanup :reentry)"))
-                  (if (not (eq (if (eq k :cleanup) cleanup reentry) :unseen))
+                  (if (not (eq? (if (eq? k :cleanup) cleanup reentry) :unseen))
                     (error 'InvalidResourceOption
                             (str "invalid-resource-option: duplicate with-open option key " (str k)))
                     (let ((v (get opts (+ i 1))))
@@ -902,17 +902,17 @@
                         (error 'InvalidResourceOption
                                 (str "invalid-resource-option: with-open option " (str k)
                                      " requires a keyword value, got " (str v)))
-                        (if (eq k :cleanup)
-                          (if (not (eq v :once))
+                        (if (eq? k :cleanup)
+                          (if (not (eq? v :once))
                             (error 'InvalidResourceOption
                                     "invalid-resource-option: with-open accepts only :cleanup :once")
                             (recur (+ i 2) v reentry))
-                          (if (not (or (eq v :deny) (eq v :allow)))
+                          (if (not (or (eq? v :deny) (eq? v :allow)))
                             (error 'InvalidResourceOption
                                     "invalid-resource-option: with-open :reentry must be :deny or :allow")
                             (recur (+ i 2) cleanup v)))))))))))))))
 
-(defmacro with-open [bindings & body]
+(defmacro with-open (bindings &rest body)
   (if (not (vector? bindings))
     (error 'InvalidResourceOption
             "invalid-resource-option: with-open requires a [resource init (:options ...)] binding vector")
@@ -935,7 +935,7 @@
                 ;; 绑定在 extent 外求值 init；extent 安装不可能失败
                 ;;（:once × :allow/:deny 都是合法组合），拒绝路径在
                 ;; extent 内报告，cleanup 恰好关闭一次。
-                (if (eq reentry :allow)
+                (if (eq? reentry :allow)
                   (list 'let (list (list name init))
                         (list '%with-extent
                               {:cleanup cleanup :reentry :allow

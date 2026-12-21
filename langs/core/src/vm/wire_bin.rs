@@ -20,7 +20,9 @@ use std::collections::HashMap;
 
 use crate::error::EvalError;
 
-use super::wire::{WireCatchEntry, WireConstant, WireDoc, WireFunction, WireInstruction, WireModule, WireValue};
+use super::wire::{
+    WireCatchEntry, WireConstant, WireDoc, WireFunction, WireInstruction, WireModule, WireValue,
+};
 use super::{BindingSource, ModuleArtifact};
 
 pub(crate) const ZBW1_MAGIC: [u8; 4] = *b"ZBW1";
@@ -222,7 +224,13 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    fn checked_count(&self, count: usize, max: usize, min_bytes_each: usize, what: &str) -> Result<(), EvalError> {
+    fn checked_count(
+        &self,
+        count: usize,
+        max: usize,
+        min_bytes_each: usize,
+        what: &str,
+    ) -> Result<(), EvalError> {
         if count > max {
             return Err(EvalError::custom(format!(
                 "ZBW1: {what} count {count} exceeds limit {max}"
@@ -280,7 +288,7 @@ impl StringInterner {
     }
 }
 
-fn get_str<'a>(pool: &'a [String], idx: usize) -> Result<&'a str, EvalError> {
+fn get_str(pool: &[String], idx: usize) -> Result<&str, EvalError> {
     pool.get(idx)
         .map(String::as_str)
         .ok_or_else(|| EvalError::custom(format!("ZBW1: string pool index {idx} out of range")))
@@ -295,7 +303,11 @@ fn get_opt_str(pool: &[String], idx: Option<usize>) -> Result<Option<String>, Ev
 
 // ─── Capture JSON-value compact binary encoding (typed tags) ─────────────
 
-fn encode_json_val(out: &mut Vec<u8>, v: &WireValue, interner: &mut StringInterner) -> Result<(), EvalError> {
+fn encode_json_val(
+    out: &mut Vec<u8>,
+    v: &WireValue,
+    interner: &mut StringInterner,
+) -> Result<(), EvalError> {
     match v {
         WireValue::Null => out.push(0),
         WireValue::Bool(false) => out.push(1),
@@ -341,7 +353,12 @@ fn encode_json_val(out: &mut Vec<u8>, v: &WireValue, interner: &mut StringIntern
     Ok(())
 }
 
-fn decode_json_val(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits, depth: usize) -> Result<WireValue, EvalError> {
+fn decode_json_val(
+    cur: &mut Cursor<'_>,
+    pool: &[String],
+    limits: &DecodeLimits,
+    depth: usize,
+) -> Result<WireValue, EvalError> {
     if depth > limits.max_depth {
         return Err(EvalError::custom("ZBW1: capture nesting depth exceeded"));
     }
@@ -383,7 +400,9 @@ fn decode_json_val(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits,
             }
             Ok(WireValue::Object(map))
         }
-        tag => Err(EvalError::custom(format!("ZBW1: unknown capture tag {tag}"))),
+        tag => Err(EvalError::custom(format!(
+            "ZBW1: unknown capture tag {tag}"
+        ))),
     }
 }
 
@@ -407,12 +426,19 @@ fn encode_binding_source(out: &mut Vec<u8>, src: &BindingSource, interner: &mut 
     }
 }
 
-fn decode_binding_source(cur: &mut Cursor<'_>, pool: &[String]) -> Result<BindingSource, EvalError> {
+fn decode_binding_source(
+    cur: &mut Cursor<'_>,
+    pool: &[String],
+) -> Result<BindingSource, EvalError> {
     match cur.read_u8()? {
         0 => Ok(BindingSource::Local(cur.read_usize()?)),
         1 => Ok(BindingSource::Capture(cur.read_usize()?)),
-        2 => Ok(BindingSource::Global(get_str(pool, cur.read_usize()?)?.to_string())),
-        tag => Err(EvalError::custom(format!("ZBW1: unknown BindingSource tag {tag}"))),
+        2 => Ok(BindingSource::Global(
+            get_str(pool, cur.read_usize()?)?.to_string(),
+        )),
+        tag => Err(EvalError::custom(format!(
+            "ZBW1: unknown BindingSource tag {tag}"
+        ))),
     }
 }
 
@@ -496,20 +522,43 @@ fn encode_constant(out: &mut Vec<u8>, c: &WireConstant, interner: &mut StringInt
     }
 }
 
-fn decode_constant(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits) -> Result<WireConstant, EvalError> {
+fn decode_constant(
+    cur: &mut Cursor<'_>,
+    pool: &[String],
+    limits: &DecodeLimits,
+) -> Result<WireConstant, EvalError> {
     match cur.read_u8()? {
         0x00 => Ok(WireConstant::Nil),
         0x01 => Ok(WireConstant::Boolean { value: false }),
         0x02 => Ok(WireConstant::Boolean { value: true }),
-        0x03 => Ok(WireConstant::Integer { value: cur.read_sleb_zigzag()? }),
-        0x04 => Ok(WireConstant::BigInt { text: get_str(pool, cur.read_usize()?)?.to_string() }),
-        0x05 => Ok(WireConstant::Rational { text: get_str(pool, cur.read_usize()?)?.to_string() }),
-        0x06 => Ok(WireConstant::Float { bits: cur.read_u64()? }),
-        0x07 => Ok(WireConstant::Complex { real: cur.read_usize()?, imag: cur.read_usize()? }),
-        0x08 => Ok(WireConstant::Char { value: get_str(pool, cur.read_usize()?)?.to_string() }),
-        0x09 => Ok(WireConstant::String { value: get_str(pool, cur.read_usize()?)?.to_string() }),
-        0x0A => Ok(WireConstant::Symbol { value: get_str(pool, cur.read_usize()?)?.to_string() }),
-        0x0B => Ok(WireConstant::Keyword { value: get_str(pool, cur.read_usize()?)?.to_string() }),
+        0x03 => Ok(WireConstant::Integer {
+            value: cur.read_sleb_zigzag()?,
+        }),
+        0x04 => Ok(WireConstant::BigInt {
+            text: get_str(pool, cur.read_usize()?)?.to_string(),
+        }),
+        0x05 => Ok(WireConstant::Rational {
+            text: get_str(pool, cur.read_usize()?)?.to_string(),
+        }),
+        0x06 => Ok(WireConstant::Float {
+            bits: cur.read_u64()?,
+        }),
+        0x07 => Ok(WireConstant::Complex {
+            real: cur.read_usize()?,
+            imag: cur.read_usize()?,
+        }),
+        0x08 => Ok(WireConstant::Char {
+            value: get_str(pool, cur.read_usize()?)?.to_string(),
+        }),
+        0x09 => Ok(WireConstant::String {
+            value: get_str(pool, cur.read_usize()?)?.to_string(),
+        }),
+        0x0A => Ok(WireConstant::Symbol {
+            value: get_str(pool, cur.read_usize()?)?.to_string(),
+        }),
+        0x0B => Ok(WireConstant::Keyword {
+            value: get_str(pool, cur.read_usize()?)?.to_string(),
+        }),
         0x0D => {
             let len = cur.read_usize()?;
             cur.checked_count(len, limits.max_constants, 1, "list constant")?;
@@ -546,22 +595,45 @@ fn decode_constant(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits)
             }
             Ok(WireConstant::Dotted { value })
         }
-        tag => Err(EvalError::custom(format!("ZBW1: unknown constant tag 0x{tag:02x}"))),
+        tag => Err(EvalError::custom(format!(
+            "ZBW1: unknown constant tag 0x{tag:02x}"
+        ))),
     }
 }
 
 fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut StringInterner) {
     use WireInstruction as I;
     match instr {
-        I::Const(a) => { out.push(0); write_usize(out, *a); }
+        I::Const(a) => {
+            out.push(0);
+            write_usize(out, *a);
+        }
         I::Pop => out.push(1),
         I::Dup => out.push(2),
-        I::Local(a) => { out.push(3); write_usize(out, *a); }
-        I::Capture(a) => { out.push(4); write_usize(out, *a); }
-        I::Store(a) => { out.push(5); write_usize(out, *a); }
-        I::StoreCapture(a) => { out.push(6); write_usize(out, *a); }
-        I::SetLocal(a) => { out.push(7); write_usize(out, *a); }
-        I::Bind(a) => { out.push(8); write_usize(out, *a); }
+        I::Local(a) => {
+            out.push(3);
+            write_usize(out, *a);
+        }
+        I::Capture(a) => {
+            out.push(4);
+            write_usize(out, *a);
+        }
+        I::Store(a) => {
+            out.push(5);
+            write_usize(out, *a);
+        }
+        I::StoreCapture(a) => {
+            out.push(6);
+            write_usize(out, *a);
+        }
+        I::SetLocal(a) => {
+            out.push(7);
+            write_usize(out, *a);
+        }
+        I::Bind(a) => {
+            out.push(8);
+            write_usize(out, *a);
+        }
         I::Declare(idx, name, fb) => {
             out.push(9);
             write_usize(out, *idx);
@@ -575,37 +647,123 @@ fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut
                 }
             }
         }
-        I::Global(s) => { out.push(10); let i = interner.intern(s); write_usize(out, i); }
-        I::GlobalFn(s) => { out.push(11); let i = interner.intern(s); write_usize(out, i); }
-        I::GlobalCall(s) => { out.push(12); let i = interner.intern(s); write_usize(out, i); }
-        I::HeadNotFunction(s) => { out.push(13); let i = interner.intern(s); write_usize(out, i); }
+        I::Global(s) => {
+            out.push(10);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::GlobalFn(s) => {
+            out.push(11);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::GlobalCall(s) => {
+            out.push(12);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::HeadNotFunction(s) => {
+            out.push(13);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
         I::HeadNotFunctionBinding(src, s) => {
             out.push(14);
             encode_binding_source(out, src, interner);
             let i = interner.intern(s);
             write_usize(out, i);
         }
-        I::SetGlobal(s) => { out.push(15); let i = interner.intern(s); write_usize(out, i); }
-        I::DefineBegin(s) => { out.push(16); let i = interner.intern(s); write_usize(out, i); }
-        I::DefineBeginLocal(a, s) => { out.push(17); write_usize(out, *a); let i = interner.intern(s); write_usize(out, i); }
-        I::DefineIfUnboundBegin(s, a) => { out.push(18); let i = interner.intern(s); write_usize(out, i); write_usize(out, *a); }
-        I::Define(s) => { out.push(19); let i = interner.intern(s); write_usize(out, i); }
-        I::DefineFn(s) => { out.push(20); let i = interner.intern(s); write_usize(out, i); }
-        I::DefineIfUnbound(s) => { out.push(21); let i = interner.intern(s); write_usize(out, i); }
-        I::DefineConstant(s, doc) => { out.push(22); let i = interner.intern(s); write_usize(out, i); write_opt_usize(out, *doc); }
-        I::DefineConstantLocal(a, s) => { out.push(23); write_usize(out, *a); let i = interner.intern(s); write_usize(out, i); }
+        I::SetGlobal(s) => {
+            out.push(15);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::DefineBegin(s) => {
+            out.push(16);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::DefineBeginLocal(a, s) => {
+            out.push(17);
+            write_usize(out, *a);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::DefineIfUnboundBegin(s, a) => {
+            out.push(18);
+            let i = interner.intern(s);
+            write_usize(out, i);
+            write_usize(out, *a);
+        }
+        I::Define(s) => {
+            out.push(19);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::DefineFn(s) => {
+            out.push(20);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::DefineIfUnbound(s) => {
+            out.push(21);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::DefineConstant(s, doc) => {
+            out.push(22);
+            let i = interner.intern(s);
+            write_usize(out, i);
+            write_opt_usize(out, *doc);
+        }
+        I::DefineConstantLocal(a, s) => {
+            out.push(23);
+            write_usize(out, *a);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
         I::HeadNotCallable => out.push(24),
-        I::Jump(a) => { out.push(25); write_usize(out, *a); }
-        I::JumpFalse(a) => { out.push(26); write_usize(out, *a); }
-        I::JumpTrue(a) => { out.push(27); write_usize(out, *a); }
-        I::Closure(a) => { out.push(28); write_usize(out, *a); }
-        I::Call(a) => { out.push(29); write_usize(out, *a); }
-        I::TailCall(a) => { out.push(30); write_usize(out, *a); }
+        I::Jump(a) => {
+            out.push(25);
+            write_usize(out, *a);
+        }
+        I::JumpFalse(a) => {
+            out.push(26);
+            write_usize(out, *a);
+        }
+        I::JumpTrue(a) => {
+            out.push(27);
+            write_usize(out, *a);
+        }
+        I::Closure(a) => {
+            out.push(28);
+            write_usize(out, *a);
+        }
+        I::Call(a) => {
+            out.push(29);
+            write_usize(out, *a);
+        }
+        I::TailCall(a) => {
+            out.push(30);
+            write_usize(out, *a);
+        }
         I::Return => out.push(31),
-        I::CallCC(a) => { out.push(32); write_usize(out, *a); }
-        I::VectorN(a) => { out.push(33); write_usize(out, *a); }
-        I::MapN(a) => { out.push(34); write_usize(out, *a); }
-        I::QuasiConj(b) => { out.push(35); out.push(u8::from(*b)); }
+        I::CallCC(a) => {
+            out.push(32);
+            write_usize(out, *a);
+        }
+        I::VectorN(a) => {
+            out.push(33);
+            write_usize(out, *a);
+        }
+        I::MapN(a) => {
+            out.push(34);
+            write_usize(out, *a);
+        }
+        I::QuasiConj(b) => {
+            out.push(35);
+            out.push(u8::from(*b));
+        }
         I::QuasiList => out.push(36),
         I::Handler(entries) => {
             out.push(37);
@@ -631,7 +789,10 @@ fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut
         }
         I::Unhandler => out.push(38),
         I::ClearError => out.push(39),
-        I::WithHandlers(a) => { out.push(40); write_usize(out, *a); }
+        I::WithHandlers(a) => {
+            out.push(40);
+            write_usize(out, *a);
+        }
         I::EndWithHandlers => out.push(41),
         I::RestartCase(entries) => {
             out.push(42);
@@ -654,22 +815,48 @@ fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut
         I::EndUnwindProtect => out.push(45),
         I::DynamicWind => out.push(46),
         I::EndDynamicWind => out.push(47),
-        I::WithExtent { cleanup, reentry } => { out.push(48); out.push(*cleanup); out.push(*reentry); }
-        I::LayerBegin { op } => { out.push(49); out.push(*op); }
+        I::WithExtent { cleanup, reentry } => {
+            out.push(48);
+            out.push(*cleanup);
+            out.push(*reentry);
+        }
+        I::LayerBegin { op } => {
+            out.push(49);
+            out.push(*op);
+        }
         I::LayerEnd => out.push(50),
-        I::EffectHandler(a) => { out.push(51); write_usize(out, *a); }
+        I::EffectHandler(a) => {
+            out.push(51);
+            write_usize(out, *a);
+        }
         I::SetEffectHandlerReturn => out.push(52),
         I::SetEffectHandlerElse => out.push(53),
-        I::SetEffectHandlerOnce(a) => { out.push(54); write_usize(out, *a); }
+        I::SetEffectHandlerOnce(a) => {
+            out.push(54);
+            write_usize(out, *a);
+        }
         I::SetEffectHandlerShallow => out.push(55),
         I::RunEffectHandlerReturn => out.push(56),
         I::EndEffectHandlerReturn => out.push(57),
-        I::Perform(a) => { out.push(58); write_usize(out, *a); }
+        I::Perform(a) => {
+            out.push(58);
+            write_usize(out, *a);
+        }
         I::EndEffectHandler => out.push(59),
         I::DeliverPending => out.push(60),
-        I::EffectHandlerWithStates(a, b) => { out.push(61); write_usize(out, *a); write_usize(out, *b); }
-        I::StateLoad(a) => { out.push(62); write_usize(out, *a); }
-        I::StateStore(a) => { out.push(63); write_usize(out, *a); }
+        I::EffectHandlerWithStates(a, b) => {
+            out.push(61);
+            write_usize(out, *a);
+            write_usize(out, *b);
+        }
+        I::StateLoad(a) => {
+            out.push(62);
+            write_usize(out, *a);
+        }
+        I::StateStore(a) => {
+            out.push(63);
+            write_usize(out, *a);
+        }
         I::ExtractResume(a, pairs) => {
             out.push(64);
             write_usize(out, *a);
@@ -679,30 +866,82 @@ fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut
                 write_usize(out, v);
             }
         }
-        I::Values(a) => { out.push(65); write_uleb(out, *a as u64); }
-        I::MvBind(a, b) => { out.push(66); write_uleb(out, *a as u64); write_uleb(out, *b as u64); }
+        I::Values(a) => {
+            out.push(65);
+            write_uleb(out, *a as u64);
+        }
+        I::MvBind(a, b) => {
+            out.push(66);
+            write_uleb(out, *a as u64);
+            write_uleb(out, *b as u64);
+        }
         I::MvList => out.push(67),
         I::NthValue => out.push(68),
-        I::MvCollect(a) => { out.push(69); write_usize(out, *a); }
+        I::MvCollect(a) => {
+            out.push(69);
+            write_usize(out, *a);
+        }
         I::MvCall => out.push(70),
         I::MvSeal => out.push(71),
-        I::Signal(a) => { out.push(72); write_usize(out, *a); }
-        I::InvokeRestart(a) => { out.push(73); write_usize(out, *a); }
+        I::Signal(a) => {
+            out.push(72);
+            write_usize(out, *a);
+        }
+        I::InvokeRestart(a) => {
+            out.push(73);
+            write_usize(out, *a);
+        }
         I::FindRestart => out.push(74),
         I::ConditionQ => out.push(75),
-        I::Metadata(s) => { out.push(76); let i = interner.intern(s); write_usize(out, i); }
-        I::Macro(s) => { out.push(77); let i = interner.intern(s); write_usize(out, i); }
-        I::MacroRules(s) => { out.push(78); let i = interner.intern(s); write_usize(out, i); }
+        I::Metadata(s) => {
+            out.push(76);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::Macro(s) => {
+            out.push(77);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
+        I::MacroRules(s) => {
+            out.push(78);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
         I::Module => out.push(79),
         I::Method => out.push(80),
-        I::Class(a) => { out.push(81); write_usize(out, *a); }
-        I::DocumentationName(s) => { out.push(82); let i = interner.intern(s); write_usize(out, i); }
+        I::Class(a) => {
+            out.push(81);
+            write_usize(out, *a);
+        }
+        I::DocumentationName(s) => {
+            out.push(82);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
         I::DocumentationValue => out.push(83),
-        I::SetDocumentationName(s) => { out.push(84); let i = interner.intern(s); write_usize(out, i); }
+        I::SetDocumentationName(s) => {
+            out.push(84);
+            let i = interner.intern(s);
+            write_usize(out, i);
+        }
         I::SetDocumentationValue => out.push(85),
-        I::AttachBindingDoc(s, a) => { out.push(86); let i = interner.intern(s); write_usize(out, i); write_usize(out, *a); }
-        I::AttachValueDoc(a) => { out.push(87); write_usize(out, *a); }
-        I::AttachNameDoc(s, a) => { out.push(88); let i = interner.intern(s); write_usize(out, i); write_usize(out, *a); }
+        I::AttachBindingDoc(s, a) => {
+            out.push(86);
+            let i = interner.intern(s);
+            write_usize(out, i);
+            write_usize(out, *a);
+        }
+        I::AttachValueDoc(a) => {
+            out.push(87);
+            write_usize(out, *a);
+        }
+        I::AttachNameDoc(s, a) => {
+            out.push(88);
+            let i = interner.intern(s);
+            write_usize(out, i);
+            write_usize(out, *a);
+        }
         I::AttachClassDoc(doc, slots) => {
             out.push(89);
             write_opt_usize(out, *doc);
@@ -711,12 +950,22 @@ fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut
                 write_opt_usize(out, slot);
             }
         }
-        I::MethodDoc(a) => { out.push(90); write_usize(out, *a); }
-        I::ModuleDoc(a) => { out.push(91); write_usize(out, *a); }
+        I::MethodDoc(a) => {
+            out.push(90);
+            write_usize(out, *a);
+        }
+        I::ModuleDoc(a) => {
+            out.push(91);
+            write_usize(out, *a);
+        }
     }
 }
 
-fn decode_instruction(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimits) -> Result<WireInstruction, EvalError> {
+fn decode_instruction(
+    cur: &mut Cursor<'_>,
+    pool: &[String],
+    limits: &DecodeLimits,
+) -> Result<WireInstruction, EvalError> {
     use WireInstruction as I;
     let op = cur.read_u8()?;
     Ok(match op {
@@ -735,7 +984,11 @@ fn decode_instruction(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimi
             let fb = match cur.read_u8()? {
                 0 => None,
                 1 => Some(decode_binding_source(cur, pool)?),
-                t => return Err(EvalError::custom(format!("ZBW1: bad declare fallback flag {t}"))),
+                t => {
+                    return Err(EvalError::custom(format!(
+                        "ZBW1: bad declare fallback flag {t}"
+                    )));
+                }
             };
             I::Declare(idx, name, fb)
         }
@@ -750,13 +1003,25 @@ fn decode_instruction(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimi
         }
         15 => I::SetGlobal(get_str(pool, cur.read_usize()?)?.to_string()),
         16 => I::DefineBegin(get_str(pool, cur.read_usize()?)?.to_string()),
-        17 => I::DefineBeginLocal(cur.read_usize()?, get_str(pool, cur.read_usize()?)?.to_string()),
-        18 => I::DefineIfUnboundBegin(get_str(pool, cur.read_usize()?)?.to_string(), cur.read_usize()?),
+        17 => I::DefineBeginLocal(
+            cur.read_usize()?,
+            get_str(pool, cur.read_usize()?)?.to_string(),
+        ),
+        18 => I::DefineIfUnboundBegin(
+            get_str(pool, cur.read_usize()?)?.to_string(),
+            cur.read_usize()?,
+        ),
         19 => I::Define(get_str(pool, cur.read_usize()?)?.to_string()),
         20 => I::DefineFn(get_str(pool, cur.read_usize()?)?.to_string()),
         21 => I::DefineIfUnbound(get_str(pool, cur.read_usize()?)?.to_string()),
-        22 => I::DefineConstant(get_str(pool, cur.read_usize()?)?.to_string(), cur.read_opt_usize()?),
-        23 => I::DefineConstantLocal(cur.read_usize()?, get_str(pool, cur.read_usize()?)?.to_string()),
+        22 => I::DefineConstant(
+            get_str(pool, cur.read_usize()?)?.to_string(),
+            cur.read_opt_usize()?,
+        ),
+        23 => I::DefineConstantLocal(
+            cur.read_usize()?,
+            get_str(pool, cur.read_usize()?)?.to_string(),
+        ),
         24 => I::HeadNotCallable,
         25 => I::Jump(cur.read_usize()?),
         26 => I::JumpFalse(cur.read_usize()?),
@@ -821,7 +1086,10 @@ fn decode_instruction(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimi
         45 => I::EndUnwindProtect,
         46 => I::DynamicWind,
         47 => I::EndDynamicWind,
-        48 => I::WithExtent { cleanup: cur.read_u8()?, reentry: cur.read_u8()? },
+        48 => I::WithExtent {
+            cleanup: cur.read_u8()?,
+            reentry: cur.read_u8()?,
+        },
         49 => I::LayerBegin { op: cur.read_u8()? },
         50 => I::LayerEnd,
         51 => I::EffectHandler(cur.read_usize()?),
@@ -850,10 +1118,15 @@ fn decode_instruction(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimi
             }
             I::ExtractResume(a, pairs)
         }
-        65 => I::Values(u32::try_from(cur.read_uleb()?).map_err(|_| EvalError::custom("ZBW1: values u32 overflow"))?),
+        65 => I::Values(
+            u32::try_from(cur.read_uleb()?)
+                .map_err(|_| EvalError::custom("ZBW1: values u32 overflow"))?,
+        ),
         66 => I::MvBind(
-            u32::try_from(cur.read_uleb()?).map_err(|_| EvalError::custom("ZBW1: mv-bind u32 overflow"))?,
-            u32::try_from(cur.read_uleb()?).map_err(|_| EvalError::custom("ZBW1: mv-bind u32 overflow"))?,
+            u32::try_from(cur.read_uleb()?)
+                .map_err(|_| EvalError::custom("ZBW1: mv-bind u32 overflow"))?,
+            u32::try_from(cur.read_uleb()?)
+                .map_err(|_| EvalError::custom("ZBW1: mv-bind u32 overflow"))?,
         ),
         67 => I::MvList,
         68 => I::NthValue,
@@ -874,9 +1147,15 @@ fn decode_instruction(cur: &mut Cursor<'_>, pool: &[String], limits: &DecodeLimi
         83 => I::DocumentationValue,
         84 => I::SetDocumentationName(get_str(pool, cur.read_usize()?)?.to_string()),
         85 => I::SetDocumentationValue,
-        86 => I::AttachBindingDoc(get_str(pool, cur.read_usize()?)?.to_string(), cur.read_usize()?),
+        86 => I::AttachBindingDoc(
+            get_str(pool, cur.read_usize()?)?.to_string(),
+            cur.read_usize()?,
+        ),
         87 => I::AttachValueDoc(cur.read_usize()?),
-        88 => I::AttachNameDoc(get_str(pool, cur.read_usize()?)?.to_string(), cur.read_usize()?),
+        88 => I::AttachNameDoc(
+            get_str(pool, cur.read_usize()?)?.to_string(),
+            cur.read_usize()?,
+        ),
         89 => {
             let doc = cur.read_opt_usize()?;
             let len = cur.read_usize()?;
@@ -1047,7 +1326,10 @@ pub(crate) fn encode_wire_bin(w: &WireModule) -> Result<Vec<u8>, EvalError> {
 }
 
 /// Decode a `ZBW1` binary buffer into a `WireModule` under fail-closed limits.
-pub(crate) fn decode_wire_bin(bytes: &[u8], limits: &DecodeLimits) -> Result<WireModule, EvalError> {
+pub(crate) fn decode_wire_bin(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Result<WireModule, EvalError> {
     if bytes.len() > limits.max_bytes {
         return Err(EvalError::custom(format!(
             "ZBW1: payload size {} exceeds limit {}",
@@ -1089,7 +1371,11 @@ pub(crate) fn decode_wire_bin(bytes: &[u8], limits: &DecodeLimits) -> Result<Wir
         )));
     }
     let dir_end = 16usize
-        .checked_add(section_count.checked_mul(12).ok_or_else(|| EvalError::custom("ZBW1: dir overflow"))?)
+        .checked_add(
+            section_count
+                .checked_mul(12)
+                .ok_or_else(|| EvalError::custom("ZBW1: dir overflow"))?,
+        )
         .ok_or_else(|| EvalError::custom("ZBW1: dir overflow"))?;
     if dir_end > bytes.len() {
         return Err(EvalError::custom("ZBW1: truncated section directory"));
@@ -1289,7 +1575,9 @@ pub(crate) fn decode_wire_bin(bytes: &[u8], limits: &DecodeLimits) -> Result<Wir
 /// and sets `FLAG_DOCS_STRIPPED` without deserializing instructions.
 pub fn strip_zbw1_docs(bytes: &[u8]) -> Result<Vec<u8>, EvalError> {
     if bytes.len() < 16 || bytes[..4] != ZBW1_MAGIC {
-        return Err(EvalError::custom("ZBW1: invalid header for strip_zbw1_docs"));
+        return Err(EvalError::custom(
+            "ZBW1: invalid header for strip_zbw1_docs",
+        ));
     }
     let mut hdr = Cursor::new(&bytes[4..16]);
     let format_version = hdr.read_u16()?;
@@ -1365,7 +1653,10 @@ mod tests {
 
         let bin1 = encode_wire_bin(&orig).expect("encode ZBW1");
         let bin2 = encode_wire_bin(&orig).expect("encode ZBW1 again");
-        assert_eq!(bin1, bin2, "ZBW1 encoding must be byte-for-byte deterministic");
+        assert_eq!(
+            bin1, bin2,
+            "ZBW1 encoding must be byte-for-byte deterministic"
+        );
         assert!(is_zbw1(&bin1));
         assert!(
             bin1.len() < json_str.len() / 3,
@@ -1387,10 +1678,13 @@ mod tests {
 
     #[test]
     fn zbw1_strip_docs_drops_doc_table() {
-        let orig: WireModule = decode_wire_bin(crate::core_artifact_zbw1(), &DecodeLimits::default()).expect("decode core.zbw1");
+        let orig: WireModule =
+            decode_wire_bin(crate::core_artifact_zbw1(), &DecodeLimits::default())
+                .expect("decode core.zbw1");
         let bin = encode_wire_bin(&orig).expect("encode ZBW1");
         let stripped = strip_zbw1_docs(&bin).expect("strip docs");
-        let decoded = decode_wire_bin(&stripped, &DecodeLimits::default()).expect("decode stripped");
+        let decoded =
+            decode_wire_bin(&stripped, &DecodeLimits::default()).expect("decode stripped");
         assert!(decoded.docs.is_empty());
         assert_eq!(decoded.functions.len(), orig.functions.len());
     }
@@ -1400,7 +1694,9 @@ mod tests {
         assert!(decode_wire_bin(b"", &DecodeLimits::default()).is_err());
         assert!(decode_wire_bin(b"NOTZBW1_HEADER_16B", &DecodeLimits::default()).is_err());
 
-        let orig: WireModule = decode_wire_bin(crate::core_artifact_zbw1(), &DecodeLimits::default()).expect("decode core.zbw1");
+        let orig: WireModule =
+            decode_wire_bin(crate::core_artifact_zbw1(), &DecodeLimits::default())
+                .expect("decode core.zbw1");
         let bin = encode_wire_bin(&orig).expect("encode ZBW1");
 
         // Truncated
@@ -1462,24 +1758,29 @@ mod tests {
         // Seed freshly-migrated pure-Zio stdlib definitions from source so
         // compiling core.zio/hof.zio works even when a builtin just moved out of Rust.
         for seed in ["core", "hof"] {
+            let t0 = std::time::Instant::now();
             let seed_src = std::fs::read_to_string(
                 manifest_dir.join("assets/std").join(format!("{seed}.zio")),
             )
             .expect("read seed zio source");
             crate::bootstrap::eval_source(&ctx, &format!("seed-{seed}.zio"), &seed_src)
                 .unwrap_or_else(|e| panic!("seed {seed}.zio: {e}"));
+            eprintln!("seeded {seed}.zio in {:?}", t0.elapsed());
         }
         for name in ["core", "hof"] {
+            let t0 = std::time::Instant::now();
             let src_path = manifest_dir.join("assets/std").join(format!("{name}.zio"));
             let src = std::fs::read_to_string(&src_path).expect("read zio source");
             let wire_val = crate::vm::loader::compile_source(&ctx, &format!("{name}.zio"), &src)
                 .unwrap_or_else(|e| panic!("compile {name}.zio: {e}"));
+            eprintln!("compiled {name}.zio in {:?}", t0.elapsed());
             let wire_json = crate::vm::loader::serialize_module(&wire_val)
                 .unwrap_or_else(|e| panic!("serialize {name}.wire.json: {e}"));
             let zbw1 = crate::vm::loader::serialize_module_bin(&wire_val)
                 .unwrap_or_else(|e| panic!("serialize {name}.zbw1: {e}"));
             // Base64 encode wrapped at 76 columns
-            const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             let mut b64 = String::with_capacity(zbw1.len() * 4 / 3 + zbw1.len() / 50 + 8);
             let mut col = 0usize;
             let mut push_ch = |c: u8| {
@@ -1497,19 +1798,39 @@ mod tests {
                 let n = (b0 << 16) | (b1 << 8) | b2;
                 push_ch(TABLE[((n >> 18) & 63) as usize]);
                 push_ch(TABLE[((n >> 12) & 63) as usize]);
-                if chunk.len() > 1 { push_ch(TABLE[((n >> 6) & 63) as usize]); } else { push_ch(b'='); }
-                if chunk.len() > 2 { push_ch(TABLE[(n & 63) as usize]); } else { push_ch(b'='); }
+                if chunk.len() > 1 {
+                    push_ch(TABLE[((n >> 6) & 63) as usize]);
+                } else {
+                    push_ch(b'=');
+                }
+                if chunk.len() > 2 {
+                    push_ch(TABLE[(n & 63) as usize]);
+                } else {
+                    push_ch(b'=');
+                }
             }
-            if col > 0 { b64.push('\n'); }
+            if col > 0 {
+                b64.push('\n');
+            }
             std::fs::write(
-                manifest_dir.join("assets/std").join(format!("{name}.wire.json")),
+                manifest_dir
+                    .join("assets/std")
+                    .join(format!("{name}.wire.json")),
                 &wire_json,
-            ).expect("write wire.json");
+            )
+            .expect("write wire.json");
             std::fs::write(
-                manifest_dir.join("assets/std").join(format!("{name}.zbw1.b64")),
+                manifest_dir
+                    .join("assets/std")
+                    .join(format!("{name}.zbw1.b64")),
                 &b64,
-            ).expect("write zbw1.b64");
-            eprintln!("Rebuilt {name}: json={} B, zbw1={} B", wire_json.len(), zbw1.len());
+            )
+            .expect("write zbw1.b64");
+            eprintln!(
+                "Rebuilt {name}: json={} B, zbw1={} B",
+                wire_json.len(),
+                zbw1.len()
+            );
         }
     }
 
@@ -1528,9 +1849,11 @@ mod tests {
         let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
             .expect("bootstrap context");
         let build = crate::vm::loader::self_build(&ctx).expect("self_build fixed point");
-        let zbw1 = crate::vm::loader::serialize_module_bin(build.modules.last().expect("stage2 module"))
-            .expect("serialize stage2 compiler ZBW1");
-        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let zbw1 =
+            crate::vm::loader::serialize_module_bin(build.modules.last().expect("stage2 module"))
+                .expect("serialize stage2 compiler ZBW1");
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut b64 = String::with_capacity(zbw1.len() * 4 / 3 + zbw1.len() / 50 + 8);
         let mut col = 0usize;
         let mut push_ch = |c: u8| {
@@ -1548,10 +1871,20 @@ mod tests {
             let n = (b0 << 16) | (b1 << 8) | b2;
             push_ch(TABLE[((n >> 18) & 63) as usize]);
             push_ch(TABLE[((n >> 12) & 63) as usize]);
-            if chunk.len() > 1 { push_ch(TABLE[((n >> 6) & 63) as usize]); } else { push_ch(b'='); }
-            if chunk.len() > 2 { push_ch(TABLE[(n & 63) as usize]); } else { push_ch(b'='); }
+            if chunk.len() > 1 {
+                push_ch(TABLE[((n >> 6) & 63) as usize]);
+            } else {
+                push_ch(b'=');
+            }
+            if chunk.len() > 2 {
+                push_ch(TABLE[(n & 63) as usize]);
+            } else {
+                push_ch(b'=');
+            }
         }
-        if col > 0 { b64.push('\n'); }
+        if col > 0 {
+            b64.push('\n');
+        }
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let out_dir = manifest_dir.join("assets/compiler");
         std::fs::create_dir_all(&out_dir).expect("create assets/compiler");

@@ -105,6 +105,14 @@ const COMPILER_IMPORT_MACROS_META: NativeMetadata = cmeta(
     &["clause"],
     "compiler/import-macros (clause) — ADR-087 D4.3 编译期导入接缝：一条头 require/reexport 子句 datum 进，其 spec 实际落地的 [落地名 宏值] 对向量出。选择与运行期 install_require_spec 同一条 loader/select 接缝（parse_require_spec + ensure_module_loaded，共享 ModuleTable 缓存；:refer/:refer :all 扣 :exclude、:rename 应用到落地名）。只读：不写任何 env 或 scope，运行期 require 仍是冲突与非宏导出的权威。",
 );
+const COMPILER_DEFAULT_TYPECHECK_MODE_META: NativeMetadata = cmeta(
+    &[],
+    "compiler/default-typecheck-mode () — 读取宿主配置的默认静态检查模式（:off/:warn/:strict 或 nil），用于模块未显式声明 typecheck 时的默认回退（ADR-012）。",
+);
+const COMPILER_WARN_META: NativeMetadata = cmeta(
+    &["message"],
+    "compiler/warn (message) — 发出编译期非致命告警至宿主的诊断通道或 stderr，绝不污染标准输出（ADR-012/ADR-013）。",
+);
 use super::*;
 use crate::gc::Gc;
 
@@ -379,6 +387,38 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_IMPORT_MACROS_META),
         )),
     );
+    register_into.set_fn(
+        "compiler/default-typecheck-mode".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/default-typecheck-mode", |args, engine| {
+                if !args.is_empty() {
+                    return Err(EvalError::wrong_arg_count(0, args.len()));
+                }
+                Ok(match engine.default_typecheck_mode() {
+                    Some(mode) => Value::Keyword(mode.into()),
+                    None => Value::Nil,
+                })
+            })
+            .with_metadata(&COMPILER_DEFAULT_TYPECHECK_MODE_META),
+        )),
+    );
+    register_into.set_fn(
+        "compiler/warn".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/warn", |args, engine| {
+                if args.len() != 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
+                let msg = match &args[0] {
+                    Value::String(s) => s.as_str().to_string(),
+                    other => other.to_string(),
+                };
+                engine.emit_compile_warning(&msg);
+                Ok(Value::Nil)
+            })
+            .with_metadata(&COMPILER_WARN_META),
+        )),
+    );
 }
 
 /// Install the interpreted frontend bundle into `ctx`: every part is
@@ -413,17 +453,14 @@ fn compiler_shape_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
             ));
         }
     };
-    // Only :cl ships in v1 — the runtime header parser rejects every
-    // other shape by name, so the compiler must never try to load one.
-    if shape != "cl" {
-        return Ok(Value::Nil);
-    }
-    let segments = crate::module::module_path_segments("zio/shape/cl");
-    let module = crate::special::module_forms::ensure_module_loaded(
-        engine,
-        Some("zio/shape/cl"),
-        &segments,
-    )?;
+    let shape_path = match shape {
+        "cl" => "zio/shape/cl",
+        "scheme" => "zio/shape/scheme",
+        _ => return Ok(Value::Nil),
+    };
+    let segments = crate::module::module_path_segments(shape_path);
+    let module =
+        crate::special::module_forms::ensure_module_loaded(engine, Some(shape_path), &segments)?;
     let mut pairs = Vec::with_capacity(module.exports.len() * 2);
     for name in &module.exports {
         // A Shape export lands in the consumer's FUNCTION slot only when
@@ -595,6 +632,107 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     }
 }
 
+/// Pre-expand stdlib control macros (`let*`, `cond`, `and`, `or`) once at
+/// Stage-0 bootstrap time so the AST-interpreted compiler bundle does not
+/// re-invoke the VM macro expander on every token and AST node it compiles.
+fn pre_expand_stage0_sexp(
+    sexp: Sexp,
+    env: &Gc<crate::env::Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Sexp, EvalError> {
+    match sexp {
+        Sexp::List(items, span) if !items.is_empty() => {
+            if let Sexp::Symbol(head, _) = &items[0] {
+                match head.as_str() {
+                    "quote" | "quasiquote" => return Ok(Sexp::List(items, span)),
+                    "let*" | "cond" | "and" | "or" => {
+                        let args: Vec<Sexp> = items.iter().skip(1).cloned().collect();
+                        if let Some(expanded) =
+                            crate::macros::try_expand_by_name(head, &args, env, engine)?
+                        {
+                            return pre_expand_stage0_sexp(expanded, env, engine);
+                        }
+                    }
+                    "defun" | "%defun" if items.len() >= 4 => {
+                        let mut out = im::Vector::new();
+                        out.push_back(items[0].clone());
+                        out.push_back(items[1].clone());
+                        out.push_back(items[2].clone());
+                        for item in items.iter().skip(3) {
+                            out.push_back(pre_expand_stage0_sexp(item.clone(), env, engine)?);
+                        }
+                        return Ok(Sexp::List(out, span));
+                    }
+                    "fn" if items.len() >= 3 => {
+                        let mut out = im::Vector::new();
+                        out.push_back(items[0].clone());
+                        out.push_back(items[1].clone());
+                        for item in items.iter().skip(2) {
+                            out.push_back(pre_expand_stage0_sexp(item.clone(), env, engine)?);
+                        }
+                        return Ok(Sexp::List(out, span));
+                    }
+                    "let" | "loop" if items.len() >= 3 => {
+                        let mut out = im::Vector::new();
+                        out.push_back(items[0].clone());
+                        let bindings = match &items[1] {
+                            Sexp::List(pairs, bspan) => {
+                                let mut new_pairs = im::Vector::new();
+                                for pair in pairs {
+                                    match pair {
+                                        Sexp::List(p, pspan) if p.len() == 2 => {
+                                            let mut np = im::Vector::new();
+                                            np.push_back(p[0].clone());
+                                            np.push_back(pre_expand_stage0_sexp(
+                                                p[1].clone(),
+                                                env,
+                                                engine,
+                                            )?);
+                                            new_pairs.push_back(Sexp::List(np, *pspan));
+                                        }
+                                        other => new_pairs.push_back(other.clone()),
+                                    }
+                                }
+                                Sexp::List(new_pairs, *bspan)
+                            }
+                            other => other.clone(),
+                        };
+                        out.push_back(bindings);
+                        for item in items.iter().skip(2) {
+                            out.push_back(pre_expand_stage0_sexp(item.clone(), env, engine)?);
+                        }
+                        return Ok(Sexp::List(out, span));
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = im::Vector::new();
+            for item in items {
+                out.push_back(pre_expand_stage0_sexp(item, env, engine)?);
+            }
+            Ok(Sexp::List(out, span))
+        }
+        Sexp::Vector(items, span) => {
+            let mut out = im::Vector::new();
+            for item in items {
+                out.push_back(pre_expand_stage0_sexp(item, env, engine)?);
+            }
+            Ok(Sexp::Vector(out, span))
+        }
+        Sexp::Map(pairs, span) => {
+            let mut out = im::HashMap::new();
+            for (k, v) in pairs {
+                out.insert(
+                    pre_expand_stage0_sexp(k, env, engine)?,
+                    pre_expand_stage0_sexp(v, env, engine)?,
+                );
+            }
+            Ok(Sexp::Map(out, span))
+        }
+        other => Ok(other),
+    }
+}
+
 /// Always bootstrap the Stage-0 AST-interpreted compiler from source.
 /// Used by [`self_build`] so the self-hosting fixed-point proof always starts
 /// from Stage-0 source even when `compiler.zbw1.b64` is embedded.
@@ -616,7 +754,8 @@ pub fn bootstrap_compiler_stage0(ctx: &EvalContext) -> Result<(), EvalError> {
                     names.push(name.clone());
                 }
             }
-            crate::eval::eval_in_env(&form, ctx, &ctx.compiler_env)?;
+            let expanded = pre_expand_stage0_sexp(form, &ctx.compiler_env, ctx)?;
+            crate::eval::eval_in_env(&expanded, ctx, &ctx.compiler_env)?;
         }
     }
     *ctx.installed_bundle_names.borrow_mut() = names;
@@ -813,6 +952,9 @@ fn run_forms(
     carry_source: bool,
     allow_module: bool,
 ) -> Result<Value, EvalError> {
+    let _layer_reg = engine
+        .layer_registry()
+        .map(crate::zos::layer::ScopedLayerRegistry::enter);
     let zio_compile = frontend_fn(engine, "zio--compile")?;
     // ADR-098: classify the unit BEFORE anything compiles or runs. The scan
     // refuses a second or misplaced module header, a declaration inside a
@@ -1004,13 +1146,10 @@ fn compile_and_run_unit(
 /// compilation keep their precise position, and a form without a span
 /// keeps the original (nothing better is available).
 fn refront_expansion_span(error: EvalError, form: &Value, engine: &dyn EvalEngine) -> EvalError {
-    let Some(span) = error.span_context().span else {
-        return error;
-    };
-    let Some(current) = super::types::active_compilation_source_id(engine.source_map()) else {
-        return error;
-    };
-    if span.source_id == current {
+    let current = super::types::active_compilation_source_id(engine.source_map());
+    if let (Some(span), Some(current)) = (error.span_context().span, current)
+        && span.source_id == current
+    {
         return error;
     }
     let form_span = crate::syntax::SyntaxNode::from_value(form).and_then(|node| node.span);
@@ -1071,6 +1210,8 @@ pub fn resume_source(
 /// `install_compiled_compiler` — and the resulting syntax nodes go to
 /// `zio--compile` untouched. No Rust parser ever sees the target text.
 pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
+    let _layer_reg =
+        crate::zos::layer::ScopedLayerRegistry::enter(std::rc::Rc::clone(&ctx.layer_registry));
     let source_id = ctx
         .source_map()
         .register(name.to_string(), source.to_string());
@@ -1132,6 +1273,9 @@ fn run_artifact_on_engine(
     artifact: &ModuleArtifact,
     env: &Gc<crate::env::Env>,
 ) -> Result<Value, EvalError> {
+    let _layer_reg = engine
+        .layer_registry()
+        .map(crate::zos::layer::ScopedLayerRegistry::enter);
     let module = Arc::new(artifact.clone());
     let entry = artifact.entry;
     let record = artifact

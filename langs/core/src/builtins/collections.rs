@@ -473,7 +473,6 @@ end 小于 start 时得到空集合。只接受列表与向量。
     category: "collections",
 };
 
-
 // ── Conj / Into / Unique ───────────────────────────────────────────
 
 /// The elements of a collection as a vector, whatever kind it is.
@@ -512,7 +511,9 @@ fn map_entries(map: &HashMap<Value, Value>) -> Vector<Value> {
 fn pair_of(value: &Value) -> Option<(Value, Value)> {
     match value {
         Value::Vector(items) if items.len() == 2 => Some((items[0].clone(), items[1].clone())),
-        Value::List(lp) if lp.tail.is_none() && lp.items.len() == 2 => Some((lp.items[0].clone(), lp.items[1].clone())),
+        Value::List(lp) if lp.tail.is_none() && lp.items.len() == 2 => {
+            Some((lp.items[0].clone(), lp.items[1].clone()))
+        }
         _ => None,
     }
 }
@@ -792,7 +793,8 @@ pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::List(lp) => lp.items
+        Value::List(lp) => lp
+            .items
             .front()
             .cloned()
             .ok_or_else(|| EvalError::type_error("non-empty list", "nil")),
@@ -975,7 +977,7 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
             // argument (ADR-053): (apply f '(1 2 . 3)) calls f with 1, 2
             // and 3.
             Value::List(lp) => {
-            let (v, tail) = (&lp.items, &lp.tail);
+                let (v, tail) = (&lp.items, &lp.tail);
                 arg_list.extend(v.iter().cloned());
                 if let Some(t) = tail {
                     arg_list.push(t.clone());
@@ -1501,7 +1503,9 @@ pub fn put_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         Value::Map(m) => m.clone(),
         other => return Err(EvalError::type_error("map", other.value_type())),
     };
-    Ok(Value::Map(std::sync::Arc::new(m.update(args[1].clone(), args[2].clone()))))
+    Ok(Value::Map(std::sync::Arc::new(
+        m.update(args[1].clone(), args[2].clone()),
+    )))
 }
 
 /// (keys map) → vector of keys. Iteration order is not defined.

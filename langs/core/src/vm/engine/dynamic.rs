@@ -261,7 +261,8 @@ pub(super) fn exec_dynamic<'a>(
             };
             open_effect_prompt(state, clauses, Vec::new());
         }
-        Instruction::EffectHandlerWithStates(boxed) => { let (n, s) = &**boxed;
+        Instruction::EffectHandlerWithStates(boxed) => {
+            let (n, s) = &**boxed;
             // ADR-088 §1.1: the ATOMIC stateful install — ONE dispatch
             // pops the `states` already-evaluated init values (each ran
             // as an ordinary zero-arg call before this instruction) and
@@ -1029,7 +1030,8 @@ pub(super) fn exec_dynamic<'a>(
                 }
             }
         }
-        Instruction::ExtractResume(boxed) => { let (cont_local, states) = &**boxed;
+        Instruction::ExtractResume(boxed) => {
+            let (cont_local, states) = &**boxed;
             // ADR-088 §1.1: the VALUE-POSITION reference of the
             // clause-local `resume` fn slot (`#'resume`). Loads the raw
             // `%effect-k` continuation and mints the extracted handle: a
@@ -1338,7 +1340,11 @@ pub(super) fn resolve_state_slot<T>(
         }
     };
     let (identity, slot, origin) = match &*shared.borrow() {
-        BindingCell::State { identity, slot, origin } => (*identity, *slot, origin.clone()),
+        BindingCell::State {
+            identity,
+            slot,
+            origin,
+        } => (*identity, *slot, origin.clone()),
         _ => {
             return Err(EvalError::custom(
                 "state slot local must hold a state descriptor",
@@ -1455,4 +1461,3 @@ pub(super) fn layer_ids(value: &Value, form: &str) -> Result<Vec<u32>, EvalError
         .map(crate::zos::layer::LayerObject::layer_id)
         .collect()
 }
-

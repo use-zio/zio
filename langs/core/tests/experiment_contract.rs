@@ -24,10 +24,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use zio_core::experiment::{ExperimentBudgets, ExperimentConfig, ExperimentSession};
-use zio_zioge::container_from_graph;
 use zio_core::image::{ImageLimits, encode_graph};
 use zio_core::value::Value;
 use zio_core::{Capability, CapabilitySet};
+use zio_zioge::container_from_graph;
 
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -219,12 +219,12 @@ fn macro_redefinition_takes_effect() {
     let session = ExperimentSession::create(config("(def base 21)")).expect("create");
     let first = value_of(&session.run(
         "define+expand",
-        "(defmacro twice [x] (list '+ x x)) (twice base)",
+        "(defmacro twice (x) (list '+ x x)) (twice base)",
     ));
     assert_eq!(first, "42", "第一个宏定义生效");
 
     // 重定义后新的展开生效（同一会话、持久环境）。
-    session.run("redefine", "(defmacro twice [x] (list '* x x))");
+    session.run("redefine", "(defmacro twice (x) (list '* x x))");
     let expanded = value_of(&session.run("expand-2", "(macroexpand '(twice base))"));
     assert!(
         expanded.contains('*'),

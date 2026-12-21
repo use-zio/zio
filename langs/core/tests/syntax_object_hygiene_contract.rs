@@ -66,7 +66,7 @@ fn vector(items: &[i64]) -> Value {
 }
 
 const TWICE_HYG: &str = "(defsyntax twice-hyg () ((_ e) (let ((tmp e)) (+ tmp tmp))))";
-const TWICE_FIXED: &str = "(defmacro twice-fixed [expr] `(let ((tmp ,expr)) (+ tmp tmp)))";
+const TWICE_FIXED: &str = "(defmacro twice-fixed (expr) `(let ((tmp ,expr)) (+ tmp tmp)))";
 
 // ── 1. the capture counterexample, per face ────────────────────────
 
@@ -114,7 +114,7 @@ fn defmacro_control_group_keeps_the_frozen_shadowing_contract() {
                  (def tmp 100)\n\
                  (def first-check [(twice-fixed (+ 1 2)) tmp])\n\
                  (def outer-seed 10)\n\
-                 (defmacro reads-outer [e] `(let ((t ,e)) (+ t outer-seed)))\n\
+                 (defmacro reads-outer (e) `(let ((t ,e)) (+ t outer-seed)))\n\
                  [first-check (reads-outer 5)]"
             ),
         );
@@ -163,7 +163,7 @@ fn gensym_escape_keeps_its_semantics_under_hygienic_macros() {
         let value = run(
             face,
             "(defsyntax bind-once () ((_ name expr body) (let ((name expr)) body)))\n\
-             (defmacro gs-bind [expr body] (let ((g (gensym \"q\"))) (list 'bind-once g expr body)))\n\
+             (defmacro gs-bind (expr body) (let ((g (gensym \"q\"))) (list 'bind-once g expr body)))\n\
              (def q 7)\n\
              (def calls 0)\n\
              [(gs-bind (* q 2) 99) (gs-bind (+ q 1) 33) q calls]",
@@ -190,10 +190,10 @@ fn hygienic_and_legacy_macros_interoperate() {
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(
             face,
-            "(defmacro legacy-double [x] `(* 2 ,x))\n\
+            "(defmacro legacy-double (x) `(* 2 ,x))\n\
              (defsyntax uses-legacy () ((_ a) (legacy-double a)))\n\
              (defsyntax hyg-add () ((_ a b) (let ((s a)) (+ s b))))\n\
-             (defmacro wraps-hyg [x] `(hyg-add ,x 1))\n\
+             (defmacro wraps-hyg (x) `(hyg-add ,x 1))\n\
              (def s 1000)\n\
              [(uses-legacy 21) (wraps-hyg 41) (uses-legacy (wraps-hyg 10)) s]",
         );
@@ -321,7 +321,10 @@ fn defsyntax_free_references_resolve_at_the_call_site() {
         );
         assert_eq!(
             value,
-            Value::from_spine(Arc::new(im::vector![Value::Integer(42), Value::Integer(21)])),
+            Value::from_spine(Arc::new(im::vector![
+                Value::Integer(42),
+                Value::Integer(21)
+            ])),
             "{}: free references resolve at the call site",
             face.name()
         );
@@ -349,13 +352,13 @@ fn defsyntax_is_a_reserved_head_and_reports_its_shape() {
             face,
             &fresh_ctx(),
             "hygiene.zio",
-            "(defmacro defsyntax [x] x)\n(defsyntax 1)",
+            "(defmacro defsyntax (x) x)\n(defsyntax 1)",
         );
         let sibling = run_on(
             face,
             &fresh_ctx(),
             "hygiene.zio",
-            "(defmacro defmacro [x] x)\n(defmacro 1)",
+            "(defmacro defmacro (x) x)\n(defmacro 1)",
         );
         assert_eq!(
             shadowed.is_ok(),

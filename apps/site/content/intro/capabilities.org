@@ -24,15 +24,11 @@ Zio 把"程序能做什么"分成两层：*纯语言语义*（任何宿主里行
 
 授权后可用的 =host/*= 面（经 =rs/*= 别名同名可用）：HTTP 客户端与服务端、子进程与协议管道、原子文件写、目录操作、环境变量、张量后端。
 
-#+ZIO_TEST: stdout libs
+#+ZIO_TEST: skip host plugins/procs 位于 toolchain/plugins/（宿主工具链根，非 libs/）
 #+BEGIN_SRC zio
 (require [plugins/procs :refer [plugin-manifest]])
 (println (get (plugin-manifest) :capabilities))
 #+END_SRC
-#+RESULTS:
-#+BEGIN_EXAMPLE
-[:process-spawn]
-#+END_EXAMPLE
 
 * 与普通语言的区别
 

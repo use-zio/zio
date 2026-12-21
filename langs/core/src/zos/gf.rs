@@ -554,7 +554,8 @@ impl GenericFunction {
             .iter()
             .filter_map(|(source, _)| match source {
                 Source::Layer(id) => Some(Value::String(
-                    (crate::zos::layer::layer_name(*id).unwrap_or_else(|| format!("layer#{id}"))).into(),
+                    (crate::zos::layer::layer_name(*id).unwrap_or_else(|| format!("layer#{id}")))
+                        .into(),
                 )),
                 Source::Base => None,
             })
@@ -574,7 +575,10 @@ impl GenericFunction {
                 .into_iter()
                 .map(|(source, specializers)| {
                     let mut entry = im::HashMap::new();
-                    entry.insert(Value::Keyword("source".into()), Value::String((source).into()));
+                    entry.insert(
+                        Value::Keyword("source".into()),
+                        Value::String((source).into()),
+                    );
                     entry.insert(
                         Value::Keyword("specializers".into()),
                         Value::Vector(std::sync::Arc::new(

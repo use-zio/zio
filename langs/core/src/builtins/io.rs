@@ -277,7 +277,10 @@ pub fn read_stdin_bytes(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
             "read-stdin-bytes: n must be between 0 and {MAX_STDIN_FRAME}"
         )));
     }
-    engine.io().read_stdin_bytes(n as usize).map(|s| Value::String(s.into()))
+    engine
+        .io()
+        .read_stdin_bytes(n as usize)
+        .map(|s| Value::String(s.into()))
 }
 
 /// (pprint value) → nil — pretty-print a value with indentation.
@@ -631,8 +634,14 @@ mod quote_tests {
     #[test]
     fn quote_json_string_matches_rfc8259() {
         assert_eq!(quote_json_string("hello"), "\"hello\"");
-        assert_eq!(quote_json_string("a\"b\\c\nd\te\rf"), "\"a\\\"b\\\\c\\nd\\te\\rf\"");
-        assert_eq!(quote_json_string("\u{0000}\u{0008}\u{000c}\u{001f}"), "\"\\u0000\\b\\f\\u001f\"");
+        assert_eq!(
+            quote_json_string("a\"b\\c\nd\te\rf"),
+            "\"a\\\"b\\\\c\\nd\\te\\rf\""
+        );
+        assert_eq!(
+            quote_json_string("\u{0000}\u{0008}\u{000c}\u{001f}"),
+            "\"\\u0000\\b\\f\\u001f\""
+        );
         assert_eq!(quote_json_string("中文🚀"), "\"中文🚀\"");
     }
 }

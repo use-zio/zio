@@ -10,7 +10,7 @@
   授权库根是 =libs/=，模块名是根内相对路径 =plugins/<name>=，require
   写 =(require :plugins.<name>)= 或 v1 的 =(require [plugins/<name> …])=；
   =libs/= 是根，不是名字的第一段。模块身份由授权根与根内路径决定
-  （锁定包再并入包名/主版本/sha256，[[adrs.org][ADR-087]] D5.3），不由
+  （锁定包再并入包名/主版本/sha256，[[adrs.org][ADR-002]] D5.3），不由
   命名样式折叠：=:plugins.procs= 与 =plugins/procs= 是同一模块的两种
   拼法，=libs.plugins.procs= 只在授予根含 =libs/= 时解析、且是另一个
   模块身份，不是别名。装载即获得符号面；效果永远由 launcher 已授予的

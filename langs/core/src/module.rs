@@ -302,8 +302,8 @@ pub fn read_source_file(path: &PathBuf) -> Result<String, EvalError> {
 /// `:zio.math` or `zio.math` → ["zio", "math"]
 pub fn parse_module_name(value: &Value) -> Result<Vec<String>, EvalError> {
     let s = match value {
-        Value::Keyword(s) => s.clone(),
-        Value::Symbol(s) => s.clone(),
+        Value::Keyword(s) => *s,
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error(
                 "module name (keyword or symbol)",
@@ -1216,11 +1216,15 @@ impl ModuleHeader {
         let Some(shape) = self.shape.clone() else {
             return Ok(());
         };
-        if shape != "cl" {
-            return Err(EvalError::custom(format!(
-                "module header (shape {shape}) is not enabled; only cl is supported (ADR-087 open item)"
-            )));
-        }
+        let shape_path = match shape.as_str() {
+            "cl" => "zio/shape/cl",
+            "scheme" => "zio/shape/scheme",
+            _ => {
+                return Err(EvalError::custom(format!(
+                    "module header (shape {shape}) is not enabled; only cl and scheme are supported"
+                )));
+            }
+        };
         let mut exclude: Vec<String> = Vec::new();
         for spec in &self.requires {
             if let Some(crate::module::ReferSpec::Names(names)) = &spec.refer {
@@ -1232,7 +1236,7 @@ impl ModuleHeader {
             exclude.extend(reexport.names.iter().cloned());
         }
         self.requires.push(RequireSpec {
-            path: "zio/shape/cl".into(),
+            path: shape_path.into(),
             alias: None,
             refer: Some(crate::module::ReferSpec::All),
             exclude,

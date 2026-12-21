@@ -5,7 +5,11 @@ use super::*;
 /// Recognize only the registered core native primitive, not an arbitrary
 /// host NativeFunction that happens to reuse its display name. This keeps
 /// the frame-native call path and ADR-079 host-callback boundary aligned.
-pub(super) fn is_core_native_primitive(nf: &crate::value::NativeFn, name: &str, category: &str) -> bool {
+pub(super) fn is_core_native_primitive(
+    nf: &crate::value::NativeFn,
+    name: &str,
+    category: &str,
+) -> bool {
     nf.name() == name
         && nf
             .metadata()
@@ -244,7 +248,9 @@ pub(super) fn dispatch_call_primitive<'a>(
                         return Err(err);
                     }
                     if !target.state_locals.is_empty() {
-                        if let Err(err) = consume_staged_state_locals(state, target, &mut next_locals) {
+                        if let Err(err) =
+                            consume_staged_state_locals(state, target, &mut next_locals)
+                        {
                             state.stack[start] = Value::Function(func_gc);
                             return Err(err);
                         }
@@ -262,10 +268,18 @@ pub(super) fn dispatch_call_primitive<'a>(
                 };
                 let same_env = crate::gc::ptr_eq(&state.env, &func_gc.env);
                 return Ok(Outcome::Call {
-                    module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
+                    module: if same_module {
+                        None
+                    } else {
+                        Some(Arc::clone(&closure.module))
+                    },
                     fn_index: closure.fn_index,
                     locals: next_locals,
-                    env: if same_env { None } else { Some(func_gc.env.clone()) },
+                    env: if same_env {
+                        None
+                    } else {
+                        Some(func_gc.env.clone())
+                    },
                     source_id: next_source,
                     depth: depth_guard,
                     decline_token: None,
@@ -297,7 +311,7 @@ pub(super) fn dispatch_call_primitive<'a>(
             let last = raw.pop().expect("len checked above");
             match last {
                 Value::List(lp) => {
-            let (items, spine_tail) = (&lp.items, &lp.tail);
+                    let (items, spine_tail) = (&lp.items, &lp.tail);
                     raw.extend(items.iter().cloned());
                     if let Some(t) = spine_tail {
                         raw.push((*t).clone());
@@ -566,7 +580,11 @@ pub(super) fn dispatch_value<'a>(
             }
             let same_env = crate::gc::ptr_eq(&state.env, &callee_env);
             return Ok(Outcome::Call {
-                module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
+                module: if same_module {
+                    None
+                } else {
+                    Some(Arc::clone(&closure.module))
+                },
                 fn_index: closure.fn_index,
                 locals: next_locals,
                 env: if same_env { None } else { Some(callee_env) },
@@ -802,10 +820,14 @@ pub(super) fn exec_call<'a>(
                         }
                         NativeKind::SlotValue => {
                             crate::mvalues::clear();
-                            let result = match crate::builtins::zos_access::try_fast_slot_value(&state.stack[start..]) {
+                            let result = match crate::builtins::zos_access::try_fast_slot_value(
+                                &state.stack[start..],
+                            ) {
                                 Some(res) => res?,
                                 None => {
-                                    let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
+                                    let _barrier = crate::barrier::enter(
+                                        crate::barrier::Boundary::HostCallback,
+                                    );
                                     nf.call(&state.stack[start..], engine)?
                                 }
                             };
@@ -871,107 +893,112 @@ pub(super) fn exec_call<'a>(
                             let _barrier =
                                 crate::barrier::enter(crate::barrier::Boundary::HostCallback);
                             let result = match nf.call(&state.stack[start..], engine) {
-                        Ok(result) => result,
-                        Err(EvalError::ContinuationTransfer {
-                            mut continuation,
-                            value,
-                            pending: None,
-                            span,
-                        }) if continuation.delimited => {
-                            // ADR-088 §4.1: stamp the resume call point's
-                            // current evidence root (see
-                            // dispatch_call_invoke).
-                            Rc::make_mut(&mut continuation).resume_dyn_base =
-                                Some(state.dyn_frames.frames.borrow().clone());
-                            if tail
-                                && tail_resume_has_local_handler(state)
-                                && tail_elision_sound(state, &continuation)
-                            {
-                                return Err(EvalError::ContinuationTransfer {
-                                    continuation,
+                                Ok(result) => result,
+                                Err(EvalError::ContinuationTransfer {
+                                    mut continuation,
                                     value,
                                     pending: None,
                                     span,
-                                });
-                            }
-                            // ADR-043 S1: retain the native callback's
-                            // caller target when the handler body is in a
-                            // different run_loop, even for syntactic tail
-                            // position; only an in-frame tail resume elides.
-                            state.stack.truncate(start - 1);
-                            let pending = continuation_pending_target(state);
-                            return Err(EvalError::ContinuationTransfer {
-                                continuation,
-                                value,
-                                pending: Some(Rc::new(pending)),
-                                span,
-                            });
-                        }
-                        Err(EvalError::FuturePark { future, .. }) => {
-                            // ADR-067: a `deref` park request — the
-                            // calling fiber waits for the future's
-                            // delivery. The park slice is captured HERE,
-                            // at the native call site, with the ADR-079
-                            // park shape: the fiber's own frame chain,
-                            // the own dynamic frames drained to
-                            // `dyn_base`, values `None`, freeze (no
-                            // hooks, no collection). The captured call
-                            // site stays intact: the resume re-executes
-                            // the native, which re-reads the future's
-                            // state (delivered / failed / cancelled).
-                            return Err(capture_future_park(state, *future));
-                        }
-                        Err(EvalError::PerformRequest(request)) => {
-                            // S2/ADR-091 §3.1: a native raised IN-FRAME (a
-                            // compiled `[:call]` of a native — the root IO
-                            // consult's re-perform thunk, or the
-                            // signal/error instance entries) hands the
-                            // request to the nearest VM call site: the same
-                            // dispatch the call/apply route runs, with
-                            // the live frame so the fresh prompt above the
-                            // call site is reachable. The slice resumes
-                            // after this call site (no [:deliver-pending]
-                            // site follows it), like the call route.
-                            //
-                            // The re-perform is a LANGUAGE control face, not
-                            // host work (ADR-079: perform dispatches before
-                            // the barrier, same rule as #'perform): exit the
-                            // callback domain BEFORE the dispatch, or the
-                            // slice captured for the clause's resume would
-                            // carry the gate-1 :host-callback mark and every
-                            // later resume is refused (gate 2).
-                            drop(_barrier);
-                            return dispatch_perform(
-                                state,
-                                engine,
-                                *request,
-                                0,
-                                RequestFace::NativeCall {
-                                    stack_base: start - 1,
-                                    tail,
-                                },
-                            );
-                        }
-                        Err(EvalError::ResumeWithRequest {
-                            continuation,
-                            delivery,
-                            ..
-                        }) => {
-                            // ADR-088 §3: resume-with is a LANGUAGE
-                            // control face, not host work — exit the
-                            // callback domain before the dispatch (same
-                            // rule as the re-perform above), so the
-                            // slice's later resumes are not gate-1
-                            // marked :host-callback.
-                            drop(_barrier);
-                            // Capture the pending at the POST-CALL stack
-                            // shape (callee + args drained), like the
-                            // ContinuationTransfer arm below.
-                            state.stack.truncate(start - 1);
-                            return dispatch_resume_with(state, engine, *continuation, *delivery);
-                        }
-                        Err(error) => return Err(error),
-                    };
+                                }) if continuation.delimited => {
+                                    // ADR-088 §4.1: stamp the resume call point's
+                                    // current evidence root (see
+                                    // dispatch_call_invoke).
+                                    Rc::make_mut(&mut continuation).resume_dyn_base =
+                                        Some(state.dyn_frames.frames.borrow().clone());
+                                    if tail
+                                        && tail_resume_has_local_handler(state)
+                                        && tail_elision_sound(state, &continuation)
+                                    {
+                                        return Err(EvalError::ContinuationTransfer {
+                                            continuation,
+                                            value,
+                                            pending: None,
+                                            span,
+                                        });
+                                    }
+                                    // ADR-043 S1: retain the native callback's
+                                    // caller target when the handler body is in a
+                                    // different run_loop, even for syntactic tail
+                                    // position; only an in-frame tail resume elides.
+                                    state.stack.truncate(start - 1);
+                                    let pending = continuation_pending_target(state);
+                                    return Err(EvalError::ContinuationTransfer {
+                                        continuation,
+                                        value,
+                                        pending: Some(Rc::new(pending)),
+                                        span,
+                                    });
+                                }
+                                Err(EvalError::FuturePark { future, .. }) => {
+                                    // ADR-067: a `deref` park request — the
+                                    // calling fiber waits for the future's
+                                    // delivery. The park slice is captured HERE,
+                                    // at the native call site, with the ADR-079
+                                    // park shape: the fiber's own frame chain,
+                                    // the own dynamic frames drained to
+                                    // `dyn_base`, values `None`, freeze (no
+                                    // hooks, no collection). The captured call
+                                    // site stays intact: the resume re-executes
+                                    // the native, which re-reads the future's
+                                    // state (delivered / failed / cancelled).
+                                    return Err(capture_future_park(state, *future));
+                                }
+                                Err(EvalError::PerformRequest(request)) => {
+                                    // S2/ADR-091 §3.1: a native raised IN-FRAME (a
+                                    // compiled `[:call]` of a native — the root IO
+                                    // consult's re-perform thunk, or the
+                                    // signal/error instance entries) hands the
+                                    // request to the nearest VM call site: the same
+                                    // dispatch the call/apply route runs, with
+                                    // the live frame so the fresh prompt above the
+                                    // call site is reachable. The slice resumes
+                                    // after this call site (no [:deliver-pending]
+                                    // site follows it), like the call route.
+                                    //
+                                    // The re-perform is a LANGUAGE control face, not
+                                    // host work (ADR-079: perform dispatches before
+                                    // the barrier, same rule as #'perform): exit the
+                                    // callback domain BEFORE the dispatch, or the
+                                    // slice captured for the clause's resume would
+                                    // carry the gate-1 :host-callback mark and every
+                                    // later resume is refused (gate 2).
+                                    drop(_barrier);
+                                    return dispatch_perform(
+                                        state,
+                                        engine,
+                                        *request,
+                                        0,
+                                        RequestFace::NativeCall {
+                                            stack_base: start - 1,
+                                            tail,
+                                        },
+                                    );
+                                }
+                                Err(EvalError::ResumeWithRequest {
+                                    continuation,
+                                    delivery,
+                                    ..
+                                }) => {
+                                    // ADR-088 §3: resume-with is a LANGUAGE
+                                    // control face, not host work — exit the
+                                    // callback domain before the dispatch (same
+                                    // rule as the re-perform above), so the
+                                    // slice's later resumes are not gate-1
+                                    // marked :host-callback.
+                                    drop(_barrier);
+                                    // Capture the pending at the POST-CALL stack
+                                    // shape (callee + args drained), like the
+                                    // ContinuationTransfer arm below.
+                                    state.stack.truncate(start - 1);
+                                    return dispatch_resume_with(
+                                        state,
+                                        engine,
+                                        *continuation,
+                                        *delivery,
+                                    );
+                                }
+                                Err(error) => return Err(error),
+                            };
                             state.stack.truncate(start - 1);
                             if tail {
                                 return Ok(Outcome::Return(result));
@@ -1028,9 +1055,7 @@ pub(super) fn exec_call<'a>(
                         if let (Value::Function(cb), Value::Vector(vec)) =
                             (&state.stack[start], &state.stack[start + 1])
                         {
-                            if let Some(mapped) =
-                                crate::vm::jit::try_run_map_vec(cb, vec, engine)
-                            {
+                            if let Some(mapped) = crate::vm::jit::try_run_map_vec(cb, vec, engine) {
                                 let result = if target.name.as_deref() == Some("mapv") {
                                     Value::Vector(Arc::new(mapped))
                                 } else if mapped.is_empty() {
@@ -1069,9 +1094,9 @@ pub(super) fn exec_call<'a>(
                             &state.stack[start + 2],
                         ) {
                             (cb_val, Value::Integer(init), Value::Vector(vec)) => {
-                                if let Some(acc) =
-                                    crate::vm::jit::try_run_reduce_vec_i64(cb_val, *init, vec, engine)
-                                {
+                                if let Some(acc) = crate::vm::jit::try_run_reduce_vec_i64(
+                                    cb_val, *init, vec, engine,
+                                ) {
                                     let result = Value::Integer(acc);
                                     state.stack.truncate(start - 1);
                                     if tail {
@@ -1082,9 +1107,9 @@ pub(super) fn exec_call<'a>(
                                 }
                             }
                             (cb_val, Value::Float(init), Value::Vector(vec)) => {
-                                if let Some(acc) =
-                                    crate::vm::jit::try_run_reduce_vec_f64(cb_val, *init, vec, engine)
-                                {
+                                if let Some(acc) = crate::vm::jit::try_run_reduce_vec_f64(
+                                    cb_val, *init, vec, engine,
+                                ) {
                                     let result = Value::Float(acc);
                                     state.stack.truncate(start - 1);
                                     if tail {
@@ -1218,7 +1243,9 @@ pub(super) fn exec_call<'a>(
                         return Err(err);
                     }
                     if !target.state_locals.is_empty() {
-                        if let Err(err) = consume_staged_state_locals(state, target, &mut next_locals) {
+                        if let Err(err) =
+                            consume_staged_state_locals(state, target, &mut next_locals)
+                        {
                             state.stack[start - 1] = Value::Function(func_gc);
                             return Err(err);
                         }
@@ -1236,10 +1263,18 @@ pub(super) fn exec_call<'a>(
                 };
                 let same_env = crate::gc::ptr_eq(&state.env, &func_gc.env);
                 return Ok(Outcome::Call {
-                    module: if same_module { None } else { Some(Arc::clone(&closure.module)) },
+                    module: if same_module {
+                        None
+                    } else {
+                        Some(Arc::clone(&closure.module))
+                    },
                     fn_index: closure.fn_index,
                     locals: next_locals,
-                    env: if same_env { None } else { Some(func_gc.env.clone()) },
+                    env: if same_env {
+                        None
+                    } else {
+                        Some(func_gc.env.clone())
+                    },
                     source_id: next_source,
                     depth: depth_guard,
                     decline_token: None,
@@ -1457,4 +1492,3 @@ pub(super) fn exec_call<'a>(
     }
     Ok(Outcome::Continue)
 }
-

@@ -17,7 +17,7 @@
 | 整数商 =(quot a b)= | *已落地待验* | 工作树已实现（numeric.rs：trunc 商、精确半值走有理数、浮点按截断、零除类型化 =division_by_zero=）；独立项，统一实跑核销 |
 | =json-stringify= 有理数表示 | *待证* | 工作树 json.rs 已见 =$rational= 标签形（编码与无损读回），但落地未最终确认；以 builtins/json.rs 代码与实跑核销为准，不与 =quot= 同列 |
 | 三相等谓词（=eq?=／~=~／~==~） | *当前基线*（fresh probe） | =eq?= 身份、~=~ 结构值相等（与 Hash 同源，精确/浮点分侧）、~==~ 跨型数值等价（非数值类型化拒绝）；旧拼写 =eqv?=／=eql=／=equal?=／=equalp= 仍注册、待 =(shape cl)= 移出（0.7.x 历史行为保留）；与整体测试门证据分开记，统一实跑核销整体 |
-| 命名空间关键字 =::foo= / =::alias/foo= 与外语说明符 =#js"..."= | *部分落地* | 命名空间关键字已实测可用（AST/VM 两面 contract + fresh CLI）：module 内 =::ready= 读作 canonical slash 路径 =:app/http/server/ready=，=::alias/foo= 按本文件 =require= 别名展开为 loader 校验的 canonical 路径，quoted 容器（quote/向量/映射字面量）内同样展开，顶层脚本裸 =::ready= 类型化拒绝；外语说明符 Reader 读法已实现：读作 =(%foreign-module <tag> <name>)=（ADR-087 D6 reader 切片，隔离 worktree reader_dispatch 26/26）；声明式消费随 M1 Phase 3–4 收口 |
+| 命名空间关键字 =::foo= / =::alias/foo= 与外语说明符 =#js"..."= | *部分落地* | 命名空间关键字已实测可用（AST/VM 两面 contract + fresh CLI）：module 内 =::ready= 读作 canonical slash 路径 =:app/http/server/ready=，=::alias/foo= 按本文件 =require= 别名展开为 loader 校验的 canonical 路径，quoted 容器（quote/向量/映射字面量）内同样展开，顶层脚本裸 =::ready= 类型化拒绝；外语说明符 Reader 读法已实现：读作 =(%foreign-module <tag> <name>)=（ADR-002 D6 reader 切片，隔离 worktree reader_dispatch 26/26）；声明式消费随 M1 Phase 3–4 收口 |
 
 * 1.1 词法与 Reader 规则
 
@@ -29,7 +29,7 @@ Zio 是一门同像性（homoiconic）Lisp：源码先由 Reader 解析为 S-exp
 - *=#= 不是原子边界*：出现在非首位时属于符号自身（例如 =foo#bar= 是单个合法符号）。
 - *单行注释*：以 =;= 开始直到行尾。
 - *嵌套块注释*：=#| ... |#= 支持任意深度对等嵌套，词法地位等同空白。
-- *文档注释归附（ADR-080）*：紧邻顶层定义上方的连续 =;;= 注释块（中间无空行、无 =;; ──= 分隔线）归附为该符号的文档字符串，可在运行期用 =(help 'name)= 或 =(documentation 'name)= 查阅；单 =;=、块注释与行尾注释不归附。*边界*：文件最开头的注释块属于模块文档，首个顶层定义因此没有函数文档；先有任一顶层形式，其后定义前的 =;;= 块即归附（见下例）。
+- *文档注释归附（ADR-023）*：紧邻顶层定义上方的连续 =;;= 注释块（中间无空行、无 =;; ──= 分隔线）归附为该符号的文档字符串，可在运行期用 =(help 'name)= 或 =(documentation 'name)= 查阅；单 =;=、块注释与行尾注释不归附。*边界*：文件最开头的注释块属于模块文档，首个顶层定义因此没有函数文档；先有任一顶层形式，其后定义前的 =;;= 块即归附（见下例）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -128,7 +128,7 @@ Error: type error: expected non-empty list, got nil
 
 ** 1.2.2 相等谓词：三个原语与旧拼写
 
-相等面已按 ADR-087 决定 3 收敛为三个正交原语；探索期的重叠拼写仍注册在核心，待 =(shape cl)= 切片移出：
+相等面已按 ADR-002 决定 3 收敛为三个正交原语；探索期的重叠拼写仍注册在核心，待 =(shape cl)= 切片移出：
 
 | 谓词 | 语义 | 示例 |
 |---|---|---|
@@ -192,10 +192,10 @@ Integer (i64)  ⊂  BigInt (任意精度整数)  ⊂  Rational (精确有理数)
 Error: type error: expected exact integer; bigint arithmetic does not mix with floats, got float
 #+END_SRC
 
-** 1.3.3 整数商与 JSON 有理数（ADR-087 决定 3）
+** 1.3.3 整数商与 JSON 有理数（ADR-002 决定 3）
 
 - =(quot a b)=：截断整数商（向零截断，与 =rem= 配对满足 =(+ (* (quot a b) b) (rem a b)) = a=）。
-- =json-stringify= 对 =Rational= 按 ADR-087 决定 3 编码为标签对象并可精确读回（equality_v1_contract.rs）；=json-parse :key-fn= 尚未落地。
+- =json-stringify= 对 =Rational= 按 ADR-002 决定 3 编码为标签对象并可精确读回（equality_v1_contract.rs）；=json-parse :key-fn= 尚未落地。
 
 * 1.4 持久化不可变集合
 
@@ -211,7 +211,7 @@ Zio 内置四种持久化、结构共享的不可变集合：
 | *Set* | =#(1 2 3)= / =(set 1 2 3)= | 独立持久化无序集合，打印 =#(...)= | =conj= / =set-conj=、=disj= / =set-disj=、=contains?= / =set-contains?=、=count=、=into= |
 
 核心操作细则与易错点：
-- *保型操作（ADR-069）*：=conj= 严格保持目标集合类型（Vector/List 尾追加、Set 加元素、Map 合并 =[k v]= 或子 Map）；=into= 以*目标集合类型*决定累加结果；=filter=、=take=、=drop=、=slice= 均对 List/Vector 保持原集合类型。
+- *保型操作（ADR-003）*：=conj= 严格保持目标集合类型（Vector/List 尾追加、Set 加元素、Map 合并 =[k v]= 或子 Map）；=into= 以*目标集合类型*决定累加结果；=filter=、=take=、=drop=、=slice= 均对 List/Vector 保持原集合类型。
 - *返回类型注意*：当前基线中 =map= 返回 *List*（多集合按最短截断），=sort= / =reverse= / =concat= / =range= / =keys= / =vals= 返回 *Vector*。
 - *=get= 越界／缺键行为*：二参形式一律类型化拒绝——对 Vector 越界报 =index out of bounds=，对 Map 缺键报 =key not found in map=（不是返回 =nil=）；三参 =(get m k default)= 才提供默认值。
 - *唯一原生可变字节面*：所有持久化集合不可原地修改；需要低层字节可变缓冲时使用 =buffer= / =buffer-set!=，需要单线程可变盒时使用 =make-cell= / =cell-get= / =cell-set!=。
@@ -247,7 +247,7 @@ Zio 内置四种持久化、结构共享的不可变集合：
 Error: key not found in map: :b
 #+END_SRC
 
-** 1.4.2 集合相关目标补齐（已采纳目标，ADR-087；未落地）
+** 1.4.2 集合相关目标补齐（已采纳目标，ADR-002；未落地）
 
 以下收口尚未全部落地：
 - 补齐 Vector 索引更新 =(assoc [10 20 30] 1 99) => [10 99 30]=；
@@ -256,5 +256,5 @@ Error: key not found in map: :b
 * 导航与权威参考
 
 - 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]]
-- 路线与冻结裁决：[[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM、18 核心特殊形式与演进蓝图]] · [[file:../design/adrs.org][ADR-087／ADR-088]]
-- 权威设计规范：[[file:../design/spec/01-notation.org][spec/01-notation]] · [[file:../design/spec/02-values.org][spec/02-values]] · [[file:../design/spec/03-numbers.org][spec/03-numbers]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
+- 路线与冻结裁决：[[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM、18 核心特殊形式与演进蓝图]] · [[file:../design/adrs.org][ADR-002／ADR-007]]
+- 权威设计规范：[[file:../design/spec/01-notation.org][spec/01-notation]] · [[file:../design/spec/02-values.org][spec/02-values]] · [[file:../design/spec/03-numbers.org][spec/03-numbers]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-002]]

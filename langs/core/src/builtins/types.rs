@@ -430,7 +430,9 @@ fn kind_matches(
             let inner = part(0)?;
             match value {
                 Value::Nil => Ok(true),
-                Value::List(lp) if lp.tail.is_none() => all_match(lp.items.iter(), inner, engine, depth),
+                Value::List(lp) if lp.tail.is_none() => {
+                    all_match(lp.items.iter(), inner, engine, depth)
+                }
                 _ => Ok(false),
             }
         }
@@ -461,7 +463,7 @@ fn kind_matches(
         }
         "tuple" => match value {
             Value::List(lp) if lp.tail.is_none() => {
-            let items = &lp.items;
+                let items = &lp.items;
                 if items.len() != parts.len() {
                     return Ok(false);
                 }
@@ -891,7 +893,7 @@ pub fn types_make_fn(
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     let kind = match &args[0] {
-        Value::Keyword(k) => k.clone(),
+        Value::Keyword(k) => *k,
         other => {
             return Err(EvalError::type_check_error(
                 "a kind keyword",
@@ -923,7 +925,7 @@ pub fn types_named_fn(
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     let name = match &args[0] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_check_error(
                 "a type name symbol",
@@ -999,7 +1001,10 @@ pub fn fn_signature_fn(
         Value::Vector(Arc::new(signature.args.into_iter().collect())),
     );
     entries.insert(Value::Keyword("ret".into()), signature.ret);
-    entries.insert(Value::Keyword("keys".into()), Value::Map(std::sync::Arc::new(keys)));
+    entries.insert(
+        Value::Keyword("keys".into()),
+        Value::Map(std::sync::Arc::new(keys)),
+    );
     entries.insert(
         Value::Keyword("effects".into()),
         Value::Vector(Arc::new(

@@ -3,7 +3,7 @@
 #+ORDER: 3
 
 #+BEGIN_QUOTE
-*阅读指南*：Zio 当前基线采用彻底 Lisp-2（ADR-087 决定 1 已落地）：头位只查函数槽，不回退读值槽。掌握本章后，你将不再混淆函数槽与值槽，并能自如编写各类参数表与解构绑定。
+*阅读指南*：Zio 当前基线采用彻底 Lisp-2（ADR-002 决定 1 已落地）：头位只查函数槽，不回退读值槽。掌握本章后，你将不再混淆函数槽与值槽，并能自如编写各类参数表与解构绑定。
 #+END_QUOTE
 
 * 本章能力状态总表
@@ -81,7 +81,7 @@ Error: head 'f' names no function: a value binding of 'f' exists — call it exp
 
 - *=let= 是并行绑定*：所有初始化表达式在外层环境中求值，彼此不可见，全部算完后一起绑定进新作用域。
 - *=let*= 是顺序绑定*：从前到后逐个求值并立即生效，后一个初值可以引用前一个绑定。
-- 绑定一律成对（ADR-096 S5）：=(let ((x 1) (y 2)) ...)=，=let*= 同形。
+- 绑定一律成对（ADR-002 S5）：=(let ((x 1) (y 2)) ...)=，=let*= 同形。
 
 ** 2.2.2 局部函数 =flet= / =labels= 与变量变异 =set!=（当前基线）
 
@@ -172,7 +172,7 @@ Error: invalid form: defconstant limit already bound to a different value
 
 * 2.3 参数表两形态与惰性 =initform=
 
-=defun=、=fn=、=flet=、=labels= 的参数位接受*单参数表*与*多分支*两种形制（ADR-097 A）；=defmacro=／=defsyntax= 等其余定义族不受本条约束（ADR-096 S1）。
+=defun=、=fn=、=flet=、=labels= 的参数位接受*单参数表*与*多分支*两种形制（[[../design/adrs.org::#adr-002][ADR-002]]）；=defmacro= 统一使用单参数表的圆括号形式与 =&rest=（彻底清退裸 =&= 与方括号 =[...] = 参数表）。
 
 : P 是参数位上的 form（=fn= 的首元素、=defun= 名字之后的 form、=flet=／=labels= 每个 spec 的参数位）。
 : P 是列表、且 P 的首项是一个圆括号列表（空表 =()= 也算）时进入多分支形制；否则 P 是单参数表。
@@ -183,7 +183,7 @@ Error: invalid form: defconstant limit already bound to a different value
 - 表内每项是普通必需模式：名称、=_= 忽略位、=[a b]= 序列解构、={:keys [...]}= 映射解构；=&optional=/=&key= 的项只接受名称或 =(name initform)=。
 - 段序严格为 *=Required → &optional → &rest → &key=*。
 - *惰性 =initform= 合同（已落地）*：=&optional= 与 =&key= 的默认值表达式*仅在对应实参缺失时按序求值*，且可以引用排在它前面的参数；显式传入 =nil= 视作已提供实参，不会触发默认值。
-- *严格参数校验*：无 =&rest=/=&key= 时多传实参在函数体执行前即被拒绝（=wrong argument count: expected N, got M=）；=&key= 遇奇数键值尾、非关键字键或未声明键在函数体执行前即报 =invalid-keyword-arg=。
+- *严格参数校验*：无 =&rest=/=&key= 时多传实参在函数体执行前即被拒绝（=wrong argument count: expected N, got M=）；=&optional= 与 =&key= 并存时，在满足必需参数后遇首个关键字实参即切入键区（未给的 =&optional= 取其 initform）；=&key= 遇奇数键值尾、非关键字键、未声明键或无 =&rest= 时的多余位置实参均在函数体执行前报 =invalid-keyword-arg=。
 
 ** 2.3.2 多分支参数表（固定数优先，当前基线）
 
@@ -220,7 +220,7 @@ Error: invalid form: defconstant limit already bound to a different value
 
 
 #+BEGIN_QUOTE
-*【已采纳目标（ADR-087 决定 1；未落地）】*：CL 括号参数表的三元 =supplied-p= 标志位（如 =(y 1 y?)= 用于区分“未传参”与“显式传了 =1=”）；当前基线仅接受单名 =y= 或二元 =(y 1)=。
+*【已采纳目标（ADR-002 决定 1；未落地）】*：CL 括号参数表的三元 =supplied-p= 标志位（如 =(y 1 y?)= 用于区分“未传参”与“显式传了 =1=”）；当前基线仅接受单名 =y= 或二元 =(y 1)=。
 #+END_QUOTE
 
 #+ZIO_TEST: stderr
@@ -326,4 +326,4 @@ Zio 支持零开销的 Common Lisp 风格多值返回协议：
 * 导航与权威参考
 
 - 上一章：[[file:01-lexical-values-collections.org][第 1 章：词法、基础值、数值塔与持久化集合]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]]
-- 权威设计规范：[[file:../design/spec/04-evaluation.org][spec/04-evaluation]] · [[file:../design/spec/05-callables.org][spec/05-callables]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
+- 权威设计规范：[[file:../design/spec/04-evaluation.org][spec/04-evaluation]] · [[file:../design/spec/05-callables.org][spec/05-callables]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-002]]

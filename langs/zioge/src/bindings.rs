@@ -24,8 +24,8 @@
 
 use std::collections::BTreeMap;
 
-use zio_core::error::EvalError;
 use crate::{ExternalEntry, ExternalKind, ZData, parse_zdata};
+use zio_core::error::EvalError;
 
 pub const BINDINGS_SCHEMA: i64 = 1;
 

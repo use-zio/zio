@@ -12,7 +12,7 @@
 #+BEGIN_SRC zio
 (defun validate (n)
   (if (or (not (integer? n)) (< n 0))
-    (error! 'bad-age n)
+    (error 'bad-age n)
     n))
 (println (validate 42))
 #+END_SRC
@@ -27,7 +27,7 @@
 #+BEGIN_SRC zio
 (defun validate (n)
   (if (or (not (integer? n)) (< n 0))
-    (error! 'bad-age n)
+    (error 'bad-age n)
     n))
 (with-handlers ((bad-age (fn (c) :just-declining)))
   (validate -5))
@@ -43,7 +43,7 @@ uncaught-condition: bad-age
 #+BEGIN_SRC zio
 (defun validate (n)
   (if (or (not (integer? n)) (< n 0))
-    (error! 'bad-age n)
+    (error 'bad-age n)
     n))
 (with-handlers ((bad-age (fn (c) (invoke-restart 'use-value 0))))
   (restart-case (validate -5)

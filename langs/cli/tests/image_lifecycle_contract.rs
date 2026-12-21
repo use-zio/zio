@@ -956,7 +956,7 @@ fn hook_failure_cleans_staging_and_keeps_persistent_data() {
             },
             HookSpec {
                 path: "hooks/boom.zio",
-                source: "(println \"hook-boom-start\") (error! 'hook-explosion)",
+                source: "(println \"hook-boom-start\") (error 'hook-explosion)",
                 order: 2,
                 depends: &["hooks/ok.zio"],
             },

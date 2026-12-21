@@ -10,16 +10,17 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defmacro unless [test body]
+(defmacro unless (test body)
   (list 'if test nil body))
-(unless false 42)
-;; => 42
+(println (unless false 42))
 
-(defmacro swap! [syntax-rules ...])  ;; syntax-rules 形式:模式匹配式宏
+(defmacro choose-first (syntax-rules () ((_ x y) x)))
+(println (choose-first 7 (/ 1 0)))
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-#<macro swap! (syntax-rules ...)>
+42
+7
 #+END_EXAMPLE
 
 * 设计思路

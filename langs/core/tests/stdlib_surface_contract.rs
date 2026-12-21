@@ -170,7 +170,7 @@ fn min_and_max_pick_by_the_existing_numeric_ordering() {
         // Mixed int/float orders through the existing comparison: exact
         // where integers are, widened where a float decides.
         ("(min 1 2.0)", "1"),
-        ("(max 1 2.0)", "2"),
+        ("(max 1 2.0)", "2.0"),
         ("(max 1.5 1)", "1.5"),
         // The 2^53 boundary must not round two distinct values together.
         (
@@ -225,7 +225,7 @@ fn gensym_produces_unique_usable_symbol_names() {
         // The whole point (defmacro without hygiene): the generated name
         // can carry a binding through a macro expansion.
         (
-            "(defmacro seven [] (let ((g (gensym))) `(let ((,g 42)) ,g))) (seven)",
+            "(defmacro seven () (let ((g (gensym))) `(let ((,g 42)) ,g))) (seven)",
             "42",
         ),
     ]);
@@ -1023,15 +1023,15 @@ fn cells_read_write_and_isolate_a_private_slot() {
 #[test]
 fn cells_are_identities_like_packages() {
     assert_values(&[
-        // Same cell: identical under eqv? and =.
-        ("(let ((c (make-cell 1))) (eqv? c c))", "true"),
+        // Same cell: identical under eq? and =.
+        ("(let ((c (make-cell 1))) (eq? c c))", "true"),
         ("(let ((c (make-cell 1))) (= c c))", "true"),
         // Distinct cells never compare the same, even with equal contents.
-        ("(eqv? (make-cell 1) (make-cell 1))", "false"),
+        ("(eq? (make-cell 1) (make-cell 1))", "false"),
         ("(= (make-cell 1) (make-cell 1))", "false"),
         // Identity is the box, not the contents.
         (
-            "(let ((c (make-cell 1))) (cell-set! c 2) (eqv? c c))",
+            "(let ((c (make-cell 1))) (cell-set! c 2) (eq? c c))",
             "true",
         ),
     ]);
@@ -1175,7 +1175,7 @@ fn sicp_slice_runs_on_the_compiled_vm_path() {
             "(let ((c (make-cell 1))) (cell-set! c 41) (inc (cell-get c)))",
             Value::Integer(42),
         ),
-        ("(eqv? (make-cell 1) (make-cell 1))", Value::Boolean(false)),
+        ("(eq? (make-cell 1) (make-cell 1))", Value::Boolean(false)),
         (
             "(defun sref (s n) (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) \
              (defun fib-gen (a b) (cons-stream a (fib-gen b (+ a b)))) \

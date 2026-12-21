@@ -527,11 +527,7 @@ impl Env {
 
     /// Borrow the cached slot value in place without cloning `Value` / `Gc`.
     #[inline]
-    pub(crate) fn with_slot_value<R>(
-        &self,
-        site: u64,
-        f: impl FnOnce(&Value) -> R,
-    ) -> Option<R> {
+    pub(crate) fn with_slot_value<R>(&self, site: u64, f: impl FnOnce(&Value) -> R) -> Option<R> {
         let slots = self.slot_values.borrow();
         match slots.get((site as usize) & (SLOT_VALUE_BUCKETS - 1))? {
             Some(entry) if entry.site == site => Some(f(&entry.value)),

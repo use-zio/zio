@@ -98,7 +98,7 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         .or_else(|| map.get(&Value::String("docs".into())))
     {
         Some(v) if v.seq_items().is_some() => {
-        let items = v.seq_items().unwrap();
+            let items = v.seq_items().unwrap();
             items.iter().map(value_to_doc).collect::<Result<_, _>>()?
         }
         Some(Value::Nil) | None => Vec::new(),
@@ -133,7 +133,9 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         .get(&Value::Keyword("source".into()))
         .or_else(|| map.get(&Value::String("source".into())))
     {
-        Some(Value::String(text)) => Some(Arc::new(SourceProvenance::new((text.clone()).to_string()))),
+        Some(Value::String(text)) => {
+            Some(Arc::new(SourceProvenance::new((text.clone()).to_string())))
+        }
         Some(Value::Nil) | None => None,
         Some(_) => {
             return Err(EvalError::invalid_form(
@@ -256,7 +258,10 @@ pub(crate) fn value_to_record(
         .or_else(|| map.get(&Value::String("state-locals".into())))
     {
         None | Some(Value::Nil) => Vec::new(),
-        Some(seq) if seq.seq_items().is_some() => seq.seq_items().unwrap().iter()
+        Some(seq) if seq.seq_items().is_some() => seq
+            .seq_items()
+            .unwrap()
+            .iter()
             .map(|x| match x {
                 Value::Integer(i) if *i >= 0 => Ok(*i as u32),
                 other => Err(EvalError::custom(format!(
@@ -276,7 +281,7 @@ pub(crate) fn value_to_record(
         // `v` is the ADR-040 boxed handle; the inner persistent vector
         // clones by shared root (O(1)), so the unpack is cheap.
         Value::Vector(v) => (*v).clone(),
-            Value::List(lp) => (*lp.items).clone(),
+        Value::List(lp) => (*lp.items).clone(),
         Value::Nil => Vector::new(),
         _ => return Err(EvalError::custom("captures must be vector/list")),
     };
@@ -385,7 +390,8 @@ pub(crate) fn validate_declarations(record: &FunctionRecord) -> Result<(), EvalE
         }
     }
     for instruction in &record.code {
-        if let Instruction::Declare(boxed) = instruction { let (index, _, fallback) = &**boxed;
+        if let Instruction::Declare(boxed) = instruction {
+            let (index, _, fallback) = &**boxed;
             if *index < bound || *index >= size {
                 return Err(EvalError::invalid_form(
                     "declaration index outside reserved locals",
@@ -556,18 +562,21 @@ pub(crate) fn validate_function(
             // R-EVAL-10 defconstant carries an optional doc index the
             // engine reads on the fresh-bind path — an out-of-range
             // index must be refused here, not panic at run time.
-            Instruction::DefineConstant(boxed) if boxed.1.is_some() => { let idx = boxed.1.as_ref().unwrap();
+            Instruction::DefineConstant(boxed) if boxed.1.is_some() => {
+                let idx = boxed.1.as_ref().unwrap();
                 if *idx >= doc_count {
                     return Err(index_err("doc", *idx));
                 }
             }
             // The lexical defconstant writes into a reserved local slot.
-            Instruction::DefineConstantLocal(boxed) => { let slot = &boxed.0;
+            Instruction::DefineConstantLocal(boxed) => {
+                let slot = &boxed.0;
                 if *slot >= local_size {
                     return Err(index_err("local", *slot));
                 }
             }
-            Instruction::AttachClassDoc(boxed) => { let (class_doc, slot_docs) = &**boxed;
+            Instruction::AttachClassDoc(boxed) => {
+                let (class_doc, slot_docs) = &**boxed;
                 if let Some(idx) = class_doc
                     && *idx >= doc_count
                 {
@@ -589,7 +598,8 @@ pub(crate) fn validate_function(
                     return Err(index_err("state local", *index));
                 }
             }
-            Instruction::ExtractResume(boxed) => { let (cont, states) = &**boxed;
+            Instruction::ExtractResume(boxed) => {
+                let (cont, states) = &**boxed;
                 if *cont >= local_size {
                     return Err(index_err("local", *cont));
                 }
@@ -622,7 +632,8 @@ pub(crate) fn validate_function(
     // bounded far below usize::MAX so the arm's `2 * clauses + states`
     // stack accounting is overflow-safe.
     for instruction in &record.code {
-        if let Instruction::EffectHandlerWithStates(boxed) = instruction { let (clauses, states) = &**boxed;
+        if let Instruction::EffectHandlerWithStates(boxed) = instruction {
+            let (clauses, states) = &**boxed;
             if *clauses > 1usize << 16 || *states > 1usize << 16 {
                 return Err(EvalError::invalid_form(
                     "effect-handler-with-states counts exceed ceiling",
@@ -643,8 +654,8 @@ pub(crate) fn value_to_instruction(
         _ => return Err(EvalError::custom("instruction must be vector/list")),
     };
     let op = match items.front() {
-        Some(Value::Keyword(k)) => k.clone(),
-        Some(Value::Symbol(s)) => s.clone(),
+        Some(Value::Keyword(k)) => *k,
+        Some(Value::Symbol(s)) => *s,
         Some(other) => {
             return Err(EvalError::custom(format!(
                 "instruction op must be keyword/symbol, got {other}"
@@ -675,7 +686,7 @@ pub(crate) fn value_to_instruction(
     let list_arg = |i: usize| -> Result<Vector<Value>, EvalError> {
         match arg(i)? {
             Value::List(lp) => Ok((*lp.items).clone()),
-        Value::Vector(v) => Ok((*v).clone()),
+            Value::Vector(v) => Ok((*v).clone()),
             // ADR-053: nil IS the empty list — an empty argument list is
             // nil, not a type error.
             Value::Nil => Ok(Vector::new()),
@@ -694,7 +705,7 @@ pub(crate) fn value_to_instruction(
         for entry in v.iter() {
             let pair = match entry {
                 Value::List(lp) => lp.items.clone(),
-        Value::Vector(p) => p.clone(),
+                Value::Vector(p) => p.clone(),
                 _ => return Err(EvalError::custom("handler entry must be [name target]")),
             };
             if pair.len() < 2 || pair.len() > 3 {
@@ -756,7 +767,7 @@ pub(crate) fn value_to_instruction(
         for entry in v.iter() {
             let triple = match entry {
                 Value::List(lp) => lp.items.clone(),
-        Value::Vector(p) => p.clone(),
+                Value::Vector(p) => p.clone(),
                 _ => {
                     return Err(EvalError::custom(
                         "restart entry must be [name arity target]",
@@ -827,7 +838,11 @@ pub(crate) fn value_to_instruction(
                     .map_err(|_| EvalError::invalid_form("negative declaration index"))?,
                 _ => return Err(EvalError::invalid_form("declaration index must be integer")),
             };
-            Instruction::Declare(Box::new((index, str_arg(2)?, value_to_binding_source(&arg(3)?)?)))
+            Instruction::Declare(Box::new((
+                index,
+                str_arg(2)?,
+                value_to_binding_source(&arg(3)?)?,
+            )))
         }
         "global" => {
             let name = str_arg(1)?;
@@ -851,7 +866,9 @@ pub(crate) fn value_to_instruction(
         "set-global" => Instruction::SetGlobal(Box::new(str_arg(1)?)),
         "define-begin" => Instruction::DefineBegin(Box::new(str_arg(1)?)),
         "define-begin-local" => Instruction::DefineBeginLocal(Box::new((int_arg(1)?, str_arg(2)?))),
-        "define-if-unbound-begin" => Instruction::DefineIfUnboundBegin(Box::new((str_arg(1)?, int_arg(2)?))),
+        "define-if-unbound-begin" => {
+            Instruction::DefineIfUnboundBegin(Box::new((str_arg(1)?, int_arg(2)?)))
+        }
         "define" => Instruction::Define(Box::new(str_arg(1)?)),
         "define-fn" => Instruction::DefineFn(Box::new(str_arg(1)?)),
         "define-if-unbound" => Instruction::DefineIfUnbound(Box::new(str_arg(1)?)),
@@ -875,7 +892,9 @@ pub(crate) fn value_to_instruction(
             };
             Instruction::DefineConstant(Box::new((str_arg(1)?, doc)))
         }
-        "define-constant-local" => Instruction::DefineConstantLocal(Box::new((int_arg(1)?, str_arg(2)?))),
+        "define-constant-local" => {
+            Instruction::DefineConstantLocal(Box::new((int_arg(1)?, str_arg(2)?)))
+        }
         "head-not-callable" => Instruction::HeadNotCallable,
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
@@ -1225,8 +1244,8 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
         .front()
         .ok_or_else(|| EvalError::custom("constant vector must have at least one element"))?;
     let kind = match tag {
-        Value::Keyword(k) => k.clone(),
-        Value::Symbol(s) => s.clone(),
+        Value::Keyword(k) => *k,
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::custom(format!(
                 "constant tag must be keyword/symbol, got {other}"
@@ -1256,7 +1275,9 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     };
     let vec_arg = |i: usize| -> Result<Vector<usize>, EvalError> {
         match arg(i)? {
-            seq if seq.seq_items().is_some() => seq.seq_items().unwrap()
+            seq if seq.seq_items().is_some() => seq
+                .seq_items()
+                .unwrap()
                 .iter()
                 .map(|x| match x {
                     Value::Integer(n) => Ok(*n as usize),
@@ -1272,12 +1293,14 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     };
     let pair_vec = |i: usize| -> Result<Vector<(usize, usize)>, EvalError> {
         match arg(i)? {
-            seq if seq.seq_items().is_some() => seq.seq_items().unwrap()
+            seq if seq.seq_items().is_some() => seq
+                .seq_items()
+                .unwrap()
                 .iter()
                 .map(|x| {
                     let pair = match x {
                         Value::Vector(p) => p,
-        Value::List(lp) => &lp.items,
+                        Value::List(lp) => &lp.items,
                         _ => return Err(EvalError::custom("map entry must be a vector")),
                     };
                     if pair.len() != 2 {
@@ -1360,7 +1383,7 @@ pub(crate) fn value_to_constant_map(
     map: &im::HashMap<Value, Value>,
 ) -> Result<Constant, EvalError> {
     let kind = match map.get(&Value::Keyword("kind".into())) {
-        Some(Value::Keyword(k)) => k.clone(),
+        Some(Value::Keyword(k)) => *k,
         Some(other) => {
             return Err(EvalError::custom(format!(
                 "constant kind must be keyword, got {other}"
@@ -1397,7 +1420,9 @@ pub(crate) fn value_to_constant_map(
     };
     let idx_vec = |k: &str| -> Result<Vector<usize>, EvalError> {
         match map.get(&Value::Keyword(k.into())) {
-            Some(seq) if seq.seq_items().is_some() => seq.seq_items().unwrap()
+            Some(seq) if seq.seq_items().is_some() => seq
+                .seq_items()
+                .unwrap()
                 .iter()
                 .map(|x| match x {
                     Value::Integer(i) => Ok(*i as usize),
@@ -1414,12 +1439,14 @@ pub(crate) fn value_to_constant_map(
     };
     let pair_vec = |k: &str| -> Result<Vector<(usize, usize)>, EvalError> {
         match map.get(&Value::Keyword(k.into())) {
-            Some(seq) if seq.seq_items().is_some() => seq.seq_items().unwrap()
+            Some(seq) if seq.seq_items().is_some() => seq
+                .seq_items()
+                .unwrap()
                 .iter()
                 .map(|x| {
                     let pair = match x {
                         Value::Vector(p) => p.clone(),
-        Value::List(lp) => lp.items.clone(),
+                        Value::List(lp) => lp.items.clone(),
                         _ => return Err(EvalError::custom("map entry must be [key val]")),
                     };
                     if pair.len() != 2 {
@@ -1622,7 +1649,10 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
         Value::Keyword("version".into()),
         Value::Integer(a.version as i64),
     );
-    map.insert(Value::Keyword("name".into()), Value::String((a.name.clone()).into()));
+    map.insert(
+        Value::Keyword("name".into()),
+        Value::String((a.name.clone()).into()),
+    );
     map.insert(
         Value::Keyword("entry".into()),
         Value::Integer(a.entry as i64),
@@ -1666,12 +1696,18 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
 pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value {
     let mut map: ImHashMap<Value, Value> = ImHashMap::new();
     if let Some(name) = &r.name {
-        map.insert(Value::Keyword("name".into()), Value::String((name.clone()).into()));
+        map.insert(
+            Value::Keyword("name".into()),
+            Value::String((name.clone()).into()),
+        );
     }
     map.insert(
         Value::Keyword("params".into()),
         Value::Vector(Arc::new(
-            r.params.iter().map(|s| Value::String((s.clone()).into())).collect(),
+            r.params
+                .iter()
+                .map(|s| Value::String((s.clone()).into()))
+                .collect(),
         )),
     );
     map.insert(
@@ -1726,7 +1762,10 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
         )),
     );
     if let Some(doc) = &r.doc {
-        map.insert(Value::Keyword("doc".into()), Value::String((doc.clone()).into()));
+        map.insert(
+            Value::Keyword("doc".into()),
+            Value::String((doc.clone()).into()),
+        );
     }
     if let Some(fmt) = r.doc_format
         && let Some(kw) = fmt.keyword()
@@ -1768,12 +1807,15 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Integer(*n as i64),
         ),
         Instruction::Bind(n) => vv(Value::Keyword("bind".into()), Value::Integer(*n as i64)),
-        Instruction::Declare(boxed) => { let (index, name, fallback) = &**boxed; Value::Vector(Arc::new(vector![
-            Value::Keyword("declare".into()),
-            Value::Integer(*index as i64),
-            Value::String((name.clone()).into()),
-            binding_source_to_value(fallback),
-        ])) }
+        Instruction::Declare(boxed) => {
+            let (index, name, fallback) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("declare".into()),
+                Value::Integer(*index as i64),
+                Value::String((name.clone()).into()),
+                binding_source_to_value(fallback),
+            ]))
+        }
         Instruction::Global(index) => vv(
             Value::Keyword("global".into()),
             Value::String((slot_name(*index)).into()),
@@ -1790,11 +1832,14 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("head-not-function".into()),
             Value::String(((**name).clone()).into()),
         ),
-        Instruction::HeadNotFunctionBinding(boxed) => { let (source, name) = &**boxed; Value::Vector(Arc::new(vector![
-            Value::Keyword("head-not-function-binding".into()),
-            binding_source_to_value(&Some(source.clone())),
-            Value::String((name.clone()).into()),
-        ])) }
+        Instruction::HeadNotFunctionBinding(boxed) => {
+            let (source, name) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("head-not-function-binding".into()),
+                binding_source_to_value(&Some(source.clone())),
+                Value::String((name.clone()).into()),
+            ]))
+        }
         Instruction::SetGlobal(s) => vv(
             Value::Keyword("set-global".into()),
             Value::String(((**s).clone()).into()),
@@ -1803,20 +1848,30 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("define-begin".into()),
             Value::String(((**s).clone()).into()),
         ),
-        Instruction::DefineBeginLocal(boxed) => { let (slot, name) = &**boxed; Value::Vector(Arc::new(vector![
-            Value::Keyword("define-begin-local".into()),
-            Value::Integer(*slot as i64),
-            Value::String((name.clone()).into()),
-        ])) }
-        Instruction::DefineIfUnboundBegin(boxed) => { let (name, target) = &**boxed; Value::Vector(Arc::new(vector![
-            Value::Keyword("define-if-unbound-begin".into()),
-            Value::String((name.clone()).into()),
-            Value::Integer(*target as i64),
-        ])) }
-        Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(((**s).clone()).into())),
-        Instruction::DefineFn(s) => {
-            vv(Value::Keyword("define-fn".into()), Value::String(((**s).clone()).into()))
+        Instruction::DefineBeginLocal(boxed) => {
+            let (slot, name) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("define-begin-local".into()),
+                Value::Integer(*slot as i64),
+                Value::String((name.clone()).into()),
+            ]))
         }
+        Instruction::DefineIfUnboundBegin(boxed) => {
+            let (name, target) = &**boxed;
+            Value::Vector(Arc::new(vector![
+                Value::Keyword("define-if-unbound-begin".into()),
+                Value::String((name.clone()).into()),
+                Value::Integer(*target as i64),
+            ]))
+        }
+        Instruction::Define(s) => vv(
+            Value::Keyword("define".into()),
+            Value::String(((**s).clone()).into()),
+        ),
+        Instruction::DefineFn(s) => vv(
+            Value::Keyword("define-fn".into()),
+            Value::String(((**s).clone()).into()),
+        ),
         Instruction::DefineIfUnbound(s) => vv(
             Value::Keyword("define-if-unbound".into()),
             Value::String(((**s).clone()).into()),
@@ -1885,7 +1940,10 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
                             Value::Integer(*target as i64),
                             // Three-element catch binding name, or nil for
                             // the two-element shape.
-                            binding.clone().map(|s| Value::String(s.into())).unwrap_or(Value::Nil),
+                            binding
+                                .clone()
+                                .map(|s| Value::String(s.into()))
+                                .unwrap_or(Value::Nil),
                         ]))
                     })
                     .collect(),
@@ -2014,8 +2072,14 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         ),
         Instruction::FindRestart => v(Value::Keyword("find-restart".into())),
         Instruction::ConditionQ => v(Value::Keyword("condition?".into())),
-        Instruction::Metadata(s) => vv(Value::Keyword("metadata".into()), Value::String(((**s).clone()).into())),
-        Instruction::Macro(s) => vv(Value::Keyword("macro".into()), Value::String(((**s).clone()).into())),
+        Instruction::Metadata(s) => vv(
+            Value::Keyword("metadata".into()),
+            Value::String(((**s).clone()).into()),
+        ),
+        Instruction::Macro(s) => vv(
+            Value::Keyword("macro".into()),
+            Value::String(((**s).clone()).into()),
+        ),
         Instruction::MacroRules(s) => vv(
             Value::Keyword("macro-rules".into()),
             Value::String(((**s).clone()).into()),

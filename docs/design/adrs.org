@@ -54,6 +54,8 @@
 2. *来源信息贯穿工具链*：文件、行列区间（Span）与宏展开链路贯穿 Reader、展开器、编译器、字节码调试表与运行时诊断；宏展开期错误默认归因到调用点并保留展开链。
 3. *词法字面量与注释*：
    - 支持十进制、=0x= 十六进制、=0b= 二进制与下划线数字分组；支持 =;= 行注释与可嵌套 =#| ... |#= 块注释。
+   - 字符串转义支持 =\n=、=\t=、=\r=、=\\=、=\"=、=\0=、=\xNN= 与 =\u{...}=；*未知转义序列在读取期类型化拒绝*；=Display= 输出与 Reader 严格往返一致（含控制字符）。
+   - 空名关键字（裸 =:=）与空成员命名空间关键字（裸 =::=）在读取期类型化拒绝；溢出有限浮点字面量（如 =1e400=）在读取期类型化拒绝，非有限浮点仅经 =#f(...)= dispatch 进入。
    - 模板反引用唯一正字为 =`=、=,=、=,@=（不使用 =~= / =~@=）。
    - 字符与字符串转换显式化（=char->string= / =string->char=），=str= 对字符保持可读形式。
 4. *严格 =#= dispatch*：=#= 起始记号仅接受语言规范登记的 dispatch 形态（如 =#'=、=#\=、=#()=、=#{...}=、=#C(...)=、=#f(...)=、=#tag<...>#=、=#js"..."= 等），任何未知 =#= 组合一律在读取期类型化拒绝；Reader 嵌套深度有硬上限（4096）。
@@ -76,14 +78,15 @@
    - 关键字不再充当调用头，字段读取统一为 =(get m :k)=（无 =(:k m)=）。
    - 序列唯一为 =do=（无 =begin= / =progn=）；真值性仅 =nil= 与 =false= 为假。
 3. *统一括号参数表与多分支*：
-   - 参数表一律使用圆括号 =(...)=，表内每项为绑定模式（符号、=_= 忽略、=[a b]= 序列解构、={:keys [x y]}= 映射解构）；单参数表支持按序惰性求值的 =&optional= / =&key= 与 =&rest=。
+   - 所有参数表（含 =defun=、=fn=、=flet=、=labels=、=defmacro=）一律使用圆括号 =(...)= 与 =&rest=，彻底清退裸 =&= 与方括号 =[...] = 参数表；表内每项为绑定模式（符号、=_= 忽略、=[a b]= 序列解构、={:keys [x y]}= 映射解构）；单参数表支持按序惰性求值的 =&optional= / =&key= 与 =&rest=。
+   - 单参数表中 =&optional= 与 =&key= 并存时按首个关键字边界对齐键区，无 =&rest= 时的多余非键值对位置实参报 =invalid-keyword-arg=。
    - 多分支写作 =(defun f ((x) ...) ((x y) ...))=（=fn= / =flet= / =labels= 同形）：首项为圆括号列表即进入分支形制；固定参数数优先于 =&rest= 且与源序无关；先按实参数量选中分支再解构，解构不匹配直接报错不回退；多分支形制禁止 =&optional= / =&key=。
 4. *四方对称集合与对象字面量*：
    - =(...)= 为表、=[]= 为唯一 Vector、={}= 为唯一 Map、=#()= 为唯一 Set、=#{ClassName :key expr ...}= 为具名 ZOS 对象构造语法。
    - =#{...}= 在 Reader 层静态检查类名必填、键为不重复 keyword、项数成对，不查类也不执行构造，求值时等价于 =(make-instance ClassName :key expr ...)=。
 5. *核心特殊形式收敛为 18 个*：
    - 冻结 18 核心特殊形式：=quote=、=if=、=do=、=let=、=fn=、=def=、=set!=、=function=、=flet=、=labels=、=loop=、=recur=、=defmacro=、=defsyntax=、=module=、=require=、=export=、=handler=。
-   - 当前实现已收口至 19 臂（18 核心 + =handle= 内联）；剩余收尾将 =handle= 降为标准宏展开至 =with-handler= + =handler=，并清退遗留的 =error!=、=signal-condition!= 与 =defpackage=。
+   - =handle= 为标准宏，展开至 =with-handler= + =handler=（不保留内部 =%handle= 特殊形式臂）；遗留别名 =error!=、=signal-condition!= 与 =defpackage= 彻底清退。
 
 ** ADR-003：值模型、不可变集合、数值塔、相等协议与原地复用
 :PROPERTIES:
@@ -95,11 +98,12 @@
 *决定*：
 1. *默认不可变与结构共享*：List、Vector、Map、Set 默认不可变并采用持久化结构共享（Set 为独立持久化集合，`conj`/`disj` 目标 O(1)，按 =#()= 往返打印）；显式可变性仅存在于 ZOS 对象槽、=mutable-cell=、Buffer 与同步原语中。
 2. *唯一所有权原地复用（FBIP 契约）*：当不可变集合底层句柄引用计数为 1（运行期可证唯一所有权）时，运行时与 JIT 允许对 =conj= / =assoc= / =update= 及批量 =map= / =filter= / =reduce= 执行原地修改（如 chunk-direct =leaves_mut=），保持 100% 纯不可变可观察语义。
-3. *完整数值塔*：支持固定宽度整数（=i64=，算术溢出报类型化错误而非静默回绕）、任意精度 =BigInt=、精确有理数（=1/2=，整数除法保留精确有理数而非截断）、复数（=#C(a b)=）与 IEEE-754 双精度浮点；非有限浮点统一按 =#f(inf)= / =#f(-inf)= / =#f(nan)= / =#f(-nan)= 读写往返；除零统一类型化拒绝。
+3. *完整数值塔*：支持固定宽度整数（=i64=，算术溢出报类型化错误而非静默回绕）、任意精度 =BigInt=、精确有理数（=1/2=，整数除法保留精确有理数而非截断）、复数（=#C(a b)=）与 IEEE-754 双精度浮点；有限浮点 =Display= 必须保类型（至少含小数点或指数，如 =1.0=→=1.0=、=-0.0=→=-0.0=、=#c(3 0.0)=→=#c(3 0.0)=），保证打印-读回 === 与哈希一致；非有限浮点统一按 =#f(inf)= / =#f(-inf)= / =#f(nan)= / =#f(-nan)= 读写往返（NaN 往返仅承诺 canonical 位形）；二元除零与精确数除零统一类型化拒绝，仅单参浮点倒数（如 =(/ 0.0)= → =#f(inf)=、=(/ -0.0)= → =#f(-inf)=）遵循 IEEE-754 倒数特例。
 4. *正交相等协议（3 原语）*：
    - =eq?=：对象身份相等（含 Object、Continuation 自反性）。
    - ===：结构相等，与 Map/Set 哈希 100% 绑定，满足自反、对称与传递性（=(= 1 1.0)= 为假，=(= 0.0 -0.0)= 为真）。
    - ====：跨类型数值相等。
+   - =eql= / =equalp= / =eqv?= 不驻留核心 Prelude，归 =(shape cl)= / =(shape scheme)= 方言兼容层提供。
    - ZOS 对象克隆保持 O(1) 句柄共享与唯一实例 ID，不隐式深拷贝。
 
 ** ADR-004：宏系统、卫生边界与 Shape 方言兼容层
@@ -179,7 +183,7 @@
 *状态*：已采纳。
 
 *决定*：
-1. *实例独占状态*：每个运行时会话显式拥有其求值环境、堆、模块状态、观察器与运行预算（fuel/deadline/cancel），零隐式进程全局可变状态。
+1. *实例独占状态*：每个运行时会话显式拥有其求值环境、堆、模块状态、动态 =Layer= 注册表、观察器与运行预算（fuel/deadline/cancel），零隐式进程全局可变状态。常规脚本默认仅受递归深度上限约束，=fuel=（=--step-limit=）与墙钟超时（=--timeout-ms=）由显式旗标独立触发并分别生效。
 2. *能力授予与名字绑定解耦*：=CapabilitySet= 位集是唯一授权机制；受能力门控的函数与模块始终正常绑定，缺授权时在调用点报 =CapabilityDenied=（绝不伪装为 =SymbolNotFound=），=require= 不隐式授予能力。
 3. *内省与启动期校验*：会话能力集合为运行信封一部分可供宿主内省；脚本或包声明必需能力但未被授予时由启动器提前拒绝。外部能力注入不是完整操作系统沙箱，不可信原语/FFI 需配合进程级隔离。
 
@@ -211,13 +215,13 @@
 *状态*：已采纳。
 
 *决定*：
-1. *完整 AMOP 与事务化重定义*：元对象闭环包含 =StandardObject=、=StandardClass=、=DirectSlotDefinition=、=EffectiveSlotDefinition=、=StandardGenericFunction=、=StandardMethod=、=MethodCombination= 与 =Layer=；公开五大可定制元协议族与 =set-slot!=。类重定义在 =update-class= 事务内计算 diff 并原子切换版本指针，实例惰性迁移；不兼容重定义回滚。
+1. *完整 AMOP 与事务化重定义*：元对象闭环包含 =StandardObject=、=StandardClass=、=DirectSlotDefinition=、=EffectiveSlotDefinition=、=StandardGenericFunction=、=StandardMethod=、=MethodCombination= 与 =Layer=；公开五大可定制元协议族与 =set-slot!=。泛型函数绑定于函数槽，多分派采用 CLOS 默认从左到右参数优先规则判序（仅特化完全相同且无法区分时报类型化冲突）。允许未绑定超类名在定义期铸前向占位引用（支持先定义子类、后定义父类）。类重定义在 =update-class= 事务内计算 diff 并原子切换版本指针，实例惰性迁移；若修改超类，须级联重算全部受影响子类的 CPL 并失效相关分派缓存；不兼容重定义回滚。
 2. *快路径守门与单态缓存*：泛型函数维护单调 =gf_dispatch_epoch= 与 GC 追踪的单态缓存（=mono_cache=）；方法增删、组合替换或类重定义原子失效快路径、PIC 与去虚化站点，在途调用保持进入时快照。
 3. *双轨局部装配（Assembly）*：
    - 编译期词法装配（=with-syntax=）：局部 Shape、局部宏与 =#tag<...>#= 展开器，零运行时开销。
-   - 运行期动态 =Layer=（=deflayer= / =defmethod ... :in Layer= / =with-layers= / =without-layers=）：挂接于 =Fluid= 动态链，活跃层集合 intern 为 =u32= ID（空层 =0= 走原快路径）；仅覆写行为不篡改实例物理槽布局。
+   - 运行期动态 =Layer=（=deflayer= / =defmethod ... :in Layer= / =with-layers= / =without-layers=）：挂接于 =Fluid= 动态链，注册表归会话独占（见 [[#adr-009][ADR-009]]），活跃层集合 intern 为 =u32= ID（空层 =0= 走原快路径）；仅覆写行为不篡改实例物理槽布局。
    - =defassembly= / =with-assembly= 统一打包词法装配、Layer 与效应 Handler。
-4. *精简槽语法与命名规范*：=defclass= 支持裸符号槽、惰性 =:init=、自动推断 =:arg=（=:arg nil= 禁传参）、=:scope :instance|:class=、=:readonly true=、=:required true=、=:type T= 及 =:reader= / =:writer= / =:accessor=，构造失败原子回滚。类型/类/协议/效应/Layer 名采用缩写全大写 PascalCase（如 =IOStream=、=TCPSocket=），函数/槽/关键字/模块路径采用全小写 =kebab-case=。
+4. *精简槽语法与命名规范*：=defclass= 支持裸符号槽、惰性 =:init=、自动推断 =:arg=（=:arg nil= 禁传参；子类显式声明 =:arg= 时覆盖父类构造别名）、=:scope :instance|:class=、=:readonly true=、=:required true=、=:type T= 及 =:reader= / =:writer= / =:accessor=，构造失败原子回滚。类型/类/协议/效应/Layer 名采用缩写全大写 PascalCase（如 =IOStream=、=TCPSocket=），函数/槽/关键字/模块路径采用全小写 =kebab-case=。
 5. *类级封闭布局提示（JIT 协同）*：不另造独立 Record 语法，而是在 =defclass= 上支持类选项 =(:sealed true)=（无自定义元类且禁止动态子类化/非事务改槽布局）；当类声明 =:sealed true= 或所有实例槽均为 =:readonly true= 且配 =:type= 时，编译器与 JIT 可跳过 =ensure_migrated= 与动态槽表查找，直接按固定槽偏移拆箱读写标量。
 
 ** ADR-012：Lisp 原生渐进类型系统、行为协议与 AI 校验默认级别
@@ -232,8 +236,9 @@
 2. *L1 一等类型代数与行为协议*：在名义类（=is-a=）外提供行为协议 =defprotocol= / =extend-protocol= / =satisfies?=；内置代数类型组合子（=Or= / =?= / =And= / =Not= / =OneOf= / =Vector= / =List= / =Set= / =Map= / =Tuple= / =MapShape= / =Fn= 含可选 =:effects= / =Where= 精化谓词，内置 =Immutable= 与 =Transferable=）、=deftype=、=type?=、=check-type= 与 =defclass :type= 写入校验。
 3. *统一 =declare= 与 =the=*：模块顶层与函数/=let=/=let*=/=loop= 块首共用 =declare= 子句（=type= / =ftype= / =returns= / =effects= / =safety= / =ignore= / =ignorable=）；表达式级局部断言与窄化使用 =(the T expr)=；支持 Occurrence Typing 谓词流缩窄与可判定 =:effects= 闭合检查。
 4. *渐进检查级别与 AI 友好默认值*：模块头支持 =(typecheck :off|:warn|:strict)= 与 =(safety :strict|:boundary|:trust)=。
-   - 常规脚本与未标注模块保持 =:off= / =:boundary= 零打扰。
-   - 在 =zio test=、开发 REPL 与 MCP 校验入口中，对**已显式编写 =declare=、=the=、=defclass :type= 或闭合 =:effects= 声明的单元**默认启用 =:warn= 静态诊断，把类型与效应违例作为结构化反馈即时交回人类与 AI，防止静默退化。
+   - 常规脚本与未标注模块默认保持 =:off= / =:boundary= 零打扰。
+   - 在 =zio test=、=zio check=、开发 REPL 与 MCP 校验入口中，对**已显式编写 =declare=、=the=、=defclass :type= 或闭合 =:effects= 声明的单元**默认启用 =:warn= 静态诊断。
+   - =:warn= 诊断与 =ZIO-E*= 错误码统一经 =stderr= 或结构化诊断通道（=--json= 的 =diagnostics= 字段、LSP/MCP 诊断）输出，绝不污染标准输出（=stdout=）；稳定诊断码表集中登记于 [[file:spec/11-errors.org][spec/11-errors.org]]。
 5. *L3 编译器与 JIT 特化*：已验证类型驱动热循环标量拆箱（保持溢出报错语义等价）、=:sealed= 封闭类固定偏移直读与单态去虚化。
 
 ---
@@ -301,9 +306,9 @@
 *状态*：已采纳。
 
 *决定*：
-1. *字节码 VM 为唯一语义权威面*：脚本、REPL、模块、嵌入与制品统一走编译 → 字节码 VM 执行链路；Stage-0 AST 仅维护自举最小子集，编译器内部状态绝不污染用户环境。
+1. *字节码 VM 为唯一语义权威面*：脚本、REPL、模块、嵌入、制品与语言一致性套件统一走编译 → 字节码 VM 执行链路；退场三面矩阵（AST / meta / VM 对拍）、=FACE_GAPS= 台账与 =evaluator.zio= 元解释器；Stage-0 Rust AST 仅维护冷自举最小子集，不承担完整语言语义与合同义务，编译器内部状态绝不污染用户环境。
 2. *16 字节 Value 与语义/表示解耦*：=core::value::Value= 编译期锁定 =size_of::<Value>() == 16=（=Sym(NonZeroU32)= 4B 驻留符号、=ZStr(Arc<String>)= 8B、=Arc<ListPair>= 8B、=Arc<im::HashMap>= 8B、=Gc<T>= 8B），强制 canonical-NaN 不变量与 =!Send= 线程亲和守卫；调用点采用实参借用直传、全局槽代际缓存与编译期/加载期零拷贝字节码制品（=compiler.zbw1.b64=）。
-3. *分层零依赖 JIT*：在不引入重型外部 JIT 依赖前提下，提供面向热函数、OSR 循环（=i64= / =f64= / 向量 =get= / =:sealed= 类槽）与批量高阶操作（=map= / =filter= / =reduce=）的原生 JIT 后端（x86_64 已落地，规划 ARM64）；所有算术溢出、越界、除零与非单态路径均精准反优化回解释器，保证语义 100% 等价（=drift == 0=）。
+3. *分层零依赖 JIT*：在不引入重型外部 JIT 依赖前提下，提供面向热函数、OSR 循环（=i64= / =f64= / 向量 =get= / =:sealed= 类槽）与批量高阶操作（=map= / =filter= / =reduce=）的多架构原生 JIT 后端（具体架构支持与基准见 =docs/plan/=）；所有算术溢出、越界、除零与非单态路径均精准反优化回解释器，保证语义 100% 等价（=drift == 0=）。
 
 ** ADR-018：运行时自有堆、非移动 GC 基线与写屏障面登记
 :PROPERTIES:

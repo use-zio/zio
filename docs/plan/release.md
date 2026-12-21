@@ -19,7 +19,7 @@ The workspace and both npm packages are at the `0.0.1` development baseline. `v0
 
 ## Release branch and squash flow
 
-The release workflow accepts a pushed tag only when its commit appears on the first-parent history of `origin/release`. Develop on `main` and merge implementation and workflow changes there through ordinary MRs at the development version. For a release, create a short-lived branch from `main` at the selected commit, synchronize release versions and add the changelog there, then open one release MR targeting `release`. Squash after CI passes and tag the resulting `release` commit after rehearsal.
+The release workflow accepts a pushed stable tag only when its commit appears on the first-parent history of `origin/release`; a pre-release tag (`v0.0.2-rc.1`, `v0.1.0-alpha.1`) is accepted from the first-parent history of `origin/main` instead, as described under [Pre-release procedure](#pre-release-procedure). Develop on `main` and merge implementation and workflow changes there through ordinary MRs at the development version. For a release, create a short-lived branch from `main` at the selected commit, synchronize release versions and add the changelog there, then open one release MR targeting `release`. Squash after CI passes and tag the resulting `release` commit after rehearsal.
 
 The old `release/0.3` branch is available as `archive/release-0.3`. The new `release` branch starts at `v0.5.0`. Existing tags are historical references.
 
@@ -27,7 +27,7 @@ The old `release/0.3` branch is available as `archive/release-0.3`. The new `rel
 
 The complete CI gate runs on `pull_request`. The Rust/Python/LSP/MCP job runs `just verify ci` (fmt, lint, build, contracts, LSP, MCP, contribs); the self-hosting fixed point stays a separate `selfhost` profile. The Web/WASM/npm job checks the committed browser engine version, builds the engine, and verifies the site and npm package contracts. Tag builds run asset checks and startup probes.
 
-For `v*`, the tag must equal `v<workspace version>`. For `lsp-v*` and `mcp-v*`, the workflow validates the version after the prefix independently. Each tool manifest records the tag version in `version` and the workspace version in `source_version`. A manual rehearsal checks the component and tag against the selected ref. Only a tag push enforces first-parent ancestry on `origin/release`.
+For `v*`, the tag must equal `v<workspace version>`. For `lsp-v*` and `mcp-v*`, the workflow validates the version after the prefix independently. Each tool manifest records the tag version in `version` and the workspace version in `source_version`. A manual rehearsal checks the component and tag against the selected ref. Only a tag push enforces first-parent ancestry: `origin/release` for a stable version, `origin/main` for a pre-release.
 
 `zio-lsp` is built by `zio` itself from [`apps/lsp/main.zio`](../../apps/lsp/main.zio): the release stages a bootstrap `zio`, compiles the source to `.zioc`, and appends the payload as `bin/zio-lsp`; the full LSP probe runs on that artifact. `zio-mcp` remains a Rust bootstrap implementation until the harness seam recorded in [tooling self-hosting](tooling-selfhost.md) lands. Both keep their own release cadence; an implementation replaces its bootstrap only when it passes the same live probes the release runs.
 
@@ -62,7 +62,7 @@ The same release-archive discipline governs the acceptance projects: the local g
    gh workflow run release.yml --ref release -f component=core -f "ref=$release_commit" -f tag=v0.1.0
    ```
 
-   Download the `release-rehearsal-v0.1.0` Actions artifact. Check the language and SDK archives, checksums and `release-info.json`. Complete the first-release prerequisites above against the candidate, including the external C host check. A missing SDK or failed host check blocks tagging even if the workflow succeeds. Rehearsal publishes no GitHub Release.
+   Download the `release-rehearsal-v0.1.0` Actions artifact. Check the language and SDK archives, checksums and `release-info.json`. Complete the first-release prerequisites above against the candidate, including the external C host check. A missing SDK or failed host check blocks tagging even if the workflow succeeds. A rehearsal publishes no GitHub Release; only the [pre-release procedure](#pre-release-procedure) publishes from a dispatch.
 5. On the verified release commit, create and push the annotated tag:
 
    ```bash
@@ -84,6 +84,37 @@ gh workflow run release.yml --ref release -f component=lsp -f "ref=$release_comm
 ```
 
 The run builds only that component for all seven native targets, runs the component's live probe on every target (`tools/lsp_probe.py` under Python, `tools/mcp_live_test.mjs` under Node), uploads the assembled assets as the `release-rehearsal-lsp-v0.1.0` Actions artifact, and publishes no GitHub Release. Pushing the tag publishes that component's GitHub Release. A tool release is never marked latest, so the language release keeps the repository's latest badge.
+
+### Pre-release procedure
+
+A pre-release is any tag whose version carries a semver pre-release suffix (`v0.0.2-rc.1`, `v0.1.0-alpha.1`). The same workflow builds it and publishes it as a GitHub pre-release, which never takes the `latest` badge. Its commit is verified against `origin/main` instead of `origin/release`, so it is cut from `main` without a release MR.
+
+1. Choose the version deliberately. `0.0.2-rc.1` stays on the `0.0` minor and keeps `.zioge` `runtime_compatible` with the existing `0.0.x` containers. `0.1.0-alpha.1` is already a `0.1` version, so the `0.0.x` → `0.1.0` minor break under [Version policy](#version-policy-strict) applies to it; confirm it first. Do not tag `0.0.1-rc.1`: it sorts below the current `0.0.1` baseline.
+2. On a short-lived branch off `main`, bump, rebuild WASM and verify, commit the WASM artifact with the version and changelog updates, and merge it to `main` as one version MR that states the version and its `.zioge` impact. `main` carries the pre-release version until the next bump, and the `plan` job rejects a tag that differs from the workspace version on the merged commit.
+
+   ```bash
+   bash tools/bump-version.sh 0.0.2-rc.1
+   bash apps/site/scripts/build-wasm.sh
+   just version-check
+   just verify release
+   ```
+
+3. Dispatch the Release workflow from `main` with the merged commit and the tag. The first run is the dry rehearsal that validates provenance and assembles every asset as `release-rehearsal-v0.0.2-rc.1`; the second publishes the pre-release and creates the tag at that commit. A publish run is refused when the tag already exists at another commit.
+
+   ```bash
+   release_commit="REPLACE_WITH_VERIFIED_PRE_RELEASE_COMMIT_SHA"
+   gh workflow run release.yml --ref main -f component=core -f "ref=$release_commit" -f tag=v0.0.2-rc.1
+   gh workflow run release.yml --ref main -f component=core -f "ref=$release_commit" -f tag=v0.0.2-rc.1 -f publish_prerelease=true
+   ```
+
+   Alternatively push an annotated tag on the merged commit; the tag run publishes after every asset uploads.
+
+   ```bash
+   git tag -a v0.0.2-rc.1 -m "Zio v0.0.2-rc.1" "$release_commit"
+   git push origin refs/tags/v0.0.2-rc.1
+   ```
+
+A tool pre-release uses the same two dispatches with its own component and tag (`component=lsp`, `tag=lsp-v0.7.5-rc.1`). The Linux packages spell the pre-release for their own tools — `.deb` and `.rpm` `0.0.2~rc.1` (nfpm does this itself from the semver version), pacman `0.0.2.rc.1` — while archive names, download URLs and `release-info.json` keep the tag version.
 
 ## Release artifacts
 

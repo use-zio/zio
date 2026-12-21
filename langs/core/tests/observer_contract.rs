@@ -211,7 +211,7 @@ fn a_macro_expansion_is_observed_with_its_call_site() {
     // A macro call produces two things: the macro that ran, and the code
     // it produced. The generated code is a fact about this call, not
     // about the program text.
-    let (events, result) = observed("(defmacro twice [form] (list '+ form form))\n(twice 21)\n")
+    let (events, result) = observed("(defmacro twice (form) (list '+ form form))\n(twice 21)\n")
         .expect("the program runs");
     assert_eq!(result.expect("twice 21 evaluates").to_string(), "42");
 

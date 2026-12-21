@@ -13,7 +13,7 @@ SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手�
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; zio 的 cons:第二参任意对象(CL 点对,ADR-053)
+;; zio 的 cons:第二参任意对象(CL 点对,ADR-003)
 (println (cons 1 (list 2 3)))
 (println (car (cons 1 (list 2 3))))
 (println (cdr (cons 1 (list 2 3))))
@@ -45,7 +45,7 @@ true true true
 
 * S2 数据抽象与数据导向
 
-数据的多重表示、按类型分派（SICP 2.1/2.4）在 zio 用"标签 + 字典"即可表达；点对已按 ADR-053 原生落地（不再是绕道），可变 pair 仍走闭包 cell，流仍是 = [head memo-thunk] 二元表，见书稿对照章。
+数据的多重表示、按类型分派（SICP 2.1/2.4）在 zio 用"标签 + 字典"即可表达；点对已按 ADR-003 原生落地（不再是绕道），可变 pair 仍走闭包 cell，流仍是 = [head memo-thunk] 二元表，见书稿对照章。
 
 * S3 符号数据：求导器
 
@@ -153,13 +153,13 @@ true true true
 -1 / 2
 0 / 1
 3
-5
+5.0
 no method for this type
 #+END_EXAMPLE
 
 * S5 流与素数筛
 
-zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= 让 cdr 位置变承诺——SICP 3.5 的全部流装备可用。0.3 也提供 ADR-041 原语（=cons-stream= / =stream-car= / =stream-cdr= 直接可用），教学版用于展示机制本身。
+zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= 让 cdr 位置变承诺——SICP 3.5 的全部流装备可用。0.3 也提供 ADR-003 原语（=cons-stream= / =stream-car= / =stream-cdr= 直接可用），教学版用于展示机制本身。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -276,8 +276,8 @@ SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语�
     (fn ()
       (if ran? result
         (do (set! result (call p)) (set! ran? true) result)))))
-(defmacro delay [expr] (list 'memo-proc (list 'fn '() expr)))
-(defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '() b))))
+(defmacro delay (expr) (list 'memo-proc (list 'fn '() expr)))
+(defmacro cons-stream (a b) (list 'list a (list 'memo-proc (list 'fn '() b))))
 (defun stream-car (s) (car s))
 (defun stream-cdr (s) (call (car (cdr s))))
 

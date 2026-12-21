@@ -5,5 +5,5 @@
   (prelude :none)
   (require [zio/core :as prelude])
   (export [f]))
-(defun f () (prelude/count '(a b)))
-(f)
+(def f (fn () (prelude/count '(a b))))
+(prelude/count '(a b))

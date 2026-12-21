@@ -232,7 +232,7 @@ fn quote_and_nested_quasiquote() {
 fn procedural_macros_expand_once() {
     // No pre-expansion in the harness: macro expansion itself is observable.
     contract(
-        "(defmacro once [expr] (println \"expand\") `(do ,expr ,expr))\n\
+        "(defmacro once (expr) (println \"expand\") `(do ,expr ,expr))\n\
          (once (do (println \"execute\") 7))",
         Value::Integer(7),
         "expand\nexecute\nexecute\n",
@@ -826,7 +826,7 @@ fn macro_effects_obey_entry_phase() {
     // expansion *results* at run time. (The AST and meta faces this test
     // used to compare against are no longer semantic authorities.)
     let source = "(println \"before\")\n\
-                  (defmacro marker [] (println \"expand\") 7)\n\
+                  (defmacro marker () (println \"expand\") 7)\n\
                   (println (marker))";
     let (vm, vm_io) = context(&[]);
     let module = bytecode::compile_source(&vm, SOURCE, source).unwrap();
@@ -996,7 +996,7 @@ fn legacy_artifact_does_not_guess_error_source() {
 
 #[test]
 fn compiled_macro_errors_keep_definition_source() {
-    let original = "(defmacro broken [] (/ 1 0))";
+    let original = "(defmacro broken () (/ 1 0))";
     let (ctx, _) = context(&[]);
     bytecode::compile_source(&ctx, SOURCE, original).unwrap();
     bootstrap::eval_source(&ctx, SOURCE, "42").unwrap();

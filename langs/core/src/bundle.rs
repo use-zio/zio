@@ -308,8 +308,9 @@ impl Bundle {
         } else {
             #[cfg(feature = "json")]
             {
-                let text = std::str::from_utf8(bytes)
-                    .map_err(|error| EvalError::custom(format!("bundle payload is not UTF-8: {error}")))?;
+                let text = std::str::from_utf8(bytes).map_err(|error| {
+                    EvalError::custom(format!("bundle payload is not UTF-8: {error}"))
+                })?;
                 Self::decode(text)
             }
             #[cfg(not(feature = "json"))]
@@ -1072,7 +1073,10 @@ mod zb1b_tests {
     #[test]
     fn zb1b_roundtrip_and_auto_detect() {
         let mut modules = BTreeMap::new();
-        modules.insert("app/util".to_string(), "(module app/util (export [x]) (def x 42))".to_string());
+        modules.insert(
+            "app/util".to_string(),
+            "(module app/util (export [x]) (def x 42))".to_string(),
+        );
         let bundle = Bundle {
             format: BUNDLE_FORMAT.to_string(),
             version: BUNDLE_VERSION,
@@ -1093,18 +1097,31 @@ mod zb1b_tests {
 
         // Direct binary decode & auto-detect decode
         assert_eq!(Bundle::decode_bin(&bin_bytes).expect("decode_bin"), bundle);
-        assert_eq!(Bundle::decode_bytes(&bin_bytes).expect("decode_bytes bin"), bundle);
+        assert_eq!(
+            Bundle::decode_bytes(&bin_bytes).expect("decode_bytes bin"),
+            bundle
+        );
 
         #[cfg(feature = "json")]
         {
             let json_bytes = bundle.encode().expect("json encode").into_bytes();
-            assert!(bin_bytes.len() < json_bytes.len(), "ZB1B ({}) should be smaller than JSON ({})", bin_bytes.len(), json_bytes.len());
-            assert_eq!(Bundle::decode_bytes(&json_bytes).expect("decode_bytes json"), bundle);
+            assert!(
+                bin_bytes.len() < json_bytes.len(),
+                "ZB1B ({}) should be smaller than JSON ({})",
+                bin_bytes.len(),
+                json_bytes.len()
+            );
+            assert_eq!(
+                Bundle::decode_bytes(&json_bytes).expect("decode_bytes json"),
+                bundle
+            );
         }
 
         // Executable footer framing round-trip
         let exe = append_payload_bytes(b"FAKE_ELF_HEADER", &bin_bytes);
-        let recovered = read_payload_bytes(&exe).expect("read_payload_bytes").expect("some");
+        let recovered = read_payload_bytes(&exe)
+            .expect("read_payload_bytes")
+            .expect("some");
         assert_eq!(recovered, bin_bytes);
     }
 

@@ -74,9 +74,13 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
         // reads back exactly, with no value drift.
         Value::Rational(r) => tagged("$rational", &r.to_string()),
         Value::String(v) => Json::String(v.to_string()),
-        seq if seq.seq_items().is_some() => {
-            Json::Array(seq.seq_items().unwrap().iter().map(to_json).collect::<Result<_, _>>()?)
-        }
+        seq if seq.seq_items().is_some() => Json::Array(
+            seq.seq_items()
+                .unwrap()
+                .iter()
+                .map(to_json)
+                .collect::<Result<_, _>>()?,
+        ),
         Value::Map(items) => {
             // Sort explicitly even when a consumer enables
             // serde_json/preserve_order.
@@ -314,7 +318,10 @@ mod pure_zio_json_tests {
         );
         assert!(text.contains(":my-kw"), "keyword tag not restored: {text}");
         assert!(text.contains("my-sym"), "symbol tag not restored: {text}");
-        assert!(text.contains("中文-😀"), "unicode/surrogate decode failed: {text}");
+        assert!(
+            text.contains("中文-😀"),
+            "unicode/surrogate decode failed: {text}"
+        );
 
         // Strict RFC 8259 rejections
         for bad in [

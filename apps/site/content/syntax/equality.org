@@ -4,7 +4,7 @@
 #+RELATED: map/equality
 #+FUNCTIONS: eq? = == nil? integer? keyword? fn?
 
-三原语相等（ADR-087 决定 3）：=eq?=（身份，含对象与续体自反）＝~=~（结构值相等，与 Map/Set 的 =Hash= 100% 绑定：~(= 1 1.0)~ 是 =false=，精确与非精确分侧）＝====（跨类型数值相等，仅数值，~(== 1 1.0)~ 是 =true=，=NaN= 不等任何数）。
+三原语相等（ADR-002 决定 3）：=eq?=（身份，含对象与续体自反）＝~=~（结构值相等，与 Map/Set 的 =Hash= 100% 绑定：~(= 1 1.0)~ 是 =false=，精确与非精确分侧）＝====（跨类型数值相等，仅数值，~(== 1 1.0)~ 是 =true=，=NaN= 不等任何数）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio

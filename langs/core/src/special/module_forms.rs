@@ -763,8 +763,7 @@ pub(crate) fn expand_ns_keyword_in_env(raw: &str, env: &Gc<Env>) -> Result<Strin
 /// (R-MOD-13 限定访问): when the chain carries a module scope, only a
 /// prefix that scope required resolves — a prefix naming a loaded but
 /// unrequired module is refused rather than falling back to the global
-/// table (禁止绕过 require 查全局 ModuleTable). Without any module
-/// scope on the chain the lookup is the legacy one (R-MOD-06).
+/// table (禁止绕过 require 查全局 ModuleTable, ADR-013 / R-MOD-06).
 ///
 /// Host namespaces (`host/argv`, …) are not module-qualified names:
 /// they resolve from the env's function slot by their full slashed
@@ -775,9 +774,7 @@ fn resolve_qualified_scoped(
     env: &Gc<Env>,
     symbol: &str,
 ) -> Option<(crate::module::Module, String)> {
-    let Some(owner) = scope_owner(env) else {
-        return resolve_qualified_module(engine, symbol);
-    };
+    let owner = scope_owner(env)?;
     // Same member rule as `resolve_qualified_module` (R-MOD-13): the
     // member follows the LAST `/`; a trailing `//` is the member named
     // `/` (`m//` is module m's own division).

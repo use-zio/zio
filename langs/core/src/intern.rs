@@ -388,5 +388,5 @@ impl fmt::Debug for ListPair {
 }
 
 const _: () = assert!(std::mem::size_of::<Sym>() == 4);
-const _: () = assert!(std::mem::size_of::<ZStr>() == 8);
-const _: () = assert!(std::mem::size_of::<Arc<ListPair>>() == 8);
+const _: () = assert!(std::mem::size_of::<ZStr>() == std::mem::size_of::<usize>());
+const _: () = assert!(std::mem::size_of::<Arc<ListPair>>() == std::mem::size_of::<usize>());

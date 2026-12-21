@@ -17,7 +17,7 @@
 
 =py/start= / =py/eval= / =py/call= / =py/close=。解释器与桥脚本都是 launcher 决定（=--app-py-python= / =--app-py-bridge=，双授权缺一不可；半授权是 launcher 错误，先于任何应用代码拒绝）。
 
-- 传输：NDJSON 帧协议，=python -I -u= 起桥；进程组隔离、rlimits、双向超时、stderr 封顶、会话寿命（见 zio-py crate）。
+- 传输：NDJSON 帧协议，=python -I -S -u= 起桥并由启动器指定 import roots；进程组隔离、rlimits、双向超时、stderr 封顶、会话寿命（见 zio-py crate）。
 - 值：严格 JSON profile 直来直去——i64 内整数精确、非有限数拒绝、不可序列化类型化拒绝，永不 stringify 硬转。
 - 会话：单例同线程（ADR-014）；eval 只收表达式，跨 eval 状态用 =setattr= 表达式落位；=py/close= 幂等。
 - 复用包的边界：装在授权解释器里的任何包（标准库或三方）都可 =py/call=；包自己的副作用属于该解释器进程的授权范围。

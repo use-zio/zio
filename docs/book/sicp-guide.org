@@ -4,7 +4,7 @@
 
 本文面向学过或正在学《计算机程序的构造和解释》(SICP)的读者:用 SICP 的经典程序逐个检验 zio,说明哪些思想直接落地、哪些需要绕道,以及绕道的具体写法。七个检验程序(S1–S7)对应 SICP 第 1–4 章的核心技术,每个都是完整可运行的程序。
 
-与[[syntax-reference.org][语法速查]]一样,本文每个 =zio=​ 代码块都是独立程序,可逐块送入 =zio -=​ 或存成文件用 CLI 运行;紧随其后的 =text=​ 块是实跑得到的预期 stdout,错误形态的块给出实际错误文本。示例已按 ADR-096/097/098 的一次性语法切换更新(值槽中的函数对象——cell、账户、环境 frame、续体、高阶回调——调用一律经 =call=;参数表与绑定用新形),迁移对照见[[file:syntax-reference.org][语法速查]] §12;2026-11-09 基线 45e808c 的原始记录见 git 历史。
+与[[syntax-reference.org][语法速查]]一样,本文每个 =zio=​ 代码块都是独立程序,可逐块送入 =zio -=​ 或存成文件用 CLI 运行;紧随其后的 =text=​ 块是实跑得到的预期 stdout,错误形态的块给出实际错误文本。示例已按 ADR-002/097/098 的一次性语法切换更新(值槽中的函数对象——cell、账户、环境 frame、续体、高阶回调——调用一律经 =call=;参数表与绑定用新形),迁移对照见[[file:syntax-reference.org][语法速查]] §12;2026-11-09 基线 45e808c 的原始记录见 git 历史。
 
 * 1. 为什么用 SICP 检验一门语言
 
@@ -14,30 +14,30 @@ SICP 对"一门语言给了你什么"有一个朴素的检验标准:基本元素
 
 * 2. 表示对照:SICP 假设与 zio 现状
 
-SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中在四处,全部有已实证的绕道写法(点对一项已在 ADR-053 落地,不再需要绕道):
+SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中在四处,全部有已实证的绕道写法(点对一项已在 ADR-003 落地,不再需要绕道):
 
 | SICP 假设 | zio 现状 | 绕道方式(本文实证) |
 |---+---+---|
-| =cons=​/​=car=​/​=cdr=​ 构造任意点对 | ADR-053 后原生成立:=(cons 1 2)=​ 就是 =(1 . 2)=​;=(cdr '(1 . 2))=​ 是 =2=​ | 无需绕道(2.1) |
-| =set-car!=​/​=set-cdr!=​ 变异结构 | 列表不可变 | 标准库 =make-cell=​/​=cell-get=​/​=cell-set!=​(ADR-041);教学绕道见 2.2 |
-| =delay=​/​=force=​/​=cons-stream=​ 特殊形式 | 标准库已提供 =delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=​ 与 =range-list=​(ADR-041) | 教学绕道:​=defmacro=​ + memo-proc(2.3),理解原理仍建议手写一遍 |
+| =cons=​/​=car=​/​=cdr=​ 构造任意点对 | ADR-003 后原生成立:=(cons 1 2)=​ 就是 =(1 . 2)=​;=(cdr '(1 . 2))=​ 是 =2=​ | 无需绕道(2.1) |
+| =set-car!=​/​=set-cdr!=​ 变异结构 | 列表不可变 | 标准库 =make-cell=​/​=cell-get=​/​=cell-set!=​(ADR-003);教学绕道见 2.2 |
+| =delay=​/​=force=​/​=cons-stream=​ 特殊形式 | 标准库已提供 =delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=​ 与 =range-list=​(ADR-003) | 教学绕道:​=defmacro=​ + memo-proc(2.3),理解原理仍建议手写一遍 |
 | =amb=​ 内置于求值器 | 无内置;​=call-cc=​ 全位置可用(multi-shot,续体合同形态矩阵钉住;续体对象在值槽,经 =call= 调用) | CPS 显式传递成功/失败续体(S7;call-cc 版见 2.4 的已知恢复点异常) |
 | 全局 =put=​/​=get=​ 操作表 | put/get 是映射上的操作,没有全局注册表 | 嵌套映射 + =set!=​ 持有(2.5;此项目前仍需绕道) |
 
-标准库已内置 ADR-041 三组原语(=make-cell=​/​=cell-get=​/​=cell-set!=​、​=range-list=​、​=delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=,2026-11-09 落地)。本节保留手写绕道的原因是教学:SICP 要求你理解这些原语如何由过程与闭包构造。生产代码直接用标准库。
+标准库已内置 ADR-003 三组原语(=make-cell=​/​=cell-get=​/​=cell-set!=​、​=range-list=​、​=delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=,2026-11-09 落地)。本节保留手写绕道的原因是教学:SICP 要求你理解这些原语如何由过程与闭包构造。生产代码直接用标准库。
 
 ** 2.1 pair 与点对
 
-zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(ADR-053):点对是真数据,=(cons 1 2)=​ 就是 =(1 . 2)=​。SICP 式的"任意点对"因此不再需要绕道——SICP 第 2 章的抽象屏障(accessor 的名字)保持不变,表示层直接落地了教材的假设。
+zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(ADR-003):点对是真数据,=(cons 1 2)=​ 就是 =(1 . 2)=​。SICP 式的"任意点对"因此不再需要绕道——SICP 第 2 章的抽象屏障(accessor 的名字)保持不变,表示层直接落地了教材的假设。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; zio 的 cons:第二参任意对象(CL 点对,ADR-053)
+;; zio 的 cons:第二参任意对象(CL 点对,ADR-003)
 (println (cons 1 (list 2 3)))
 (println (car (cons 1 (list 2 3))))
 (println (cdr (cons 1 (list 2 3))))
 
-;; SICP 式 pair 现在就是原生点对:cons 对任意对象成立(ADR-053)
+;; SICP 式 pair 现在就是原生点对:cons 对任意对象成立(ADR-003)
 (defun make-pair (a b) (cons a b))
 (defun pair-first (p) (car p))
 (defun pair-second (p) (cdr p))
@@ -63,11 +63,11 @@ zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(
 true true true
 #+END_SRC
 
-对 SICP 读者的三个推论(ADR-053 后重写)。第一,点对代数完整可用:​=(cons 1 2)=​ 是 =​(1 . 2)​,=(car '(1 . 2))=​ 是 =1=​、​=(cdr '(1 . 2))=​ 是 =2=​;教材的 =make-rat=​/​=print-rat=​(§2.1)可以直接按 SICP 原文写——有理数也已进塔(​=(/ 3 2)=​ 现在就是 =3/2=​,不再截断)。第二,​='()=​ 与 =nil=​ 是同一个值(CL 语义):判空就是 =nil?=​,递归终止条件与教材一致,不再需要排除两种"空"的 dance;​=(list? nil)=​ 为 =true=​(空表是表)。第三,zio 核心三原语各司其职:​=eq?=​ 身份、​~=~​ 结构值相等(内容与类别都一样,Map/Set 键判定用这层)、​~==~​ 跨型数值等价;CL 拼写 =eql=​/​=equal?=​/​=equalp=​ 经 =(shape cl)=​ 提供(核心内仍注册、按 Shape 剩项移出,行为是 0.7.x 基线的历史记录)。SICP 用 =eq?=​ 判符号相等的地方在 zio 同样成立,用 =equal?=​ 判深结构的地方与核心 ~=~​ 同语义;​=member=​ 返回首匹配起的尾子表(CL 语义)而非布尔。​=nil=​ 不能 =car=​(=(car nil)=​ 是类型错误),这与 SICP 对空表的用法一致。
+对 SICP 读者的三个推论(ADR-003 后重写)。第一,点对代数完整可用:​=(cons 1 2)=​ 是 =​(1 . 2)​,=(car '(1 . 2))=​ 是 =1=​、​=(cdr '(1 . 2))=​ 是 =2=​;教材的 =make-rat=​/​=print-rat=​(§2.1)可以直接按 SICP 原文写——有理数也已进塔(​=(/ 3 2)=​ 现在就是 =3/2=​,不再截断)。第二,​='()=​ 与 =nil=​ 是同一个值(CL 语义):判空就是 =nil?=​,递归终止条件与教材一致,不再需要排除两种"空"的 dance;​=(list? nil)=​ 为 =true=​(空表是表)。第三,zio 核心三原语各司其职:​=eq?=​ 身份、​~=~​ 结构值相等(内容与类别都一样,Map/Set 键判定用这层)、​~==~​ 跨型数值等价;CL 拼写 =eql=​/​=equal?=​/​=equalp=​ 经 =(shape cl)=​ 提供(核心内仍注册、按 Shape 剩项移出,行为是 0.7.x 基线的历史记录)。SICP 用 =eq?=​ 判符号相等的地方在 zio 同样成立,用 =equal?=​ 判深结构的地方与核心 ~=~​ 同语义;​=member=​ 返回首匹配起的尾子表(CL 语义)而非布尔。​=nil=​ 不能 =car=​(=(car nil)=​ 是类型错误),这与 SICP 对空表的用法一致。
 
 ** 2.2 可变结构:闭包 cell
 
-SICP 用 =set-car!=​/​=set-cdr!=​ 修改数据结构来获得模块化状态;zio 的表不可变,但​*绑定可变*​。闭包捕获绑定 + =set!=​ 就是一个可变 cell——标准库的 =make-cell=​(ADR-041)就是这个构件的成品;这里手写一遍以理解机制,这也是本文所有"可变数据"的基本构件(S4 的账户与局部表、S5 的 memoize、S6 的环境 frame 都用它)。
+SICP 用 =set-car!=​/​=set-cdr!=​ 修改数据结构来获得模块化状态;zio 的表不可变,但​*绑定可变*​。闭包捕获绑定 + =set!=​ 就是一个可变 cell——标准库的 =make-cell=​(ADR-003)就是这个构件的成品;这里手写一遍以理解机制,这也是本文所有"可变数据"的基本构件(S4 的账户与局部表、S5 的 memoize、S6 的环境 frame 都用它)。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -101,7 +101,7 @@ SICP 用 =set-car!=​/​=set-cdr!=​ 修改数据结构来获得模块化状�
 
 ** 2.3 惰性:宏 + memoize
 
-标准库已有 =delay=​/​=force=​/​=cons-stream=​(ADR-041)——生产代码直接用。本节仍手写一遍:宏保证 =delay=​ 的体不在构造时刻求值,​=memo-proc=​ 的闭包用 =set!=​ 保证体只求值一次,这正是 stdlib 原语背后的机制。
+标准库已有 =delay=​/​=force=​/​=cons-stream=​(ADR-003)——生产代码直接用。本节仍手写一遍:宏保证 =delay=​ 的体不在构造时刻求值,​=memo-proc=​ 的闭包用 =set!=​ 保证体只求值一次,这正是 stdlib 原语背后的机制。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -112,7 +112,7 @@ SICP 用 =set-car!=​/​=set-cdr!=​ 修改数据结构来获得模块化状�
     (fn ()
       (if ran? result
         (do (set! result (call p)) (set! ran? true) result)))))
-(defmacro delay [expr] (list 'memo-proc (list 'fn '() expr)))
+(defmacro delay (expr) (list 'memo-proc (list 'fn '() expr)))
 (defun force (thunk) (call thunk))
 
 (def evaluations 0)
@@ -317,7 +317,7 @@ nil
 -1 / 2
 0 / 1
 3
-5
+5.0
 no method for this type
 #+END_SRC
 
@@ -459,8 +459,8 @@ nil
     (fn ()
       (if ran? result
         (do (set! result (call p)) (set! ran? true) result)))))
-(defmacro delay [expr] (list 'memo-proc (list 'fn '() expr)))
-(defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '() b))))
+(defmacro delay (expr) (list 'memo-proc (list 'fn '() expr)))
+(defmacro cons-stream (a b) (list 'list a (list 'memo-proc (list 'fn '() b))))
 (defun stream-car (s) (car s))
 (defun stream-cdr (s) (call (car (cdr s))))
 
@@ -779,7 +779,7 @@ counting done solutions= 12
 |---+---+---|
 | 1 构造抽象过程 | 高阶过程、递归与迭代、尾调用 | *完备*:S1 通过;函数级尾调用实测 200 万层零栈耗 |
 | 2 构造数据抽象 | pair 闭包性质、数据导向、符号数据 | *可表达(绕道)*:正规表替代点对(§2.1),S2/S3 通过 |
-| 3 模块化、状态与流 | =set!=​、环境模型、可变数据、流 | *完备*:标准库 cell/stream 原语(ADR-041)+ 绕道手写(§2.2/2.3 教学),S4/S5 通过 |
+| 3 模块化、状态与流 | =set!=​、环境模型、可变数据、流 | *完备*:标准库 cell/stream 原语(ADR-003)+ 绕道手写(§2.2/2.3 教学),S4/S5 通过 |
 | 4 元语言抽象 | 元循环求值器、amb、惰性求值器 | *可表达*:S6 完整闭环;call-cc 全位置可用,但教科书版 amb 有已知恢复点异常(§2.4),回溯仍走 CPS(S7) |
 | 5 寄存器机器 | 显式控制求值器、尾调用 | TCO 已实测;机器模拟器未检验——机制上闭包 + 数据结构(§2.2)足以表达 |
 
@@ -791,6 +791,6 @@ counting done solutions= 12
 2. *按顺序跑 S1–S5*,每跑一个改一处:S1 里把 =sum=​ 换成 =product=​ 写出 =factorial=;S2 里给 polar 包补全 =imag-part=;S3 里加幂规则(=(** b n)=);S4 里给 =make-account=​ 加密码参数;S5 里把素数筛换成 π 级数流(3.5.3)。
 3. *精读 S6*​。这是 zio 的强项所在——语义自举能力:整门语言的语义核心(=eval=​/​=apply=​ 环 + 环境)用这门语言自己写出来,约百行。动手扩展:给被解释的语言加 =let=​(参照 SICP 4.1.1 的派生表达方式)、加 =display=​ 原语、让 =fact=​ 不经 =def=​ 直接用 =fn=​ 递归(思考为什么做不到,再读 4.1.5/4.1.6)。
 4. *S7 之上做 SICP 4.3 的 multiple-dwellings*:照 =solve-b=​/​=solve-c=​ 的形状多加几个 =amb=​ 选择点与 =require=​ 约束即可。
-5. *记住当前边界*:标准库已有 cell/stream 原语组(ADR-041),可变结构与惰性直接用;​=call-cc=​ 全位置可用,但续体不能跨顶层 form 使用、教科书版 call-cc amb 有已知恢复点异常(§2.4)——回溯仍走 CPS。全局 put/get 操作表仍需绕道(§2.5),生产的数据导向派发用 ZOS =defgeneric=​/​=defmethod=​。
+5. *记住当前边界*:标准库已有 cell/stream 原语组(ADR-003),可变结构与惰性直接用;​=call-cc=​ 全位置可用,但续体不能跨顶层 form 使用、教科书版 call-cc amb 有已知恢复点异常(§2.4)——回溯仍走 CPS。全局 put/get 操作表仍需绕道(§2.5),生产的数据导向派发用 ZOS =defgeneric=​/​=defmethod=​。
 
 一条主线贯穿本文:SICP 教的不是 Scheme 的语法,而是"语言可以由语言自己定义"。zio 换掉了表示层(正规表、不可变结构),但定义语言的那一页代码——=eval=​/​=apply=——原样成立。

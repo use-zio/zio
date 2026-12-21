@@ -8,16 +8,12 @@
 
 能力包是普通的可 require 模块加上一份 manifest 约定：导出 =(plugin-manifest)= 返回声明表。
 
-#+ZIO_TEST: stdout libs
+#+ZIO_TEST: skip host plugins/procs 位于 toolchain/plugins/（宿主工具链根，非 libs/）
 #+BEGIN_SRC zio
 (require [plugins/procs :refer [plugin-manifest]])
 (let ((manifest (plugin-manifest)))
   (println [(get manifest :name) (get manifest :capabilities)]))
 #+END_SRC
-#+RESULTS:
-#+BEGIN_EXAMPLE
-[:procs [:process-spawn]]
-#+END_EXAMPLE
 
 * 设计思路
 

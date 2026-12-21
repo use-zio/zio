@@ -59,7 +59,7 @@ fn real_stdio_edits_shadowing_unicode_modules_and_no_effects() {
     );
     let uri = format!("file://{}/main.zio", root.display());
     let text = format!(
-        "(require [math :refer [twice]])\r\n(def x 1)\r\n(let* ((x 2)) (+ x (twice x)))\r\n; 中文😀\r\n(spit \"{}\" \"bad\")\r\n(defmacro evil [] (spit \"{}\" \"bad\"))\r\n(evil)\r\n",
+        "(require [math :refer [twice]])\r\n(def x 1)\r\n(let* ((x 2)) (+ x (twice x)))\r\n; 中文😀\r\n(spit \"{}\" \"bad\")\r\n(defmacro evil () (spit \"{}\" \"bad\"))\r\n(evil)\r\n",
         canary.display(),
         canary.display()
     );
@@ -255,7 +255,11 @@ fn adr_diagnostics_sealed_classes_deftest_and_completions() {
     );
     let diag_msg = recv(&mut r);
     let diags = diag_msg["params"]["diagnostics"].as_array().unwrap();
-    assert_eq!(diags.len(), 5, "expected 5 static diagnostics, got {diags:?}");
+    assert_eq!(
+        diags.len(),
+        5,
+        "expected 5 static diagnostics, got {diags:?}"
+    );
     for d in diags {
         assert_eq!(d["code"], "ZIO-E004", "missing ADR-013 code in {d:?}");
         assert!(
@@ -263,15 +267,24 @@ fn adr_diagnostics_sealed_classes_deftest_and_completions() {
             "missing hint in {d:?}"
         );
     }
-    let messages: Vec<&str> = diags
-        .iter()
-        .filter_map(|d| d["message"].as_str())
-        .collect();
-    assert!(messages.iter().any(|m| m.contains("cannot subclass sealed class `Point`")));
+    let messages: Vec<&str> = diags.iter().filter_map(|d| d["message"].as_str()).collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("cannot subclass sealed class `Point`"))
+    );
     assert!(messages.iter().any(|m| m.contains("custom `:metaclass`")));
-    assert!(messages.iter().any(|m| m.contains("`:sealed` option must be a boolean")));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("`:sealed` option must be a boolean"))
+    );
     assert!(messages.iter().any(|m| m.contains("retired form `error!`")));
-    assert!(messages.iter().any(|m| m.contains("retired form `defpackage`")));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("retired form `defpackage`"))
+    );
 
     // Hover on `Point` surfaces `:sealed` in detail.
     send(
@@ -297,7 +310,10 @@ fn adr_diagnostics_sealed_classes_deftest_and_completions() {
         .iter()
         .filter_map(|s| s["name"].as_str())
         .collect();
-    assert!(names.contains(&"point-test"), "expected deftest in symbols: {names:?}");
+    assert!(
+        names.contains(&"point-test"),
+        "expected deftest in symbols: {names:?}"
+    );
 
     // Completion returns `sealed-class?` for `sealed-`.
     send(
@@ -381,10 +397,20 @@ fn cross_file_sealed_subclass_and_code_actions() {
     );
     let diag_msg = recv(&mut r);
     let diags = diag_msg["params"]["diagnostics"].as_array().unwrap();
-    assert_eq!(diags.len(), 3, "expected 2 cross-file sealed + 1 retired form, got {diags:?}");
+    assert_eq!(
+        diags.len(),
+        3,
+        "expected 2 cross-file sealed + 1 retired form, got {diags:?}"
+    );
     let msgs: Vec<&str> = diags.iter().filter_map(|d| d["message"].as_str()).collect();
-    assert!(msgs.iter().any(|m| m.contains("cannot subclass sealed class `Point`")));
-    assert!(msgs.iter().any(|m| m.contains("cannot subclass sealed class `g/Point`")));
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("cannot subclass sealed class `Point`"))
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("cannot subclass sealed class `g/Point`"))
+    );
     assert!(msgs.iter().any(|m| m.contains("retired form `error!`")));
 
     // Request codeAction on line 4 (`(error! "boom")`).

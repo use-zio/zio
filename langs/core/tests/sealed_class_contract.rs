@@ -11,10 +11,10 @@
 //! 7. `Class::is_layout_closed()` and `Class::fixed_slot_index()` expose deterministic offsets
 //!    for sealed classes and `None` for open classes.
 
-use zio_core::bootstrap::{self, ModuleRoots};
-use zio_core::value::Value;
 use std::sync::Arc;
+use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
+use zio_core::value::Value;
 
 fn ast_eval(source: &str) -> Result<Value, String> {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap context");
@@ -196,7 +196,6 @@ fn sealed_class_exposes_closed_layout_and_deterministic_slot_indices() {
     assert_eq!(open_cls.fixed_slot_index("x"), None);
 }
 
-
 #[test]
 fn sealed_root_instance_uses_dense_slots_without_hashmap_or_migration() {
     let val = vm_eval(
@@ -234,7 +233,10 @@ fn sealed_root_instance_uses_dense_slots_without_hashmap_or_migration() {
         "in-place dense set-slot! must not materialize an InstanceView"
     );
     assert_eq!(inst.get_slot_raw("n"), Some(Value::Integer(99)));
-    assert_eq!(inst.get_slot_raw("label"), Some(Value::String("hits".into())));
+    assert_eq!(
+        inst.get_slot_raw("label"),
+        Some(Value::String("hits".into()))
+    );
 
     // Sealed subclass of an open base stays sealed, but falls back safely to open layout.
     let sub_val = vm_eval(
@@ -329,7 +331,8 @@ fn sealed_dense_instance_survives_image_save_and_restore() {
 
     let encoded = image::encode_graph(&[inst_val], &ImageLimits::default()).expect("encode");
     let ctx2 = bootstrap::language_context(ModuleRoots::empty()).expect("ctx2");
-    let restored = restore::restore_image(&ctx2, &encoded, &ImageLimits::default()).expect("restore");
+    let restored =
+        restore::restore_image(&ctx2, &encoded, &ImageLimits::default()).expect("restore");
     assert_eq!(restored.len(), 1);
 
     let Value::Object(obj) = &restored[0] else {
@@ -342,7 +345,10 @@ fn sealed_dense_instance_survives_image_save_and_restore() {
         .expect("restored ZosInstance");
     assert!(inst.header.class.is_sealed());
     assert!(inst.header.class.is_layout_closed());
-    assert!(inst.is_dense(), "restored sealed instance must use dense_slots");
+    assert!(
+        inst.is_dense(),
+        "restored sealed instance must use dense_slots"
+    );
     assert!(inst.slots.borrow().is_empty());
     assert_eq!(
         zio_core::zos::class::read_instance_slot(inst, "x").unwrap(),

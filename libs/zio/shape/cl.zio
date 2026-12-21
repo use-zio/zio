@@ -3,8 +3,9 @@
 ;; 后，经同一条 require 路径将导出导入该模块的作用域，不污染全局 env。
 ;;
 ;; Shape 只允许三类操作（ADR-087 §3）：别名再导出、方言宏、声明遮蔽。
-;; 本模块提供 dolist、prog1、prog2、ignore-errors。相等谓词仍遵循
-;; 核心合同。when-let 与 if-let 由核心标准库提供。
+;; 本模块提供 dolist、prog1、prog2、ignore-errors，以及 Common Lisp
+;; 相等谓词族 eq、eql、equal、equalp（核心 prelude 只保留 eq? / = / ==）。
+;; when-let 与 if-let 由核心标准库提供。
 ;;
 ;; Shape 不是 Common Lisp：reader 是 zio 的，求值模型是 zio 的，每个
 ;; 形状的文档写明对 CL 的差异。装载与直接 require 等价：
@@ -20,7 +21,17 @@
 ;; - prog1/prog2：表达式各恰好求值一次（gensym 槽）。
 ;; - ignore-errors：吞掉一切条件返回 nil，错误对象不外泄。
 
-(module zio/shape/cl (export [dolist prog1 prog2 ignore-errors]))
+(module zio/shape/cl (export [dolist prog1 prog2 ignore-errors eq eql equal equalp]))
+
+;; Common Lisp 相等谓词族（从核心 prelude 迁入 CL shape）：
+;; - eq: 与核心 eq? 同语义（身份/立即值相等）。
+;; - eql: 同型数值相等 + 身份相等（字符串按内容比较）。
+;; - equal: 深结构相等（与核心 = 同语义，支持 2+ 参数）。
+;; - equalp: 跨型数值相等 + 大小写不敏感字符串 + 深结构相等。
+(defun eq (a b) (eq? a b))
+(defun eql (a b) (core--eql a b))
+(defun equal (&rest args) (apply #'core--equal? args))
+(defun equalp (a b) (core--equalp a b))
 
 ;; 私有辅助（不导出）：dolist 的循环条件经它生成。它是定义处宏卫生
 ;; 的靶子——Shape 模块 own 的绑定名在展开中按定义处解析（改名
@@ -59,7 +70,7 @@
 ;;
 ;;   (prog1 :first (println "side"))
 ;;   ; 打印 side，预期 :first
-(defmacro prog1 [expr & body]
+(defmacro prog1 (expr &rest body)
   (let ((g (gensym)))
     (list 'let (list (list g expr))
           (cons 'do (core--snoc body g)))))
@@ -69,7 +80,7 @@
 ;;
 ;;   (prog2 (println "one") :second (println "three"))
 ;;   ; 打印 one three，预期 :second
-(defmacro prog2 [first-expr second-expr & body]
+(defmacro prog2 (first-expr second-expr &rest body)
   (list 'do first-expr (cons 'prog1 (cons second-expr body))))
 
 ;; (ignore-errors body...) → body 的值，任何错误时 nil — CL
@@ -81,7 +92,7 @@
 ;;   ; 预期 nil
 ;;   (ignore-errors 1 2)
 ;;   ; 预期 2
-(defmacro ignore-errors [& body]
+(defmacro ignore-errors (&rest body)
   (list 'try (cons 'do body) (list 'catch 'any nil)))
 
 ;; ── 模块导出 ─────────────────────────────────────────────────

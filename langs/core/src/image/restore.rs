@@ -905,6 +905,9 @@ impl Builder<'_> {
                     // An image written before the ban flag existed has
                     // none — the slot keeps its declared aliases.
                     arg_banned: def["arg_banned"].as_bool().unwrap_or(false),
+                    // ADR-011 D4: an image written before the flag existed
+                    // has none — the slot keeps inheriting parent aliases.
+                    arg_given: def["arg_given"].as_bool().unwrap_or(false),
                     scope: match def["scope"].as_str() {
                         Some("class") => crate::zos::object::SlotScope::Class,
                         _ => crate::zos::object::SlotScope::Instance,

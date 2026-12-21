@@ -165,6 +165,7 @@ pub struct LoadProfile {
     /// shared, never copied: an unarmed run stays unarmed, so a foreign
     /// require without a grant still refuses by name.
     foreign_loader: crate::context::ForeignLoaderSlot,
+    layer_registry: std::rc::Rc<std::cell::RefCell<crate::zos::layer::LayerRegistry>>,
 }
 
 impl LoadProfile {
@@ -179,6 +180,9 @@ impl LoadProfile {
             compiler_env: None,
             packages: None,
             foreign_loader: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            layer_registry: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::zos::layer::LayerRegistry::new(),
+            )),
         }
     }
 
@@ -226,6 +230,14 @@ impl LoadProfile {
         self
     }
 
+    pub(crate) fn with_layer_registry(
+        mut self,
+        layer_registry: std::rc::Rc<std::cell::RefCell<crate::zos::layer::LayerRegistry>>,
+    ) -> Self {
+        self.layer_registry = layer_registry;
+        self
+    }
+
     /// The child context every load builds: shared modules table,
     /// compiler env, SourceMap and IoHost, plus the package-aware
     /// loader when this profile carries a package graph.
@@ -245,6 +257,7 @@ impl LoadProfile {
         // slot: the host's grant is what makes a header's foreign
         // require resolvable, and the load must not lose it.
         ctx.foreign_loader = self.foreign_loader.clone();
+        ctx.layer_registry = self.layer_registry.clone();
         *ctx.source_dir.borrow_mut() = path.parent().map(|dir| dir.to_path_buf());
         ctx.module_file.set(true);
         ctx
@@ -669,7 +682,8 @@ fn language_context_full(
         // (`--grant js`, a Python grant) is visible to a module load's
         // header require. An unarmed slot stays unarmed — the refusal
         // without a grant is unchanged.
-        .with_foreign_loader(ctx.foreign_loader.clone());
+        .with_foreign_loader(ctx.foreign_loader.clone())
+        .with_layer_registry(ctx.layer_registry.clone());
     if let Some(graph) = graph {
         profile = profile.with_package_graph(graph);
     }

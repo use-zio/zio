@@ -14,7 +14,9 @@
 # here.
 
 pkgname=zio-bin
-pkgver={{VERSION}}
+# makepkg rejects a pkgver containing `-`, so a pre-release `0.1.0-alpha.1` is
+# spelled `0.1.0.alpha.1` here only; source URL and archive dir keep the tag.
+pkgver={{PKGVER}}
 pkgrel=1
 pkgdesc="General-purpose Lisp with macros, a self-hosted compiler and native tooling"
 arch=('x86_64')

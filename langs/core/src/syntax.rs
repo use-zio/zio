@@ -48,7 +48,10 @@ impl Origin {
 
     fn to_value(self) -> Value {
         let mut map = HashMap::new();
-        map.insert(Value::Keyword("by".into()), Value::String((self.detail()).into()));
+        map.insert(
+            Value::Keyword("by".into()),
+            Value::String((self.detail()).into()),
+        );
         map.insert(
             Value::Keyword("call-site".into()),
             self.call_site().map_or(Value::Nil, span_to_value),
@@ -105,7 +108,9 @@ impl Origin {
         Some(match kind {
             "source" => Origin::Source,
             "quoted" => Origin::Quoted,
-            "generated" => Origin::Generated { by: (detail).to_string() },
+            "generated" => Origin::Generated {
+                by: (detail).to_string(),
+            },
             "macro-call" => Origin::MacroCall {
                 macro_name: (detail).to_string(),
                 call_site,
@@ -615,7 +620,10 @@ impl SyntaxNode {
             map.insert(Value::Keyword("ident".into()), ident_to_value(ident));
         }
         if let Some(doc) = &self.doc {
-            map.insert(Value::Keyword("doc".into()), Value::String((doc.clone()).into()));
+            map.insert(
+                Value::Keyword("doc".into()),
+                Value::String((doc.clone()).into()),
+            );
         }
         Value::Map(std::sync::Arc::new(map))
     }

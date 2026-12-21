@@ -1847,7 +1847,9 @@ pub fn number_to_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Valu
             (num_bigint::BigInt::from(*i).to_str_radix(base)).into(),
         )),
         Value::BigInt(b) => Ok(Value::String(((**b).to_str_radix(base)).into())),
-        Value::Float(f) if base == 10 => Ok(Value::String(format!("{f}").into())),
+        // The Display spelling (R-VAL-06): finite floats keep their `.0`,
+        // non-finite ones their `#f(...)` reading.
+        Value::Float(f) if base == 10 => Ok(Value::String(Value::Float(*f).to_string().into())),
         Value::Float(_) => Err(EvalError::custom(
             "floats render in base 10 only; call number->string without a base",
         )),

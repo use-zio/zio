@@ -618,7 +618,13 @@ pub(crate) fn open_outcome_value(
             return Err(typed_open_error(class, &message));
         }
     };
-    make_host_stream(engine, stream, "FileStream", "path", Value::String((path).into()))
+    make_host_stream(
+        engine,
+        stream,
+        "FileStream",
+        "path",
+        Value::String((path).into()),
+    )
 }
 
 pub(crate) fn make_host_stream(

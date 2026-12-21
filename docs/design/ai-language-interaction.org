@@ -34,7 +34,7 @@ flowchart TD
 
 语言内帮助与外部工具使用同一描述；人类展示可简化格式，不能改变机器可见事实。
 
-** 统一内省结果（[[adrs.org::#adr-113][ADR-113 提议]]）
+** 统一内省结果（[[adrs.org::#adr-023][ADR-023 提议]]）
 :PROPERTIES:
 :CUSTOM_ID: introspection
 :END:
@@ -90,7 +90,7 @@ flowchart TD
 | 取消与关闭 | owner、运行或会话身份 | 终态、清理和失效情况；不能恢复旧额度 |
 | 候选修改与采用 | 基础修订、差异、授权及验证要求 | 候选修订、诊断、检查结果与明确采用结果 |
 
-** 活动环境与交互视图（[[adrs.org::#adr-114][ADR-114 提议]]）
+** 活动环境与交互视图（[[rfcs.org::#rfc-005][RFC-005 提议]]）
 :PROPERTIES:
 :CUSTOM_ID: world
 :END:

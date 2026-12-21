@@ -429,7 +429,7 @@ fn defpackage_creates_a_first_class_identity() {
         "pkg",
         r#"(make-package :geo :export '[point line])
            [(package? (find-package :geo))
-            (eqv? (find-package :geo) (make-package :geo :export '[point line]))
+            (eq? (find-package :geo) (make-package :geo :export '[point line]))
             (package-name (find-package :geo))
             (package-exports (find-package :geo))]"#,
     );
@@ -574,8 +574,8 @@ fn redeclaration_replaces_and_keeps_interned() {
            [(package-lookup old 'kept)
             (package-lookup fresh 'kept)
             (package-exports fresh)
-            (eqv? old old)
-            (eqv? old fresh)]"#,
+            (eq? old old)
+            (eq? old fresh)]"#,
     );
     let v = items(&out);
     assert_eq!(
@@ -611,8 +611,8 @@ fn packages_are_identities_and_the_surface_is_typed() {
         "identity",
         r#"(make-package :a :export '[x])
            (make-package :b :export '[x])
-           [(eqv? (find-package :a) (find-package :b))
-            (eqv? (find-package :a) (find-package :a))]"#,
+           [(eq? (find-package :a) (find-package :b))
+            (eq? (find-package :a) (find-package :a))]"#,
     );
     let v = items(&out);
     assert_eq!(v[0], Value::Boolean(false));

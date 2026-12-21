@@ -129,15 +129,15 @@ fn integer_division_contract_is_exact() {
 
 #[test]
 fn sqrt_is_a_scalar_primitive() {
-    assert_eq!(run("(sqrt 4.0)").unwrap().to_string(), "2");
-    assert_eq!(run("(sqrt 9)").unwrap().to_string(), "3");
-    assert_eq!(run("(sqrt 0)").unwrap().to_string(), "0");
+    assert_eq!(run("(sqrt 4.0)").unwrap().to_string(), "2.0");
+    assert_eq!(run("(sqrt 9)").unwrap().to_string(), "3.0");
+    assert_eq!(run("(sqrt 0)").unwrap().to_string(), "0.0");
 
     // ADR-053: a negative real is a COMPLEX result now — the old
     // non-negative refusal is retired. A non-real argument and an
     // infinite one stay refused.
     assert_eq!(run("(sqrt -1)").unwrap().to_string(), "#c(0 1)");
-    assert_eq!(run("(sqrt -1.0)").unwrap().to_string(), "#c(0 1)");
+    assert_eq!(run("(sqrt -1.0)").unwrap().to_string(), "#c(0.0 1.0)");
     for src in ["(sqrt (/ 0.0))", "(sqrt \"4\")"] {
         let err = run(src).expect_err(&format!("{src} must be rejected"));
         assert!(
@@ -734,7 +734,7 @@ fn quasiquote_evaluates_unquote_and_splices() {
         ("(str `(,@(list 1 2) 3))", "\"(1 2 3)\""),
         ("(str `[0 ,@(vector :a)])", "\"[0 :a]\""),
         ("(get `{:k ,(+ 2 2)} :k)", "4"),
-        ("(defmacro twice [e] `(inc ,e)) (twice 1)", "2"),
+        ("(defmacro twice (e) `(inc ,e)) (twice 1)", "2"),
         // A nested backquote protects its own unquotes.
         ("(str `(a `(b ,c)))", "\"(a (quasiquote (b (unquote c))))\""),
     ] {
@@ -778,7 +778,7 @@ fn threading_threads_first_and_last_arguments() {
 #[test]
 fn threading_composes_with_macros_and_zos_calls() {
     // A macro call in the chain expands before threading continues.
-    let expanded = run("(defmacro twice [e] `(inc ,e)) (-> 1 twice twice)")
+    let expanded = run("(defmacro twice (e) `(inc ,e)) (-> 1 twice twice)")
         .unwrap_or_else(|e| panic!("macro chain failed: {e}"));
     assert_eq!(expanded.to_string(), "3");
     // The ZOS convention (gf obj args) threads the object first.
@@ -907,7 +907,7 @@ fn pow_is_exact_on_integer_powers() {
     // The pinned contract: an integer power of an integer base is
     // exactly representable and must not drift through powf.
     trans_close("(pow 2 10)", 1024.0);
-    assert_eq!(run("(pow 2 10)").unwrap().to_string(), "1024");
+    assert_eq!(run("(pow 2 10)").unwrap().to_string(), "1024.0");
     trans_close("(pow 10 20)", 1e20);
     trans_close("(pow 2 -2)", 0.25);
     trans_close("(pow 2 0.5)", std::f64::consts::SQRT_2);
@@ -940,7 +940,7 @@ fn negative_domains_return_complex_principal_values_like_sqrt() {
     // trans family follows it instead of erroring or returning NaN.
     assert_eq!(
         run("(log -1)").unwrap().to_string(),
-        "#c(0 3.141592653589793)"
+        "#c(0.0 3.141592653589793)"
     );
     // asin(2) = π/2 + i·ln(2+√3).
     let parts = run("(complex-parts (asin 2))").unwrap();

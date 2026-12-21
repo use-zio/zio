@@ -358,6 +358,21 @@
           (else
             (zc-check s false
               (str "with-syntax local definition must be a defmacro or defsyntax, not " op))))))))
+(defun zc-check-macro-params (s raw-params)
+  ;; ADR-002 / R-EVAL-06: defmacro uses canonical parenthesized parameter lists
+  ;; with &rest; vector param lists [...] and bare & are retired.
+  (let* ((kind (if (map? raw-params) (get raw-params :kind nil) nil))
+         (datum (compiler/datum raw-params)))
+    (zc-check s (not (or (= kind :vector) (vector? datum)))
+      "defmacro params must be a parenthesized list (...)")
+    (zc-check s (or (nil? datum) (list? datum))
+      "defmacro params must be a parenthesized list (...)")
+    (loop ((i 0))
+      (if (= i (count datum)) s
+        (let ((p (get datum i)))
+          (zc-check s (not (and (symbol? p) (= p '&)))
+            "defmacro uses &rest, not bare &")
+          (recur (+ i 1)))))))
 (defun zc--local-procedural-artifact (s name args)
   ;; The shipped defmacro registration minus the lane install: the
   ;; body compiles into this unit's function table (zc-register-function,
@@ -367,8 +382,10 @@
   ;; defassembly :syntax capture. The body's free identifiers resolve
   ;; against the root env — the definition site — so a use-site
   ;; binding of the same name cannot capture it.
+  (zc-check s (>= (count args) 3) "defmacro requires name, params, and body")
   (let* ((checked (zc-check s (= (count (get s :env)) 0)
                  "local macro declarations require explicit top-level bindings"))
+         (checked (zc-check-macro-params checked (get args 1)))
          (registered (zc-register-function checked nil (get args 1) (zc-tail args 2) 1 false))
          (index (second registered))
          (wrapper {:name nil :params [] :rest nil :locals 0 :captures []
@@ -1367,7 +1384,9 @@
           (let ((interned (zc-intern-doc (zc-emit (zc-constant s rules) [:macro-rules (str name)]) doc)))
             (zc-emit (zc-install-rules (first interned) name rules doc)
               [:attach-value-doc (second interned)]))))
-      (let* ((checked (zc-check s (= (count (get s :env)) 0) "local macro declarations require explicit top-level bindings"))
+      (let* ((_ (zc-check s (>= (count args) 3) "defmacro requires name, params, and body"))
+             (checked (zc-check s (= (count (get s :env)) 0) "local macro declarations require explicit top-level bindings"))
+             (checked (zc-check-macro-params checked (get args 1)))
              (compiled0 (zc-function-mode checked nil (get args 1) (zc-tail args 2) 1))
              (doc (compiler/attached-doc doc-node false))
              (compiled (zc-attach-last-closure-doc compiled0 doc))
@@ -2457,49 +2476,42 @@
       (get (get seen 0) 1)
       (zc-first-bound-pos (slice seen 1 (count seen)) name))))
 
-(defun zc-register-effect-clause (s params body depth k)
-  ;; Mark validation helpers so any lambda-list/destructuring shape failure
-  ;; is emitted as the S1 fine category `invalid-effect-parameters`.
-  ;; The marker is used only by `zc-fail`; the compiled function state is
-  ;; registered from the caller's unmodified persistent state.
+(defun zc-labeled-clause-datum (s params body k index)
   (let* ((effect-s (put s :effect-params true))
-         (k-slot (symbol (str "%effect-k" (count (get s :functions)))))
+         (k-slot (symbol (str "%effect-k" index)))
          (rebind (vector k k-slot))
-         ;; ADR-093 §3.3: the clause wrap must not bury the clause
-         ;; body's block-head declares — lift them first, wrap the
-         ;; executable body, keep the declares at the head.
          (split (zd-strip effect-s body))
          (_ (zd-require-body effect-s (get split 0) (get split 1)))
          (declares (get split 0))
-         (user-body (get split 1)))
+         (user-body (get split 1))
+         (pdatum (compiler/datum params)))
     (cond
-      ((if (nil? (compiler/datum params)) true (list? (compiler/datum params)))
-        (let* ((raw (compiler/datum params))
-               (d (zc-ll-desugar effect-s
-                    (apply #'list (cons k-slot (if (nil? raw) [] raw)))))
+      ((or (nil? pdatum) (list? pdatum))
+        (let* ((d (zc-ll-desugar effect-s
+                    (apply #'list (cons k-slot (if (nil? pdatum) [] pdatum)))))
                (wrap (into (get d 1) rebind))
-               (body1 [(cons '%let* (cons (zc-pairs-grouped wrap)
-                                     (apply #'list user-body)))]))
-          (zc-register-function s nil (get d 0)
-            (into (into [] declares) body1) depth false)))
-      ((vector? (compiler/datum params))
+               (body1 (cons '%let* (cons (zc-pairs-grouped wrap)
+                                     (apply #'list user-body)))))
+          (cons 'fn (cons (get d 0) (apply #'list (into (into [] declares) [body1]))))))
+      ((vector? pdatum)
         (let* ((expanded (zc-expand-params effect-s (into [k-slot] params)))
                (wrap (into (get expanded 2) rebind))
                (body1 (zc-compose-body wrap user-body)))
-          (zc-register-function s nil (get expanded 0)
-            (into (into [] declares) [body1]) depth false)))
+          (cons 'fn (cons (get expanded 0) (apply #'list (into (into [] declares) [body1]))))))
       (else
-        (zc-register-function s nil (into [k-slot] params)
-          (into (into [] declares) [(zc-compose-body rebind user-body)]) depth false)))))
-(defun zc-handle-labeled (s args)
-  (zc-check s (>= (count args) 2) "invalid-handle-clause: handle needs a body and clause")
-  (let* ((parsed (loop ((i 1) (state s) (entries []) (return-index nil) (return-node nil) (options-seen false))
-                  (if (>= i (count args)) [state entries return-index]
+        (cons 'fn (cons (into [k-slot] params)
+                    (apply #'list (into (into [] declares) [(zc-compose-body rebind user-body)]))))))))
+
+(defun zc-handler-labeled (s args tail)
+  (zc-check s (>= (count args) 1) "invalid-handle-clause: handler requires at least one clause")
+  (let* ((parsed (loop ((i 0) (state s) (bindings []) (pairs []) (entries [])
+                       (return-name nil) (return-node nil) (options-seen false))
+                  (if (>= i (count args)) [state bindings pairs entries return-name]
                     (let* ((node (get args i))
-                           (parts (get node :children nil))
-                           (tag (if (> (count parts) 0) (compiler/datum (first parts)) nil)))
-                      ;; :return is unique and final — any clause after it
-                      ;; conflicts (定稿 §二 error table).
+                           (parts (if (map? node)
+                                 (get node :children nil)
+                                 (if (list? node) node nil)))
+                           (tag (if (and parts (> (count parts) 0)) (compiler/datum (first parts)) nil)))
                       (if (nil? return-node)
                         nil
                         (zc-fail-at-assoc state node :invalid-handle-clause
@@ -2507,25 +2519,30 @@
                           return-node))
                       (cond
                         ((= tag :options)
-                          (if (and (= i 1) (not options-seen))
+                          (if (and (= i 0) (not options-seen))
                             nil
                             (zc-fail-at state node :invalid-handle-option
                               "the options slot must be the first clause and appear once"))
                           (zc-options-check state node parts)
-                          (recur (+ i 1) state entries return-index return-node true))
+                          (recur (+ i 1) state bindings pairs entries return-name return-node true))
                         ((= tag :on)
-                          (zc-check state (>= (count parts) 5)
+                          (zc-check state (if parts (>= (count parts) 5) false)
                             "invalid-handle-clause: :on needs op, params, k, body")
                           (let* ((op-node (get parts 1))
                                  (op (compiler/datum op-node))
                                  (raw-params (get parts 2))
-                                 (pk (get raw-params :kind nil))
-                                 (pchildren (get raw-params :children nil))
+                                 (pk (if (map? raw-params)
+                                      (get raw-params :kind nil)
+                                      (cond ((nil? raw-params) :nil)
+                                            ((list? raw-params) :list)
+                                            ((vector? raw-params) :vector)
+                                            (else :other))))
+                                 (pchildren (if (map? raw-params)
+                                             (get raw-params :children nil)
+                                             raw-params))
                                  (k-node (get parts 3))
                                  (k (compiler/datum k-node))
                                  (duplicate-entry (some (fn (entry) (if (= (get entry 0) op) entry nil)) entries)))
-                            ;; P1-6 ②: check the raw node's :kind BEFORE
-                            ;; compiler/form unpacks it (定稿 §二 order).
                             (if (or (= pk :list) (= pk :vector))
                               nil
                               (zc-fail-at state raw-params :invalid-effect-parameters
@@ -2544,7 +2561,7 @@
                               nil
                               (zc-fail-at-assoc state op-node :duplicate-effect-clause
                                 "the same precise op already has a clause in this handler"
-                                (get duplicate-entry 2)))
+                                (get duplicate-entry 1)))
                             (if (symbol? k)
                               nil
                               (zc-fail-at state k-node :invalid-effect-parameters
@@ -2554,25 +2571,30 @@
                                             []
                                             (compiler/form raw-params)))
                                    (body (map (fn (f) (compiler/form f)) (slice parts 4 (count parts))))
-                                   (registered (zc-register-effect-clause state params body
-                                                (get state :depth) k))
-                                   (first-op-node (if duplicate-entry (get duplicate-entry 2) op-node)))
-                              (recur (+ i 1) (first registered)
-                                (vector-conj entries [op (second registered) first-op-node])
-                                return-index return-node options-seen))))
+                                   (cl-name (symbol (str "%effect-clause" i)))
+                                   (cl-datum (zc-labeled-clause-datum state params body k i))
+                                   (op-expr (if (symbol? op) (list 'quote op) op))
+                                   (first-op-node (if duplicate-entry (get duplicate-entry 1) op-node)))
+                              (recur (+ i 1) state
+                                (vector-conj (vector-conj bindings cl-name) cl-datum)
+                                (vector-conj (vector-conj pairs op-expr) cl-name)
+                                (vector-conj entries [op first-op-node])
+                                return-name return-node options-seen))))
                         ((= tag :return)
                           (if (nil? return-node)
                             nil
                             (zc-fail-at-assoc state node :invalid-handle-clause
                               ":return must be unique"
                               return-node))
-                          ;; P1-6 ④: multi-form :return bodies are legal
-                          ;; — only the binding is restricted.
-                          (zc-check state (>= (count parts) 3)
+                          (zc-check state (if parts (>= (count parts) 3) false)
                             "invalid-handle-clause: :return needs a binding and a body")
                           (let* ((p (get parts 1))
-                                 (pk (get p :kind nil))
-                                 (names (get p :children nil))
+                                 (pk (if (map? p)
+                                      (get p :kind nil)
+                                      (cond ((list? p) :list)
+                                            ((vector? p) :vector)
+                                            (else :other))))
+                                 (names (if (map? p) (get p :children nil) p))
                                  (name-count (if (nil? names) 0 (count names)))
                                  (name-node (if (= name-count 1) (get names 0) nil))
                                  (name (if (nil? name-node) nil (compiler/datum name-node))))
@@ -2583,70 +2605,33 @@
                               (zc-fail-at state p :invalid-effect-parameters
                                 ":return takes one simple binding name"))
                             (let* ((body (map (fn (f) (compiler/form f)) (slice parts 2 (count parts))))
-                                   (registered (zc-register-function state nil [name] body (get state :depth) false)))
-                              (recur (+ i 1) (first registered) entries
-                                (second registered) node options-seen))))
+                                   (rname (symbol "%effect-result"))
+                                   (rdatum (cons 'fn (cons (list name) (apply #'list body)))))
+                              (recur (+ i 1) state
+                                (vector-conj (vector-conj bindings rname) rdatum)
+                                pairs entries rname node options-seen))))
                         (else
-                          ;; non-final do: the call is applied (and
-                          ;; always raises) instead of escaping the
-                          ;; loop body's tail as a TailCall value.
                           (do
                             (zc-fail-at state node :invalid-handle-clause
                               (str "expected an :options, :on, or :return clause, got "
                                    (str tag)))
                             nil)))))))
-         (with-clauses (get parsed 0))
-         (entries (get parsed 1))
-         (return-index (get parsed 2))
-         (_ (zc-check with-clauses (or (> (count entries) 0) return-index)
+         (state (get parsed 0))
+         (bindings (get parsed 1))
+         (pairs (get parsed 2))
+         (entries (get parsed 3))
+         (return-name (get parsed 4))
+         (_ (zc-check state (or (> (count entries) 0) return-name)
              "invalid-handle-clause: at least one :on or :return required"))
-         (body-marker (list 'zio--body-end (get args 0) return-index nil))
-         ;; ADR-093 §4.3: the ops this handle covers are deducted from a
-         ;; closed :effects set while the BODY closure compiles (clause
-         ;; bodies still bill — they run outside the prompt).
-         (body-reg (zc-register-function
-                    (put with-clauses :handled-effects
-                      (zd-handled-map (map (fn (pair) (first pair)) entries)))
-                    nil []
-                    [body-marker] (get with-clauses :depth) false))
-         (body-state (first body-reg))
-         (body-index (second body-reg))
-         (pushed (if return-index (zc-emit body-state [:closure return-index]) body-state))
-         (pushed (reduce (fn (st pair) (zc-emit (zc-constant st (first pair)) [:closure (second pair)])) pushed entries))
-         (opened (zc-emit pushed [:effect-handler (count entries)]))
-         (opened (if return-index (zc-emit opened [:set-effect-handler-return]) opened))
-         (called (zc-emit (zc-emit opened [:closure body-index]) [:call 0]))
-         (closed (zc-emit called [:end-effect-handler])))
-    closed))
-;; ADR-088 §1/§6 dispatch. The labeled S1 grammar keeps its reserved
-;; tags (:on / :options / :return and their bare-symbol spellings route
-;; there, P1-7) — inside that face the keyword ops :on/:options/:return
-;; stay reachable through :on clauses. EVERY other head is the new
-;; clause shape (op-expr params form+) whose op-expr evaluates once at
-;; the handle site: ('op …) is the quoted symbol-literal op-expr and ANY
-;; other LIST head is just an op-expr value expression. The legacy
-;; `((op params... resume) body...)` LIST-head guess is gone (ADR-088
-;; §6: old untagged sources migrate explicitly — quoted symbol op-exprs,
-;; the clause-local `resume` slot, #'resume for the first-class
-;; continuation), so the compiler never reads a clause head's role off
-;; its shape.
-(defun zc-handle (s args tail)
-  (let* ((tag-node (if (> (count args) 1)
-                  ;; Same node/plain principle as the clause loops: a
-                  ;; read-syntax clause keeps its sub-nodes under
-                  ;; :children; a let-desugar/macro-generated one IS the
-                  ;; plain list. NEVER `get` a keyword out of plain data.
-                  (let* ((form (compiler/form (get args 1)))
-                        (cs (cond
-                             ((map? form) (get form :children nil))
-                             ((list? form) form)
-                             (else nil))))
-                    (if (> (count cs) 0) (first cs) nil)) nil))
-         (tag (if (nil? tag-node) nil (compiler/datum tag-node))))
-    (if (or (= tag :on) (= tag 'on) (= tag :options) (= tag 'options)
-            (= tag :return) (= tag 'return))
-      (zc-handle-labeled s args)
-      (zc-handle-new s args tail))))
+         (thunk (symbol "%effect-thunk"))
+         (thunk-expr (list 'fn nil
+                       (list 'zio--body-end (list 'call thunk)
+                         (if (nil? return-name) nil 0) nil)))
+         (pairs (if (nil? return-name) pairs
+                  (vector-conj (vector-conj pairs 'zio--result) return-name)))
+         (install (cons 'zio--effect-install (cons thunk-expr (apply #'list pairs))))
+         (form (list '%let* (zc-pairs-grouped bindings) (list 'fn (list thunk) install))))
+    (zc-expr state form tail)))
 
 ;; ADR-088 §1 shared new-clause machinery. params are recognized at the
 ;; SyntaxNode layer: an empty () is no parameters, a non-empty paren
@@ -2678,7 +2663,12 @@
                 (if (vector? params-node) :vector nil))))
          (children (if (map? params-node) (get params-node :children nil) params-node)))
     (cond
-      ((or (nil? params-node) (and (= kind :nil) (= (get (get params-node :origin {}) :kind nil) :macro-call))) [])
+      ((or (nil? params-node)
+           (let ((orig (get params-node :origin {})))
+             (and (= kind :nil)
+                  (= (get orig :kind nil) :macro-call)
+                  (not (and (= (get orig :by nil) "handle")
+                            (not (nil? (get orig :call-site nil)))))))) [])
       ((and (= kind :list) (= (count children) 0)) [])
       ((= kind :list)
         (let ((form (compiler/form params-node)))
@@ -2855,184 +2845,59 @@
             (recur (+ i 1) true (get checked 0) (get checked 1)))
           (recur (+ i 1) seen names inits))))))
 
-;; ADR-088 §1: (handle body clause+) with the new clause shape — the
-;; inlined equivalent of (with-handler (handler clause...) (fn () body)):
-;; op-exprs evaluate once in written order at the handle site, each
-;; clause closure materializes, the prompt opens, and the body runs.
-(defun zc-handle-new (s args tail)
-  (let* ((prescan (zc-state-prescan s (zc-tail args 1)))
-         (state-names (if prescan (get prescan 0) nil))
-         (state-inits (if prescan (get prescan 1) nil))
-         (parsed (loop ((i 1) (state (if state-names (put s :effect-state-names state-names) s))
-                       (entries []) (lits []) (result-index nil) (else-index nil) (shallow-seen false))
-                  (if (= i (count args)) [state entries result-index else-index shallow-seen]
-                    (let* ((node (get args i))
-                           ;; A read-syntax clause is a node (:children);
-                           ;; a let-desugar/macro-generated one is a plain
-                           ;; list — itself. NEVER `get` a keyword out of
-                           ;; a plain list.
-                           (parts (if (map? node)
-                                 (get node :children nil)
-                                 (if (list? node) node nil)))
-                           (op-node (if parts (get parts 0) nil))
-                           (op (if (nil? op-node) nil (compiler/datum op-node))))
-                      (if (and (symbol? op) (= op '&once))
-                        ;; ADR-088 §1: (&once op-expr params body...) — a
-                        ;; per-op linear-once wrapper around a normal
-                        ;; clause; the dispatch gates its slice
-                        ;; continuation so every alias of the handle
-                        ;; resumes at most once successfully.
-                        (do
-                          (zc-check state (if parts (>= (count parts) 4) false)
-                            "invalid-handle-clause: &once needs op, params, and body")
-                          (let* ((inner-op-node (get parts 1))
-                                 (inner-op (compiler/datum inner-op-node))
-                                 (literal? (or (symbol? inner-op) (keyword? inner-op)))
-                                 (state (if literal? (zc-check-duplicate-op state lits inner-op-node inner-op) state))
-                                 (lits (if literal? (vector-conj lits [inner-op inner-op-node]) lits))
-                                 (registered (zc-register-resume-clause state (get parts 2)
-                                              (map (fn (f) (compiler/form f)) (slice parts 3 (count parts)))
-                                              (get state :depth))))
-                            (recur (+ i 1) (first registered)
-                              (vector-conj entries [(second registered) inner-op-node true])
-                              lits result-index else-index shallow-seen)))
-                        (let ((meta-kind (zc-meta-clause-kind op)))
-                          (cond
-                            ((nil? meta-kind)
-                              (zc-check state (if parts (>= (count parts) 3) false)
-                                "invalid-handle-clause: clause must be (op-expr params body+)")
-                              (let* ((op (compiler/datum op-node))
-                                     (literal? (or (symbol? op) (keyword? op)))
-                                     (state (if literal? (zc-check-duplicate-op state lits op-node op) state))
-                                     (lits (if literal? (vector-conj lits [op op-node]) lits))
-                                     (registered (zc-register-resume-clause state (get parts 1)
-                                                  (map (fn (f) (compiler/form f)) (slice parts 2 (count parts)))
-                                                  (get state :depth))))
-                                (recur (+ i 1) (first registered)
-                                  (vector-conj entries [(second registered) op-node false])
-                                  lits result-index else-index shallow-seen)))
-                            ((= meta-kind :result)
-                              (zc-check state (nil? result-index)
-                                "&result must appear at most once in a handler")
-                              (zc-check-meta-clause-shape state parts
-                                "invalid-handle-clause: &result needs params and a body")
-                              (let* (;; ADR-088 §1/§1.1: &result reuses the SAME
-                                     ;; CL param desugar as the op clauses, and
-                                     ;; its state bind wraps the extraction let*
-                                     ;; — the &optional/&key defaults see the
-                                     ;; state and the preceding parameters,
-                                     ;; while &result's own params shadow the
-                                     ;; state (the lowering's owned-name skip).
-                                     (params-form (zc-effect-params-form state (get parts 1)))
-                                     (effect-s (put state :effect-params true))
-                                     (built (zc-effect-param-parts effect-s params-form []
-                                             (map (fn (f) (compiler/form f)) (slice parts 2 (count parts)))))
-                                     (body (if state-names
-                                           [(list 'zio--state-bind (apply #'list state-names)
-                                              (get built 1))]
-                                           [(get built 1)]))
-                                     (registered (zc-register-function state nil (get built 0)
-                                                  body (get state :depth) false)))
-                                (recur (+ i 1) (first registered) entries lits (second registered) else-index shallow-seen)))
-                            ((= meta-kind :else)
-                              (zc-check state (nil? else-index)
-                                "&else must appear at most once in a handler")
-                              (zc-check-meta-clause-shape state parts
-                                "invalid-handle-clause: &else needs params and a body")
-                              (let* ((registered (zc-register-resume-clause state (get parts 1)
-                                                   (map (fn (f) (compiler/form f)) (slice parts 2 (count parts)))
-                                                   (get state :depth))))
-                                (recur (+ i 1) (first registered) entries lits result-index (second registered) shallow-seen)))
-                            ((= meta-kind :state)
-                              ;; ADR-088 §1.1: handled by the prescan — the
-                              ;; written loop only skips it.
-                              (recur (+ i 1) state entries lits result-index else-index shallow-seen))
-                            ((= meta-kind :shallow)
-                              (zc-check state (not shallow-seen)
-                                "&shallow must appear at most once in a handler")
-                              (zc-check state (if parts (= (count parts) 1) false)
-                                "invalid-handle-clause: &shallow takes no params or body")
-                              (recur (+ i 1) state entries lits result-index else-index true))
-                            ;; ADR-088 §1 residual: any OTHER unimplemented
-                            ;; meta-clause is rejected at compile time, never
-                            ;; silently ignored.
-                            (else
-                              (zc-fail-at state op-node :invalid-handle-clause
-                                (str (str op) " meta-clause is not implemented yet"))))))))))
-         (with-clauses (get parsed 0))
-         (entries (get parsed 1))
-         (result-index (get parsed 2))
-         (else-index (get parsed 3))
-         (shallow-seen (get parsed 4))
-         (_ (zc-check with-clauses
-             (>= (+ (count entries) (if result-index 1 0) (if else-index 1 0)) 1)
-             "invalid-handle-clause: at least one op clause, &else, or &result required"))
-         ;; ADR-093 §4.3: the ops this handle covers are deducted from a
-         ;; closed :effects set while the BODY closure compiles (clause
-         ;; bodies still bill — they run outside the prompt).
-         (body-reg (zc-register-function
-                    (put with-clauses :handled-effects
-                      (zd-handled-map (map (fn (entry) (compiler/datum (second entry))) entries)))
-                    nil []
-                    [(list 'zio--body-end (get args 0) nil result-index)]
-                    (get with-clauses :depth) false))
-         (body-state (first body-reg))
-         (body-index (second body-reg))
-         (pushed (loop ((j 0) (st body-state))
-                  (if (= j (count entries)) st
-                    (let ((entry (get entries j)))
-                      (recur (+ j 1)
-                        (zc-emit (zc-expr st (second entry) false)
-                          [:closure (first entry)]))))))
-         ;; ADR-088 §1.1: the state initforms evaluate INLINE at the
-         ;; handle site (construction lexical env, prompt not yet open —
-         ;; an initform perform dispatches outward and resumes across the
-         ;; install point), left-to-right, AFTER the clause pairs — their
-         ;; values stack on top for the atomic with-states install.
-         (pushed (if state-inits
-                  (loop ((j 0) (st pushed))
-                    (if (= j (count state-inits)) st
-                      (recur (+ j 1) (zc-expr st (get state-inits j) false))))
-                  pushed))
-         (opened (zc-emit pushed
-                  (if state-inits
-                    [:effect-handler-with-states (count entries) (count state-inits)]
-                    [:effect-handler (count entries)])))
-         ;; ADR-088 §1: per-clause &once marks ride the fresh prompt.
-         (opened (loop ((j 0) (st opened))
-                  (if (= j (count entries)) st
-                    (recur (+ j 1)
-                      (if (get (get entries j) 2)
-                        (zc-emit st [:set-effect-handler-once j])
-                        st)))))
-         ;; Deep &result (ADR-088 §1/§4): the adapter stores on the frame
-         ;; and applies at the body-end completion site via Run — the
-         ;; same machinery the labeled :return face uses, so a shallow
-         ;; hit can unload it at runtime.
-         (opened (if (nil? result-index) opened
-                  (zc-emit (zc-emit opened [:closure result-index])
-                    [:set-effect-handler-return])))
-         ;; ADR-088 §1: the &else fallback attaches to the freshly opened
-         ;; prompt — AFTER the pair drain, BEFORE the body call.
-         (opened (if (nil? else-index) opened
-                  (zc-emit (zc-emit opened [:closure else-index])
-                    [:set-effect-handler-else])))
-         (opened (if (not shallow-seen) opened
-                  (zc-emit opened [:set-effect-handler-shallow])))
-         (called (zc-emit (zc-emit opened [:closure body-index]) [:call 0])))
-    (zc-emit called [:end-effect-handler])))
+(defun zc-handler-is-labeled? (args)
+  (let* ((tag-node (if (> (count args) 0)
+                   (let* ((form (compiler/form (get args 0)))
+                          (cs (cond
+                               ((map? form) (get form :children nil))
+                               ((list? form) form)
+                               (else nil))))
+                     (if (> (count cs) 0) (first cs) nil))
+                   nil))
+         (tag (if (nil? tag-node) nil (compiler/datum tag-node))))
+    (or (= tag :on) (= tag 'on) (= tag :options) (= tag 'options)
+        (= tag :return) (= tag 'return))))
 
-;; ADR-088 §1: (handler clause+) — first-class immutable handler value.
-;; Each op-expr evaluates exactly once, in written order, in the
-;; construction lexical environment; the result is a one-thunk compiled
-;; closure whose body installs the recorded [op clause] table and calls
-;; the thunk. Re-installation (with-handler / call) reuses the
-;; recorded op values; every install re-enters the clauses' captured
-;; construction scope. Desugared to
-;; (let* ((op0 <form>) (cl0 <fn>) …) (fn (%effect-thunk)
-;;   (zio--effect-install %effect-thunk op0 cl0 ...))).
+;; ADR-093 §4.3: extract literal handled op datums from a `(handler ...)`
+;; node so `(with-handler (handler ...) thunk)` — and therefore the `handle`
+;; macro — deducts covered ops from a closed `:effects` set while compiling
+;; `thunk`.
+(defun zc-handler-literal-ops (handler-node)
+  (let ((x (compiler/form handler-node)))
+    (if (and (list? x) (> (count x) 1) (= (compiler/form (get x 0)) 'handler))
+      (let ((clauses (zc-tail x 1)))
+        (loop ((i 0) (ops []))
+          (if (>= i (count clauses)) ops
+            (let* ((c (get clauses i))
+                   (parts (if (map? c)
+                            (get c :children nil)
+                            (if (list? c) c nil)))
+                   (head (if (and parts (> (count parts) 0)) (compiler/datum (get parts 0)) nil)))
+              (cond
+                ((= head :on)
+                  (if (> (count parts) 1)
+                    (recur (+ i 1) (vector-conj ops (compiler/datum (get parts 1))))
+                    (recur (+ i 1) ops)))
+                ((= head '&once)
+                  (if (> (count parts) 1)
+                    (recur (+ i 1) (vector-conj ops (compiler/datum (get parts 1))))
+                    (recur (+ i 1) ops)))
+                ((or (= head :options) (= head :return)
+                     (not (nil? (zc-meta-clause-kind head))))
+                  (recur (+ i 1) ops))
+                ((not (nil? head))
+                  (recur (+ i 1) (vector-conj ops head)))
+                (else (recur (+ i 1) ops)))))))
+      nil)))
+
 (defun zc-handler-form (s args tail)
-  (zc-check s (> (count args) 0) "handler requires at least one clause")
+  (zc-check s (> (count args) 0)
+    "invalid-handle-clause: handler requires at least one op clause, &else, or &result")
+  (if (zc-handler-is-labeled? args)
+    (zc-handler-labeled s args tail)
+    (zc-handler-form-new s args tail)))
+
+(defun zc-handler-form-new (s args tail)
   (let* ((prescan (zc-state-prescan s (zc-tail args 0)))
          (state-names (if prescan (get prescan 0) nil))
          (state-inits (if prescan (get prescan 1) nil))
@@ -3597,7 +3462,7 @@
          (outer-safety (get s :safety-mode nil))
          (s (let ((tc (zc-module-mode-clause clauses 'typecheck [:off :warn :strict]))
                  (sf (zc-module-mode-clause clauses 'safety [:strict :boundary :trust])))
-             (put (put s :typecheck-mode (or tc :warn)) :safety-mode (or sf :boundary))))
+             (put (put s :typecheck-mode (or tc (compiler/default-typecheck-mode) :off)) :safety-mode (or sf :boundary))))
          (s (let ((s (put s :module-macros (zc-module-macros clauses)))
                   (shape (zc-module-shape clauses))
                   (prelude (zc-module-prelude clauses)))
@@ -4428,7 +4293,7 @@
     %defconstant true %defvar true flet true labels true
     function true set! true let true loop true recur true
     defmacro true
-    %handle true handler true
+    handler true
     zio--body-end true zio--effect-install true zio--clause-resume true
     ;; ADR-088 §1.1: the state markers are compiler-reserved — a user
     ;; macro must not capture the state bind or the per-install state
@@ -4620,6 +4485,11 @@
   ;; with an ordinary call (a tail call would replace the enclosing frame
   ;; and skip every form after a non-tail-position loop).
   (zc-expr* s raw tail tail))
+(defun zc-direct-wrapper-args (raw head-name args)
+  (if (and (map? raw)
+           (= (get (get (get raw :children []) 0) :value nil) head-name))
+    (zc-tail (get raw :children) 1)
+    args))
 (defun zc-expr* (s raw tail call-tail)
   (let* ((position (zc-position raw))
          (located (if position (put s :position position) s))
@@ -4706,18 +4576,30 @@
                     (zc-def def-state (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded) name (get args 1)))))
               ((= op 'defn)
                 (zc-fail located "defn is retired (ADR-096 S2): write defun"))
-              ((= op '%defun) (zc-defun located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun")) raw expanded) args))
-              ((= op '%defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let ((nm (compiler/datum (get args 0)))) (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-defconstant located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defconstant")) raw expanded) nm (get args 1)))))
+              ((= op '%defun)
+                (zc-defun located
+                  (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun")) raw expanded)
+                  (zc-direct-wrapper-args raw "defun" args)))
+              ((= op '%defconstant)
+                (let ((wargs (zc-direct-wrapper-args raw "defconstant" args)))
+                  (zc-check located (= (count wargs) 2) "defconstant requires two arguments")
+                  (let ((nm (compiler/datum (get wargs 0))))
+                    (zc-check located (symbol? nm) "defconstant requires a symbol name")
+                    (zc-defconstant located
+                      (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defconstant")) raw expanded)
+                      nm (get wargs 1)))))
               ((= op '%defvar)
-                (do
-                  (zc-check located (or (= (count args) 1) (= (count args) 2))
+                (let ((wargs (zc-direct-wrapper-args raw "defvar" args)))
+                  (zc-check located (or (= (count wargs) 1) (= (count wargs) 2))
                     "defvar accepts a name and optional initializer")
-                  (let* ((name-node (get args 0))
+                  (let* ((name-node (get wargs 0))
                          (nm (compiler/datum name-node))
                          (name-position (zc-position name-node))
                          (def-state (if name-position (put located :position name-position) located)))
                     (zc-check def-state (symbol? nm) "defvar requires a symbol name")
-                    (zc-defvar def-state (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defvar")) raw expanded) nm (get args 1 nil) (= (count args) 2)))))
+                    (zc-defvar def-state
+                      (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defvar")) raw expanded)
+                      nm (get wargs 1 nil) (= (count wargs) 2)))))
               ((= op 'flet)
                 (do
                   (zc-check located (>= (count args) 1) "flet requires specs")
@@ -4741,20 +4623,13 @@
               ;; definition span) rides so the hygiene layer can attribute
               ;; expansion-time failures to this definition.
               ((= op 'defsyntax) (zc-defsyntax located args))
-              ((= op '%try) (zc-try located args tail))
-              ((= op '%with-handlers) (zc-with-handlers located args tail))
-              ((= op '%restart-case) (zc-restart-case located args tail))
-              ((= op '%unwind-protect) (zc-unwind-protect located args tail))
+              ((= op '%try) (zc-try located (zc-direct-wrapper-args raw "try" args) tail))
+              ((= op '%with-handlers) (zc-with-handlers located (zc-direct-wrapper-args raw "with-handlers" args) tail))
+              ((= op '%restart-case) (zc-restart-case located (zc-direct-wrapper-args raw "restart-case" args) tail))
+              ((= op '%unwind-protect) (zc-unwind-protect located (zc-direct-wrapper-args raw "unwind-protect" args) tail))
                         ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
               ((= op '%with-extent) (zc-with-extent located args tail))
-              ((= op '%handle)
-                (let ((handle-args
-                        (if (and (map? raw)
-                                 (= (get (get (get raw :children []) 0) :value nil) "handle"))
-                          (zc-tail (get raw :children) 1)
-                          args)))
-                  (zc-handle located handle-args tail)))
               ((= op 'handler) (zc-handler-form located args tail))
               ;; ADR-088 §1: the install sequence shared by the
               ;; first-class (handler ...) closure body and the inlined
@@ -4914,7 +4789,12 @@
                 (let* ((return-index (get args 1 nil))
                        (has-return (not (nil? return-index)))
                        (result-index (get args 2 nil))
-                       (body (zc-sequence located [(get args 0)] false))
+                       ;; The wrapped `(call %effect-thunk)` is compiler-generated
+                       ;; handler dispatch machinery; the thunk body itself is
+                       ;; already checked under `:handled-effects` at its call site.
+                       (outer-decl-eff (get located :decl-effects nil))
+                       (body0 (zc-sequence (put located :decl-effects nil) [(get args 0)] false))
+                       (body (put body0 :decl-effects outer-decl-eff))
                        ;; Deep &result (ADR-088 §1/§4): the adapter is
                        ;; registered on the frame at installation and
                        ;; applied at the body-end completion through the
@@ -4947,14 +4827,14 @@
               ((= op 'reexport)
                 (zc-fail located
                   "reexport declarations belong in the module header, not in the module body (ADR-098)"))
-              ((= op '%defgeneric) (zc-defgeneric located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric")) raw expanded) args))
-              ((= op '%defclass) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) (zc-tail (get raw :children) 1) args))) (zc-class located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) raw expanded) raw-args)))
-              ((= op '%update-class) (zc-update-class located args))
-              ((= op '%defmethod) (zc-method located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod")) raw expanded) args))
-              ((= op '%define-layer) (zc-deflayer located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "deflayer")) raw expanded) args))
-              ((= op '%with-layer-frame) (zc-with-layers located args tail))
-              ((= op '%without-layer-frame) (zc-without-layers located args tail))
-              ((= op '%define-assembly) (let ((raw-args (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) (zc-tail (get raw :children) 1) args))) (zc-defassembly located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) raw expanded) raw-args)))
+              ((= op '%defgeneric) (zc-defgeneric located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric")) raw expanded) (zc-direct-wrapper-args raw "defgeneric" args)))
+              ((= op '%defclass) (zc-class located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) raw expanded) (zc-direct-wrapper-args raw "defclass" args)))
+              ((= op '%update-class) (zc-update-class located (zc-direct-wrapper-args raw "update-class" args)))
+              ((= op '%defmethod) (zc-method located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod")) raw expanded) (zc-direct-wrapper-args raw "defmethod" args)))
+              ((= op '%define-layer) (zc-deflayer located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "deflayer")) raw expanded) (zc-direct-wrapper-args raw "deflayer" args)))
+              ((= op '%with-layer-frame) (zc-with-layers located (zc-direct-wrapper-args raw "with-layers" args) tail))
+              ((= op '%without-layer-frame) (zc-without-layers located (zc-direct-wrapper-args raw "without-layers" args) tail))
+              ((= op '%define-assembly) (zc-defassembly located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defassembly")) raw expanded) (zc-direct-wrapper-args raw "defassembly" args)))
               ;; The call instruction's debug position is the CALL FORM,
               ;; not the head token: zc-head's own zc-expr leaves the head
               ;; form's position in the state, and emitting from it made
@@ -4990,12 +4870,32 @@
               ;; ADR-093 §4.3: an ordinary call inside a body with an
               ;; explicit closed :effects set is gated statically — the
               ;; callee needs a verifiable closed effect signature.
-              (else (do (zd-check-call-effect located op x)
-                      (let ((folded (zc-try-fold located op args)))
-                        (if (not (nil? folded))
-                          folded
-                          (zc-call-site* (put (zc-head located (get x 0)) :position position)
-                                         args tail call-tail (zc-single-value-op? located op))))))))))
+              (else
+                (if (if (= (count args) 2)
+                      (if (= op 'with-handler) true
+                        (if (symbol? op) (str-starts-with? (name op) "with-handler,") false))
+                      false)
+                  (let ((handled-ops (zc-handler-literal-ops (get args 0))))
+                    (if handled-ops
+                      (let* ((outer-handled (get located :handled-effects {}))
+                             (merged-handled (merge outer-handled (zd-handled-map handled-ops)))
+                             (s1 (put (zc-head located (get x 0)) :position position))
+                             (s2 (zc-consume (zc-expr s1 (get args 0) false)))
+                             (s3 (zc-consume (zc-expr (put s2 :handled-effects merged-handled) (get args 1) false)))
+                             (s4 (put s3 :handled-effects outer-handled)))
+                        (zc-emit s4 [(if (if tail call-tail false) :tail-call :call) 2]))
+                      (do (zd-check-call-effect located op x)
+                        (let ((folded (zc-try-fold located op args)))
+                          (if (not (nil? folded))
+                            folded
+                            (zc-call-site* (put (zc-head located (get x 0)) :position position)
+                                           args tail call-tail (zc-single-value-op? located op)))))))
+                  (do (zd-check-call-effect located op x)
+                    (let ((folded (zc-try-fold located op args)))
+                      (if (not (nil? folded))
+                        folded
+                        (zc-call-site* (put (zc-head located (get x 0)) :position position)
+                                       args tail call-tail (zc-single-value-op? located op)))))))))))
       ;; ADR-053: a dotted pair is data. In form position it is a typed
       ;; refusal — never a silently-folded constant.
       ((and (list-parts x) (not (nil? (get (list-parts x) 1))))

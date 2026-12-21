@@ -56,7 +56,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 实现锚点：langs/core/src/error.rs:8-53（ReaderError）；langs/core/src/reader/reader.rs:14（MAX_NESTING = 4096）
 - 合同测试：reader_dispatch_contract.rs；lexer_literal_contract.rs；syntax_atom_contract.rs
 - 验证用例：待补用例（未知 dispatch / 未终止块注释）
-- 相关决定：[[../adrs.org][ADR-034]]（dispatch 拒绝语义）、[[../adrs.org][ADR-053]]（点对/有理数读法）
+- 相关决定：[[../adrs.org][ADR-001]]（dispatch 拒绝语义）、[[../adrs.org][ADR-003]]（点对/有理数读法）
 
 *** R-ERR-04 运行时错误变体清单
 
@@ -65,7 +65,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   符号解析——=symbol not found=（SymbolNotFound）、函数未定义
   （UndefinedFunction，Lisp-2 头位解析未中）、值位读函数槽名
   （FunctionHint，带 =#'= 提示）、特殊形式名取函数值（SpecialFormHint）；
-  已声明但尚未初始化的值位读取是 UninitializedBinding（ADR-062；载荷含
+  已声明但尚未初始化的值位读取是 UninitializedBinding（ADR-002；载荷含
   名称与定义位置，主 span 指向读取位置）；类型与参数——NotAFunction、
   WrongArgCount、WrongArgCountMin、MissingRequiredArg、WrongArgCountRange、
   IndexOutOfBounds、TypeError；数值——DivisionByZero；形态——InvalidForm、
@@ -74,12 +74,12 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   EncodingError；条件与控制转移——Condition、RestartRequested、
   ContinuationTransfer、Paused、WithCleanupError；效果——UnhandledEffect；
   兜底——Custom。=ParkEffect= 不是错误面：fiber 停靠由调度驱动消化，不以
-  错误呈现（[[../adrs.org][ADR-032]]）。
+  错误呈现（[[../adrs.org][ADR-019]]）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/error.rs（EvalError variants）；langs/core/src/env.rs（pending binding lookup）
 - 合同测试：uninitialized_binding_contract.rs；runtime_contract.rs
 - 验证用例：定义初始化前读出 UninitializedBinding，缺名仍为 SymbolNotFound
-- 相关决定：[[../adrs.org][ADR-062]]（未初始化绑定）
+- 相关决定：[[../adrs.org][ADR-002]]（未初始化绑定）
 
 * 可捕获性：try / catch
 
@@ -88,7 +88,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 级别：必须
 - 正文：=try= 的 catch 子句尾置（=finally= 必须最后）；冻结的类别名
   是历史七项：=any=、=error=、=symbol-not-found=、=uninitialized-binding=、
-  =type-error=、=wrong-arg-count=、=division-by-zero=；ADR-088/091 的
+  =type-error=、=wrong-arg-count=、=division-by-zero=；ADR-007/091 的
   三个 extent 类别（=cleanup-suspension-refused=、
   =continuation-reentered-released-resource=、
   =invalid-extent-option-combination=）随后按各自 ADR 并入同一冻结表
@@ -101,7 +101,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   （=(catch type body)=）在 =*error*= 绑定消息串；三元素
   （=(catch type e body)=）另把 =e= 绑定为错误对象 map（含 =:type= 与
   =:message=；类别子句）或投影的条件*实例*（类子句，[[#r-err-09][R-ERR-09]]）。
-  [[../adrs.org][ADR-087]] 决定 2：冻结表之外的名字或关键字是 *CLASS
+  [[../adrs.org][ADR-002]] 决定 2：冻结表之外的名字或关键字是 *CLASS
   selector*——按普通值解析一次、在保护体求值之前（词法类值保持普通值
   解析，绝不做编译期 eval）；未绑定名字以其自身解析错误失败
   （如 =(catch nope …)= → symbol not found），解析到非类值或不处在内核
@@ -111,7 +111,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   中止型错误（=perform=/=signal= 可继续），绑定 eq?-同一的原实例
   （显式 =(error inst)= 交付原对象）。子句在保护体之前对无类/非
   Error 族选择器给类型化拒绝，三面同一。*类别与类型是两件事*
-  （[[../adrs.org][ADR-067]]）：ADR-067 的自 deref 死锁其 **catch 类别是
+  （[[../adrs.org][ADR-010]]）：ADR-010 的自 deref 死锁其 **catch 类别是
   =error=**（具名清单不新增），但错误对象的 =:type= 是 =deadlock= 并带
   =:future= <id>——「类别」回答「能被哪种 catch 接住」，「类型」回答
   「是什么错」。
@@ -119,7 +119,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 实现锚点：langs/core/src/special/zos_forms.rs（类别表、parse_catch_clause、extract_error_type、do_try、error_object、catch_class_condition）；langs/core/src/interpreter.rs（meta 面 catch-match）；langs/core/assets/interpreter/evaluator.zio（zi-e-try / zi-e-exit-step）；langs/core/src/vm/engine.rs（handler 表装配与 unwind 匹配）
 - 合同测试：try_catch_category_contract.rs；class_catch_contract.rs；uninitialized_binding_contract.rs；condition_restart_contract.rs；meta_condition_contract.rs
 - 验证用例：未初始化绑定触发 =uninitialized-binding=，三元素 catch 的 =:type= 返回字符串；=(try (/ 1 0) (catch division-by-zero "caught"))= → "caught"；=(try (/ 1 0) (catch DivisionByZero e (slot-value e :message)))= → "division by zero"（纯文本、位置在 =:span=）；未知名 =(catch nope …)= 三面同报 symbol not found
-- 相关决定：[[../adrs.org][ADR-043]]（unhandled-effect 类别）、[[../adrs.org][ADR-062]]（未初始化绑定类别）
+- 相关决定：[[../adrs.org][ADR-007]]（unhandled-effect 类别）、[[../adrs.org][ADR-002]]（未初始化绑定类别）
 
 * 条件、动态处理器与清理
 
@@ -135,14 +135,14 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   <name>= 错误（携带载荷与 span）。*协议提供的可调用值在值命名空间*：
   =find-restart= 返回的 restart 过程、=handle= 子句的 =resume=、以及
   续体本身，都是值命名空间里的函数值——按 [[04-evaluation.org][R-EVAL-14]]
-  的严格 Lisp-2（ADR-072），调用它们须用 =call=/=apply= 显式调用
+  的严格 Lisp-2（ADR-002），调用它们须用 =call=/=apply= 显式调用
   （CL 的 handler/restart 续延同一纪律）；把它们存进局部绑定后直接写
   =(r 42)= 会得到类型化拒绝而不是静默调用。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/special/condition.rs:133-186（with-handlers）、:191-276（restart-case）、:276-326（invoke/find-restart）、:61-102（condition?/signal-condition!/error!）；langs/core/src/error.rs:241-256
-- 合同测试：condition_restart_contract.rs（row1–row8、row11；restart_frames_do_not_outlive_their_scope；tail_position_* 三例）；vm_condition_contract.rs
+- 实现锚点：langs/core/src/special/condition.rs；langs/core/src/error.rs；langs/core/src/vm/engine/unwind.rs
+- 合同测试：condition_restart_contract.rs；vm_condition_contract.rs
 - 验证用例：待补用例
-- 相关决定：docs/plan/history/specs/2026-10-16-zio-condition-restart-contract.md（D09）；[[../adrs.org][ADR-043]]
+- 相关决定：[[../adrs.org::#adr-007][ADR-007]]
 
 *** R-ERR-07 unwind-protect 清理
 
@@ -157,10 +157,10 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 验证用例：待补用例
 - 相关决定：D09 合同 §5
 
-*** R-ERR-08 错误即条件、正序宏化 try/catch 与重启（ADR-087 合同及其修订）
+*** R-ERR-08 错误即条件、正序宏化 try/catch 与重启（ADR-002 合同及其修订）
 
-- 级别：必须。[[../adrs.org][ADR-087]] 决定 2 的结构化条件与宏化方向继续适用，交付协议以 R-ERR-09 为准。
-- 正文：*ADR-087 原交付协议（已由 R-ERR-09 修订）*：所有非致命运行时 =EvalError= 构造
+- 级别：必须。[[../adrs.org][ADR-002]] 决定 2 的结构化条件与宏化方向继续适用，交付协议以 R-ERR-09 为准。
+- 正文：*ADR-002 原交付协议（已由 R-ERR-09 修订）*：所有非致命运行时 =EvalError= 构造
   为 ZOS 条件类实例（=condition= ⊃ =error= ⊃ =type-error=/=arithmetic-error=
   ⊃ =division-by-zero= / =unhandled-effect= …，用户可用 =defclass= 定义
   子类），经 =(perform 'zio/error c)= 分发；对 =zio/error= 调用 =resume=
@@ -174,17 +174,50 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 适用：core / 全 profile；Edition 1（判词；现行条款见 R-ERR-01..07）
 - 实现锚点：待落地（langs/core/src/vm/engine.rs、error.rs、assets/std/core.zio）
 - 合同测试：待补合同（error_condition_v1_contract.rs + try_forward_order_contract.rs）
-- 相关决定：[[../adrs.org][ADR-087]]（决定 2）；[[07-control.org][R-CTRL-08]]
+- 相关决定：[[../adrs.org][ADR-002]]（决定 2）；[[07-control.org][R-CTRL-08]]
 
 *** R-ERR-09 条件实例分派与信号点协议
 :PROPERTIES:
 :CUSTOM_ID: r-err-09
 :END:
 
-- 级别：必须（[[file:../adrs.org::#adr-088][ADR-088]] 已采纳合同）。本条替代 R-ERR-08 中的符号错误交付。
-- 内核根 =Condition= 继承 =Effect=，=Error= 继承 =Condition=。类选择器依稳定类身份与已提交 C3 CPL 匹配。同一 Prompt 按书写顺序取首个命中；在途选择钉住类版本，后续新事件见提交后的类图。普通实例、特定类重定义与分派缓存的约束见 [[file:07-control.org::#r-ctrl-09][R-CTRL-09]] 和 ADR-068。
+- 级别：必须（[[file:../adrs.org::#adr-007][ADR-007]] 已采纳合同）。本条替代 R-ERR-08 中的符号错误交付。
+- 内核根 =Condition= 继承 =Effect=，=Error= 继承 =Condition=。类选择器依稳定类身份与已提交 C3 CPL 匹配。同一 Prompt 按书写顺序取首个命中；在途选择钉住类版本，后续新事件见提交后的类图。普通实例、特定类重定义与分派缓存的约束见 [[file:07-control.org::#r-ctrl-09][R-CTRL-09]] 和 ADR-011。
 - 非致命运行时错误与 =error= 使用原条件实例和不可恢复交付模式，未匹配时原样上抛。命中未引用 =resume=/=#'resume= 的中止子句正常处理；子句若调用局部 =resume= 或对捕获的 =#'resume= 发起任何恢复调用，报 =effect-cannot-resume=（无需捕获）。=:message=、=:span=、=:data= 仍各司其职。可继续的 =signal= 沿动态链分派，未处理时在信号点返回 =nil=。普通 =perform= 未匹配按 =unhandled-effect= 合同处理。
-- =with-handlers= 的回调在原信号点的动态域运行，正常返回表示拒绝并向外找下一候选。=restart-case= 的重启目标保持信号点可见性。中止型 catch 先离开范围再进入子句；终止优先和清理失败折叠继续遵循 ADR-064。
+- =with-handlers= 的回调在原信号点的动态域运行，正常返回表示拒绝并向外找下一候选。=restart-case= 的重启目标保持信号点可见性。中止型 catch 先离开范围再进入子句；终止优先和清理失败折叠继续遵循 [[../adrs.org::#adr-007][ADR-007]]。
+- *两类 catch 绑定形状的区分*：类别子句（如 =(catch :any e ...)=）将 =e= 绑定为错误 map（含 =:type= 字符串或 =:deadlock= 关键字，以及携带位置尾缀的 =:message=）；类子句（如 =(catch DivisionByZero e ...)=）将 =e= 绑定为条件实例（=:message= 为纯文本，位置独立在 =:span=，载荷在 =:data=）。
+
+*** R-ERR-10 结构化诊断码（=ZIO-E*=）与警告通道
+
+- 级别：必须（[[../adrs.org::#adr-012][ADR-012]]）
+- 正文：编译器、运行时、CLI（=zio check --json= / =zio test --json=）、LSP 与 MCP 共用稳定诊断码表；解析/编译错误显示不得重复输出源码位置（span 至多出现一次）。=:warn= 级别静态诊断一律输出至 =stderr= 或结构化 =diagnostics= 数组，绝不向 =stdout= 打印裸文本污染管道或 JSON 输出。
+
+| 码段 | 诊断码 | 覆盖类别 |
+|---|---|---|
+| 解析与绑定 | =ZIO-E001= | 符号/泛型函数未找到（=SymbolNotFound= / =GenericFunctionNotFound=） |
+| | =ZIO-E002= | 函数/值命名空间错置提示与特殊形式误用（=SpecialFormHint= 等） |
+| | =ZIO-E003= | 未初始化前向绑定（=UninitializedBinding=） |
+| | =ZIO-E004= | 语法/形式畸形（=InvalidForm= / 解析错误） |
+| | =ZIO-E005= | 宏展开错误（=MacroError=） |
+| 类型与调用 | =ZIO-E006= | 类型检查/非函数/非泛型函数错误（=TypeError= / =TypeCheck= / =NotAGenericFunction=） |
+| | =ZIO-E007= | 参数数量不符（=WrongArgCount*=） |
+| | =ZIO-E008= | 越界与除零（=IndexOutOfBounds= / =DivisionByZero=） |
+| | =ZIO-E009= | =recur= 非尾位或无对应 =loop= |
+| 效应与预算 | =ZIO-E010= | 效应/续体/Extent 违例（未匹配效应、不可恢复、屏障越界、非法 Extent 组合等） |
+| | =ZIO-E011= | 预算/配额超限与取消（=QuotaExceeded= / =TimedOut= / =Cancelled=） |
+| 宿主与条件 | =ZIO-E012= | 装载与编码错误（=LoadError= / =EncodingError=） |
+| | =ZIO-E013= | 并发死锁与调度错误（=FutureDeadlock= 等） |
+| | =ZIO-E014= | 未捕获条件与断言失败（=Condition= / =TestFailure=；测试运行器对非 =TestFailure= 异常须透传其真实诊断码与位置） |
+| | =ZIO-E015= | CFFI 边界错误（=Cffi=） |
+| 编译期专项 | =ZIO-E101=..=ZIO-E105= | =handler= / =handle= 子句、重复效应、选项与参数错误 |
+| | =ZIO-E106=..=ZIO-E108= | =declare= 子句畸形、声明冲突、闭合 =:effects= 内调用开放效应（=OpenEffectCall=） |
+| | =ZIO-E109= | 导出未声明符号（=UndeclaredExport=） |
+| 兜底 | =ZIO-E999= | 尚未细分的其余错误（新增稳定错误类须分配独立码，不长期滞留 E999） |
+
+- 适用：core / CLI / LSP / MCP；Edition 1
+- 实现锚点：langs/core/src/error.rs（=CompilerDiagnosticKind::code= / =EvalError::diagnostic_code=）；contribs/language-server/src/analysis.rs；langs/cli/src/test_runner.rs
+- 合同测试：diagnostic_contract.rs；test_runner_contract.rs
+- 相关决定：[[../adrs.org::#adr-012][ADR-012]]；[[../adrs.org::#adr-016][ADR-016]]
 
 * 待裁决与待核实
 
@@ -209,7 +242,7 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 
 * 已知偏差
 
-- *FIX-ERR-1（catch 未知类别的面差异）——已修齐*：ADR-087 决定 2 落地后
+- *FIX-ERR-1（catch 未知类别的面差异）——已修齐*：ADR-002 决定 2 落地后
   冻结表外的名字在*三面*都是 CLASS selector，按普通值在保护体之前解析：
   AST 面（zos_forms.rs parse_catch_clause + do_try 选择器预解析）、
   meta 面（evaluator.zio :try-selectors + interpreter.rs catch-select）、

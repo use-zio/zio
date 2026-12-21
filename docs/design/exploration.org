@@ -1,8 +1,8 @@
 #+TITLE: 统一探索协议
-#+DESCRIPTION: 语义阅读、二维地图、三维空间、MCP 与纯文本索引共用同一镜像、定义与内容身份。本文规定统一探索操作、MCP 适配、面向 LLM 的文本入口与 Agent 执行边界；正式方向见 ADR-048。
+#+DESCRIPTION: 语义阅读、二维地图、三维空间、MCP 与纯文本索引共用同一镜像、定义与内容身份。本文规定统一探索操作、MCP 适配、面向 LLM 的文本入口与 Agent 执行边界；正式方向见 ADR-024。
 #+ORDER: 6
 
-一个环境，多种消费者：语义阅读视图、二维手绘地图、Three.js 虚拟空间、MCP 与纯文本索引是同一内容与定义身份的不同入口，不各自维护一份知识库。概念关系、学习路径与学习进度是站点应用扩展；通用镜像只暴露定义、模块、Package、文档、示例、profile 与实际能力。正式方向见 [[adrs.org#adr-048][ADR-048]]；通用职责沿用 [[ai-language-interaction.org][探索与交互]]。
+一个环境，多种消费者：语义阅读视图、二维手绘地图、Three.js 虚拟空间、MCP 与纯文本索引是同一内容与定义身份的不同入口，不各自维护一份知识库。概念关系、学习路径与学习进度是站点应用扩展；通用镜像只暴露定义、模块、Package、文档、示例、profile 与实际能力。正式方向见 [[adrs.org#adr-024][ADR-024]]；通用职责沿用 [[ai-language-interaction.org][探索与交互]]。
 
 * 统一操作面
 
@@ -33,7 +33,7 @@ MCP 是统一操作面的协议适配层，复用现有 stdio 服务与 harness 
 - *鉴权*：远程客户端鉴权、token audience／scope、Origin 校验与会话绑定独立设计，不照搬浏览器 Cookie；拒绝 token 透传与混淆代理；日志与错误不暴露 token。连接、认证主体、会话与运行身份分开；断线按明确租约处理，不自动销毁或永久保留会话。
 - 客户端发现范围按授权过滤；tools／resources 列表不泄漏私有资源存在性。
 
-** 多入口访问同一 World（[[adrs.org::#adr-115][ADR-115 提议]]）
+** 多入口访问同一 World（[[adrs.org::#adr-024][ADR-024 提议]]）
 :PROPERTIES:
 :CUSTOM_ID: world-access
 :END:

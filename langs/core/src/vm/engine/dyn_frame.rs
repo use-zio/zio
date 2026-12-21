@@ -819,8 +819,6 @@ pub(super) struct CapturedFrame {
     pub(super) decline_token: Option<u64>,
 }
 
-
-
 impl PartialEq for Continuation {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)

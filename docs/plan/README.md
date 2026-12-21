@@ -7,15 +7,15 @@
 | 文档 | 职责 |
 | --- | --- |
 | [路线图](roadmap.md) | [0.0.1 到 0.1.0 的任务和退出证据](roadmap.md#31-从-001-到-010)、[1.0 稳定目标](roadmap.md#32-从-010-到-10)、独立自举和架构提议 |
-| [v0.1.0 收敛与预发布作战计划](v0.1-convergence-and-release.md) | 特殊形式 61→19（含 `deflayer` 裁决）、Rust 内建迁 Zio、Prelude/官方电池库（含 `zio/http`）与 FFI 范例、预发布演练分步 Cut 路线 |
-| [当前里程碑](current.md) | M1 工作包台账、IO/FFI 可用性门、ADR-094 采纳承诺、冲突提案、风险登记、历史证据 |
+| [v0.1.0 收敛与预发布作战计划](v0.1-convergence-and-release.md) | 特殊形式 61→18、Rust 内建迁 Zio、Prelude/官方电池库与 FFI 范例、预发布演练分步 Cut 路线 |
+| [当前里程碑](current.md) | M1 工作包台账、IO/FFI 可用性门、ADR-020 采纳承诺、冲突提案、风险登记、2026-12-21 收口切片与线上 Issue 同步台账、历史证据 |
 | [任务板](../../backlog/) | Backlog.md CLI 管理的可执行任务清单；用 `backlog task list --plain` 或 `backlog board` 查看，任务 Markdown 不手工编辑 |
 
 ## 首版判定口径
 
-首版必达面只有一条链：**一个具名 Native 目标（首选 Linux x86_64）的干净安装 → 多模块开发与诊断 → 锁依赖断网构建 → 异机运行**，加上基础可靠文件 IO、可下载的 ADR-094 C 宿主 SDK，以及单一 VM 语义与三阶段自举正确性等质量门。并发 TLS/HTTP、JS/Python/C 出站全套、macOS/Windows、Browser WASM/WASI、Rust 宿主嵌入是**按项声明的发行门**：要宣称就必须验证，不宣称不阻断首发。详见[路线图 §4](roadmap.md#4-首版最小工程闭环必达链)与[当前里程碑 §2](current.md#2-m1-退出条件与必达链)。
+首版必达面只有一条链：**一个具名 Native 目标（首选 Linux x86_64）的干净安装 → 多模块开发与诊断 → 锁依赖断网构建 → 异机运行**，加上基础可靠文件 IO、可下载的 [ADR-020](../design/adrs.org#adr-020) C 宿主 SDK，以及字节码 VM 唯一权威面（[ADR-017](../design/adrs.org#adr-017)）与三阶段自举正确性等质量门。并发 TLS/HTTP、JS/Python/C 出站全套、macOS/Windows、Browser WASM/WASI、Rust 宿主嵌入是**按项声明的发行门**：要宣称就必须验证，不宣称不阻断首发。详见[路线图 §4](roadmap.md#4-首版最小工程闭环必达链)与[当前里程碑 §2](current.md#2-m1-退出条件与必达链)。
 
-先看[下一批可独立验证的工作](current.md#32-下一批可独立验证的工作)。K0 审定与 B0 基线后并行处理应用锁图、文件全写和 C SDK 归档。[工程批次与退出证据](roadmap.md#11-架构提议的实施顺序)覆盖语言自举、Zioge 站点和独立生态，第四条主线见[动态语言环境与 Zioge App](roadmap.md#12-动态语言环境与-zioge-app)。[ADR-100 至 116](../design/adrs.org#adr-100) 均为提议，不改变本节首版判定。
+先看[下一批可独立验证的工作](current.md#32-下一批可独立验证的工作)与[2026-12-21 收口切片与线上 Issue 同步](current.md#12-2026-12-21-设计评审收口切片与线上-issue-同步)。远期生态提案见 [rfcs.org](../design/rfcs.org)，不改变本节首版判定。
 
 ## 参考文档
 
@@ -33,7 +33,7 @@
 
 ## 三轴状态口径
 
-同一件事的三个维度分开记，不互相冒充（[ADR-095](../design/adrs.org#adr-095) 记录的原则）：
+同一件事的三个维度分开记，不互相冒充（[ADR-026](../design/adrs.org#adr-026) 记录的原则）：
 
 | 轴 | 取值 | 含义 | 记在哪 |
 | --- | --- | --- | --- |

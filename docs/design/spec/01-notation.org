@@ -21,13 +21,13 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 正文：单字符 token 为 =(=、=)=、=[=、=]=、={=、=}=、='=、=`=、=,= 与
   =,@=。普通原子（符号、数字、keyword、字符串之外的裸 token）的终止边界集是
   =( ) [ ] { } ' " ,= 与 =;=；*#* 不是原子边界——=#= 出现在符号非首位时不
-  终止该符号（ADR-034）。*~=* 已退役为普通符号字符（ADR-052），逗号 =,=
-  终止原子并可作为前缀 token（ADR-052）。
+  终止该符号（ADR-001）。*~=* 已退役为普通符号字符（ADR-001），逗号 =,=
+  终止原子并可作为前缀 token（ADR-001）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/reader/lexer.rs:29、:41-49、:173-188
 - 合同测试：reader_dispatch_contract.rs::hash_after_the_first_character_stays_a_symbol；
   lexer_literal_contract.rs::underscores_in_symbols_stay_symbols
-- 相关决定：[[../adrs.org][ADR-034]]（未知 dispatch 类型化）、[[../adrs.org][ADR-052]]（~ 退役、, 收编）
+- 相关决定：[[../adrs.org][ADR-001]]（未知 dispatch 类型化）、[[../adrs.org][ADR-001]]（~ 退役、, 收编）
 
 *** R-NOTA-02 符号、keyword 与保留读法
 
@@ -41,7 +41,7 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/reader/reader.rs:579-624（parse_atom）、:634、:782（inf/nan 保持符号）
 - 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip；nonfinite_float_contract.rs::bare_inf_and_nan_names_stay_symbols
-- 相关决定：无单条 ADR；形态与 [[../adrs.org][ADR-053]] 数值塔配合；[[../adrs.org][ADR-070]]（裸名确认 + dispatch 读法）
+- 相关决定：无单条 ADR；形态与 [[../adrs.org][ADR-003]] 数值塔配合；[[../adrs.org][ADR-003]]（裸名确认 + dispatch 读法）
 
 * 注释
 
@@ -58,9 +58,9 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 
 * 括号与集合字面量
 
-*** R-NOTA-04 四种集合字面量（List/Vector/Map/Set）与具名对象构造读法（ADR-097）
+*** R-NOTA-04 四种集合字面量（List/Vector/Map/Set）与具名对象构造读法（ADR-002）
 
-- 级别：必须（[[../adrs.org::#adr-097][ADR-097]]）
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
 - 正文：读取面是四种集合字面量与一种具名对象构造形态：
   1. =(a b c)= 读作 list；
   2. =[a b c]= 是 **唯一**的 vector 读法；
@@ -83,19 +83,19 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
      构造语法的引用形态不携带实例身份，实例的打印形态不由本条规定。
   4. 闭括号必须匹配开放括号的种类；栈未闭合时 EOF 是错误。
 - *历史指针*：切换前的读法是旧拼法（=#(…)= 读作 vector、=#{…}= 读作
-  set），已由 [[../adrs.org::#adr-097][ADR-097]] 决定 7 清退；本条不宣告
+  set），已由 [[../adrs.org::#adr-002][ADR-002]] 决定 7 清退；本条不宣告
   切换已执行，执行状态见 [[../../plan/current.md][plan]]。
-- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
+- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-002][ADR-002]]）
 - 实现锚点：langs/core/src/reader/reader.rs:459-473（压栈）、:474-521（闭括号匹配、奇数 map、vector）、:290-320（#{ → set；切换前的旧拼法实现）
 - 合同测试：reader_dispatch_contract.rs::known_dispatch_still_reads；runtime_contract.rs::set_literal_is_a_map_backed_set_from_the_bootstrap（切换前现状）
 - 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（vector）、01-notation/015-set-literal.zio（Set =#()=）、09-objects-zos/004-named-object-construction.zio（=#{Class :k v}= 具名对象构造）
-- 相关决定：[[../adrs.org::#adr-097][ADR-097]]；[[../adrs.org][ADR-096]]；[[../adrs.org][ADR-058]] 决定 1
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org][ADR-002]]；[[../adrs.org][ADR-002]] 决定 1
 
 *** R-NOTA-04b 非有限浮点 dispatch 读法
 
 - 级别：必须
 - 正文：=#f(inf)=、=#f(-inf)=、=#f(nan)=、=#f(-nan)= 读作对应非有限浮点值
-  （严格位型往返，[[../adrs.org][ADR-070]]）；括号内只接受这四个规范名，
+  （严格位型往返，[[../adrs.org][ADR-003]]）；括号内只接受这四个规范名，
   其他内容是类型化 reader 错误；=#f= 后不跟 =(...)= 是未知 dispatch 错误
   （与 =#C= 同一先例：字母仅在跟括号时进入 dispatch 集）。打印侧以完全
   相同的形态输出（R-VAL-06）；wire/image 序列化携带同形态（canonical 文本，
@@ -104,7 +104,7 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 实现锚点：langs/core/src/reader/reader.rs（#f dispatch 臂）、reader/lexer.rs（F/f 分词）、value.rs/sexp.rs（Display）、image/mod.rs + image/wire.rs（nonfinite-float 节点）、syntax.rs（节点通道）、interpreter.rs（meta 标量通道）
 - 合同测试：nonfinite_float_contract.rs（读回/打印/节点/wire/image 全链 + 拒绝形态）
 - 验证用例：tests/conformance/01-notation/004-nonfinite-float-dispatch.zio（三面 runner 跨面打印一致）
-- 相关决定：[[../adrs.org][ADR-070]]
+- 相关决定：[[../adrs.org][ADR-003]]
 
 *** R-NOTA-05 嵌套上限
 
@@ -123,7 +123,7 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 级别：必须
 - 正文：='x= 读作 =(quote x)=；=`x= 读作 =(quasiquote x)=；=,x= 读作
   =(unquote x)=；=,@x= 读作 =(unquote-splicing x)=；=#'x= 读作
-  =(function x)=——函数命名空间引用，不是 quote（ADR-044）。全部糖形携带
+  =(function x)=——函数命名空间引用，不是 quote（ADR-002）。全部糖形携带
   覆盖糖符与被引用形的 span。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/reader/reader.rs:207-226（'）、:227-252（` , ,@）、:321-343（#'）
@@ -131,60 +131,67 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   runtime_contract.rs::quasiquote_evaluates_unquote_and_splices、::misplaced_unquote_and_bad_splice_are_refused；
   reader_dispatch_contract.rs::known_dispatch_still_reads（#' 部分）
 - 验证用例：tests/conformance/01-notation/003-quote-list.zio（='(1 2)=）
-- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2 与 #'）
+- 相关决定：[[../adrs.org][ADR-002]]（Lisp-2 与 #'）
 
 *** R-NOTA-07 准引用求值合同（求值面）
 
 - 级别：必须
 - 正文：准引用在求值面处理 =unquote= 与 =unquote-splicing=；嵌套的
   quasiquote 保护自己的 unquote（内层 ,@ 对外层不可见）。裸 =(unquote x)=
-  出现在 quasiquote 之外、非序列值上的 splicing 是类型化错误。
+  出现在 quasiquote 之外、非正规序列（含点对列表）上的 splicing 是类型化错误；
+  空列表 =nil= 视作零元素正规序列，拼接后贡献零项。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/special/data.rs（quasiquote/unquote 求值）
+- 实现锚点：langs/core/src/vm/convert.rs、langs/core/src/vm/engine/ops.rs（=%quasi-conj= / =%quasi-list=）
 - 合同测试：runtime_contract.rs::quasiquote_evaluates_unquote_and_splices、::misplaced_unquote_and_bad_splice_are_refused
-- 相关决定：[[../adrs.org][ADR-021]]（defmacro 展开面）
+- 相关决定：[[../adrs.org::#adr-001][ADR-001]]；[[../adrs.org::#adr-017][ADR-017]]
 
 * 字符串与字符
 
 *** R-NOTA-08 字符串字面量
 
 - 级别：必须
-- 正文：字符串由 =\"...\"= 包裹；支持的转义为 =\n=、=\t=、=\r=、=\\=、=\"=。
-  *未知转义序列保留反斜杠与后续字符原样*（不报错）。未终止的字面量、尾部
-  悬挂的反斜杠（奇数个连续反斜杠收尾）是类型化错误。
+- 正文：字符串由 =\"...\"= 包裹；支持的转义为 =\n=、=\t=、=\r=、=\\=、=\"=、
+  =\0=、=\xNN=（两位十六进制字节/标量转义）与 =\u{...}=（1–6 位十六进制
+  Unicode 标量值）。*未知转义序列与非法编码点在读取期类型化拒绝*；未终止的
+  字面量、尾部悬挂的反斜杠（奇数个连续反斜杠收尾）是类型化错误。
+  =Display= 对控制字符与特殊字符输出上述合法转义，与 Reader 保持严格往返一致
+  （[[02-values.org][R-VAL-06]]）。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/reader/reader.rs:581-605（转义与悬挂检查）；langs/core/assets/interpreter/reader.zio:104-130（自举面同合同）
-- 合同测试：（转义专项合同暂缺，见待办；自举面合同见 self_hosting.rs::compiled_and_interpreted_agree_on_behavior 间接覆盖）
-- 相关决定：无
+- 实现锚点：langs/core/src/reader/reader.rs（unescape_string_literal）；langs/core/src/value.rs（Value::String Display）
+- 合同测试：待补转义往返与未知转义拒绝专项合同
+- 相关决定：[[../adrs.org::#adr-001][ADR-001]]
 
-*** R-NOTA-09 字符字面量与数字字面量语法
+*** R-NOTA-09 字符字面量、关键字边界与数字字面量语法
 
 - 级别：必须
 - 正文：字符字面量 =#\x= 读单字符；具名 =#\space=、=#\newline=、=#\tab=；
-  其余多字符序列是类型化错误。数字字面量语法：整数支持 =0x=/=0X=（十六进制）、
-  =0b=/=0B=（二进制）前缀与 =_= 分组（_ 不得在首位或紧邻另一 =_=）；有理数
-  形态 =[+-]?digits/digits=（分母*不得为 0*，分母可带符号，整数值在读取时
-  吸收为整数）；浮点要求至少一位数字并含 =.= 或 =e=/=E=，=inf=/=nan= 不是
-  浮点（R-NOTA-02）。形态不合法的数字 token（如 =1abc=）是类型化错误
-  （=malformed= 类），拒绝发生在 reader 层并携带原 token span。
+  其余多字符序列是类型化错误。关键字必须携带非空名称：裸 =:=（空名关键字）与
+  裸 =::=（空成员命名空间关键字）在读取期类型化拒绝。数字字面量语法：整数支持
+  =0x=/=0X=（十六进制）、=0b=/=0B=（二进制）前缀与 =_= 分组（=_= 不得在首位、
+  末尾或紧邻另一 =_=）；有理数形态 =[+-]?digits/digits=（分母*不得为 0*，分母
+  可带符号，整数值在读取时吸收为整数）；浮点要求至少一位数字并含 =.= 或 =e=/=E=，
+  =inf=/=nan= 不是浮点（R-NOTA-02），且*溢出有限 f64 范围的浮点字面量（如 =1e400=）
+  在读取期类型化拒绝*（非有限浮点仅经 =#f(...)= dispatch 进入）。形态不合法的数字
+  token（如 =_1=、=0b2=、=0x=、=1e400=）是类型化错误（=malformed= 类），拒绝发生在
+  reader 层并携带原 token span。
 - 适用：core / 全 profile；Edition 1；数值*语义*见 [[03-numbers.org]]
-- 实现锚点：langs/core/src/reader/reader.rs:344-364（#\）、:626-668（整数/浮点策略）、:670-722（有理数）、:790-866（分类器）
+- 实现锚点：langs/core/src/reader/reader.rs（字符、关键字、整数/浮点/有理数分类与解析）
 - 合同测试：reader_dispatch_contract.rs::known_dispatch_still_reads（#\ 部分）；
   lexer_literal_contract.rs::hex_binary_and_grouped_literals_read_as_integers、::malformed_integer_literals_are_typed_reader_errors、::malformed_literals_carry_the_token_span_inside_a_form、::float_grammar_is_unchanged；
   numeric_tower_contract.rs::rational_literals_are_exact_and_reduced
 - 验证用例：tests/conformance/01-notation/002-rational-literal.zio（=1/2=）
-- 相关决定：[[../adrs.org][ADR-053]]（有理数字面量）；[[../adrs.org][ADR-028]]（整数细则）
+- 相关决定：[[../adrs.org::#adr-001][ADR-001]]；[[../adrs.org::#adr-003][ADR-003]]
 
 * 点对
 
 *** R-NOTA-10 点对记法
 
 - 级别：必须
-- 正文：=(a . b)= 读作点对（dotted pair），不是三元素 list（ADR-053）。
+- 正文：=(a . b)= 读作点对（dotted pair），不是三元素 list（ADR-003）。
   点记法只允许出现在括号 list 内；点前必须至少有一个元素；tail 位置之后
   闭合括号前恰有一个表达式。非 list 上下文中的点、点前无元素是类型化错误。
   读出的点对经规范化进入值层（[[02-values.org]] R-VAL-03）。
-  *ADR-087 D6 位置例外*：括号 list 的*头位*（点前无任何元素、且帧为
+  *ADR-002 D6 位置例外*：括号 list 的*头位*（点前无任何元素、且帧为
   =（= 括号）的裸 =.= 不进入 dotted-tail 状态机，读作字面符号 =.=——
   它是点链机制宏的调用拼写，=(. obj step…)= 至少一个 =obj= 与一个
   =step= 属展开参数合同（R-FFI-11），不是 reader 拒绝；quote、
@@ -200,7 +207,7 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 
 *** R-NOTA-11 # dispatch 白名单
 
-- 级别：必须（[[../adrs.org::#adr-097][ADR-097]]）
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
 - 正文：=#= 之后只允许已知 dispatch 续字符：=(=（Set）、={=（具名对象构造）、
   =\=（字符）、='=（function 引用）、="=（*类型化拒绝*，无字符串 dispatch）、
   =C=/=c= 仅在跟 =(= 时构成复数 dispatch。固定词法外语／DSL 原始块
@@ -208,14 +215,14 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   （R-NOTA-14）。未知 dispatch 是类型化 reader 错误，整 token 拒绝，且在
   自举 meta reader 中同样拒绝。裸 =#=（后随空白或 EOF）是错误；=#= 出现在
   符号非首位不触发 dispatch（R-NOTA-01）。*历史指针*：切换前 =(= 读作
-  vector、={= 读作 set；两个续字符的旧义已由 [[../adrs.org::#adr-097][ADR-097]]
+  vector、={= 读作 set；两个续字符的旧义已由 [[../adrs.org::#adr-002][ADR-002]]
   决定 7 清退，只作历史指针，本条不宣告切换已执行。
-- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-097][ADR-097]]）
-- 实现锚点：langs/core/src/reader/lexer.rs（dispatch 切分与 ADR-090 原始块探测
+- 适用：core / 全 profile；Edition 1（[[../adrs.org::#adr-002][ADR-002]]）
+- 实现锚点：langs/core/src/reader/lexer.rs（dispatch 切分与 ADR-006 原始块探测
   scan_raw_block／raw_lexeme）；langs/core/src/reader/reader.rs（# 分派读取、
   #" 拒绝与未知 dispatch；build_raw_block 与 UnterminatedRawBlock 分支）
 - 合同测试：reader_dispatch_contract.rs::unknown_dispatch_is_a_typed_reader_error、::bare_hash_with_whitespace_or_eof_is_rejected、::unknown_dispatch_surfaces_through_eval_as_parse_error、::string_dispatch_keeps_its_typed_rejection、::meta_reader_refuses_unknown_dispatch_like_the_native_reader、::meta_reader_keeps_the_string_dispatch_rejection
-- 相关决定：[[../adrs.org][ADR-034]]；[[../adrs.org::#adr-097][ADR-097]]
+- 相关决定：[[../adrs.org][ADR-001]]；[[../adrs.org::#adr-002][ADR-002]]
 
 *** R-NOTA-12 包引用 dispatch 的启用条件
 
@@ -248,7 +255,7 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 
 *** R-NOTA-14 固定词法外语／DSL 原始块
 
-- 级别：必须（[[../adrs.org::#adr-090][ADR-090]]）
+- 级别：必须（[[../adrs.org::#adr-006][ADR-006]]）
 - 正文：扩展 R-NOTA-11 的 =#= dispatch 白名单：=#<tag>(params?)<delim>…<close-delim>#=
   读作固定词法原始块（如 =#js<…>#、=#js(a b)<…>#、=#py<…>#、=#c<…>#）。
   细则：
@@ -267,11 +274,11 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
      <raw-text>)=：tag 为 keyword，无参数头时为 nil，参数头是按绝对
      span 重读的普通原子列表；列表节点携带整个词素的 span，raw-text
      字符串节点携带 body span（UTF-8 字节区间 + 正文首字节行列）。
-  6. 与 =#js"pkg"=（ADR-087 外语模块说明符，R-NOTA-15）和
+  6. 与 =#js"pkg"=（ADR-002 外语模块说明符，R-NOTA-15）和
      =#js/name=（包引用，R-NOTA-12）以紧随字符区分：仅 =tag= 或
      =(params)= 之后紧跟 =<= 才是原始块；白名单之外的 =#tag"…"=
      等形态维持既有的整 token dispatch 拒绝。
-- 适用：core / 全 profile；Edition 1（ADR-090）
+- 适用：core / 全 profile；Edition 1（ADR-006）
 - 实现锚点：langs/core/src/reader/lexer.rs（RawBlock 探测 scan_raw_block、
   词素坐标 RawBlockParts、对外扫描 raw_lexeme）、
   langs/core/src/reader/reader.rs（build_raw_block、UnterminatedRawBlock 分支）、
@@ -293,11 +300,11 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 验证用例：tests/conformance/01-notation/006-raw-foreign-block.zio、
   007-raw-foreign-block-params.zio、008-unterminated-raw-block.zio、
   009-raw-foreign-block-body-is-opaque.zio
-- 相关决定：[[../adrs.org::#adr-090][ADR-090]]；[[../adrs.org::#adr-089][ADR-089]]
+- 相关决定：[[../adrs.org::#adr-006][ADR-006]]；[[../adrs.org::#adr-011][ADR-011]]
 
 *** R-NOTA-15 外语模块说明符（引号形态）
 
-- 级别：必须（[[../adrs.org::#adr-087][ADR-087]] 决定 6 的 reader 切片）
+- 级别：必须（[[../adrs.org::#adr-002][ADR-002]] 决定 6 的 reader 切片）
 - 正文：=#js"lodash-es"=、=#js"@scope/pkg/sub"=、=#py"numpy"=、
   =#c"sqlite3"= 形态的引号外语模块说明符是固定词法数据，读作标准
   语法节点 =(%foreign-module <tag> <name>)=：tag 为 keyword
@@ -337,7 +344,7 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   fmt.rs::tests::foreign_module_specifiers_are_reproduced_verbatim、
   ::formatting_a_foreign_module_keeps_what_it_reads、
   ::an_unterminated_foreign_module_name_is_reported_with_its_line
-- 相关决定：[[../adrs.org::#adr-087][ADR-087]]；[[../adrs.org::#adr-090][ADR-090]]
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org::#adr-006][ADR-006]]
 
 * 书写风格约定
 
@@ -350,13 +357,13 @@ reader 与标准库中存在。
 风格条款不是行为合同，因此只写级别、正文、适用与相关决定，不附实现锚点与
 合同测试——代码里找不到「违反命名规范」的拒绝路径，也不该有一份把风格当
 行为断言的红绿合同。命名条款与 [[00-conventions.org][00-conventions 标识符与
-类型命名规范]] 同源同一条（ADR-089 决定 4）；该处正文以链接指向本节，本节
+类型命名规范]] 同源同一条（ADR-011 决定 4）；该处正文以链接指向本节，本节
 是条款正文所在。
 
-*** R-NOTA-16 标识符与类型命名规范（吸收 ADR-089 决定 4）
+*** R-NOTA-16 标识符与类型命名规范（吸收 ADR-011 决定 4）
 
 - 级别：应当
-- 正文：全语言与标准库遵守以下命名规则（[[../adrs.org::#adr-089][ADR-089]] 决定 4）：
+- 正文：全语言与标准库遵守以下命名规则（[[../adrs.org::#adr-011][ADR-011]] 决定 4）：
   1. *类型、类、元类、协议、条件、效应类、=Layer=、=Assembly=*：采用
      *缩写全大写 PascalCase*——完整英文词仅首字母大写（=Stream=、=Socket=、
      =Effect=、=Error=、=Buffer=、=Timeout=），公认首字母缩写（≥2 字母）
@@ -372,7 +379,7 @@ reader 与标准库中存在。
      =TcpSocket=、=TlsSocket=、=HttpRequest=、=JsonCodec=。既有拼写不批量
      改名，存量 API 维持原样直到显式迁移。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org::#adr-089][ADR-089]] 决定 4
+- 相关决定：[[../adrs.org::#adr-011][ADR-011]] 决定 4
 
 *** R-NOTA-17 后缀：谓词 =?= 与原地变更 =!=
 
@@ -389,7 +396,7 @@ reader 与标准库中存在。
   4. *既定写法保留*：~=~、~==~、=eq?=、=is-a= 等名字不因本条款改名。
   5. 后缀只表达意图，不改变语义；同一名字至多出现一次 =?=／=!=。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org][ADR-035]]（谓词 =?= 后缀）；[[../adrs.org::#adr-089][ADR-089]] 决定 4
+- 相关决定：[[../adrs.org][ADR-003]]（谓词 =?= 后缀）；[[../adrs.org::#adr-011][ADR-011]] 决定 4
 
 *** R-NOTA-18 模块、限定名与导入书写
 
@@ -398,7 +405,7 @@ reader 与标准库中存在。
   1. 模块路径用 =/= 分段、每段全小写 =kebab-case=（=zio/io/tcp=）；成员
      限定名写作 =<module-path>/<member>=（=zio/io/tcp/read=）。点分模块名
      =:a.b= 是兼容入口，不是新代码的写法；*关键字不再作调用头*——主面是
-     =(get m :k)=，=(:k m)= 退出核心表面（[[../adrs.org::#adr-096][ADR-096]]
+     =(get m :k)=，=(:k m)= 退出核心表面（[[../adrs.org::#adr-002][ADR-002]]
      决定 6）。
   2. *两条导入通道彼此独立*：=:as= 只建立别名前缀（=u/t=），=:refer= 才
      导入裸名（=t=）；写 =:as= 不导入裸名。
@@ -408,7 +415,7 @@ reader 与标准库中存在。
   5. 命名空间关键字 =::foo= 与 =::alias/foo= 展开为 canonical =/= 路径；
      顶层脚本没有模块作用域，裸 =::foo= 类型化拒绝。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org][ADR-055]]；[[../adrs.org::#adr-087][ADR-087]]；[[../adrs.org::#adr-096][ADR-096]] 决定 6
+- 相关决定：[[../adrs.org][ADR-015]]；[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org::#adr-002][ADR-002]] 决定 6
 
 *** R-NOTA-19 宏的书写约定
 
@@ -424,7 +431,7 @@ reader 与标准库中存在。
   5. 新代码优先 =defsyntax=（模式宏，模板引入绑定自动卫生）；=defmacro=
      是显式不卫生的过程宏出口。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org][ADR-021]]；[[../adrs.org][ADR-061]]
+- 相关决定：[[../adrs.org][ADR-021]]；[[../adrs.org][ADR-004]]
 
 *** R-NOTA-20 类型描述符与槽的书写
 
@@ -442,7 +449,7 @@ reader 与标准库中存在。
      =:reader=／=:writer=／=:accessor= 经典命名。
   4. 读槽 =slot-value=、写槽 =set-slot!=；不因为槽名自动生成访问函数。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org::#adr-089][ADR-089]] 决定 3；[[../adrs.org::#adr-093][ADR-093]]
+- 相关决定：[[../adrs.org::#adr-011][ADR-011]] 决定 3；[[../adrs.org::#adr-012][ADR-012]]
 
 *** R-NOTA-21 条件与分支的书写
 
@@ -457,7 +464,7 @@ reader 与标准库中存在。
   5. 条件类名遵守 R-NOTA-16（=DivisionByZero=、=Error=）；报错入口写
      =error!=／=signal-condition!=，捕获按 =try=/=catch= 的书写顺序匹配。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org][ADR-021]]；[[../adrs.org][ADR-088]]
+- 相关决定：[[../adrs.org][ADR-021]]；[[../adrs.org][ADR-007]]
 
 *** R-NOTA-22 作用域与绑定的书写
 
@@ -471,22 +478,22 @@ reader 与标准库中存在。
      错误，不创建新绑定。
   4. 局部 =def= 与 =defun= 各自在自己的命名空间预留名称，初始化前读取报
      未初始化；闭包捕获定义处词法环境，不依赖调用者的局部变量。（=defn=
-     退出核心表面，见 [[../adrs.org::#adr-096][ADR-096]] 决定 2。）
+     退出核心表面，见 [[../adrs.org::#adr-002][ADR-002]] 决定 2。）
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org][ADR-051]]；[[../adrs.org::#adr-087][ADR-087]]
+- 相关决定：[[../adrs.org][ADR-002]]；[[../adrs.org::#adr-002][ADR-002]]
 
 *** R-NOTA-23 主面拼写与旧别名
 
 - 级别：应当
 - 正文：核心定义拼写只有 =defun=（具名函数）与 =fn=（匿名函数）；=defn= 与
   =lambda= 退出核心表面，*不作永久别名*、也不作旧实现的兼容兜底
-  （[[../adrs.org::#adr-096][ADR-096]] 决定 1、2）。旧拼写曾以永久别名形态
-  存在（[[../adrs.org][ADR-044]] 决定 7、[[../adrs.org][ADR-053]] 决定 5），
-  该口径已被 ADR-096 局部替代，只作历史指针。标准库与 IO 面的别名列在
+  （[[../adrs.org::#adr-002][ADR-002]] 决定 1、2）。旧拼写曾以永久别名形态
+  存在（[[../adrs.org][ADR-002]] 决定 7、[[../adrs.org][ADR-003]] 决定 5），
+  该口径已被 ADR-002 局部替代，只作历史指针。标准库与 IO 面的别名列在
   [[12-stdlib.org][R-LIB-08]]（字符串双名）与 [[12-stdlib.org][R-LIB-15]]
   （=read-text=/=write-text= 主名，=slurp=/=spit= 兼容别名）。
 - 适用：core / 全 profile；Edition 1
-- 相关决定：[[../adrs.org::#adr-096][ADR-096]] 决定 1、2；[[../adrs.org][ADR-044]] 决定 6、7（历史指针）
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 1、2；[[../adrs.org][ADR-002]] 决定 6、7（历史指针）
 
 *** R-NOTA-24 排版
 
@@ -501,18 +508,11 @@ reader 与标准库中存在。
 - 适用：core / 全 profile；Edition 1
 - 相关决定：无
 
-* 待裁决与待核实
+* 待核实
 
-- *待裁决 OPEN-NOTA-A（字符串转义集合）*：现行转义集合 =\n \t \r \\ \"=
-  与「未知转义保留原样」是实现行为，尚无 ADR 定版。选项：A. 定版现状
-  （最小集合 + 保留原样）；B. 扩充 =\uXXXX=/=​\xNN= 数值转义并拒绝未知
-  转义（更严，破坏读容错）；C. 扩充具名转义（=\e=、=\0= 等）同时保留
-  未知转义原样。裁决须走 ADR。
-- *待核实 VERIFY-NOTA-1*：R-NOTA-05 嵌套上限、R-NOTA-08 字符串转义、
-  R-NOTA-12 包引用均未见专项合同测试；补测试前条款以实现锚点为证。
-- *待核实 VERIFY-NOTA-2*：reader.zio 自举 reader 与 Rust reader 的字符
-  字面量（=#\space= 系列）逐例一致性未单独核实；R-NOTA-13 的双面一致
-  以 dispatch 与字面量合同为据。
+- *已裁决 OPEN-NOTA-A（字符串转义集合）*：已收编入 [[../adrs.org::#adr-001][ADR-001]] 与 R-NOTA-08（支持 =\n \t \r \\ \" \0 \xNN \u{...}= 并拒绝未知转义）。
+- *待核实 VERIFY-NOTA-1*：R-NOTA-05 嵌套上限、R-NOTA-08 字符串转义与控制字符往返、
+  R-NOTA-09 空关键字/浮点溢出拒绝、R-NOTA-12 包引用需补齐专项合同测试。
 - *待补用例*：R-NOTA-03（注释）、R-NOTA-04 的 map 分支（={[ :a 1]}=）与
   目标形态（=#(1 2)= 读作 set、=#{Point :x 1}= 具名对象构造及其拒绝分支）、
   R-NOTA-07（错置 unquote）、R-NOTA-08（字符串转义与悬挂

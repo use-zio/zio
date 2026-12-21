@@ -46,7 +46,7 @@ fn a_fixed_temp_in_the_expansion_shadows_without_colliding() {
     // names inside a macro body evaluate in the DEFINITION
     // environment, so anything meant for the expansion is quoted.
     let value = run(
-        "(defmacro twice-fixed [expr] `(let ((tmp ,expr)) (+ tmp tmp)))\n\
+        "(defmacro twice-fixed (expr) `(let ((tmp ,expr)) (+ tmp tmp)))\n\
          (def tmp 100)\n\
          [(twice-fixed (+ 1 2)) tmp]",
     );
@@ -62,7 +62,7 @@ fn a_fixed_temp_in_the_expansion_shadows_without_colliding() {
     // And a call-site name INSIDE the expansion's body resolves at the
     // call site — the names live in one lexical world.
     let value = run("(def outer-seed 10)\n\
-         (defmacro reads-outer [expr] `(let ((tmp ,expr)) (+ tmp outer-seed)))\n\
+         (defmacro reads-outer (expr) `(let ((tmp ,expr)) (+ tmp outer-seed)))\n\
          (reads-outer 5)");
     assert_eq!(
         value,
@@ -76,7 +76,7 @@ fn gensym_temps_avoid_the_shadow_entirely() {
     // gensym produces a name the call site cannot have written, so
     // even a call-site `t` cannot collide with the expansion's temp.
     let value = run(
-        "(defmacro twice-safe [expr] (let ((g (gensym \"t\"))) `(let ((,g ,expr)) (+ ,g ,g))))\n\
+        "(defmacro twice-safe (expr) (let ((g (gensym \"t\"))) `(let ((,g ,expr)) (+ ,g ,g))))\n\
          (def t 7)\n\
          [(twice-safe (* t 2)) t]",
     );
@@ -95,7 +95,7 @@ fn gensym_temps_avoid_the_shadow_entirely() {
 fn macroexpand_shows_the_expansion_and_the_trap_is_real() {
     // macroexpand records what the macro produced — the fact about
     // this call, not the program text.
-    let value = run("(defmacro inc-macro [x] `(+ ,x 1))\n(macroexpand '(inc-macro 41))");
+    let value = run("(defmacro inc-macro (x) `(+ ,x 1))\n(macroexpand '(inc-macro 41))");
     assert_eq!(
         value,
         Value::from_spine(Arc::new(im::vector![
@@ -108,9 +108,9 @@ fn macroexpand_shows_the_expansion_and_the_trap_is_real() {
     // The classic trap, counted: an expansion that splices its input
     // twice runs the input twice — the reason once-only macros bind a
     // temp first.
-    let value = run("(defmacro bad-twice [e] `(+ ,e ,e))\n\
+    let value = run("(defmacro bad-twice (e) `(+ ,e ,e))\n\
          (def calls 0)\n\
-         (defmacro counted [e] `(do (set! calls (+ calls 1)) ,e))\n\
+         (defmacro counted (e) `(do (set! calls (+ calls 1)) ,e))\n\
          (bad-twice (counted 5))\n\
          calls");
     assert_eq!(value, Value::Integer(2), "the spliced input ran twice");
@@ -122,7 +122,7 @@ fn macroexpand_shows_the_expansion_and_the_trap_is_real() {
 fn expansion_and_runtime_errors_carry_the_call_site_span() {
     // The macro BODY failing at expansion time reports at the call
     // site — the form being expanded, not the macro's own file.
-    let error = run_err("(defmacro broken-m [x] (undefined-in-macro x))\n(broken-m 1)");
+    let error = run_err("(defmacro broken-m (x) (undefined-in-macro x))\n(broken-m 1)");
     assert!(
         error.contains("symbol not found: undefined-in-macro")
             && error.contains("at line 2, col 1"),
@@ -131,7 +131,7 @@ fn expansion_and_runtime_errors_carry_the_call_site_span() {
 
     // The EXPANDED code failing at run time also reports at the call
     // site: the compiler stamps the expansion with its call's spans.
-    let error = run_err("(defmacro div-m [a b] `(/ ,a ,b))\n(div-m 1 0)");
+    let error = run_err("(defmacro div-m (a b) `(/ ,a ,b))\n(div-m 1 0)");
     assert!(
         error.contains("division by zero") && error.contains("at line 2, col 1"),
         "runtime error in expanded code names the call site: {error}"
@@ -153,7 +153,7 @@ fn an_exported_macro_expands_at_its_import_site() {
         dir.join("mhelp.zio"),
         ";; Module helpers.\n\
          (module mhelp (export [double-m base]))\n\
-         (defmacro double-m [x] `(* 2 ,x))\n\
+         (defmacro double-m (x) `(* 2 ,x))\n\
          (defun base (x) (+ x 1))\n",
     )
     .expect("write module");

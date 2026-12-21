@@ -2,5 +2,5 @@
 ;; 特殊形式（if/quote）由表驱动、不经 env；`run` 是模块自有槽定义。
 ;; 输出 yes——机制与特殊形式幸存，其余 prelude 不可见。
 (module 012-prelude-none-special-forms (prelude :none) (export [run]))
-(defun run (x) (if x 'yes 'no))
-(run true)
+(def run (fn (x) (if x 'yes 'no)))
+(flet ((go (x) (if x 'yes 'no))) (go true))

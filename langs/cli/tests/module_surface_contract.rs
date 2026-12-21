@@ -399,7 +399,7 @@ fn macro_generated_module_header_is_rejected_statically() {
     // not a module header — only the literal first form is.
     sandbox.write(
         "app/macro.zio",
-        "(defmacro mkmod [] '(module app/mk))\n\
+        "(defmacro mkmod () '(module app/mk))\n\
          (println \"BODY-BEFORE-MACRO\")\n\
          (mkmod)\n",
     );

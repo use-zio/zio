@@ -162,9 +162,10 @@ fn diagnostic(source: &str, start: usize, end: usize, message: String) -> Value 
     diagnostic_with_code(source, start, end, 1, "ZIO-E004", message, None)
 }
 fn defclass_sealed_option(children: &[Node]) -> Option<&Node> {
-    children.iter().skip(4).find(|opt| {
-        opt.text == "(" && opt.children.first().is_some_and(|h| h.text == ":sealed")
-    })
+    children
+        .iter()
+        .skip(4)
+        .find(|opt| opt.text == "(" && opt.children.first().is_some_and(|h| h.text == ":sealed"))
 }
 fn defclass_is_sealed(children: &[Node]) -> bool {
     defclass_sealed_option(children)
@@ -623,7 +624,12 @@ impl Analysis {
                                 .collect()
                         };
                         for (binding, init) in pairs {
-                            self.walk(uri, source, init, if head == "let*" { inner } else { scope });
+                            self.walk(
+                                uri,
+                                source,
+                                init,
+                                if head == "let*" { inner } else { scope },
+                            );
                             self.bind(
                                 uri,
                                 binding,

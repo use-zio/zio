@@ -28,14 +28,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use zio_core::archive_tar::{GZIP_MAGIC, TarLimits, extract_tar_gz};
-use zio_zioge::bindings::Binding;
 use zio_core::error::EvalError;
 use zio_core::gc::Gc;
-use zio_zioge::{ExternalEntry, ExternalKind};
 use zio_core::io::IoHost;
 use zio_core::value::{ObjectCell, Value};
 use zio_core::vfs::{ExternalMount, normalize_vfs_path};
 use zio_core::zos::object::{Class, ObjectFlags, ObjectHeader, ZosObject};
+use zio_zioge::bindings::Binding;
+use zio_zioge::{ExternalEntry, ExternalKind};
 
 use crate::HostPolicy;
 use database::DatabaseTarget;

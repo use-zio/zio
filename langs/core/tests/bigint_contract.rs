@@ -179,7 +179,7 @@ fn eqv_and_equal_compare_exact_integers_numerically() {
         &s,
         "eqv",
         &format!(
-            "[(eqv? {BIG} {BIG}) (eqv? 5 5) (equal? {BIG} {BIG}) (eqv? 1 1.0) (eqv? \"a\" \"a\")]"
+            "[(core--eqv? {BIG} {BIG}) (core--eqv? 5 5) (core--equal? {BIG} {BIG}) (core--eqv? 1 1.0) (core--eqv? \"a\" \"a\")]"
         ),
     );
     let v = match &out {

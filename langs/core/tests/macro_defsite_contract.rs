@@ -237,7 +237,7 @@ fn nested_backquote_inactive_unquote_stays_frozen_data() {
 (defun times10-helper (x) (* x 10))
 (defsyntax frozen () ((_ e) (quasiquote (outer (quasiquote (inner (unquote (times10-helper e))))))))
 (flet ((times10-helper (x) (* x 1000)))
-  (if (equal? (frozen 4)
+  (if (= (frozen 4)
               (quote (outer (quasiquote (inner (unquote (times10-helper 4)))))))
     1 0))";
     for face in [Face::Ast, Face::Meta, Face::Vm] {
@@ -265,7 +265,7 @@ fn published_lane_key_is_display_data_not_a_route() {
     let script = "(require [pkg/defsite :refer [times10]])\n\
                   (def expansion (macroexpand-1 '(times10 4)))\n\
                   (def opname (car expansion))\n\
-                  (if (equal? opname 'hidden)
+                  (if (= opname 'hidden)
                     'unexpected-expansion
                     (eval opname))";
     // The same existing case on both faces the import reaches: the bare

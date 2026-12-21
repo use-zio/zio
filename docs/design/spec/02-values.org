@@ -23,7 +23,7 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
 - 实现锚点：langs/core/src/value.rs:324-388（Value 枚举）、:850-874（value_type）
 - 合同测试：stdlib_surface_contract.rs（=type= 注册）；numeric_tower_contract.rs::tower_predicates
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-040]]（值表示合同）
+- 相关决定：[[../adrs.org][ADR-017]]（值表示合同）
 
 *** R-VAL-02 空表即 nil
 
@@ -34,7 +34,7 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
 - 实现锚点：langs/core/src/value.rs:344-352（List 变体注释：Nil 即空表）、:916-920（Display Nil→nil）
 - 合同测试：cl_pair_contract.rs::nil_is_the_empty_list
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 1（CL 数据形状）
+- 相关决定：[[../adrs.org][ADR-003]] 决定 1（CL 数据形状）
 
 *** R-VAL-03 点对的值层表示
 
@@ -47,7 +47,7 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
 - 实现锚点：langs/core/src/value.rs:453-460（Value::list）、:478-497（Value::dotted 规范化）、:515-526（as_proper_list / is_proper_list）
 - 合同测试：cl_pair_contract.rs::cons_accepts_any_object、::car_and_cdr_walk_pairs、::length_refuses_improper_lists、::list_star_builds_pairs、::apply_spreads_a_dotted_argument_list
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 1
+- 相关决定：[[../adrs.org][ADR-003]] 决定 1
 
 *** R-VAL-04 集合不可变性
 
@@ -62,7 +62,7 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
 - 实现锚点：langs/core/src/value.rs:408-442（Clone：List/Vector Arc 共享 O(1)）；langs/core/src/builtins/collections.rs（put 返回新映射）；langs/core/src/builtins/buffer.rs:206-211（buffer-set! 唯一变异面）
 - 合同测试：stdlib_surface_contract.rs（=put= 面）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-040]]（值表示与 32 字节上限下的共享表示）
+- 相关决定：[[../adrs.org][ADR-017]]（值表示与 32 字节上限下的共享表示）
 
 *** R-VAL-05 对象与宿主可变类型
 
@@ -74,97 +74,77 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
 - 实现锚点：langs/core/src/value.rs:408-442（Object 克隆走 image_contract）
 - 合同测试：image_contract.rs::native_bindings_record_registration_never_counter_ids
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-040]]；类合同见 [[../zos-spec.org]]
+- 相关决定：[[../adrs.org][ADR-017]]；类合同见 [[../zos-spec.org]]
 
 * 打印与重读
 
 *** R-VAL-06 打印是读语法（往返合同）
 
-- 级别：应当
-- 正文：每个值的 Display 输出*应当*能被 reader 读回为相等的值（打印↔重读
-  往返）。已满足往返的类型：数（Rational a/b、Complex #c(a b)、非有限浮点
-  =#f(inf)= 系）、keyword、
-  list（含点尾 =(a . t)=）、vector =[...]=、map ={k v ...}=（键值对以单个
-  空格分隔——旧 =", "= 分隔已被修正为读语法兼容）、set =#(...)=、字符 =#\x=、
-  布尔与 nil。
-  *vector 的唯一读法是 =[...]=*：旧 =#(...)= vector 拼法已按 ADR-097
-  清退（=#(= 读作 set），不作兼容猜测；旧 =#{...}= set 拼法让位给具名
-  对象构造读法。
-  非有限浮点打印为 =#f(inf)=/=#f(-inf)=/=#f(nan)=/=#f(-nan)= dispatch 读法
-  并严格往返（[[../adrs.org][ADR-070]]，2026-11-28 落地：reader 接受该
-  dispatch 形式，wire/image 序列化携带同形态）；有限浮点仍用 Rust ={f}=
-  格式（其记法定稿另行小 ADR）。*已知偏差*：函数、宏、条件、包、对象、
-  buffer、future、channel、continuation 打印为 =#<...>= 不可读形式（无读者
-  语法，属实现自由）。*具名对象实例的打印↔重读不承诺*（ADR-097：实例身份
-  不由打印形态承载）。
-- 适用：core / 全 profile；Edition 1（ADR-097）
-- 实现锚点：langs/core/src/value.rs:916-1005（Display 全量）、:959-973（map 单空格与读语法注释）；langs/core/src/value.rs:1405-1418（Set 打印，切换前为 =#{...}=）
-- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip（原子往返）；numeric_tower_contract.rs::division_is_exact（3/2 显示）；nonfinite_float_contract.rs（ADR-070 往返 + wire/image 全链）
-- 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（打印形态 =[1 2]=）、tests/conformance/03-numbers/001-exact-division.zio（=7/2=）
-- 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；[[../adrs.org][ADR-070]]（OPEN-VAL-A/NUM-A 判词：非有限浮点 dispatch 读法）；[[../adrs.org::#adr-097][ADR-097]]
+- 级别：必须（数据字面量往返）
+- 正文：每个可读数据值的 =Display= 输出*必须*能被 reader 读回为结构相等（===）的值：
+  - *整数 / BigInt / 有理数 / 复数*：十进制、=a/b=、=#c(a b)=。
+  - *有限浮点*：必须保类型打印——至少含小数点或指数（例如 =1.0= 打印为 =1.0=、=-0.0= 打印为 =-0.0=、=#c(3 0.0)= 打印为 =#c(3 0.0)=），不得退化为整数字面量文本，确保打印-读回后 === 与哈希一致（[[../adrs.org::#adr-003][ADR-003]]）。
+  - *非有限浮点*：打印为 =#f(inf)= / =#f(-inf)= / =#f(nan)= / =#f(-nan)= dispatch 读法并严格往返；NaN 往返仅承诺 canonical 位形（不保留宿主自定义 payload，[[../adrs.org::#adr-017][ADR-017]]）。
+  - *字符串*：经 =\"...\"= 与 [[01-notation.org][R-NOTA-08]] 合法转义（含控制字符的 =\0= / =\xNN= / =\u{...}=）输出，严格往返。
+  - *容器与原子*：keyword、list（含点尾 =(a . t)=）、vector =[...]=、map ={k v ...}=（单空格分隔）、set =#(...)=、字符 =#\x=、布尔与 =nil=。
+  - *不可读运行时对象*：函数、宏、条件、包、对象实例、buffer、future、channel、continuation 打印为 =#<...>= 不可读形式（不承诺重读恢复同一实例身份）。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/value.rs（Display 全量）；langs/core/src/builtins/numeric.rs（number->string）
+- 合同测试：syntax_atom_contract.rs；numeric_tower_contract.rs；nonfinite_float_contract.rs
+- 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio、tests/conformance/03-numbers/001-exact-division.zio
+- 相关决定：[[../adrs.org::#adr-001][ADR-001]]；[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org::#adr-003][ADR-003]]；[[../adrs.org::#adr-017][ADR-017]]
 
 * 等价谓词族
 
-Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
-=eq= / =eql= / =equal= / =equalp=（ADR-053 决定 5，原生注册）。语义如下。
+按 [[../adrs.org::#adr-003][ADR-003]] 决定 4，核心 Prelude 仅提供*三个正交原语*：=eq?=（身份相等）、===（结构相等，与 Map/Set 哈希 100% 绑定）、====（跨类型数值相等）。方言拼写 =eql= / =equalp= / =eqv?= / =equal?= 不驻留核心 Prelude，归 =(shape cl)= / =(shape scheme)= 方言兼容模块提供（[[../adrs.org::#adr-004][ADR-004]]）。
 
 *** R-VAL-07 eq?（身份）
 
 - 级别：必须
-- 正文：=eq?= 对两类值返回真：(1) *数值或字符值相等*——布尔按值；Integer
-  与 BigInt 跨宽度按数值相等；Float 按 IEEE 位型；Rational 同值；Complex
-  逐部；字符按值；(2) *同一对象*——符号、keyword 按值；list 按脊
-  Arc 指针身份；function、macro、condition、package、future、channel、
-  continuation 按对象身份；buffer 按 Arc 身份。跨类型一律假；*字符串
+- 正文：=eq?= 对两类值返回真：(1) *不可变标量值相等*——布尔按值；Integer
+  与 BigInt 跨宽度按数值相等；Float 按 IEEE 位型（canonical NaN 自反）；Rational 同值；Complex
+  逐部；字符、符号、keyword 按值；(2) *同一对象*——list、function、macro、condition、package、ZOS 对象实例、future、channel、
+  continuation、buffer 按对象/单元身份（对任意 =x= 满足自反性 =(eq? x x) => true=）。跨类型一律假；*字符串
   不按内容 intern*，两个内容相同的字符串 =eq?= 为假。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/builtins/predicates.rs:309-343（is_eq）；跨宽度数值相等注释引 ADR-028
-- 合同测试：cl_pair_contract.rs::cl_equality_spellings；bigint_contract.rs（eqv?/equal? 跨宽度矩阵，L178-190）；stdlib_surface_contract.rs（cell eqv? 身份）
-- 验证用例：tests/conformance/02-values/002-symbol-identity.zio（=eq?= 'a 'a= → true）、tests/conformance/02-values/003-string-identity.zio（=eq?= "ab" "ab" → false）
-- 相关决定：[[../adrs.org][ADR-028]]（数值细则）、[[../adrs.org][ADR-053]]（Rational/List 语义）
+- 实现锚点：langs/core/src/builtins/predicates.rs（is_eq）
+- 合同测试：bigint_contract.rs；equality_v1_contract.rs
+- 验证用例：tests/conformance/02-values/002-symbol-identity.zio、tests/conformance/02-values/003-string-identity.zio
+- 相关决定：[[../adrs.org::#adr-003][ADR-003]]
 
-*** R-VAL-08 eqv? 与 equal?
-
-- 级别：必须
-- 正文：=eqv?= = =eq?= ∪（字符串按内容相等）。=equal?= 是结构递归相等：
-  与值层 =PartialEq= 一致——list 比较脊与尾、vector/map 逐元素、数值按
-  R-VAL-07 数值相等规则、字符串按内容、函数按身份、浮点按位型。
-- 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/builtins/predicates.rs:348-356（is_eqv/is_equal）；langs/core/src/value.rs:626-674（PartialEq）
-- 合同测试：bigint_contract.rs（L182 起，=(eqv? 1 1.0)= 为假、跨宽度为真）；cl_pair_contract.rs::pairs_are_hashable_keys
-- 验证用例：tests/conformance/02-values/001-list-vector-unequal.zio（=equal?= '(1 2) [1 2] → false）
-- 相关决定：[[../adrs.org][ADR-028]]；[[../adrs.org][ADR-053]] 决定 2（数值跨型）
-
-*** R-VAL-09 eql 与 equalp（CL 别名层）
+*** R-VAL-08 =（结构相等）与 ==（数值相等）
 
 - 级别：必须
-- 正文：=eql= 与 =equalp= 是 ADR-053 别名层的原生拼写。=eql=：数值仅*同型*
-  相等（Integer×Integer、BigInt×BigInt 跨宽度、Rational×Rational、Float×Float
-  位型、Complex 逐部），字符串按内容，其余同 =eqv?=——这是对 CL 的文档化
-  偏离（CL eql 对字符串按身份）。=equalp=：字符串相等*大小写不敏感*；数值
-  跨型相等（浮点与精确值经浮点→有理数对精确比值比较，非有限浮点一律假）；
-  复合值逐元素；其余同 =equal?=。
+- 正文：=== 是核心结构递归相等，与值层 =PartialEq= 和 Map/Set =Hash= 100% 绑定，满足自反、对称与传递性：精确数跨宽度相等（Integer 与 BigInt 同值互认），精确数与浮点分属两侧（=(= 1 1.0)= 为假），浮点 =(= 0.0 -0.0)= 为真且散列一致，NaN 按 canonical 位形自等自散列；字符串按内容；容器逐元素比较。==== 是跨类型数值相等（仅接受数值，非数值报类型错误；=(== 1 1.0)= 为真）。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/builtins/predicates.rs:363-375（is_eql）、:380-415（is_equalp）、:421-439（numeric_cross_type_eq）、:997-1032（注册与别名注释）
-- 合同测试：cl_pair_contract.rs::cl_equality_spellings（eql/equalp 矩阵）
+- 实现锚点：langs/core/src/builtins/predicates.rs；langs/core/src/value.rs（PartialEq / Hash）
+- 合同测试：bigint_contract.rs；equality_v1_contract.rs；collection_keys_contract.rs
+- 验证用例：tests/conformance/02-values/001-list-vector-unequal.zio
+- 相关决定：[[../adrs.org::#adr-003][ADR-003]]
+
+*** R-VAL-09 方言相等别名归属 Shape 兼容层
+
+- 级别：必须
+- 正文：=eql= / =equalp= / =eq= / =equal= 归 =(shape cl)= 模块提供，=eqv?= / =equal?= 归 =(shape scheme)= 模块提供，均不驻留核心 Prelude（[[../adrs.org::#adr-003][ADR-003]] 决定 4、[[../adrs.org::#adr-004][ADR-004]] 决定 3）。它们不得改变核心 === / =Hash= 契约。
+- 适用：shape 模块；Edition 1
+- 实现锚点：libs/std/shape/（待迁出核心 prelude 统一收口）
+- 合同测试：cl_pair_contract.rs（迁入 shape 合同）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]] 决定 5
+- 相关决定：[[../adrs.org::#adr-003][ADR-003]]；[[../adrs.org::#adr-004][ADR-004]]
 
 *** R-VAL-10 相等与散列的一致性
 
 - 级别：必须
-- 正文：=equal?= 意义下相等的两个值*必须*在 map 键下等价：跨宽度整数
-  （=1= 与 =1n=）作键互认；值层 =Hash= 与 =PartialEq= 配套实现。浮点按位型
-  散列（NaN 自等自散列）。
+- 正文：=== 意义下相等的两个值*必须*在 Map/Set 键下等价且散列一致：跨宽度整数（如 =1= 与 =(- 9223372036854775808 9223372036854775807)=）作键互认，=0.0= 与 =-0.0= 同等同散列；值层与 =Sexp= 层的 =Hash= 必须与 =PartialEq= 严格配套。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/value.rs:678-759（Hash 与 PartialEq 配套，BigInt 可装 i64 时按 Integer discriminant 散列）
+- 实现锚点：langs/core/src/value.rs（Hash 与 PartialEq 配套）；langs/core/src/sexp.rs（Sexp::Float 零归一散列）
 - 合同测试：collection_keys_contract.rs::cross_width_integer_keys_hit_both_ways
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-040]]
+- 相关决定：[[../adrs.org::#adr-003][ADR-003]]
 
-*** R-VAL-11 相等谓词收敛、对象身份与 Shape 兼容层（ADR-087／ADR-097）
+*** R-VAL-11 相等谓词收敛、对象身份与 Shape 兼容层（ADR-002／ADR-002）
 
-- 级别：必须（[[../adrs.org][ADR-087]] 决定 3）
+- 级别：必须（[[../adrs.org][ADR-002]] 决定 3）
 - 正文：核心相等谓词收敛为 3 个正交原语：①=eq?=（身份相等，补齐
   =Value::Object= 与 =Value::Continuation= 分支，保证对任意 =x= 自反性
   =(eq? x x) => true=）；②===（结构值相等，与 Map/Set =Hash= 100% 绑定：
@@ -185,11 +165,11 @@ Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
 - 实现锚点：langs/core/src/builtins/predicates.rs（is_eq）、langs/core/src/builtins/numeric.rs（numeric_eq、cross_type_eq）、langs/core/src/value.rs（PartialEq/Hash、float_value_eq）
 - 合同测试：equality_v1_contract.rs
 - 验证用例：tests/conformance/03-numbers/006-signed-zero-equal.zio、011-cross-type-equal.zio
-- 相关决定：[[../adrs.org][ADR-087]]（决定 3）
+- 相关决定：[[../adrs.org][ADR-002]]（决定 3）
 
 * 待裁决与待核实
 
-- *已裁决·已落地 OPEN-VAL-A（[[../adrs.org][ADR-070]]，2026-11-28）*：
+- *已裁决·已落地 OPEN-VAL-A（[[../adrs.org][ADR-003]]，2026-11-28）*：
   非有限浮点 =#f(...)= dispatch 读法已实现——打印 =#f(inf)=/=#f(-inf)=/
   =#f(nan)=/=#f(-nan)= 严格读回（reader、语法节点通道、meta 标量通道、
   wire/image 全链同口径），=inf=/=nan= 裸名仍读作符号；合同

@@ -116,7 +116,10 @@ fn json_to_value(value: Json) -> Result<Value, EvalError> {
 fn headers_map(headers: &BTreeMap<String, String>) -> Value {
     let mut value_map = zio_core::im::HashMap::new();
     for (key, val) in headers {
-        value_map.insert(Value::String((key.clone()).into()), Value::String((val.clone()).into()));
+        value_map.insert(
+            Value::String((key.clone()).into()),
+            Value::String((val.clone()).into()),
+        );
     }
     Value::Map(std::sync::Arc::new(value_map))
 }

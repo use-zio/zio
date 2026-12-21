@@ -58,14 +58,14 @@
 ;; ── Macros ────────────────────────────────────────────────────
 
 (println "=== Macros ===")
-(defmacro unless [test body]
+(defmacro unless (test body)
   (list 'if test nil body))
 
 (println (unless false 42))   ;; 42
 (println (unless true 42))    ;; nil
 
 ;; quasiquote template — the same macro, written as a template
-(defmacro unless2 [test body]
+(defmacro unless2 (test body)
   `(if ,test nil ,body))
 (println (unless2 false 42))  ;; 42
 

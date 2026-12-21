@@ -252,7 +252,7 @@ pub fn do_invoke_restart(
     }
     let name_val = engine.eval_expr(&args[0], env, false)?.into_value();
     let name = match &name_val {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error("symbol", other.value_type()));
         }
@@ -279,7 +279,7 @@ pub fn do_find_restart(
     }
     let name_val = engine.eval_expr(&args[0], env, false)?.into_value();
     let name = match &name_val {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error("symbol", other.value_type()));
         }

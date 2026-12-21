@@ -261,7 +261,7 @@ fn defun_works_in_argument_and_initializer_positions() {
 #[test]
 fn defmacro_still_expands_on_both_faces() {
     let src = "
-(defmacro incl [x] (list '+ x 1))
+(defmacro incl (x) (list '+ x 1))
 (incl 41)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l2-macro", src)),
@@ -387,8 +387,7 @@ fn bare_special_form_value_read_is_guided() {
 fn special_form_introspection_path_still_works() {
     // The guided hint points at a path that answers: describe-symbol on a
     // special-form name reports the special-form kind with a non-empty doc.
-    let src =
-        "(list (get (describe-symbol 'def) :kind) (nil? (get (describe-symbol 'def) :doc)))";
+    let src = "(list (get (describe-symbol 'def) :kind) (nil? (get (describe-symbol 'def) :doc)))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("sf-help", src)),
         ("vm", vm_eval("sf-help", src)),

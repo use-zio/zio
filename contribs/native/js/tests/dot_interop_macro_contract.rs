@@ -49,7 +49,7 @@ fn a_head_dot_reads_as_the_literal_mechanism_macro_name() {
     // spelling literal: quote observes exactly what was written, no
     // internal-name leak.
     let quoted = expects(&ctx, "'(. obj a)");
-    let Value::List(items, _) = &quoted else {
+    let Some(items) = quoted.as_proper_list() else {
         panic!("the head-dot form reads as a list, got {quoted:?}")
     };
     assert_eq!(items.len(), 3, "{quoted:?}");
@@ -61,7 +61,7 @@ fn a_head_dot_reads_as_the_literal_mechanism_macro_name() {
     assert_eq!(quasiquoted, quoted, "quasiquote keeps the head dot literal");
     // The write face's head is an ordinary symbol and reads as itself.
     let quoted = expects(&ctx, "'(.! obj a v)");
-    let Value::List(items, _) = &quoted else {
+    let Some(items) = quoted.as_proper_list() else {
         panic!("(.!) reads as a list, got {quoted:?}")
     };
     assert_eq!(items.len(), 4, "{quoted:?}");
@@ -110,16 +110,16 @@ fn list(values: Vec<Value>) -> Value {
 }
 
 fn expansion_let_parts(value: &Value) -> (Value, Value, Value) {
-    let Value::List(items, None) = value else {
+    let Some(items) = value.as_proper_list() else {
         panic!("expected a proper expansion list, got {value:?}")
     };
     let items: Vec<Value> = items.iter().cloned().collect();
     assert_eq!(items[0], Value::Symbol("let".into()), "{items:?}");
-    let Value::List(bindings, None) = &items[1] else {
+    let Some(bindings) = items[1].as_proper_list() else {
         panic!("the let binds a list of pairs, got {items:?}")
     };
     assert_eq!(bindings.len(), 1, "{items:?}");
-    let Value::List(pair, None) = &bindings[0] else {
+    let Some(pair) = bindings[0].as_proper_list() else {
         panic!("the let binding is a pair, got {items:?}")
     };
     assert_eq!(pair.len(), 2, "{items:?}");
@@ -331,7 +331,7 @@ fn the_head_sugar_runs_in_call_position_and_quote_keeps_the_source() {
     assert_eq!(expects(&ctx, "(.max math 1 5 3)"), Value::Integer(5));
     // Quote keeps the source spelling: the head symbol is untouched.
     let quoted = expects(&ctx, "'(.push arr 2)");
-    let Value::List(items, _) = &quoted else {
+    let Some(items) = quoted.as_proper_list() else {
         panic!("the sugar reads as a list, got {quoted:?}")
     };
     assert_eq!(items[0], Value::Symbol(".push".into()), "{quoted:?}");
@@ -556,7 +556,7 @@ fn the_head_chain_calls_the_final_member_with_its_this_binding() {
     assert_eq!(expects(&ctx, "(obj.helper.add 3)"), Value::Integer(13));
     // Quote keeps the source spelling.
     let quoted = expects(&ctx, "'(obj.helper.add 3)");
-    let Value::List(items, _) = &quoted else {
+    let Some(items) = quoted.as_proper_list() else {
         panic!("the chain head reads as a list, got {quoted:?}")
     };
     assert_eq!(

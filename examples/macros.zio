@@ -4,7 +4,7 @@
 ;; ── unless — the canonical example ────────────────────────────
 
 (println "=== unless macro ===")
-(defmacro unless [test body]
+(defmacro unless (test body)
   (list 'if test nil body))
 
 (println (unless false 42))   ;; 42
@@ -15,7 +15,7 @@
 (println "=== nif macro (number sign check) ===")
 ;; quasiquote (`) writes the template directly; , evaluates a hole,
 ;; ,@ splices a list into the template.
-(defmacro nif [expr pos zero neg]
+(defmacro nif (expr pos zero neg)
   `(let ((n ,expr))
      (cond
        ((pos? n) ,pos)
@@ -29,7 +29,7 @@
 ;; ── infix — DSL-style macro ───────────────────────────────────
 
 (println "=== infix macro ===")
-(defmacro infix [expr]
+(defmacro infix (expr)
   `(,(nth expr 1) ,(nth expr 0) ,(nth expr 2)))
 
 (println (infix (1 + 2)))     ;; 3
@@ -38,7 +38,7 @@
 ;; ── unquote-splicing — variable arity templates ──────────────
 
 (println "=== splice macro ===")
-(defmacro my-list [& xs]
+(defmacro my-list (&rest xs)
   `(list ,@xs))
 (println (my-list 1 2 3))     ;; (1 2 3)
 
@@ -55,7 +55,7 @@
 ;; ── def-logger — macro generating functions ───────────────────
 
 (println "=== def-logger macro (generating functions) ===")
-(defmacro def-logger [name level]
+(defmacro def-logger (name level)
   `(defun ,name (&rest msg)
      (println (str "[" ,level "] " (apply #'str msg)))))
 

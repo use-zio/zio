@@ -186,7 +186,9 @@ pub(crate) fn try_fast_slot_value(args: &[Value]) -> Option<Result<Value, EvalEr
         Value::Keyword(k) | Value::Symbol(k) => k.as_str(),
         _ => return None,
     };
-    let inst = instance.as_any().downcast_ref::<crate::value::ZosInstance>()?;
+    let inst = instance
+        .as_any()
+        .downcast_ref::<crate::value::ZosInstance>()?;
     if !crate::zos::class::is_up_to_date(inst) || is_kernel_private_object(&args[0]) {
         return None;
     }
@@ -203,8 +205,8 @@ pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
         other => return Err(EvalError::type_error("object", other.value_type())),
     };
     let slot_name = match &args[1] {
-        Value::Keyword(k) => k.clone(),
-        Value::Symbol(s) => s.clone(),
+        Value::Keyword(k) => *k,
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error(
                 "keyword or symbol",
@@ -286,8 +288,8 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
     let mut i = 1;
     while i < args.len() {
         let key = match &args[i] {
-            Value::Keyword(k) => k.clone(),
-            Value::Symbol(s) => s.clone(),
+            Value::Keyword(k) => *k,
+            Value::Symbol(s) => *s,
             other => {
                 return Err(EvalError::type_error(
                     "keyword or symbol",
@@ -404,8 +406,8 @@ pub fn set_slot_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
         other => return Err(EvalError::type_error("object", other.value_type())),
     };
     let slot_name = match &args[1] {
-        Value::Keyword(k) => k.clone(),
-        Value::Symbol(s) => s.clone(),
+        Value::Keyword(k) => *k,
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_error(
                 "keyword or symbol",
@@ -610,7 +612,9 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
                         .iter()
                         .map(|s| match s {
                             crate::zos::gf::Specializer::T => Value::Keyword("t".into()),
-                            crate::zos::gf::Specializer::Exact(name) => Value::Symbol((name.clone()).into()),
+                            crate::zos::gf::Specializer::Exact(name) => {
+                                Value::Symbol((name.clone()).into())
+                            }
                         })
                         .collect();
                     let qual = match m.qualifier {

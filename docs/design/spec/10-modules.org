@@ -8,7 +8,7 @@
 导入（=require= 的路径 spec 与 =:as=／=:refer=／=:rename=／=:exclude=）、限定名、
 循环依赖、文件模块的路径解析与根序、=load= 与模块的分工、=defpackage= 与包的关系，
 以及脚本授权面。包清单与包身份的内容在 [[../packages.org]] 与
-[[../adrs.org][ADR-055]]，本章不重复。
+[[../adrs.org][ADR-015]]，本章不重复。
 
 术语说明：语言只有 =module=／=require=／=export=／=reexport= 四个记法；=provide=
 （CL 记法）在实现与设计文档中均不存在，本章按实际实现写。
@@ -18,7 +18,7 @@
 全章按 Edition 1 的现行模块合同编写：可导入源文件的唯一文件头
 =(module <path> clauses…)=，其后同级顶层 form 是模块体；全 =/= 路径、零映射，
 点分模块名 =:a.b= 与包裹式 =module= 头、无头顶层 =export= 均为已退役的旧形态
-（ADR-096／097／098 一次性切换），不是兼容入口。旧行为与缺陷修复轨迹保留在
+（ADR-002／097／098 一次性切换），不是兼容入口。旧行为与缺陷修复轨迹保留在
 git 历史，不在本章恢复别名或双解析器。
 
 * 模块定义
@@ -46,7 +46,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/module.rs:1905,2103,2117,2128（头形状与路径拒绝）；langs/core/src/special/module_forms.rs:23（表达式位置拒绝）；langs/core/assets/compiler/compiler.zio:3531,4889（编译面同判定）；langs/core/src/eval.rs（ModuleRegistry::begin_module_definition 的重注册门）
 - 合同测试：langs/cli/tests/module_surface_contract.rs::header_form_is_the_only_module_surface、::repeated_require_loads_the_module_body_once、::header_without_clauses_is_a_module_with_an_empty_export_surface、::quoted_module_form_is_data_not_a_declaration、::wrapped_module_form_is_rejected_statically、::second_module_header_is_rejected_statically、::nested_module_header_is_rejected_statically、::module_declarations_in_the_body_are_rejected_statically、::macro_generated_module_header_is_rejected_statically、::module_declaration_inside_an_expression_is_rejected、::headerless_file_is_not_an_importable_module、::module_file_must_match_its_declared_name；langs/core/tests/module_reregister_contract.rs
 - 验证用例：待补用例（tests/conformance/10-modules/）
-- 相关决定：[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org::#adr-096][ADR-096]]；[[../adrs.org][ADR-055]]
+- 相关决定：[[../adrs.org::#adr-013][ADR-013]]；[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org][ADR-015]]
 
 *** R-MOD-02 导出面
 
@@ -61,7 +61,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/module.rs（validate_exports、exported）；langs/core/src/special/module_forms.rs（模块头 export/reexport 子句处理）
 - 合同测试：langs/cli/tests/module_surface_contract.rs::header_without_clauses_is_a_module_with_an_empty_export_surface、::import_surface_is_explicit；langs/core/tests/module_v1_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-055]]；[[../adrs.org::#adr-098][ADR-098]]
+- 相关决定：[[../adrs.org][ADR-015]]；[[../adrs.org::#adr-013][ADR-013]]
 
 *** R-MOD-03 唯一文件头与路径即路径（替代旧包裹式与无头导出）
 
@@ -77,7 +77,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/module.rs:1905（首形式与包裹式）、:2103（第二头）、:2117（体内声明）、:2128（表达式位置）
 - 合同测试：langs/cli/tests/module_surface_contract.rs::wrapped_module_form_is_rejected_statically、::second_module_header_is_rejected_statically、::nested_module_header_is_rejected_statically、::module_declarations_in_the_body_are_rejected_statically、::headerless_file_is_not_an_importable_module、::module_file_must_match_its_declared_name
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-098][ADR-098]]（FIX-MOD-1 的旧包裹形态已随 ADR-098 退役）
+- 相关决定：[[../adrs.org::#adr-013][ADR-013]]（FIX-MOD-1 的旧包裹形态已随 ADR-013 退役）
 
 * 导入
 
@@ -97,7 +97,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/special/module_forms.rs（do_require 与 require spec 解析）；langs/core/src/module.rs（加载缓存与身份去重）
 - 合同测试：langs/cli/tests/module_surface_contract.rs::header_form_is_the_only_module_surface、::repeated_require_loads_the_module_body_once、::import_surface_is_explicit、::module_does_not_see_undeclared_modules；langs/core/tests/module_v1_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-055]]；[[../adrs.org::#adr-098][ADR-098]]
+- 相关决定：[[../adrs.org][ADR-015]]；[[../adrs.org::#adr-013][ADR-013]]
 
 *** R-MOD-05 导入冲突
 
@@ -128,7 +128,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/special/module_forms.rs（resolve_qualified／路径切分）；langs/core/src/special/bindings.rs（do_function 解析序）
 - 合同测试：langs/cli/tests/module_surface_contract.rs::module_does_not_see_undeclared_modules；langs/core/tests/module_v1_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-098][ADR-098]]
+- 相关决定：[[../adrs.org::#adr-013][ADR-013]]
 
 *** R-MOD-07 循环依赖
 
@@ -152,7 +152,7 @@ git 历史，不在本章恢复别名或双解析器。
   与头部声明名不吻合的文件被拒（R-MOD-03）。模块根按序：
   =--lib-dir=／=ZIO_PATH= 显式根 → =zio.lock= 锁定包根 → 进程 CWD 追加；
   解析路径 canonicalize 后必须仍在授予根内（symlink 逃逸拒绝，=module {p}
-  resolves outside the granted roots=，路径规范见 [[../adrs.org][ADR-046]]）；
+  resolves outside the granted roots=，路径规范见 [[../adrs.org][ADR-022]]）；
   所有根都未命中报 =module not found: {name} (searched the granted roots only)=。
   文件模块在新的子环境求值一次、缓存注册；求值期当前 source 目录切到模块目录
   （影响 R-LIB-11 的 =load= 相对解析），结束后恢复。
@@ -160,7 +160,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/bootstrap.rs:77-129（resolve_with_io）、:179-235（loader）、:219（source_dir）；langs/cli/src/main.rs:45-59（language_roots 根序）
 - 合同测试：langs/cli/tests/module_surface_contract.rs::module_file_must_match_its_declared_name
 - 验证用例：待补用例（--lib-dir + demo/util.zio 布局）
-- 相关决定：[[../adrs.org][ADR-046]]、[[../packages.org]]（包根）
+- 相关决定：[[../adrs.org][ADR-022]]、[[../packages.org]]（包根）
 
 *** R-MOD-09 load 与 require/module 的分工
 
@@ -193,22 +193,22 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/special/zos_forms.rs:396 起（do_defpackage）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-024]]、[[../adrs.org][ADR-055]]
+- 相关决定：[[../adrs.org][ADR-024]]、[[../adrs.org][ADR-015]]
 
 * 授权面
 
 *** R-MOD-11 脚本与 --app 的宿主授权
 
-- 级别：必须（[[../adrs.org::#adr-083][ADR-083]] 决定 6、[[../adrs.org::#adr-084][ADR-084]]、[[../adrs.org::#adr-091][ADR-091]]）。
+- 级别：必须（[[../adrs.org::#adr-013][ADR-013]] 决定 6、[[../adrs.org::#adr-009][ADR-009]]、[[../adrs.org::#adr-008][ADR-008]]）。
 - 正文：普通脚本的会话能力集合默认空。脚本经启动器的 =--grant= 取得指定能力位。=--app= 装载时由宿主授予对应的应用根、资源和能力。脚本只能通过显式参数或宿主授权入口读取配置。授权与名字绑定分离，已提供的能力入口在缺权时报告 =capability-denied=。模块装载不隐式授予能力。
 - Native TCP 的启动器授权同时要求 =Network= 能力位与端点范围。脚本以 =--grant net= 启用能力位，以 =--grant-net= 显式指定建连、监听和接受连接各自允许的端点。单独授予一项时拒绝 TCP 调用。绑定或建连成功后须校验实际端点。
 - 适用：Native 启动器。宿主文件授权仍沿各自的根与 profile 合同。
 - 合同测试：=langs/cli/tests/script_grants_contract.rs= 和 =langs/cli/tests/io_tcp_contract.rs=。
-- 相关决定：[[../adrs.org][ADR-083]]（决定 6）、[[../adrs.org][ADR-084]]（能力授予唯一化）
+- 相关决定：[[../adrs.org][ADR-013]]（决定 6）、[[../adrs.org][ADR-009]]（能力授予唯一化）
 
 *** R-MOD-12 唯一文件头模块的三面等价与包/模块边界
 
-- 级别：必须（[[../adrs.org][ADR-083]]；[[../adrs.org::#adr-098][ADR-098]]）
+- 级别：必须（[[../adrs.org][ADR-013]]；[[../adrs.org::#adr-013][ADR-013]]）
 - 正文：唯一文件头模块在 AST／meta／VM 三面的可观察行为必须一致——
   导出面、限定访问、重复 require 幂等与拒绝形态一致，分叉是缺陷不是方言。
   *静默失效一律禁止*：任何形态在某执行面「什么都没发生」（导出面空、
@@ -220,11 +220,11 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/module.rs（ModuleTable、validate_exports、exported）；langs/core/src/special/module_forms.rs（模块头与 require）；langs/core/assets/compiler/compiler.zio（zc-module 编译面）
 - 合同测试：langs/cli/tests/module_surface_contract.rs；langs/core/tests/module_v1_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-083]]；[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org][ADR-021]]
+- 相关决定：[[../adrs.org][ADR-013]]；[[../adrs.org::#adr-013][ADR-013]]；[[../adrs.org][ADR-021]]
 
 *** R-MOD-13 全 / 路径、声明式模块头、双槽导入与遮蔽
 
-- 级别：必须（[[../adrs.org][ADR-087]] 决定 4、5；[[../adrs.org::#adr-098][ADR-098]]）
+- 级别：必须（[[../adrs.org][ADR-002]] 决定 4、5；[[../adrs.org::#adr-013][ADR-013]]）
 - 正文：*全 / 路径统一*：包（=zio/rill=）、模块（=zio/rill/cli=，与
   文件路径 =zio/rill/cli.zio= 零映射）、成员（=zio/rill/cli/run= 或
   别名 =cli/run=）统一用 =/=，淘汰点分模块名 =:a.b=。表达式位置按
@@ -235,7 +235,7 @@ git 历史，不在本章恢复别名或双解析器。
   *声明式模块头*：=(module M (edition 1) (shape cl) (typecheck :off|:warn|:strict)
   (safety :strict|:boundary|:trust) (require …) (prelude …) (shadow […])
   (export […]) (reexport …))= 仅接受字面量、不求值（其中 =typecheck= 默认
-  =:off=、=safety= 默认 =:boundary=，由 [[../adrs.org::#adr-093][ADR-093]] 登记）。
+  =:off=、=safety= 默认 =:boundary=，由 [[../adrs.org::#adr-012][ADR-012]] 登记）。
   *导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式声明，支持
   =:exclude=／=:rename=；导出名连同函数槽/值槽/宏一并导出，导入各自落回
   对应槽；=defsyntax= 自由标识符按定义模块卫生解析；新增 =::kw= 与
@@ -250,7 +250,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/module.rs（路径与身份、头子句解析）；langs/core/src/special/module_forms.rs；langs/core/src/special/bindings.rs（双槽导入）；langs/core/src/hygiene.rs（defsyntax 定义位）；langs/core/src/reader/reader.rs（命名空间关键字）
 - 合同测试：langs/core/tests/module_v1_contract.rs；langs/cli/tests/module_identity_contract.rs；langs/core/tests/syntax_object_hygiene_contract.rs；langs/cli/tests/module_surface_contract.rs
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-087]]（决定 4、5）；[[../adrs.org][ADR-083]]；[[../adrs.org::#adr-098][ADR-098]]；[[../packages.org]]
+- 相关决定：[[../adrs.org][ADR-002]]（决定 4、5）；[[../adrs.org][ADR-013]]；[[../adrs.org::#adr-013][ADR-013]]；[[../packages.org]]
 
 * 文件头、脚本与交互
 
@@ -286,7 +286,7 @@ git 历史，不在本章恢复别名或双解析器。
 - 实现锚点：langs/core/src/module.rs:1905,2103,2117,2128；langs/core/src/special/module_forms.rs:23；langs/core/src/bootstrap.rs（loader）；langs/core/assets/compiler/compiler.zio:3531,4889
 - 合同测试：langs/cli/tests/module_surface_contract.rs（文件头与交互边界全套）；langs/core/tests/module_v1_contract.rs
 - 验证用例：tests/conformance/10-modules/
-- 相关决定：[[../adrs.org::#adr-098][ADR-098]]；[[../adrs.org::#adr-087][ADR-087]] 决定 4、5；[[../adrs.org][ADR-083]]
+- 相关决定：[[../adrs.org::#adr-013][ADR-013]]；[[../adrs.org::#adr-002][ADR-002]] 决定 4、5；[[../adrs.org][ADR-013]]
 
 * 已知缺陷
 

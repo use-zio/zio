@@ -261,7 +261,7 @@ impl EvalEngine for EvalContext {
         // Derived on demand: the bundle's protected entries are exactly the
         // current cells bound under their names in this engine's private
         // compiler env. No registry holds them between runs (WP-05).
-        ["zi-read-one", "zi-e-step"].iter().any(|name| {
+        ["zi-read-one"].iter().any(|name| {
             // Compiler bundle entries occupy function slots exclusively.
             let candidate = self.compiler_env.get_fn(name);
             matches!(candidate, Some(Value::Function(candidate))
@@ -309,8 +309,25 @@ impl EvalEngine for EvalContext {
         self.refresh_active_layers();
     }
 
+    fn layer_registry(
+        &self,
+    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::zos::layer::LayerRegistry>>> {
+        Some(std::rc::Rc::clone(&self.layer_registry))
+    }
+
     fn tag_default(&self, tag: &str) -> Option<Value> {
         self.tag_defaults.borrow().get(tag).cloned()
+    }
+
+    fn default_typecheck_mode(&self) -> Option<&'static str> {
+        self.default_typecheck_mode.get()
+    }
+
+    fn emit_compile_warning(&self, message: &str) {
+        self.compile_warnings.borrow_mut().push(message.to_string());
+        if !self.capture_warnings_only.get() {
+            eprintln!("warning: {message}");
+        }
     }
 
     fn signal_condition(&self, condition: crate::value::Condition) -> Result<(), EvalError> {
@@ -382,6 +399,9 @@ pub fn eval(expr: &Sexp, ctx: &dyn EvalEngine) -> Result<Value, EvalError> {
 /// env — how bootstrap installs the stdlib into the base env and the
 /// frontend bundle into the private compiler env (WP-02).
 pub fn eval_in_env(expr: &Sexp, ctx: &dyn EvalEngine, env: &Gc<Env>) -> Result<Value, EvalError> {
+    let _layer_reg = ctx
+        .layer_registry()
+        .map(crate::zos::layer::ScopedLayerRegistry::enter);
     let mut result = eval_inner(expr, env, false, ctx)?;
     loop {
         match result {
@@ -465,6 +485,9 @@ fn eval_inner(
     // runaway program can be stopped. A host that did not ask for a
     // bound gets no bound: the cost is one relaxed atomic add.
     if !observation.spend_fuel() {
+        if observation.is_deadline_expired() {
+            return Err(EvalError::custom("execution stopped: timeout exceeded"));
+        }
         return Err(EvalError::step_limit_exhausted(observation.fuel_spent()));
     }
     let result = eval_inner_observed(expr, env, tail, engine);
@@ -819,7 +842,11 @@ fn eval_list(
         }
     }
     let needs_forms = match first {
-        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name) || crate::special::internal_primitive_handler(name).is_some() || name == "reexport",
+        Sexp::Symbol(name, _) => {
+            crate::special::is_special_form_name(name)
+                || crate::special::internal_primitive_handler(name).is_some()
+                || name == "reexport"
+        }
         _ => false,
     };
     if needs_forms {
@@ -971,23 +998,47 @@ fn eval_arguments(
     Ok(values)
 }
 
-fn attach_macro_span(expanded: Sexp, first: &Sexp, orig_args: &[Sexp], call_span: Option<Span>) -> Sexp {
+fn attach_macro_span(
+    expanded: Sexp,
+    first: &Sexp,
+    orig_args: &[Sexp],
+    call_span: Option<Span>,
+) -> Sexp {
     match expanded {
         Sexp::List(mut items, sp) => {
-            let is_direct_wrapper = if let (Some(Sexp::Symbol(exp_head, _)), Sexp::Symbol(orig_head, _)) = (items.front(), first) {
-                let direct = (exp_head.starts_with('%') && &exp_head[1..] == orig_head.as_str()) || (exp_head == "def" && orig_head == "defparameter");
-                if exp_head == "%defclass" && orig_head == "defclass" && items.len() == orig_args.len() + 1 {
-                    let head = items[0].clone();
-                    let mut preserved = Vec::with_capacity(items.len());
-                    preserved.push(head);
-                    preserved.extend_from_slice(orig_args);
-                    items = preserved.into();
-                }
-                direct
-            } else {
-                false
-            };
-            Sexp::List(items, if is_direct_wrapper { sp.or(call_span) } else { sp })
+            let is_direct_wrapper =
+                if let (Some(Sexp::Symbol(exp_head, _)), Sexp::Symbol(orig_head, _)) =
+                    (items.front(), first)
+                {
+                    let direct_pct = (exp_head.starts_with('%')
+                        && &exp_head[1..] == orig_head.as_str())
+                        || matches!(
+                            (exp_head.as_str(), orig_head.as_str()),
+                            ("%define-layer", "deflayer")
+                                | ("%with-layer-frame", "with-layers")
+                                | ("%without-layer-frame", "without-layers")
+                                | ("%define-assembly", "defassembly")
+                        );
+                    let direct = direct_pct || (exp_head == "def" && orig_head == "defparameter");
+                    if direct_pct && items.len() == orig_args.len() + 1 {
+                        let head = items[0].clone();
+                        let mut preserved = Vec::with_capacity(items.len());
+                        preserved.push(head);
+                        preserved.extend_from_slice(orig_args);
+                        items = preserved.into();
+                    }
+                    direct
+                } else {
+                    false
+                };
+            Sexp::List(
+                items,
+                if is_direct_wrapper {
+                    sp.or(call_span)
+                } else {
+                    sp
+                },
+            )
         }
         other => other,
     }
@@ -1356,7 +1407,7 @@ mod tests {
     #[test]
     fn test_macro() {
         let ctx = make_ctx();
-        let s = test_read("(defmacro unless [test body] (list 'if test nil body))").unwrap();
+        let s = test_read("(defmacro unless (test body) (list 'if test nil body))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(unless false 42)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(42));
@@ -1366,7 +1417,7 @@ mod tests {
     fn test_macroexpand_1() {
         let ctx = make_ctx();
         // Define a macro
-        let s = test_read("(defmacro unless [test body] (list 'if test nil body))").unwrap();
+        let s = test_read("(defmacro unless (test body) (list 'if test nil body))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         // macroexpand-1 the quoted form
         let s = test_read("(macroexpand-1 '(unless false 42))").unwrap();
@@ -1503,10 +1554,7 @@ mod tests {
         assert_eq!(run("(count \"hello\")").unwrap(), Value::Integer(5));
 
         // type
-        assert_eq!(
-            run("(type 42)").unwrap(),
-            Value::Keyword("integer".into())
-        );
+        assert_eq!(run("(type 42)").unwrap(), Value::Keyword("integer".into()));
         assert_eq!(
             run("(type \"hello\")").unwrap(),
             Value::Keyword("string".into())
@@ -1515,10 +1563,7 @@ mod tests {
             run("(type true)").unwrap(),
             Value::Keyword("boolean".into())
         );
-        assert_eq!(
-            run("(type nil)").unwrap(),
-            Value::Keyword("nil".into())
-        );
+        assert_eq!(run("(type nil)").unwrap(), Value::Keyword("nil".into()));
         assert_eq!(
             run("(type (fn (x) x))").unwrap(),
             Value::Keyword("fn".into())
@@ -1597,7 +1642,11 @@ mod tests {
 
         // sort (pure Zio in assets/std/hof.zio, Cut 33)
         assert_eq!(
-            eval_in_context(&test_read("(sort (function <) [3 1 2])").unwrap(), &language_ctx()).unwrap(),
+            eval_in_context(
+                &test_read("(sort (function <) [3 1 2])").unwrap(),
+                &language_ctx()
+            )
+            .unwrap(),
             Value::Vector(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
@@ -1953,10 +2002,7 @@ mod tests {
         // class-slots
         let s = test_read("(class-slots (make-instance my-obj))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(
-            matches!(result, Value::List(_)),
-            "slots should be a list"
-        );
+        assert!(matches!(result, Value::List(_)), "slots should be a list");
     }
 
     #[test]
@@ -1993,10 +2039,7 @@ mod tests {
         // GF methods reflection
         let s = test_read("(generic-function-methods (function collide))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(
-            matches!(result, Value::List(_)),
-            "methods should be a list"
-        );
+        assert!(matches!(result, Value::List(_)), "methods should be a list");
     }
     #[test]
     fn test_io_host_capture() {
@@ -2237,7 +2280,7 @@ mod tests {
         // call whose head was the first form, panicking with
         // "not a function: nil".
         let ctx = make_ctx();
-        let s = test_read("(defmacro twice-inc [x] (println \"side\") (+ x 2))").unwrap();
+        let s = test_read("(defmacro twice-inc (x) (println \"side\") (+ x 2))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(twice-inc 40)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(42));

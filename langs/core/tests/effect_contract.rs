@@ -1041,7 +1041,8 @@ fn bootstrap_face_rejects_perform_and_handle_as_typed_refusals() {
         let error = bootstrap_eval("fx-refusal", src).unwrap_err();
         let text = error.to_string();
         assert!(
-            text.contains("requires the instruction VM") && text.contains("(ADR-043)"),
+            text.contains("requires the instruction VM")
+                && (text.contains("(ADR-043)") || text.contains("(ADR-088)")),
             "{form}: {text}"
         );
     }

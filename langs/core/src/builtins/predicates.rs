@@ -783,7 +783,7 @@ const EQ_Q_META: NativeMetadata = NativeMetadata {
     rest: None,
     category: "predicates",
     doc: "(eq? a b) — 同一性相等：立即量按值，引用类型按身份。
-符号与关键字按名字比较；字符串与集合没有暴露的身份，永远不为 eq?（用 eqv?/equal?）；恰好两个参数。
+符号与关键字按名字比较；字符串与集合没有暴露的身份，永远不为 eq?（结构比较用 =）；恰好两个参数。
   (eq? 'a 'a)
   ;; => true
 
@@ -791,59 +791,39 @@ const EQ_Q_META: NativeMetadata = NativeMetadata {
   ;; => false",
 };
 
-const EQV_Q_META: NativeMetadata = NativeMetadata {
+const CORE_EQL_META: NativeMetadata = NativeMetadata {
     params: &["a", "b"],
     rest: None,
     category: "predicates",
-    doc: "(eqv? a b) — eq? 加上字符串内容相等。
-集合仍排除：不同实例为 false，结构比较用 equal?。
-  (eqv? \"a\" \"a\")
+    doc: "(core--eql a b) — 机制面：Common Lisp eql 同型按值相等原语（供 zio/shape/cl 导出 eql）。
+  (core--eql 1 1)
   ;; => true",
 };
 
-const EQ_ALIAS_META: NativeMetadata = NativeMetadata {
+const CORE_EQUALP_META: NativeMetadata = NativeMetadata {
     params: &["a", "b"],
     rest: None,
     category: "predicates",
-    doc: "(eq a b) — CL 拼写别名（ADR-053）：与 eq? 同语义——立即量按值，引用类型按身份。
-  (eq 'a 'a)
+    doc: "(core--equalp a b) — 机制面：Common Lisp equalp 跨数值类型且忽略大小写的深层相等原语（供 zio/shape/cl 导出 equalp）。
+  (core--equalp 1 1.0)
   ;; => true",
 };
 
-const EQUAL_ALIAS_META: NativeMetadata = NativeMetadata {
+const CORE_EQV_Q_META: NativeMetadata = NativeMetadata {
     params: &["a", "b"],
     rest: None,
     category: "predicates",
-    doc: "(equal a b) — CL 拼写别名（ADR-053）：与 equal? 同语义——深结构相等。
-  (equal [1 \"s\"] [1 \"s\"])
+    doc: "(core--eqv? a b) — 机制面：Scheme eqv? 等价原语（供 zio/shape/scheme 导出 eqv?）。
+  (core--eqv? \"a\" \"a\")
   ;; => true",
 };
 
-const EQL_META: NativeMetadata = NativeMetadata {
+const CORE_EQUAL_Q_META: NativeMetadata = NativeMetadata {
     params: &["a", "b"],
     rest: None,
     category: "predicates",
-    doc: "(eql a b) — CL eql（ADR-053 别名层）：数值同型相等——(eql 1 1.0) 为 false、(eql 1/2 0.5) 为 false；同型数值按值相等；字符串按内容相等（zio 无暴露身份，偏离 CL 已记录）。
-  (eql 1/2 1/2)
-  ;; => true",
-};
-
-const EQUALP_META: NativeMetadata = NativeMetadata {
-    params: &["a", "b"],
-    rest: None,
-    category: "predicates",
-    doc: "(equalp a b) — CL equalp（ADR-053 别名层）：深结构相等，数值跨型相等（(equalp 1 1.0) 为 true），字符串大小写不敏感。
-  (equalp \"ABC\" \"abc\")
-  ;; => true",
-};
-
-const EQUAL_Q_META: NativeMetadata = NativeMetadata {
-    params: &["a", "b"],
-    rest: Some("more"),
-    category: "predicates",
-    doc: "(equal? a b more...) — 深结构相等，全部参数为真时 true。
-语义与 = 相同（浮点按位、函数按身份）；至少两个参数。
-  (equal? [1 \"s\"] [1 \"s\"])
+    doc: "(core--equal? a b) — 机制面：Scheme equal? 深层结构相等原语（供 zio/shape/scheme 导出 equal?）。
+  (core--equal? [1 2] [1 2])
   ;; => true",
 };
 
@@ -1047,47 +1027,36 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
 
-    // Equivalence
+    // Equivalence: core prelude exposes only eq? (= and == live in numeric.rs).
+    // Dialect predicates (eq/eql/equal/equalp in zio/shape/cl, eqv?/equal? in
+    // zio/shape/scheme) back onto internal core--* mechanism primitives so
+    // they stay outside the core prelude surface and unaffected by (prelude :none).
     env.set_fn(
         "eq?".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("eq?", eq).with_metadata(&EQ_Q_META))),
     );
-    // ADR-053 别名层: the CL spellings, natively registered (not a
-    // compatibility macro layer) — `eq` is `eq?`, `equal` is `equal?`,
-    // `eql` is the same-type numeric equality, `equalp` the cross-type
-    // one with case-insensitive strings.
     env.set_fn(
-        "eq".into(),
+        "core--eql".into(),
         Value::NativeFunction(Arc::new(
-            NativeFn::new("eq", eq).with_metadata(&EQ_ALIAS_META),
+            NativeFn::new("core--eql", eql).with_metadata(&CORE_EQL_META),
         )),
     );
     env.set_fn(
-        "eql".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("eql", eql).with_metadata(&EQL_META))),
-    );
-    env.set_fn(
-        "equalp".into(),
+        "core--equalp".into(),
         Value::NativeFunction(Arc::new(
-            NativeFn::new("equalp", equalp).with_metadata(&EQUALP_META),
+            NativeFn::new("core--equalp", equalp).with_metadata(&CORE_EQUALP_META),
         )),
     );
     env.set_fn(
-        "eqv?".into(),
+        "core--eqv?".into(),
         Value::NativeFunction(Arc::new(
-            NativeFn::new("eqv?", eqv).with_metadata(&EQV_Q_META),
+            NativeFn::new("core--eqv?", eqv).with_metadata(&CORE_EQV_Q_META),
         )),
     );
     env.set_fn(
-        "equal?".into(),
+        "core--equal?".into(),
         Value::NativeFunction(Arc::new(
-            NativeFn::new("equal?", equal).with_metadata(&EQUAL_Q_META),
-        )),
-    );
-    env.set_fn(
-        "equal".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("equal", equal).with_metadata(&EQUAL_ALIAS_META),
+            NativeFn::new("core--equal?", equal).with_metadata(&CORE_EQUAL_Q_META),
         )),
     );
 

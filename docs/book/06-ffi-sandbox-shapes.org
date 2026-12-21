@@ -1,5 +1,5 @@
 #+TITLE: 第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层
-#+DESCRIPTION: 详解 Zio 的外语模块说明符（#js/#py/#c）、CFFI Tier1 与 Continuation Barrier、默认零权限的 Capability 沙箱与四类执行预算、并发与协作式 Fiber，以及 zio/shape/cl 方言兼容层；. / .! 链式宏与完整 Shape 契约是已采纳目标（ADR-087／ADR-090），尚未全部落地。
+#+DESCRIPTION: 详解 Zio 的外语模块说明符（#js/#py/#c）、CFFI Tier1 与 Continuation Barrier、默认零权限的 Capability 沙箱与四类执行预算、并发与协作式 Fiber，以及 zio/shape/cl 方言兼容层；. / .! 链式宏与完整 Shape 契约是已采纳目标（ADR-002／ADR-006），尚未全部落地。
 #+ORDER: 7
 
 #+BEGIN_QUOTE
@@ -13,10 +13,10 @@
 | 现行宿主与外语前缀（=host/=、=rs/=、=py/=、QuickJS/WASM =js/=）与 CFFI Tier1 | *当前基线* | 按 target 与启动器授权装配；CFFI 支持构建期显式 C 桥 |
 | 默认零权限 =CapabilitySet=（8 权限位）、fail-closed 与四类执行预算 | *当前基线* | 绑定始终在场，未授权调用报 =capability-denied=，绝不伪装 =symbol-not-found= |
 | Continuation Barrier 四关卡与 5 入口标签 | *当前基线* | =:host-callback= / =:js-callback= / =:py-sidecar= / =:wasm-export= / =:c-callback= |
-| 协作式调度器、=promise=/=deliver=/=deref=/=future-call= 与同步 =chan= | *当前基线* | 单线程堆（=Value= 恒 =!Send=）；支持作用域取消；计算型 future 在其所属纤程内自 =deref= 报类型化 =:deadlock=（ADR-067 §2） |
-| 外语模块说明符 =#js"..."=、=#py"..."=、=#c"..."= | *部分落地* | =#js= 使用 QuickJS，=#py= 使用授权的 Python sidecar，两者核对 =zio.lock= 的归档摘要；=#c= 当前只读作说明符，C 库调用经宿主注册的构建期包装，完整消费随 ADR-087／ADR-090 目标落地 |
-| =.= / =.!= 链式机制宏（10 种展开形） | *已采纳目标（ADR-087 决定 6；未落地）* | 底层委托 =ffi/{get,set!,invoke,new}= |
-| 固定词法外语／DSL 块 =#tag<...>#= 与编译期工具链收敛 | *已采纳目标设计（ADR-090）* | 显式参数头 =#js(a b)<...>#=、对称升级 =<<...>>#=、编译器收敛至构建 Profile 与锁文件 |
+| 协作式调度器、=promise=/=deliver=/=deref=/=future-call= 与同步 =chan= | *当前基线* | 单线程堆（=Value= 恒 =!Send=）；支持作用域取消；计算型 future 在其所属纤程内自 =deref= 报类型化 =:deadlock=（ADR-010 §2） |
+| 外语模块说明符 =#js"..."=、=#py"..."=、=#c"..."= | *部分落地* | =#js= 使用 QuickJS，=#py= 使用授权的 Python sidecar，两者核对 =zio.lock= 的归档摘要；=#c= 当前只读作说明符，C 库调用经宿主注册的构建期包装，完整消费随 ADR-002／ADR-006 目标落地 |
+| =.= / =.!= 链式机制宏（10 种展开形） | *已采纳目标（ADR-002 决定 6；未落地）* | 底层委托 =ffi/{get,set!,invoke,new}= |
+| 固定词法外语／DSL 块 =#tag<...>#= 与编译期工具链收敛 | *已采纳目标设计（ADR-006）* | 显式参数头 =#js(a b)<...>#=、对称升级 =<<...>>#=、编译器收敛至构建 Profile 与锁文件 |
 | 模块头 =(shape cl)=（=zio/shape/cl=）隔离层与四条红线 | *当前基线* | 启用头 =(edition 1)= + =(shape cl)= 注入、方言宏执行面（=dolist=／=prog1=／=prog2=／=ignore-errors=，定义处卫生）与 =(export)= 限定调用面可用；别名再导出与谓词收编待后续切片 |
 | 浏览器 WASM Callback Registry 与 JS Promise/微任务调度桥 | *v1.0（M2）生态延伸* | 复用已冻结的 =(await p) ≡ (perform 'zio/await p)= 与屏障契约 |
 
@@ -36,9 +36,9 @@
 
 运行脚本时传入 =--grant js=，并配对传入 =--py-python= 与 =--py-bridge= 指定解释器和桥脚本。Python 归档的包根包含 =zio-py.json=，例如 ={"module":"more_itertools","exports":["first"]}=。运行时从校验过的归档装配一个会话，并只绑定列出的函数。Python 参数和返回值走严格 JSON，i64 整数保持精确，非有限数及不可序列化值报错。解释器保有宿主权限，应授权可信解释器、桥脚本和包。
 
-Native QuickJS 的外语包调用接受标量、正规列表、向量和 Map。列表与向量变成 JS 数组，Map 的字符串键或关键字键变成属性名，归一后的属性名须唯一。整数在 i32 范围内以 JS Number 传递，更大的整数以 BigInt 传递。对象与数组返回为引擎句柄，外语包函数的参数仍按上述数据规则映射。C 包装的值域与显式释放见下节。版本化 C 嵌入和原生包装包装载见 [[../design/adrs.org::#adr-094][ADR-094 提议]]。
+Native QuickJS 的外语包调用接受标量、正规列表、向量和 Map。列表与向量变成 JS 数组，Map 的字符串键或关键字键变成属性名，归一后的属性名须唯一。整数在 i32 范围内以 JS Number 传递，更大的整数以 BigInt 传递。对象与数组返回为引擎句柄，外语包函数的参数仍按上述数据规则映射。C 包装的值域与显式释放见下节。版本化 C 嵌入和原生包装包装载见 [[../design/adrs.org::#adr-020][ADR-020 提议]]。
 
-** 6.1.2 =.= / =.!= 链式机制宏（已采纳目标，ADR-087 决定 6；未落地）
+** 6.1.2 =.= / =.!= 链式机制宏（已采纳目标，ADR-002 决定 6；未落地）
 
 为保持核心仅有 18 个特殊形式，Zio 将跨语言属性访问、方法调用与点链糖全部收口为独立机制宏 =.= / =.!=，底层仅委托 4 个薄宿主原语：=ffi/get=、=ffi/set!=、=ffi/invoke=、=ffi/new=。
 
@@ -64,14 +64,14 @@ Native QuickJS 的外语包调用接受标量、正规列表、向量和 Map。�
 - *=rs/=*：=host/= 的首批别名视角（=rs/http-request=、=rs/db-*=、=rs/read-bytes=、=rs/write-atomic=、=rs/getenv= 等）；
 - *=py/=*：双授权（=--app-py-python= + =--app-py-bridge=）隔离 NDJSON sidecar（=py/start= / =py/eval= / =py/call= / =py/close=）；
 - *=js/=*：浏览器 WASM 目标走 =globalThis= 直通（=js/eval= / =js/prop= / =js/set= / =js/call= / =js/dom-set-text=），Native 目标走 QuickJS 句柄引擎（=js/new= / =js/eval= / =js/call= / =js/call-this=）；
-- *CFFI Tier1（ADR-082）*：支持构建期声明可审计 C 桥（仅 Zio 调用 C）；允许 =i8..i64=/=u8..u64=/=f32=/=f64=/=cstring=/=bytebuffer=/=opaque-handle=/=void=，拒绝裸 =struct=/=union=/函数指针；C 分配内存必须显式释放（不由 Zio GC 释放，释放后用报 =cffi-use-after-free=，双释报 =cffi-double-free=），句柄严禁进入 =.zioge= 镜像。
+- *CFFI Tier1（[[../design/adrs.org::#adr-020][ADR-020]]）*：支持构建期声明可审计 C 桥（仅 Zio 调用 C）；允许 =i8..i64=/=u8..u64=/=f32=/=f64=/=cstring=/=bytebuffer=/=opaque-handle=/=void=，拒绝裸 =struct=/=union=/函数指针；C 分配内存必须显式释放（不由 Zio GC 释放，释放后用报 =use-after-free=，双释报 =double-free=），句柄严禁进入 =.zioge= 镜像。
 
-** 6.1.4 固定词法外语／DSL 块（=#tag<...>#=）与工具链收敛（ADR-090 目标设计）
+** 6.1.4 固定词法外语／DSL 块（=#tag<...>#=）与工具链收敛（ADR-006 目标设计）
 
-在模块级外语引入之外，[[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-090]] 规定了内联外语与领域 DSL 代码块的统一形态：
+在模块级外语引入之外，[[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-006]] 规定了内联外语与领域 DSL 代码块的统一形态：
 
 - *固定词法外壳*：=#<tag>(params?)<delim>...<close-delim>#=（如 =#js(a b)< return a + b; >#=、=#py(x)< return x * 2 >#=、=#c(n)< ... >#=）；正文含 =>#= 时由作者显式升级为 =<<...>>#=，首个匹配结束符生效。仅 =tag= 或 =(params)= 之后*紧跟* =<= 才是原始块，与 =#js"pkg"= 模块说明符（独立阶段）和 =#js/name= 包引用以紧随字符区分。Reader 零执行、零外语词法依赖，统一产出 =(%raw-block <tag> <params-or-nil> <raw-text>)=（block-span 与 =body-span= 由节点携带，UTF-8 字节区间）。
-- *显式参数与局部装配*：编译期封装为参数化外部函数、运行期经 FFI 值/句柄协议传参，严禁字符串拼接 =eval=；块展开器绑定于当前词法作用域，可经 ADR-089 的 =with-syntax= / =with-assembly= 局部切换（例如单测 Mock 或目标切换）。
+- *显式参数与局部装配*：编译期封装为参数化外部函数、运行期经 FFI 值/句柄协议传参，严禁字符串拼接 =eval=；块展开器绑定于当前词法作用域，可经 ADR-011 的 =with-syntax= / =with-assembly= 局部切换（例如单测 Mock 或目标切换）。
 - *工具链收敛*：托管脚本（JS/Python）预编译并受能力位 fail-closed 门控；AOT 外部编译器（TS/C/Rust/Zig 等）统一收敛于项目清单 =package.zio= 与启动器授权 Toolchain Profile，构建期按内容哈希缓存并锁定进 =zio.lock=，制品离线运行。跨界回调一律进 R-FFI-07 Continuation Barrier。
 
 #+ZIO_TEST: stdout
@@ -159,11 +159,11 @@ Error: capability-denied: JsEngine
 Error: tag-not-assembled: no tag handler assembled for :py
 #+END_EXAMPLE
 
-尚未实装的是*运行半边*：handler 返回的编译期封装如何落成真实外语调用（ADR-090 工具链收敛）；=with-assembly= 装配单元的 *tag 通道* 已实装（见上方实跑例），动态 Layer 与 handler 通道的组合语义仍归 ADR-088/089 目标态。
+尚未实装的是*运行半边*：handler 返回的编译期封装如何落成真实外语调用（ADR-006 工具链收敛）；=with-assembly= 装配单元的 *tag 通道* 已实装（见上方实跑例），动态 Layer 与 handler 通道的组合语义仍归 ADR-007/089 目标态。
 
 * 6.2 Capability 沙箱与四类执行预算（当前基线）
 
-** 6.2.1 默认零权限与 8 个核心能力位（ADR-084）
+** 6.2.1 默认零权限与 8 个核心能力位（ADR-009）
 
 Zio 沙箱采用 *不可变最小授权（Capability-based Security）*：会话构造时默认持有 =CapabilitySet::empty()=，候选代码、第三方库、宏与 MOP 均无法自行扩大权限。
 
@@ -212,20 +212,22 @@ Zio 沙箱采用 *不可变最小授权（Capability-based Security）*：会话
 Error: capability-denied: Argv
 #+END_EXAMPLE
 
-** 6.2.2 四类独立执行预算（绝不相互替代）
+** 6.2.2 四类独立执行预算与外部取消（绝不相互替代）
 
-嵌入式运行或沙箱评估时，四类资源限制分别记账与触发：
-1. *fuel（步数预算）*：CLI =--step-limit=（默认 =100000=）；
-2. *deadline（墙钟超时）*：CLI =--timeout-ms=（默认 =30000=），超限报 =TimedOut=；
-3. *cancellation（外部取消令牌）*：在共享检查点响应外部取消，报 =Cancelled=（会话仍可复用）；
-4. *recursion depth（递归调用深度）*：CLI =--depth-limit=（默认 =100000=）；尾循环不耗调用深度。
+嵌入式运行或沙箱评估时，四类资源预算分别记账与触发：
+1. *fuel（步数预算）*：CLI =--step-limit=（常规脚本默认不限，显式指定或有界模式生效）；
+2. *deadline（墙钟超时）*：CLI =--timeout-ms=（常规脚本默认不限，显式指定即独立生效，超限报 =TimedOut=）；
+3. *output bytes（输出字节上限）*：限制每流最大输出字节数；
+4. *recursion depth（递归调用深度）*：CLI =--depth-limit=（默认 =100000=，传 =0= 拒绝）；尾循环不耗调用深度。
 
-*清理优先级（ADR-064）*：预算耗尽后“终止优先”——仍按动态深度执行已挂接的清理钩子，但只消耗剩余预算、不额外补发；若清理过程再次失败，单层折叠为 =WithCleanupError { cause, cleanup, span }=。注意：不返回检查点的阻塞型 native 调用无法靠 fuel 抢占，需依赖操作系统进程隔离兜底。
+外部 *cancellation（取消令牌）* 是独立于上述四类预算的终止信号，在共享检查点响应并报 =Cancelled=（会话仍可复用）。
+
+*清理优先级（[[../design/adrs.org::#adr-007][ADR-007]]）*：预算耗尽后“终止优先”——仍按动态深度执行已挂接的清理钩子，但只消耗剩余预算、不额外补发；若清理过程再次失败，单层折叠为 =WithCleanupError { cause, cleanup, span }=。注意：不返回检查点的阻塞型 native 调用无法靠 fuel 抢占，需依赖操作系统进程隔离兜底。
 
 * 6.3 协作式并发：Promise、Future、Channel 与 Scheduler（当前基线）
 
 Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅通过消息或镜像/wire 序列化转移）。当前基线提供三组并发原语：
-- *=promise= / =deliver= / =deref= / =future-call=*：两类句柄的 =deref= 行为不同。*计算型 future*（=(future-call thunk)= 派生独立纤程计算）未就绪时，他纤程 =(deref f)= 在调度器内主动 park（不忙等）直到交付；若*计算该 future 的纤程自己* =deref= 它，交付永不可能，立即报类型化死锁 ={:type "deadlock" :future <id>}=（ADR-067 §2）。*手工 =(promise)=* 句柄未交付时 =(deref p)= 直接报错 =promise not delivered=——身处调度纤程也不会等待（无调度器的同步宿主下两类均急切求值/报错，不阻塞）。
+- *=promise= / =deliver= / =deref= / =future-call=*：两类句柄的 =deref= 行为不同。*计算型 future*（=(future-call thunk)= 派生独立纤程计算）未就绪时，他纤程 =(deref f)= 在调度器内主动 park（不忙等）直到交付；若*计算该 future 的纤程自己* =deref= 它，交付永不可能，立即报类型化死锁 ={:type :deadlock :future <id>}=（[[../design/adrs.org::#adr-010][ADR-010]]）。*手工 =(promise)=* 句柄未交付时 =(deref p)= 直接报错 =promise not delivered=——身处调度纤程也不会等待（无调度器的同步宿主下两类均急切求值/报错，不阻塞）。
 - *=chan= / =send!= / =recv!=*：当前为同步占位通道（有界满写报错、空读返 =nil=，完整背压阻塞通道随并发正式化演进）。
 - *=scheduler-new= / =scheduler-spawn!= / =scheduler-run!= / =scope-new= / =scope-cancel!=*：提供协作式 FIFO 纤程调度与结构化作用域取消。
 
@@ -252,7 +254,7 @@ Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅
 [:ready 10 20 nil 2 [:task-1 :task-2]]
 #+END_EXAMPLE
 
-Park 侧的实测行为：无调度器时 =deref= 急切取回 =future-call= 的计算值；调度纤程内 =(perform 'park label)= 把激活挂到调度器等待表、不计入本轮完成数（ADR-091 §3.3 泛型挂起原语）：
+Park 侧的实测行为：无调度器时 =deref= 急切取回 =future-call= 的计算值；调度纤程内 =(perform 'park label)= 把激活挂到调度器等待表、不计入本轮完成数（ADR-008 §3.3 泛型挂起原语）：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -277,7 +279,7 @@ Park 侧的实测行为：无调度器时 =deref= 急切取回 =future-call= 的
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】计算型 future：他纤程 deref 挂起等待交付；所属纤程自 deref 报类型化 :deadlock（ADR-067 §2）
+;; 【当前基线】计算型 future：他纤程 deref 挂起等待交付；所属纤程自 deref 报类型化 :deadlock（ADR-010 §2）
 (def sched (scheduler-new))
 (def box (make-cell nil))
 (def out (make-cell :none))
@@ -323,13 +325,13 @@ Error: deref: promise not delivered (no scheduler fiber can wait for it)
 
 * 6.4 Shape 兼容层与 =zio/shape/cl=
 
-** 6.4.1 Shape 隔离契约（ADR-087 决定 3、ADR-089；启用头与注入路径已实装）
+** 6.4.1 Shape 隔离契约（ADR-002 决定 3、ADR-011；启用头与注入路径已实装）
 
-为让熟悉 Common Lisp（以及未来 Clojure / Scheme）的开发者快速上手，同时守住 Zio 核心语义的纯粹性，ADR-087 决定 3 引入受控的 *Shape 兼容层*（=cl= Shape 已落地；别名再导出与谓词收编待后续切片）：
+为让熟悉 Common Lisp（以及未来 Clojure / Scheme）的开发者快速上手，同时守住 Zio 核心语义的纯粹性，ADR-002 决定 3 引入受控的 *Shape 兼容层*（=cl= Shape 已落地；别名再导出与谓词收编待后续切片）：
 
 - *启用方式*：在声明式模块头写 =(shape cl)=（每模块至多一个 Shape）；底层即导入标准模块 =zio/shape/cl=，插入 prelude 与模块自身定义之间。模块头、注入路径与方言宏执行面均已实测（见 6.4.2 实跑例）。
 - *仅允许的三类操作*：
-  1. *别名再导出*：如 =eql= → ===、=identical?= → =eq?=；=defn=／=lambda=／=funcall=／=letfn= 已由 ADR-096 从核心退役，Shape 不提供旧拼写兜底；
+  1. *别名再导出*：如 =eql= → ===、=identical?= → =eq?=；=defn=／=lambda=／=funcall=／=letfn= 已由 ADR-002 从核心退役，Shape 不提供旧拼写兜底；
   2. *方言宏*：如 =dolist=、=prog1=、=prog2=、=ignore-errors=、=handler-case=、=destructuring-bind=；
   3. *显式声明遮蔽的 prelude 名字*。
 - *绝不可逾越的四条红线*：
@@ -401,4 +403,4 @@ Error: deref: promise not delivered (no scheduler fiber can wait for it)
 * 导航与权威参考
 
 - 上一章：[[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图]]
-- 权威设计规范：[[file:../design/spec/08-concurrency.org][spec/08-concurrency]] · [[file:../design/spec/13-ffi-embed.org][spec/13-ffi-embed]] · [[file:../design/spec/14-profiles.org][spec/14-profiles]] · [[file:../design/drafts/adr-082-cffi-tier1.org][ADR-082]] · [[file:../design/drafts/adr-084-unbound-capability.org][ADR-084]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]] · [[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-089]] · [[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-090]]
+- 权威设计规范：[[file:../design/spec/08-concurrency.org][spec/08-concurrency]] · [[file:../design/spec/13-ffi-embed.org][spec/13-ffi-embed]] · [[file:../design/spec/14-profiles.org][spec/14-profiles]] · [[file:../design/drafts/adr-082-cffi-tier1.org][ADR-020]] · [[file:../design/drafts/adr-084-unbound-capability.org][ADR-009]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-002]] · [[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-011]] · [[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-006]]

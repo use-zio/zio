@@ -36,14 +36,7 @@ const MAP_ANONYMOUS: i32 = 0x20;
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
 
 unsafe extern "C" {
-    fn mmap(
-        addr: *mut u8,
-        len: usize,
-        prot: i32,
-        flags: i32,
-        fd: i32,
-        offset: isize,
-    ) -> *mut u8;
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: isize) -> *mut u8;
     fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
     fn munmap(addr: *mut u8, len: usize) -> i32;
 }
@@ -175,12 +168,7 @@ struct SlotGuard {
 
 impl SlotGuard {
     #[inline]
-    fn verify(
-        &self,
-        module: &Arc<ModuleArtifact>,
-        env: &Gc<Env>,
-        root_env: &Gc<Env>,
-    ) -> bool {
+    fn verify(&self, module: &Arc<ModuleArtifact>, env: &Gc<Env>, root_env: &Gc<Env>) -> bool {
         let Some(slot) = module.slots.get(self.slot_index as usize) else {
             return false;
         };
@@ -205,12 +193,9 @@ impl SlotGuard {
                                 && c.fn_index == *target_fn_index
                                 && c.captures.is_empty()
                             {
-                                let op_ok = c
-                                    .module
-                                    .slots
-                                    .get(*op_slot as usize)
-                                    .and_then(|s| s.resolve_native_kind_with_root(&f.env, root_env))
-                                    == Some(*op_kind);
+                                let op_ok = c.module.slots.get(*op_slot as usize).and_then(|s| {
+                                    s.resolve_native_kind_with_root(&f.env, root_env)
+                                }) == Some(*op_kind);
                                 Some(op_ok)
                             } else {
                                 Some(false)
@@ -221,11 +206,11 @@ impl SlotGuard {
                     .flatten();
                 matched == Some(true)
             }
-            ExpectedSlot::VecValue(expected_ptr) => {
-                slot.with_resolved_value_with_root(env, root_env, |v| {
-                    matches!(v, Value::Vector(arc) if Arc::as_ptr(arc) as usize == *expected_ptr)
-                }) == Some(true)
-            }
+            ExpectedSlot::VecValue(expected_ptr) => slot.with_resolved_value_with_root(
+                env,
+                root_env,
+                |v| matches!(v, Value::Vector(arc) if Arc::as_ptr(arc) as usize == *expected_ptr),
+            ) == Some(true),
         }
     }
 }
@@ -340,36 +325,91 @@ impl Asm {
     }
 
     // Core instructions
-    fn push_rbp(&mut self) { self.emit(&[0x55]); }
-    fn mov_rbp_rsp(&mut self) { self.emit(&[0x48, 0x89, 0xE5]); }
-    fn mov_rsp_rbp(&mut self) { self.emit(&[0x48, 0x89, 0xEC]); }
-    fn pop_rbp(&mut self) { self.emit(&[0x5D]); }
-    fn ret(&mut self) { self.emit(&[0xC3]); }
+    fn push_rbp(&mut self) {
+        self.emit(&[0x55]);
+    }
+    fn mov_rbp_rsp(&mut self) {
+        self.emit(&[0x48, 0x89, 0xE5]);
+    }
+    fn mov_rsp_rbp(&mut self) {
+        self.emit(&[0x48, 0x89, 0xEC]);
+    }
+    fn pop_rbp(&mut self) {
+        self.emit(&[0x5D]);
+    }
+    fn ret(&mut self) {
+        self.emit(&[0xC3]);
+    }
 
-    fn push_rbx(&mut self) { self.emit(&[0x53]); }
-    fn pop_rbx(&mut self) { self.emit(&[0x5B]); }
-    fn push_r12(&mut self) { self.emit(&[0x41, 0x54]); }
-    fn pop_r12(&mut self) { self.emit(&[0x41, 0x5C]); }
-    fn push_r13(&mut self) { self.emit(&[0x41, 0x55]); }
-    fn pop_r13(&mut self) { self.emit(&[0x41, 0x5D]); }
-    fn push_r14(&mut self) { self.emit(&[0x41, 0x56]); }
-    fn pop_r14(&mut self) { self.emit(&[0x41, 0x5E]); }
-    fn push_r15(&mut self) { self.emit(&[0x41, 0x57]); }
-    fn pop_r15(&mut self) { self.emit(&[0x41, 0x5F]); }
+    fn push_rbx(&mut self) {
+        self.emit(&[0x53]);
+    }
+    fn pop_rbx(&mut self) {
+        self.emit(&[0x5B]);
+    }
+    fn push_r12(&mut self) {
+        self.emit(&[0x41, 0x54]);
+    }
+    fn pop_r12(&mut self) {
+        self.emit(&[0x41, 0x5C]);
+    }
+    fn push_r13(&mut self) {
+        self.emit(&[0x41, 0x55]);
+    }
+    fn pop_r13(&mut self) {
+        self.emit(&[0x41, 0x5D]);
+    }
+    fn push_r14(&mut self) {
+        self.emit(&[0x41, 0x56]);
+    }
+    fn pop_r14(&mut self) {
+        self.emit(&[0x41, 0x5E]);
+    }
+    fn push_r15(&mut self) {
+        self.emit(&[0x41, 0x57]);
+    }
+    fn pop_r15(&mut self) {
+        self.emit(&[0x41, 0x5F]);
+    }
 
-    fn push_rax(&mut self) { self.emit(&[0x50]); }
-    fn pop_rax(&mut self) { self.emit(&[0x58]); }
-    fn pop_rcx(&mut self) { self.emit(&[0x59]); }
-    fn pop_rdx(&mut self) { self.emit(&[0x5A]); }
-    fn pop_rsi(&mut self) { self.emit(&[0x5E]); }
-    fn pop_rdi(&mut self) { self.emit(&[0x5F]); }
+    fn push_rax(&mut self) {
+        self.emit(&[0x50]);
+    }
+    fn pop_rax(&mut self) {
+        self.emit(&[0x58]);
+    }
+    fn pop_rcx(&mut self) {
+        self.emit(&[0x59]);
+    }
+    fn pop_rdx(&mut self) {
+        self.emit(&[0x5A]);
+    }
+    fn pop_rsi(&mut self) {
+        self.emit(&[0x5E]);
+    }
+    fn pop_rdi(&mut self) {
+        self.emit(&[0x5F]);
+    }
 
-    fn add_rsp_imm8(&mut self, n: u8) { self.emit(&[0x48, 0x83, 0xC4, n]); }
-    fn sub_rsp_imm32(&mut self, n: i32) { self.emit(&[0x48, 0x81, 0xEC]); self.emit_i32(n); }
+    fn add_rsp_imm8(&mut self, n: u8) {
+        self.emit(&[0x48, 0x83, 0xC4, n]);
+    }
+    fn sub_rsp_imm32(&mut self, n: i32) {
+        self.emit(&[0x48, 0x81, 0xEC]);
+        self.emit_i32(n);
+    }
 
-    fn mov_rax_imm64(&mut self, v: i64) { self.emit(&[0x48, 0xB8]); self.emit_i64(v); }
-    fn mov_rcx_imm64(&mut self, v: i64) { self.emit(&[0x48, 0xB9]); self.emit_i64(v); }
-    fn mov_rax_top(&mut self) { self.emit(&[0x48, 0x8B, 0x04, 0x24]); }
+    fn mov_rax_imm64(&mut self, v: i64) {
+        self.emit(&[0x48, 0xB8]);
+        self.emit_i64(v);
+    }
+    fn mov_rcx_imm64(&mut self, v: i64) {
+        self.emit(&[0x48, 0xB9]);
+        self.emit_i64(v);
+    }
+    fn mov_rax_top(&mut self) {
+        self.emit(&[0x48, 0x8B, 0x04, 0x24]);
+    }
 
     fn load_local(&mut self, slot: usize) {
         let disp = -(((slot + 1) * 8) as i32);
@@ -406,18 +446,39 @@ impl Asm {
         self.emit_i32(off);
     }
 
-    fn add_rax_rcx(&mut self) { self.emit(&[0x48, 0x01, 0xC8]); }
-    fn sub_rax_rcx(&mut self) { self.emit(&[0x48, 0x29, 0xC8]); }
-    fn imul_rax_rcx(&mut self) { self.emit(&[0x48, 0x0F, 0xAF, 0xC1]); }
-    fn add_rax_imm32(&mut self, v: i32) { self.emit(&[0x48, 0x05]); self.emit_i32(v); }
-    fn cmp_rax_rcx(&mut self) { self.emit(&[0x48, 0x39, 0xC8]); }
+    fn add_rax_rcx(&mut self) {
+        self.emit(&[0x48, 0x01, 0xC8]);
+    }
+    fn sub_rax_rcx(&mut self) {
+        self.emit(&[0x48, 0x29, 0xC8]);
+    }
+    fn imul_rax_rcx(&mut self) {
+        self.emit(&[0x48, 0x0F, 0xAF, 0xC1]);
+    }
+    fn add_rax_imm32(&mut self, v: i32) {
+        self.emit(&[0x48, 0x05]);
+        self.emit_i32(v);
+    }
+    fn cmp_rax_rcx(&mut self) {
+        self.emit(&[0x48, 0x39, 0xC8]);
+    }
 
-    fn setcc_al(&mut self, cc: u8) { self.emit(&[0x0F, cc, 0xC0]); }
-    fn movzx_rax_al(&mut self) { self.emit(&[0x48, 0x0F, 0xB6, 0xC0]); }
-    fn test_rax_rax(&mut self) { self.emit(&[0x48, 0x85, 0xC0]); }
+    fn setcc_al(&mut self, cc: u8) {
+        self.emit(&[0x0F, cc, 0xC0]);
+    }
+    fn movzx_rax_al(&mut self) {
+        self.emit(&[0x48, 0x0F, 0xB6, 0xC0]);
+    }
+    fn test_rax_rax(&mut self) {
+        self.emit(&[0x48, 0x85, 0xC0]);
+    }
 
-    fn xor_r15d(&mut self) { self.emit(&[0x45, 0x31, 0xFF]); }
-    fn xor_r13d(&mut self) { self.emit(&[0x45, 0x31, 0xED]); }
+    fn xor_r15d(&mut self) {
+        self.emit(&[0x45, 0x31, 0xFF]);
+    }
+    fn xor_r13d(&mut self) {
+        self.emit(&[0x45, 0x31, 0xED]);
+    }
     fn add_r13_imm32(&mut self, imm: i32) {
         if imm == 0 {
             return;
@@ -429,19 +490,45 @@ impl Asm {
             self.code.extend_from_slice(&imm.to_le_bytes());
         }
     }
-    fn set_r15_one(&mut self) { self.emit(&[0x41, 0xBF]); self.emit_u32(1); }
-    fn test_r15(&mut self) { self.emit(&[0x4D, 0x85, 0xFF]); }
+    fn set_r15_one(&mut self) {
+        self.emit(&[0x41, 0xBF]);
+        self.emit_u32(1);
+    }
+    fn test_r15(&mut self) {
+        self.emit(&[0x4D, 0x85, 0xFF]);
+    }
 
-    fn dec_r12(&mut self) { self.emit(&[0x49, 0xFF, 0xCC]); }
-    fn dec_r13(&mut self) { self.emit(&[0x49, 0xFF, 0xCD]); }
-    fn inc_r13(&mut self) { self.emit(&[0x49, 0xFF, 0xC5]); }
+    fn dec_r12(&mut self) {
+        self.emit(&[0x49, 0xFF, 0xCC]);
+    }
+    fn dec_r13(&mut self) {
+        self.emit(&[0x49, 0xFF, 0xCD]);
+    }
+    fn inc_r13(&mut self) {
+        self.emit(&[0x49, 0xFF, 0xC5]);
+    }
 
-    fn jmp(&mut self, label: usize) { self.emit(&[0xE9]); self.emit_rel32(label); }
-    fn call(&mut self, label: usize) { self.emit(&[0xE8]); self.emit_rel32(label); }
-    fn jcc(&mut self, cc: u8, label: usize) { self.emit(&[0x0F, cc]); self.emit_rel32(label); }
-    fn jo(&mut self, label: usize) { self.jcc(0x80, label); }
-    fn jz(&mut self, label: usize) { self.jcc(0x84, label); }
-    fn jnz(&mut self, label: usize) { self.jcc(0x85, label); }
+    fn jmp(&mut self, label: usize) {
+        self.emit(&[0xE9]);
+        self.emit_rel32(label);
+    }
+    fn call(&mut self, label: usize) {
+        self.emit(&[0xE8]);
+        self.emit_rel32(label);
+    }
+    fn jcc(&mut self, cc: u8, label: usize) {
+        self.emit(&[0x0F, cc]);
+        self.emit_rel32(label);
+    }
+    fn jo(&mut self, label: usize) {
+        self.jcc(0x80, label);
+    }
+    fn jz(&mut self, label: usize) {
+        self.jcc(0x84, label);
+    }
+    fn jnz(&mut self, label: usize) {
+        self.jcc(0x85, label);
+    }
 
     // ── Tier-1.5 compact immediate & register-resident helpers ──
     fn mov_rax_imm(&mut self, v: i64) {
@@ -514,9 +601,15 @@ impl Asm {
         self.emit_i32(disp);
     }
 
-    fn mov_rcx_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC1]); }
-    fn mov_rdx_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC2]); }
-    fn mov_rdi_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC7]); }
+    fn mov_rcx_rax(&mut self) {
+        self.emit(&[0x48, 0x89, 0xC1]);
+    }
+    fn mov_rdx_rax(&mut self) {
+        self.emit(&[0x48, 0x89, 0xC2]);
+    }
+    fn mov_rdi_rax(&mut self) {
+        self.emit(&[0x48, 0x89, 0xC7]);
+    }
 
     /// Loop locals `0..4` live in caller-saved registers `r8..r11`; `>= 4` in `[rbp - 8*(k+1)]`.
     fn load_loop_local_rax(&mut self, k: usize) {
@@ -676,10 +769,7 @@ impl LeafSpec {
     }
 }
 
-fn match_leaf_fn(
-    f: &Function,
-    root_env: &Gc<Env>,
-) -> Option<(LeafSpec, usize, usize, u32)> {
+fn match_leaf_fn(f: &Function, root_env: &Gc<Env>) -> Option<(LeafSpec, usize, usize, u32)> {
     let closure = f.compiled.as_ref()?;
     let target = closure.module.functions.get(closure.fn_index)?;
     let argc = target.params.len();
@@ -688,8 +778,20 @@ fn match_leaf_fn(
     }
     let (op_slot, i1, i2) = match &target.code[..] {
         [Instruction::GlobalCall(s), a, b, Instruction::TailCall(2)]
-        | [Instruction::GlobalCall(s), a, b, Instruction::TailCall(2), Instruction::Return]
-        | [Instruction::GlobalCall(s), a, b, Instruction::Call(2), Instruction::Return] => (*s, a, b),
+        | [
+            Instruction::GlobalCall(s),
+            a,
+            b,
+            Instruction::TailCall(2),
+            Instruction::Return,
+        ]
+        | [
+            Instruction::GlobalCall(s),
+            a,
+            b,
+            Instruction::Call(2),
+            Instruction::Return,
+        ] => (*s, a, b),
         _ => return None,
     };
     let op_kind = closure
@@ -859,12 +961,7 @@ impl<'a> CompileCtx<'a> {
     }
 }
 
-fn emit_binary_op(
-    asm: &mut Asm,
-    kind: NativeKind,
-    deopt: usize,
-    fused_jump_false: Option<usize>,
-) {
+fn emit_binary_op(asm: &mut Asm, kind: NativeKind, deopt: usize, fused_jump_false: Option<usize>) {
     match kind {
         NativeKind::Add => {
             asm.add_rax_rcx();
@@ -990,8 +1087,8 @@ fn emit_f64_binary_op(
         NativeKind::NumEq => {
             asm.ucomisd_xmm0_xmm1();
             asm.setcc_al(0x94); // sete al
-            asm.setnp_dl();     // setnp dl (0 if NaN)
-            asm.and_al_dl();    // al = (ZF=1 && PF=0)
+            asm.setnp_dl(); // setnp dl (0 if NaN)
+            asm.and_al_dl(); // al = (ZF=1 && PF=0)
             asm.movzx_rax_al();
             if let Some(target) = fused_jump_false {
                 asm.test_rax_rax();
@@ -1403,7 +1500,8 @@ fn compile_fn(
                             if argc != 2 {
                                 return None;
                             }
-                            let any_float = arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
+                            let any_float =
+                                arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
                             if kind == NativeKind::Div && !any_float {
                                 // Integer division produces Rational in Zio; only JIT f64 division.
                                 return None;
@@ -1684,7 +1782,10 @@ fn compile_fn(
                             Instruction::Call(1) if arity == 1 => {
                                 if let Some(st4) = entry_stacks[pc + 4].as_ref() {
                                     if st4.len() >= 2
-                                        && matches!(st4[st4.len() - 2], ValType::Callee(CalleeKind::SelfFn))
+                                        && matches!(
+                                            st4[st4.len() - 2],
+                                            ValType::Callee(CalleeKind::SelfFn)
+                                        )
                                     {
                                         asm.mov_rdi_rax();
                                         asm.dec_r12();
@@ -1712,7 +1813,8 @@ fn compile_fn(
         }
 
         // ── Tier-1.5 Peephole P3: `[Local(i) | Const(c), Return]` ──
-        if pc + 1 < n && !fn_is_jump_target[pc + 1] && matches!(&code[pc + 1], Instruction::Return) {
+        if pc + 1 < n && !fn_is_jump_target[pc + 1] && matches!(&code[pc + 1], Instruction::Return)
+        {
             if let Some(op) = parse_simple_op(instr, module) {
                 match op {
                     SimpleOp::Local(i) => asm.load_local(i),
@@ -1814,7 +1916,9 @@ fn compile_fn(
                             asm.pop_rax();
                             if is_tail {
                                 if use_f64 {
-                                    emit_f64_binary_op(&mut asm, *kind, lhs_ty, rhs_ty, fn_deopt, None);
+                                    emit_f64_binary_op(
+                                        &mut asm, *kind, lhs_ty, rhs_ty, fn_deopt, None,
+                                    );
                                 } else {
                                     emit_binary_op(&mut asm, *kind, fn_deopt, None);
                                 }
@@ -1834,7 +1938,12 @@ fn compile_fn(
                                         Some(pc_labels[target]),
                                     );
                                 } else {
-                                    emit_binary_op(&mut asm, *kind, fn_deopt, Some(pc_labels[target]));
+                                    emit_binary_op(
+                                        &mut asm,
+                                        *kind,
+                                        fn_deopt,
+                                        Some(pc_labels[target]),
+                                    );
                                 }
                                 pc += 2;
                                 continue;
@@ -1857,7 +1966,13 @@ fn compile_fn(
                             asm.ret();
                         } else if is_cmp_op(spec.op_kind) && fused_jf.is_some() {
                             let target = fused_jf.unwrap();
-                            emit_leaf_inline(&mut asm, spec, arg_tys, fn_deopt, Some(pc_labels[target]));
+                            emit_leaf_inline(
+                                &mut asm,
+                                spec,
+                                arg_tys,
+                                fn_deopt,
+                                Some(pc_labels[target]),
+                            );
                             pc += 2;
                             continue;
                         } else {
@@ -2155,14 +2270,26 @@ fn compile_loop(
                     Constant::Boolean(_) => st.push(ValType::Bool),
                     _ => return None,
                 }
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
             Instruction::Local(i) => {
                 let (_, ty) = register_local(*i)?;
                 st.push(ty);
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2171,7 +2298,13 @@ fn compile_loop(
                 if expected_ty == ValType::Vec || st.pop()? != expected_ty {
                     return None;
                 }
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2180,7 +2313,13 @@ fn compile_loop(
                 if expected_ty == ValType::Vec || st.last()? != &expected_ty {
                     return None;
                 }
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2189,7 +2328,13 @@ fn compile_loop(
                 if matches!(top, ValType::Callee(_)) {
                     return None;
                 }
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2199,17 +2344,35 @@ fn compile_loop(
                     return None;
                 }
                 st.push(top);
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
             Instruction::MvSeal => {
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
             Instruction::Jump(target) => {
-                if !merge_rel(*target, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    *target,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2217,10 +2380,22 @@ fn compile_loop(
                 if st.pop()? != ValType::Bool {
                     return None;
                 }
-                if !merge_rel(*target, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    *target,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2240,7 +2415,13 @@ fn compile_loop(
                 }
                 resolved_vec_globals[rel] = Some(vec_ptr);
                 st.push(ValType::Vec);
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2250,14 +2431,20 @@ fn compile_loop(
                 } else {
                     let c = ctx.resolve_global_call(*slot_idx)?;
                     // OSR loop doesn't allow recursive SelfFn calls (whole-fn JIT handles those).
-                    if matches!(callee_check(&c), false) {
+                    if !callee_check(&c) {
                         return None;
                     }
                     resolved_callees[rel] = Some(c.clone());
                     c
                 };
                 st.push(ValType::Callee(callee));
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2283,7 +2470,8 @@ fn compile_loop(
                             }
                             ValType::Int
                         } else if kind == NativeKind::Get {
-                            if argc != 2 || arg_tys[0] != ValType::Vec || arg_tys[1] != ValType::Int {
+                            if argc != 2 || arg_tys[0] != ValType::Vec || arg_tys[1] != ValType::Int
+                            {
                                 return None;
                             }
                             ValType::Int
@@ -2291,7 +2479,8 @@ fn compile_loop(
                             if argc != 2 || !arg_tys[0].is_numeric() || !arg_tys[1].is_numeric() {
                                 return None;
                             }
-                            let any_float = arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
+                            let any_float =
+                                arg_tys[0] == ValType::Float || arg_tys[1] == ValType::Float;
                             if kind == NativeKind::Div && !any_float {
                                 return None;
                             }
@@ -2323,7 +2512,13 @@ fn compile_loop(
                     CalleeKind::SelfFn => return None,
                 };
                 st.push(res_ty);
-                if !merge_rel(abs_pc + 1, &st, &mut entry_stacks, &mut exit_targets, &mut worklist) {
+                if !merge_rel(
+                    abs_pc + 1,
+                    &st,
+                    &mut entry_stacks,
+                    &mut exit_targets,
+                    &mut worklist,
+                ) {
                     return None;
                 }
             }
@@ -2335,9 +2530,7 @@ fn compile_loop(
         return None;
     }
 
-    let map_local = |idx: usize| -> usize {
-        local_indices.iter().position(|&x| x == idx).unwrap()
-    };
+    let map_local = |idx: usize| -> usize { local_indices.iter().position(|&x| x == idx).unwrap() };
 
     // Pass 2: emit Tier-1.5 OSR loop x86_64 machine code.
     // ABI: rdi = locals_ptr (*mut i64), rsi = out_exit_pc (*mut u64), rdx = budget, rcx = out_fuel
@@ -2401,7 +2594,7 @@ fn compile_loop(
     asm.emit(&[0x49, 0x89, 0xF6]); // mov r14, rsi (out_exit_pc)
     asm.emit(&[0x49, 0x89, 0xD4]); // mov r12, rdx (budget)
     asm.emit(&[0x49, 0x89, 0xCF]); // mov r15, rcx (out_fuel)
-    asm.xor_r13d();                // r13 = exact bytecode fuel spent
+    asm.xor_r13d(); // r13 = exact bytecode fuel spent
 
     // Load initial locals from [rbx + k*8] into r8..r11 (k < 4) or [rbp - 8*(k+1)] (k >= 4).
     for k in 0..local_indices.len() {
@@ -2591,10 +2784,8 @@ fn compile_loop(
                 &code[abs_pc + 11],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                let leaf_arg_is_int = entry_stacks[rel + 8]
-                    .as_ref()
-                    .and_then(|s| s.last())
-                    == Some(&ValType::Int);
+                let leaf_arg_is_int =
+                    entry_stacks[rel + 8].as_ref().and_then(|s| s.last()) == Some(&ValType::Int);
                 if is_arith_op(*op1)
                     && is_arith_op(*op2)
                     && spec.argc == 1
@@ -2662,10 +2853,8 @@ fn compile_loop(
                 &code[abs_pc + 8],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                let leaf_arg_is_int = entry_stacks[rel + 6]
-                    .as_ref()
-                    .and_then(|s| s.last())
-                    == Some(&ValType::Int);
+                let leaf_arg_is_int =
+                    entry_stacks[rel + 6].as_ref().and_then(|s| s.last()) == Some(&ValType::Int);
                 if is_arith_op(*op1)
                     && spec.argc == 1
                     && spec.is_int_const_only()
@@ -2712,10 +2901,8 @@ fn compile_loop(
                 &code[abs_pc + 5],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                let leaf_arg_is_int = entry_stacks[rel + 4]
-                    .as_ref()
-                    .and_then(|s| s.last())
-                    == Some(&ValType::Int);
+                let leaf_arg_is_int =
+                    entry_stacks[rel + 4].as_ref().and_then(|s| s.last()) == Some(&ValType::Int);
                 if is_arith_op(*op)
                     && spec.argc == 1
                     && spec.is_int_const_only()
@@ -2754,12 +2941,7 @@ fn compile_loop(
 
         // ── Tier-1.5 Peephole L5: `[GlobalCall(arith), A, B, Call(2)]` (+ optional Bind) ──
         if no_interior_jumps(rel, 4) {
-            if let (
-                Some(CalleeKind::Native(kind)),
-                Some(a),
-                Some(b),
-                Instruction::Call(2),
-            ) = (
+            if let (Some(CalleeKind::Native(kind)), Some(a), Some(b), Instruction::Call(2)) = (
                 resolved_callees[rel].as_ref(),
                 parse_simple_op(&code[abs_pc + 1], module),
                 parse_simple_op(&code[abs_pc + 2], module),
@@ -2793,32 +2975,31 @@ fn compile_loop(
 
         // ── Tier-1.5 Peephole L5f: direct-register f64 `[GlobalCall(add/sub/mul), A, B, Call(2)]` (+ optional Bind) ──
         if no_interior_jumps(rel, 4) {
-            if let (
-                Some(CalleeKind::Native(kind)),
-                Instruction::Call(2),
-            ) = (
-                resolved_callees[rel].as_ref(),
-                &code[abs_pc + 3],
-            ) {
-                let parse_f64_op = |instr: &Instruction| -> Option<(Option<usize>, Option<i64>, ValType)> {
-                    match instr {
-                        Instruction::Local(i) => {
-                            let pos = map_local(*i);
-                            let ty = local_types[pos].clone();
-                            if ty.is_numeric() {
-                                Some((Some(pos), None, ty))
-                            } else {
-                                None
+            if let (Some(CalleeKind::Native(kind)), Instruction::Call(2)) =
+                (resolved_callees[rel].as_ref(), &code[abs_pc + 3])
+            {
+                let parse_f64_op =
+                    |instr: &Instruction| -> Option<(Option<usize>, Option<i64>, ValType)> {
+                        match instr {
+                            Instruction::Local(i) => {
+                                let pos = map_local(*i);
+                                let ty = local_types[pos].clone();
+                                if ty.is_numeric() {
+                                    Some((Some(pos), None, ty))
+                                } else {
+                                    None
+                                }
                             }
-                        }
-                        Instruction::Const(c) => match module.constants.get(*c) {
-                            Some(Constant::Integer(n)) => Some((None, Some(*n), ValType::Int)),
-                            Some(Constant::FloatBits(bits)) => Some((None, Some(*bits as i64), ValType::Float)),
+                            Instruction::Const(c) => match module.constants.get(*c) {
+                                Some(Constant::Integer(n)) => Some((None, Some(*n), ValType::Int)),
+                                Some(Constant::FloatBits(bits)) => {
+                                    Some((None, Some(*bits as i64), ValType::Float))
+                                }
+                                _ => None,
+                            },
                             _ => None,
-                        },
-                        _ => None,
-                    }
-                };
+                        }
+                    };
                 if is_arith_op(*kind) {
                     if let (Some((a_loc, a_imm, a_ty)), Some((b_loc, b_imm, b_ty))) = (
                         parse_f64_op(&code[abs_pc + 1]),
@@ -2836,7 +3017,10 @@ fn compile_loop(
                                 asm.cvtsi2sd_xmm0_rax();
                             }
                             match (b_loc, b_imm) {
-                                (Some(pos), _) => { asm.load_loop_local_rax(pos); asm.mov_rcx_rax(); }
+                                (Some(pos), _) => {
+                                    asm.load_loop_local_rax(pos);
+                                    asm.mov_rcx_rax();
+                                }
                                 (_, Some(imm)) => asm.mov_rcx_imm64(imm),
                                 _ => unreachable!(),
                             }
@@ -2872,21 +3056,19 @@ fn compile_loop(
 
         // ── Tier-1.5 Peephole L6: `[GlobalCall(leaf), A, Call(1)]` (+ optional Bind) ──
         if no_interior_jumps(rel, 3) {
-            if let (
-                Some(CalleeKind::Leaf(leaf_id)),
-                Some(a),
-                Instruction::Call(1),
-            ) = (
+            if let (Some(CalleeKind::Leaf(leaf_id)), Some(a), Instruction::Call(1)) = (
                 resolved_callees[rel].as_ref(),
                 parse_simple_op(&code[abs_pc + 1], module),
                 &code[abs_pc + 2],
             ) {
                 let spec = &ctx.leaves[*leaf_id];
-                let leaf_arg_is_int = entry_stacks[rel + 2]
-                    .as_ref()
-                    .and_then(|s| s.last())
-                    == Some(&ValType::Int);
-                if spec.argc == 1 && spec.is_int_const_only() && leaf_arg_is_int && is_arith_op(spec.op_kind) {
+                let leaf_arg_is_int =
+                    entry_stacks[rel + 2].as_ref().and_then(|s| s.last()) == Some(&ValType::Int);
+                if spec.argc == 1
+                    && spec.is_int_const_only()
+                    && leaf_arg_is_int
+                    && is_arith_op(spec.op_kind)
+                {
                     emit_loop_leaf1_to_rax(&mut asm, spec, a, &map_local, deopt_mid_label);
                     if rel + 3 < len && !is_jump_target[rel + 3] {
                         if let Instruction::Bind(dst) = &code[abs_pc + 3] {
@@ -3006,8 +3188,9 @@ fn compile_loop(
                             let use_f64 = *lhs_ty == ValType::Float || *rhs_ty == ValType::Float;
                             asm.pop_rcx();
                             asm.pop_rax();
-                            if is_cmp_op(*kind) && fused_jf.is_some() {
-                                let target = fused_jf.unwrap();
+                            if is_cmp_op(*kind)
+                                && let Some(target) = fused_jf
+                            {
                                 pending_fuel += 2;
                                 asm.add_r13_imm32(pending_fuel);
                                 pending_fuel = 0;
@@ -3031,7 +3214,14 @@ fn compile_loop(
                                 rel += 2;
                                 continue;
                             } else if use_f64 {
-                                emit_f64_binary_op(&mut asm, *kind, lhs_ty, rhs_ty, deopt_mid_label, None);
+                                emit_f64_binary_op(
+                                    &mut asm,
+                                    *kind,
+                                    lhs_ty,
+                                    rhs_ty,
+                                    deopt_mid_label,
+                                    None,
+                                );
                             } else {
                                 emit_binary_op(&mut asm, *kind, deopt_mid_label, None);
                             }
@@ -3041,12 +3231,19 @@ fn compile_loop(
                         let spec = &ctx.leaves[*leaf_id];
                         let st = entry_stacks[rel].as_ref().unwrap();
                         let arg_tys = &st[st.len() - spec.argc..];
-                        if is_cmp_op(spec.op_kind) && fused_jf.is_some() {
-                            let target = fused_jf.unwrap();
+                        if is_cmp_op(spec.op_kind)
+                            && let Some(target) = fused_jf
+                        {
                             pending_fuel += 6;
                             asm.add_r13_imm32(pending_fuel);
                             pending_fuel = 0;
-                            emit_leaf_inline(&mut asm, spec, arg_tys, deopt_mid_label, Some(target_label(target)));
+                            emit_leaf_inline(
+                                &mut asm,
+                                spec,
+                                arg_tys,
+                                deopt_mid_label,
+                                Some(target_label(target)),
+                            );
                             rel += 2;
                             continue;
                         } else {
@@ -3160,7 +3357,11 @@ fn get_or_compile_fn(
 ) -> Option<Arc<CompiledJitFn>> {
     let is_f64 = param_type == ValType::Float;
     let mut cache = module.jit_cache.borrow_mut();
-    let slots = if is_f64 { &mut cache.fns_f64 } else { &mut cache.fns };
+    let slots = if is_f64 {
+        &mut cache.fns_f64
+    } else {
+        &mut cache.fns
+    };
     if slots.len() <= fn_index {
         slots.resize_with(module.functions.len(), || None);
     }
@@ -3172,7 +3373,11 @@ fn get_or_compile_fn(
     drop(cache);
     let compiled = compile_fn(module, fn_index, param_type, env, root_env, engine);
     let mut cache = module.jit_cache.borrow_mut();
-    let slots = if is_f64 { &mut cache.fns_f64 } else { &mut cache.fns };
+    let slots = if is_f64 {
+        &mut cache.fns_f64
+    } else {
+        &mut cache.fns
+    };
     match compiled {
         Some(c) => {
             let arc = Arc::new(c);
@@ -3244,7 +3449,14 @@ pub(crate) fn try_run_fn(
     }
     let mut out_val = 0i64;
     let entry = compiled.buf.as_fn_entry();
-    let status = unsafe { entry(raw_args.as_ptr(), &mut out_val, DEFAULT_JIT_BUDGET, max_depth) };
+    let status = unsafe {
+        entry(
+            raw_args.as_ptr(),
+            &mut out_val,
+            DEFAULT_JIT_BUDGET,
+            max_depth,
+        )
+    };
     match status {
         0 => Some(Value::Integer(out_val)),
         1 => Some(Value::Boolean(out_val != 0)),
@@ -3293,22 +3505,16 @@ pub(crate) fn try_run_loop(
         Some(c) => c,
         None => {
             let built = compile_loop(
-                module,
-                fn_index,
-                loop_start,
-                loop_end,
-                locals,
-                env,
-                root_env,
-                engine,
+                module, fn_index, loop_start, loop_end, locals, env, root_env, engine,
             );
             let mut cache = module.jit_cache.borrow_mut();
             match built {
                 Some(c) => {
                     let arc = Arc::new(c);
-                    cache
-                        .loops
-                        .insert((fn_index, loop_start), JitLoopCacheEntry::Compiled(Arc::clone(&arc)));
+                    cache.loops.insert(
+                        (fn_index, loop_start),
+                        JitLoopCacheEntry::Compiled(Arc::clone(&arc)),
+                    );
                     arc
                 }
                 None => {
@@ -3759,12 +3965,14 @@ mod tests {
     use crate::vm::loader::run_source;
 
     fn eval_zio(code: &str) -> Value {
-        let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()).unwrap();
+        let ctx =
+            crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()).unwrap();
         run_source(&ctx, "jit-test", code).expect("eval failed")
     }
 
     fn eval_zio_err(code: &str) -> String {
-        let ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()).unwrap();
+        let ctx =
+            crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()).unwrap();
         run_source(&ctx, "jit-test", code)
             .expect_err("expected error")
             .to_string()
@@ -3994,7 +4202,10 @@ mod tests {
             panic!("expected Float");
         };
         let expected_sum: f64 = expected_vals.iter().sum();
-        assert!((r1 - expected_sum).abs() < 1e-9, "got {r1}, expected {expected_sum}");
+        assert!(
+            (r1 - expected_sum).abs() < 1e-9,
+            "got {r1}, expected {expected_sum}"
+        );
     }
 
     #[test]

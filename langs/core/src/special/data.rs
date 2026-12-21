@@ -28,7 +28,8 @@ fn quoted_value(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
     Ok(match expr {
         Sexp::Keyword(k, span) if k.starts_with(':') => Value::Keyword(
             (crate::special::module_forms::expand_ns_keyword_in_env(k, env)
-                .map_err(|error| error.with_opt_span(*span))?).into(),
+                .map_err(|error| error.with_opt_span(*span))?)
+            .into(),
         ),
         Sexp::List(items, _) => {
             let mut out = im::Vector::new();
@@ -132,7 +133,7 @@ fn quasi(
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
                             seq if seq.seq_items().is_some() => {
-            let vs = seq.seq_items().unwrap();
+                                let vs = seq.seq_items().unwrap();
                                 out.extend(vs.iter().cloned())
                             }
                             other => {
@@ -168,7 +169,7 @@ fn quasi(
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
                             seq if seq.seq_items().is_some() => {
-            let vs = seq.seq_items().unwrap();
+                                let vs = seq.seq_items().unwrap();
                                 out.extend(vs.iter().cloned())
                             }
                             other => {
@@ -200,7 +201,8 @@ fn quasi(
         other => Ok(match other {
             Sexp::Keyword(k, span) if k.starts_with(':') => Value::Keyword(
                 (crate::special::module_forms::expand_ns_keyword_in_env(k, env)
-                    .map_err(|error| error.with_opt_span(*span))?).into(),
+                    .map_err(|error| error.with_opt_span(*span))?)
+                .into(),
             ),
             _ => Value::from(other.clone()),
         }),

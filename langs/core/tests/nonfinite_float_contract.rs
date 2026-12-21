@@ -113,7 +113,8 @@ fn arithmetic_composes_with_the_dispatch_values() {
     let value = run("(list (+ 1.5 #f(inf)) (- 0.0 #f(inf)) (* #f(inf) 0.0))").unwrap();
     match value {
         Value::List(lp) => {
-            let bits: Vec<u64> = lp.items
+            let bits: Vec<u64> = lp
+                .items
                 .iter()
                 .map(|v| match v {
                     Value::Float(f) => f.to_bits(),

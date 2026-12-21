@@ -16,7 +16,7 @@
 1764
 #+END_EXAMPLE
 
-=fn= 是匿名函数；=let= 并行绑定（init 看外层，ADR-051），顺序依赖用 =let*=。
+=fn= 是匿名函数；=let= 并行绑定（init 看外层，ADR-002），顺序依赖用 =let*=。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -55,7 +55,7 @@ counter
 1
 #+END_EXAMPLE
 
-=defun= 把定义放进*函数槽*；把命名函数当值传递写 =#'name=。=defn= 与 =lambda= 已退出核心表面（ADR-096）。
+=defun= 把定义放进*函数槽*；把命名函数当值传递写 =#'name=。=defn= 与 =lambda= 已退出核心表面（ADR-002）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio

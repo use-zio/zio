@@ -154,7 +154,11 @@ fn pure_zio_json_tagged_values_and_non_canonical_rational_preservation() {
         )
     );
     for (idx, item) in items.iter().enumerate().skip(1) {
-        assert_eq!(item, &Value::Boolean(true), "assertion at index {idx} failed");
+        assert_eq!(
+            item,
+            &Value::Boolean(true),
+            "assertion at index {idx} failed"
+        );
     }
 }
 
@@ -188,7 +192,8 @@ fn pure_zio_json_rfc8259_parse_and_encode_error_boundaries() {
     ];
 
     let ctx = libs_ctx();
-    ctx.env.set("*test-inf*".into(), Value::Float(f64::INFINITY));
+    ctx.env
+        .set("*test-inf*".into(), Value::Float(f64::INFINITY));
     ctx.env.set("*test-nan*".into(), Value::Float(f64::NAN));
 
     let encode_error_cases = [
@@ -208,11 +213,15 @@ fn pure_zio_json_rfc8259_parse_and_encode_error_boundaries() {
 ",
     );
     for case in parse_error_cases.iter().chain(encode_error_cases.iter()) {
-        batch.push_str(&format!("  (expect-err (fn () {case}))
-"));
+        batch.push_str(&format!(
+            "  (expect-err (fn () {case}))
+"
+        ));
     }
-    batch.push_str(")
-");
+    batch.push_str(
+        ")
+",
+    );
 
     let res = bytecode::run_source(&ctx, "json-err-batch", &batch).expect("json error batch");
     let Value::Vector(flags) = res else {
@@ -354,11 +363,15 @@ fn pure_zio_archive_defaults_and_entry_name_validation_matrix() {
 ",
     );
     for bad in &bad_names {
-        batch.push_str(&format!("  (expect-err (fn () (validate-entry-name {bad})))
-"));
+        batch.push_str(&format!(
+            "  (expect-err (fn () (validate-entry-name {bad})))
+"
+        ));
     }
-    batch.push_str(")
-");
+    batch.push_str(
+        ")
+",
+    );
 
     let res = bytecode::run_source(&ctx, "archive-bad-batch", &batch).expect("archive bad batch");
     let Value::Vector(flags) = res else {
@@ -445,26 +458,23 @@ fn pure_zio_archive_effect_injection_and_polymorphic_handlers() {
     };
     assert_eq!(
         specific[0],
-        Value::Vector(std::sync::Arc::new(vec![
-            Value::Integer(1),
-            Value::Boolean(true)
-        ].into()))
+        Value::Vector(std::sync::Arc::new(
+            vec![Value::Integer(1), Value::Boolean(true)].into()
+        ))
     );
     assert_eq!(
         specific[1],
-        Value::Vector(std::sync::Arc::new(vec![
-            Value::Integer(1),
-            Value::Boolean(false)
-        ].into()))
+        Value::Vector(std::sync::Arc::new(
+            vec![Value::Integer(1), Value::Boolean(false)].into()
+        ))
     );
     assert_eq!(specific[2], Value::Integer(100_000));
     assert_eq!(specific[3], Value::Integer(4));
     assert_eq!(
         specific[4],
-        Value::Vector(std::sync::Arc::new(vec![
-            Value::String("tgz-bytes".into()),
-            Value::Integer(100)
-        ].into()))
+        Value::Vector(std::sync::Arc::new(
+            vec![Value::String("tgz-bytes".into()), Value::Integer(100)].into()
+        ))
     );
     assert_eq!(specific[5], Value::String("sha256:hello".into()));
     assert_eq!(top[1], Value::Symbol("Sha256Digest".into()));
@@ -551,7 +561,6 @@ fn libs_and_toolchain_physical_separation_and_unidirectional_layers() {
     );
 }
 
-
 /// Cut 43: `v0.1.0` official battery libraries (`zio/io`, `zio/proc`,
 /// `zio/http`, `zio/json`, `zio/archive`) and `libs/std/` stability matrix
 /// (`std/persistent`, `std/pipeline` Stable; `std/datalog`, `std/entity`,
@@ -596,8 +605,8 @@ fn official_v01_batteries_and_stability_matrix_contract() {
         ("libs/std/pipeline.zio", "(module std/pipeline"),
     ];
     for (rel, module_head) in batteries {
-        let src = std::fs::read_to_string(root.join(rel))
-            .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let src =
+            std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
         assert!(
             src.contains(module_head),
             "{rel} must declare `{module_head}`"

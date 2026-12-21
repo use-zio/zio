@@ -7,7 +7,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defmacro unless [test body]
+(defmacro unless (test body)
   (list 'if test nil body))
 (unless false :ran)
 #+END_SRC
@@ -20,7 +20,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defmacro my-when [test & body]
+(defmacro my-when (test &rest body)
   `(if ,test (do ,@body) nil))
 (my-when true 1 2 3)
 #+END_SRC
@@ -55,4 +55,4 @@
 (my-when false :x)
 #+END_EXAMPLE
 
-注意：特殊形式优先——与特殊形式同名的 =defmacro= 在三个执行面（AST／编译／元循环）都不生效（ADR-044 L1 决定 4；=zc-expand-once= 对特殊形式名跳过宏展开），不要给宏起特殊形式的名字。
+注意：特殊形式优先——与特殊形式同名的 =defmacro= 在三个执行面（AST／编译／元循环）都不生效（ADR-002 L1 决定 4；=zc-expand-once= 对特殊形式名跳过宏展开），不要给宏起特殊形式的名字。

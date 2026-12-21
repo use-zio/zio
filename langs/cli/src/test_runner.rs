@@ -10,12 +10,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
-use zio_core::bootstrap::{ModuleRoots, language_context};
+use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
 use zio_core::bytecode;
 use zio_core::error::EvalError;
+use zio_core::io::CapturingIoHost;
 use zio_core::value::Value;
+
+const TEST_THREAD_STACK_BYTES: usize = 128 * 1024 * 1024;
 
 const ZIO_TEST_SOURCE: &str = include_str!("../../../libs/zio/test.zio");
 
@@ -220,29 +224,92 @@ fn build_roots_for(file: &Path, extra_roots: &[PathBuf]) -> Result<ModuleRoots, 
     ModuleRoots::new(roots).map_err(|e| format!("failed to initialize module roots: {e}"))
 }
 
-fn map_get<'a>(map: &'a im::HashMap<Value, Value>, key: &str) -> Option<&'a Value> {
-    map.get(&Value::Keyword(key.into()))
+fn build_isolated_test_ctx(
+    roots: ModuleRoots,
+    file_label: &str,
+    source: &str,
+) -> Result<(zio_core::context::EvalContext, CapturingIoHost), (&'static str, EvalError)> {
+    let io_host = CapturingIoHost::new();
+    let ctx =
+        language_context_with_io(roots, Arc::new(io_host.clone())).map_err(|e| ("<init>", e))?;
+    // ADR-012 D4: `zio test` defaults to :warn on annotated units; warnings
+    // are routed off stdout (stderr in text mode, captured cleanly in JSON).
+    ctx.set_default_typecheck_mode(Some("warn"));
+    ctx.set_capture_warnings_only(true);
+    bytecode::run_source(&ctx, "zio/test.zio", ZIO_TEST_SOURCE).map_err(|e| ("<zio/test>", e))?;
+    bytecode::run_source(&ctx, file_label, source).map_err(|e| ("<top-level>", e))?;
+    Ok((ctx, io_host))
 }
 
-fn format_error_value(err: &Value) -> String {
-    if let Value::Map(map) = err {
-        if let Some(Value::String(msg)) = map_get(map, "message") {
-            return msg.to_string();
-        }
-    }
-    if let Value::Object(obj) = err {
-        if let Some(inst) = obj
-            .inner()
-            .as_any()
-            .downcast_ref::<zio_core::value::ZosInstance>()
-        {
-            if let Ok(Value::String(msg)) = zio_core::zos::class::read_instance_slot(inst, "message")
-            {
-                return msg.to_string();
+fn extract_condition_message(err: &EvalError) -> Option<String> {
+    if let EvalError::Condition { condition, .. } = err {
+        match &**condition {
+            Value::Condition(c) => {
+                if let Some(first) = c.payload.front() {
+                    match first {
+                        Value::String(s) => return Some(s.as_str().to_string()),
+                        Value::Map(m) => {
+                            if let Some(Value::String(s)) = m.get(&Value::Keyword("message".into()))
+                            {
+                                return Some(s.as_str().to_string());
+                            }
+                        }
+                        other => return Some(other.to_string()),
+                    }
+                }
             }
+            Value::Object(obj) => {
+                if let Some(inst) = obj
+                    .inner()
+                    .as_any()
+                    .downcast_ref::<zio_core::value::ZosInstance>()
+                {
+                    if let Ok(Value::String(msg)) =
+                        zio_core::zos::class::read_instance_slot(inst, "message")
+                    {
+                        return Some(msg.as_str().to_string());
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    err.to_string()
+    None
+}
+
+fn outcome_from_test_error(
+    file: String,
+    name: String,
+    err: &EvalError,
+    duration_ms: u128,
+) -> CaseOutcome {
+    let span = err.span_context().span;
+    let is_test_failure = matches!(
+        err,
+        EvalError::Condition { condition, .. }
+            if matches!(&**condition, Value::Condition(c) if c.name == "TestFailure")
+    ) || err.to_string().contains("TestFailure")
+        || err.to_string().contains("expect failed for")
+        || err.to_string().contains("expect-true failed for")
+        || err.to_string().contains("expect-false failed for")
+        || err.to_string().contains("expect-error failed for");
+    if is_test_failure {
+        let message = extract_condition_message(err).unwrap_or_else(|| err.to_string());
+        CaseOutcome {
+            file,
+            name,
+            passed: false,
+            duration_ms,
+            error: Some(message),
+            error_code: Some("ZIO-E014".to_string()),
+            category: Some("test-failure".to_string()),
+            line: span.map(|s| s.line),
+            col: span.map(|s| s.col),
+            hint: err.diagnostic_hint(),
+        }
+    } else {
+        CaseOutcome::from_eval_error(file, &name, err, duration_ms)
+    }
 }
 
 fn run_file(file: &Path, filter: Option<&str>, extra_roots: &[PathBuf]) -> Vec<CaseOutcome> {
@@ -284,50 +351,47 @@ fn run_file(file: &Path, filter: Option<&str>, extra_roots: &[PathBuf]) -> Vec<C
         }
     };
 
-    let ctx = match language_context(roots) {
-        Ok(c) => c,
-        Err(e) => {
+    let (discover_ctx, _) = match build_isolated_test_ctx(roots.clone(), &file_label, &source) {
+        Ok(pair) => pair,
+        Err((stage, e)) => {
             return vec![CaseOutcome::from_eval_error(
                 file_label,
-                "<init>",
+                stage,
                 &e,
                 started.elapsed().as_millis(),
             )];
         }
     };
 
-    // Pre-register the embedded `zio/test` module so `(require [zio/test ...])`
-    // works in any project without needing `--root libs`.
-    if let Err(e) = bytecode::run_source(&ctx, "zio/test.zio", ZIO_TEST_SOURCE) {
-        return vec![CaseOutcome::from_eval_error(
-            file_label,
-            "<zio/test>",
-            &e,
-            started.elapsed().as_millis(),
-        )];
-    }
-
-    // Evaluate the test file itself.
-    if let Err(e) = bytecode::run_source(&ctx, &file_label, &source) {
-        return vec![CaseOutcome::from_eval_error(
-            file_label,
-            "<top-level>",
-            &e,
-            started.elapsed().as_millis(),
-        )];
-    }
-
-    // Check if the file registered any `deftest` cases.
-    let registered_count = match bytecode::run_source(
-        &ctx,
-        "<zio-test-count>",
-        "(count (zio/test/registered-tests))",
+    // Discover registered `deftest` names with an explicit `(require [zio/test])`
+    // so we never depend on un-required global module fallback (R-MOD-06).
+    let names_val = match bytecode::run_source(
+        &discover_ctx,
+        "<zio-test-discover>",
+        "(require [zio/test])\n(map (fn (e) (str (get e 0))) (zio/test/registered-tests))",
     ) {
-        Ok(Value::Integer(n)) => n,
-        _ => 0,
+        Ok(v) => v,
+        Err(e) => {
+            return vec![CaseOutcome::from_eval_error(
+                file_label,
+                "<discover>",
+                &e,
+                started.elapsed().as_millis(),
+            )];
+        }
     };
 
-    if registered_count == 0 {
+    let mut test_names: Vec<String> = Vec::new();
+    if let Some(items) = names_val.seq_items() {
+        for item in items.iter() {
+            test_names.push(match item {
+                Value::String(s) => s.as_str().to_string(),
+                other => other.to_string(),
+            });
+        }
+    }
+
+    if test_names.is_empty() {
         if let Some(sub) = filter {
             if !file_label.contains(sub) {
                 return Vec::new();
@@ -347,86 +411,54 @@ fn run_file(file: &Path, filter: Option<&str>, extra_roots: &[PathBuf]) -> Vec<C
         }];
     }
 
-    let runner_expr = match filter {
-        Some(sub) => format!("(zio/test/run-registered-tests {})", json_string(sub)),
-        None => "(zio/test/run-registered-tests nil)".to_string(),
-    };
-
-    let suite_start = Instant::now();
-    let summary = match bytecode::run_source(&ctx, "<zio-test-run>", &runner_expr) {
-        Ok(v) => v,
-        Err(e) => {
-            return vec![CaseOutcome::from_eval_error(
-                file_label,
-                "<runner>",
-                &e,
-                started.elapsed().as_millis(),
-            )];
+    if let Some(sub) = filter {
+        if !sub.is_empty() {
+            test_names.retain(|n| n.contains(sub));
         }
-    };
-    let suite_ms = suite_start.elapsed().as_millis();
+    }
 
-    let Value::Map(map) = summary else {
-        return vec![CaseOutcome {
-            file: file_label,
-            name: "<runner>".to_string(),
-            passed: false,
-            duration_ms: started.elapsed().as_millis(),
-            error: Some("unexpected return shape from zio/test/run-registered-tests".to_string()),
-            error_code: Some("ZIO-E999".to_string()),
-            category: Some("runtime-error".to_string()),
-            line: None,
-            col: None,
-            hint: None,
-        }];
-    };
-
-    let mut outcomes = Vec::new();
-    if let Some(Value::Vector(results)) = map_get(&map, "results") {
-        let per_case_ms = if results.is_empty() {
-            0
-        } else {
-            suite_ms / (results.len() as u128)
-        };
-        for item in results.iter() {
-            if let Value::Map(rmap) = item {
-                let name = map_get(rmap, "name")
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "<unnamed>".to_string());
-                let passed = matches!(
-                    map_get(rmap, "status"),
-                    Some(Value::Keyword(k)) if k.as_str() == "pass"
-                );
-                let error = if passed {
-                    None
-                } else {
-                    Some(
-                        map_get(rmap, "error")
-                            .map(format_error_value)
-                            .unwrap_or_else(|| "test failed".to_string()),
-                    )
-                };
-                outcomes.push(CaseOutcome {
-                    file: file_label.clone(),
-                    name,
-                    passed,
-                    duration_ms: per_case_ms,
-                    error,
-                    error_code: if passed {
-                        None
-                    } else {
-                        Some("ZIO-E014".to_string())
-                    },
-                    category: if passed {
-                        None
-                    } else {
-                        Some("test-failure".to_string())
-                    },
-                    line: None,
-                    col: None,
-                    hint: None,
-                });
+    // Run every discovered `deftest` in its own fresh EvalContext (ADR-016 D2)
+    // so mutable state never leaks between cases, stdout is captured, per-case
+    // duration is real wall-clock time, and non-assertion errors keep their
+    // real ZIO-E* code and source span.
+    let mut outcomes = Vec::with_capacity(test_names.len());
+    for name in test_names {
+        let case_start = Instant::now();
+        let (case_ctx, _) = match build_isolated_test_ctx(roots.clone(), &file_label, &source) {
+            Ok(pair) => pair,
+            Err((_, e)) => {
+                outcomes.push(CaseOutcome::from_eval_error(
+                    file_label.clone(),
+                    &name,
+                    &e,
+                    case_start.elapsed().as_millis(),
+                ));
+                continue;
             }
+        };
+        let expr = format!(
+            "(require [zio/test])\n(zio/test/run-registered-test-raw {})",
+            json_string(&name)
+        );
+        match bytecode::run_source(&case_ctx, &file_label, &expr) {
+            Ok(_) => outcomes.push(CaseOutcome {
+                file: file_label.clone(),
+                name,
+                passed: true,
+                duration_ms: case_start.elapsed().as_millis(),
+                error: None,
+                error_code: None,
+                category: None,
+                line: None,
+                col: None,
+                hint: None,
+            }),
+            Err(e) => outcomes.push(outcome_from_test_error(
+                file_label.clone(),
+                name,
+                &e,
+                case_start.elapsed().as_millis(),
+            )),
         }
     }
     outcomes
@@ -520,25 +552,43 @@ pub fn run_test(argv: &[String]) -> i32 {
     let workers = parsed.jobs.unwrap_or(default_jobs).min(files.len().max(1));
 
     // Pre-allocate one slot per file so parallel execution still yields
-    // deterministic sorted output order.
+    // deterministic sorted output order. Every worker runs on an explicit
+    // 128 MiB stack so debug builds never overflow the default 8 MiB main stack.
     let mut per_file: Vec<Option<Vec<CaseOutcome>>> = (0..files.len()).map(|_| None).collect();
     if workers <= 1 || files.len() <= 1 {
-        for (idx, file) in files.iter().enumerate() {
-            let outcomes = run_file(file, parsed.filter.as_deref(), &parsed.extra_roots);
-            let any_failed = outcomes.iter().any(|o| !o.passed);
-            per_file[idx] = Some(outcomes);
-            if parsed.fail_fast && any_failed {
-                break;
-            }
-        }
+        std::thread::scope(|scope| {
+            let files_ref = &files;
+            let filter_ref = parsed.filter.as_deref();
+            let roots_ref = &parsed.extra_roots;
+            let fail_fast = parsed.fail_fast;
+            let handle = std::thread::Builder::new()
+                .name("zio-test-worker".to_string())
+                .stack_size(TEST_THREAD_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    let mut results: Vec<Option<Vec<CaseOutcome>>> =
+                        (0..files_ref.len()).map(|_| None).collect();
+                    for (idx, file) in files_ref.iter().enumerate() {
+                        let outcomes = run_file(file, filter_ref, roots_ref);
+                        let any_failed = outcomes.iter().any(|o| !o.passed);
+                        results[idx] = Some(outcomes);
+                        if fail_fast && any_failed {
+                            break;
+                        }
+                    }
+                    results
+                })
+                .expect("spawn zio-test worker");
+            per_file = handle.join().expect("zio-test worker panicked");
+        });
     } else {
         let next_idx = AtomicUsize::new(0);
         let aborted = AtomicBool::new(false);
-        let slots: Vec<std::sync::Mutex<Option<Vec<CaseOutcome>>>> =
-            (0..files.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let slots: Vec<std::sync::Mutex<Option<Vec<CaseOutcome>>>> = (0..files.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
 
         std::thread::scope(|scope| {
-            for _ in 0..workers {
+            for w in 0..workers {
                 let files_ref = &files;
                 let filter_ref = parsed.filter.as_deref();
                 let roots_ref = &parsed.extra_roots;
@@ -546,24 +596,28 @@ pub fn run_test(argv: &[String]) -> i32 {
                 let abort_ref = &aborted;
                 let slots_ref = &slots;
                 let fail_fast = parsed.fail_fast;
-                scope.spawn(move || {
-                    loop {
-                        if fail_fast && abort_ref.load(Ordering::Relaxed) {
-                            break;
+                std::thread::Builder::new()
+                    .name(format!("zio-test-worker-{w}"))
+                    .stack_size(TEST_THREAD_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        loop {
+                            if fail_fast && abort_ref.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= files_ref.len() {
+                                break;
+                            }
+                            let outcomes = run_file(&files_ref[idx], filter_ref, roots_ref);
+                            if fail_fast && outcomes.iter().any(|o| !o.passed) {
+                                abort_ref.store(true, Ordering::Relaxed);
+                            }
+                            if let Ok(mut guard) = slots_ref[idx].lock() {
+                                *guard = Some(outcomes);
+                            }
                         }
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= files_ref.len() {
-                            break;
-                        }
-                        let outcomes = run_file(&files_ref[idx], filter_ref, roots_ref);
-                        if fail_fast && outcomes.iter().any(|o| !o.passed) {
-                            abort_ref.store(true, Ordering::Relaxed);
-                        }
-                        if let Ok(mut guard) = slots_ref[idx].lock() {
-                            *guard = Some(outcomes);
-                        }
-                    }
-                });
+                    })
+                    .expect("spawn zio-test worker");
             }
         });
 
@@ -686,26 +740,69 @@ pub fn run_check(argv: &[String]) -> i32 {
             }
         };
 
-        let ctx = match language_context(roots) {
-            Ok(c) => c,
-            Err(err) => {
-                had_error = true;
-                if json {
-                    diagnostics_json.push(err.to_diagnostic_json(Some(&label)));
-                } else {
-                    eprintln!("error[{}]: {err}", err.diagnostic_code());
-                }
-                continue;
-            }
-        };
+        let label_owned = label.clone();
+        let source_owned = source.clone();
+        let check_outcome = std::thread::Builder::new()
+            .name(format!("zio-check:{label}"))
+            .stack_size(TEST_THREAD_STACK_BYTES)
+            .spawn(move || -> (Vec<String>, Option<(String, String, String, Option<String>)>) {
+                let io_host = CapturingIoHost::new();
+                let ctx = match language_context_with_io(roots, Arc::new(io_host)) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        return (
+                            Vec::new(),
+                            Some((
+                                err.to_diagnostic_json(Some(&label_owned)),
+                                err.diagnostic_code().to_string(),
+                                err.to_string(),
+                                err.diagnostic_hint(),
+                            )),
+                        );
+                    }
+                };
+                // ADR-012 D4: `zio check` defaults to :warn on annotated units
+                // and captures warnings without writing to stdout.
+                ctx.set_default_typecheck_mode(Some("warn"));
+                ctx.set_capture_warnings_only(true);
+                let err_info = match bytecode::compile_source(&ctx, &label_owned, &source_owned) {
+                    Ok(_) => None,
+                    Err(err) => Some((
+                        err.to_diagnostic_json(Some(&label_owned)),
+                        err.diagnostic_code().to_string(),
+                        err.to_string(),
+                        err.diagnostic_hint(),
+                    )),
+                };
+                let warnings = ctx.take_compile_warnings();
+                (warnings, err_info)
+            })
+            .expect("spawn zio-check worker")
+            .join()
+            .expect("zio-check worker panicked");
 
-        if let Err(err) = bytecode::compile_source(&ctx, &label, &source) {
+        let (warnings, err_info) = check_outcome;
+
+        // Route any compiler `:warn` output away from stdout (ADR-012 D4):
+        // stderr in text mode, structured warning entries in `--json` mode.
+        for msg in warnings {
+            if json {
+                diagnostics_json.push(format!(
+                    "{{\"code\":\"ZIO-E108\",\"severity\":\"warning\",\"category\":\"open-effect-call\",\"message\":{},\"file\":{},\"line\":null,\"col\":null,\"hint\":null}}",
+                    json_string(&msg),
+                    json_string(&label),
+                ));
+            } else {
+                eprintln!("warning[ZIO-E108] ({label}): {msg}");
+            }
+        }
+        if let Some((diag_json, code, rendered, hint)) = err_info {
             had_error = true;
             if json {
-                diagnostics_json.push(err.to_diagnostic_json(Some(&label)));
+                diagnostics_json.push(diag_json);
             } else {
-                eprintln!("error[{}] ({label}): {err}", err.diagnostic_code());
-                if let Some(hint) = err.diagnostic_hint() {
+                eprintln!("error[{code}] ({label}): {rendered}");
+                if let Some(hint) = hint {
                     eprintln!("  hint: {hint}");
                 }
             }

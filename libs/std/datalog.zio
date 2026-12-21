@@ -196,5 +196,5 @@
 ;; 无需手写引号。
 ;;
 ;;   (q [:find ?name :in $ ?age :where [?e :age ?age] [?e :name ?name]] db 30)
-(defmacro q [query-form db & inputs]
+(defmacro q (query-form db &rest inputs)
   (cons 'std/datalog/datalog-query (cons (list 'quote query-form) (cons db inputs))))

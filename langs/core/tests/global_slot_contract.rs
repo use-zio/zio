@@ -258,7 +258,7 @@ fn compiler_bundle_still_compiles_and_runs_with_slots_active() {
     let first = run_unit(
         &ctx,
         "macro-unit",
-        "(defmacro twice [x] (list 'do x x)) (def n 0) (twice (set! n (+ n 1))) n",
+        "(defmacro twice (x) (list 'do x x)) (def n 0) (twice (set! n (+ n 1))) n",
     )
     .unwrap();
     assert_eq!(first, Value::Integer(2));
@@ -266,7 +266,7 @@ fn compiler_bundle_still_compiles_and_runs_with_slots_active() {
     let second = run_unit(
         &ctx,
         "macro-unit-2",
-        "(defmacro thrice [x] (list 'do x x x)) (def n 0) (thrice (set! n (+ n 1))) n",
+        "(defmacro thrice (x) (list 'do x x x)) (def n 0) (thrice (set! n (+ n 1))) n",
     )
     .unwrap();
     assert_eq!(second, Value::Integer(3));

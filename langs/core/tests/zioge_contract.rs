@@ -10,11 +10,11 @@ use zio_core::context::EvalContext;
 use zio_core::image::ImageLimits;
 use zio_core::image::restore::restore_image;
 use zio_core::image::wire::Image;
+use zio_core::value::Value;
 use zio_zioge::{
     ImageKind, MANIFEST_NAME, SNAPSHOT_ENTRY, SaveSpec, convert_legacy, emit_manifest, open_zioge,
     parse_manifest, runtime_compatible, save_zioge,
 };
-use zio_core::value::Value;
 
 fn context() -> EvalContext {
     bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap")
@@ -370,7 +370,7 @@ fn compiled_macros_restore_and_expand() {
     let module = bytecode::compile_source(
         &ctx,
         "mac.zio",
-        "(defmacro twice [form] (list '+ form form)) (def r (twice (+ 1 2)))",
+        "(defmacro twice (form) (list '+ form form)) (def r (twice (+ 1 2)))",
     )
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();

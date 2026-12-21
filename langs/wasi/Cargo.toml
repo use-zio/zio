@@ -15,4 +15,4 @@ path = "src/main.rs"
 [dependencies]
 # No `wasm` feature: that one pulls js-sys and globalThis, which have no
 # meaning under WASI. Everything the WASI target needs is in the core.
-zio-core = { workspace = true, default-features = false }
+zio-core = { workspace = true, default-features = false, features = ["json"] }

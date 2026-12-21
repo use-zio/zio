@@ -1058,3 +1058,8 @@
                   by call-span))))
          (result (zi--expand-origin node {:kind :macro-call :by by :call-site call-span})))
     result))
+
+;; Apply a procedural macro descriptor to its argument vector directly on the
+;; authoritative VM / Stage-0 evaluator (ADR-001: evaluator.zio retired).
+(defun zi-apply (descriptor args)
+  (interpreter/apply-macro descriptor args))

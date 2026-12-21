@@ -15,11 +15,11 @@ use std::collections::BTreeMap;
 
 use unicode_normalization::UnicodeNormalization;
 
-use zio_core::image::{ImageLimits, save, wire};
 use zio_core::archive::{
     ArchiveEntry, ArchiveLimits, ArchiveReader, validate_entry_name, write_archive,
 };
 use zio_core::error::EvalError;
+use zio_core::image::{ImageLimits, save, wire};
 use zio_core::reader;
 use zio_core::sexp::Sexp;
 use zio_core::value::Value;
@@ -1238,8 +1238,11 @@ pub struct ZiogeProduct {
 }
 
 /// Open and fully validate a `.zioge` container: archive budgets, manifest
-/// field contract, per-entry digests, graph structure, runtime
-/// compatibility. Nothing executes.
+/// field contract, runtime and target compatibility, per-entry digests,
+/// graph structure. Nothing executes. Runner *features* are the host's
+/// declaration — engine families are cfg facts of the host crate,
+/// invisible here — so a door that knows them opens through
+/// [`open_zioge_with_runner`].
 pub fn open_zioge(
     bytes: Vec<u8>,
     limits: &ImageLimits,
@@ -1264,6 +1267,9 @@ pub fn open_zioge(
             env!("CARGO_PKG_VERSION")
         )));
     }
+    // Host ABI gate (zioge.org: a runtime version match never vouches for
+    // the platform): a declared target must be this runner's triple.
+    check_runner_target(manifest.target.as_deref(), &current_target_triple(), what)?;
     // Every listed entry must exist with its declared size and digest.
     // The manifest lists everything except itself, so a swapped payload
     // cannot hide outside the digested set.
@@ -1315,6 +1321,74 @@ pub fn open_zioge(
         graph,
         archive: reader,
     })
+}
+
+/// [`open_zioge`] plus the feature gate: every `:features` entry the
+/// manifest requires must be in `runner_features`, the features the
+/// opening host can vouch for ([`check_runner_features`]).
+pub fn open_zioge_with_runner(
+    bytes: Vec<u8>,
+    limits: &ImageLimits,
+    what: &str,
+    runner_features: &[&str],
+) -> Result<ZiogeProduct, EvalError> {
+    let product = open_zioge(bytes, limits, what)?;
+    check_runner_features(&product.manifest.features, runner_features, what)?;
+    Ok(product)
+}
+
+/// Baseline features every zioge-capable native runner provides; host
+/// binaries (e.g. `zio-lang`) extend this list with their optional
+/// Cargo features (`jit`, `js-engine`, `host-platform`, `py-bridge`).
+pub fn current_runner_features() -> Vec<&'static str> {
+    vec!["core", "archive"]
+}
+
+/// The runner's target triple in the registry's naming convention (`zio
+/// pkg` per-target archives): `<arch>-apple-darwin`,
+/// `<arch>-unknown-linux-gnu`, `<arch>-unknown-<os>`.
+pub fn current_target_triple() -> String {
+    let arch = std::env::consts::ARCH;
+    match std::env::consts::OS {
+        "macos" => format!("{arch}-apple-darwin"),
+        "linux" => format!("{arch}-unknown-linux-gnu"),
+        other => format!("{arch}-unknown-{other}"),
+    }
+}
+
+/// Feature gate (zioge.org 清单字段：所需特性；宿主如实报告缺失): every
+/// feature the manifest requires must be one the runner declared; the
+/// first missing one is a typed rejection naming it and the runner's set.
+pub fn check_runner_features(
+    required: &[String],
+    runner_features: &[&str],
+    what: &str,
+) -> Result<(), EvalError> {
+    for feature in required {
+        if !runner_features.contains(&feature.as_str()) {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: missing runner feature: image requires {feature:?}, this runner has [{}]",
+                runner_features.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Target gate (zioge.org: 含平台资源时必填，缺省为通用逻辑载荷): a
+/// manifest `:target` must equal the runner's triple; the rejection names
+/// both. No `:target` declares a universal payload and always passes.
+pub fn check_runner_target(
+    target: Option<&str>,
+    runner_target: &str,
+    what: &str,
+) -> Result<(), EvalError> {
+    match target {
+        Some(required) if required != runner_target => Err(EvalError::invalid_form(format!(
+            "{what}: target mismatch: image requires {required:?}, this runner is {runner_target:?}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Runtime compatibility rule (ADR-045 决定 5): same major and minor are
@@ -1446,7 +1520,10 @@ mod freeze_gate_tests {
 
     #[test]
     fn zioge_v1_format_version_and_runtime_compatibility_freeze_gate() {
-        assert_eq!(ZIOGE_VERSION, 1, "zioge container format version is frozen at 1");
+        assert_eq!(
+            ZIOGE_VERSION, 1,
+            "zioge container format version is frozen at 1"
+        );
 
         let current = env!("CARGO_PKG_VERSION");
         assert!(
@@ -1470,6 +1547,52 @@ mod freeze_gate_tests {
             assert!(
                 err.to_string().contains("unsupported format version"),
                 "expected unsupported format version error for {bad_ver}, got: {err}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod runner_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_feature_is_a_named_rejection() {
+        assert!(check_runner_features(&["core".into()], &["core", "archive"], "t").is_ok());
+        let error =
+            check_runner_features(&["core".into(), "jit".into()], &["core", "archive"], "t")
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("missing runner feature") && error.contains("\"jit\""),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_foreign_target_is_a_named_rejection() {
+        let current = current_target_triple();
+        assert!(check_runner_target(None, &current, "t").is_ok());
+        assert!(check_runner_target(Some(&current), &current, "t").is_ok());
+        let error = check_runner_target(Some("sparc-unknown-unknown"), &current, "t")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("target mismatch")
+                && error.contains("sparc-unknown-unknown")
+                && error.contains(&current),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_runner_triple_follows_the_registry_convention() {
+        let triple = current_target_triple();
+        assert!(triple.starts_with(std::env::consts::ARCH), "{triple}");
+        if std::env::consts::OS == "linux" {
+            assert_eq!(
+                triple,
+                format!("{}-unknown-linux-gnu", std::env::consts::ARCH)
             );
         }
     }

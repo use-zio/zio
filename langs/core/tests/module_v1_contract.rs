@@ -321,7 +321,7 @@ fn renamed_macro_expands_the_selected_export_even_when_the_target_exists() {
     let root = Root::new("rename-macro");
     fs::write(
         root.dir.join("pkg/macros.zio"),
-        "(module pkg/macros (export [answer local]))\n(defmacro answer [] 42)\n(defmacro local [] 99)",
+        "(module pkg/macros (export [answer local]))\n(defmacro answer () 42)\n(defmacro local () 99)",
     ).unwrap();
     fs::write(
         root.dir.join("pkg/use.zio"),
@@ -580,7 +580,7 @@ fn shape_clause_requires_the_shape_surface() {
     fs::create_dir_all(root.dir.join("zio/shape")).expect("shape dir");
     fs::write(
         root.dir.join("zio/shape/cl.zio"),
-        "(module zio/shape/cl (edition 1) (export [when-shape]))\n(defmacro when-shape [c t e] (list 'if c t e))",
+        "(module zio/shape/cl (edition 1) (export [when-shape]))\n(defmacro when-shape (c t e) (list 'if c t e))",
     )
     .expect("write zio/shape/cl.zio");
     let src = "(module pkg/shaped (edition 1) (shape cl) (export [go]))\n(defun go () (when-shape true 1 2))";
@@ -598,8 +598,11 @@ fn shape_clause_requires_the_shape_surface() {
         "got: {err}"
     );
     let err = root
-        .run_vm("lib", "(module pkg/scheme (edition 1) (shape scheme))")
-        .expect_err("scheme shape is the open item");
+        .run_vm(
+            "lib",
+            "(module pkg/unknown (edition 1) (shape unknown-dialect))",
+        )
+        .expect_err("unknown shape must be refused");
     assert!(err.to_string().contains("not enabled"), "got: {err}");
 }
 
@@ -832,7 +835,7 @@ fn shadow_gate_rejects_and_allows_module_definitions() {
         "(module pkg/vals (edition 1) (export [tag]))\n(def tag \"imported\")",
     )
     .expect("write pkg/vals.zio");
-    let src = "(module pkg/good (edition 1) (require [pkg/base :refer [run]] [pkg/vals :refer [tag]]) (shadow [run tag]) (export [run tag m tagm]))\n(def tag \"local\")\n(defun run (x) (+ x 100))\n(defmacro m [] 7)\n(defmacro tagm [] :macro-ok)";
+    let src = "(module pkg/good (edition 1) (require [pkg/base :refer [run]] [pkg/vals :refer [tag]]) (shadow [run tag]) (export [run tag m tagm]))\n(def tag \"local\")\n(defun run (x) (+ x 100))\n(defmacro m () 7)\n(defmacro tagm () :macro-ok)";
     for (face, run) in [
         ("vm", root.run_vm("good", src)),
         ("ast", root.run_ast_fresh("good", src)),
@@ -863,7 +866,7 @@ fn shadow_gate_covers_definition_kinds_and_spares_scripts() {
     for (kind, form) in [
         ("defgeneric", "(defgeneric run [x])"),
         ("defclass", "(defclass run [] [])"),
-        ("defmacro", "(defmacro run [] 1)"),
+        ("defmacro", "(defmacro run () 1)"),
         ("def", "(def run 1)"),
     ] {
         let src = format!("(module pkg/k (edition 1) (require [pkg/base :refer [run]]))\n{form}");
@@ -905,7 +908,7 @@ fn probe_vm_module_def_leak() {
     let run = |name: &str, src: &str| -> Result<Value, EvalError> {
         bytecode::run_source(&ctx, name, src)
     };
-    let lib = "(module pkg/good (edition 1) (require [pkg/base :refer [run tag]]) (shadow [run tag]) (export [run tag m]))\n(def tag \"local\")\n(defun run (x) (+ x 100))\n(defmacro m [] 7)";
+    let lib = "(module pkg/good (edition 1) (require [pkg/base :refer [run tag]]) (shadow [run tag]) (export [run tag m]))\n(def tag \"local\")\n(defun run (x) (+ x 100))\n(defmacro m () 7)";
     run("lib", lib).expect("lib");
     for (what, src) in [
         ("m", "m"),

@@ -532,9 +532,9 @@ fn address_space_ceiling_is_a_documented_platform_gap_on_macos() {
 
 #[test]
 fn seed_image_restores_in_runner() {
-    use zio_zioge::container_from_graph;
     use zio_core::image::{ImageLimits, encode_graph};
     use zio_core::value::Value;
+    use zio_zioge::container_from_graph;
 
     let image_bytes = container_from_graph(
         &encode_graph(&[Value::Integer(42)], &ImageLimits::default()).expect("encode"),

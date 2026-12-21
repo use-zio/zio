@@ -34,7 +34,6 @@ impl zio_core::observer::Observer for NoInterpretedFrontend {
                         | "compiler.zio"
                         | "reader.zio"
                         | "expand.zio"
-                        | "evaluator.zio"
                         | "analyze.zio"
                         | "declare.zio"
                 ) && !name.starts_with("<zio-interpreter/")
@@ -153,7 +152,7 @@ fn the_compiled_compiler_compiles_programs() {
         ("and/or", "(and true false)", Value::Boolean(false)),
         (
             "procedural macro",
-            "(defmacro add-one [x] (list '+ x 1)) (add-one 41)",
+            "(defmacro add-one (x) (list '+ x 1)) (add-one 41)",
             Value::Integer(42),
         ),
         (
@@ -199,7 +198,7 @@ fn the_compiled_compiler_compiles_programs() {
     // A copied function with trusted spans is not the registered callback.
     // The frontend step lives in the private compiler env (WP-02).
     // Frontend bundle functions occupy the function slot exclusively.
-    let Value::Function(callback) = ctx.compiler_env.get_fn("zi-e-step").unwrap() else {
+    let Value::Function(callback) = ctx.compiler_env.get_fn("zi-read-one").unwrap() else {
         panic!("missing frontend step");
     };
     ctx.env.set(

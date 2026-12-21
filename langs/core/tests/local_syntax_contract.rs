@@ -107,7 +107,7 @@ fn assert_named_refusal(spec: &str, expected: &str) {
 fn a_local_macro_definition_expands_inside_its_block_and_vanishes_after_it() {
     let context = ctx();
     let source = r#"
-(with-syntax [(:macro (defmacro local-m [] (list 'quote 7)))]
+(with-syntax [(:macro (defmacro local-m () (list 'quote 7)))]
   (list (local-m) :inside))
 "#;
     let value = run(&context, "inside", source).expect("the local block must compile");
@@ -131,7 +131,7 @@ fn a_local_macro_definition_expands_inside_its_block_and_vanishes_after_it() {
 #[test]
 fn a_local_macro_expands_inside_a_function_compiled_in_the_block() {
     let source = r#"
-(def probe (with-syntax [(:macro (defmacro m [] (list 'quote 3)))] (fn () (m))))
+(def probe (with-syntax [(:macro (defmacro m () (list 'quote 3)))] (fn () (m))))
 (call probe)
 "#;
     let value = run_ok(source);
@@ -167,9 +167,9 @@ fn a_local_hygienic_definition_expands_and_keeps_its_definition_site() {
 #[test]
 fn nested_local_macro_blocks_shadow_inward_and_restore_outward() {
     let source = r#"
-(with-syntax [(:macro (defmacro m [] (list 'quote 1)))]
+(with-syntax [(:macro (defmacro m () (list 'quote 1)))]
   (list (m)
-        (with-syntax [(:macro (defmacro m [] (list 'quote 2)))] (m))
+        (with-syntax [(:macro (defmacro m () (list 'quote 2)))] (m))
         (m)))
 "#;
     let value = run_ok(source);
@@ -186,8 +186,8 @@ fn nested_local_macro_blocks_shadow_inward_and_restore_outward() {
 #[test]
 fn two_local_specs_of_one_kind_in_one_block_take_the_later_one() {
     let source = r#"
-(defmacro first-m [] (list 'quote 1))
-(defmacro second-m [] (list 'quote 2))
+(defmacro first-m () (list 'quote 1))
+(defmacro second-m () (list 'quote 2))
 (defun helper (x) (* x 10))
 (defun helper2 (x) (* x 100))
 (with-syntax [(:macro m first-m) (:macro m second-m)
@@ -209,7 +209,7 @@ fn two_local_specs_of_one_kind_in_one_block_take_the_later_one() {
 #[test]
 fn a_local_macro_binding_covers_an_existing_plain_macro() {
     let source = r#"
-(defmacro twice [x] (list '+ x x))
+(defmacro twice (x) (list '+ x x))
 (with-syntax [(:macro plain-alias twice)]
   (plain-alias 21))
 "#;
@@ -248,8 +248,8 @@ fn a_local_macro_binding_keeps_the_hygienic_macros_definition_site() {
 fn a_local_macro_binding_shadows_the_units_own_macro_and_gives_it_back() {
     let context = ctx();
     let source = r#"
-(defmacro m [] (list 'quote 1))
-(defmacro other [] (list 'quote 2))
+(defmacro m () (list 'quote 1))
+(defmacro other () (list 'quote 2))
 (list (with-syntax [(:macro m other)] (m)) (m))
 "#;
     let value = run(&context, "shadow", source).expect("the local binding must compile");
@@ -324,9 +324,9 @@ fn a_local_alias_resolves_in_the_slot_its_target_lives_in() {
 #[test]
 fn a_local_macro_does_not_reach_an_already_compiled_function() {
     let source = r#"
-(defmacro m [] (list 'quote 1))
+(defmacro m () (list 'quote 1))
 (defun before () (m))
-(def inside (with-syntax [(:macro (defmacro m [] (list 'quote 2)))] (m)))
+(def inside (with-syntax [(:macro (defmacro m () (list 'quote 2)))] (m)))
 (list (before) inside (m))
 "#;
     let value = run_ok(source);
@@ -353,7 +353,7 @@ impl Root {
         fs::create_dir_all(dir.join("pkg")).expect("root dir");
         fs::write(
             dir.join("pkg/ext.zio"),
-            "(module pkg/ext (edition 1) (export [twice times10 run]))\n(defun hidden (x) (* x 10))\n(defmacro twice [x] (list '+ x x))\n(defsyntax times10 () ((_ e) (hidden e)))\n(defun run () (times10 4))\n",
+            "(module pkg/ext (edition 1) (export [twice times10 run]))\n(defun hidden (x) (* x 10))\n(defmacro twice (x) (list '+ x x))\n(defsyntax times10 () ((_ e) (hidden e)))\n(defun run () (times10 4))\n",
         )
         .expect("write pkg/ext.zio");
         let roots = ModuleRoots::new(vec![dir.clone()]).expect("granted root");
@@ -407,7 +407,7 @@ fn a_local_lane_does_not_reach_an_external_module() {
     let value = root
         .run_vm(
             "use",
-            "(list (with-syntax [(:macro (defmacro times10 [] (list 'quote 0)))] (times10))\
+            "(list (with-syntax [(:macro (defmacro times10 () (list 'quote 0)))] (times10))\
                     (times10 4) (run))",
         )
         .expect("the local block must compile");
@@ -423,14 +423,14 @@ fn a_local_lane_does_not_reach_an_external_module() {
 #[test]
 fn a_compile_error_inside_the_block_does_not_leak_the_local_lane() {
     let context = ctx();
-    run(&context, "setup", "(defmacro m [] (list 'quote 1))").expect("the setup must compile");
+    run(&context, "setup", "(defmacro m () (list 'quote 1))").expect("the setup must compile");
     // The raw block has no assembled tag: the typed refusal happens
     // while the block's body compiles — with the local lane already
     // open.
     let error = run(
         &context,
         "broken",
-        "(with-syntax [(:macro (defmacro m [] (list 'quote 2)))] #unknown< x >#)",
+        "(with-syntax [(:macro (defmacro m () (list 'quote 2)))] #unknown< x >#)",
     )
     .expect_err("the unassembled raw block must fail compilation");
     assert!(
@@ -453,10 +453,10 @@ fn a_compile_error_inside_the_block_does_not_leak_the_local_lane() {
 #[test]
 fn the_assembly_syntax_clause_captures_its_local_lanes_at_the_definition() {
     let setup = r#"
-(defmacro m [] (list 'quote 1))
+(defmacro m () (list 'quote 1))
 (defun helper (x) (* x 10))
 (defassembly A (:syntax [(:macro local-m m) (:alias local-helper helper)]))
-(defmacro m [] (list 'quote 2))
+(defmacro m () (list 'quote 2))
 "#;
     let context = ctx();
     run(&context, "setup", setup).expect("the assembly must compile");
@@ -486,7 +486,7 @@ fn the_assembly_tags_clause_carries_tags_only() {
     let error = run(
         &ctx(),
         "refusal",
-        "(defmacro m [] (list 'quote 1))\n(defassembly B (:tags [(:macro local-m m)]))",
+        "(defmacro m () (list 'quote 1))\n(defassembly B (:tags [(:macro local-m m)]))",
     )
     .expect_err("a local spec must be refused in the :tags clause");
     let message = error.to_string();
@@ -561,7 +561,7 @@ fn a_malformed_local_spec_is_a_typed_compile_refusal() {
     let error = run(
         &ctx(),
         "refusal",
-        "(defvar ran 0)\n(with-syntax [(:alias (defmacro f [] 1))] (set! ran (+ ran 1)))\n",
+        "(defvar ran 0)\n(with-syntax [(:alias (defmacro f () 1))] (set! ran (+ ran 1)))\n",
     )
     .expect_err("a local definition under :alias must be refused");
     let message = error.to_string();

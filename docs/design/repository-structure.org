@@ -43,7 +43,7 @@ flowchart TB
     js["zio-js"]
     py["zio-py"]
     proc["zio-proc"]
-    embed["zio-c-embed<br/>C 嵌入 SDK (ADR-094)"]
+    embed["zio-c-embed<br/>C 嵌入 SDK (ADR-020)"]
     lspb["zio-lsp bootstrap"]
     pywheel["python wheel"]
     tensor["tensor 后端"]
@@ -103,7 +103,7 @@ flowchart TB
 | =zio-lang= | =langs/cli= | =zio-core=、=zio-zioge= + 可选 =zio-host=/=zio-js=/=zio-py= | 产品入口：REPL、脚本、启动器 |
 | =zio-mcp= | =langs/mcp= | =zio-core=、=zio-host= | stdio JSON-RPC 执行服务 |
 | =zio-lsp= | =contribs/language-server= | =zio-core= | 自举前的 LSP 参考实现与合同测试 |
-| =zio-c-embed= | =contribs/native/c-embed= | =zio-core= | C 嵌入 SDK（ADR-094）：头文件、静态库与外部 C 宿主示例 |
+| =zio-c-embed= | =contribs/native/c-embed= | =zio-core= | C 嵌入 SDK（ADR-020）：头文件、静态库与外部 C 宿主示例 |
 | =zio-host= | =contribs/native/host= | =zio-core=、=zio-zioge=、=zio-proc= | 平台与 tensor 机制，按授权面开放 |
 | =zio-js= | =contribs/native/js= | =zio-core= | 嵌入式 JS 引擎绑定 |
 | =zio-py= | =contribs/native/py= | =zio-core=、=zio-proc= | Python sidecar NDJSON 桥 |
@@ -119,7 +119,7 @@ flowchart TB
 
 | 目录 / 模块 | 分层定位 | 现有内容 | 宿主依赖 | 依赖方向与目标归属 |
 |---|---|---|---|---|
-| =libs/zio/= | 核心运行时电池（语言标准库） | =io=、=http=、=proc=、=json=、=archive=、=shape/cl= | =json= 纯 Zio 零宿主依赖；=io=/=http=/=proc=/=archive= 仅定义纯 Zio 抽象与 =IOEffect=/=ArchiveEffect= 协议，具体后端由宿主注入 | 仅依赖 =zio-core= Prelude；不得反向依赖 =std=/=numa=/=rill=/=toolchain=。目标随 ADR-100 演进为标准库与系统效应协议 |
+| =libs/zio/= | 核心运行时电池（语言标准库） | =io=、=http=、=proc=、=json=、=archive=、=shape/cl= | =json= 纯 Zio 零宿主依赖；=io=/=http=/=proc=/=archive= 仅定义纯 Zio 抽象与 =IOEffect=/=ArchiveEffect= 协议，具体后端由宿主注入 | 仅依赖 =zio-core= Prelude；不得反向依赖 =std=/=numa=/=rill=/=toolchain=。目标随 ADR-008 演进为标准库与系统效应协议 |
 | =libs/std/= | 纯 Zio 通用抽象（语言标准库） | =persistent=、=pipeline=、=entity=、=datalog= | 零宿主依赖（=entity= 默认纯进程内计数，宿主 ID 仅显式注入） | 仅依赖 =zio-core= Prelude，全平台（Native / WASM / 嵌入）通吃。目标拆分为 =collections=/=iter=，=entity=/=datalog= 迁出为独立生态扩展 |
 | =libs/numa/= | 官方领域扩展包（数值与张量） | =numeric=、=vector=、=tensor= | =numeric=/=vector= 纯 Zio；=tensor= 通过 =host/tensor-*= 对接 RPC v1 宿主后端 | 仅依赖 Prelude 及包内 =numa/vector=；保持独立官方包，重算子经宿主 FFI/Provider 注入 |
 | =libs/rill/= | 官方领域扩展包（CLI 应用框架） | =cli=、=package.zio= | 零宿主依赖（纯数据驱动参数解析与分发） | 首个带 =package.zio= 清单的官方包；仅依赖 Prelude，作为独立官方包演进 |
@@ -130,7 +130,7 @@ flowchart TB
 
 核心边界铁律：
 - **=libs/{zio,std}= → =zio-core= 单向依赖**：核心标准库模块只能依赖语言核心 Prelude 及同层基础模块（如 =zio/archive=、=zio/http=、=zio/proc= 依赖 =zio/io=），不得依赖 =libs/{pkg,plugins,numa,rill,interop}= 或任何工具链 crate。
-- **纯数据与策略归 Zio，重系统能力归 Effect**：=libs/zio/json.zio=（RFC 8259 编解码与标签协议）与 =libs/zio/archive.zio=（ADR-045 路径校验与 =ArchiveEffect= 协议）作为标准库真身，必须通过独立端到端契约测试并在 =zio-core --no-default-features= 下零外部依赖运行。
+- **纯数据与策略归 Zio，重系统能力归 Effect**：=libs/zio/json.zio=（RFC 8259 编解码与标签协议）与 =libs/zio/archive.zio=（ADR-022 路径校验与 =ArchiveEffect= 协议）作为标准库真身，必须通过独立端到端契约测试并在 =zio-core --no-default-features= 下零外部依赖运行。
 - **工具链与标准库分离**：=libs/pkg/= 与 =libs/plugins/= 冻结为迁移过渡目录，不再向其中新增运行时标准库职责；新增工具链能力统一归口 =langs/zioge= / =langs/cli= / =toolchain/= 规划路径。
 
 ** 边界规则
@@ -141,9 +141,9 @@ flowchart TB
 4. *应用是消费者*。=apps/= 可以依赖工具与宿主；核心、宿主、工具不得依赖 =apps/=。
 5. *发行与构建不运行时化*。=tools/= 与 =contribs/packaging/= 产出目录树与清单，不链接进运行时二进制。
 
-* 实现语言归属（[[file:adrs.org::#adr-099][ADR-099]]）
+* 实现语言归属（[[file:adrs.org::#adr-025][ADR-025]]）
 
-按职责应用[[file:adrs.org::#adr-099][三条测试]]。同一文件可以同时含有可信操作和上层策略。下表只规定归属，迁移、退役与验收见 [[../plan/current.md][当前计划]]。
+按职责应用[[file:adrs.org::#adr-025][三条测试]]。同一文件可以同时含有可信操作和上层策略。下表只规定归属，迁移、退役与验收见 [[../plan/current.md][当前计划]]。
 
 | 职责 | A · 可信内核、原生或平台边界 | B · Zio 表达 |
 |---+---+---|
@@ -161,7 +161,7 @@ flowchart TB
 :CUSTOM_ID: target-layout
 :END:
 
-根 =package.zio= 显式列出 Zio Workspace 成员，根 =zio.lock= 共享锁定结果。各包独立声明身份、版本和依赖，同仓不产生隐式依赖。原生工程仍由 =Cargo.toml= 和 =Cargo.lock= 管理。详见 [[adrs.org::#adr-102][ADR-102]]。
+根 =package.zio= 显式列出 Zio Workspace 成员，根 =zio.lock= 共享锁定结果。各包独立声明身份、版本和依赖，同仓不产生隐式依赖。原生工程仍由 =Cargo.toml= 和 =Cargo.lock= 管理。详见 [[adrs.org::#adr-015][ADR-015]]。
 
 | 目标位置 | 归属 |
 |---+---|
@@ -169,11 +169,11 @@ flowchart TB
 | =langs/core/assets/{prelude,bootstrap}/= | 默认语言环境与最小引导种子，均为内部制品，不作公共包或项目搜索根 |
 | =libs/std/= | 随运行时交付的特殊包，含系统操作协议和可单独导入的标准模块 |
 | =libs/{numa,rill,interop}/= | 三个独立官方扩展包，按普通包规则显式依赖 |
-| =toolchain/{compiler,pkg,zioge,fmt,test,doc,lsp,mcp}/= | 每个工具各有 =package.zio=，从可信发行物独立启动，装载工具时隔离项目搜索根（[[adrs.org::#adr-106][ADR-106]]） |
+| =toolchain/{compiler,pkg,zioge,fmt,test,doc,lsp,mcp}/= | 每个工具各有 =package.zio=，从可信发行物独立启动，装载工具时隔离项目搜索根（[[adrs.org::#adr-025][ADR-025]]） |
 | =tools/= | 仓库维护、构建与发行辅助脚本 |
 | =contribs/= | 可信宿主、原生引擎、平台与设备适配、编辑器和发行支持 |
 | =apps/server/=、=apps/site/= | Zioge 服务应用与站点，业务代码和资源由应用持有 |
-| =apps/zioge/=（[[adrs.org::#adr-116][候选]]） | 通用宿主工作台与应用管理。复用工具链语言服务，窗口、文件关联与系统授权适配归 =contribs/=，不绑定官网业务 |
+| =apps/zioge/=（[[rfcs.org::#rfc-005][候选]]） | 通用宿主工作台与应用管理。复用工具链语言服务，窗口、文件关联与系统授权适配归 =contribs/=，不绑定官网业务 |
 | =tests/conformance/=、=tests/acceptance/= | 跨实现一致性语料与端到端验收，包内测试随包维护 |
 
 每个独立 Zio 包（含内部工具与应用）在包根放 =package.zio=，默认源码根为 =src/=，包内辅助模块放 =src/internal/=，测试放 =tests/=，按需设 =examples/= 和 =assets/=。包声明限定跨包可见模块，模块头限定导出绑定。交付须包含实际依赖的内部模块。数据库、ORM 与分布式生态在独立仓库维护，不进入本仓库 =libs/=。
@@ -183,7 +183,7 @@ flowchart TB
 :CUSTOM_ID: io-modules
 :END:
 
-*现行入口* 仍为 =zio/io=（流、文件、TCP/TLS，含 =slurp= / =spit= 及字节别名）、=zio/http=、=zio/proc=、=zio/json=（纯 Zio RFC 8259 编解码）和 =zio/archive=（纯 Zio 路径校验与压缩效应协议）。[[adrs.org::#adr-100][ADR-100]] 提议按下表拆分，保留 [[spec/12-stdlib.org][R-LIB-15]] 的效应与资源保护语义。目标中 =io= 只管资源与流，不聚合文件和网络接口。
+*现行入口* 仍为 =zio/io=（流、文件、TCP/TLS，含 =slurp= / =spit= 及字节别名）、=zio/http=、=zio/proc=、=zio/json=（纯 Zio RFC 8259 编解码）和 =zio/archive=（纯 Zio 路径校验与压缩效应协议）。[[adrs.org::#adr-008][ADR-008]] 提议按下表拆分，保留 [[spec/12-stdlib.org][R-LIB-15]] 的效应与资源保护语义。目标中 =io= 只管资源与流，不聚合文件和网络接口。
 
 | 公共模块 | 责任与候选接口 | 依赖 |
 |---+---+---|
@@ -195,12 +195,12 @@ flowchart TB
 | =http= | 请求、响应、服务、消息分帧与正文寿命 | =io=、=net=、=net/tls= |
 | =process= | 启动、等待、终止与管道访问 | =io=、=system/process= |
 | =json= | RFC 8259 确定性编解码与 =$keyword=/=$symbol=/=$rational= 标签协议 | 无系统操作 |
-| =archive= | ADR-045 条目路径校验与 =ArchiveEffect= 压缩/摘要效应协议 | =io=（=IOEffect=） |
+| =archive= | ADR-022 条目路径校验与 =ArchiveEffect= 压缩/摘要效应协议 | =io=（=IOEffect=） |
 | =time=、=os=、=random= | 时钟与等待、环境与参数、随机数生成 | 分别依赖 =system/clock=、=system/env=、=system/random= |
 
-=libs/std/src/system/{stream,fs,net,process,clock,env,random,console,ffi}.zio= 按需定义外部操作效应。处理器可虚拟化或转交可信宿主，真实操作由宿主授权。=system/ffi= 描述出站调用，引擎适配留在 =contribs/=。协议只依赖 Prelude 和必要的底层协议，不反向导入公共库、工具或测试实现（[[adrs.org::#adr-103][ADR-103]]、[[adrs.org::#adr-104][ADR-104]]）。
+=libs/std/src/system/{stream,fs,net,process,clock,env,random,console,ffi}.zio= 按需定义外部操作效应。处理器可虚拟化或转交可信宿主，真实操作由宿主授权。=system/ffi= 描述出站调用，引擎适配留在 =contribs/=。协议只依赖 Prelude 和必要的底层协议，不反向导入公共库、工具或测试实现（[[adrs.org::#adr-008][ADR-008]]、[[adrs.org::#adr-020][ADR-020]]）。
 
-=test= 提供测试声明、断言和夹具，=test/mock= 替换效应处理器，=test/{fs,time,net,http,process,ffi}= 提供各领域模拟。发现和运行用例归 =toolchain/test/=（[[adrs.org::#adr-105][ADR-105]]）。
+=test= 提供测试声明、断言和夹具，=test/mock= 替换效应处理器，=test/{fs,time,net,http,process,ffi}= 提供各领域模拟。发现和运行用例归 =toolchain/test/=（[[adrs.org::#adr-016][ADR-016]]）。
 
 长期还包括 =string=、=bytes=、=math=、=collections=、=iter=、=regex=、=json=、=encoding/{utf8,base64,hex}=、=crypto/hash=、=concurrent= 与 =concurrent/{task,channel,scope}=、=log=、=net/{dns,udp}=。按实际需求拆分，避免预建空模块或提前占用名称。
 
@@ -225,12 +225,12 @@ flowchart TB
 
 ** 切换前提
 
-- [[adrs.org::#adr-101][ADR-101]] 与 [[adrs.org::#adr-102][ADR-102]] 须先修订 ADR-054 的 =std= 内建根与锁外身份、ADR-055 的声明白名单。由 Edition 确定保留根，由可信发行的标准库清单生成无前缀模块索引。项目不得遮蔽保留根，平台缺失须明确诊断。
-- 按 [[adrs.org::#adr-087][ADR-087]] 与 [[adrs.org::#adr-098][ADR-098]] 明确包身份到源码根和模块路径的映射，保持唯一字面模块头、显式导入与双槽导出。源码、归档和安装必须解析为同一身份，发行时不改写模块头。
-- 改动 =zio/io= 及别名须先修订 [[adrs.org::#adr-091][ADR-091]] 并通过兼容性评审。切换时同步迁移调用方、示例、制品和工具装配，维持独占资源精确释放与禁止非法重入（[[adrs.org::#adr-107][ADR-107]]）。
+- [[adrs.org::#adr-014][ADR-014]] 与 [[adrs.org::#adr-015][ADR-015]] 须先修订 ADR-015 的 =std= 内建根与锁外身份、ADR-015 的声明白名单。由 Edition 确定保留根，由可信发行的标准库清单生成无前缀模块索引。项目不得遮蔽保留根，平台缺失须明确诊断。
+- 按 [[adrs.org::#adr-002][ADR-002]] 与 [[adrs.org::#adr-013][ADR-013]] 明确包身份到源码根和模块路径的映射，保持唯一字面模块头、显式导入与双槽导出。源码、归档和安装必须解析为同一身份，发行时不改写模块头。
+- 改动 =zio/io= 及别名须先修订 [[adrs.org::#adr-008][ADR-008]] 并通过兼容性评审。切换时同步迁移调用方、示例、制品和工具装配，维持独占资源精确释放与禁止非法重入（[[adrs.org::#adr-008][ADR-008]]）。
 
 * 维护规则
 
 - 目录移动前先明确归属与兼容合同。移动时一并更新受影响的 Workspace 声明、锁文件、构建与发行脚本、目录表与依赖矩阵、[[../plan/platforms.md][平台清单]]、站点 =map/layering= 和文件链接。
-- 新增模块按 [[file:adrs.org::#adr-099][ADR-099]] 标明职责与依赖方向。引入新的可信操作或引导依赖时写明现有机制为何不足。
+- 新增模块按 [[file:adrs.org::#adr-025][ADR-025]] 标明职责与依赖方向。引入新的可信操作或引导依赖时写明现有机制为何不足。
 - 本文不记录“某模块已迁移”之类的进度；状态与证据在 =docs/plan/=。

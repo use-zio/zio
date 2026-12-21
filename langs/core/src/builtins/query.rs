@@ -162,7 +162,9 @@ fn base_fields(
     map.insert(map_key("name"), Value::String((name).into()));
     map.insert(
         map_key("module"),
-        module.map(|s| Value::String(s.into())).unwrap_or(Value::Nil),
+        module
+            .map(|s| Value::String(s.into()))
+            .unwrap_or(Value::Nil),
     );
     // Independent module version, effects, and requirement claims have no
     // trusted source yet: nil means unknown, never "no effects/permissions".
@@ -519,7 +521,9 @@ fn describe_symbol_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    Ok(Value::Map(std::sync::Arc::new(describe_arg(engine, &args[0])?)))
+    Ok(Value::Map(std::sync::Arc::new(describe_arg(
+        engine, &args[0],
+    )?)))
 }
 
 /// `(help name)` → renders the same description through the host I/O,
@@ -713,7 +717,10 @@ fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<
     } else {
         "native"
     };
-    map.insert(map_key("target"), Value::String((target.to_string()).into()));
+    map.insert(
+        map_key("target"),
+        Value::String((target.to_string()).into()),
+    );
     map.insert(map_key("structured-query"), Value::Boolean(true));
     // The local query service is available; remote restart of a paused
     // run is not shipped and must not be claimed.

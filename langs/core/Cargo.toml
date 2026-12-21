@@ -93,14 +93,6 @@ criterion = { version = "0.5", features = ["html_reports"] }
 name = "contracts"
 path = "tests/contracts.rs"
 
-# The three-face conformance runner is its own target: it drives all
-# three execution faces of every conformance case and asserts the
-# face-gap ledger, so it needs the whole suite's worth of CPU at once
-# rather than a slot in the shared binary.
-[[test]]
-name = "conformance_three_face_contract"
-path = "tests/conformance_three_face_contract.rs"
-
 # The self-hosting fixed point (stage 1 == stage 2 == stage 3) is the
 # slowest contract in the tree and the one a developer most often wants
 # to run alone, so it keeps a target of its own.

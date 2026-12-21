@@ -440,10 +440,10 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                     args[1].value_type(),
                 ));
             };
-            if options
-                .keys()
-                .any(|key| !(matches!(key, Value::Keyword(s) if s == "read-only") || matches!(key, Value::String(s) if s == "read-only")))
-            {
+            if options.keys().any(|key| {
+                !(matches!(key, Value::Keyword(s) if s == "read-only")
+                    || matches!(key, Value::String(s) if s == "read-only"))
+            }) {
                 return Err(EvalError::custom("invalid-input: unknown database option"));
             }
             match values::get(&args[1], "read-only") {

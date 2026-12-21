@@ -642,7 +642,7 @@ fn result_clause_cl_params_defaults_see_state_both_faces() {
 #[test]
 fn macro_generated_state_bindings_hygienic_with_caller_names() {
     let v = vm_value(
-        "(defmacro steps-with [tail]
+        "(defmacro steps-with (tail)
            `(handle (do (perform :step) ,tail)
               (&state ((acc 0)))
               (:step (&optional (v :unused)) (set! acc (+ acc 1)) (resume acc))
@@ -655,7 +655,7 @@ fn macro_generated_state_bindings_hygienic_with_caller_names() {
     assert_text(&v, "((100 1) 100)");
 
     let v = vm_value(
-        "(defmacro run-steps [tail]
+        "(defmacro run-steps (tail)
            `(handle (do (perform :step) (perform :step) ,tail)
               (&state ((acc 0)))
               (:step (&optional (v :unused)) (set! acc (+ acc 1)) (resume acc))

@@ -7,7 +7,7 @@
 (def spin ((fn () (let ((f nil)) (do (set! f (fn () f)) f)))))
 
 ;; A procedural macro survives with its definition environment.
-(defmacro twice [e] `(+ ,e ,e))
+(defmacro twice (e) `(+ ,e ,e))
 
 ;; Modules are file headers now (ADR-098); the image carries the loaded
 ;; module table, and module_exports_survive_the_round_trip covers it.

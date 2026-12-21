@@ -25,13 +25,14 @@
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 // ── Layer identity ─────────────────────────────────────────────────
 
-/// Definition-time record of one layer. Plain data — no GC edges — so
-/// the registry can be a process-global without rooting the collector.
+/// Definition-time record of one layer. Plain data — no GC edges.
 #[derive(Debug, Clone)]
 struct LayerRecord {
     name: String,
@@ -39,8 +40,10 @@ struct LayerRecord {
     supers: Vec<u32>,
 }
 
+/// Per-session Layer registry (ADR-009 D1: zero implicit process-global
+/// mutable state across independent runtime sessions).
 #[derive(Debug, Default)]
-struct LayerRegistry {
+pub struct LayerRegistry {
     layers: HashMap<u32, LayerRecord>,
     /// Interned active-layer sets: canonical priority-ordered id list →
     /// set id. The empty list is never interned (its id is the fixed 0).
@@ -49,32 +52,67 @@ struct LayerRegistry {
     next_set: u32,
 }
 
-static REGISTRY: std::sync::LazyLock<Mutex<LayerRegistry>> = std::sync::LazyLock::new(|| {
-    Mutex::new(LayerRegistry {
-        layers: HashMap::new(),
-        sets: HashMap::new(),
-        next_layer: 0,
-        next_set: 0,
+impl LayerRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Fallback registry used only by standalone unit tests that invoke
+/// layer helpers outside any `EvalContext`.
+static FALLBACK_REGISTRY: std::sync::LazyLock<Mutex<LayerRegistry>> =
+    std::sync::LazyLock::new(|| Mutex::new(LayerRegistry::new()));
+
+thread_local! {
+    static ACTIVE_REGISTRY: RefCell<Option<Rc<RefCell<LayerRegistry>>>> = const { RefCell::new(None) };
+}
+
+/// RAII guard binding an `EvalContext`'s session-exclusive `LayerRegistry`
+/// for the duration of an evaluation or VM run (ADR-009 D1).
+pub struct ScopedLayerRegistry {
+    prev: Option<Rc<RefCell<LayerRegistry>>>,
+}
+
+impl ScopedLayerRegistry {
+    pub fn enter(registry: Rc<RefCell<LayerRegistry>>) -> Self {
+        let prev = ACTIVE_REGISTRY.with(|slot| slot.borrow_mut().replace(registry));
+        ScopedLayerRegistry { prev }
+    }
+}
+
+impl Drop for ScopedLayerRegistry {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_REGISTRY.with(|slot| {
+            *slot.borrow_mut() = prev;
+        });
+    }
+}
+
+fn with_registry<R>(f: impl FnOnce(&mut LayerRegistry) -> R) -> R {
+    ACTIVE_REGISTRY.with(|slot| {
+        if let Some(rc) = slot.borrow().clone() {
+            let mut reg = rc.borrow_mut();
+            return f(&mut reg);
+        }
+        let mut reg = FALLBACK_REGISTRY.lock().expect("layer registry poisoned");
+        f(&mut reg)
     })
-});
+}
 
 /// Register a freshly defined layer and return its interned id.
 pub fn define_layer(name: String, supers: Vec<u32>) -> u32 {
-    let mut registry = REGISTRY.lock().expect("layer registry poisoned");
-    registry.next_layer += 1;
-    let id = registry.next_layer;
-    registry.layers.insert(id, LayerRecord { name, supers });
-    id
+    with_registry(|registry| {
+        registry.next_layer += 1;
+        let id = registry.next_layer;
+        registry.layers.insert(id, LayerRecord { name, supers });
+        id
+    })
 }
 
 /// The definition-time name of a layer id.
 pub fn layer_name(id: u32) -> Option<String> {
-    REGISTRY
-        .lock()
-        .expect("layer registry poisoned")
-        .layers
-        .get(&id)
-        .map(|record| record.name.clone())
+    with_registry(|registry| registry.layers.get(&id).map(|record| record.name.clone()))
 }
 
 /// Intern a canonical priority-ordered layer-id set. The empty set is
@@ -84,14 +122,15 @@ pub fn intern_set(order: &[u32]) -> u32 {
     if order.is_empty() {
         return 0;
     }
-    let mut registry = REGISTRY.lock().expect("layer registry poisoned");
-    if let Some(id) = registry.sets.get(order) {
-        return *id;
-    }
-    registry.next_set += 1;
-    let id = registry.next_set;
-    registry.sets.insert(order.to_vec(), id);
-    id
+    with_registry(|registry| {
+        if let Some(id) = registry.sets.get(order) {
+            return *id;
+        }
+        registry.next_set += 1;
+        let id = registry.next_set;
+        registry.sets.insert(order.to_vec(), id);
+        id
+    })
 }
 
 // ── Activation increments ──────────────────────────────────────────
@@ -241,13 +280,13 @@ pub fn expand_layers(direct: &[u32], masked: &[u32]) -> Vec<u32> {
             return;
         }
         out.push(id);
-        let supers = REGISTRY
-            .lock()
-            .expect("layer registry poisoned")
-            .layers
-            .get(&id)
-            .map(|record| record.supers.clone())
-            .unwrap_or_default();
+        let supers = with_registry(|registry| {
+            registry
+                .layers
+                .get(&id)
+                .map(|record| record.supers.clone())
+                .unwrap_or_default()
+        });
         for super_id in supers {
             if masked.contains(&super_id) {
                 continue;
@@ -410,5 +449,30 @@ mod tests {
         let child = define_layer("Child2".into(), vec![parent]);
         let expanded = expand_layers(&[child], &[parent]);
         assert_eq!(expanded, vec![child]);
+    }
+
+    #[test]
+    fn layer_registry_isolates_independent_sessions() {
+        let reg_a = Rc::new(RefCell::new(LayerRegistry::new()));
+        let reg_b = Rc::new(RefCell::new(LayerRegistry::new()));
+
+        let id_a = {
+            let _guard = ScopedLayerRegistry::enter(Rc::clone(&reg_a));
+            let id = define_layer("SessionA".into(), vec![]);
+            assert_eq!(layer_name(id).as_deref(), Some("SessionA"));
+            id
+        };
+        {
+            let _guard = ScopedLayerRegistry::enter(Rc::clone(&reg_b));
+            // Independent session starts fresh and cannot see SessionA's layer.
+            assert_eq!(layer_name(id_a), None);
+            let id_b = define_layer("SessionB".into(), vec![]);
+            assert_eq!(id_b, id_a);
+            assert_eq!(layer_name(id_b).as_deref(), Some("SessionB"));
+        }
+        {
+            let _guard = ScopedLayerRegistry::enter(Rc::clone(&reg_a));
+            assert_eq!(layer_name(id_a).as_deref(), Some("SessionA"));
+        }
     }
 }

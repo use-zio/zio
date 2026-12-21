@@ -169,7 +169,7 @@ pub fn protocol_make_fn(
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     let name = match &args[0] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_check_error(
                 "a protocol name symbol",
@@ -209,10 +209,10 @@ pub fn protocol_make_fn(
         "methods".into(),
         Value::Vector(Arc::new(methods.into_iter().collect())),
     );
-    instance
-        .slots
-        .borrow_mut()
-        .insert("impls".into(), Value::Map(std::sync::Arc::new(im::HashMap::new())));
+    instance.slots.borrow_mut().insert(
+        "impls".into(),
+        Value::Map(std::sync::Arc::new(im::HashMap::new())),
+    );
     instance
         .slots
         .borrow_mut()
@@ -255,7 +255,7 @@ pub fn protocol_extend_fn(
     let protocol = as_protocol(&args[0])?;
     let class_target = &args[1];
     let method = match &args[2] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_check_error(
                 "a method name symbol",
@@ -320,7 +320,10 @@ pub fn protocol_extend_fn(
     };
     entry.insert(Value::Symbol(method), callable.clone());
     entry.insert(Value::String("identity".into()), identity);
-    impls.insert(Value::String(class_name.into()), Value::Map(std::sync::Arc::new(entry)));
+    impls.insert(
+        Value::String(class_name.into()),
+        Value::Map(std::sync::Arc::new(entry)),
+    );
     set_protocol_impls(protocol, impls);
     // Epoch bump: redefinition/extension invalidation hook (ADR-093 §2).
     let epoch = match private_slot(protocol, "epoch") {
@@ -377,7 +380,7 @@ pub fn protocol_dispatch_fn(
     }
     let protocol = as_protocol(&args[0])?;
     let method = match &args[1] {
-        Value::Symbol(s) => s.clone(),
+        Value::Symbol(s) => *s,
         other => {
             return Err(EvalError::type_check_error(
                 "a method name symbol",

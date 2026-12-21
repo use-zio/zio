@@ -1,9 +1,9 @@
 #+TITLE: 第 4 章：/ 路径唯一文件头模块、包锁定与定义处卫生宏
-#+DESCRIPTION: 详细讲解 Zio 的 / 路径唯一文件头模块（ADR-098）、双槽导入导出与遮蔽优先级、工程级包管理与 zio.lock schema 2，以及 defsyntax 默认卫生模式宏与 defmacro 显式不卫生过程宏的用法与边界。
+#+DESCRIPTION: 详细讲解 Zio 的 / 路径唯一文件头模块（ADR-013）、双槽导入导出与遮蔽优先级、工程级包管理与 zio.lock schema 2，以及 defsyntax 默认卫生模式宏与 defmacro 显式不卫生过程宏的用法与边界。
 #+ORDER: 5
 
 #+BEGIN_QUOTE
-*阅读指南*：本章涵盖 Zio 组织大型程序的两个核心支柱——*模块与包锁定*，以及*双轨宏系统*。模块只有一个形态：可导入源文件的唯一文件头 =(module app/util (require …) (export …))=，其后同级顶层 form 是模块体（ADR-098）；无头文件只作脚本或 REPL 输入。
+*阅读指南*：本章涵盖 Zio 组织大型程序的两个核心支柱——*模块与包锁定*，以及*双轨宏系统*。模块只有一个形态：可导入源文件的唯一文件头 =(module app/util (require …) (export …))=，其后同级顶层 form 是模块体（ADR-013）；无头文件只作脚本或 REPL 输入。
 #+END_QUOTE
 
 * 本章能力状态总表
@@ -20,7 +20,7 @@
 
 * 4.1 全 =/= 路径唯一文件头模块系统
 
-** 4.1.1 命名几何：全 =/= 路径、零映射（ADR-087 决定 4）
+** 4.1.1 命名几何：全 =/= 路径、零映射（ADR-002 决定 4）
 
 包、模块与成员限定名统一用 =/= 分隔，=.= 只用于外语与对象链式互操作；点分模块名 =:a.b= 与关键字头已退役（写出来是类型化拒绝），不是兼容入口。
 
@@ -38,7 +38,7 @@
 2. *限定名遵守 Lisp-2*：头位 =(cli/run args)= 读导出函数槽；值位 =cli/*mode*= 读导出值槽；=#'cli/run= 取导出函数对象。
 3. *热重载边界*：同名模块重复注册仅在开发模式（REPL / =--watch=）允许；正式运行模式重复定义在执行体之前拒绝。
 
-** 4.1.2 唯一文件头：模块文件与脚本读者（ADR-098）
+** 4.1.2 唯一文件头：模块文件与脚本读者（ADR-013）
 
 可导入源文件的*第一形式*必须是唯一的字面模块头；其后同级顶层 form 直到 EOF 是模块体。=require=／=export=／=reexport= 只出现在头部，形体错误（包裹式、第二头、嵌套、错位、宏生成）一律在体执行之前拒绝。
 
@@ -126,14 +126,14 @@ Error: invalid form: export declarations belong in a module header; a headerless
 
 模块文件里的形状错误（需真实文件，故跳过）：包裹式 =(module app/util (export [run]) (defun run () 1))=、头部之后第二个 =(module …)=、体内散落的 =(require …)=／=(export …)=，都会在体执行前报错：
 
-: Error: invalid form: module declaration must be the file's first and only header form; the module body follows as sibling top-level forms (ADR-098)
-: Error: invalid form: a source unit has exactly one module header; a second module declaration is refused (ADR-098)
-: Error: invalid form: require declarations belong in the module header, not in the module body (ADR-098)
+: Error: invalid form: module declaration must be the file's first and only header form; the module body follows as sibling top-level forms (ADR-013)
+: Error: invalid form: a source unit has exactly one module header; a second module declaration is refused (ADR-013)
+: Error: invalid form: require declarations belong in the module header, not in the module body (ADR-013)
 
 模块文件路径必须与头部声明名吻合（=路径即路径=）；无头文件不能被 =require=。诊断形如：
 
-: Error: /…/app/mismatch.zio: module header declares app/other but the file is loaded as app/mismatch (ADR-098 路径即路径)
-: Error: /…/app/plain.zio: not an importable module — a module file starts with the unique literal module header (ADR-098)
+: Error: /…/app/mismatch.zio: module header declares app/other but the file is loaded as app/mismatch (ADR-013 路径即路径)
+: Error: /…/app/plain.zio: not an importable module — a module file starts with the unique literal module header (ADR-013)
 
 命名空间关键字 =::foo= / =::alias/foo=：模块内 =::ready= 读作 canonical slash 路径，=::别名/foo= 按本文件 =require= 别名展开为 canonical 路径，quoted 容器（quote / 向量 / 映射字面量）内同样展开。正例是模块文件，需两文件（跳过）：
 
@@ -195,15 +195,14 @@ Error: invalid form: namespace keyword ::ready outside a module
 
 | 机制 | 语法形态 | 卫生保证 | 错误 span 归属 | 推荐用途 |
 |---|---|---|---|---|
-| *=defsyntax=* | =(defsyntax name (lits...) (pat tmpl)+)= | *默认卫生*：模板引入绑定自动改名防捕获；调用点数据不透明；按定义模块解析模板自由标识符是 ADR-087 目标（未落地） | 展开期失败归*定义位*；运行期失败归*调用点* | 绝大多数控制流、语法抽象与 DSL（优先选用） |
-| *=defmacro=* | =(defmacro name [params] body...)= | *显式不卫生出口*（L0 合同）：需避名冲突时显式用 =(gensym)= | 展开期与运行期失败均归*调用点* | 需要编译期任意计算或有意注入受控词法绑定的宏 |
+| *=defsyntax=* | =(defsyntax name (lits...) (pat tmpl)+)= | *默认卫生*：模板引入绑定自动改名防捕获；调用点数据不透明；模板自由标识符按定义模块卫生解析（[[../design/adrs.org::#adr-004][ADR-004]]） | 展开期失败归*定义位*；运行期失败归*调用点* | 绝大多数控制流、语法抽象与 DSL（优先选用） |
+| *=defmacro=* | =(defmacro name (params...) body...)= | *显式不卫生出口*（L0 合同）：需避名冲突时显式用 =(gensym)=；参数表统一圆括号与 =&rest= | 展开期与运行期失败均归*调用点* | 需要编译期任意计算或有意注入受控词法绑定的宏 |
 
-** 4.3.1 =defsyntax= 模式匹配与卫生保护（当前基线 + 目标定义处解析）
+** 4.3.1 =defsyntax= 模式匹配与卫生保护
 
 - *字面量词表*：=(defsyntax name (else =>) ...)= 中列出的符号按字面名称精确匹配，其余符号作模式变量。
 - *通配符与省略号*：=_= 忽略匹配内容（根模式首位置消耗宏名）；列表末尾支持 =pat ...= 匹配零或多个元素，模板中以 =var ...= 展开（当前向量模式不支持 =...=）。
-- *防变量捕获（已落地）*：模板内 =let=/=let*=/=loop=/=fn=/=defun=/=def= 引入的局部绑定会自动生成全局唯一卫生名，绝不会意外覆盖调用方恰好同名的变量。
-- *【已采纳目标（ADR-087 决定 4；未落地）— 定义处卫生】*：当前基线中，=defsyntax= 模板里引用的自由标识符仍在调用点解析；按*宏定义所在模块*解析后，宏可以安全调用模块未导出的私有辅助函数。
+- *防变量捕获与定义处卫生*：模板内 =let=/=let*=/=loop=/=fn=/=defun=/=def= 引入的局部绑定会自动生成全局唯一卫生名，绝不会意外覆盖调用方恰好同名的变量；模板中引用的自由标识符按*宏定义所在模块*卫生解析，宏可以安全调用模块未导出的私有辅助函数。
 
 ** 4.3.2 =defmacro=、准引用、=gensym= 与展开观察（当前基线）
 
@@ -221,7 +220,7 @@ Error: invalid form: namespace keyword ::ready outside a module
      (if tmp tmp fallback))))
 
 ;; 2. defmacro：使用 gensym 生成唯一局部名，返回表达式值同时记录一次计算
-(defmacro with-double-check [expr]
+(defmacro with-double-check (expr)
   (let ((v (gensym "val")))
     `(let ((,v ,expr))
        [,v (* ,v 2)])))
@@ -244,7 +243,7 @@ Error: invalid form: namespace keyword ::ready outside a module
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
 ;; 【稳定负例】宏存储在函数槽但绝不是运行时函数：#' 取宏名 / call 宏被类型化拒绝
-(defmacro twice [x] (list '* x 2))
+(defmacro twice (x) (list '* x 2))
 (call #'twice 3)
 #+END_SRC
 
@@ -254,10 +253,10 @@ Error: not a function: #<macro twice>
 #+END_EXAMPLE
 
 #+BEGIN_QUOTE
-*边界提示*：=macrolet=（局部词法宏）不在 ADR-087 的 18 核心特殊形式名单内，留作后续扩展点；=(eval form)= 在全局根环境求值，看不见调用处的局部词法变量。
+*边界提示*：=macrolet=（局部词法宏）不在 ADR-002 的 18 核心特殊形式名单内，留作后续扩展点；=(eval form)= 在全局根环境求值，看不见调用处的局部词法变量。
 #+END_QUOTE
 
 * 导航与权威参考
 
 - 上一章：[[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]]
-- 权威设计规范：[[file:../design/spec/06-macros.org][spec/06-macros]] · [[file:../design/spec/10-modules.org][spec/10-modules]] · [[file:../design/packages.org][packages.org]] · [[file:../design/drafts/adr-083-module-contract.org][ADR-083]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
+- 权威设计规范：[[file:../design/spec/06-macros.org][spec/06-macros]] · [[file:../design/spec/10-modules.org][spec/10-modules]] · [[file:../design/packages.org][packages.org]] · [[file:../design/drafts/adr-083-module-contract.org][ADR-013]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-002]]

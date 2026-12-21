@@ -213,8 +213,10 @@ fn walk_fn_args(
     let mut walked = Vec::with_capacity(args.len());
     for arg in args.iter() {
         match arg {
-            Value::List(sec_lp) if sec_lp.tail.is_none() && sec_lp.items.front().is_some_and(is_key_marker) => {
-                    let section = &sec_lp.items;
+            Value::List(sec_lp)
+                if sec_lp.tail.is_none() && sec_lp.items.front().is_some_and(is_key_marker) =>
+            {
+                let section = &sec_lp.items;
                 let mut walked_section = Vec::with_capacity(section.len());
                 for (index, entry) in section.iter().enumerate() {
                     if index == 0 {
@@ -297,7 +299,7 @@ pub fn extract_predicates(slots: &Value) -> Vec<Value> {
     for slot in slot_list {
         let items = match &slot {
             Value::List(lp) => lp.items.iter().cloned().collect::<Vec<_>>(),
-        Value::Vector(l) => l.iter().cloned().collect::<Vec<_>>(),
+            Value::Vector(l) => l.iter().cloned().collect::<Vec<_>>(),
             _ => continue,
         };
         // The same option scan `parse_slot_definitions` runs: `:type`
@@ -367,8 +369,10 @@ fn collect_fn_args(item: &Value, out: &mut Vec<Value>) {
     let args = &args_lp.items;
     for arg in args.iter() {
         match arg {
-            Value::List(sec_lp) if sec_lp.tail.is_none() && sec_lp.items.front().is_some_and(is_key_marker) => {
-                    let section = &sec_lp.items;
+            Value::List(sec_lp)
+                if sec_lp.tail.is_none() && sec_lp.items.front().is_some_and(is_key_marker) =>
+            {
+                let section = &sec_lp.items;
                 for entry in section.iter().skip(1) {
                     if let Value::List(dbl_lp) = entry
                         && dbl_lp.items.len() == 2

@@ -167,12 +167,12 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
             expect(args, 2)?;
             let js = engines_for_call.engine(integer(&args[0])?)?;
             let function = handle(&args[1])?;
-            let call_args = match args.get(2) {
-                Some(Value::List(items, _)) | Some(Value::Vector(items)) => items
+            let call_args = match args.get(2).and_then(Value::seq_items) {
+                Some(items) => items
                     .iter()
                     .map(|item| js_arg(&js, item))
                     .collect::<Result<Vec<_>, _>>()?,
-                _ => Vec::new(),
+                None => Vec::new(),
             };
             let outcome = js.call(function, &call_args).map_err(js_error)?;
             outcome_value(&outcome)
@@ -187,12 +187,12 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
             let js = engines_for_call_this.engine(integer(&args[0])?)?;
             let receiver = handle(&args[1])?;
             let function = handle(&args[2])?;
-            let call_args = match args.get(3) {
-                Some(Value::List(items, _)) | Some(Value::Vector(items)) => items
+            let call_args = match args.get(3).and_then(Value::seq_items) {
+                Some(items) => items
                     .iter()
                     .map(|item| js_arg(&js, item))
                     .collect::<Result<Vec<_>, _>>()?,
-                _ => Vec::new(),
+                None => Vec::new(),
             };
             let outcome = js
                 .call_with_this(receiver, function, &call_args)
@@ -242,7 +242,7 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
             expect(args, 1)?;
             let (js, handle) = handle_target(&engines_for_handle_type, &args[0])?;
             let kind = js.handle_type(handle).map_err(js_error)?;
-            Ok(Value::Keyword(kind.keyword().to_string()))
+            Ok(Value::Keyword(kind.keyword().into()))
         }),
     );
 
@@ -285,11 +285,12 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
             expect(args, 1)?;
             let (js, handle) = handle_target(&engines_for_handle_call, &args[0])?;
             let call_args = match args.get(1) {
-                Some(Value::List(items, _)) | Some(Value::Vector(items)) => items
+                Some(value) => value
+                    .seq_items()
+                    .ok_or_else(|| EvalError::type_error("vector", value.value_type()))?
                     .iter()
                     .map(|item| js_arg(&js, item))
                     .collect::<Result<Vec<_>, _>>()?,
-                Some(other) => return Err(EvalError::type_error("vector", other.value_type())),
                 None => Vec::new(),
             };
             let outcome = js.call_handle(handle, &call_args).map_err(js_error)?;
@@ -320,7 +321,9 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
             let (js, handle) = handle_target(&engines_for_handle_keys, &args[0])?;
             let keys = js.handle_keys(handle).map_err(js_error)?;
             Ok(Value::Vector(std::sync::Arc::new(
-                keys.into_iter().map(Value::String).collect(),
+                keys.into_iter()
+                    .map(|key| Value::String(key.into()))
+                    .collect(),
             )))
         }),
     );
@@ -333,7 +336,9 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
             require_js_capability(&ctx_for_handle_json)?;
             expect(args, 1)?;
             let (js, handle) = handle_target(&engines_for_handle_json, &args[0])?;
-            Ok(Value::String(js.handle_json(handle).map_err(js_error)?))
+            Ok(Value::String(
+                js.handle_json(handle).map_err(js_error)?.into(),
+            ))
         }),
     );
 
@@ -386,7 +391,7 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
                     Value::Integer(inner) => Ok(JsArg::Int(inner)),
                     Value::Float(inner) => Ok(JsArg::Float(inner)),
                     Value::Boolean(inner) => Ok(JsArg::Bool(inner)),
-                    Value::String(inner) => Ok(JsArg::String(inner)),
+                    Value::String(inner) => Ok(JsArg::String(inner.as_str().to_owned())),
                     Value::Nil => Ok(JsArg::Undefined),
                     other => Err(BoundaryError::new(format!(
                         "callback returned {}, which has no JS form",
@@ -743,7 +748,7 @@ fn integer(value: &Value) -> Result<i64, EvalError> {
 
 fn text(value: &Value) -> Result<String, EvalError> {
     match value {
-        Value::String(inner) => Ok(inner.clone()),
+        Value::String(inner) => Ok(inner.as_str().to_owned()),
         other => Err(EvalError::type_error("string", other.value_type())),
     }
 }
@@ -784,7 +789,7 @@ fn handle_target(engines: &Engines, value: &Value) -> Result<(Rc<Engine>, Handle
 /// array index is the own property JS spells in decimal).
 fn member_key(value: &Value) -> Result<String, EvalError> {
     match value {
-        Value::String(inner) => Ok(inner.clone()),
+        Value::String(inner) => Ok(inner.as_str().to_owned()),
         Value::Integer(index) => Ok(index.to_string()),
         other => Err(EvalError::type_error(
             "string or integer",
@@ -803,9 +808,9 @@ fn outcome_value(outcome: &JsOutcome) -> Result<Value, EvalError> {
         JsOutcome::Bool(inner) => Value::Boolean(*inner),
         JsOutcome::Integer(inner) | JsOutcome::BigInt(inner) => Value::Integer(*inner),
         JsOutcome::Float(inner) => Value::Float(*inner),
-        JsOutcome::String(inner) => Value::String(inner.clone()),
+        JsOutcome::String(inner) => Value::String(inner.as_str().into()),
         JsOutcome::Handle(handle) => {
-            Value::String(format!("#js{}:{}", handle.engine(), handle.slot()))
+            Value::String(format!("#js{}:{}", handle.engine(), handle.slot()).into())
         }
     })
 }
@@ -853,12 +858,14 @@ fn js_arg_at(engine: &Engine, value: &Value, depth: usize) -> Result<JsArg, Eval
                     engine.id()
                 )));
             }
-            None => JsArg::String(inner.clone()),
+            None => JsArg::String(inner.as_str().to_owned()),
         },
         // Only a *proper* list has an array form; a dotted list's
         // tail is a value the JS array cannot carry.
-        Value::List(items, None) => JsArg::List(js_elements(engine, items.iter(), depth)?),
-        Value::List(_, Some(_)) => {
+        Value::List(pair) if pair.tail.is_none() => {
+            JsArg::List(js_elements(engine, pair.items.iter(), depth)?)
+        }
+        Value::List(_) => {
             return Err(EvalError::invalid_form(
                 "an improper list has no JS argument form",
             ));
@@ -867,11 +874,12 @@ fn js_arg_at(engine: &Engine, value: &Value, depth: usize) -> Result<JsArg, Eval
         Value::Map(entries) => {
             let mut seen = std::collections::HashSet::with_capacity(entries.len());
             let mut members: Vec<(String, JsArg)> = Vec::with_capacity(entries.len());
-            for (key, item) in entries {
+            for (key, item) in entries.iter() {
                 // A JS object key is always a string; a Zio map key is
                 // a name, so only the two name forms have a key form.
                 let key = match key {
-                    Value::String(name) | Value::Keyword(name) => name.clone(),
+                    Value::String(name) => name.as_str().to_owned(),
+                    Value::Keyword(name) => name.as_str().to_owned(),
                     other => {
                         return Err(EvalError::invalid_form(format!(
                             "a JS object key must be a string or a keyword, got {}",
@@ -922,9 +930,11 @@ fn zio_value(arg: &JsArg) -> Value {
         JsArg::Int(inner) => Value::Integer(*inner),
         JsArg::Float(inner) => Value::Float(*inner),
         JsArg::Bool(inner) => Value::Boolean(*inner),
-        JsArg::String(inner) => Value::String(inner.clone()),
+        JsArg::String(inner) => Value::String(inner.as_str().into()),
         JsArg::Undefined => Value::Nil,
-        JsArg::Handle(handle) => Value::String(format!("#js{}:{}", handle.engine, handle.slot)),
+        JsArg::Handle(handle) => {
+            Value::String(format!("#js{}:{}", handle.engine, handle.slot).into())
+        }
         JsArg::Null => Value::Nil,
         JsArg::List(items) => {
             Value::Vector(std::sync::Arc::new(items.iter().map(zio_value).collect()))
@@ -932,9 +942,9 @@ fn zio_value(arg: &JsArg) -> Value {
         JsArg::Object(entries) => {
             let mut map = zio_core::im::HashMap::new();
             for (key, item) in entries {
-                map.insert(Value::String(key.clone()), zio_value(item));
+                map.insert(Value::String(key.as_str().into()), zio_value(item));
             }
-            Value::Map(map)
+            Value::Map(Arc::new(map))
         }
     }
 }
@@ -1008,9 +1018,9 @@ fn default_block_expansion(
     // ever compiles as a call.
     let quoted_params = Value::list(vec![Value::Symbol("quote".into()), args[1].clone()]);
     let mut expansion = Vec::new();
-    expansion.push(Value::DsRef(lane_key.to_string()));
+    expansion.push(Value::DsRef(lane_key.into()));
     expansion.push(quoted_params);
-    expansion.push(Value::String(body.clone()));
+    expansion.push(args[2].clone());
     if let Some(span_map) = provenance_body_arg(&args[3]) {
         expansion.push(span_map);
     }
@@ -1037,8 +1047,8 @@ fn provenance_body_span(value: &Value, ctx: &EvalContext) -> Result<Option<Span>
     // error.
     let body = match map.get(&Value::Keyword("body".into())) {
         Some(Value::Map(body)) => body
-            .clone()
-            .into_iter()
+            .iter()
+            .map(|(key, item)| (key.clone(), item.clone()))
             .collect::<std::collections::HashMap<_, _>>(),
         _ => return Ok(None),
     };
@@ -1088,7 +1098,7 @@ fn provenance_body_arg(value: &Value) -> Option<Value> {
         Value::Keyword("end".into()),
         body.get(&Value::Keyword("end".into()))?.clone(),
     );
-    Some(Value::Map(map.into()))
+    Some(Value::Map(Arc::new(map.into())))
 }
 
 /// The `:body` half of the `%raw-block` provenance map, when it is a
@@ -1096,7 +1106,11 @@ fn provenance_body_arg(value: &Value) -> Option<Value> {
 fn provenance_body(value: &Value) -> Option<std::collections::HashMap<Value, Value>> {
     match value {
         Value::Map(map) => match map.get(&Value::Keyword("body".into()))? {
-            Value::Map(body) => Some(body.clone().into_iter().collect()),
+            Value::Map(body) => Some(
+                body.iter()
+                    .map(|(key, item)| (key.clone(), item.clone()))
+                    .collect(),
+            ),
             _ => None,
         },
         _ => None,
@@ -1110,14 +1124,15 @@ fn block_params(value: &Value) -> Result<Vec<String>, EvalError> {
     // through to `js/block-compile` verbatim.
     let items = match value {
         Value::Nil => return Ok(Vec::new()),
-        Value::List(items, _) | Value::Vector(items) => items,
+        Value::List(pair) => &pair.items,
+        Value::Vector(items) => items,
         other => return Err(EvalError::type_error("parameter list", other.value_type())),
     };
     items
         .iter()
         .map(|item| match item {
-            Value::String(inner) => Ok(inner.clone()),
-            Value::Symbol(inner) | Value::Keyword(inner) => Ok(inner.clone()),
+            Value::String(inner) => Ok(inner.as_str().to_owned()),
+            Value::Symbol(inner) | Value::Keyword(inner) => Ok(inner.as_str().to_owned()),
             other => Err(EvalError::type_error("parameter name", other.value_type())),
         })
         .collect()

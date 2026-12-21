@@ -90,7 +90,9 @@ pub fn do_set_documentation(
 /// returns: `nil` when missing or stripped (empty), string otherwise.
 fn doc_to_value(doc: Option<Doc>) -> Value {
     match doc {
-        Some(doc) if !doc.as_str().trim().is_empty() => Value::String((doc.text.to_string()).into()),
+        Some(doc) if !doc.as_str().trim().is_empty() => {
+            Value::String((doc.text.to_string()).into())
+        }
         _ => Value::Nil,
     }
 }

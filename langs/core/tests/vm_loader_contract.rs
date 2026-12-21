@@ -73,7 +73,7 @@ fn repl_shaped_form_stream_shares_one_context() {
 #[test]
 fn macros_defined_in_an_earlier_unit_expand_in_a_later_one() {
     let (ctx, _io) = context();
-    run_unit(&ctx, "m", "(defmacro twice [form] (list 'list form form))").unwrap();
+    run_unit(&ctx, "m", "(defmacro twice (form) (list 'list form form))").unwrap();
     let v = run_unit(&ctx, "u", "(twice (+ 1 2))").unwrap();
     assert_eq!(
         v,
@@ -288,7 +288,7 @@ fn user_macros_stay_visible_to_the_compiler_across_shadowing() {
         &ctx,
         "macro-under-shadow",
         "(defun count (x) :user-count)\n\
-         (defmacro twice [x] (list 'do x x))\n\
+         (defmacro twice (x) (list 'do x x))\n\
          (def n 0)\n\
          (twice (set! n (+ n 1)))\n\
          [n (count nil)]",

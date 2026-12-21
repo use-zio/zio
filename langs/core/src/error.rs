@@ -25,6 +25,10 @@ pub enum ReaderError {
     /// Typed, not a symbol fallback: the token was written as a number.
     #[error("malformed number literal: {0}")]
     MalformedNumber(String),
+    /// R-NOTA-09: a keyword must carry a non-empty name — the bare `:`
+    /// is a typed refusal, never an empty-name keyword.
+    #[error("keyword must have a non-empty name: {0}")]
+    EmptyKeyword(String),
     /// ADR-037: a `#|` block comment that never reaches its `|#`. The
     /// reader refuses instead of silently eating the rest of the source.
     #[error("unterminated block comment")]
@@ -92,8 +96,12 @@ impl ReaderError {
     }
 
     pub fn into_eval(self, name: &str) -> EvalError {
+        // The location rides the EvalError's span, which its Display
+        // prints once; the message carries the bare cause, so a located
+        // reader error never reads `… at line 1, col 8 at line 1, col 8`.
         let span = self.span();
-        EvalError::custom(format!("parse error in {name}: {self}")).with_opt_span(span)
+        EvalError::custom(format!("parse error in {name}: {}", self.root_cause()))
+            .with_opt_span(span)
     }
 }
 
@@ -1878,9 +1886,9 @@ impl EvalError {
             Self::SymbolNotFound(_, _)
             | Self::UndefinedFunction(_, _)
             | Self::GenericFunctionNotFound(_, _) => "ZIO-E001",
-            Self::FunctionHint(_, _)
-            | Self::HeadValueHint(_, _)
-            | Self::SpecialFormHint(_, _) => "ZIO-E002",
+            Self::FunctionHint(_, _) | Self::HeadValueHint(_, _) | Self::SpecialFormHint(_, _) => {
+                "ZIO-E002"
+            }
             Self::UninitializedBinding { .. } => "ZIO-E003",
             Self::InvalidForm(_, _) => "ZIO-E004",
             Self::MacroError(_, _) => "ZIO-E005",
@@ -1923,9 +1931,9 @@ impl EvalError {
             Self::SymbolNotFound(_, _)
             | Self::UndefinedFunction(_, _)
             | Self::GenericFunctionNotFound(_, _) => "symbol-not-found",
-            Self::FunctionHint(_, _)
-            | Self::HeadValueHint(_, _)
-            | Self::SpecialFormHint(_, _) => "lisp2-namespace-hint",
+            Self::FunctionHint(_, _) | Self::HeadValueHint(_, _) | Self::SpecialFormHint(_, _) => {
+                "lisp2-namespace-hint"
+            }
             Self::UninitializedBinding { .. } => "uninitialized-binding",
             Self::InvalidForm(_, _) => "invalid-form",
             Self::MacroError(_, _) => "macro-error",
@@ -1943,8 +1951,9 @@ impl EvalError {
             Self::UnhandledEffect(_, _) => "unhandled-effect",
             Self::EffectCannotResume { .. } => "effect-cannot-resume",
             Self::ContinuationBarrier { .. } => "continuation-barrier",
-            Self::EffectContinuationWrongRun { .. }
-            | Self::EffectContinuationWrongFiber { .. } => "effect-continuation-mismatch",
+            Self::EffectContinuationWrongRun { .. } | Self::EffectContinuationWrongFiber { .. } => {
+                "effect-continuation-mismatch"
+            }
             Self::CleanupSuspensionRefused { .. } => "cleanup-suspension-refused",
             Self::ReleasedResourceReentered { .. } => "released-resource-reentered",
             Self::InvalidExtentOptionCombination { .. } => "invalid-extent-option",

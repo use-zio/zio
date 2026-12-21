@@ -733,7 +733,7 @@ impl Session {
             Ok(value) => value,
             Err(e) => return self.err_result(run_id, e),
         };
-        let (mut ctx, probe) = match self.run_context() {
+        let (ctx, probe) = match self.run_context() {
             Ok(run) => run,
             Err(e) => return self.err_result(run_id, e),
         };

@@ -1039,14 +1039,24 @@ fn queue_keeps_the_open_lane_and_the_fs_lane_apart() {
             },
         )
         .expect("submit exists");
-    queue.wait(1, Duration::from_secs(5));
+    // Wait until both independent lanes have delivered their completion: a
+    // single `wait` returns as soon as either lane finishes, so under load
+    // the second lane may still be in flight.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut opens = Vec::new();
+    let mut ops = Vec::new();
+    while (opens.is_empty() || ops.is_empty()) && std::time::Instant::now() < deadline {
+        opens.extend(queue.poll(1));
+        ops.extend(queue.poll_ops(1));
+        if opens.is_empty() || ops.is_empty() {
+            queue.wait(1, Duration::from_millis(50));
+        }
+    }
 
     // The open lane yields ONLY the open; the FS lane yields ONLY the FS
     // op. A mixed poll would deliver an op under the wrong identity.
-    let opens = queue.poll(1);
     assert_eq!(opens.len(), 1);
     assert_eq!(opens[0].0, 1);
-    let ops = queue.poll_ops(1);
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0].0, 2);
     assert!(queue.poll(1).is_empty(), "a completion is consumed once");

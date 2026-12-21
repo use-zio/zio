@@ -214,7 +214,11 @@ fn the_help_table_gap_list_is_empty() {
         "help-table gaps reopened: {:?}",
         HELP_TABLE_WHITELIST
     );
-    assert_eq!(DISPATCH_ARMS.len(), 18, "special_form_handler locked at 18 reserved heads (ADR-002 D5)");
+    assert_eq!(
+        DISPATCH_ARMS.len(),
+        18,
+        "special_form_handler locked at 18 reserved heads (ADR-002 D5)"
+    );
     for name in ADOPTED_RESERVED {
         assert!(
             SPECIAL_FORMS.iter().any(|info| info.name == *name),
@@ -400,7 +404,11 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
 #[test]
 fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     let names = registry_arm_names();
-    assert_eq!(names.len(), 18, "ADR-002 D5 leaves 18 core special form arms");
+    assert_eq!(
+        names.len(),
+        18,
+        "ADR-002 D5 leaves 18 core special form arms"
+    );
     for retired in ["error!", "signal-condition!", "defpackage", "reexport"] {
         assert!(
             !names.contains(&retired),
@@ -408,9 +416,15 @@ fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
         );
     }
     let ast_err = bootstrap_eval("reexport.zio", "(reexport [a/b])").unwrap_err();
-    assert!(ast_err.contains("module header"), "AST reexport refusal: {ast_err}");
+    assert!(
+        ast_err.contains("module header"),
+        "AST reexport refusal: {ast_err}"
+    );
     let vm_err = vm_eval("reexport.zio", "(reexport [a/b])").unwrap_err();
-    assert!(vm_err.contains("module header"), "VM reexport refusal: {vm_err}");
+    assert!(
+        vm_err.contains("module header"),
+        "VM reexport refusal: {vm_err}"
+    );
 
     let prog = "(with-handlers ((boom (fn (c) (invoke-restart 'ok 99))))
                   (restart-case (error 'boom 99) (ok [v] v)))";

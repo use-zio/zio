@@ -7,7 +7,7 @@
 本章规定 zio 与宿主语言世界的三个接缝：=rs/=（编译进引擎的 Rust
 包）、=py/=（授权的 Python sidecar）、=js/=（两个家族的 JS 面）；以
 及 zio 被嵌入的入口。总体设计见 [[../ffi.org]] 与
-[[../adrs.org][ADR-046]]（能力与根）；本章冻结*已实现且实测/源码可
+[[../adrs.org][ADR-022]]（能力与根）；本章冻结*已实现且实测/源码可
 核*的部分。前缀名的安装由启动器/宿主决定（AGENTS.md：候选代码、
 库、宏不得自行扩大文件根、可执行文件、环境变量或其他 grants）。
 
@@ -28,7 +28,7 @@
 - 实现锚点：contribs/native/host/src/lib.rs:277-299（install_rs_aliases）、:250-268（install）
 - 合同测试：contribs/native/host/tests/ffi_contract.rs::rs_aliases_rebind_the_same_native_as_host_names（15 对别名 Arc 同一性）、::rs_alias_adds_no_capability（别名不新增能力，根外拒绝同形）
 - 验证用例：同上合同测试（宿主面 fixture，无需 conformance 用例）
-- 相关决定：[[../ffi.org]]（rs/ 节）；[[../adrs.org][ADR-046]]
+- 相关决定：[[../ffi.org]]（rs/ 节）；[[../adrs.org][ADR-022]]
 
 *** R-FFI-02 host/ —— 授权原语与 policy
 
@@ -46,14 +46,14 @@
 - 实现锚点：contribs/native/host/src/lib.rs:250-268（install 各 arm 注释）、:26-47（HostPolicy 字段）、:131-140（symlink 保留授权拼写）
 - 合同测试：contribs/native/host/tests/ffi_contract.rs::experiment_refuses_without_grant_and_execution_always_installs（缺授权 fail-closed 拒绝 + execution 无条件装）；experiment 面运行行为另见 experiment_native_contract.rs
 - 验证用例：同上合同测试（宿主面 fixture）
-- 相关决定：[[../adrs.org][ADR-048]]（决定 5，experiment 面）
+- 相关决定：[[../adrs.org][ADR-024]]（决定 5，experiment 面）
 
 *** R-FFI-03 py/ —— launcher 授权的 sidecar
 
 - 级别：必须（native 宿主面）
 - 正文：=py/start=／=py/eval=／=py/call=／=py/close= 由 launcher 决
   定解释器与桥脚本（双授权缺一不可，半授权先于任何应用代码拒绝）。
-  传输是 NDJSON 帧协议（=python -I -u= 起桥，进程组隔离、rlimits、
+  传输是 NDJSON 帧协议（=python -I -S -u= 起桥并由启动器指定 import roots，进程组隔离、rlimits、
   双向超时、stderr 封顶）；值走*严格 JSON profile*：i64 内整数精
   确、非有限数拒绝、不可序列化类型化拒绝，永不 stringify 硬转；
   会话单例同线程（ADR-014）、=py/close= 幂等。
@@ -61,7 +61,7 @@
 - 实现锚点：contribs/native/py/（zio-py crate，NDJSON 桥）；docs/design/ffi.org（py/ 节）
 - 合同测试：contribs/native/py/tests/py_probe.rs（NDJSON 桥六测）；contribs/native/host/tests/sidecar_probe.rs（sidecar spawn 帧协议端到端；本机门口径跳过 py_sidecar_…，全量门跑）
 - 验证用例：同上合同测试（需真实 python3 的用例按门口径排除/全量跑）
-- 相关决定：[[../adrs.org][ADR-014]]（句柄本线程）；[[../ffi.org]]
+- 相关决定：[[../adrs.org::#adr-010][ADR-010]]（句柄本线程）；[[../ffi.org]]
 
 *** R-FFI-04 js/ —— 两个家族
 
@@ -109,7 +109,7 @@
 *** R-FFI-06 跨界值语义与能力拒绝
 
 - 级别：必须（拒绝形态）/ 必须·落地中（外语复合值显式转换，
-  [[../adrs.org][ADR-087]] 决定 6）/ 未定义（完整映射，挂账）
+  [[../adrs.org][ADR-002]] 决定 6）/ 未定义（完整映射，挂账）
 - 正文：*现状*：host/native 内建消费的 Value 集合 =String=、
   =Integer=、=Map=（键 keyword 或 string）、=Buffer=/bytes 变体、
   原语直映射；type 不符报类型化错误（=type error: expected string=
@@ -120,7 +120,7 @@
   is outside every granted root=。*完整值/错误双向映射细则*
   （WP-09）与统一嵌入合同（ZIO-030）是挂账，Function/Future/Channel
   等宿主不透明类型的跨界语义未定。
-- *外语复合值（ADR-087 决定 6）*：外语模块边界的规范是*标量自动转换、
+- *外语复合值（ADR-002 决定 6）*：外语模块边界的规范是*标量自动转换、
   复合值为不透明句柄*；复合值的自动深转与复制归各宿主 profile 的局部
   条款，不是跨宿主规范。身份与复制由显式转换划定——句柄交接保持引用
   身份，显式转换才产出对侧值。ADR 点名的转换入口 =js->zio= / =zio->js=；
@@ -136,25 +136,25 @@
   （Zio 面即该形状的字符串，见 R-FFI-04；每次交接新铸槽位，两个句柄不
   因指向同一对象而相等）；同引擎句柄回传解析为原对象（身份保持），
   他引擎句柄按名拒绝。
-- 适用：全部 FFI 面（拒绝形态）；外语模块边界（ADR-087 决定 6）；
+- 适用：全部 FFI 面（拒绝形态）；外语模块边界（ADR-002 决定 6）；
   native QuickJS 宿主 profile（局部值边界，见 [[14-profiles.org][R-PROF-04]]）
 - 实现锚点：langs/core/src/error.rs（CapabilityDenied Display）；contribs/native/host/src/storage.rs:619（capability-denied: environment 文案）；contribs/native/host/src/values.rs:8-36（arity/string/integer/get 助手）；langs/wasi/src/main.rs:47-53（check 拒绝文案）；contribs/native/js/src/interop.rs:796-898（js_arg/js_arg_at：同引擎句柄保身份、键归一冲突、深度拒绝）；contribs/native/js/src/lib.rs:119（该 profile 的嵌套上限常量）、:327-337（每次交接新铸槽位）、:414-475（复合值发句柄）
 - 合同测试：contribs/native/host/tests/ffi_contract.rs::cross_boundary_refusals_keep_the_frozen_shapes（环境白名单外 capability-denied: environment {name}、白名单内可读、type 不符类型化拒绝）；根外读拒绝同形态见 ::rs_alias_adds_no_capability；contribs/native/js/tests/collection_interop_contract.rs（标量形态、list/vector→数组、map→对象、逐层同规则、键归一冲突、危险键为数据、深度拒绝；=js/set= 共用同一映射）
 - 验证用例：同上合同测试
-- 相关决定：[[../ffi.org]]（WP-09 挂账）；[[../adrs.org][ADR-087]]（决定 6）
+- 相关决定：[[../ffi.org]]（WP-09 挂账）；[[../adrs.org][ADR-002]]（决定 6）
 
 *** R-FFI-07 续体跨宿主 barrier（已裁决·落地中）
 
-- 级别：必须（ADR-065 语义 + ADR-079 条文 9 实现合同已冻结；落地随批次二）
+- 级别：必须（ADR-019 语义 + ADR-019 条文 9 实现合同已冻结；落地随批次二）
 - 正文：所有跨宿主调用边界（宿主调用 Zio、Zio 经 native 面调用宿主
-  回调）统一 continuation barrier 包装域（[[../adrs.org][ADR-065]]
-  语义、[[../adrs.org][ADR-079]] 条文 9 收口）。barrier 域 = 宿主
+  回调）统一 continuation barrier 包装域（[[../adrs.org][ADR-019]]
+  语义、[[../adrs.org][ADR-019]] 条文 9 收口）。barrier 域 = 宿主
   调用入口到返回的动态范围；域内捕获的续体在捕获点打 =boundary=
   标记。*被拒绝的唯一动作 = 用 barrier 域内捕获的续体在该域已退出后
   调用*——域内捕获合法、域内同步续体转移（=call_value= 通道）合法、
   回调的正常返回与错误传播不变。invoke 点清单覆盖全部调用与恢复通道：
   =exec_call= 编译调用面、=call_value= native/HOF 回调面、=call=/=apply=
-  路由，以及 [[../adrs.org::#adr-088][ADR-088]] 引入的局部 =resume= / =#'resume= /
+  路由，以及 [[../adrs.org::#adr-007][ADR-007]] 引入的局部 =resume= / =#'resume= /
   =resume-with= / =throw-to= / 触发挂起清理的 =discard=；
   新增可调用或恢复通道必须进清单。越界调用统一类型化拒绝
   ={:type :continuation-barrier :boundary <入口>}=（完整五项入口词表：
@@ -167,23 +167,23 @@
   跨 run 归属检查（run_token）独立于例外位有效；会话例外位
   =ContinuationEscape=（[[14-profiles.org][R-PROF-01]] 能力位集，
   已裁决未落地）只解除 invoke 点拒绝、不解除归属检查——唯一合法的
-  跨激活续行 = 例外 + [[../adrs.org][ADR-032]] resume 协议。新增宿主
+  跨激活续行 = 例外 + [[../adrs.org][ADR-019]] resume 协议。新增宿主
   回调入口必须四面齐备（捕获标记／invoke 拒绝／错误形状合同／表示
   边界）方可注册。
 - 适用：全部 FFI 面（rs/js/py/wasm 各一合同）
 - 实现锚点：langs/core/src/barrier.rs（域机制 + 入口词表 + 例外位发布）；langs/core/src/vm/engine.rs（捕获标记 :1456、invoke 点拒绝 :121/:1360/:53、NativeFunction 域开启 :1170）；langs/core/src/eval.rs（AST 面 native 调用域）；langs/core/src/error.rs（ContinuationBarrier 变体）；langs/core/src/harness.rs（Capability::ContinuationEscape = 5 + 会话发布守卫）；langs/core/src/wasm.rs（:wasm-export 导出面 + 宿主注册回调面）；contribs/native/js/src/interop.rs（register_callback 回调域 + 五标量值边界）；contribs/native/py/src/lib.rs（sidecar 往返域）
 - 合同测试：langs/core/tests/continuation_barrier_contract.rs（14 测）、langs/core/tests/wasm_barrier_contract.rs（4 测 + 1 条 wasm32 门控）、contribs/native/js/tests/barrier_contract.rs（3 测）、contribs/native/py/tests/barrier_contract.rs（2 测）、langs/core/tests/multiple_values_contract.rs（拒绝不留多值寄存器脏状态）、langs/core/tests/harness_contract.rs（例外位是会话位）
-- 落地取舍（2026-11-29 实施记录）：*只标记用户 =call-cc= 捕获*——ADR-043 的 pending/delimited-slice/exit 捕获与 pause 快照**不**标记（它们经 DeliverPending/resume 协议投递，不在 9.2 invoke 点清单内，标记会打断 effect resume 与 pause/resume 路径）；域开启按 NativeFunction 回调面计（含 Zio 自带内建 HOF），收窄为「仅嵌入方注册的 native」需给 NativeFn 加 host 标记位（动公开 API，留作开放问题）；wasm 导出面的「越界调用 → 拒绝」一条以 =#[cfg(target_arch = "wasm32")]= 门控（宿主目标上 wasm 面错误会 panic），宿主可跑的等价由宿主注册回调面承担
+- 落地取舍（2026-11-29 实施记录）：*只标记用户 =call-cc= 捕获*——ADR-007 的 pending/delimited-slice/exit 捕获与 pause 快照**不**标记（它们经 DeliverPending/resume 协议投递，不在 9.2 invoke 点清单内，标记会打断 effect resume 与 pause/resume 路径）；域开启按 NativeFunction 回调面计（含 Zio 自带内建 HOF），收窄为「仅嵌入方注册的 native」需给 NativeFn 加 host 标记位（动公开 API，留作开放问题）；wasm 导出面的「越界调用 → 拒绝」一条以 =#[cfg(target_arch = "wasm32")]= 门控（宿主目标上 wasm 面错误会 panic），宿主可跑的等价由宿主注册回调面承担
 - 验证用例：同上合同测试
-- 相关决定：[[../adrs.org][ADR-065]]（OPEN-5）、[[../adrs.org][ADR-079]]（条文 9 收口）、[[../adrs.org][ADR-082]]（=:c-callback=）、[[../adrs.org::#adr-088][ADR-088]]（Gate 1–4）、[[../adrs.org::#adr-090][ADR-090]]
+- 相关决定：[[../adrs.org][ADR-019]]（OPEN-5）、[[../adrs.org][ADR-019]]（条文 9 收口）、[[../adrs.org][ADR-020]]（=:c-callback=）、[[../adrs.org::#adr-007][ADR-007]]（Gate 1–4）、[[../adrs.org::#adr-006][ADR-006]]
 
 *** R-FFI-08 C 面 Tier1（已裁决·落地中）
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-082]]，Wave C 第三项）
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-020]]，Wave C 第三项）
 - 正文：CFFI 的第一层定版——*方向*是 Zio **调用 C 库**（宿主方向）；
   不提供 Zio 导出为 C 库的嵌入面（需稳定 ABI 与版本化引擎包，其
   正确性依赖尚未裁决的表示层与栈合同，触发条件另议）。*形态*沿
-  [[../adrs.org][ADR-057]] 决定 2「先交付有显式合同的包装包」——不
+  [[../adrs.org][ADR-020]] 决定 2「先交付有显式合同的包装包」——不
   引入裸 FFI 声明语法；C 面同样走构建期解析并生成桥，声明即合同。
   *值映射（Tier1 允许集）*：仅**显式声明**的整浮标量、NUL 结尾字符
   串、字节缓冲、不透明指针句柄；不按 C 名称自动映射。struct/union/
@@ -200,14 +200,14 @@
 - 实现锚点：待落地（构建期桥生成器 + C 值映射 + 能力门控绑定）
 - 合同测试：待补（新建 cffi_contract.rs 八条：桥生成 / 值映射往返 / 未声明类型拒绝 / 释放语义 / 授权 fail-closed / 句柄不可入镜像 / 回调入屏障清单 / 正常回调不误伤）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-082]]（CFFI Tier1）；[[../adrs.org][ADR-057]]（包装包优先）；[[../adrs.org][ADR-079]]（条文 9.2 invoke 清单完备性义务）；[[../adrs.org][ADR-032]]（镜像边界）
+- 相关决定：[[../adrs.org][ADR-020]]（CFFI Tier1）；[[../adrs.org][ADR-020]]（包装包优先）；[[../adrs.org][ADR-019]]（条文 9.2 invoke 清单完备性义务）；[[../adrs.org][ADR-019]]（镜像边界）
 
-*** R-FFI-09 能力授予与名字绑定的分离（已裁决·落地中）
+*** R-FFI-09 能力授予与名字绑定的分离
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-084]]，Wave D 第三项）
-- 正文：=Capability= 位集合是**唯一**的会话能力授予机制（会话构造
+- 级别：必须（[[../adrs.org::#adr-009][ADR-009]]）
+- 正文：=Capability= 位集合（共 8 位，见 [[14-profiles.org][R-PROF-01]]）是**唯一**的会话能力授予机制（会话构造
   时授予，harness 自身永不授予）；脚本级 =--grant= 的 =argv=/=exit=
-  并入同一位集合，取消并行旗标机制。*能力门控的名字始终绑定*：会话
+  已并入同一位集合，取消并行旗标机制。*能力门控的名字始终绑定*：会话
   未授予该能力时，调用该绑定得到类型化 =capability-denied=，**绝不
   表现为 symbol-not-found**——名字在语言面存在，缺的是授权。两种
   fail-closed 口径统一到「绑定在、调用拒绝」。*启动器侧错误仍由启动
@@ -222,11 +222,11 @@
 - 实现锚点：langs/core/src/harness.rs（Capability 枚举与 CapabilitySet）；langs/cli/src/main.rs（--grant 解析与绑定安装）；contribs/native/host（脚本面词汇表）
 - 合同测试：待补（新建 capability_contract.rs 六条）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-084]]（unbound-capability 解耦）；[[../adrs.org][ADR-083]]（脚本默认无授权）；[[../adrs.org][ADR-048]]（能力与根）
+- 相关决定：[[../adrs.org][ADR-009]]（unbound-capability 解耦）；[[../adrs.org][ADR-013]]（脚本默认无授权）；[[../adrs.org][ADR-024]]（能力与根）
 
 *** R-FFI-10 制品面 doc 节与 --strip-doc（已裁决·落地中）
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-080]]，D 轨 D1）
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-023]]，D 轨 D1）
 - 正文：制品（wire/image）**携带 doc**——image 侧含 env 绑定 doc map、
   function/macro/class/generic-function/slot/method 的 doc 字段、
   =ModuleRecord.doc=；wire 侧含 =WireFunction.doc= 与
@@ -242,13 +242,13 @@
 - 实现锚点：langs/cli/src/commands.rs（image save --strip-doc）、langs/cli/src/bundle.rs（build --strip-doc）、langs/core/src/image/{save,wire,mod,restore,zioge}.rs、langs/core/src/vm/{wire,types}.rs
 - 合同测试：langs/core/tests/docstring_contract.rs（image 携带 doc、剥离后 :missing、wire 携带编译定义的 doc）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-080]]（docstring 注释归附制）；[[../adrs.org][ADR-047]]（注释归属升格为语言合同）；[[../adrs.org][ADR-077]]（doc 载荷不进 sizeof(Value)）
+- 相关决定：[[../adrs.org][ADR-023]]（docstring 注释归附制）；[[../adrs.org][ADR-023]]（注释归属升格为语言合同）；[[../adrs.org][ADR-017]]（doc 载荷不进 sizeof(Value)）
 
-*** R-FFI-11 外语模块一等接入与 . 链式机制宏（ADR-090，已裁决·落地中）
+*** R-FFI-11 外语模块一等接入与 . 链式机制宏（ADR-006，已裁决·落地中）
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 6）
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-002]] 决定 6）
 - 正文：*外语模块*：=(require [#js"lodash-es" :as _] [#py"numpy" :as np]
-  [#c"sqlite3" :as sql])= 将外语包作为单槽模块一等引入（保留 ADR-054
+  [#c"sqlite3" :as sql])= 将外语包作为单槽模块一等引入（保留 ADR-015
   =#js/name= 简写）；须用 =:as=（静态可获导出清单时允许 =:refer=，禁止
   =:refer :all=）。依赖在构建期 vendor 并锁定至 =zio.lock= 的 =:foreign=
   节，运行时按 target（wasm 浏览器 ESM / native QuickJS / WASI 构建期
@@ -266,16 +266,16 @@
 - 适用：core / 全 profile；Edition 1（判词）
 - 实现锚点：langs/core/src/reader/reader.rs（头位 `.` 读为字面符号 `.`，不翻译成内部名；`.!` 为普通符号）、langs/core/src/bootstrap.rs（把 `.` 拼写绑定到 stdlib 的 core--dot 机制宏——裸点不能命名 defmacro，同名记号也是点尾标记——绑定值为改名副本，macroexpand 与观察者报告 `.`）、assets/std/core.zio（`.`/`.!` 程序性 defmacro，gensym 链式 let 保证仅一次与左到右；core--dot-fnref 机制宏统一 `#'.member` 选择器与 `#'(. obj … member)` 绑定面）、langs/core/src/eval.rs 与 langs/core/src/macros.rs（头位糖 =(.method obj a b)= → =(. obj (method a b))= 仅在执行头展开，quote/formatter 保留源码，显式函数绑定遮蔽糖）、langs/core/assets/compiler/compiler.zio（zc-expand-once 同一 sugar 节点级重写；zc-function-form 的 dot 面）、contribs/native/js/src/interop.rs（ffi/get、ffi/set!、ffi/invoke、ffi/bind、ffi/new，复用 js 句柄桥与 get_property/set_property/call_with_this/construct，按次复核 JsEngine 授权）、contribs/native/js/src/lib.rs（Engine::construct——真 QuickJS =new= 路径，非构造器按名拒绝）
 - 合同测试：contribs/native/js/tests/dot_interop_macro_contract.rs（真 QuickJS：四显式形式、接收者绑定、仅一次/左到右、能力门 fail-closed 与撤销后命中拒绝、quote/quasiquote 头位字面 `.`、fmt 往返、点尾不变、macroexpand-1 可观察性、头位糖执行与 quote 保留/显式绑定遮蔽、未绑定选择器按调用目标取成员、绑定面引用期一次解析且属性替换不重绑、ffi/new 真构造与非构造器拒绝、新面 fail-closed）；ffi_module_v1_contract.rs 待补
-- 相关决定：[[../adrs.org][ADR-087]]（决定 6）；[[../adrs.org][ADR-054]]；[[../adrs.org][ADR-065]]；[[../adrs.org][ADR-082]]
+- 相关决定：[[../adrs.org][ADR-002]]（决定 6）；[[../adrs.org][ADR-015]]；[[../adrs.org][ADR-019]]；[[../adrs.org][ADR-020]]
 
 *** R-FFI-12 固定词法外语块（=#tag<...>#=）与编译期工具链收敛（已裁决·待落地）
 
-- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-090][ADR-090]]）
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-006][ADR-006]]）
 - 正文：*固定词法外壳与展开*：源码支持 =#<tag>(params?)<delim>...<close-delim>#=
   （如 =#js(a b)<...>#=、=#py<...>#=、=#c<...>#=，内部含 =>#= 时对称升级为
   =<<...>>#=；不引入 =@py{...}=）。Reader 层零执行并产出带精确 =body-span=
   的 =(%raw-block ...)=（见 [[01-notation.org][R-NOTA-14]]），在展开阶段按当前词法
-  作用域绑定的 Tag Handler（支持 ADR-089 =with-syntax= / =with-assembly=
+  作用域绑定的 Tag Handler（支持 ADR-011 =with-syntax= / =with-assembly=
   局部替换）处理。通用外语块推荐显式参数头并在编译期封装为参数化外部函数，
   运行期经 R-FFI-06 值/句柄契约传参，**严禁字符串拼接 =eval=**。
   *执行模式与工具链收敛*：托管脚本模式（JS/Python）预编译并受对应能力位
@@ -288,11 +288,11 @@
   离线执行。候选代码、库、宏与 MOP 无权私自启动外部编译器；不兼容目标在构建
   期按原始 =Span= 拒绝。跨界回调必须全部纳入 R-FFI-07 五入口 Continuation Barrier
   并回映原始 =Span=。
-- 适用：core + 构建工具链；Edition 1（ADR-090）
+- 适用：core + 构建工具链；Edition 1（ADR-006）
 - 实现锚点：待落地（langs/core/src/reader/、langs/cli/src/pkg.rs、contribs/native/）
 - 合同测试：待补合同（foreign_block_toolchain_contract.rs）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-090][ADR-090]]；[[../adrs.org::#adr-089][ADR-089]]；[[../adrs.org][ADR-087]]（决定 6）；[[../adrs.org][ADR-084]]
+- 相关决定：[[../adrs.org::#adr-006][ADR-006]]；[[../adrs.org::#adr-011][ADR-011]]；[[../adrs.org][ADR-002]]（决定 6）；[[../adrs.org][ADR-009]]
 
 * 待核实
 

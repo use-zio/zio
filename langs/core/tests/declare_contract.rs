@@ -402,83 +402,93 @@ fn declaration_scope_is_lexical() {
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
 }
 
-
-/// ADR-012: annotated units default to `typecheck :warn` in both modules
-/// without an explicit `(typecheck ...)` header and top-level REPL/script
-/// units; unannotated units stay silent, and `(typecheck :off)` silences
-/// warnings explicitly.
+/// ADR-012 D4: plain scripts default to `typecheck :off`; `zio check` /
+/// `zio test` / REPL opt into default `:warn` via `set_default_typecheck_mode`;
+/// explicit `(typecheck :warn)` warns through the structured warning channel
+/// (never stdout!), and `(typecheck :off)` silences warnings explicitly.
 #[test]
-fn default_typecheck_mode_is_warn_for_annotated_units_and_off_silences() {
-    // 1. Top-level script / REPL unit (no module header) defaults to :warn.
+fn default_typecheck_mode_is_off_for_plain_scripts_and_warn_routes_off_stdout() {
+    // 1. Plain top-level script defaults to :off (zero warnings, silent stdout).
     let host_top = CapturingIoHost::new();
     let ctx_top = bootstrap::language_context_with_io(
         ModuleRoots::empty(),
         std::sync::Arc::new(host_top.clone()),
     )
     .expect("ctx");
+    ctx_top.set_capture_warnings_only(true);
     let v = bytecode::run_source(
         &ctx_top,
+        "plain-script",
+        "(defun g () 42)\n(defun f () (declare (effects ())) (g))\n(f)",
+    )
+    .expect("plain script runs cleanly");
+    assert_eq!(v, Value::Integer(42));
+    assert!(
+        ctx_top.take_compile_warnings().is_empty(),
+        "plain script defaults to :off and emits zero warnings"
+    );
+    assert!(host_top.text().is_empty(), "stdout must stay clean");
+
+    // 2. Opt-in default `:warn` (used by zio check / zio test / REPL) warns
+    // via the structured warning channel and NEVER writes to stdout.
+    let host_warn = CapturingIoHost::new();
+    let ctx_warn = bootstrap::language_context_with_io(
+        ModuleRoots::empty(),
+        std::sync::Arc::new(host_warn.clone()),
+    )
+    .expect("ctx");
+    ctx_warn.set_default_typecheck_mode(Some("warn"));
+    ctx_warn.set_capture_warnings_only(true);
+    let v = bytecode::run_source(
+        &ctx_warn,
         "repl-warn",
         "(defun g () 42)\n(defun f () (declare (effects ())) (g))\n(f)",
     )
-    .expect("default :warn must not block execution");
+    .expect(":warn must not block execution");
     assert_eq!(v, Value::Integer(42));
     assert!(
-        host_top.text().contains("warning:"),
-        "top-level annotated unit should emit a warning by default, got: {:?}",
-        host_top.text()
+        !ctx_warn.take_compile_warnings().is_empty(),
+        "opt-in :warn on annotated unit must record compile warning"
+    );
+    assert!(
+        host_warn.text().is_empty(),
+        "warnings must NEVER leak into stdout, got: {:?}",
+        host_warn.text()
     );
 
-    // 2. Module without (typecheck ...) header also defaults to :warn.
+    // 3. Module with explicit `(typecheck :warn)` warns off stdout.
     let host_mod = CapturingIoHost::new();
     let ctx_mod = bootstrap::language_context_with_io(
         ModuleRoots::empty(),
         std::sync::Arc::new(host_mod.clone()),
     )
     .expect("ctx");
+    ctx_mod.set_capture_warnings_only(true);
     let v = bytecode::run_source(
         &ctx_mod,
-        "mod-default-warn",
-        "(module app/default-warn (edition 1))\n\
+        "mod-explicit-warn",
+        "(module app/explicit-warn (edition 1) (typecheck :warn))\n\
          (defun g () 7)\n\
          (defun f () (declare (effects ())) (g))\n\
          (def main (f))",
     )
-    .expect("module default :warn must not block execution");
+    .expect("module :warn must not block execution");
     assert_eq!(v, Value::Integer(7));
     assert!(
-        host_mod.text().contains("warning:"),
-        "module without typecheck clause should warn on annotated open-effect call, got: {:?}",
-        host_mod.text()
+        !ctx_mod.take_compile_warnings().is_empty(),
+        "module with (typecheck :warn) must record warning"
     );
+    assert!(host_mod.text().is_empty(), "stdout must stay clean");
 
-    // 3. Unannotated unit produces zero warnings.
-    let host_plain = CapturingIoHost::new();
-    let ctx_plain = bootstrap::language_context_with_io(
-        ModuleRoots::empty(),
-        std::sync::Arc::new(host_plain.clone()),
-    )
-    .expect("ctx");
-    let v = bytecode::run_source(
-        &ctx_plain,
-        "plain-silent",
-        "(defun g () 9)\n(defun f () (g))\n(f)",
-    )
-    .expect("unannotated unit runs cleanly");
-    assert_eq!(v, Value::Integer(9));
-    assert!(
-        !host_plain.text().contains("warning:"),
-        "unannotated unit must not emit warnings, got: {:?}",
-        host_plain.text()
-    );
-
-    // 4. Explicit (typecheck :off) silences warnings completely.
+    // 4. Explicit (typecheck :off) overrides opt-in default :warn.
     let host_off = CapturingIoHost::new();
     let ctx_off = bootstrap::language_context_with_io(
         ModuleRoots::empty(),
         std::sync::Arc::new(host_off.clone()),
     )
     .expect("ctx");
+    ctx_off.set_default_typecheck_mode(Some("warn"));
+    ctx_off.set_capture_warnings_only(true);
     let v = bytecode::run_source(
         &ctx_off,
         "mod-explicit-off",
@@ -490,8 +500,7 @@ fn default_typecheck_mode_is_warn_for_annotated_units_and_off_silences() {
     .expect("explicit :off runs cleanly");
     assert_eq!(v, Value::Integer(11));
     assert!(
-        !host_off.text().contains("warning:"),
-        "explicit (typecheck :off) must silence warnings, got: {:?}",
-        host_off.text()
+        ctx_off.take_compile_warnings().is_empty(),
+        "explicit (typecheck :off) must silence warnings"
     );
 }

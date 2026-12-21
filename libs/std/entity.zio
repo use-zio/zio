@@ -12,7 +12,7 @@
   (export [defentity make-entity entity-id entity-set-identity-source!
            entity-use-host-identity!]))
 
-(defmacro defentity [name fields]
+(defmacro defentity (name fields)
   (let ((entity-class-name (symbol (str "entity-" name))))
     (list 'defclass entity-class-name nil
           (map (fn (f) (list f :initarg (keyword f))) fields))))

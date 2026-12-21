@@ -55,7 +55,7 @@
 
 * labels / flet（核心原生）
 
-labels 与 flet 是核心特殊形式（ADR-044 L1 增补注，2026-11-18）：flet 闭包捕获外层作用域，labels 闭包捕获组内作用域并支持自递归与相互递归；参数表与 defun 同形（单参数表或多分支，含 =&optional=​／​=&rest=​／​=&key=​ 与解构）。body 内头位可见全部绑定。
+labels 与 flet 是核心特殊形式（ADR-002 L1 增补注，2026-11-18）：flet 闭包捕获外层作用域，labels 闭包捕获组内作用域并支持自递归与相互递归；参数表与 defun 同形（单参数表或多分支，含 =&optional=​／​=&rest=​／​=&key=​ 与解构）。body 内头位可见全部绑定。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio

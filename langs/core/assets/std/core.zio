@@ -9,7 +9,7 @@
 ;; ── Core Control, Multi-Value & Condition Macros (TASK-8) ──────
 
 ;; (and expr...) — short-circuit logical conjunction; (and) returns true.
-(defmacro and [& args]
+(defmacro and (&rest args)
   (let ((n (count args)))
     (if (= n 0)
       true
@@ -25,7 +25,7 @@
                     (list 'if g acc g)))))))))))
 
 ;; (or expr...) — short-circuit logical disjunction; (or) returns nil.
-(defmacro or [& args]
+(defmacro or (&rest args)
   (let ((n (count args)))
     (if (= n 0)
       nil
@@ -41,7 +41,7 @@
                     (list 'if g g acc)))))))))))
 
 ;; (cond (test body...)... (else body...)) — multi-branch conditional.
-(defmacro cond [& clauses]
+(defmacro cond (&rest clauses)
   (let ((v (into [] clauses)))
     (loop ((i (- (count v) 1)) (acc nil))
       (if (< i 0)
@@ -68,7 +68,7 @@
                           acc)))))))))))))
 
 ;; (let* bindings body...) — sequential bindings expanding to nested let.
-(defmacro let* [bindings & body]
+(defmacro let* (bindings &rest body)
   (if (= (count body) 0)
     (error "let* requires a body")
     (if (vector? bindings)
@@ -170,21 +170,21 @@
               (list 'quote form))))))))
 
 ;; (quasiquote template) — template quotation with unquote / unquote-splicing.
-(defmacro quasiquote [& forms]
+(defmacro quasiquote (&rest forms)
   (if (= (count forms) 1)
     (core--qq (first forms) 1)
     (error "quasiquote requires one argument")))
 
 ;; (unquote expr) — template escape; invalid outside quasiquote.
-(defmacro unquote [& forms]
+(defmacro unquote (&rest forms)
   (error "unquote (, / ~) used outside quasiquote (`)"))
 
 ;; (unquote-splicing expr) — template splice; invalid outside quasiquote.
-(defmacro unquote-splicing [& forms]
+(defmacro unquote-splicing (&rest forms)
   (error "unquote-splicing (,@ / ~@) used outside quasiquote (`)"))
 
 ;; (multiple-value-bind (vars...) form body...) — bind multiple return values.
-(defmacro multiple-value-bind [& forms]
+(defmacro multiple-value-bind (&rest forms)
   (if (< (count forms) 2)
     (error "multiple-value-bind requires binding names and a value form")
     (let ((names (first forms))
@@ -213,13 +213,13 @@
                   val-form)))))))))
 
 ;; (multiple-value-list form) — collect all return values of form into a list.
-(defmacro multiple-value-list [& forms]
+(defmacro multiple-value-list (&rest forms)
   (if (= (count forms) 1)
     (list '%mv-call '(function list) (first forms))
     (error "multiple-value-list requires one value form")))
 
 ;; (nth-value n form) — return the n-th value of form (0-indexed), or nil.
-(defmacro nth-value [& forms]
+(defmacro nth-value (&rest forms)
   (if (= (count forms) 2)
     (let ((g (gensym "nth-value-")))
       (list 'let (list (list g (first forms)))
@@ -229,41 +229,44 @@
     (error "nth-value requires an index and a value form")))
 
 ;; (multiple-value-call f forms...) — apply f to all return values of forms.
-(defmacro multiple-value-call [& forms]
+(defmacro multiple-value-call (&rest forms)
   (cons '%mv-call forms))
 
 ;; (try body... (catch type [var] handler...)... (finally cleanup...)) — exception handling.
-(defmacro try [& forms]
+(defmacro try (&rest forms)
   (cons '%try forms))
 
-;; (handle body clauses...) — install a delimited effect handler scope over body (ADR-002 D5 / ADR-007).
-(defmacro handle [& forms]
-  (cons '%handle forms))
+;; (handle body clauses...) — install a delimited effect handler scope over body.
+;; Standard hygienic macro expanding to (with-handler (handler clauses...) (fn () body))
+;; (ADR-002 D5 / ADR-007).
+(defsyntax handle ()
+  ((_ body clause ...)
+   (with-handler (handler clause ...) (fn () body))))
 
 ;; (with-handlers ((name fn)...) body...) — bind dynamic condition handlers.
-(defmacro with-handlers [& forms]
+(defmacro with-handlers (&rest forms)
   (cons '%with-handlers forms))
 
 ;; (restart-case form (name [params...] body...)...) — establish dynamic restarts.
-(defmacro restart-case [& forms]
+(defmacro restart-case (&rest forms)
   (cons '%restart-case forms))
 
 ;; (unwind-protect protected cleanup...) — run cleanup forms on any exit path.
-(defmacro unwind-protect [& forms]
+(defmacro unwind-protect (&rest forms)
   (cons '%unwind-protect forms))
 
 ;; ── Definition & ZOS Object Macros (Cut 31: S5-S6) ────────────
 
 ;; (defun name params body...) — define a named function in the function namespace.
-(defmacro defun [& forms]
+(defmacro defun (&rest forms)
   (cons '%defun forms))
 
 ;; (defvar name [init]) — define a dynamic variable if unbound.
-(defmacro defvar [& forms]
+(defmacro defvar (&rest forms)
   (cons '%defvar forms))
 
 ;; (defparameter name init) — define or reset a dynamic parameter.
-(defmacro defparameter [& forms]
+(defmacro defparameter (&rest forms)
   (if (= (count forms) 2)
     (if (symbol? (first forms))
       (list 'def (first forms) (first (rest forms)))
@@ -271,45 +274,45 @@
     (error "defparameter requires two arguments")))
 
 ;; (defconstant name value) — define a constant value.
-(defmacro defconstant [& forms]
+(defmacro defconstant (&rest forms)
   (cons '%defconstant forms))
 
 ;; (defclass name supers slots options...) — define a ZOS class.
-(defmacro defclass [& forms]
+(defmacro defclass (&rest forms)
   (cons '%defclass forms))
 
 ;; (defgeneric name lambda-list) — define a ZOS generic function.
-(defmacro defgeneric [& forms]
+(defmacro defgeneric (&rest forms)
   (cons '%defgeneric forms))
 
 ;; (defmethod name [qualifier] specializers body...) — attach a method to a generic function.
-(defmacro defmethod [& forms]
+(defmacro defmethod (&rest forms)
   (cons '%defmethod forms))
 
 ;; (call-next-method args...) — invoke the next applicable method in a ZOS method combination.
-(defmacro call-next-method [& forms]
+(defmacro call-next-method (&rest forms)
   (cons 'call (cons '*next-method* forms)))
 
 ;; ── Layer, Update-Class & Assembly Macros (Cut 32: S8) ────────
 
 ;; (deflayer name supers...) — define a dynamic COP layer.
-(defmacro deflayer [& forms]
+(defmacro deflayer (&rest forms)
   (cons '%define-layer forms))
 
 ;; (with-layers (layers...) body...) — activate COP layers for dynamic extent.
-(defmacro with-layers [& forms]
+(defmacro with-layers (&rest forms)
   (cons '%with-layer-frame forms))
 
 ;; (without-layers (layers...) body...) — mask COP layers for dynamic extent.
-(defmacro without-layers [& forms]
+(defmacro without-layers (&rest forms)
   (cons '%without-layer-frame forms))
 
 ;; (update-class name supers slots migrations) — atomically evolve a ZOS class.
-(defmacro update-class [& forms]
+(defmacro update-class (&rest forms)
   (cons '%update-class forms))
 
 ;; (defassembly name clauses...) — define a first-class language assembly.
-(defmacro defassembly [& forms]
+(defmacro defassembly (&rest forms)
   (cons '%define-assembly forms))
 
 ;; ── Basic Combinators ─────────────────────────────────────────
@@ -334,7 +337,7 @@
 ;; (defstruct name field...) — defines a constructor and accessors.
 ;; Fields may be given as [x y] or (x y). Expands to (defun name (fields...))
 ;; returning {:x x :y y ...} plus (defun name-field (obj)) per field.
-(defmacro defstruct [name fields]
+(defmacro defstruct (name fields)
   ;; Accept [x y] or (x y); convert to list for uniform processing
   (let* ((flds (if (vector? fields) (apply (function list) fields) fields))
         (build-result
@@ -867,7 +870,7 @@
 ;; equals e; test values are data, not evaluated. The optional
 ;; default is written (else body...) like cond's default clause.
 ;; No match and no default gives nil.
-(defmacro case [expr & clauses]
+(defmacro case (expr &rest clauses)
   (let ((g (gensym)))
     ;; ADR-096 S5: a let binding section is paired ((name init) ...).
     (list 'let (list (list g expr)) (core--case-expand g clauses))))
@@ -1277,7 +1280,7 @@
 ;; The with-syntax head itself is NOT a core special form: it is this
 ;; stdlib macro, and only the internal zio--syntax-frame expansion is
 ;; reserved on the compile face.
-(defmacro with-syntax [specs & body]
+(defmacro with-syntax (specs &rest body)
   (cons 'zio--syntax-frame (cons specs body)))
 ;; (with-assembly [A1 A2 ...] body...) — ADR-089 §2.3: assemble whole
 ;; named assemblies (defassembly units) for exactly this body, in
@@ -1288,7 +1291,7 @@
 ;; restores every lane. The head itself is NOT a core special form: it
 ;; is this stdlib macro, and only the internal zio--assembly-frame
 ;; expansion is reserved on the compile face.
-(defmacro with-assembly [assemblies & body]
+(defmacro with-assembly (assemblies &rest body)
   (cons 'zio--assembly-frame (cons assemblies body)))
 
 
@@ -1320,7 +1323,7 @@
 ;; §2 requires.
 ;;
 ;;   (deftype Port (Where Integer (fn (n) (and (>= n 1) (<= n 65535)))))
-(defmacro deftype [name expr]
+(defmacro deftype (name expr)
   (list 'def name
         (list 'types-named (list 'quote name) (list 'quote expr))))
 
@@ -1330,34 +1333,34 @@
 ;;
 ;;   (the Port 80)
 ;;   (the (Or Integer String) "ok")
-(defmacro the [t expr]
+(defmacro the (t expr)
   (list 'check-type expr (list 'quote t)))
 
 ;; Union, intersection, negation, nullability:
-(defmacro Or [& parts]
+(defmacro Or (&rest parts)
   (list 'types-make :or (cons 'vector (core--type-args parts))))
-(defmacro And [& parts]
+(defmacro And (&rest parts)
   (list 'types-make :and (cons 'vector (core--type-args parts))))
-(defmacro Not [part]
+(defmacro Not (part)
   (list 'types-make :not (vector (list 'quote part))))
-(defmacro ? [part]
+(defmacro ? (part)
   (list 'types-make :optional (vector (list 'quote part))))
 
 ;; (OneOf :read :write) — literal enumeration: parts are literal
 ;; positions compared by equality at judgment time.
-(defmacro OneOf [& literals]
+(defmacro OneOf (&rest literals)
   (list 'types-make :one-of (cons 'vector (core--type-args literals))))
 
 ;; Parameterized containers and records:
-(defmacro Vector [part]
+(defmacro Vector (part)
   (list 'types-make :vector (vector (list 'quote part))))
-(defmacro List [part]
+(defmacro List (part)
   (list 'types-make :list (vector (list 'quote part))))
-(defmacro Set [part]
+(defmacro Set (part)
   (list 'types-make :set (vector (list 'quote part))))
-(defmacro Map [k v]
+(defmacro Map (k v)
   (list 'types-make :map (vector (list 'quote k) (list 'quote v))))
-(defmacro Tuple [& parts]
+(defmacro Tuple (&rest parts)
   (list 'types-make :tuple (cons 'vector (core--type-args parts))))
 
 ;; (MapShape {:host String :port Port :tls (? Boolean)}) — the shape map
@@ -1365,7 +1368,7 @@
 ;; are type forms judged structurally (leaf names resolve through the
 ;; environment at judgment time) and are never evaluated as code. A key
 ;; may be absent only when its declared type accepts nil.
-(defmacro MapShape [shape]
+(defmacro MapShape (shape)
   (list 'types-make :map-shape (vector (list 'quote shape))))
 
 ;; (Fn (ArgTypes… &key (name Type)…) RetType :effects (E…)) — pure-Lisp
@@ -1377,7 +1380,7 @@
 ;; (ADR-093 §4.3). Stage 1 judgment checks callable-ness and the
 ;; provable arity lower bound; signature deep-checking waits for the L2
 ;; checker (ADR-093 §4). (fn-signature T) reflects the canonical shape.
-(defmacro Fn [arg-types ret & more]
+(defmacro Fn (arg-types ret &rest more)
   (list 'types-make :fn
         (cons 'vector
           (cons (list 'quote arg-types)
@@ -1388,7 +1391,7 @@
 ;; evaluates to a callable where the Where form is written, and only
 ;; a nil/false RESULT is a mismatch (a raising predicate propagates
 ;; its own error family).
-(defmacro Where [base pred]
+(defmacro Where (base pred)
   (list 'types-make :where (vector (list 'quote base) pred)))
 
 ;; ── ADR-088 §3: the resume-delivery shortcuts ────────────────────────
@@ -1419,7 +1422,7 @@
 ;; the capability contract.
 ;;
 ;;   (defprotocol Serializable (to-bytes (self)))
-(defmacro defprotocol [name & method-specs]
+(defmacro defprotocol (name &rest method-specs)
   (list 'def name
         (list 'protocol-make (list 'quote name)
               (cons 'vector (map (fn (spec) (list 'quote spec)) method-specs)))))
@@ -1436,7 +1439,7 @@
 ;;
 ;; Method invocation is explicit dispatch:
 ;;   (protocol-dispatch Serializable 'to-bytes port)
-(defmacro extend-protocol [protocol class & impls]
+(defmacro extend-protocol (protocol class &rest impls)
   (cons 'do
     (map (fn (impl)
            (list 'protocol-extend! protocol
@@ -1516,7 +1519,7 @@
 ;; the same token is the dotted-pair marker). The reader keeps the head
 ;; dot literal, so quote, quasiquote and fmt all observe `.`. At least
 ;; one member is required.
-(defmacro core--dot [obj & members]
+(defmacro core--dot (obj &rest members)
   (if (nil? members)
     (error "(. needs at least one member: (. obj prop) or (. obj (method args...)))")
     (core--dot-chain obj members)))
@@ -1524,7 +1527,7 @@
 ;; (.! obj member… value) — the last member names the written property,
 ;; value is evaluated last; the members before it are read (or called)
 ;; once, left to right, exactly like (. …).
-(defmacro .! [obj & members-and-value]
+(defmacro .! (obj &rest members-and-value)
   (if (< (count members-and-value) 2)
     (error "(.! needs a path and a value: (.! obj prop value))")
     (let ((g (gensym))
@@ -1574,7 +1577,7 @@
                 (list (list 'core--dot-recv receiver))
                 (list 'ffi/bind 'core--dot-recv (core--dot-name method))))))))
 
-(defmacro core--dot-fnref [x]
+(defmacro core--dot-fnref (x)
   (cond
     ((and (symbol? x)
           (str-starts-with? (str x) ".")

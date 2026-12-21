@@ -298,7 +298,7 @@ fn a_hostile_string_argument_is_data_at_the_language_boundary() {
     )
     .expect("compiles");
     let hostile = "'}); eval('boom'); //".to_string();
-    let outcome = call(&ctx, block, vec![Value::String(hostile.clone())]).expect("calls");
+    let outcome = call(&ctx, block, vec![Value::String(hostile.clone().into())]).expect("calls");
     assert_eq!(outcome, Value::Integer(hostile.len() as i64));
 }
 
@@ -336,7 +336,7 @@ fn failures_anchor_to_the_body_span_the_caller_supplies() {
     ]
     .into_iter()
     .collect();
-    let span = Value::Map(span_map.into());
+    let span = Value::Map(std::sync::Arc::new(span_map.into()));
     let error = call(
         &ctx,
         compile,

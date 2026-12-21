@@ -260,7 +260,7 @@ fi
 # build time; staging them back under the paths a checkout would have
 # had (`langs/interpreter`, `langs/compiler`, `std`) means the shipped
 # tree carries the toolchain it runs rather than only its binary.
-for part in std/core.zio langs/interpreter/reader.zio langs/interpreter/expand.zio langs/interpreter/evaluator.zio langs/compiler/analyze.zio langs/compiler/compiler.zio; do
+for part in std/core.zio langs/interpreter/reader.zio langs/interpreter/expand.zio langs/compiler/analyze.zio langs/compiler/declare.zio langs/compiler/compiler.zio; do
   # The asset path inside the crate drops the staged `langs/` prefix.
   asset="langs/core/assets/${part#langs/}"
   if [ ! -f "$ROOT/$asset" ]; then

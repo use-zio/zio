@@ -29,7 +29,7 @@
 ;; (take n)、(drop n)、(distinct)、(aggregate count)、(emit f)（展开为
 ;; (f src)）。未知阶段或非 count 的聚合展开为 (error ...) 调用，在运行
 ;; 时报错。DSL 自身不拥有引擎、数据类型或副作用权限，能力属于其展开目标。
-(defmacro pipeline [src & stages]
+(defmacro pipeline (src &rest stages)
   (reduce (fn (acc stage)
             (let* ((op (car stage))
                    (arg (if (empty? (cdr stage)) nil (car (cdr stage)))))

@@ -8,7 +8,7 @@
 
 * Concept
 
-Numeric literals carry a precise contract: hexadecimal / binary forms and =_= digit grouping are writing sugar equal to their decimal counterparts; integer arithmetic inside i64 range raises a typed error on overflow instead of silently wrapping; integer literals beyond i64 are exact arbitrary-precision integers. Numeric equality comes in two flavors (ADR-087 决定 3): ==(== 1 1.0)= is =false= (the structural = keeps exact and inexact apart) and =(== 1 1.0)= is =true= (the cross-type == compares true values); only mixed arithmetic converts to float.
+Numeric literals carry a precise contract: hexadecimal / binary forms and =_= digit grouping are writing sugar equal to their decimal counterparts; integer arithmetic inside i64 range raises a typed error on overflow instead of silently wrapping; integer literals beyond i64 are exact arbitrary-precision integers. Numeric equality comes in two flavors (ADR-002 决定 3): ==(== 1 1.0)= is =false= (the structural = keeps exact and inexact apart) and =(== 1 1.0)= is =true= (the cross-type == compares true values); only mixed arithmetic converts to float.
 
 Expected stdout:
 #+ZIO_TEST: stdout
@@ -24,7 +24,7 @@ Expected stdout:
 18446744073709551616
 #+END_SRC
 
-Division is exact (ADR-053): =(/ 7 2)= is the rational =7/2=, falling back to integer when it divides evenly; =mod= is floor semantics (=(mod -7 3)= is =2=) and =rem= is the truncated remainder (=(rem -7 3)= is =-1=). Mixing in a float converts to float. Numeric equality has two questions: =(= 1 1.0)= is =false= and =(= 1/2 0.5)= is =false= — the structural = keeps exact and inexact apart (and is 100% bound to the Map/Set Hash), while the cross-type =(== 1 1.0)= and =(== 1/2 0.5)= are =true= (0.5's exact binary expansion); =NaN= equals no number, not even itself.
+Division is exact (ADR-003): =(/ 7 2)= is the rational =7/2=, falling back to integer when it divides evenly; =mod= is floor semantics (=(mod -7 3)= is =2=) and =rem= is the truncated remainder (=(rem -7 3)= is =-1=). Mixing in a float converts to float. Numeric equality has two questions: =(= 1 1.0)= is =false= and =(= 1/2 0.5)= is =false= — the structural = keeps exact and inexact apart (and is 100% bound to the Map/Set Hash), while the cross-type =(== 1 1.0)= and =(== 1/2 0.5)= are =true= (0.5's exact binary expansion); =NaN= equals no number, not even itself.
 
 Expected stdout:
 #+ZIO_TEST: stdout

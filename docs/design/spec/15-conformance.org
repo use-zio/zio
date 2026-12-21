@@ -1,11 +1,11 @@
 #+TITLE: Zio 语言规范 · 15 一致性套件
-#+DESCRIPTION: conformance 目录组织、manifest 三列制、用例写法、三面跑法现状（诚实缺口）与新增用例流程。
+#+DESCRIPTION: conformance 目录组织、manifest 三列制、用例写法、VM 唯一权威面（ADR-017）与新增用例流程。
 #+ORDER: 25
 
 * 本章范围
 
-本章规定语言规范的一致性套件：用例放哪、怎么写、怎么跑、三面一致性
-现状到哪一步，以及稳定性与 Edition 相关用例的义务（R-CONF-06）。runner 本体在
+本章规定语言规范的一致性套件：用例放哪、怎么写、怎么跑、VM 唯一权威面
+口径，以及稳定性与 Edition 相关用例的义务（R-CONF-06）。runner 本体在
 仓库 =langs/cli/tests/conformance_contract.rs=；本章冻结其*现行*合同。
 
 * 组织
@@ -45,28 +45,18 @@
 - 验证用例：本套件自身
 - 相关决定：无（现行合同）
 
-* 三面跑法
+* 权威执行面
 
-*** R-CONF-03 runner 现状：三面统一 runner 已落地，分歧按台账登记
+*** R-CONF-03 字节码 VM 唯一权威面（退场三面矩阵）
 
-- 级别：必须（VM 权威面零例外）/ 台账制（AST/meta 面分歧登记强制）
-- 正文：*三面统一 runner 已落地*（2026-11-27）：
-  =langs/core/tests/conformance_three_face_contract.rs= 对
-  =manifest.tsv= 的每个用例跑三种执行后端（bootstrap AST 求值 /
-  meta 元解释器 / bytecode VM），比对口径与 CLI 权威面 runner 相同
-  （output = stdout 去尾逐字 + ADR-050 §7 退出协议补行；error = 报错
-  文本包含）。*例外纪律*：VM 权威面零例外（ADR-021）；bootstrap 与
-  meta 面的分歧必须逐条登记进 runner 内 =FACE_GAPS= 台账（用例、面、
-  理由），登记表与实际失败集互为镜像——新分歧不登记即红，已闭合的
-  缺口不摘除也红。当前台账 4 条：call/cc ×2（按设计拒绝，ADR-021：
-  AST/meta 无帧链）、meta 面 require ×2（import conflict 检测与
-  定义中模块可见性，R-MOD-05/R-MOD-01 挂账）。随台账清零，本条
-  可升级为三面全绿必须级。CLI 侧单面 runner 保留（发布面口径）。
-- 适用：runner
-- 实现锚点：langs/core/tests/conformance_three_face_contract.rs（三面 runner + FACE_GAPS 台账）；langs/cli/tests/conformance_contract.rs（CLI 权威面单面 runner）；langs/core/tests/let_loop_tail_contract.rs:40-46（eval_on_faces 三面 helper 的合同测试样例）
-- 合同测试：待补合同（统一 runner 时钉住三面同跑）
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-021]]（VM 权威面）
+- 级别：必须（VM 权威面零例外）
+- 正文：按 [[../adrs.org::#adr-017][ADR-017]] 决定 1，字节码 VM（自举编译器 + 字节码 VM）是 Zio 语言的*唯一语义权威面*：脚本、REPL、模块、嵌入、制品与一致性套件统一在 VM 权威面上验收，零例外。
+  历史上的「三面矩阵（bootstrap AST / meta =evaluator.zio= / bytecode VM 对拍）」与 =FACE_GAPS= 分歧台账已正式退场；=evaluator.zio= 元解释器退场；Stage-0 Rust AST 求值器仅维护冷自举启动链所需的最小子集，不再承担完整语言语义与一致性合同义务。
+- 适用：runner / 全部一致性合同
+- 实现锚点：langs/cli/tests/conformance_contract.rs（CLI / VM 权威面 runner）
+- 合同测试：conformance_contract.rs
+- 验证用例：本套件自身
+- 相关决定：[[../adrs.org::#adr-017][ADR-017]]（VM 唯一权威面）
 
 * 用例写法
 
@@ -115,8 +105,8 @@
   用例；目录随条款所属章（不新建 00 目录）。④*Edition 标注*：manifest 三列制
   不变；用例文件用模块头 =(edition N)= 或注释写明所钉 Edition。是否把 Edition
   升为 manifest 列或目录分级为**提议**。
-- 适用：tests/conformance/**；三面 runner
-- 实现锚点：tests/conformance/manifest.tsv；langs/cli/tests/conformance_contract.rs；langs/core/tests/conformance_three_face_contract.rs（FACE_GAPS）
+- 适用：tests/conformance/**；VM 权威面 runner
+- 实现锚点：tests/conformance/manifest.tsv；langs/cli/tests/conformance_contract.rs
 - 合同测试：待补合同（Edition 分层与双侧用例的 runner 检查）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-095][ADR-095]] 决定 10；[[00-conventions.org]]（语言 Edition 与破坏性变更）
+- 相关决定：[[../adrs.org::#adr-026][ADR-026]]；[[00-conventions.org]]（语言 Edition 与破坏性变更）

@@ -62,7 +62,7 @@ Hi, zio!
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(defmacro unless [test body]
+(defmacro unless (test body)
   (list 'if test nil body))
 (unless false 42)
 ;; => 42

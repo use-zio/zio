@@ -520,79 +520,79 @@ pub(super) fn dispatch_perform<'a>(
         // stored case parks nothing.
         None
     } else {
-                let holder = body_depth - 1;
-                let exit_dyn: Vec<DynFrame> = state
-                    .dyn_frames
-                    .frames
-                    .borrow()
-                    .iter()
-                    .take(handler_idx + 1)
-                    .cloned()
-                    .collect();
-                let exit_current = match (holder < state.calls.len()).then(|| state.capture_frame(holder)) {
-                    Some(captured) => Some(captured),
-                    // ADR-091 §3.1: the prompt's body is the CURRENT frame's
-                    // in-frame native call (the root IO consult's re-perform
-                    // thunk — the holder IS the current frame, `calls.len()`
-                    // deep), OR the perform runs in a nested cleanup loop the
-                    // consult prompt's holder never lives in. Either way no
-                    // exit is needed for the consult prompt: its decline is a
-                    // fall-through (the clause value lands on the post-call
-                    // site as the perform result) and its resume is the slice
-                    // itself. Identified by the consult marker, not by frame
-                    // coordinates.
-                    None if matches!(
-                        state.dyn_frames.frames.borrow().get(handler_idx),
-                        Some(DynFrame::EffectHandler {
-                            is_root_io_consult: true,
-                            ..
-                        })
-                    ) =>
-                    {
-                        None
-                    }
-                    None => {
-                        // ADR-043 S1: outside an exit hook the typed
-                        // refusal stands (a wind before-thunk, a native
-                        // callback); inside one the deferred exit above
-                        // keeps the resume path open.
-                        if !state.dyn_frames.exit_hook_active() {
-                            return Err(s1_handle_exit_refusal());
-                        }
-                        deferred_exit = true;
-                        None
-                    }
-                };
-                exit_current.map(|exit_current| {
-                    let exit = Rc::new(Continuation {
-                        run_token: state.dyn_frames.run_token.get(),
-                        once_gate: None,
-                        fiber: crate::vm::scheduler::current_fiber(),
-                        frames: state.capture_frames(0..holder.min(state.calls.len())),
-                        current: exit_current,
-                        dyn_frames: exit_dyn,
-                        delimited: false,
-                        effect_resumable: true,
-                        values: None,
-                        boundary: None,
-                        boundary_frame: None,
-                        resume_dyn_base: None,
-                        delivery: None,
-                        close_state: None,
-                        seed_fork: None,
-                    });
-                    // Store BEFORE the slice capture, so the slice's dyn
-                    // snapshot carries the exit for later reinstatements.
-                    {
-                        let mut frames = state.dyn_frames.frames.borrow_mut();
-                        if let Some(DynFrame::EffectHandler { exit: slot, .. }) =
-                            frames.get_mut(handler_idx)
-                        {
-                            *slot = Some(Rc::clone(&exit));
-                        }
-                    }
-                    exit
+        let holder = body_depth - 1;
+        let exit_dyn: Vec<DynFrame> = state
+            .dyn_frames
+            .frames
+            .borrow()
+            .iter()
+            .take(handler_idx + 1)
+            .cloned()
+            .collect();
+        let exit_current = match (holder < state.calls.len()).then(|| state.capture_frame(holder)) {
+            Some(captured) => Some(captured),
+            // ADR-091 §3.1: the prompt's body is the CURRENT frame's
+            // in-frame native call (the root IO consult's re-perform
+            // thunk — the holder IS the current frame, `calls.len()`
+            // deep), OR the perform runs in a nested cleanup loop the
+            // consult prompt's holder never lives in. Either way no
+            // exit is needed for the consult prompt: its decline is a
+            // fall-through (the clause value lands on the post-call
+            // site as the perform result) and its resume is the slice
+            // itself. Identified by the consult marker, not by frame
+            // coordinates.
+            None if matches!(
+                state.dyn_frames.frames.borrow().get(handler_idx),
+                Some(DynFrame::EffectHandler {
+                    is_root_io_consult: true,
+                    ..
                 })
+            ) =>
+            {
+                None
+            }
+            None => {
+                // ADR-043 S1: outside an exit hook the typed
+                // refusal stands (a wind before-thunk, a native
+                // callback); inside one the deferred exit above
+                // keeps the resume path open.
+                if !state.dyn_frames.exit_hook_active() {
+                    return Err(s1_handle_exit_refusal());
+                }
+                deferred_exit = true;
+                None
+            }
+        };
+        exit_current.map(|exit_current| {
+            let exit = Rc::new(Continuation {
+                run_token: state.dyn_frames.run_token.get(),
+                once_gate: None,
+                fiber: crate::vm::scheduler::current_fiber(),
+                frames: state.capture_frames(0..holder.min(state.calls.len())),
+                current: exit_current,
+                dyn_frames: exit_dyn,
+                delimited: false,
+                effect_resumable: true,
+                values: None,
+                boundary: None,
+                boundary_frame: None,
+                resume_dyn_base: None,
+                delivery: None,
+                close_state: None,
+                seed_fork: None,
+            });
+            // Store BEFORE the slice capture, so the slice's dyn
+            // snapshot carries the exit for later reinstatements.
+            {
+                let mut frames = state.dyn_frames.frames.borrow_mut();
+                if let Some(DynFrame::EffectHandler { exit: slot, .. }) =
+                    frames.get_mut(handler_idx)
+                {
+                    *slot = Some(Rc::clone(&exit));
+                }
+            }
+            exit
+        })
     };
     // ADR-088 §2 (abortive clause delivery): a clause invoked from a
     // CALL face has no `[:deliver-pending]` after the call, so its
@@ -1047,4 +1047,3 @@ pub(super) fn dispatch_resume_with<'a>(
         pending,
     ))
 }
-

@@ -1,10 +1,10 @@
 use parking_lot::Mutex;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_os = "espidf")]
 use portable_atomic::AtomicU64;
+use std::sync::Arc;
 #[cfg(not(target_os = "espidf"))]
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A byte position in source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

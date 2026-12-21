@@ -35,7 +35,7 @@ const SHAPE_CL_SOURCE: &str = include_str!("../../../libs/zio/shape/cl.zio");
 /// 自求值的关键字——两面上「展开结果」都是可观察值，命中即证明被引
 /// 模块的宏赢了。
 const ALT_SOURCE: &str = r#"(module zio/test/alt (export [prog1]))
-(defmacro prog1 [& forms] (list 'quote :alt-prog1))
+(defmacro prog1 (&rest forms) (list 'quote :alt-prog1))
 "#;
 
 /// 非宏对照物：与 Shape 同名（prog1）的普通 fn，返回首参——显式导入的
@@ -272,7 +272,7 @@ fn shape_keeps_strict_lisp2_call_heads() {
 /// 在模块形式求值处报，VM 面在模块指令执行处报，两面同串。
 #[test]
 fn unenabled_shapes_are_rejected_by_name() {
-    for shape in ["clj", "scheme"] {
+    for shape in ["clj", "unknown-shape"] {
         let source = format!("(module zio/bad (edition 1) (shape {shape}))\n");
         for (face, result) in eval_faces(&source).into_iter().enumerate() {
             let error = result.expect_err(&format!("face {face}: shape {shape} must be refused"));

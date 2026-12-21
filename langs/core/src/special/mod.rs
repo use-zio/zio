@@ -49,9 +49,9 @@ impl TailResult {
 /// the user-facing special-form registry minimal.
 pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
     Some(match name {
-        "%mv-call" => |args, _doc, env, _tail, engine| {
-            mvalues::do_multiple_value_call(args, env, engine)
-        },
+        "%mv-call" => {
+            |args, _doc, env, _tail, engine| mvalues::do_multiple_value_call(args, env, engine)
+        }
         "%try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
         "%with-handlers" => {
             |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
@@ -75,7 +75,9 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
         "%update-class" => {
             |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
         }
-        "%define-layer" => |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine),
+        "%define-layer" => {
+            |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine)
+        }
         "%with-layer-frame" => {
             |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
         }
@@ -90,11 +92,6 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
         "zio--assembly-frame" | "%with-assembly-frame" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "with-assembly requires the instruction VM (ADR-089 §2.3); the AST evaluator is stage-0 mechanism only",
-            ))
-        },
-        "%handle" => |_, _doc, _, _, _| {
-            Err(EvalError::invalid_form(
-                "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
             ))
         },
         _ => return None,
@@ -114,7 +111,8 @@ pub fn eval_special_form(
             "reexport declarations belong in the module header, not in the module body (ADR-098)",
         ));
     }
-    let Some(handler) = special_form_handler(name).or_else(|| internal_primitive_handler(name)) else {
+    let Some(handler) = special_form_handler(name).or_else(|| internal_primitive_handler(name))
+    else {
         return Ok(None);
     };
     handler(args, doc, env, tail, engine).map(Some)
@@ -315,9 +313,65 @@ pub fn parse_loop_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&
     symbol_pairs(loop_binding_pairs(binding_sexp)?)
 }
 
-/// Parse the strict symbol-only parameter list of the macro family
-/// (`defmacro`, `restart-case`): `[a b & rest]` or `(a b)`. The function
-/// family reads [`crate::special::patterns::parse_param_table`] instead.
+/// Parse the canonical parameter list of `defmacro` (ADR-002 / R-EVAL-06):
+/// parenthesized list only (`(a b &rest body)`), rejecting `[...]` vectors
+/// and bare `&`.
+pub fn parse_macro_params(
+    param_sexp: &Sexp,
+) -> Result<(Vector<String>, Option<String>), EvalError> {
+    let items = match param_sexp {
+        Sexp::List(l, _) => l.clone(),
+        Sexp::Nil => Vector::new(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "defmacro params must be a parenthesized list (...), got {}",
+                other.kind()
+            )));
+        }
+    };
+    let mut names = Vector::new();
+    let mut rest_param = None;
+    let mut i = 0;
+    while i < items.len() {
+        match &items[i] {
+            Sexp::Symbol(s, _) if s == "&" => {
+                return Err(EvalError::invalid_form("defmacro uses &rest, not bare &"));
+            }
+            Sexp::Symbol(s, _) if s == "&rest" => {
+                if i + 2 != items.len() {
+                    return Err(EvalError::invalid_form(
+                        "defmacro &rest parameter must be followed by a single final symbol",
+                    ));
+                }
+                match &items[i + 1] {
+                    Sexp::Symbol(r, _) => {
+                        rest_param = Some(r.clone());
+                        break;
+                    }
+                    other => {
+                        return Err(EvalError::invalid_form(format!(
+                            "defmacro &rest param name must be a symbol, got {}",
+                            other.kind()
+                        )));
+                    }
+                }
+            }
+            Sexp::Symbol(s, _) => {
+                names.push_back(s.clone());
+                i += 1;
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "param name must be a symbol, got {}",
+                    other.kind()
+                )));
+            }
+        }
+    }
+    Ok((names, rest_param))
+}
+
+/// Parse the strict symbol-only parameter list of `restart-case`.
 pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>), EvalError> {
     let items = match param_sexp {
         Sexp::Vector(v, _) => v.clone(),

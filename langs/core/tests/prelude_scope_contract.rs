@@ -463,7 +463,7 @@ fn prelude_mask_and_refer_persist_through_image() {
 #[test]
 fn masked_module_does_not_capture_the_script_macro() {
     let units = [
-        "(defmacro ten [] 10)",
+        "(defmacro ten () 10)",
         "(module m/t (prelude :none) (export [f]))\n(def f (fn () (ten)))",
         "(require [m/t])\n(call m/t/f)",
     ];
@@ -491,7 +491,7 @@ fn masked_module_does_not_capture_the_script_macro() {
 #[test]
 fn the_script_keeps_its_own_macro() {
     let units = [
-        "(defmacro ten [] 10)",
+        "(defmacro ten () 10)",
         "(module m/t (prelude :none) (export [f]))\n(def f (fn () 1))",
         "(ten)",
     ];

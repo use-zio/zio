@@ -105,7 +105,10 @@ fn strict_input_and_limit_refusals_never_run_candidate() {
     )
     .unwrap();
     assert_eq!(field(&result, "status"), &Value::String("refused".into()));
-    assert_eq!(field(&result, "output"), &Value::String(String::new()));
+    assert_eq!(
+        field(&result, "output"),
+        &Value::String(String::new().into())
+    );
     assert_eq!(field(&result, "steps"), &Value::Integer(0));
     let limits = ExecutionLimits {
         max_steps: 0,
@@ -187,7 +190,7 @@ fn vm_effects_resume_and_module_macros_stay_refused() {
     // lands on the base's refusal native, not a real implementation.
     let modules = FrozenModules::from([(
         "thief".into(),
-        b"(module thief (export [steal]))\n(defmacro steal [] '(slurp \"/etc/passwd\"))".to_vec(),
+        b"(module thief (export [steal]))\n(defmacro steal () '(slurp \"/etc/passwd\"))".to_vec(),
     )]);
     let stolen = run("(require [thief :refer [steal]]) (steal)", limits, modules);
     // Exactly the typed refusal, and nothing else: not a compiler

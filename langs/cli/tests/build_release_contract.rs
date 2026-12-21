@@ -33,7 +33,7 @@ use zio_core::archive::{ArchiveEntry, sha256_hex, write_archive};
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::image::ImageLimits;
 use zio_core::image::restore::restore_image;
-use zio_zioge::{SaveSpec, emit_manifest, open_zioge, save_zioge};
+use zio_zioge::{SaveSpec, emit_manifest, open_zioge, open_zioge_with_runner, save_zioge};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -303,5 +303,157 @@ fn a_compatible_runner_restores_and_an_incompatible_one_refuses() {
     assert!(
         foreign_err.contains("runtime compatibility mismatch"),
         "the runner door refuses the foreign stamp: {foreign_err}"
+    );
+}
+
+// ── Issue #74：运行器特性 / 目标门 ─────────────────────────────────
+
+/// A saved RELEASE_SOURCE world carrying `spec`, each in a fresh context.
+fn saved_with(spec: SaveSpec) -> Vec<u8> {
+    let ctx = context();
+    let root = zio_core::bootstrap::eval_source(&ctx, "main.zio", RELEASE_SOURCE).expect("eval");
+    save_zioge(
+        &ctx,
+        &[("root".into(), root)],
+        &ImageLimits::default(),
+        &spec,
+    )
+    .expect("save")
+}
+
+#[test]
+fn runner_features_and_target_gate_the_open_door() {
+    let current = zio_zioge::current_target_triple();
+    let provenance =
+        zio_zioge::parse_zdata("{:source-revision \"abc123\"}", "t").expect("provenance data");
+
+    // Compatible: every required feature is the runner's and the target is
+    // its own triple; the manifest round-trips features, target and
+    // provenance.
+    let ok = saved_with(SaveSpec {
+        features: vec!["core".into(), "archive".into()],
+        target: Some(current.clone()),
+        provenance: Some(provenance.clone()),
+        ..SaveSpec::default()
+    });
+    let product = open_zioge_with_runner(ok, &ImageLimits::default(), "ok", &["core", "archive"])
+        .expect("open");
+    assert_eq!(product.manifest.features, ["core", "archive"]);
+    assert_eq!(product.manifest.target.as_deref(), Some(current.as_str()));
+    assert_eq!(product.manifest.provenance, Some(provenance));
+
+    // A feature this runner lacks: refused by name.
+    let needy = saved_with(SaveSpec {
+        features: vec!["core".into(), "py-bridge".into()],
+        ..SaveSpec::default()
+    });
+    let error = open_zioge_with_runner(
+        needy,
+        &ImageLimits::default(),
+        "needy",
+        &["core", "archive"],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("missing runner feature") && error.contains("\"py-bridge\""),
+        "{error}"
+    );
+
+    // A foreign target: refused naming both triples — through the plain
+    // door too, since the triple is a property of the binary rather than
+    // a host declaration.
+    let foreign = saved_with(SaveSpec {
+        target: Some("sparc-unknown-unknown".into()),
+        ..SaveSpec::default()
+    });
+    let error = open_zioge(foreign, &ImageLimits::default(), "foreign")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("target mismatch")
+            && error.contains("sparc-unknown-unknown")
+            && error.contains(&current),
+        "{error}"
+    );
+}
+
+#[test]
+fn save_flags_record_features_target_and_provenance_for_inspect() {
+    let (dir, home) = sandbox_root();
+    fs::write(dir.join("main.zio"), RELEASE_SOURCE).expect("source");
+    let current = zio_zioge::current_target_triple();
+    run_ok(
+        &[
+            "image",
+            "save",
+            "main.zio",
+            "--root",
+            "root",
+            "--feature",
+            "archive",
+            "--feature",
+            "core",
+            "--target",
+            &current,
+            "--provenance-source-revision",
+            "abc123",
+            "--provenance-build-ref",
+            "v1.0.0",
+            "--provenance-built-at",
+            "2026-12-21T00:00:00Z",
+            "-o",
+            "out.zioge",
+        ],
+        &dir,
+        &home,
+    );
+    let out = run_ok(&["image", "inspect", "out.zioge"], &dir, &home);
+    assert!(out.contains("features: archive, core"), "{out}");
+    assert!(out.contains(&format!("target: {current}")), "{out}");
+    assert!(
+        out.contains("provenance source-revision: \"abc123\"")
+            && out.contains("provenance build-ref: \"v1.0.0\"")
+            && out.contains("provenance built-at: \"2026-12-21T00:00:00Z\""),
+        "{out}"
+    );
+
+    // Through the real runner door: a feature this build lacks and a
+    // foreign target are both refused by name.
+    run_ok(
+        &[
+            "image",
+            "save",
+            "main.zio",
+            "--feature",
+            "no-such-feature",
+            "-o",
+            "needy.zioge",
+        ],
+        &dir,
+        &home,
+    );
+    let error = run_err(&["image", "inspect", "needy.zioge"], &dir, &home);
+    assert!(
+        error.contains("missing runner feature") && error.contains("no-such-feature"),
+        "{error}"
+    );
+    run_ok(
+        &[
+            "image",
+            "save",
+            "main.zio",
+            "--target",
+            "sparc-unknown-unknown",
+            "-o",
+            "foreign.zioge",
+        ],
+        &dir,
+        &home,
+    );
+    let error = run_err(&["image", "inspect", "foreign.zioge"], &dir, &home);
+    assert!(
+        error.contains("target mismatch") && error.contains("sparc-unknown-unknown"),
+        "{error}"
     );
 }

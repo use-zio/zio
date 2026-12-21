@@ -5,7 +5,7 @@
 #+FUNCTIONS: mod bit-and bit-shift-left rand-int
 
 
-整数/浮点/bigint/有理数/复数（ADR-053）；精确除法 =(/ 3 2)=→=3/2=；floor =mod= + 截断 =rem=；checked 双机器整数；位运算与随机。
+整数/浮点/bigint/有理数/复数（ADR-003）；精确除法 =(/ 3 2)=→=3/2=；floor =mod= + 截断 =rem=；checked 双机器整数；位运算与随机。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio

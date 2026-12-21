@@ -26,13 +26,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use zio_zioge::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
 use zio_core::error::EvalError;
-use zio_zioge::{ExternalEntry, ExternalKind, ImageKind, ZiogeProduct};
 use zio_core::image::{ImageLimits, restore};
-use zio_zioge as zioge;
 use zio_core::io::IoHost;
 use zio_core::value::Value;
+use zio_zioge as zioge;
+use zio_zioge::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
+use zio_zioge::{ExternalEntry, ExternalKind, ImageKind, ZiogeProduct};
 
 use crate::commands::{GrantIoHost, IMAGE_USAGE};
 
@@ -1132,8 +1132,8 @@ struct SqlitePlan {
 }
 
 fn sqlite_plan_from(entry: &ExternalEntry, what: &str) -> Result<SqlitePlan, EvalError> {
-    use zio_zioge::ZData;
     use zio_host::providers::validate_sql_identifier;
+    use zio_zioge::ZData;
     let path = format!("{what}: external resource {:?}", entry.id);
     let identifier = |name: &str, context: &str| -> Result<String, EvalError> {
         validate_sql_identifier(name).map_err(|_| {

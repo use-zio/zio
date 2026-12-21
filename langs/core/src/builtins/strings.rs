@@ -128,7 +128,6 @@ static STR_CAPITALIZE_META: NativeMetadata = NativeMetadata {
     category: "strings",
 };
 
-
 static STR_INDEX_OF_META: NativeMetadata = NativeMetadata {
     params: &["s", "needle"],
     rest: None,

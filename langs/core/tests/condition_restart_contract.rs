@@ -254,15 +254,13 @@ fn tail_position_unwind_protect_runs_cleanup_after_body() {
 
 #[test]
 fn tail_position_full_recovery_pipeline() {
-    let (result, trace) = run(
-        "(defun read-input () (error 'read-failure \"unavailable\"))
+    let (result, trace) = run("(defun read-input () (error 'read-failure \"unavailable\"))
          (defun guarded ()
            (with-handlers ((read-failure (fn (c) (invoke-restart 'use 42))))
              (unwind-protect
                (restart-case (read-input) (use (v) v))
                (log-cleanup! \"done\"))))
-         (guarded)",
-    );
+         (guarded)");
     assert_eq!(result.unwrap(), Value::Integer(42));
     assert_eq!(trace, vec!["done"]);
 }

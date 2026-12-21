@@ -21,6 +21,7 @@ __pycache__/
 /.claude/
 /.agents/skills/*
 !/.agents/skills/architect/
+!/.agents/skills/zio/
 
 # Site build output and deps. The browser WASM engine in public/wasm is a
 # generated build artifact (apps/site/scripts/build-wasm.sh); it is rebuilt

@@ -47,7 +47,7 @@ hello top
 
 * Design notes
 
-Lexical scope is "text as contract" made concrete: a name's meaning is fixed by the static structure of the text it sits in, so a reader can determine it without running the program. Dynamic scope (names following the call chain) turns every function call into an implicit parameter channel and was abandoned by the Lisp mainstream long ago; Zio keeps the lexical rule and hands explicit cross-layer passing to parameters, bindings and environments (see [[modules-and-capabilities.org][Modules and Capability Boundaries]]). =let= binds in parallel — every initializer sees the outer binding (ADR-051) — while =let*= binds in sequence so a later initializer sees the earlier names.
+Lexical scope is "text as contract" made concrete: a name's meaning is fixed by the static structure of the text it sits in, so a reader can determine it without running the program. Dynamic scope (names following the call chain) turns every function call into an implicit parameter channel and was abandoned by the Lisp mainstream long ago; Zio keeps the lexical rule and hands explicit cross-layer passing to parameters, bindings and environments (see [[modules-and-capabilities.org][Modules and Capability Boundaries]]). =let= binds in parallel — every initializer sees the outer binding (ADR-002) — while =let*= binds in sequence so a later initializer sees the earlier names.
 
 * Going further
 
