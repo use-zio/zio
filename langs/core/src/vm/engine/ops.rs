@@ -387,6 +387,15 @@ pub(super) fn exec_stack_ops<'a>(
             let items = state.stack.drain(start..).collect();
             state.stack.push(Value::Vector(Arc::new(items)));
         }
+        Instruction::SetN(n) => {
+            let start = state
+                .stack
+                .len()
+                .checked_sub(*n)
+                .ok_or_else(|| EvalError::custom("set stack underflow"))?;
+            let items: Vec<Value> = state.stack.drain(start..).collect();
+            state.stack.push(Value::set(items));
+        }
         Instruction::MapN(n) => {
             let start = state
                 .stack
@@ -434,6 +443,12 @@ pub(super) fn exec_stack_ops<'a>(
                 return Err(EvalError::custom("quasiquote accumulator must be vector"));
             };
             state.stack.push(Value::from_spine(items));
+        }
+        Instruction::QuasiSet => {
+            let Value::Vector(items) = pop_stack(&mut state.stack)? else {
+                return Err(EvalError::custom("quasiquote accumulator must be vector"));
+            };
+            state.stack.push(Value::set(items.iter().cloned()));
         }
         // The controller routes by family; this arm only keeps the match
         // exhaustive and turns a routing bug into a loud panic, never into

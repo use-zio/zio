@@ -134,9 +134,9 @@ fn count_of_nil_is_zero() {
 }
 
 #[test]
-fn nth_of_nil_is_nil_at_any_index() {
-    assert_faces_value("(nth nil 0)", "nil");
-    assert_faces_value("(nth nil 7)", "nil");
+fn nth_of_nil_errors_unless_default_supplied() {
+    assert_faces_error("(nth nil 0)", "index 0 but length is 0");
+    assert_faces_value("(nth nil 7 :fallback)", ":fallback");
 }
 
 #[test]
@@ -205,26 +205,27 @@ fn filter_edges() {
 
 #[test]
 fn map_two_collections_walk_together() {
-    assert_faces_value_outside_meta("(map #'+ [1 2] [3 4])", "(4 6)");
-    assert_faces_value_outside_meta("(map #'list [1 2] '(3 4))", "((1 3) (2 4))");
+    assert_faces_value_outside_meta("(map #'+ [1 2] [3 4])", "[4 6]");
+    assert_faces_value_outside_meta("(map #'list [1 2] '(3 4))", "[(1 3) (2 4)]");
+    assert_faces_value_outside_meta("(map #'list '(1 2) [3 4])", "((1 3) (2 4))");
 }
 
 #[test]
 fn map_stops_at_the_shortest_collection() {
-    assert_faces_value_outside_meta("(map #'+ [1 2] [3 4 5])", "(4 6)");
-    // ADR-053: the empty result IS nil — the empty list is nil, so the
-    // old "()" spelling is retired.
-    assert_faces_value_outside_meta("(map #'+ [1 2 3] [])", "nil");
+    assert_faces_value_outside_meta("(map #'+ [1 2] [3 4 5])", "[4 6]");
+    assert_faces_value_outside_meta("(map #'+ [1 2 3] [])", "[]");
+    assert_faces_value_outside_meta("(map #'+ '(1 2 3) [])", "nil");
 }
 
 #[test]
 fn map_three_collections_and_single_collection_compat() {
-    assert_faces_value_outside_meta("(map #'list [1 2] '(3 4) [5 6])", "((1 3 5) (2 4 6))");
-    // single-collection map keeps the list result on every face
-    assert_faces_value("(map #'inc [1 2 3])", "(2 3 4)");
+    assert_faces_value_outside_meta("(map #'list [1 2] '(3 4) [5 6])", "[(1 3 5) (2 4 6)]");
+    assert_faces_value_outside_meta("(map #'inc [1 2 3])", "[2 3 4]");
+    assert_faces_value_outside_meta("(map #'inc '(1 2 3))", "(2 3 4)");
+    assert_faces_value_outside_meta("(mapcar #'inc [1 2 3])", "(2 3 4)");
 }
 
-// ── str-join: collection shape + variadic compat ─────────────────────
+// ── str-join: single 2-arg (sep coll) contract ───────────────────────
 
 #[test]
 fn str_join_over_a_collection() {
@@ -242,9 +243,12 @@ fn str_join_edges() {
 }
 
 #[test]
-fn str_join_variadic_shape_still_works() {
-    assert_faces_value("(str-join \"-\" \"a\" \"b\")", "\"a-b\"");
-    assert_faces_value("(str-join \", \" \"x\")", "\"x\"");
+fn str_join_rejects_variadic_and_non_collection_calls() {
+    assert_faces_error("(str-join \"-\" \"a\" \"b\")", "wrong argument count");
+    assert_faces_error(
+        "(str-join \", \" \"x\")",
+        "expects a list, vector, or nil collection",
+    );
 }
 
 #[test]
@@ -252,12 +256,13 @@ fn str_join_rejects_a_non_string_separator() {
     assert_faces_error("(str-join 5 [\"a\"])", "string separator");
 }
 
-// ── nth: honest bounds error, historical list walk ───────────────────
+// ── nth: unified bounds error + optional default ─────────────────────
 
 #[test]
 fn nth_vector_out_of_range_carries_real_index_and_length() {
     assert_faces_error("(nth [1 2] 5)", "index 5 but length is 2");
     assert_faces_error("(nth [] 0)", "index 0 but length is 0");
+    assert_faces_error("(nth nil 0)", "index 0 but length is 0");
 }
 
 #[test]
@@ -266,10 +271,13 @@ fn nth_negative_index_is_refused() {
 }
 
 #[test]
-fn nth_in_range_and_list_walk_compat() {
+fn nth_in_range_and_unified_list_bounds_with_default() {
     assert_faces_value("(nth [1 2 3] 1)", "2");
-    // pinned historical behavior: a list that runs out yields nil
-    assert_faces_value("(nth (list 10 20 30) 99)", "nil");
+    assert_faces_value("(nth (list 10 20 30) 1)", "20");
+    assert_faces_error("(nth (list 10 20 30) 99)", "index 99 but length is 3");
+    assert_faces_value("(nth (list 10 20 30) 99 :missing)", ":missing");
+    assert_faces_value("(nth [1 2] 5 :missing)", ":missing");
+    assert_faces_value("(nth nil 0 :missing)", ":missing");
 }
 
 // ── when-let / if-let ────────────────────────────────────────────────

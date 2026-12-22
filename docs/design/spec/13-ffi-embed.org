@@ -215,8 +215,8 @@
   脚本（与调用点拒绝是两件事：启动器拒绝在运行前）。*授权与绑定解
   耦*：=require=/=import= 模块不隐式授予任何能力，模块不携带能力。
   *未授予是显式状态*：会话能力集合是运行信封的一部分，嵌入宿主可
-  内省。错误归类沿 11 章 R-ERR-05 的六类不变（capability-denied 归
-  =error=），但靠错误对象的 =:type= 与消息与 symbol-not-found 严格
+  内省。错误归类沿 11 章 R-ERR-05 的十项冻结类别表（=capability-denied= 归
+  =error=），但靠错误对象的 =:type= 与消息与 =symbol-not-found= 严格
   区分。
 - 适用：全部 FFI 面 + 脚本与 --app 装载面
 - 实现锚点：langs/core/src/harness.rs（Capability 枚举与 CapabilitySet）；langs/cli/src/main.rs（--grant 解析与绑定安装）；contribs/native/host（脚本面词汇表）
@@ -244,15 +244,14 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-023]]（docstring 注释归附制）；[[../adrs.org][ADR-023]]（注释归属升格为语言合同）；[[../adrs.org][ADR-017]]（doc 载荷不进 sizeof(Value)）
 
-*** R-FFI-11 外语模块一等接入与 . 链式机制宏（ADR-006，已裁决·落地中）
+*** R-FFI-11 外语模块一等接入与 . 链式机制宏
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-002]] 决定 6）
-- 正文：*外语模块*：=(require [#js"lodash-es" :as _] [#py"numpy" :as np]
-  [#c"sqlite3" :as sql])= 将外语包作为单槽模块一等引入（保留 ADR-015
-  =#js/name= 简写）；须用 =:as=（静态可获导出清单时允许 =:refer=，禁止
+- 级别：必须（[[../adrs.org::#adr-006][ADR-006]]、[[../adrs.org::#adr-020][ADR-020]]）
+- 正文：*外语模块*：=(require [#!js"lodash-es" :as _] [#!py"numpy" :as np]
+  [#!c"sqlite3" :as sql])= 将外语包作为单槽模块一等引入，废除旧 =#js/name= 上下文相关简写；须用 =:as=（静态可获导出清单时允许 =:refer=，禁止
   =:refer :all=）。依赖在构建期 vendor 并锁定至 =zio.lock= 的 =:foreign=
   节，运行时按 target（wasm 浏览器 ESM / native QuickJS / WASI 构建期
-  拒绝 browser-only）装配并受 =:ffi-js=/=:ffi-py=/=:ffi-c= 能力位门控。
+  拒绝 browser-only）装配并受 =:ffi-js=/=:ffi-py=/=:ffi-c= 能力位门控。各目标专属低层宿主原语归入对应目标前缀，对外统一经 =#!js"..."= 与 =.= 链式互操作协议暴露，消除 Browser WASM 与 Native QuickJS 的 =js/= 签名冲突。
   *`.` 链式机制宏*：以独立机制宏 =(. obj a b (c 1 2) d)= 与 =(.! obj a b val)=
   委托薄原语 =ffi/get=/=ffi/set!=/=ffi/invoke=/=ffi/new=（不扩充 18 核心
   特殊形式）；提供简写 =(.method obj a b)= → =(. obj (method a b))= 与
@@ -260,7 +259,7 @@
   头位 =(a.b.c x y)= 展开为 =(. a b (c x y))= 以保留 =this=）。*Lisp-2
   `#'` 兼容*：=#'_/debounce= 包装外语模块导出；=#'obj.fn= / =#'(. obj fn)=
   生成自动绑定 =this = obj= 的闭包；=#'.trim= 展开为未绑定方法选择器
-  =(fn [target & args] (apply #'ffi/invoke target "trim" args))=。跨外语
+  =(fn (target &rest args) (apply #'ffi/invoke target "trim" args))=。跨外语
   回调一律套用 R-FFI-07 continuation barrier；异步对象经 =(await p)= ≡
   =(perform 'zio/await p)= 与 Fiber 调度器统一。
 - 适用：core / 全 profile；Edition 1（判词）
@@ -268,12 +267,11 @@
 - 合同测试：contribs/native/js/tests/dot_interop_macro_contract.rs（真 QuickJS：四显式形式、接收者绑定、仅一次/左到右、能力门 fail-closed 与撤销后命中拒绝、quote/quasiquote 头位字面 `.`、fmt 往返、点尾不变、macroexpand-1 可观察性、头位糖执行与 quote 保留/显式绑定遮蔽、未绑定选择器按调用目标取成员、绑定面引用期一次解析且属性替换不重绑、ffi/new 真构造与非构造器拒绝、新面 fail-closed）；ffi_module_v1_contract.rs 待补
 - 相关决定：[[../adrs.org][ADR-002]]（决定 6）；[[../adrs.org][ADR-015]]；[[../adrs.org][ADR-019]]；[[../adrs.org][ADR-020]]
 
-*** R-FFI-12 固定词法外语块（=#tag<...>#=）与编译期工具链收敛（已裁决·待落地）
+*** R-FFI-12 固定词法外语块（=#!<tag>...<!tag>#=）与编译期工具链收敛
 
-- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-006][ADR-006]]）
-- 正文：*固定词法外壳与展开*：源码支持 =#<tag>(params?)<delim>...<close-delim>#=
-  （如 =#js(a b)<...>#=、=#py<...>#=、=#c<...>#=，内部含 =>#= 时对称升级为
-  =<<...>>#=；不引入 =@py{...}=）。Reader 层零执行并产出带精确 =body-span=
+- 级别：必须（[[../adrs.org::#adr-006][ADR-006]]）
+- 正文：*固定词法外壳与展开*：源码支持 =#!<tag[:delim] (params)?>...<!tag[:delim]>#=
+  （如 =#!<js (a b)> return a + b; <!js>#=、=#!<py> ... <!py>#=、=#!<c> ... <!c>#=，内部含结束符时通过纯词法后缀 =:delim= 避让，如 =#!<js:end (a b)> ... <!js:end>#=）。Reader 层零执行并产出带精确 =body-span=
   的 =(%raw-block ...)=（见 [[01-notation.org][R-NOTA-14]]），在展开阶段按当前词法
   作用域绑定的 Tag Handler（支持 ADR-011 =with-syntax= / =with-assembly=
   局部替换）处理。通用外语块推荐显式参数头并在编译期封装为参数化外部函数，

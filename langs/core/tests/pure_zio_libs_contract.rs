@@ -1,5 +1,5 @@
-//! End-to-end contracts for pure-Zio core libraries (`libs/zio/json.zio` and
-//! `libs/zio/archive.zio`, TASK-25 / `docs/design/core-boundary.org`).
+//! End-to-end contracts for pure-Zio core libraries (`libs/std/src/json.zio` and
+//! `libs/std/src/archive.zio`, TASK-25 / `docs/design/core-boundary.org`).
 //!
 //! Both modules live in Layer 2 (pure Zio stdlib + effect protocol) and must
 //! execute with zero Rust `serde_json` or `zip`/`tar`/`flate2` dependencies.
@@ -20,12 +20,12 @@ fn eval_with_libs(name: &str, src: &str) -> Result<Value, String> {
     bytecode::run_source(&ctx, name, src).map_err(|e| format!("{e}"))
 }
 
-// ── libs/zio/json.zio: RFC 8259 & Zio tag protocol ───────────────────
+// ── libs/std/src/json.zio: RFC 8259 & Zio tag protocol ───────────────────
 
 #[test]
 fn pure_zio_json_primitives_numbers_and_nested_structures() {
     let program = r#"
-(require [zio/json :refer [json-stringify json-parse]])
+(require [std/json :refer [json-stringify json-parse]])
 
 (let ((parsed-null  (json-parse "  null \t\r\n"))
       (parsed-true  (json-parse "true"))
@@ -77,7 +77,7 @@ fn pure_zio_json_primitives_numbers_and_nested_structures() {
 #[test]
 fn pure_zio_json_escaping_unicode_and_surrogate_pairs() {
     let program = r#"
-(require [zio/json :refer [json-stringify json-parse]])
+(require [std/json :refer [json-stringify json-parse]])
 
 (let ((ctrl-str (str (char->string (integer->char 0))
                      (char->string (integer->char 8))
@@ -115,7 +115,7 @@ fn pure_zio_json_escaping_unicode_and_surrogate_pairs() {
 #[test]
 fn pure_zio_json_tagged_values_and_non_canonical_rational_preservation() {
     let program = r#"
-(require [zio/json :refer [json-stringify json-parse]])
+(require [std/json :refer [json-stringify json-parse]])
 
 (let* ((sample (hash-map :z :my-kw
                         :y 'my-sym
@@ -207,7 +207,7 @@ fn pure_zio_json_rfc8259_parse_and_encode_error_boundaries() {
     ];
 
     let mut batch = String::from(
-        "(require [zio/json :refer [json-stringify json-parse]])
+        "(require [std/json :refer [json-stringify json-parse]])
          (defun expect-err (thunk) (try (do (thunk) false) (catch :any true)))
          (vector
 ",
@@ -259,7 +259,7 @@ fn pure_zio_json_rfc8259_parse_and_encode_error_boundaries() {
 #[test]
 fn pure_zio_json_matches_rust_builtin_parity() {
     let program = r#"
-(require [zio/json :as zj])
+(require [std/json :as zj])
 
 (let ((fixture (hash-map :name "zio\n\"v1\""
                          :nums (vector 0 -7 3.5 (/ 2 5))
@@ -280,22 +280,22 @@ fn pure_zio_json_matches_rust_builtin_parity() {
     assert_eq!(
         items[0],
         Value::Boolean(true),
-        "zio/json and Rust builtins/json stringify diverged: {:?}",
+        "std/json and Rust builtins/json stringify diverged: {:?}",
         items[2]
     );
     assert_eq!(
         items[1],
         Value::Boolean(true),
-        "zio/json and Rust builtins/json parse diverged"
+        "std/json and Rust builtins/json parse diverged"
     );
 }
 
-// ── libs/zio/archive.zio: ADR-045 validation & Effect injection ──────
+// ── libs/std/src/archive.zio: ADR-045 validation & Effect injection ──────
 
 #[test]
 fn pure_zio_archive_defaults_and_entry_name_validation_matrix() {
     let program = r#"
-(require [zio/archive :refer [*default-max-entries* *default-max-entry-bytes*
+(require [std/archive :refer [*default-max-entries* *default-max-entry-bytes*
                               *default-max-total-bytes* *default-max-compression-ratio*
                               default-limits make-entry validate-entry-name]])
 
@@ -357,7 +357,7 @@ fn pure_zio_archive_defaults_and_entry_name_validation_matrix() {
 
     let ctx = libs_ctx();
     let mut batch = String::from(
-        "(require [zio/archive :refer [validate-entry-name]])
+        "(require [std/archive :refer [validate-entry-name]])
          (defun expect-err (thunk) (try (do (thunk) false) (catch :any true)))
          (vector
 ",
@@ -399,8 +399,8 @@ fn pure_zio_archive_defaults_and_entry_name_validation_matrix() {
 #[test]
 fn pure_zio_archive_effect_injection_and_polymorphic_handlers() {
     let program = r#"
-(require [zio/io :refer [IOEffect]])
-(require [zio/archive :refer [ArchiveEffect ZipPack ZipUnpack TarGzExtract Sha256Digest
+(require [std/io :refer [IOEffect]])
+(require [std/archive :refer [ArchiveEffect ZipPack ZipUnpack TarGzExtract Sha256Digest
                               ArchiveEntry ArchiveLimits
                               make-entry zip-pack zip-unpack tar-gz-extract sha256-hex]])
 
@@ -485,7 +485,7 @@ fn pure_zio_archive_effect_injection_and_polymorphic_handlers() {
 #[test]
 fn pure_zio_archive_unhandled_effect_fails_closed() {
     let program = r#"
-(require [zio/archive :refer [sha256-hex]])
+(require [std/archive :refer [sha256-hex]])
 (sha256-hex "hello")
 "#;
     let err = eval_with_libs("archive-unhandled", program)
@@ -502,21 +502,30 @@ fn libs_and_toolchain_physical_separation_and_unidirectional_layers() {
     let libs = root.join("libs");
     let toolchain = root.join("toolchain");
 
-    // Toolchain modules must live under toolchain/, not libs/.
+    // Toolchain modules live under toolchain/, not libs/; libs/zio merged into libs/std.
     assert!(
         !libs.join("pkg").exists(),
-        "libs/pkg must be relocated to toolchain/pkg (TASK-25)"
+        "libs/pkg must be relocated to toolchain/pkg"
     );
     assert!(
         !libs.join("plugins").exists(),
-        "libs/plugins must be relocated to toolchain/plugins (TASK-25)"
+        "libs/plugins must be relocated to toolchain/plugins"
     );
-    assert!(toolchain.join("pkg/manifest.zio").is_file());
-    assert!(toolchain.join("plugins/procs.zio").is_file());
+    assert!(
+        !libs.join("zio").exists(),
+        "libs/zio must be merged into unified libs/std"
+    );
+    assert!(toolchain.join("pkg/src/manifest.zio").is_file());
+    assert!(toolchain.join("plugins/src/procs.zio").is_file());
+    for pkg in ["std", "zdb", "rill", "numa", "interop"] {
+        assert!(
+            libs.join(pkg).join("package.zio").is_file(),
+            "libs/{pkg}/package.zio must exist"
+        );
+    }
 
     // Enforce unidirectional layering:
-    //   libs/zio/*  cannot require std/*, numa/*, rill/*, interop/*, pkg/*, plugins/*
-    //   libs/std/*  cannot require numa/*, rill/*, interop/*, pkg/*, plugins/*
+    //   libs/std/* cannot require zdb/*, numa/*, rill/*, interop/*, pkg/*, plugins/*
     let check_dir = |dir: &std::path::Path, forbidden: &[&str]| {
         if !dir.exists() {
             return;
@@ -552,20 +561,11 @@ fn libs_and_toolchain_physical_separation_and_unidirectional_layers() {
     };
 
     check_dir(
-        &libs.join("zio"),
-        &["std/", "numa/", "rill/", "interop/", "pkg/", "plugins/"],
-    );
-    check_dir(
-        &libs.join("std"),
-        &["numa/", "rill/", "interop/", "pkg/", "plugins/"],
+        &libs.join("std/src"),
+        &["zdb/", "numa/", "rill/", "interop/", "pkg/", "plugins/"],
     );
 }
 
-/// Cut 43: `v0.1.0` official battery libraries (`zio/io`, `zio/proc`,
-/// `zio/http`, `zio/json`, `zio/archive`) and `libs/std/` stability matrix
-/// (`std/persistent`, `std/pipeline` Stable; `std/datalog`, `std/entity`,
-/// `numa/*`, `rill/*`, `interop/*` Experimental) must stay documented,
-/// cleanly module-scoped, and free of retired legacy special forms.
 #[test]
 fn official_v01_batteries_and_stability_matrix_contract() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -575,34 +575,44 @@ fn official_v01_batteries_and_stability_matrix_contract() {
         .to_path_buf();
 
     let readme = std::fs::read_to_string(root.join("libs/README.md"))
-        .expect("libs/README.md must document the v0.1.0 stability matrix");
+        .expect("libs/README.md must document the standard and official libraries");
     for required in [
-        "zio/io",
-        "zio/proc",
-        "zio/http",
-        "zio/json",
-        "zio/archive",
+        "std/io",
+        "std/proc",
+        "std/http",
+        "std/json",
+        "std/archive",
         "std/persistent",
         "std/pipeline",
-        "std/datalog",
-        "std/entity",
-        "Stable",
-        "Experimental",
+        "zdb/datalog",
+        "zdb/entity",
+        "zdb/orm",
     ] {
         assert!(
             readme.contains(required),
-            "libs/README.md missing stability matrix entry: {required}"
+            "libs/README.md missing library entry: {required}"
         );
     }
 
     let batteries = [
-        ("libs/zio/io.zio", "(module zio/io"),
-        ("libs/zio/proc.zio", "(module zio/proc"),
-        ("libs/zio/http.zio", "(module zio/http"),
-        ("libs/zio/json.zio", "(module zio/json"),
-        ("libs/zio/archive.zio", "(module zio/archive"),
-        ("libs/std/persistent.zio", "(module std/persistent"),
-        ("libs/std/pipeline.zio", "(module std/pipeline"),
+        ("libs/std/src/io.zio", "(module std/io"),
+        ("libs/std/src/proc.zio", "(module std/proc"),
+        ("libs/std/src/http.zio", "(module std/http"),
+        ("libs/std/src/json.zio", "(module std/json"),
+        ("libs/std/src/archive.zio", "(module std/archive"),
+        ("libs/std/src/persistent.zio", "(module std/persistent"),
+        ("libs/std/src/pipeline.zio", "(module std/pipeline"),
+        ("libs/zdb/src/datalog.zio", "(module zdb/datalog"),
+        ("libs/zdb/src/entity.zio", "(module zdb/entity"),
+        ("libs/zdb/src/orm.zio", "(module zdb/orm"),
+        (
+            "libs/zdb/src/adapters/sqlite.zio",
+            "(module zdb/adapters/sqlite",
+        ),
+        (
+            "libs/zdb/src/adapters/postgres.zio",
+            "(module zdb/adapters/postgres",
+        ),
     ];
     for (rel, module_head) in batteries {
         let src =

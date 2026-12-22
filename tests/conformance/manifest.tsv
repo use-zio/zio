@@ -104,7 +104,7 @@
 11-errors/002-non-symbol-catch-category.zio|error|catch condition type must be a symbol or keyword
 11-errors/003-typed-catch-division-by-zero.zio|output|42
 11-errors/004-typed-catch-type-error.zio|output|42
-12-stdlib/001-map-returns-list-shortest.zio|output|(11 22)
+12-stdlib/001-map-returns-list-shortest.zio|output|[11 22]
 12-stdlib/002-filter-keeps-vector.zio|output|[1 3]
 12-stdlib/003-keys-order-independent.zio|output|3
 12-stdlib/004-str-split-separator-first.zio|output|["a" "b" "c"]

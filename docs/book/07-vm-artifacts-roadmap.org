@@ -1,31 +1,27 @@
-#+TITLE: 第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图
-#+DESCRIPTION: 总结 Zio 的唯一字节码 VM 权威运行形态、18 核心特殊形式、.zioc 编译模块与 .zioge 通用应用镜像的兼容门禁、CLI 日常命令速查与演进方向。
+#+TITLE: 第 7 章：运行形态与制品构建
+#+DESCRIPTION: Zio 字节码 VM 执行形态、18 核心特殊形式、.zioc 编译模块、.zioge 通用镜像与 CLI 工具链命令速查。
 #+ORDER: 8
 
 #+BEGIN_QUOTE
-*阅读指南*：前六章讲清了“怎样用 Zio 写程序”；本章从系统与工程视角合拢整张版图——Zio 的唯一字节码 VM 架构、编译与镜像打包产物、CLI 常用命令以及长期演进方向（具体实现进度与实跑验证状态见 [[../plan/README.md][docs/plan/]]）。
+*导读*：本章从系统与工程视角总览 Zio 的字节码 VM 运行形态、=.zioc= / =.zioge= 交付产物、多目标构建与 CLI 常用命令。
 #+END_QUOTE
 
 * 本章总览
 
 | 主题 | 定位 | 要点说明 |
 |---|---|---|
-| 自举字节码编译器 + 字节码 VM（唯一语义权威面） | *核心架构（ADR-017）* | CLI / REPL / =--app= / 一致性套件统一走 VM；退场三面矩阵与 =evaluator.zio= 元解释器，Stage-0 Rust AST 仅留冷自举最小子集 |
-| 18 核心特殊形式 + 标准宏展开层 | *核心语义（ADR-002）* | =handle= 展开为 =with-handler= + =handler=；清退 =error!= / =signal-condition!= / =defpackage= / 裸 =&= |
-| =.zioc= 便携编译模块与 =.zioge= 通用镜像（=save=/=inspect=/=check=/=prepare=/=run=） | *分发与镜像（ADR-022）* | =.zioge= 实行 =same major.minor= 兼容门与确定性 ZIP 构建 |
-| 三构建目标（=native= / =browser= / =wasm-wasi=）与 =zio= CLI 工具链 | *工具链（ADR-016/021）* | 含 =zio check=、=zio test=、=zio fmt=、=zio lsp=、=zio pkg=、=zio image=、=zio build= |
-| 四大生态库（=zio/datalog=、=zio/db=、=zio/ui= + =zio/web=、=zio/graph=）与 WASM 回调/Promise 桥 | *生态蓝图* | 领域中立生态包与跨平台宿主桥接 |
-| 工具链全 Zio 化 + Runtime Micro-ABI 与零 Rust 完全自举 | *长期演进（ADR-025）* | 纯 Zio 后端与 GC，构建机无需 =rustc=/=cargo= 达成固定点 |
+| 自举字节码编译器 + 字节码 VM | *执行核心* | CLI / REPL / =--app= / 嵌入宿主统一走编译 → 字节码 VM 执行链路 |
+| 18 核心特殊形式 + 标准宏层 | *语言内核* | =handle=、=defun=、=and=/=or=、=try=、=defclass=、=defprotocol= 等均由标准宏表达 |
+| =.zioc= 编译模块与 =.zioge= 镜像 | *分发与镜像* | 确定性 ZIP 容器、外部契约绑定与 =same major.minor= 兼容门 |
+| 多目标构建与 CLI 工具链 | *工程交付* | =zio check=、=zio test=、=zio fmt=、=zio lsp=、=zio pkg=、=zio image=、=zio build=（自动 tree-shaking） |
 
-* 7.1 单一 VM 权威面与 18 核心特殊形式
+* 7.1 字节码 VM 与 18 核心特殊形式
 
-** 7.1.1 唯一字节码 VM 与 18 核心特殊形式（[[../design/adrs.org::#adr-002][ADR-002]]、[[../design/adrs.org::#adr-017][ADR-017]]）
+Zio 以自举编译器与字节码 VM 作为唯一执行引擎，所有入口（脚本、REPL、应用宿主、独立产物与嵌入 SDK）共享一致语义。
 
-历史上并存的三套执行面（Rust AST 求值器、元循环解释器 =evaluator.zio=、字节码 VM）带来了沉重的三倍维护税与跨面语义漂移。现行架构确立*自举编译器 + 字节码 VM 为唯一语义权威面*：三面矩阵、=FACE_GAPS= 台账与 =evaluator.zio= 元解释器退场，Stage-0 Rust AST 仅保留冷自举所需的最小启动子集，不承担完整语言语义与合同义务。
+核心特殊形式为 *18 项*：
 
-核心特殊形式冻结为 *18 项*：
-
-| 分组 | 数量 | 18 个冻结核心特殊形式 |
+| 分组 | 数量 | 18 个核心特殊形式 |
 |---|---|---|
 | 求值控制 | 3 | =quote=、=if=、=do= |
 | 值绑定与变异 | 4 | =let=、=fn=、=def=、=set!= |
@@ -33,21 +29,20 @@
 | 循环 | 2 | =loop=、=recur= |
 | 宏定义 | 2 | =defmacro=、=defsyntax= |
 | 模块 | 3 | =module=、=require=、=export= |
-| 代数效应控制 | 1 | =handler=（[[../design/adrs.org::#adr-007][ADR-007]]） |
+| 代数效应控制 | 1 | =handler= |
 
 其余语法与原语归属清晰：
 - *普通内置函数*：=with-handler=、=perform=、=resume-with=、=throw-to=、=discard=、=make-effect=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
-- *标准库宏*：=handle=（展开至 =with-handler= + =handler=）、=defun=、=let*=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=；
-- *彻底退役*：=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*=；=defn=／=lambda=／=letfn=／=funcall= 与裸 =&= 参数表标记。
+- *标准宏*：=handle=、=defun=、=let*=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-file=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=defprotocol=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=。
 
 * 7.2 =.zioc= 编译模块与 =.zioge= 通用镜像产物
 
-** 7.2.1 =.zioc= 便携字节码模块（当前 v1 可用 → M1 S7 升 v2）
+** 7.2.1 =.zioc= 便携字节码模块
 
-- *用途*：通过 =zio compile PROGRAM.zio -o OUT.zioc= 将 Zio 源码编译为便携字节码模块（含函数表、常量池、可选 ADR-023 文档元数据，支持 =--strip-doc= 剥离文档）。
-- *版本演进*：当前基线为 =v1=（规范 JSON wire）；M1 S7 退役旧动态帧（=WithHandlers=/=RestartCase=）与旧控制指令时升级为 *=v2=*（先校验 envelope 版本再解码强类型 opcode）。
+- *用途*：通过 =zio compile PROGRAM.zio -o OUT.zioc= 将 Zio 源码编译为便携字节码模块（含函数表、常量池与可选文档元数据，支持 =--strip-doc= 剥离文档）。
+- *二进制格式*：采用紧凑二进制 wire 格式，加载时先校验版本信封再解码。
 
-** 7.2.2 =.zioge= 通用环境与应用镜像（当前基线）
+** 7.2.2 =.zioge= 通用环境与应用镜像
 
 =.zioge= 是确定性单文件 ZIP 容器（仅 stored/deflate、UTF-8 NFC 路径、固定时间戳），用于在开发态、分发态与运行态之间冻结整个语言环境或应用：
 
@@ -69,7 +64,7 @@ app.zioge (ZIP)
    - =zio image run=：纯净运行，默认不下载不迁移。
 4. *兼容门（=runtime_compatible=*）*：格式版本、runtime 版本、所需特性与宿主 ABI 四项独立校验；runtime 版本实行 *=same major.minor=* 兼容（patch 升级兼容，升 minor 会拒绝旧镜像）。
 
-* 7.3 三构建目标与 CLI 日常速查（当前基线）
+* 7.3 三构建目标与 CLI 日常速查
 
 ** 7.3.1 三种官方构建目标（=zio build --target ...=）
 
@@ -96,11 +91,11 @@ app.zioge (ZIP)
 | 镜像生命周期     | =zio image save/inspect/check/prepare/run ...=                                     | 严格分离检查、准备与运行阶段                               |
 | 包管理           | =zio pkg init/check/add/install/verify/pack=                                       | 亦支持顶层简写 =zio check= / =zio install --frozen=            |
 | 静态检查与测试   | =zio check [--json] FILE...= / =zio test [PATHS...] [--json]=                       | 默认对已标注单元启用 =:warn=（走 stderr/JSON 诊断，不污染 stdout） |
-| 格式化与 LSP     | =zio fmt --check= / =zio lsp= / =zio version --json=                                   | 携带真实构建身份信息（[[../design/adrs.org::#adr-022][ADR-022]]） |
+| 格式化与 LSP     | =zio fmt --check= / =zio lsp= / =zio version --json=                                   | 携带真实构建身份信息 |
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】语言内一等自省：documentation / describe-symbol / apropos 随时可查
+;; 语言内一等自省：documentation / describe-symbol / apropos 随时可查
 (println
   [(string? (documentation 'map))
    (map? (describe-symbol 'map))
@@ -132,7 +127,7 @@ v2.0    完全自举：纯 Zio 原生/WASM 代码生成后端、纯 Zio GC 与 F
 
 四大库均作为独立 Zio Package（=zio/*=）演进，保持领域中立，绝不向语言内核注入业务原语：
 
-1. *=zio/datalog=*（从 =libs/std/datalog.zio= 独立演进）：
+1. *=zio/datalog=*（从 =libs/zdb/src/datalog.zio= 独立演进）：
    - 建立 =EAVT= / =AEVT= / =AVET= / =VAET= 四维索引（O(log N) 反向链接查询）；
    - 补齐 Pull API、过滤谓词、=not= / =or=、聚合、Rules 递归查询、可插拔持久化后端与面向 UI 的响应式查询订阅。
 2. *=zio/db=*（薄原生驱动 + 厚 Zio 协议层）：
@@ -144,7 +139,7 @@ v2.0    完全自举：纯 Zio 原生/WASM 代码生成后端、纯 Zio GC 与 F
 4. *=zio/graph=*（数据、算法、布局与渲染三层解耦）：
    - Layer 1 纯 Zio 持久化图结构与图算法（BFS/DFS、最短路径、PageRank、社区发现），提供 =(graph/from-datalog db query)= 一键投影；
    - Layer 2 力导向/层次布局引擎；
-   - Layer 3 首版通过 =#js"@sigma/core"= FFI 桥提供万级节点 WebGL2 渲染，接口隔离以便后续平滑切换纯自研渲染器。
+   - Layer 3 首版通过 =#!js"@sigma/core"= FFI 桥提供万级节点 WebGL2 渲染，接口隔离以便后续平滑切换纯自研渲染器。
 
 旗舰应用 *Notez*（跨平台、本地优先、以纯文本 Org-mode 为底座的知识操作系统）将在 =v1.0= 阶段以 Zio 全面驱动 Org CST、Datalog 知识图谱、沙箱插件与三端响应式工作台，在真实生产复杂度下验证整套语言与生态契约。
 

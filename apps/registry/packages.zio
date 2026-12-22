@@ -1,0 +1,33 @@
+;; Zio Registry — Phase 1 read-only GitHub-backed package discovery index.
+;; Installation is decoupled from this index: `zio pkg add` fetches directly
+;; from the full-domain Git source and pins commit + tree-sha256 in zio.lock.
+{:schema 1
+ :packages
+ [{:source "github.com/use-zio/zio/libs/rill"
+   :alias "rill"
+   :version "0.5.0"
+   :license "MIT"
+   :summary "Declarative CLI argument parser, help generator, and subcommand runner"
+   :tags ["cli" "official"]
+   :modules ["rill/cli"]}
+  {:source "github.com/use-zio/zio/libs/numa"
+   :alias "numa"
+   :version "0.1.0"
+   :license "MIT"
+   :summary "Numeric utilities, dense vectors, and tensor interop helpers"
+   :tags ["math" "tensor" "official"]
+   :modules ["numa/numeric" "numa/vector" "numa/tensor"]}
+  {:source "github.com/use-zio/zio/libs/interop"
+   :alias "interop"
+   :version "0.1.0"
+   :license "MIT"
+   :summary "Ergonomic JavaScript and foreign-engine interoperability helpers"
+   :tags ["ffi" "js" "official"]
+   :modules ["interop/js"]}
+  {:source "github.com/use-zio/zio/libs/zdb"
+   :alias "zdb"
+   :version "0.1.0"
+   :license "MIT"
+   :summary "Datalog query engine, ZOS entity model, and multi-adapter ORM (SQLite, PostgreSQL)"
+   :tags ["database" "datalog" "orm" "official"]
+   :modules ["zdb/datalog" "zdb/entity" "zdb/orm" "zdb/adapters/sqlite" "zdb/adapters/postgres"]}]}

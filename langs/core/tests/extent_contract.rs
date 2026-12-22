@@ -4,10 +4,10 @@
 //!
 //! Each test pins one observable from the four-cell table: `:once` ×
 //! `:allow` discharges the exit hook at most once across re-entry,
-//! `:each-exit` × `:allow` replays the entry hook (the dynamic-wind cell),
+//! `:each` × `:allow` replays the entry hook (the dynamic-wind cell),
 //! `:once` × `:deny` refuses re-entry after release with
 //! `continuation-reentered-released-resource` before any hook or resource
-//! side effect, and `:each-exit` × `:deny` is refused before install with
+//! side effect, and `:each` × `:deny` is refused before install with
 //! `invalid-extent-option-combination`.
 
 use std::sync::Arc;
@@ -71,7 +71,7 @@ fn once_extent_discharges_after_exactly_once_across_reentry() {
     assert_eq!(v[1], Value::Keyword("first".into()));
 }
 
-/// `:each-exit` × `:allow` — the dynamic-wind cell through `%with-extent`:
+/// `:each` × `:allow` — the dynamic-wind cell through `%with-extent`:
 /// a true re-entry replays the entry hook, every real exit runs the exit
 /// hook, and suspend/resume paths run neither.
 #[test]
@@ -83,7 +83,7 @@ fn each_exit_extent_replays_entry_hook_on_reentry() {
         &format!(
             r#"(do {PRELUDE}
              (def saved nil)
-             (def r (%with-extent {{:cleanup :each-exit :reentry :allow
+             (def r (%with-extent {{:cleanup :each :reentry :allow
                                     :before (fn () (call note :enter))
                                     :after (fn () (call note :exit))}}
                     (call-cc (fn (c) (do (set! saved c) :body)))))
@@ -179,7 +179,7 @@ fn deny_extent_lets_the_owner_continue_while_unreleased() {
     assert_eq!(v[2], Value::Integer(2));
 }
 
-/// `:each-exit` × `:deny` is not a legal extent: refused before install —
+/// `:each` × `:deny` is not a legal extent: refused before install —
 /// before the body and before any hook — with its own typed category.
 #[test]
 fn invalid_extent_option_combination_is_refused_before_install() {
@@ -190,7 +190,7 @@ fn invalid_extent_option_combination_is_refused_before_install() {
         &format!(
             r#"(do {PRELUDE}
              (def outcome
-               (try (%with-extent {{:cleanup :each-exit :reentry :deny
+               (try (%with-extent {{:cleanup :each :reentry :deny
                                     :after (fn () (call note :exit))}}
                       (call note :body))
                  (catch invalid-extent-option-combination e (get e :type))))
@@ -670,7 +670,7 @@ fn out_of_vocabulary_policy_values_are_refused_per_axis() {
     for (src, fragment) in [
         (
             "(%with-extent {:cleanup :sometimes} :body)",
-            ":cleanup must be :each-exit or :once",
+            ":cleanup must be :each or :once",
         ),
         (
             "(%with-extent {:reentry :maybe} :body)",
@@ -699,7 +699,7 @@ fn full_legal_combination_compiles_and_runs() {
     let value = zio_core::bytecode::run_source(
         &ctx,
         "extent-legal.zio",
-        "(%with-extent {:cleanup :each-exit :reentry :allow
+        "(%with-extent {:cleanup :each :reentry :allow
                         :before (fn () nil) :after (fn () nil)}
            :ran)",
     )

@@ -6,22 +6,9 @@
 *阅读指南*：Zio 对象系统（ZOS）借鉴 CLOS 的多参数泛型分派与元对象反射，但不把方法绑死在类体内部。任何模块只要看得见泛型函数，就可以为其追加新类型的特化方法；同时类结构支持带迁移函数的事务式重定义。
 #+END_QUOTE
 
-* 本章能力状态总表
-
-| 主题 | 状态 | 要点说明 |
-|---|---|---|
-| =defclass=（=:initarg=/=:initform=/=:accessor=/=:type=，及 ADR-011 精简槽选项 =:init=/=:arg=/=:scope=/=:required=/=:readonly=/=:reader=/=:writer=）与 C3 线性化 | *当前基线* | 多继承冲突在定义期拒绝；=:initform=/=:init= 在实例化时惰性求值，显式 =:arg= 时完全跳过 |
-| =make-instance=、=slot-value=、=is-a= 与 11 个反射原语 | *当前基线* | 槽未绑定报 =UninitializedBinding=，绝不静默返回 =nil= |
-| =defgeneric= / =defmethod= 多参数分派、=:before=/=:after=/=:around=、=call-next-method= | *当前基线* | 可见即可扩展；在途调用固定方法表快照；歧义类型化拒绝 |
-| 事务式类演进 =(update-class ...)= 与旧实例首次触达惰性迁移 | *当前基线* | 缺迁移函数的不兼容变更自动事务回滚 |
-| =Value::Object= O(1) 共享句柄 + 单调 ID 与 =eq?= 身份相等 | *当前基线* | ADR-002 决定 3 已落地：克隆是 O(1) 共享句柄，实例带唯一运行 ID，=(eq? p1 p1)= 实跑为 =true= |
-| =eq?= === ==== 三谓词收敛（== 结构值相等 / == 跨类型数值相等） | *当前基线*（ADR-002 决定 3 已落地） | 三原语均在 core（=(= 1 1.0)= 为 =false=，=(== 1 1.0)= 为 =true=）；旧拼写仍注册、待 Shape 模块切片移出 |
-| 槽写入原语 =set-slot!=（返回被写入的实例）与 =:reader=/=:writer= 保留面 | *基线已落地（ADR-011）* | 实例槽写本实例，=:scope :class= 共享槽写类版本共享存储；共享句柄下写入对所有别名立即可见，无需重新绑定；显式 =:reader=/=:writer=/=:accessor= 名可调用（函数槽绑定）；=setf= 泛化位置留作后续扩展点 |
-| 完整 AMOP 五大协议族、双轨局部装配（=Layer= / =Assembly=）、精简槽语法与缩写全大写命名 | *已采纳目标设计（ADR-011）* | 裸槽默认 =:arg=、=:init=、=:scope :class=、保留 =:reader=/=:writer=/=:accessor=；词法 =with-syntax= + 动态 =with-layers= |
-
 * 5.1 类定义、C3 线性化与槽协议
 
-** 5.1.1 =defclass= 与实例化（当前基线）
+** 5.1.1 =defclass= 与实例化
 
 #+BEGIN_SRC text
 (defclass Name (Super1 Super2 ...)
@@ -35,7 +22,7 @@
 - *构造面由最具体定义决定*：槽的构造参数别名以最具体的槽定义为准——父类的别名只在子类对该构造面未置一词时继承；子类显式 =:arg nil= 则封禁该构造参数（父类别名不得穿禁令而入），子类显式 =:arg :k= 则以该别名为准。
 - *对象循环与共享进入镜像*：实例可在自身槽上闭环（=(set-slot! b :next b)=），类共享槽可持有该类实例。镜像按「先发布节点、填值后再连边」的预留式纪律编码与还原，这两类边在镜像边界保持。
 - *=make-instance= 初始化优先级*：显式 initarg 优先于 =:init=，且*该槽 =:init= 完全不求值*；重复传入同一 initarg 后者覆盖前者；传入未声明 initarg 报类型化错误；=:required true= 的槽必须显式传参（=:init= 默认值不满足 =:required=）。=:init= 求值失败则整个构造失败，不留下半初始化实例，也不向类共享槽提交部分写入。
-- *槽协议五态（ADR-011）*：
+- *槽协议五态*：
   1. 槽不存在 → 读槽报 =slot not found=；
   2. 槽存在但未初始化 → 读槽报 =UninitializedBinding=（*绝不静默返回 =nil=*）；
   3. 槽显式绑定为 =nil= → 正常返回 =nil=；
@@ -45,7 +32,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】defclass 多重继承 C3 线性化、:initform 惰性求值与反射
+;; defclass 多重继承 C3 线性化、:initform 惰性求值与反射
 (defclass Named ()
   ((name :initarg :name :initform "anonymous")))
 
@@ -74,7 +61,7 @@
 ["anonymous" 3 "origin" 0 true true Point Point 2]
 #+END_EXAMPLE
 
-具名对象还有 reader 级构造语法（ADR-002 B8）：=#{ClassName :key expr …}= 只生成构造，reader 不查类、不加载模块、不执行；求值时与 =(make-instance ClassName :key expr …)= 等义，=quote= 不构造。类名必填，键必须是 keyword，奇数项／重复键在读取期拒绝：
+具名对象还有 reader 级构造语法：=#{ClassName :key expr …}= 只生成构造，reader 不查类、不加载模块、不执行；求值时与 =(make-instance ClassName :key expr …)= 等义，=quote= 不构造。类名必填，键必须是 keyword，奇数项／重复键在读取期拒绝：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -88,13 +75,13 @@
 [3 4 true]
 #+END_EXAMPLE
 
-** 5.1.2 ADR-011 精简槽基线（当前基线）
+** 5.1.2 ADR-011 精简槽基线
 
 ADR-011 精简槽选项与槽写入原语 =set-slot!= 已在基线落地：裸槽自动推断构造参数、=:init= 惰性默认值、=:scope :class= 类共享存储、=:required= / =:readonly= 约束与显式 =:reader= / =:writer= 命名函数（函数槽绑定）：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】精简槽：裸槽自动 :arg、:scope :class 共享、:required/:readonly、显式 :reader/:writer 与 set-slot!
+;; 精简槽：裸槽自动 :arg、:scope :class 共享、:required/:readonly、显式 :reader/:writer 与 set-slot!
 (defclass Counter ()
   ((count   :init 0 :scope :class)      ;; 类共享槽：所有实例写同一类版本存储
    (ro      :init 1 :readonly true)
@@ -122,7 +109,7 @@ ADR-011 精简槽选项与槽写入原语 =set-slot!= 已在基线落地：裸�
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】只读槽写入被拒绝
+;; 只读槽写入被拒绝
 (defclass Frozen () ((x :init 1 :readonly true)))
 (set-slot! (make-instance Frozen) :x 2)
 #+END_SRC
@@ -134,7 +121,7 @@ Error: type error: expected writable slot, got read-only slot 'x' of class Froze
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】:required 槽缺构造参数即整个构造失败
+;; :required 槽缺构造参数即整个构造失败
 (defclass Job () ((id :required true)))
 (make-instance Job)
 #+END_SRC
@@ -146,7 +133,7 @@ Error: type error: expected required constructor argument, got missing required 
 
 * 5.2 多参数泛型函数与方法组合
 
-** 5.2.1 =defgeneric=、=defmethod= 与四段组合（当前基线）
+** 5.2.1 =defgeneric=、=defmethod= 与四段组合
 
 与单分派面向对象语言不同，ZOS 的泛型函数是独立于类的第一等分派单元，可同时按*多个位置实参的运行时类*联合选择最匹配的方法：
 
@@ -155,23 +142,23 @@ Error: type error: expected required constructor argument, got missing required 
   - =(defmethod name ((p1 ClassA) (p2 ClassB)) body...)=（主方法）
   - =(defmethod name :before|:after|:around ((p1 ClassA) ...) body...)=（辅助方法）
   - =(call-next-method)=（在 =:around= 或主方法中调用下一顺位适用方法）
-  - *边界*：=defmethod= 的 specializer 与 qualifier 独立于参数表两形态（ADR-002 决定 2）——每个 =(name Class)= 是一个特化项，不按多分支的参数表开头规则解读。
+  - *边界*：=defmethod= 的 specializer 与 qualifier 独立于参数表两形态——每个 =(name Class)= 是一个特化项，不按多分支的参数表开头规则解读。
 - *标准方法组合执行次序*：
   1. *=:around=*：从最具体到最不具体依次包住其余部分，须显式调用 =(call-next-method)= 进入内层；
   2. *=:before=*：主体前按最具体 → 最不具体依次运行，返回值被忽略；
   3. *=primary=*：仅运行最具体的主方法，可按需通过 =(call-next-method)= 链式进入父类主方法；
   4. *=:after=*：主体正常返回后按最不具体 → 最具体依次运行，返回值不替代主体结果（非局部逃逸时不保证运行，请勿拿 =:after= 做资源释放）。
 
-** 5.2.2 AMOP 开放扩展边界（ADR-011，当前基线）
+** 5.2.2 AMOP 开放扩展边界
 
 - *可见即可扩展*：任何模块只要可见该泛型函数，即可用 =defmethod= 追加方法，无需修改原类文件。方法集全局共享，追加后立即清空分派缓存。
 - *在途调用快照固定*：某次泛型调用一旦开始，其方法表快照即固定，执行中途动态追加的方法不会干扰本次调用。
 - *CLOS 参数优先判序*：多参数分派按 CLOS 默认从左到右参数优先规则定序（在首个特化具体性不同的参数位上，CPL 更靠前者优先）；仅当两个适用方法在全部参数位上特化完全相同且同限定符无法区分时，报类型化冲突错误（绝不按注册先后蒙混）。
-- *前向超类与级联重定义*：=defclass= 允许超类名为尚未绑定的符号（铸前向占位类引用，支持先定义子类、后定义父类）；=update-class= 修改超类时会级联重算全部受影响子类的 CPL 并失效分派缓存；声明 =(:sealed true)= 的封闭类禁止继承、重定义与自定义元类（[[../design/adrs.org::#adr-011][ADR-011]]）。
+- *前向超类与级联重定义*：=defclass= 允许超类名为尚未绑定的符号（铸前向占位类引用，支持先定义子类、后定义父类）；=update-class= 修改超类时会级联重算全部受影响子类的 CPL 并失效分派缓存；声明 =(:sealed true)= 的封闭类禁止继承、重定义与自定义元类。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】多参数分派 + :before/:after/:around 组合与 call-next-method
+;; 多参数分派 + :before/:after/:around 组合与 call-next-method
 (defclass Shape () ())
 (defclass Circle (Shape) ((r :initarg :r)))
 (defclass Rect (Shape) ((w :initarg :w) (h :initarg :h)))
@@ -213,9 +200,9 @@ Error: type error: expected required constructor argument, got missing required 
 
 * 5.3 事务式类演进（=update-class=）
 
-** 5.3.1 原子重定义与惰性实例迁移（当前基线）
+** 5.3.1 原子重定义与惰性实例迁移
 
-长期运行的 REPL、知识库或服务端程序常需在线演化数据结构。ZOS 提供事务式类重定义（ADR-011）：
+长期运行的 REPL、知识库或服务端程序常需在线演化数据结构。ZOS 提供事务式类重定义：
 
 - 语法：=(update-class Name supers slots migrations)=，其中 =migrations= 是从*新增/变更/删除槽名*映射到迁移函数 =(fn (old-map) new-val)= 的映射（=old-map= 是旧实例所有槽位构成的 keyword Map）。
 - *事务原子性*：系统自动比对新旧类定义的槽差异（新增、删除、=:type= 改变）。若存在不兼容变更且未提供对应迁移函数，整个更新*事务回滚*，旧类定义丝毫不受影响。
@@ -223,7 +210,7 @@ Error: type error: expected required constructor argument, got missing required 
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】update-class 原子升级类结构并惰性迁移旧实例
+;; update-class 原子升级类结构并惰性迁移旧实例
 (defclass User ()
   ((first :initarg :first)
    (last  :initarg :last)))
@@ -252,12 +239,12 @@ Ada Lovelace
 - 当前 =libs/std/protocol.zio= 提供实验性宏 =(defprotocol Name (method [args]) ...)=（展开为一组 =defgeneric=）与 =(extend-type Type Protocol (method [this & args] ...))=（展开为首参特化 =defmethod=）。
 - 后续会清理 =libs/std/= 与内核冲突的旧覆盖文件，保留纯正的 ZOS 泛型/协议分层；结构类型鸭子判别不进入 ADR-002 的核心语义面。
 
-** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份（ADR-002 决定 3 已落地）
+** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份
 
 ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并修复 =Value::Object= 身份语义；探索期其余 5 个重叠谓词的拼写仍注册在核心，待 =(shape cl)= 切片移出：
 
 1. *=Value::Object= 共享句柄 + 单调唯一 ID*（已落地）：
-   - =Value::Object= 的克隆是 O(1) 共享 =Gc= 句柄（ADR-002 决定 3，ADR-018 决定 5 的「匿名深拷贝」克隆规则退役），每个实例在构造时铸一个唯一运行 ID。
+   - =Value::Object= 的克隆是 O(1) 共享 =Gc= 句柄，每个实例在构造时铸一个唯一运行 ID。
    - 因此 =(eq? p1 p1)= 实跑为 =true=、=(eq? p1 p2)= 为 =false=，槽写入对同一活对象的每一个别名、绑定与闭包捕获都立即可见。
    - 镜像按运行身份 intern（一活实例一节点，图内别名共用一节点）；镜像记录的身份号是该对象的*持久标签*（跨运行的名称），还原时运行身份总是新铸——同一镜像还原两次是两个不同的活对象。
 2. *三个正交核心相等谓词*（旧 =eqv?=/=eql=/=equal?=/=equal=/=equalp=/=identical?= 移出核心，按需经 =(shape cl)= 引入）：
@@ -285,12 +272,12 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
 [true false false true true]
 #+END_EXAMPLE
 
-* 5.5 完整 AMOP、双轨局部装配与精简槽语法（ADR-011 目标设计；精简槽与动态 Layer 已实装）
+* 5.5 完整 AMOP、双轨局部装配与精简槽语法
 
 在现行 ZOS 基线之上，[[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-011]] 确立了 ZOS 的完整形态，使对象系统同时具备完整 AMOP 可编程性、不污染外部的局部装配能力与更精简的日常语法：
 
 1. *精简槽语法与命名规范*：
-   - 裸符号槽 =x= 自动推断构造参数 =:x=；惰性默认值写作 =:init=，自定义或禁用构造参数写作 =:arg :k= / =:arg nil= / =:arg [:k1 :k2]=，类级共享槽写作 =:scope :class=，约束写作 =:readonly true= / =:required true=，保留 =:reader= / =:writer= / =:accessor= 经典命名（旧 =:initarg=/=:initform=/=:allocation= 收口至 =zio/shape/cl=）。*本轨已实装*（实跑例见本节末）。
+   - 裸符号槽 =x= 自动推断构造参数 =:x=；惰性默认值写作 =:init=，自定义或禁用构造参数写作 =:arg :k= / =:arg nil= / =:arg [:k1 :k2]=，类级共享槽写作 =:scope :class=，约束写作 =:readonly true= / =:required true=，保留 =:reader= / =:writer= / =:accessor= 经典命名（旧 =:initarg=/=:initform=/=:allocation= 收口至 =std/shape/cl=）。*本轨已实装*（实跑例见本节末）。
    - 类、协议、效应、错误与层命名采用*缩写全大写 PascalCase*（=IOStream=、=TCPSocket=、=HTTPRequest=、=JSONCodec=），完整词与词干截断仅首字母大写（=NetEffect=、=SockRead=）。
 2. *完整 AMOP 与快路径守门*：
    - 补齐自举元对象闭环与五大标准泛型元协议族（类构造/继承、实例与槽、泛型分派、=define-method-combination= 自定义方法组合、衔接 ADR-011 的重定义迁移）及槽写入原语 =set-slot!=。
@@ -300,11 +287,11 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
    - *动态 =Layer= 装配* =(deflayer ...)= / =(defmethod ... :in L)= / =(with-layers ...)= / =(without-layers ...)=：以增量帧挂接在 ADR-007 =Fluid= 动态链上（定界切片仅携带 Prompt 内层增量并叠放于目标外链，=without-layers :all= 屏蔽继承外层；活跃层集合 intern 为 =u32= ID，空层 =0= 走原快路径，非零按 =(active_layer_id, gf_dispatch_epoch, arg_class_versions...)= 命中 O(1) 缓存）；只覆写行为、不篡改实例物理布局，并内置 =(active-layers)= 与 =(explain-dispatch gf args...)=。
    - =(defassembly ...)= / =(with-assembly ...)= 将词法语法、动态 =Layer=、ADR-007 一等 =handler= 与外语 tag 展开器打包为单一作用域装配单元，离开自动恢复原生。三轨组合已实装并可实跑：=:syntax= 接受既定的 =(tag 命名函数)= spec 面，适配器*值*在 =defassembly= 时于定义单元捕获、调用方重绑定同名不换道（局部宏别名／Shape 别名 spec 面仍无编译面表示，在收口变动中）；=:layers=／=:handlers= 捕获定义时值，装配体内生效并随体卸载（三轨实跑例见本节末）。
 
-动态 =Layer= 轨道（ADR-011 决定 2）当前基线已可执行：=deflayer= 声明一等层，=defmethod ... :in L= 把特化方法挂进层自己的方法表（基础泛型的方法表不受影响），=with-layers= 在动态范围内激活层集合（后列优先），=active-layers= 与 =explain-dispatch= 提供只读观测：
+动态 =Layer= 轨道当前基线已可执行：=deflayer= 声明一等层，=defmethod ... :in L= 把特化方法挂进层自己的方法表（基础泛型的方法表不受影响），=with-layers= 在动态范围内激活层集合（后列优先），=active-layers= 与 =explain-dispatch= 提供只读观测：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】deflayer + defmethod :in + with-layers 动态激活与观测
+;; deflayer + defmethod :in + with-layers 动态激活与观测
 (defclass Counter () (value))
 (defgeneric describe (x))
 (defmethod describe ((x Counter)) (list :base (slot-value x :value)))
@@ -333,7 +320,7 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】精简槽语法：:type / :init / :arg nil / :arg [:k1 :k2] / :required / :readonly / :reader
+;; 精简槽语法：:type / :init / :arg nil / :arg [:k1 :k2] / :required / :readonly / :reader
 (defclass IOStream ()
   ((closed :type Boolean :init false :arg nil)))
 
@@ -357,7 +344,7 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】精简槽语法：:scope :class 类级共享槽与裸槽 :arg 自动推断
+;; 精简槽语法：:scope :class 类级共享槽与裸槽 :arg 自动推断
 (defclass HTTPRequest ()
   (method
    (url     :type String  :required true :readonly true)
@@ -376,11 +363,11 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
 ["https://example.com" {} false 3]
 #+END_EXAMPLE
 
-=with-assembly= 装配单元的三轨组合亦已实装并可实跑（=defassembly= 声明、=with-assembly= 装入、离开即还原）：=:syntax= 的 tag 适配器在编译期装配 =#tag<...>#= 块，=:layers= 在装配体内激活层集合（=(active-layers)= 可见），=:handlers= 安装定义处捕获的一等 =handler=；离开装配体三层各自还原——基础方法回来、层卸载、同一效应变为类型化 =unhandled-effect=：
+=with-assembly= 装配单元支持三轨组合（=defassembly= 声明、=with-assembly= 装入、离开即还原）：=:syntax= 的 tag 适配器在编译期装配 =#!<tag ...>...<!tag>#= 块，=:layers= 在装配体内激活层集合（=(active-layers)= 可见），=:handlers= 安装定义处捕获的一等 =handler=；离开装配体三层各自还原——基础方法回来、层卸载、同一效应变为类型化 =unhandled-effect=：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】defassembly 三轨组合：:syntax 命名 tag 适配器 + :layers 动态层 + :handlers 一等 handler
+;; defassembly 三轨组合：:syntax 命名 tag 适配器 + :layers 动态层 + :handlers 一等 handler
 (defun mock-adapter (tag params body spans)
   (list 'fn params (list 'quote (list :assembled tag body))))
 
@@ -399,7 +386,7 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
 ;; 装配内：层方法覆盖基础方法、tag 适配器在编译期装配块、handler 捕获效应
 (println (with-assembly [MockNet]
            [(describe 1)
-            (call #mock(s n)< hello ># 1 2)
+            (call #!<mock (s n)> hello <!mock># 1 2)
             (perform :ping 7)]))
 (println (with-assembly [MockNet] (active-layers)))
 
@@ -416,16 +403,16 @@ ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并
 unhandled-effect
 #+END_EXAMPLE
 
-=:syntax= 通道同样随体还原：装配外的裸 =#mock= 块不再有装配适配器，回到编译期类型化拒绝（宿主默认注册过同名后端的 tag——如 =js=——则改达能力层，见第 6 章 §6.1.4）：
+=:syntax= 通道同样随体还原：装配外的裸 =#!<mock>= 块不再有装配适配器，回到编译期类型化拒绝（宿主默认注册过同名后端的 tag——如 =js=——则改达能力层，见第 6 章 §6.1.4）：
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】with-assembly 离开后 tag 通道还原：装配外的裸 #mock 块报 tag-not-assembled
+;; with-assembly 离开后 tag 通道还原：装配外的裸 #!<mock> 块报 tag-not-assembled
 (defun mock-adapter (tag params body spans)
   (list 'fn params (list 'quote (list :assembled tag body))))
 (defassembly MockNet (:syntax [(mock mock-adapter)]))
-(with-assembly [MockNet] (println (call #mock(s n)< inside ># 1 2)))
-#mock< outside >#
+(with-assembly [MockNet] (println (call #!<mock (s n)> inside <!mock># 1 2)))
+#!<mock> outside <!mock>#
 #+END_SRC
 
 #+RESULTS:

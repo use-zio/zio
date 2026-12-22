@@ -1,0 +1,74 @@
+;; ── registry/html — Pure HTML views for the read-only package registry ─
+(module registry/html
+  (require [registry/index :refer [dep-snippet require-snippet]])
+  (export [escape-html render-index-page render-package-page render-not-found]))
+
+(defun escape-html (s)
+  (-> (str s)
+      (str-replace "&" "&amp;")
+      (str-replace "<" "&lt;")
+      (str-replace ">" "&gt;")
+      (str-replace "\"" "&quot;")))
+
+(defun html--shell (title body)
+  (str "<!doctype html>\n"
+       "<html lang=\"en\"><head><meta charset=\"utf-8\">"
+       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+       "<title>" (escape-html title) " — Zio Registry</title>"
+       "<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#111;line-height:1.6}"
+       "header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e5e7eb;padding-bottom:1rem;margin-bottom:1.5rem}"
+       "a{color:#1d4ed8;text-decoration:none}a:hover{text-decoration:underline}"
+       ".card{border:1px solid #e5e7eb;border-radius:8px;padding:1rem;margin-bottom:1rem}"
+       ".tag{display:inline-block;background:#f3f4f6;border-radius:4px;padding:0.1rem 0.5rem;font-size:0.85rem;margin-right:0.4rem}"
+       "pre{background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:0.75rem;overflow-x:auto}"
+       "input[type=search]{padding:0.5rem 0.75rem;width:280px;border:1px solid #cbd5e1;border-radius:6px}</style>"
+       "</head><body>"
+       "<header><strong><a href=\"/\">Zio Registry</a></strong>"
+       "<nav><a href=\"/api/index.zio\">index.zio</a></nav></header>"
+       body
+       "</body></html>\n"))
+
+(defun html--tags (tags)
+  (str-join "" (map (fn (t) (str "<span class=\"tag\">" (escape-html t) "</span>")) tags)))
+
+(defun html--card (pkg)
+  (let ((src (get pkg :source "")))
+    (str "<article class=\"card\">"
+         "<h3><a href=\"/pkg/" (escape-html src) "\">" (escape-html src) "</a>"
+         " <small>v" (escape-html (get pkg :version "")) "</small></h3>"
+         "<p>" (escape-html (get pkg :summary "")) "</p>"
+         "<div>" (html--tags (get pkg :tags [])) "</div>"
+         "</article>")))
+
+(defun render-index-page (packages query)
+  (let ((q (if (string? query) query "")))
+    (html--shell "Packages"
+      (str "<h1>Zio Packages</h1>"
+           "<p>GitHub-backed read-only package directory. Install directly from Git via <code>package.zio</code>.</p>"
+           "<form method=\"get\" action=\"/\">"
+           "<input type=\"search\" name=\"q\" value=\"" (escape-html q) "\" placeholder=\"Search packages or tags...\">"
+           "</form><br>"
+           (if (= (count packages) 0)
+             "<p>No matching packages.</p>"
+             (str-join "\n" (map #'html--card packages)))))))
+
+(defun render-package-page (pkg)
+  (let* ((src (get pkg :source ""))
+         (mods (get pkg :modules []))
+         (mod-items (str-join "" (map (fn (m) (str "<li><code>" (escape-html m) "</code></li>")) mods))))
+    (html--shell src
+      (str "<p><a href=\"/\">← All packages</a></p>"
+           "<h1>" (escape-html src) "</h1>"
+           "<p>Version <strong>v" (escape-html (get pkg :version "")) "</strong> · License "
+           (escape-html (get pkg :license "MIT")) "</p>"
+           "<p>" (escape-html (get pkg :summary "")) "</p>"
+           "<div>" (html--tags (get pkg :tags [])) "</div>"
+           "<h2>Add to package.zio</h2>"
+           "<pre><code>" (escape-html (dep-snippet pkg)) "</code></pre>"
+           "<h2>Import in Zio source</h2>"
+           "<pre><code>" (escape-html (require-snippet pkg)) "</code></pre>"
+           "<h2>Modules</h2><ul>" mod-items "</ul>"))))
+
+(defun render-not-found (path)
+  (html--shell "Not Found"
+    (str "<h1>404 Not Found</h1><p>No package or route at <code>" (escape-html path) "</code>.</p>")))

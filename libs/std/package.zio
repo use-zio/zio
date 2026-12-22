@@ -1,0 +1,18 @@
+;; Zio built-in standard library (ships with the runtime; partial import + tree-shaking).
+(package github.com/use-zio/zio/libs/std
+  (version "0.1.0")
+  (edition 1)
+  (kind :stdlib)
+  (license "MIT")
+  (summary "Zio built-in standard library: IO, HTTP, JSON, proc, archive, test, persistent, pipeline, and dialect shapes")
+  (runtime ">=0.1 <1.0")
+  (module std.io (source "src/io.zio"))
+  (module std.http (source "src/http.zio"))
+  (module std.json (source "src/json.zio"))
+  (module std.proc (source "src/proc.zio"))
+  (module std.archive (source "src/archive.zio"))
+  (module std.test (source "src/test.zio"))
+  (module std.persistent (source "src/persistent.zio"))
+  (module std.pipeline (source "src/pipeline.zio"))
+  (module std.shape.cl (source "src/shape/cl.zio"))
+  (module std.shape.scheme (source "src/shape/scheme.zio")))

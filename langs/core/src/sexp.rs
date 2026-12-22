@@ -1,4 +1,4 @@
-use im::{HashMap, Vector};
+use im::Vector;
 use std::hash::{Hash, Hasher};
 
 use crate::span::Span;
@@ -42,7 +42,8 @@ pub enum Sexp {
     /// turns it into a dotted `Value::List` under `quote`/`quasiquote`.
     Dotted(Vector<Sexp>, Box<Sexp>, Option<Span>),
     Vector(Vector<Sexp>, Option<Span>),
-    Map(HashMap<Sexp, Sexp>, Option<Span>),
+    Set(Vector<Sexp>, Option<Span>),
+    Map(Vector<(Sexp, Sexp)>, Option<Span>),
     Char(char, Option<Span>),
 }
 
@@ -79,6 +80,7 @@ impl Hash for Sexp {
                 t.hash(state);
             }
             Sexp::Vector(v, _) => v.hash(state),
+            Sexp::Set(s, _) => s.hash(state),
             Sexp::Map(m, _) => m.hash(state),
             Sexp::DsRef(s, _) => s.hash(state),
             Sexp::Char(c, _) => c.hash(state),
@@ -144,6 +146,16 @@ impl std::fmt::Display for Sexp {
                 }
                 write!(f, "]")
             }
+            Sexp::Set(s, _) => {
+                write!(f, "#(")?;
+                for (i, val) in s.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{val}")?;
+                }
+                write!(f, ")")
+            }
             Sexp::Map(m, _) => {
                 write!(f, "{{")?;
                 for (i, (k, v)) in m.iter().enumerate() {
@@ -177,6 +189,7 @@ impl Sexp {
             Sexp::List(_, _) => "list",
             Sexp::Dotted(_, _, _) => "dotted pair",
             Sexp::Vector(_, _) => "vector",
+            Sexp::Set(_, _) => "set",
             Sexp::Map(_, _) => "map",
             Sexp::DsRef(_, _) => "dsref",
             Sexp::Char(_, _) => "character",
@@ -199,6 +212,7 @@ impl Sexp {
             | Sexp::DsRef(_, s)
             | Sexp::Dotted(_, _, s)
             | Sexp::Vector(_, s)
+            | Sexp::Set(_, s)
             | Sexp::Map(_, s)
             | Sexp::Char(_, s) => *s,
         }
@@ -220,6 +234,7 @@ impl Sexp {
             Sexp::List(l, _) => Sexp::List(l, span),
             Sexp::Dotted(l, t, _) => Sexp::Dotted(l, t, span),
             Sexp::Vector(v, _) => Sexp::Vector(v, span),
+            Sexp::Set(s, _) => Sexp::Set(s, span),
             Sexp::Map(m, _) => Sexp::Map(m, span),
             Sexp::DsRef(s, _) => Sexp::DsRef(s, span),
             Sexp::Char(c, _) => Sexp::Char(c, span),

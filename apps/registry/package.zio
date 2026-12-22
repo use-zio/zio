@@ -1,0 +1,12 @@
+;; apps/registry — GitHub-backed read-only Zio package directory and discovery site.
+(package github.com/use-zio/zio/apps/registry
+  (version "0.1.0")
+  (edition 1)
+  (kind :app)
+  (license "MIT")
+  (summary "Read-only Git-first package directory, search API, and doc discovery app for Zio")
+  (runtime ">=0.1 <1.0")
+  (module registry.index (source "src/index.zio"))
+  (module registry.html (source "src/html.zio"))
+  (module registry.main (source "src/main.zio"))
+  (target script (entry registry.main/handle-request) (io host)))

@@ -152,7 +152,7 @@ test-wasm:
     node --test contribs/node/zio/package-contract.test.mjs
     node --test contribs/node/zio-core/build-info.test.mjs
 
-# LSP 门禁：用 zio 自身构建 apps/lsp/main.zio + 协议探针
+# LSP 门禁：用 zio 自身构建 toolchain/lsp/zio/main.zio + 协议探针
 test-lsp:
     tools/build.sh lsp -o target/lsp-selftest/bin/zio-lsp
     python3 tools/lsp_probe.py target/lsp-selftest/bin/zio-lsp

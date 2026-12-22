@@ -408,6 +408,7 @@ fn kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::List => "list",
         NodeKind::Map => "map",
         NodeKind::Vector => "vector",
+        NodeKind::Set => "set",
         NodeKind::DsRef => "dsref",
         NodeKind::Char => "char",
         NodeKind::Dotted => "dotted",

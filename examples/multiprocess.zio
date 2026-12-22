@@ -40,11 +40,11 @@
 ;;    环境条件，不是本示例的 bug。
 ;; 6. 进程隔离仅 Linux（unshare user namespaces）；其他平台报
 ;;    capability-denied: process isolation requires Linux namespaces。
-;; 7. zio.proc 随 --lib-dir libs 装载；旧 host/process-* 的 NDJSON 帧
+;; 7. std.proc 随 --lib-dir libs 装载；旧 host/process-* 的 NDJSON 帧
 ;;    面已删除，读写都是原始字节（读 0 长度 = EOF）。
 
-(require [zio/io :refer [close]])
-(require [zio/proc :refer [spawn-process process-read-chunk process-wait]])
+(require [std/io :refer [close]])
+(require [std/proc :refer [spawn-process process-read-chunk process-wait]])
 
 (defun drain (p)
   (loop ((acc ""))

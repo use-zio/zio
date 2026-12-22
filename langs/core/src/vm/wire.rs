@@ -303,12 +303,16 @@ pub(crate) enum WireInstruction {
     CallCC(usize),
     #[serde(rename = "vector")]
     VectorN(usize),
+    #[serde(rename = "set")]
+    SetN(usize),
     #[serde(rename = "map")]
     MapN(usize),
     #[serde(rename = "quasi-conj")]
     QuasiConj(bool),
     #[serde(rename = "quasi-list")]
     QuasiList,
+    #[serde(rename = "quasi-set")]
+    QuasiSet,
     #[serde(rename = "handler")]
     Handler(Vec<WireCatchEntry>),
     #[serde(rename = "unhandler")]
@@ -469,6 +473,8 @@ pub(crate) enum WireConstant {
     List { value: Vec<usize> },
     #[serde(rename = "vector")]
     Vector { value: Vec<usize> },
+    #[serde(rename = "set")]
+    Set { value: Vec<usize> },
     #[serde(rename = "map")]
     Map { value: Vec<[usize; 2]> },
     /// ADR-053: spine indices followed by the final improper-tail index.
@@ -800,9 +806,11 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Return => WireInstruction::Return,
         Instruction::CallCC(resume) => WireInstruction::CallCC(*resume),
         Instruction::VectorN(n) => WireInstruction::VectorN(*n),
+        Instruction::SetN(n) => WireInstruction::SetN(*n),
         Instruction::MapN(n) => WireInstruction::MapN(*n),
         Instruction::QuasiConj(splice) => WireInstruction::QuasiConj(*splice),
         Instruction::QuasiList => WireInstruction::QuasiList,
+        Instruction::QuasiSet => WireInstruction::QuasiSet,
         Instruction::Handler(table) => WireInstruction::Handler(
             table
                 .iter()
@@ -951,9 +959,11 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::Return => Instruction::Return,
         WireInstruction::CallCC(resume) => Instruction::CallCC(*resume),
         WireInstruction::VectorN(n) => Instruction::VectorN(*n),
+        WireInstruction::SetN(n) => Instruction::SetN(*n),
         WireInstruction::MapN(n) => Instruction::MapN(*n),
         WireInstruction::QuasiConj(splice) => Instruction::QuasiConj(*splice),
         WireInstruction::QuasiList => Instruction::QuasiList,
+        WireInstruction::QuasiSet => Instruction::QuasiSet,
         WireInstruction::Handler(t) => {
             let mut table = Vec::with_capacity(t.len());
             for entry in t.iter() {
@@ -1079,6 +1089,9 @@ pub(crate) fn constant_to_wire(c: &Constant) -> WireConstant {
         Constant::Vector(v) => WireConstant::Vector {
             value: v.iter().cloned().collect(),
         },
+        Constant::Set(v) => WireConstant::Set {
+            value: v.iter().cloned().collect(),
+        },
         Constant::Map(entries) => WireConstant::Map {
             value: entries.iter().map(|(k, v)| [*k, *v]).collect(),
         },
@@ -1117,6 +1130,7 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
         }
         WireConstant::List { value } => Constant::List(value.iter().cloned().collect()),
         WireConstant::Vector { value } => Constant::Vector(value.iter().cloned().collect()),
+        WireConstant::Set { value } => Constant::Set(value.iter().cloned().collect()),
         WireConstant::Map { value } => {
             let mut out: Vector<(usize, usize)> = Vector::new();
             for pair in value.iter() {

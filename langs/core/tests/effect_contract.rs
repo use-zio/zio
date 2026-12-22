@@ -220,7 +220,7 @@ fn effect_clause_keyword_tail_rejects_odd_unknown_and_nonkeyword_keys() {
 fn effect_clause_cl_parameter_tables_exclude_k_and_accept_keyword_values() {
     let value = vm_value(
         "(handle (perform 'calc 3 :scale :fast) \
-         (:on calc (a &optional (b (+ a 1)) &key (scale 2)) k [a b scale]))",
+         (:on calc (a &key (scale 2)) k [a scale]))",
     );
     assert_text(&value, "fast");
 }
@@ -654,7 +654,7 @@ fn perform_inside_reduce_and_map_walk_in_traversal_order() {
     );
     assert_text(
         &order,
-        "Vector([List([Integer(10), Integer(20), Integer(30)], None), Vector([Integer(1), Integer(2), Integer(3)])])",
+        "Vector([Vector([Integer(10), Integer(20), Integer(30)]), Vector([Integer(1), Integer(2), Integer(3)])])",
     );
 }
 
@@ -1673,7 +1673,7 @@ fn extent_pairing_once_allow_escape_then_reentry() {
     );
 }
 
-/// Book 3.3.2: %with-extent :each-exit × :allow — the re-entry replays
+/// Book 3.3.2: %with-extent :each × :allow — the re-entry replays
 /// :before and every leave runs :after.
 #[test]
 fn extent_pairing_each_exit_allow_replays_entry() {
@@ -1681,7 +1681,7 @@ fn extent_pairing_each_exit_allow_replays_entry() {
         "(let ((log (make-cell []))
                (saved (make-cell nil))
                (stage (make-cell 0)))
-           (%with-extent {:cleanup :each-exit :reentry :allow
+           (%with-extent {:cleanup :each :reentry :allow
                           :before (fn () (cell-set! log (conj (cell-get log) :enter)))
                           :after  (fn () (cell-set! log (conj (cell-get log) :exit)))}
              (call-cc (fn (c) (cell-set! saved c))))

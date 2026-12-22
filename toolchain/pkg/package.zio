@@ -1,0 +1,9 @@
+;; toolchain/pkg — Pure-Zio package.zio manifest validator.
+(package github.com/use-zio/zio/toolchain/pkg
+  (version "0.1.0")
+  (edition 1)
+  (kind :lib)
+  (license "MIT")
+  (summary "Reader-only package.zio manifest validator")
+  (runtime ">=0.1 <1.0")
+  (module pkg.manifest (source "src/manifest.zio")))

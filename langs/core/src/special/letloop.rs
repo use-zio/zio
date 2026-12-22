@@ -177,14 +177,6 @@ pub fn do_loop(
         crate::mvalues::clear();
     }
 
-    let body: &Sexp = if body_exprs.len() == 1 {
-        &body_exprs[0]
-    } else {
-        return Err(EvalError::invalid_form(
-            "loop body must be a single expression (use do for multiple)",
-        ));
-    };
-
     let num_bindings = names.len();
     loop {
         let loop_env = Gc::new(Env::new(Some(env.clone())));
@@ -192,7 +184,7 @@ pub fn do_loop(
         for (i, name) in names.iter().enumerate() {
             loop_env.set(name.clone(), values[i].clone());
         }
-        match engine.eval_expr(body, &loop_env, true)? {
+        match eval_last_body(body_exprs, &loop_env, true, engine)? {
             TailResult::Value(v) => return Ok(TailResult::Value(v)),
             TailResult::Recur(new_args) => {
                 if new_args.len() != num_bindings {

@@ -257,7 +257,7 @@ pub(crate) fn collect_spans(
         spans.entry((span.line, span.col)).or_insert(span);
     }
     match form {
-        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+        Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
             items.iter().for_each(|item| collect_spans(item, spans))
         }
         Sexp::Map(items, _) => items.iter().for_each(|(key, value)| {
@@ -561,7 +561,7 @@ impl ExtentCleanup {
     }
     pub const fn keyword(self) -> &'static str {
         match self {
-            Self::EachExit => "each-exit",
+            Self::EachExit => "each",
             Self::Once => "once",
         }
     }
@@ -762,9 +762,11 @@ pub enum Instruction {
     /// position (tail, top-level, argument, let initializer).
     CallCC(usize),
     VectorN(usize),
+    SetN(usize),
     MapN(usize),
     QuasiConj(bool),
     QuasiList,
+    QuasiSet,
     /// Protect a stack region. Targets are tested in the compiler's order
     /// (written order — ADR-087 决定 2: category and class clauses mix in
     /// one pass, first match wins); the catch gets a child `*error*`
@@ -1043,6 +1045,7 @@ pub enum Constant {
     /// the literal kind on the way out, never silently turned into strings.
     List(Vector<usize>),
     Vector(Vector<usize>),
+    Set(Vector<usize>),
     Map(Vector<(usize, usize)>),
     /// ADR-053: an improper list `(a b . c)`. The index vector is the spine
     /// item indices followed by the final improper-tail index; the rebuild

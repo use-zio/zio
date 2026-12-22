@@ -1,13 +1,10 @@
-;; rill — the first package authored with a package.zio manifest (ADR-055).
-;;
-;; `zio pkg check libs/rill/package.zio` validates this file without
-;; evaluating anything; `zio pkg pack libs/rill -o OUT` derives the
-;; archive from it: the module lands at zio/rill/cli.zio, the namespace
-;; path its declared name implies, so `(require [rill/cli])` resolves
-;; after install. The distribution manifest PACK.zio is generated, not
-;; hand-written.
-(package zio/rill
+;; rill — CLI argument parsing and command dispatch for Zio programs.
+(package github.com/use-zio/zio/libs/rill
   (version "0.5.0")
-  (runtime ">=0.7 <0.8")
-  (module rill.cli (source "cli.zio"))
+  (edition 1)
+  (kind :lib)
+  (license "MIT")
+  (summary "Declarative CLI argument parser, help generator, and subcommand runner")
+  (runtime ">=0.1 <1.0")
+  (module rill.cli (source "src/cli.zio"))
   (target script (entry rill.cli/rill-run) (io host)))

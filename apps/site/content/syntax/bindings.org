@@ -64,7 +64,7 @@ counter
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-(11 22)
+[11 22]
 #+END_EXAMPLE
 
 调用头只查函数槽、不回退值槽：值绑定里的函数值必须经 =call= 显式调用。
@@ -110,7 +110,7 @@ Error: head 'x' names no function: a value binding of 'x' exists — call it exp
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let (([a b & rest :as all] [1 2 3 4]))
+(let (([a b &rest rest :as all] [1 2 3 4]))
   [a b rest all])
 #+END_SRC
 #+RESULTS:

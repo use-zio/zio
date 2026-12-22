@@ -47,7 +47,7 @@ fn parse_minimal_manifest(
         )));
     }
     let pairs: Vec<(&Sexp, &Sexp)> = match &forms[0] {
-        Sexp::Map(entries, _) => entries.iter().collect(),
+        Sexp::Map(entries, _) => entries.iter().map(|(k, v)| (k, v)).collect(),
         Sexp::List(items, _) if items.len() % 2 == 0 => (0..items.len())
             .step_by(2)
             .map(|i| (&items[i], &items[i + 1]))

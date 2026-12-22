@@ -484,7 +484,10 @@ pub(crate) fn validate_function(
                     return Err(index_err("global slot", index));
                 }
             }
-            Instruction::Call(n) | Instruction::TailCall(n) | Instruction::VectorN(n) => {
+            Instruction::Call(n)
+            | Instruction::TailCall(n)
+            | Instruction::VectorN(n)
+            | Instruction::SetN(n) => {
                 if *n > MAX_ARG_COUNT {
                     return Err(EvalError::invalid_form(format!(
                         "call/vector count {n} exceeds ceiling"
@@ -905,12 +908,14 @@ pub(crate) fn value_to_instruction(
         "return" => Instruction::Return,
         "call-cc" => Instruction::CallCC(int_arg(1)?),
         "vector" => Instruction::VectorN(int_arg(1)?),
+        "set" => Instruction::SetN(int_arg(1)?),
         "map" => Instruction::MapN(int_arg(1)?),
         "quasi-conj" => match (items.len(), arg(1)?) {
             (2, Value::Boolean(splice)) => Instruction::QuasiConj(splice),
             _ => return Err(EvalError::invalid_form("quasi-conj requires one boolean")),
         },
         "quasi-list" if items.len() == 1 => Instruction::QuasiList,
+        "quasi-set" if items.len() == 1 => Instruction::QuasiSet,
         "handler" => Instruction::Handler(Box::new(table_arg(1)?)),
         "unhandler" => Instruction::Unhandler,
         "clear-error" => Instruction::ClearError,
@@ -932,11 +937,11 @@ pub(crate) fn value_to_instruction(
         "with-extent" => match (items.len(), arg(1)?, arg(2)?) {
             (3, Value::Keyword(cleanup), Value::Keyword(reentry)) => {
                 let cleanup = match cleanup.as_str() {
-                    "each-exit" => crate::vm::types::ExtentCleanup::EachExit,
+                    "each" => crate::vm::types::ExtentCleanup::EachExit,
                     "once" => crate::vm::types::ExtentCleanup::Once,
                     other => {
                         return Err(EvalError::invalid_form(format!(
-                            "with-extent cleanup must be :each-exit or :once, got :{other}"
+                            "with-extent cleanup must be :each or :once, got :{other}"
                         )));
                     }
                 };
@@ -1354,6 +1359,7 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
         }
         "list" => Constant::List(vec_arg(1)?),
         "vector" => Constant::Vector(vec_arg(1)?),
+        "set" => Constant::Set(vec_arg(1)?),
         "map" => Constant::Map(pair_vec(1)?),
         // ADR-053: [:dotted [spine... tail]] — the LAST index is the
         // improper tail.
@@ -1502,6 +1508,7 @@ pub(crate) fn value_to_constant_map(
         }
         "list" => Constant::List(idx_vec("value")?),
         "vector" => Constant::Vector(idx_vec("value")?),
+        "set" => Constant::Set(idx_vec("value")?),
         "map" => Constant::Map(pair_vec("value")?),
         // ADR-053: {:kind :dotted :value [spine... tail]} — the LAST index
         // is the improper tail.
@@ -1564,6 +1571,13 @@ pub(crate) fn constant_to_value(
             } else {
                 Value::from_spine(Arc::new(out))
             }
+        }
+        Constant::Set(idxs) => {
+            let mut out = Vec::with_capacity(idxs.len());
+            for i in idxs.iter() {
+                out.push(indexed_constant(_all, *i, env)?);
+            }
+            Value::set(out)
         }
         Constant::Map(entries) => {
             let mut map: ImHashMap<Value, Value> = ImHashMap::new();
@@ -1914,11 +1928,13 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Integer(*resume as i64),
         ),
         Instruction::VectorN(n) => vv(Value::Keyword("vector".into()), Value::Integer(*n as i64)),
+        Instruction::SetN(n) => vv(Value::Keyword("set".into()), Value::Integer(*n as i64)),
         Instruction::MapN(n) => vv(Value::Keyword("map".into()), Value::Integer(*n as i64)),
         Instruction::QuasiConj(splice) => {
             vv(Value::Keyword("quasi-conj".into()), Value::Boolean(*splice))
         }
         Instruction::QuasiList => v(Value::Keyword("quasi-list".into())),
+        Instruction::QuasiSet => v(Value::Keyword("quasi-set".into())),
         Instruction::Handler(table) => vv(
             Value::Keyword("handler".into()),
             Value::Vector(Arc::new(
@@ -2197,6 +2213,15 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
         }
         Constant::Vector(idxs) => {
             map.insert(kind_kw("kind"), kind_kw("vector"));
+            map.insert(
+                kind_kw("value"),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
+            );
+        }
+        Constant::Set(idxs) => {
+            map.insert(kind_kw("kind"), kind_kw("set"));
             map.insert(
                 kind_kw("value"),
                 Value::Vector(Arc::new(

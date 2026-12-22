@@ -6,8 +6,8 @@
 ;; comes back through its stdout, so one round trip exercises the
 ;; whole stream path (write, EOF, read back, exit).
 (module acc/echo
-  (require [zio/io :refer [close]]
-           [zio/proc :refer [spawn-process process-write-chunk process-close-stdin
+  (require [std/io :refer [close]]
+           [std/proc :refer [spawn-process process-write-chunk process-close-stdin
                              process-read-chunk process-wait]])
   (export [spawn-cat echo-through]))
 

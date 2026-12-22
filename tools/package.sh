@@ -15,9 +15,8 @@
 #   DIR/bin/zio            the language CLI
 #   DIR/bin/zio-env.sh     PATH and ZIO_PATH for the installed tree
 #   DIR/bin/zio-env.ps1    the same for PowerShell (Windows targets)
-#   DIR/share/zio/...      stdlib, libraries, toolchain sources, docs, tools
+#   DIR/share/zio/...      built-in stdlib, toolchain sources, docs, tools
 #   DIR/share/zio/grammar  Tree-sitter grammar and queries
-#   DIR/share/zio/registry the pack registry index
 #   DIR/share/zio/wasi/zio-wasi-template.wasm prebuilt WASI runtime template
 #   DIR/share/tensor/      the tensor backend resource
 #   DIR/manifest.json      components with checksums and build provenance
@@ -244,15 +243,13 @@ fi
 # ── Stage the share tree ──────────────────────────────────────────
 mkdir -p "$OUT/share/zio" "$OUT/share/tensor"
 
-# The share tree mirrors the repository layout; the libraries tree is
-# granted as its own root, so a local module name (`rill/cli`, `zio/io`)
-# resolves to `libs/<name>.zio`. Preserving the layout is what keeps those
-# names meaningful outside the checkout. This tree carries the
-# language's built-in packages only (std/numa/rill plus the interop
-# wrapper); the loom packages live in their own repository and grant a
-# second `--app-share` root.
-if [ -d "$ROOT/libs" ]; then
-  cp -R "$ROOT/libs" "$OUT/share/zio/"
+# The share tree ships ONLY the built-in standard library (`std`).
+# Official independent packages (`rill`, `numa`, `interop`, `zdb`) are
+# resolved via `package.zio` Git sources and are NOT bundled into core
+# release archives.
+mkdir -p "$OUT/share/zio/libs"
+if [ -d "$ROOT/libs/std" ]; then
+  cp -R "$ROOT/libs/std" "$OUT/share/zio/libs/"
 fi
 
 # Zio sources: stdlib, metacircular interpreter, compiler. Their
@@ -298,14 +295,6 @@ for dir in docs examples tools/zio; do
   fi
 done
 rm -rf "$OUT/share/zio/docs/plan"
-
-# The pack registry index ships with the tree: `zio pkg add` resolves
-# against share/zio/registry/packs.zio unless ZIO_REGISTRY says
-# otherwise (docs/design/packages.org).
-if [ -f "$ROOT/registry/packs.zio" ]; then
-  mkdir -p "$OUT/share/zio/registry"
-  cp "$ROOT/registry/packs.zio" "$OUT/share/zio/registry/packs.zio"
-fi
 
 # Prebuilt WASI runtime template: `zio build --target wasm-wasi`
 # patches the application payload into this module, so an installed CLI

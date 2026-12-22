@@ -62,58 +62,45 @@
     nil
     (list* (rest (first colls)) (core--hof-rest (rest colls)))))
 
-;; (core--map-1 f coll) — the one-collection walk, the hot path: the
-;; callback is called positionally through call, the in-frame
-;; Lisp-2 call primitive.
+;; (core--map-1 f coll) — the one-collection walk preserving collection kind:
+;; vector -> vector, list -> list, nil -> nil.
 (defun core--map-1 (f coll)
-  (if (vector? coll)
-    (let ((n (count coll)))
-      (loop ((i 0) (acc []))
-        (if (< i n)
-          (recur (+ i 1) (vector-conj acc (call f (get coll i))))
-          (apply (function list) acc))))
-    (loop ((c coll) (acc []))
-      (if (and (list? c) (not (nil? c)))
-        (recur (rest c) (vector-conj acc (call f (first c))))
-        (apply (function list) acc)))))
+  (if (nil? coll)
+    nil
+    (if (vector? coll)
+      (let ((n (count coll)))
+        (loop ((i 0) (acc []))
+          (if (< i n)
+            (recur (+ i 1) (vector-conj acc (call f (get coll i))))
+            acc)))
+      (loop ((c coll) (acc []))
+        (if (and (list? c) (not (nil? c)))
+          (recur (rest c) (vector-conj acc (call f (first c))))
+          (apply (function list) acc))))))
 
-;; (core--map-n f colls) — the multi-collection walk: one row per
-;; position, zip-shortest, the row spread as positional arguments.
-(defun core--map-n (f colls)
+;; (core--map-n f colls as-vec?) — the multi-collection walk, zip-shortest,
+;; preserving the first collection's kind (vector -> vector, list -> list).
+(defun core--map-n (f colls as-vec?)
   (loop ((cs colls) (acc []))
     (let ((row (core--hof-row cs [])))
       (if (nil? row)
-        (apply (function list) acc)
+        (if as-vec? acc (apply (function list) acc))
         (recur (core--hof-rest cs) (vector-conj acc (apply f row)))))))
 
 ;; (map f coll coll ...) — apply f to the elements of one or more
-;; collections, position by position, and return a list holding the
-;; results, in order. Two or more collections walk together and stop at
-;; the shortest one (Clojure truncation). f is a function value: pass
-;; #'name or a fn. Example: (map #'inc [1 2 3]) => (2 3 4);
-;; (map #'+ [1 2] [3 4]) => (4 6).
-;;
-;; ADR-087 S6b: the callback is dispatched in the caller's VM frame
-;; chain, so perform/resume traverse an outer handle (the former Rust
-;; native refused at the ADR-043 S1 boundary).
-;; real ABI (f coll &rest colls) — the same declared shape the former Rust
-;; native carried (MAP_META: f, coll, rest "coll ..."): one required
-;; collection, so calling (map f) is the VM's own arity refusal and the
-;; callable info / docs agree with the argument list.
+;; collections, position by position, stopping at the shortest one.
+;; Preserves the first collection's kind (vector -> vector, list -> list, nil -> nil).
 (defun map (f coll &rest colls)
   (if (nil? colls)
     (core--map-1 f (core--hof-seq coll))
-    (core--map-n f (core--hof-seqs (list* coll colls)))))
+    (if (nil? coll)
+      nil
+      (core--map-n f (core--hof-seqs (list* coll colls)) (vector? coll)))))
 
-;; (mapcar f coll) — CL 拼写别名（ADR-053 别名层）：与 map 同语义——逐元素应用函数，返回新列表。
-;;   (mapcar (fn (x) (* x x)) '(1 2 3))
-;;   ;; => (1 4 9)
-;;
-;; The former native declared (mapcar f coll) but dispatched to map_fn,
-;; so multi-collection calls actually worked; the forwarding alias with
-;; (f &rest colls) keeps that actual behavior and matches the CL spelling.
+;; (mapcar f coll ...) — CL alias returning a list.
 (defun mapcar (f &rest colls)
-  (apply (function map) f colls))
+  (let ((res (apply (function map) f colls)))
+    (if (vector? res) (apply (function list) res) res)))
 
 ;; (reduce f init coll) — fold f over a list or vector, starting from
 ;; init: (f ... (f (f init x1) x2) ...). Example: (reduce + 0 [1 2 3])

@@ -26,9 +26,9 @@ use zio_core::io::{
 };
 use zio_core::value::{NativeFn, Value};
 
-/// The shipped `zio.io` library — the same file the CLI battery resolves
+/// The shipped `std.io` library — the same file the CLI battery resolves
 /// through `--lib-dir libs`.
-const ZIO_IO_SOURCE: &str = include_str!("../../../libs/zio/io.zio");
+const ZIO_IO_SOURCE: &str = include_str!("../../../libs/std/src/io.zio");
 
 // ── the real-file face the backend opens through ────────────────────
 
@@ -635,7 +635,7 @@ fn assert_order(transcript: &[String], first: &str, second: &str) {
 fn async_fsopen_delivers_a_file_stream_while_other_fibers_progress() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-normal-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -658,7 +658,7 @@ fn async_fsopen_delivers_a_file_stream_while_other_fibers_progress() {
         &ctx,
         "async-open",
         r#"
-(require [zio/io :refer [open-file read-chunk close]])
+(require [std/io :refer [open-file read-chunk close]])
 (def s (scheduler-new))
 (def progress 0)
 (scheduler-spawn! s (fn ()
@@ -704,7 +704,7 @@ fn async_open_closes_the_descriptor_if_file_stream_construction_fails() {
         "(path :arg :path :init nil)))",
         "(path :arg :path :init nil) (missing :required true)))",
     );
-    std::fs::write(root.join("zio/io.zio"), source).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), source).expect("library source");
     std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -721,7 +721,7 @@ fn async_open_closes_the_descriptor_if_file_stream_construction_fails() {
         &ctx,
         "async-open-unpublishable",
         r#"
-(require [zio/io :refer [open-file]])
+(require [std/io :refer [open-file]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn ()
   (println (try (do (open-file "data.txt" :read) "opened")
@@ -742,7 +742,7 @@ fn open_within_a_native_callback_preserves_the_callers_activation() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-callback-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -772,7 +772,7 @@ fn open_within_a_native_callback_preserves_the_callers_activation() {
         &ctx,
         "async-open-native-callback",
         r#"
-(require [zio/io :refer [open-file close read-chunk]])
+(require [std/io :refer [open-file close read-chunk]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn ()
   (println (call-through-native (fn ()
@@ -796,7 +796,7 @@ fn open_within_a_native_callback_preserves_the_callers_activation() {
 fn async_fsopen_write_then_read_round_trips_real_bytes() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-write-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
         transcript: Mutex::new(Vec::new()),
@@ -815,7 +815,7 @@ fn async_fsopen_write_then_read_round_trips_real_bytes() {
         &ctx,
         "async-write",
         r#"
-(require [zio/io :refer [open-file write-all read-chunk close]])
+(require [std/io :refer [open-file write-all read-chunk close]])
 (def w (scheduler-new))
 (scheduler-spawn! w (fn ()
   (let ((f (open-file "out.txt" :write)))
@@ -846,7 +846,7 @@ fn registration_refusal_is_typed_at_the_perform_point_without_parking() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-refused-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
         transcript: Mutex::new(Vec::new()),
@@ -861,7 +861,7 @@ fn registration_refusal_is_typed_at_the_perform_point_without_parking() {
         &ctx,
         "async-refused",
         r#"
-(require [zio/io :refer [open-file]])
+(require [std/io :refer [open-file]])
 (def s (scheduler-new))
 (def caught nil)
 (scheduler-spawn! s (fn ()
@@ -894,7 +894,7 @@ fn deadline_refuses_typed_and_the_late_result_is_disposed() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-deadline-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("late.txt"), b"late").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -914,7 +914,7 @@ fn deadline_refuses_typed_and_the_late_result_is_disposed() {
         &ctx,
         "async-deadline",
         r#"
-(require [zio/io :refer [open-file]])
+(require [std/io :refer [open-file]])
 (def s (scheduler-new))
 (def caught nil)
 (scheduler-spawn! s (fn ()
@@ -957,7 +957,7 @@ fn deadline_refuses_typed_and_the_late_result_is_disposed() {
 fn cancellation_harvests_the_wait_and_the_late_success_is_disposed() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-cancel-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("data.txt"), b"late").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -973,7 +973,7 @@ fn cancellation_harvests_the_wait_and_the_late_success_is_disposed() {
         &ctx,
         "async-cancel",
         r#"
-(require [zio/io :refer [open-file]])
+(require [std/io :refer [open-file]])
 (def s (scheduler-new))
 (def outcome nil)
 (scheduler-spawn! s (fn ()
@@ -1015,7 +1015,7 @@ fn non_fiber_open_keeps_the_synchronous_root_fallback() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-nonfiber-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1035,7 +1035,7 @@ fn non_fiber_open_keeps_the_synchronous_root_fallback() {
         &ctx,
         "async-non-fiber",
         r#"
-(require [zio/io :refer [open-file close]])
+(require [std/io :refer [open-file close]])
 (def f (open-file "fwd.txt" :read))
 (close f)
 (println "sync-opened")
@@ -1056,7 +1056,7 @@ fn partial_backend_path_operation_keeps_the_synchronous_face() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-partial-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1076,7 +1076,7 @@ fn partial_backend_path_operation_keeps_the_synchronous_face() {
         &ctx,
         "async-partial",
         r#"
-(require [zio/io :refer [list-dir]])
+(require [std/io :refer [list-dir]])
 (def s (scheduler-new))
 (def outcome nil)
 (scheduler-spawn! s (fn () (set! outcome (list-dir "."))))
@@ -1095,7 +1095,7 @@ fn handler_forwarded_path_operation_keeps_the_synchronous_fallback() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-opforward-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1116,7 +1116,7 @@ fn handler_forwarded_path_operation_keeps_the_synchronous_fallback() {
         &ctx,
         "async-op-forward",
         r#"
-(require [zio/io :refer [list-dir FSListDir]])
+(require [std/io :refer [list-dir FSListDir]])
 (def s (scheduler-new))
 (def outcome nil)
 (scheduler-spawn! s (fn ()
@@ -1145,7 +1145,7 @@ fn host_without_async_fs_keeps_the_synchronous_face() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-nobackend-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1159,7 +1159,7 @@ fn host_without_async_fs_keeps_the_synchronous_face() {
         &ctx,
         "sync-no-backend",
         r#"
-(require [zio/io :refer [open-file close list-dir]])
+(require [std/io :refer [open-file close list-dir]])
 (def f (open-file "fwd.txt" :read))
 (close f)
 (def entries (list-dir "."))
@@ -1178,7 +1178,7 @@ fn handler_forwarded_stream_operations_keep_the_synchronous_fallback() {
         std::process::id()
     ));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1199,7 +1199,7 @@ fn handler_forwarded_stream_operations_keep_the_synchronous_fallback() {
         &ctx,
         "async-stream-forward",
         r#"
-(require [zio/io :refer [with-file read-chunk write-all StreamRead StreamWrite]])
+(require [std/io :refer [with-file read-chunk write-all StreamRead StreamWrite]])
 (def s (scheduler-new))
 (def read-result nil)
 (def write-result nil)
@@ -1246,7 +1246,7 @@ fn user_handler_forwarding_keeps_the_synchronous_root_fallback() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-forward-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("fwd.txt"), b"forwarded").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1266,7 +1266,7 @@ fn user_handler_forwarding_keeps_the_synchronous_root_fallback() {
         &ctx,
         "async-forward",
         r#"
-(require [zio/io :refer [open-file FSOpen]])
+(require [std/io :refer [open-file FSOpen]])
 (def s (scheduler-new))
 (def kind nil)
 (scheduler-spawn! s (fn ()
@@ -1299,7 +1299,7 @@ fn user_handler_forwarding_keeps_the_synchronous_root_fallback() {
 fn rename_keeps_the_synchronous_commit_point_inside_a_fiber() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-rename-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("a.txt"), b"payload").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1320,7 +1320,7 @@ fn rename_keeps_the_synchronous_commit_point_inside_a_fiber() {
         &ctx,
         "async-rename-sync",
         r#"
-(require [zio/io :refer [rename]])
+(require [std/io :refer [rename]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn () (rename "a.txt" "b.txt")))
 (scheduler-run! s)
@@ -1347,7 +1347,7 @@ fn create_new_open_keeps_the_synchronous_temp_acquisition_inside_a_fiber() {
     let root =
         std::env::temp_dir().join(format!("zio-async-fsopen-createnew-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
         transcript: Mutex::new(Vec::new()),
@@ -1367,7 +1367,7 @@ fn create_new_open_keeps_the_synchronous_temp_acquisition_inside_a_fiber() {
         &ctx,
         "async-create-new-sync",
         r#"
-(require [zio/io :refer [open-file close]])
+(require [std/io :refer [open-file close]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn ()
   (let ((f (open-file "fresh.txt" :create-new)))
@@ -1392,7 +1392,7 @@ fn create_new_open_keeps_the_synchronous_temp_acquisition_inside_a_fiber() {
 fn flush_seek_and_close_keep_the_synchronous_lane_inside_a_fiber() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-flush-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1413,7 +1413,7 @@ fn flush_seek_and_close_keep_the_synchronous_lane_inside_a_fiber() {
         &ctx,
         "async-flush-sync",
         r#"
-(require [zio/io :refer [open-file flush seek close]])
+(require [std/io :refer [open-file flush seek close]])
 (def f (open-file "data.txt" :read))
 (def s (scheduler-new))
 (scheduler-spawn! s (fn ()
@@ -1441,7 +1441,7 @@ fn flush_seek_and_close_keep_the_synchronous_lane_inside_a_fiber() {
 fn served_path_operations_ride_the_disk_queue_inside_a_fiber() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-paths-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
         transcript: Mutex::new(Vec::new()),
@@ -1461,7 +1461,7 @@ fn served_path_operations_ride_the_disk_queue_inside_a_fiber() {
         &ctx,
         "async-path-ops",
         r#"
-(require [zio/io :refer [mkdir list-dir remove]])
+(require [std/io :refer [mkdir list-dir remove]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn ()
   (mkdir "sub")
@@ -1491,7 +1491,7 @@ fn served_path_operations_ride_the_disk_queue_inside_a_fiber() {
 fn atomic_write_keeps_its_temp_and_commit_synchronous_inside_a_fiber() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-atomic-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("data.txt"), b"old").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1512,7 +1512,7 @@ fn atomic_write_keeps_its_temp_and_commit_synchronous_inside_a_fiber() {
         &ctx,
         "async-atomic",
         r#"
-(require [zio/io :refer [write-text]])
+(require [std/io :refer [write-text]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn () (write-text "data.txt" "new" :mode :atomic)))
 (scheduler-run! s)
@@ -1545,7 +1545,7 @@ fn host_installed_root_handler_keeps_the_synchronous_face() {
 
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-own-h-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     std::fs::write(root.join("data.txt"), b"payload").expect("seed file");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
@@ -1563,7 +1563,7 @@ fn host_installed_root_handler_keeps_the_synchronous_face() {
     ctx.set_async_fs(queue.clone());
     let handler = install_root_io_handler(&ctx)
         .expect("install root io handler")
-        .expect("zio.io resolves");
+        .expect("std.io resolves");
     // A host's own handler choice: stamps the slot as NOT the default
     // assembly, so the asynchronous lane must not take it over.
     ctx.set_root_io_handler(handler);
@@ -1572,7 +1572,7 @@ fn host_installed_root_handler_keeps_the_synchronous_face() {
         &ctx,
         "async-own-handler",
         r#"
-(require [zio/io :refer [open-file close]])
+(require [std/io :refer [open-file close]])
 (def s (scheduler-new))
 (scheduler-spawn! s (fn ()
   (let ((f (open-file "data.txt" :read)))
@@ -1598,7 +1598,7 @@ fn host_installed_root_handler_keeps_the_synchronous_face() {
 fn cancelled_started_write_lands_and_its_late_result_is_dropped() {
     let root = std::env::temp_dir().join(format!("zio-async-fsopen-latew-{}", std::process::id()));
     std::fs::create_dir_all(root.join("zio")).expect("module root");
-    std::fs::write(root.join("zio/io.zio"), ZIO_IO_SOURCE).expect("library source");
+    std::fs::write(root.join("std/src/io.zio"), ZIO_IO_SOURCE).expect("library source");
     let host = Arc::new(TestFsHost {
         root: root.clone(),
         transcript: Mutex::new(Vec::new()),
@@ -1614,7 +1614,7 @@ fn cancelled_started_write_lands_and_its_late_result_is_dropped() {
         &ctx,
         "async-late-write",
         r#"
-(require [zio/io :refer [open-file write-all]])
+(require [std/io :refer [open-file write-all]])
 (def f (open-file "out.txt" :write))
 (def s (scheduler-new))
 (def outcome nil)

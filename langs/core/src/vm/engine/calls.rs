@@ -1056,13 +1056,9 @@ pub(super) fn exec_call<'a>(
                             (&state.stack[start], &state.stack[start + 1])
                         {
                             if let Some(mapped) = crate::vm::jit::try_run_map_vec(cb, vec, engine) {
-                                let result = if target.name.as_deref() == Some("mapv") {
-                                    Value::Vector(Arc::new(mapped))
-                                } else if mapped.is_empty() {
-                                    Value::Nil
-                                } else {
-                                    Value::from_spine(Arc::new(mapped))
-                                };
+                                // `map` preserves input collection kind (Vector -> Vector),
+                                // matching `mapv`, `filter`, `take`, and `drop`.
+                                let result = Value::Vector(Arc::new(mapped));
                                 state.stack.truncate(start - 1);
                                 if tail {
                                     return Ok(Outcome::Return(result));

@@ -27,23 +27,38 @@ fn assert_both(src: &str, expected: &str) {
 #[test]
 fn supplied_optional_and_key_arguments_do_not_evaluate_initforms() {
     assert_both(
-        "(def hits 0) (defun f (&optional (x (do (set! hits (+ hits 1)) 1)) &key (y (do (set! hits (+ hits 1)) 2))) [x y hits]) (f 8 :y 9)",
-        "Vector([Integer(8), Integer(9), Integer(0)])",
+        "(def hits 0) (defun f (&optional (x (do (set! hits (+ hits 1)) 1))) [x hits]) (defun g (&key (y (do (set! hits (+ hits 1)) 2))) [y hits]) [(f 8) (g :y 9)]",
+        "Vector([Vector([Integer(8), Integer(0)]), Vector([Integer(9), Integer(0)])])",
     );
 }
 
 #[test]
 fn later_initforms_can_read_earlier_parameters() {
     assert_both(
-        "(defun f (&optional (x 3) (y (+ x 4)) &key (z (+ y 5))) [x y z]) (f)",
-        "Vector([Integer(3), Integer(7), Integer(12)])",
+        "(defun f (&optional (x 3) (y (+ x 4))) [x y]) (defun g (&key (x 3) (z (+ x 9))) [x z]) [(f) (g)]",
+        "Vector([Vector([Integer(3), Integer(7)]), Vector([Integer(3), Integer(12)])])",
     );
 }
 
 #[test]
 fn initform_lowering_is_hygienic_under_get_and_count_shadowing() {
     assert_both(
-        "(let ((get 0) (count 1)) ((fn (x &optional (y 9) &key (z 12)) (+ x y z)) 2))",
-        "Integer(23)",
+        "(let ((get 0) (count 1)) (+ ((fn (x &optional (y 9)) (+ x y)) 2) ((fn (x &key (z 12)) (+ x z)) 2)))",
+        "Integer(25)",
     );
+}
+
+#[test]
+fn combining_optional_and_key_is_refused_at_definition() {
+    for (face, res) in ["bootstrap", "vm"]
+        .into_iter()
+        .zip(eval_both("(defun f (a &optional b &key k) [a b k])"))
+    {
+        let err = res.expect_err(&format!("{face} must reject &optional + &key"));
+        assert!(
+            err.to_string()
+                .contains("&optional and &key cannot be combined"),
+            "{face}: unexpected error {err}"
+        );
+    }
 }

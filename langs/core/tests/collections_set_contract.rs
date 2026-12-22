@@ -23,7 +23,7 @@
 //!    numbers, strings (code point), keywords (name). A collection
 //!    mixing them is a typed refusal; an explicit comparator always
 //!    works.
-//! 6. **libs/std/persistent.zio means the same thing** as the core
+//! 6. **libs/std/src/persistent.zio means the same thing** as the core
 //!    set: loading it does not change the set semantics.
 //!
 //! Everything runs on the ADR-021 authority face (bytecode::run_source).
@@ -35,7 +35,7 @@ use zio_core::value::Value;
 
 /// The persistent library, loaded verbatim: the convergence clause is
 /// about this file, not about a paraphrase of it.
-const PERSISTENT_LIB: &str = include_str!("../../../libs/std/persistent.zio");
+const PERSISTENT_LIB: &str = include_str!("../../../libs/std/src/persistent.zio");
 
 fn try_run(source: &str) -> Result<Value, EvalError> {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
@@ -330,7 +330,7 @@ fn a_mixed_collection_has_no_default_order() {
 fn the_persistent_library_agrees_with_the_core_set() {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
     bytecode::run_source(&ctx, "persistent.zio", PERSISTENT_LIB)
-        .unwrap_or_else(|e| panic!("loading libs/std/persistent.zio failed: {e}"));
+        .unwrap_or_else(|e| panic!("loading libs/std/src/persistent.zio failed: {e}"));
     let value = bytecode::run_source(
         &ctx,
         "persistent-probe.zio",
@@ -351,7 +351,7 @@ fn the_persistent_library_agrees_with_the_core_set() {
     assert_eq!(
         value.to_string(),
         "[\"#(1 2 3)\" \"#(1 2)\" true false \"#(1 3)\" false 3]",
-        "libs/std/persistent.zio must mean the same thing as the core set"
+        "libs/std/src/persistent.zio must mean the same thing as the core set"
     );
 }
 

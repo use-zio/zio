@@ -29,6 +29,8 @@
             origin)))
       ((vector? data)
         (zi--expand-node :vector nil (zi--expand-data-items data by call-span) origin))
+      ((set? data)
+        (zi--expand-node :set nil (zi--expand-data-items (into [] data) by call-span) origin))
       ((map? data)
         (let ((children
                (loop ((ks (keys data)) (i 0) (out []))
@@ -72,12 +74,17 @@
     node))
 
 (defun zi--expand-origin (node origin)
-  (let ((children (get node :children)))
-    (put (put node :origin origin) :children
-      (loop ((i 0) (out []))
-        (if (= i (count children)) out
-          (recur (+ i 1)
-            (vector-conj out (zi--expand-origin (get children i) origin))))))))
+  (let ((existing-kind (get (get node :origin {}) :kind nil)))
+    ;; Do not re-walk already-attributed caller/previous-expansion subtrees;
+    ;; keeps recursive macro expansion strictly O(template size) instead of O(n^2).
+    (if (or (= existing-kind :source) (= existing-kind :macro-call))
+      node
+      (let ((children (get node :children)))
+        (put (put node :origin origin) :children
+          (loop ((i 0) (out []))
+            (if (= i (count children)) out
+              (recur (+ i 1)
+                (vector-conj out (zi--expand-origin (get children i) origin))))))))))
 
 (defun zi--expand-symbol? (node text)
   (if (nil? node) false
@@ -416,7 +423,7 @@
     (cond
       ((= kind :nil) [:nil])
       ((= kind :boolean) [:boolean (syntax->data node)])
-      ((or (= kind :list) (= kind :vector))
+      ((or (= kind :list) (= kind :vector) (= kind :set))
         [kind span
           (loop ((i 0) (out []))
             (if (= i (count children)) out
@@ -456,10 +463,9 @@
               (if (or (zi--expand-member? scope text) (get renames text nil))
                 (zi--expand-rename node renames) [node renames])))))
       ((= kind :list) (zi--expand-template-list node bindings literals renames scope))
-      ((or (= kind :vector) (= kind :map))
+      ((or (= kind :vector) (= kind :set) (= kind :map))
         (let ((r (zi--expand-template-items (get node :children) 0 bindings literals renames scope)))
-          [(put node :children
-             (if (= kind :map) (zi--expand-map-items (get r 0)) (get r 0)))
+          [(put node :children (get r 0))
            (get r 1)]))
       (else [node renames]))))
 
@@ -574,7 +580,7 @@
               (let ((bound (zi--expand-binding bindings text true)))
                 (if bound (get bound 1)
                   (put node :hyg gen)))))))
-      ((or (= kind :list) (= kind :vector) (= kind :map))
+      ((or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))
         (put (put node :children (zi--hyg-build-items (get node :children) bindings literals gen))
           :hyg gen))
       (else (put node :hyg gen)))))
@@ -739,7 +745,7 @@
                       [(put node :value registered) renames]
                       [node renames]))))
               [node renames])))
-        ((or (= kind :list) (= kind :vector) (= kind :map))
+        ((or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))
           (let* ((head (if (and (> (count children) 0)
                                (= (get (get children 0) :kind) :symbol)
                                (> (get (get children 0) :hyg 0) 0))
@@ -789,22 +795,23 @@
                   [(put node :children (get r 0)) (get r 1)])))))
         (else [node renames])))))
 
-;; Strip the transient stamps and drop template-origin spans. Caller
-;; subtrees (unstamped) keep their call-site spans, so runtime errors in
-;; substituted caller code point at the caller while errors in
-;; template-fabricated code fall back to the call site — the same
-;; attribution the procedural defmacro path gives.
-(defun zi--hyg-strip (node)
-  (let* ((stamped (get node :hyg nil))
-         (clean (if stamped (dissoc (put node :span nil) :hyg) node))
-         (kind (get node :kind)))
-    (if (or (= kind :list) (= kind :vector) (= kind :map))
-      (put clean :children
-        (loop ((i 0) (out []))
-          (if (>= i (count (get node :children))) out
-            (recur (+ i 1)
-              (vector-conj out (zi--hyg-strip (get (get node :children) i)))))))
-      clean)))
+;; Strip the transient stamps, drop template-origin spans, and stamp the
+;; macro-call origin on template-generated nodes ONLY. Unstamped caller
+;; subtrees return immediately untouched in O(1), avoiding O(n^2) re-walks
+;; on deeply recursive macro expansions.
+(defun zi--hyg-strip (node origin)
+  (let ((stamped (get node :hyg nil)))
+    (if (nil? stamped)
+      node
+      (let* ((clean (put (dissoc (put node :span nil) :hyg) :origin origin))
+             (kind (get node :kind)))
+        (if (or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))
+          (put clean :children
+            (loop ((i 0) (out []))
+              (if (>= i (count (get node :children))) out
+                (recur (+ i 1)
+                  (vector-conj out (zi--hyg-strip (get (get node :children) i) origin))))))
+          clean)))))
 
 ;; No clause matched. If the call's arg count is outside every clause's
 ;; arity window, the failure is an ARITY error — the same typed refusal
@@ -824,47 +831,55 @@
         nil))
     nil))
 
-(defun zi--hyg-arity-or-no-clause (items args def-site)
-  (loop ((i 2) (min-fixed nil) (max-fixed 0) (any-variadic false))
-    (if (= i (count items))
-      ;; Every clause examined. An arg count outside every clause's
-      ;; window is the typed ARITY refusal; anything else stays a
-      ;; clause-match failure.
-      (if (nil? min-fixed)
-        (zi--expand-error "no matching defsyntax clause" def-site)
-        (let ((got (count args)))
-          (if (< got min-fixed)
-            (zi--hyg-typed-error
-              (if any-variadic :missing-required-arg :arity) [min-fixed got] def-site)
-            (if (and (not any-variadic) (> got max-fixed))
-              (zi--hyg-typed-error :arity [max-fixed got] def-site)
-              (zi--expand-error "no matching defsyntax clause" def-site)))))
-      (let* ((clause (get items i))
-             (children (get clause :children))
-             (pair (if (and (= (get clause :kind) :list) (= (count children) 1))
-                    (let ((inner (get children 0)))
-                      (if (and (= (get inner :kind) :list)
-                               (= (count (get inner :children)) 2))
-                        (get inner :children)
-                        children))
-                    children))
-             (root (if (and (= (get clause :kind) :list) (= (count pair) 2))
-                    (zi--hyg-root-arity (get pair 0))
-                    nil)))
-        (if (nil? root)
-          (recur (+ i 1) min-fixed max-fixed any-variadic)
-          ;; let* : floor/ceil inits see fixed/variadic (ADR-051 — plain
-          ;; let binds in parallel).
-          (let* ((fixed (get root 0))
-                 (variadic (get root 1))
-                 (floor (if (or (nil? min-fixed) (< fixed min-fixed)) fixed min-fixed))
-                 (ceil (if (> fixed max-fixed) fixed max-fixed)))
-            (recur (+ i 1) floor ceil (or any-variadic variadic))))))))
+(defun zi--hyg-no-clause-msg (call-span def-site)
+  (if (and call-span def-site)
+    (str "no matching defsyntax clause (defined at line "
+         (get def-site :line) ", col " (get def-site :col) ")")
+    "no matching defsyntax clause"))
+
+(defun zi--hyg-arity-or-no-clause (items args call-span def-site)
+  (let ((primary (if call-span call-span def-site)))
+    (loop ((i 2) (min-fixed nil) (max-fixed 0) (any-variadic false))
+      (if (= i (count items))
+        ;; Every clause examined. An arg count outside every clause's
+        ;; window is the typed ARITY refusal; anything else stays a
+        ;; clause-match failure. Primary span points at the call site
+        ;; (R-MACR-08/09), falling back to def-site when unavailable.
+        (if (nil? min-fixed)
+          (zi--expand-error (zi--hyg-no-clause-msg call-span def-site) primary)
+          (let ((got (count args)))
+            (if (< got min-fixed)
+              (zi--hyg-typed-error
+                (if any-variadic :missing-required-arg :arity) [min-fixed got] primary)
+              (if (and (not any-variadic) (> got max-fixed))
+                (zi--hyg-typed-error :arity [max-fixed got] primary)
+                (zi--expand-error (zi--hyg-no-clause-msg call-span def-site) primary)))))
+        (let* ((clause (get items i))
+               (children (get clause :children))
+               (pair (if (and (= (get clause :kind) :list) (= (count children) 1))
+                      (let ((inner (get children 0)))
+                        (if (and (= (get inner :kind) :list)
+                                 (= (count (get inner :children)) 2))
+                          (get inner :children)
+                          children))
+                      children))
+               (root (if (and (= (get clause :kind) :list) (= (count pair) 2))
+                      (zi--hyg-root-arity (get pair 0))
+                      nil)))
+          (if (nil? root)
+            (recur (+ i 1) min-fixed max-fixed any-variadic)
+            ;; let* : floor/ceil inits see fixed/variadic (ADR-051 — plain
+            ;; let binds in parallel).
+            (let* ((fixed (get root 0))
+                   (variadic (get root 1))
+                   (floor (if (or (nil? min-fixed) (< fixed min-fixed)) fixed min-fixed))
+                   (ceil (if (> fixed max-fixed) fixed max-fixed)))
+              (recur (+ i 1) floor ceil (or any-variadic variadic)))))))))
 
 ;; The hygienic rules expander. `rules` is the
-;; (defsyntax-rules <literals> <clause>+) node; its head span is the
-;; definition site every expansion-time failure attributes to.
-(defun zi--expand-hyg-rules (rules args-nodes defsite-env)
+;; (defsyntax-rules <literals> <clause>+) node; call-site expansion failures
+;; attribute their primary span to `call-span` (fallback `def-site`).
+(defun zi--expand-hyg-rules (rules args-nodes defsite-env call-span origin)
   (let* ((items (get rules :children))
          (def-site (get (get items 0 nil) :span nil)))
     (if (< (count items) 3)
@@ -886,7 +901,7 @@
             (let ((gen zi--hyg-generation))
               (loop ((i 2))
                 (if (= i (count items))
-                  (zi--hyg-arity-or-no-clause items args-nodes def-site)
+                  (zi--hyg-arity-or-no-clause items args-nodes call-span def-site)
                   (let* ((clause (get items i))
                          (children (get clause :children))
                          (pair (if (and (= (get clause :kind) :list) (= (count children) 1))
@@ -901,7 +916,8 @@
                           (let* ((built (zi--hyg-build (get pair 1) bindings literals gen))
                                  (resolved (zi--hyg-resolve built {} [])))
                             (zi--hyg-strip
-                              (zi--hyg-defsite (get resolved 0) defsite-env (get resolved 1) literals))))))))))))))))
+                              (zi--hyg-defsite (get resolved 0) defsite-env (get resolved 1) literals)
+                              origin)))))))))))))))
 
 ;; ── definition-site resolution (ADR-087 定义处卫生) ──────────────────
 ;; A template identifier the binding analysis left free names a binding
@@ -988,7 +1004,7 @@
     (else nil)))
 
 (defun zi--hyg-defsite-at (node env renames literals depth)
-  (if (nil? env) node
+  (if (or (nil? env) (nil? (get node :hyg nil))) node
     (let ((kind (get node :kind)))
       (cond
         ((= kind :symbol)
@@ -1007,7 +1023,7 @@
                       node))
                   node))
               node)))
-        ((not (or (= kind :list) (= kind :vector) (= kind :map))) node)
+        ((not (or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))) node)
         ((<= (count (get node :children)) 0) node)
         (else
           (let* ((children (get node :children))
@@ -1046,18 +1062,19 @@
                    (zi--expand-symbol? (get (get first-body :children) 0 nil) "defsyntax-rules") false)))
          (by (get descriptor :name))
          (call-span (get call-node :span))
-         (node (cond
-                (rules-head? (zi--expand-rules first-body args-nodes))
-                (hyg-rule? (zi--expand-hyg-rules first-body args-nodes
-                             (get descriptor :env nil)))
-                (else (zi-expand-data
-                  (zi-apply descriptor
-                    (loop ((i 0) (args []))
-                      (if (= i (count args-nodes)) args
-                        (recur (+ i 1) (vector-conj args (zio--env :macro-arg-data (get args-nodes i)))))))
-                  by call-span))))
-         (result (zi--expand-origin node {:kind :macro-call :by by :call-site call-span})))
-    result))
+         (origin {:kind :macro-call :by by :call-site call-span}))
+    (cond
+      (rules-head? (zi--expand-origin (zi--expand-rules first-body args-nodes) origin))
+      (hyg-rule? (zi--expand-hyg-rules first-body args-nodes
+                   (get descriptor :env nil) call-span origin))
+      (else (zi--expand-origin
+        (zi-expand-data
+          (zi-apply descriptor
+            (loop ((i 0) (args []))
+              (if (= i (count args-nodes)) args
+                (recur (+ i 1) (vector-conj args (zio--env :macro-arg-data (get args-nodes i)))))))
+          by call-span)
+        origin)))))
 
 ;; Apply a procedural macro descriptor to its argument vector directly on the
 ;; authoritative VM / Stage-0 evaluator (ADR-001: evaluator.zio retired).

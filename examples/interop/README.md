@@ -12,7 +12,7 @@ strictly at **Layer 3 (FFI / Sidecar)** and follow four non-negotiable red lines
 2. **Coarse-Grained Buffer / Columnar Crossing**:
    Never cross the FFI boundary per row or per token. Transfer UTF-8/JSON/CSV
    buffers or columnar batches in a single call, and parse/transform inside
-   Zio (`zio/json`) or the native library.
+   Zio (`std/json`) or the native library.
 3. **Continuation Barrier**:
    Delimited continuations (`call-cc` / `perform`) cannot escape across a
    native CFFI or sidecar frame (`langs/core/src/vm/barrier.rs`).
@@ -26,6 +26,6 @@ strictly at **Layer 3 (FFI / Sidecar)** and follow four non-negotiable red lines
 - `js.zio` — Embedded QuickJS engine (`interop/js`) with capability isolation.
 - `py.zio` — Minimal Python NDJSON sidecar (`py/start`, `py/eval`, `py/call`, `py/close`).
 - `rust-toml/` — Reference Rust `cdylib` exposing a minimal buffer-based C ABI
-  + thin Zio wrapper decoding via pure-Zio `zio/json`.
+  + thin Zio wrapper decoding via pure-Zio `std/json`.
 - `py-pandas/` — Reference Python batch-aggregation app using `py-bridge` with
   deterministic `unwind-protect` cleanup and offline wheel-lock template.

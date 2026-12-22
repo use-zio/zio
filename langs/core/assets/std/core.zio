@@ -165,9 +165,11 @@
               (list 'cons (core--qq h depth) (core--qq t depth))))
           (if (vector? form)
             (core--qq-vec form depth)
-            (if (map? form)
-              (core--qq-map form depth)
-              (list 'quote form))))))))
+            (if (set? form)
+              (list 'into #() (core--qq-vec (into [] form) depth))
+              (if (map? form)
+                (core--qq-map form depth)
+                (list 'quote form)))))))))
 
 ;; (quasiquote template) — template quotation with unquote / unquote-splicing.
 (defmacro quasiquote (&rest forms)
@@ -206,7 +208,7 @@
                        (if (= i k)
                          (apply (function list) acc)
                          (recur (+ i 1)
-                           (vector-conj acc (list (get nv i) (list 'nth mv-sym i))))))))
+                           (vector-conj acc (list (get nv i) (list 'nth mv-sym i nil))))))))
                 (list '%mv-call
                   (list 'fn (list '&rest mv-sym)
                     (cons 'let (cons bindings (if (nil? body) (list nil) body))))
@@ -224,7 +226,7 @@
     (let ((g (gensym "nth-value-")))
       (list 'let (list (list g (first forms)))
         (list 'if (list 'and (list 'integer? g) (list '>= g 0))
-          (list 'nth (list '%mv-call '(function list) (first (rest forms))) g)
+          (list 'nth (list '%mv-call '(function list) (first (rest forms))) g nil)
           (list 'error (list 'str "nth-value requires a non-negative integer index, got " g)))))
     (error "nth-value requires an index and a value form")))
 
@@ -515,28 +517,35 @@
         (car coll)
         (last (cdr coll))))))
 
-;; (nth coll n) — n-th element of coll (0-based); nil when coll is
-;; nil, and nil when a LIST has no element at n (the historical walk
-;; behavior, kept for compatibility). A vector index beyond the
-;; length, or a negative index on any collection, is a typed error
-;; carrying the real index and the real length.
-;;
-;;   (nth [1 2 3] 1)
-;;   ; 预期 2
-;;   (nth [1 2] 5)
-;;   ; 预期 index out of bounds: index 5 but length is 2
-(defun nth (coll n)
-  (if (nil? coll)
-    nil
+;; (nth coll n) / (nth coll n default) — 0-based element of coll.
+;; Out-of-bounds access on vector, list, or nil raises a typed error
+;; unless a default value is supplied as the third argument.
+(defun nth (coll n &rest more)
+  (let* ((has-default (> (count more) 0))
+         (_ (if (> (count more) 1)
+              (error "nth expects 2 or 3 arguments: (nth coll index [default])")
+              nil))
+         (default-val (if has-default (first more) nil)))
     (if (or (not (integer? n)) (< n 0))
       (error (str "nth requires a non-negative integer index, got " n))
-      (if (vector? coll)
-        (if (>= n (count coll))
-          (error (str "index out of bounds: index " n " but length is " (count coll)))
-          (get coll n))
-        (if (= n 0)
-          (first coll)
-          (nth (rest coll) (dec n)))))))
+      (if (nil? coll)
+        (if has-default
+          default-val
+          (error (str "index out of bounds: index " n " but length is 0")))
+        (if (vector? coll)
+          (if (>= n (count coll))
+            (if has-default
+              default-val
+              (error (str "index out of bounds: index " n " but length is " (count coll))))
+            (get coll n))
+          (loop ((cur coll) (i 0))
+            (if (nil? cur)
+              (if has-default
+                default-val
+                (error (str "index out of bounds: index " n " but length is " i)))
+              (if (= i n)
+                (first cur)
+                (recur (rest cur) (+ i 1))))))))))
 
 ;; ── Higher-order ─────────────────────────────────────────────
 
@@ -1092,22 +1101,14 @@
 
 ;; (str-join sep coll) / (str-join sep item ...) → string — join
 ;; with sep. A two-argument call whose second argument is a list or
-;; vector joins that collection's elements (each rendered with
-;; str); any other call shape is variadic over the arguments after
-;; sep, the pre-0.3 form, kept for compatibility. A non-string sep
-;; is a typed refusal.
-;;
-;;   (str-join "-" ["a" "b"])
-;;   ; 预期 "a-b"
-;;   (str-join "-" "a" "b")
-;;   ; 预期 "a-b"
-(defun str-join (sep &rest parts)
+;; (str-join sep coll) — joins elements of sequence coll (list, vector, or nil)
+;; separated by string sep.
+(defun str-join (sep coll)
   (if (not (string? sep))
     (error "str-join requires a string separator")
-    (if (and (= (count parts) 1)
-             (or (list? (first parts)) (vector? (first parts))))
-      (core--join-from (first parts) sep)
-      (core--join-from parts sep))))
+    (if (or (nil? coll) (list? coll) (vector? coll))
+      (core--join-from coll sep)
+      (error (str "str-join expects a list, vector, or nil collection, got " (type coll))))))
 
 ;; ── Cut 33: pure-Zio string utilities (str-split / str-trim / str-replace) ──
 

@@ -17,7 +17,7 @@ cargo build --release --manifest-path examples/interop/rust-toml/Cargo.toml
    `CapabilitySet`; plain scripts without the grant fail closed.
 2. **Coarse-Grained Buffer Crossing**: Pass the entire UTF-8 TOML document
    once, receive a single UTF-8 JSON buffer back, and decode it on the Zio
-   side with pure-Zio `zio/json` (`json-decode`).
+   side with pure-Zio `std/json` (`json-decode`).
 3. **Continuation Barrier**: Native calls run behind `barrier.rs`; no Zio
    callback or `perform`/`call-cc` can escape across the C ABI.
 4. **Deterministic Handle Release**: `toml.zio` wraps the opaque handle in

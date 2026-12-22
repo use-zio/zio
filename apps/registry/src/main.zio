@@ -1,0 +1,62 @@
+;; ── registry/main — Read-only HTTP router for Zio Registry ───────
+;;
+;; Routes:
+;;   GET/HEAD /                    — HTML package directory (optional ?q=)
+;;   GET/HEAD /pkg/<source>        — HTML package detail page
+;;   GET/HEAD /api/index.zio       — Canonical read-only Zio index
+;;   GET/HEAD /api/search?q=<kw>   — Filtered Zio search results
+(module registry/main
+  (require [registry/index :refer [parse-index find-package search-packages]])
+  (require [registry/html :refer [render-index-page render-package-page render-not-found]])
+  (export [handle-request query-param]))
+
+(defun query-param (query-str key)
+  (if (or (nil? query-str) (= (count query-str) 0))
+    ""
+    (let* ((parts (str-split "&" query-str))
+           (prefix (str key "="))
+           (n (count parts)))
+      (loop ((i 0))
+        (if (= i n)
+          ""
+          (let ((part (get parts i)))
+            (if (str-starts-with? part prefix)
+              (subs part (count prefix) (count part))
+              (recur (+ i 1)))))))))
+
+(defun resp (status content-type body method)
+  {:status status
+   :headers {"content-type" content-type
+             "cache-control" "public, max-age=60"}
+   :body (if (= method "HEAD") "" body)})
+
+(defun handle-request (index-text request)
+  (let* ((method (get request :method "GET"))
+         (raw-path (get request :path "/"))
+         (qpos (str-index-of raw-path "?"))
+         (path (if (or (nil? qpos) (< qpos 0)) raw-path (subs raw-path 0 qpos)))
+         (qs (if (or (nil? qpos) (< qpos 0)) "" (subs raw-path (+ qpos 1) (count raw-path)))))
+    (if (not (or (= method "GET") (= method "HEAD")))
+      (resp 405 "text/plain; charset=utf-8" "method not allowed: registry is read-only\n" method)
+      (let ((index (parse-index index-text)))
+        (cond
+          ((= path "/")
+           (let* ((q (query-param qs "q"))
+                  (matches (search-packages index q)))
+             (resp 200 "text/html; charset=utf-8" (render-index-page matches q) method)))
+          ((= path "/api/index.zio")
+           (resp 200 "application/zio; charset=utf-8" index-text method))
+          ((= path "/api/search")
+           (let* ((q (query-param qs "q"))
+                  (matches (search-packages index q))
+                  (items (str-join " " (map (fn (p) (str "{:source \"" (get p :source "") "\" :version \"" (get p :version "") "\" :summary \"" (get p :summary "") "\"}")) matches)))
+                  (payload (str "{:schema 1 :query \"" q "\" :packages [" items "]}\n")))
+             (resp 200 "application/zio; charset=utf-8" payload method)))
+          ((str-starts-with? path "/pkg/")
+           (let* ((source (subs path 5 (count path)))
+                  (pkg (find-package index source)))
+             (if (nil? pkg)
+               (resp 404 "text/html; charset=utf-8" (render-not-found path) method)
+               (resp 200 "text/html; charset=utf-8" (render-package-page pkg) method))))
+          (else
+           (resp 404 "text/html; charset=utf-8" (render-not-found path) method)))))))

@@ -12,7 +12,7 @@ ZIO="$TREE/bin/zio"
 LIBS="$TREE/share/zio/libs"
 
 [ -x "$ZIO" ] || { echo "cli-tool: missing executable $ZIO" >&2; exit 1; }
-[ -f "$LIBS/zio/io.zio" ] || { echo "cli-tool: missing libraries at $LIBS" >&2; exit 1; }
+[ -f "$LIBS/std/src/io.zio" ] || { echo "cli-tool: missing libraries at $LIBS" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/zio-accept-cli.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -48,8 +48,8 @@ cp project/zio.lock original.lock
 
 app=("$ZIO" --lib-dir "$LIBS" --app "$PROJECT/main.zio" --app-root "$PROJECT"
      --app-root-dir "$WORK/data" --app-share "$WORK/share")
-build=("$ZIO" build "$PROJECT/main.zio" --target native --module "zio/io=$LIBS/zio/io.zio"
-       --module "zio/proc=$LIBS/zio/proc.zio" -o "$DELIVERY/count")
+build=("$ZIO" build "$PROJECT/main.zio" --target native --module "std/io=$LIBS/std/src/io.zio"
+       --module "std/proc=$LIBS/std/src/proc.zio" -o "$DELIVERY/count")
 export ZIO_APP_ENTRY=main
 refuse() {
   local reason=$1

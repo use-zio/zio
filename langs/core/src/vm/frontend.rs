@@ -44,6 +44,7 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
         NodeKind::Vector => Value::Vector(Arc::new(
             node.children.iter().map(SyntaxNode::to_value).collect(),
         )),
+        NodeKind::Set => Value::set(node.children.iter().map(SyntaxNode::to_value)),
         NodeKind::Map => {
             let mut map = ImHashMap::new();
             let mut children = node.children.iter();
@@ -87,6 +88,12 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
         Value::Vector(items) => Value::Vector(Arc::new(
             items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
         )),
+        Value::Set(set) => Value::set(
+            set.items()
+                .iter()
+                .map(compiler_datum)
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
         Value::Map(items) => Value::Map(Arc::new(
             items
                 .iter()

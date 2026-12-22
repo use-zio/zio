@@ -25,7 +25,7 @@
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-[nil 0 (4 6) [1 2]]
+[nil 0 [4 6] [1 2]]
 #+END_EXAMPLE
 
 =when-let= / =if-let= 把"求值一次并判空"变成绑定：
@@ -41,4 +41,4 @@
 "hello Ada"
 #+END_EXAMPLE
 
-=defun=、=defvar=、=labels=、=fn= 和 =&optional=／=&key= 是核心语法。=dolist=、=prog1=、=prog2= 和 =ignore-errors= 由 =zio/shape/cl= 提供。见 [[/cl-compat/][CL 兼容层]]。
+=defun=、=defvar=、=labels=、=fn= 和 =&optional=／=&key= 是核心语法。=dolist=、=prog1=、=prog2= 和 =ignore-errors= 由 =std/shape/cl= 提供。见 [[/cl-compat/][CL 兼容层]]。

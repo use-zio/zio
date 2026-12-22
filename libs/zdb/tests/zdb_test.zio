@@ -1,0 +1,45 @@
+;; zdb integration test suite: Datalog + Entity + ORM + SQLite/Postgres adapters.
+(require [std/test :refer [deftest expect expect-true]])
+(require [zdb/datalog :refer [create-db transact q]])
+(require [zdb/entity :refer [defentity make-entity entity-id]])
+(require [zdb/orm :refer [driver-dialect compile-sql sql-select sql-insert sql-update
+                          with-tx repo-find repo-insert repo-delete]])
+(require [zdb/adapters/sqlite :refer [sqlite-connect sqlite-log]])
+(require [zdb/adapters/postgres :refer [postgres-connect postgres-log]])
+
+(deftest zdb-datalog-and-entity
+  (let* ((db (transact (create-db) [[:u1 :name "Ada"] [:u1 :role :admin]]))
+         (rows (q [:find ?name :where [?e :role :admin] [?e :name ?name]] db)))
+    (expect rows [["Ada"]]))
+  (defentity User (name role))
+  (let ((u (make-entity 'User :name "Ada" :role :admin)))
+    (expect-true (string? (entity-id u)))))
+
+(deftest zdb-orm-sqlite-and-postgres-dialects
+  (let ((sq (sqlite-connect))
+        (pg (postgres-connect :dsn "postgres://localhost/test")))
+    (expect (driver-dialect sq) :sqlite)
+    (expect (driver-dialect pg) :postgres)
+    ;; SQLite uses `?` placeholders; Postgres uses `$1`, `$2`
+    (let ((sq-ins (compile-sql sq (sql-insert :users {:name "Ada" :age 36})))
+          (pg-ins (compile-sql pg (sql-insert :users {:name "Ada" :age 36}))))
+      (expect (get sq-ins :sql) "INSERT INTO users (age, name) VALUES (?, ?)")
+      (expect (get sq-ins :params) [36 "Ada"])
+      (expect (get pg-ins :sql) "INSERT INTO users (age, name) VALUES ($1, $2)")
+      (expect (get pg-ins :params) [36 "Ada"]))
+    (let ((pg-upd (compile-sql pg (sql-update :users {:age 37} :where {:name "Ada"}))))
+      (expect (get pg-upd :sql) "UPDATE users SET age = $1 WHERE name = $2")
+      (expect (get pg-upd :params) [37 "Ada"]))
+    ;; Transaction commit + rollback
+    (with-tx sq (fn (c) (repo-insert c :users {:name "Grace"})))
+    (let ((ops (map (fn (e) (get e :op)) (sqlite-log sq))))
+      (expect ops [:begin :exec :commit]))
+    (try
+      (with-tx pg (fn (c)
+                    (repo-find c :users {:name "Ada"} :limit 1)
+                    (error "boom")))
+      (catch any _ :caught))
+    (let ((pg-ops (map (fn (e) (get e :op)) (postgres-log pg))))
+      (expect pg-ops [:begin :query :rollback]))
+    (repo-delete sq :users "u1")
+    (expect (get (last (sqlite-log sq)) :sql) "DELETE FROM users WHERE id = ?")))

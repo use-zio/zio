@@ -147,7 +147,7 @@ fn member_returns_the_tail_sublist() {
     all_faces_display("(member 1 '(1.0 2))", "nil");
 }
 
-// ── the equality family (migrated to zio/shape/cl & zio/shape/scheme) ──
+// ── the equality family (migrated to std/shape/cl & std/shape/scheme) ──
 
 #[test]
 fn cl_equality_spellings_live_in_shape_cl_not_core_prelude() {
@@ -163,7 +163,7 @@ fn cl_equality_spellings_live_in_shape_cl_not_core_prelude() {
         faces_refuse(bare);
     }
 
-    // Importing zio/shape/cl brings eq/eql/equal/equalp into module scope.
+    // Importing std/shape/cl brings eq/eql/equal/equalp into module scope.
     let libs = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs");
     let ctx = bootstrap::language_context(ModuleRoots::new(vec![libs.clone()]).expect("roots"))
         .expect("ctx");
@@ -182,7 +182,7 @@ fn cl_equality_spellings_live_in_shape_cl_not_core_prelude() {
         "[true true false true false true true true true false]"
     );
 
-    // Importing zio/shape/scheme brings eqv?/equal? into module scope.
+    // Importing std/shape/scheme brings eqv?/equal? into module scope.
     let ctx_s =
         bootstrap::language_context(ModuleRoots::new(vec![libs]).expect("roots")).expect("ctx_s");
     let vs = zio_core::bytecode::run_source(

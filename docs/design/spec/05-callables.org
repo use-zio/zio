@@ -16,14 +16,8 @@
 *** R-CALL-01 函数值与头位
 
 - 级别：必须
-- 正文：函数是一等值：=(fn …)= 求值为函数对象（打印
-  =#<function (x & %args)>= 形态），可绑定、传递、经 =call= 调用。
-  头位（复合表达式的首元素）求值后应用；头位写 =#'f= 引用函数绑定。
-  =(#'car '(1 2))= → =1=、=(#'(fn (x) (* x 2)) 21)= → =42=。flet/labels 绑定的函数同样
-  经 =#'f= 引用（=(flet ((f (x) (* x 2))) (call #'f 5))= → =10=）。
-  *拼写面*：=lambda= 退出核心表面（[[../adrs.org::#adr-002][ADR-002]]
-  决定 2），核心匿名函数拼写只有 =fn=；=lambda= 曾是永久别名
-  （[[../adrs.org][ADR-003]] 决定 5），只作历史指针。
+- 正文：函数是一等值：=(fn …)= 求值为函数对象，可绑定、传递、经 =call= 调用。
+  严格 Lisp-2 规则下，复合调用头位只允许符号名、限定模块函数名、宏名或特殊形式；值位函数对象（含 =(#'f ...)=、=(fn ...)=）须经 =(call f args...)= 或 =(apply f args...)= 调用。=flet=/=labels= 绑定的局部函数同样经 =#'f= 取得一等函数值。核心匿名函数唯一拼写为 =fn=，具名函数唯一拼写为 =defun=。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/bindings.rs:80-112（do_fn）；langs/core/src/special/bindings.rs:190-230（do_defun 函数槽）；langs/core/src/builtins/query.rs:89（切换前的 lambda 别名；现行合同下该别名退场）
 - 合同测试：待补合同
@@ -80,9 +74,9 @@
 *** R-CALL-05 参数表两形态（单参数表／多分支）与判别
 
 - 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
-- 正文：=defun=／=fn=／=flet=／=labels= 的参数位接受
-  *单参数表*与*多分支*两种形制。记 P 为参数位上的那个 form（=fn= 的首元素、
-  =defun= 名字之后的 form、=flet=／=labels= 每个 spec 的参数位）。
+- 正文：=defun=／=fn=／=flet=／=labels=／=defmacro= 的参数位接受
+  *单参数表*与*多分支*两种形制（=defmacro= 仅接受单参数表，与可调用函数共享同一圆括号参数表与解构规则）。记 P 为参数位上的那个 form（=fn= 的首元素、
+  =defun=／=defmacro= 名字之后的 form、=flet=／=labels= 每个 spec 的参数位）。
   1. *判别*：P 是列表、且 P 的*首项是一个圆括号列表*时进入*多分支*形制
      （该首项是空表 =()= 时也算分支标记）；否则 P 是*单参数表*。两种形制
      的语法不相交。
@@ -203,8 +197,8 @@
 *** R-CALL-07 单参数表内的 CL lambda-list
 
 - 级别：必须（[[../adrs.org::#adr-002][ADR-002]]）
-- 正文：*单参数表形制*下，所有可调用与宏定义（含 =defun=、=fn=、=flet=、=labels=、=defmacro=）统一使用圆括号参数表与严格段序 =Required → &optional → &rest → &key=（彻底清退裸 =&= 与方括号 =[...] = 参数表，错序或重复段标记在定义期类型化拒绝）。=&optional=（可带 initform，未给实参时按序惰性求值）、=&rest=（收集余参成 list）、=&key=（关键词实参）。
-  - *&optional 与 &key 并存*：当同一单参数表同时含 =&optional= 与 =&key= 时，调用期在满足必需参数后，遇到首个关键字实参即进入键区（未提供的 =&optional= 取其 initform）；键区按键值对步进校验（关键字值本身允许为关键字，如 =(f :k :v)= 合法），奇数尾、非关键字键位、未声明键以及无 =&rest= 时的多余非键值对位置实参均在函数体执行前报 =invalid-keyword-arg=。
+- 正文：*单参数表形制*下，所有可调用与宏定义（含 =defun=、=fn=、=flet=、=labels=、=defmacro=）统一使用圆括号参数表与严格段序 =Required → &optional → &rest= 或 =Required → &rest → &key=（彻底清退裸 =&= 与方括号 =[...] = 参数表，错序或重复段标记在定义期类型化拒绝）。=&optional=（可带 initform，未给实参时按序惰性求值）、=&rest=（收集余参成 list）、=&key=（关键词实参）。
+  - *禁止 =&optional= 与 =&key= 同表混用*：同一单参数表同时出现 =&optional= 与 =&key= 在定义期类型化拒绝，避免关键字枚举值作为可选位置实参传入时的解析二义性；需要同时支持位置默认与命名选项时使用 =&key= 参数或显式选项 map。
   - *多分支形制不接受 =&optional=/=&key=*（定义期拒绝，见 R-CALL-05／R-CALL-06）；分支内只有固定数与至多一个 =&rest=。
   - *惰性求值与卫生脱糖*：=&optional= 与 =&key= 的 =initform= 按序惰性求值（仅当对应实参未传入时求值，可引用前序参数）；脱糖引用卫生内部原语（=%arg-ref=/=%key-ref=），禁止生成裸 =get=/=count= 符号。
   *选择例*：
@@ -212,11 +206,11 @@
   - =(defun g (a &optional (b 10)) (+ a b))= —— =b= 的 initform 只在未传入时求值，可引用前序参数 =a=。
   - =(defun h (a &rest r) (list a r))= —— 余参收成 list；=(defmacro m (a &rest body) ...)= 同形。
   - =(defun k (a &key k) (list a k))= —— =(k 1 :k :v)= 返回 =(1 :v)=；未声明键、奇数尾或多余位置实参报 =invalid-keyword-arg=。
-  - =(defun j (a &optional b &key k) (list a b k))= —— =(j 1 :k 2)= 返回 =(1 nil 2)=。
-  - =(defun m ([x y] z) (+ x y z))= —— 单参数表，普通必需位是解构模式。
+  - =(defun m ([x y &rest rest] z) (+ x y z))= —— 单参数表，序列解构使用 =&rest=。
   *拒绝例*：
+  - =(defun f (a &optional b &key k) (list a b k))= —— 混用 =&optional= 与 =&key=，定义期拒绝。
   - =(defun f (a &rest r &optional o) ...)= —— 违反段序，定义期拒绝。
-  - =(defmacro m (a & body) ...)= —— 已退役的裸 =&=，定义期拒绝。
+  - =(defmacro m (a & body) ...)= —— 裸 =&=，定义期拒绝。
   - =(defun f ((a &optional b) a))= —— 多分支形制内的 =&optional=，定义期拒绝。
   - =(defun f (a &optional [x y]) …)= —— lambda-list 的 &optional/&key 项只接受名称或 =(name initform)=。
 - 适用：core / 全 profile；Edition 1

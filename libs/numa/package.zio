@@ -1,0 +1,11 @@
+;; numa — Numeric, vector, and tensor helpers for Zio.
+(package github.com/use-zio/zio/libs/numa
+  (version "0.1.0")
+  (edition 1)
+  (kind :lib)
+  (license "MIT")
+  (summary "Numeric utilities, dense vectors, and tensor interop helpers")
+  (runtime ">=0.1 <1.0")
+  (module numa.numeric (source "src/numeric.zio"))
+  (module numa.vector (source "src/vector.zio"))
+  (module numa.tensor (source "src/tensor.zio")))

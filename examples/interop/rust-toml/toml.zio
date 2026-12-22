@@ -9,9 +9,9 @@
 ;; - Zero default authority: fails closed if the host did not bind the symbols.
 ;; - Coarse-grained crossing: whole TOML document in -> JSON buffer out.
 ;; - Deterministic cleanup: `unwind-protect` releases the native handle once.
-;; - Pure-Zio decoding: `zio/json` decodes the returned JSON into Zio maps.
+;; - Pure-Zio decoding: `std/json` decodes the returned JSON into Zio maps.
 
-(require [zio/json :refer [json-decode]])
+(require [std/json :refer [json-decode]])
 
 (defun toml-parse (toml-text)
   (let ((handle (toml-parse-to-json-buf toml-text)))

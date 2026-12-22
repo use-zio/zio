@@ -17,7 +17,7 @@ ZIO="$CORE/bin/zio"
 LIBS="$CORE/share/zio/libs"
 
 [ -x "$ZIO" ] || { echo "interop: missing executable $ZIO" >&2; exit 1; }
-[ -f "$LIBS/zio/io.zio" ] || { echo "interop: missing libraries at $LIBS" >&2; exit 1; }
+[ -f "$LIBS/std/src/io.zio" ] || { echo "interop: missing libraries at $LIBS" >&2; exit 1; }
 [ -f "$CEMBED/include/zio.h" ] || { echo "interop: missing header" >&2; exit 1; }
 [ -f "$CEMBED/lib/libzio_embed.a" ] || { echo "interop: missing library" >&2; exit 1; }
 

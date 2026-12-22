@@ -51,6 +51,13 @@ fn quoted_value(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
                 .map(|item| quoted_value(item, env))
                 .collect::<Result<_, _>>()?,
         )),
+        Sexp::Set(items, _) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                out.push(quoted_value(item, env)?);
+            }
+            Value::set(out)
+        }
         Sexp::Map(entries, _) => {
             let mut out = im::HashMap::new();
             for (key, value) in entries.iter() {
@@ -185,6 +192,31 @@ fn quasi(
                 out.push_back(quasi(item, depth, env, engine)?);
             }
             Ok(Value::Vector(Arc::new(out)))
+        }
+        Sexp::Set(items, _) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                if depth == 1 {
+                    if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
+                        let spliced = engine.eval_expr(inner, env, false)?.into_value();
+                        match spliced {
+                            seq if seq.seq_items().is_some() => {
+                                let vs = seq.seq_items().unwrap();
+                                out.extend(vs.iter().cloned())
+                            }
+                            other => {
+                                return Err(EvalError::type_error(
+                                    "sequential",
+                                    other.value_type(),
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                out.push(quasi(item, depth, env, engine)?);
+            }
+            Ok(Value::set(out))
         }
         Sexp::Map(m, _) => {
             let mut out = im::HashMap::new();

@@ -112,7 +112,7 @@
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-[x (2 3 4) (a 3)]
+[x [2 3 4] (a 3)]
 #+END_EXAMPLE
 
 * 结构化注释即文档（ADR-025）

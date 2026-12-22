@@ -425,7 +425,7 @@ fn collect_definitions(sexp: &Sexp, out: &mut Vec<(Span, Option<String>)>) {
                 collect_definitions(item, out);
             }
         }
-        Sexp::Vector(items, _) => {
+        Sexp::Vector(items, _) | Sexp::Set(items, _) => {
             for item in items.iter() {
                 collect_definitions(item, out);
             }

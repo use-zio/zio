@@ -1,0 +1,59 @@
+;; ── zdb/adapters/sqlite — SQLite dialect adapter for zdb/orm ──────
+;;
+;; Uses `?` parameter placeholders and delegates execution to a caller-
+;; supplied host executor callback `{:query fn :exec fn :close fn}` (or
+;; records statements in-memory when `:mode :memory` is used for tests).
+
+(module zdb/adapters/sqlite
+  (require [zdb/orm :refer [DBDriver connect]])
+  (export [SQLiteDriver sqlite-driver sqlite-connect sqlite-log]))
+
+(defclass SQLiteDriver ()
+  ((dsn :initarg :dsn :initform ":memory:")
+   (executor :initarg :executor :initform nil)
+   (log :initarg :log :initform nil)))
+
+(defun sqlite--record (driver entry)
+  (let ((cell (slot-value driver :log)))
+    (when (not (nil? cell))
+      (cell-set! cell (vector-conj (cell-get cell) entry)))))
+
+(extend-protocol DBDriver SQLiteDriver
+  (driver-dialect [this] :sqlite)
+  (driver-placeholder [this _index] "?")
+  (driver-query [this sql params]
+    (sqlite--record this {:op :query :sql sql :params params})
+    (let ((ex (slot-value this :executor)))
+      (if (and (map? ex) (fn? (get ex :query nil)))
+        (call (get ex :query) sql params)
+        [])))
+  (driver-exec [this sql params]
+    (sqlite--record this {:op :exec :sql sql :params params})
+    (let ((ex (slot-value this :executor)))
+      (if (and (map? ex) (fn? (get ex :exec nil)))
+        (call (get ex :exec) sql params)
+        {:rows-affected 0})))
+  (driver-begin [this]
+    (sqlite--record this {:op :begin :sql "BEGIN TRANSACTION" :params []})
+    :ok)
+  (driver-commit [this]
+    (sqlite--record this {:op :commit :sql "COMMIT" :params []})
+    :ok)
+  (driver-rollback [this]
+    (sqlite--record this {:op :rollback :sql "ROLLBACK" :params []})
+    :ok)
+  (driver-close [this]
+    (sqlite--record this {:op :close})
+    (let ((ex (slot-value this :executor)))
+      (when (and (map? ex) (fn? (get ex :close nil)))
+        (call (get ex :close))))
+    :closed))
+
+(defun sqlite-driver (&key (dsn ":memory:") (executor nil))
+  (make-instance SQLiteDriver :dsn dsn :executor executor :log (make-cell [])))
+
+(defun sqlite-connect (&key (dsn ":memory:") (executor nil))
+  (connect (sqlite-driver :dsn dsn :executor executor)))
+
+(defun sqlite-log (conn)
+  (cell-get (slot-value (slot-value conn :driver) :log)))

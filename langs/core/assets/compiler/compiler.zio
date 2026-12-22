@@ -66,6 +66,9 @@
     ((vector? x)
       (let ((r (zc-intern-seq s table x)))
         (zc-intern-tag (first r) table {:kind :vector :value (second r)})))
+    ((set? x)
+      (let ((r (zc-intern-seq s table (into [] x))))
+        (zc-intern-tag (first r) table {:kind :set :value (second r)})))
     ((list? x)
       (let ((r (zc-intern-seq s table x)))
         (zc-intern-tag (first r) table {:kind :list :value (second r)})))
@@ -750,16 +753,18 @@
     (if (= i (count x)) [fixed rest as-name]
       (let ((el (get x i)))
         (cond
-          ((= el '&)
-            (zc-require s (nil? rest) "vector destructuring accepts only one & marker")
-            (zc-require s (> (count x) (+ i 1)) "vector destructuring & requires a rest pattern")
+          ((= el '&rest)
+            (zc-require s (nil? rest) "vector destructuring accepts only one &rest marker")
+            (zc-require s (> (count x) (+ i 1)) "vector destructuring &rest requires a rest pattern")
             (recur (+ i 2) fixed (get x (+ i 1)) as-name))
+          ((= el '&)
+            (zc-fail s "the bare & rest marker is retired in vector destructuring: write &rest name"))
           ((= el :as)
             (zc-require s (nil? as-name) "vector destructuring accepts only one :as marker")
             (zc-require s (> (count x) (+ i 1)) "vector destructuring :as requires a symbol")
             (zc-require s (symbol? (get x (+ i 1))) "vector destructuring :as must bind a symbol")
             (recur (+ i 2) fixed rest (get x (+ i 1))))
-          ((keyword? el) (zc-fail s (str "vector destructuring only supports & rest and :as, got " el)))
+          ((keyword? el) (zc-fail s (str "vector destructuring only supports &rest and :as, got " el)))
           ((nil? rest) (recur (+ i 1) (vector-conj fixed el) rest as-name))
           (else (zc-fail s "vector destructuring has an unexpected element after the rest pattern")))))))
 ;; (zc-vector-destructure s x temp pairs g) → [pairs g]: fixed elements
@@ -1143,10 +1148,6 @@
          (declares (get stripped 0))
          (body-forms (get stripped 1))
          (_ (zd-require-body s declares body-forms))
-         (_ (if (= mode 'loop)
-             (zc-check s (= (count body-forms) 1)
-               "loop body must be a single expression (use do for multiple)")
-             nil))
          ;; ADR-093 §3: the block-head declarations apply to this
          ;; binding block's lexical state.
          (dc (zd-parse-clauses s declares :let))
@@ -1768,8 +1769,8 @@
                         (cond
                           ((= k :cleanup)
                             (let ((v (compiler/datum (get parts (+ i 1)))))
-                              (zc-check s (or (= v :each-exit) (= v :once))
-                                "%with-extent :cleanup must be :each-exit or :once")
+                              (zc-check s (or (= v :each) (= v :once))
+                                "%with-extent :cleanup must be :each or :once")
                               (recur (+ i 2) v reentry before after)))
                           ((= k :reentry)
                             (let ((v (compiler/datum (get parts (+ i 1)))))
@@ -3639,8 +3640,20 @@
                  (spine-state (zc-quasi-seq append-state spine depth true))
                  (tail-state (zc-quasi spine-state tail depth)))
             (zc-emit tail-state [:call 2])))
+        ((and (map? raw) (= (get raw :kind) :set))
+          (zc-emit (zc-quasi-seq located (get raw :children) depth false) [:quasi-set]))
+        ((and (map? raw) (= (get raw :kind) :map))
+          (let ((children (get raw :children)))
+            (zc-emit
+              (loop ((i 0) (state located))
+                (if (>= i (count children)) state
+                  (recur (+ i 2)
+                    (zc-quasi (zc-quasi state (get children i) depth)
+                      (get children (+ i 1)) depth))))
+              [:map (/ (count children) 2)])))
         ((list? x) (zc-quasi-seq located x depth true))
         ((vector? x) (zc-quasi-seq located x depth false))
+        ((set? x) (zc-emit (zc-quasi-seq located (into [] x) depth false) [:quasi-set]))
         ((map? x)
           (let ((ks (zc-order x)))
             (zc-emit (reduce (fn (state k)
@@ -3661,7 +3674,8 @@
       (let ((x (get items i)))
         (cond
           ((and (symbol? x) (= x '&optional))
-            (zc-check s (and (not seen-optional) (not seen-rest) (not seen-key)) "&optional is repeated or out of order")
+            (zc-check s (not seen-key) "&optional and &key cannot be combined in the same parameter list")
+            (zc-check s (and (not seen-optional) (not seen-rest)) "&optional is repeated or out of order")
             (recur items (+ i 1) required optionals rest-param keys :optional true seen-rest seen-key))
           ((and (symbol? x) (= x '&))
             (zc-fail s "the bare & rest marker is retired (ADR-096 S3): write &rest name"))
@@ -3669,6 +3683,7 @@
             (zc-check s (and (not seen-rest) (not seen-key)) "lambda-list accepts at most one &rest parameter")
             (recur items (+ i 1) required optionals rest-param keys :rest seen-optional true seen-key))
           ((and (symbol? x) (= x '&key))
+            (zc-check s (not seen-optional) "&optional and &key cannot be combined in the same parameter list")
             (zc-check s (not seen-key) "&key may appear only once")
             (recur items (+ i 1) required optionals rest-param keys :key seen-optional seen-rest true))
           ((and (symbol? x) (str-starts-with? (str x) "&"))
@@ -4364,70 +4379,29 @@
         (let ((head (get children 0)))
           (if (if (= (get head :kind nil) :symbol) true (= (get head :kind nil) :dsref))
             (if (= (get head :kind nil) :dsref)
-              ;; ADR-087 定义处卫生: a dsref head is the hygiene-lowered
-              ;; recursive template reference (-> / ->> re-entering their
-              ;; own definition). Resolve through the private lane — the
-              ;; compile-time lookup sees the root env, so this answers
-              ;; the prelude/std-core templates — and expand when it
-              ;; names a macro; a lane miss or a non-macro lane binding
-              ;; leaves the form to the ordinary head route, whose
-              ;; runtime dsref resolution owns the diagnostics.
               (let* ((found (zio--env :defsite-fn 0 (str (get head :value))))
                     (descriptor (if (get found 0) (interpreter/callable-info (get found 1)) nil)))
                 (if (if descriptor (= (get descriptor :kind nil) :macro) false)
-                  (zi-expand descriptor (zc-tail children 1) x)
-                  x))
+                  [true (zi-expand descriptor (zc-tail children 1) x)]
+                  [false x]))
               (cond
-              ;; ADR-090 §2.1: a raw foreign block expands through the
-              ;; assembling unit's syntax frame — never as an ordinary
-              ;; call, and never past an unassembled tag.
               ((= (get head :value) "%raw-block")
-                (zc-expand-raw-block x children))
-              ((zc-special-op? (get head :value)) x)
-              ;; ADR-087 D6: the (.method obj args…) head sugar — a
-              ;; dot-initial head symbol that names no function binding
-              ;; rewrites once, inside the same expansion loop macros
-              ;; ride (so a macro expansion that lands on a dot-head
-              ;; call rewrites too), at node level with the original
-              ;; spans. Quote and the formatter keep the source
-              ;; spelling; an explicit function binding of the same
-              ;; name shadows the sugar.
-              ((and (zc-dot-head-member (get head :value))
+                [true (zc-expand-raw-block x children)])
+              ((zc-special-op? (get head :value)) [false x])
+              ((and (>= (count children) 2)
+                    (zc-dot-head-member (get head :value))
                     (not (get (interpreter/env :lookup-fn 0 (str (get head :value))) 0)))
-                (zc-dot-head-rewrite x))
+                [true (zc-dot-head-rewrite x)])
               (else
-                ;; ADR-089 轨道A: the with-syntax local macro lane wins
-                ;; first — a block-local definition or binding shadows
-                ;; the unit's own macro of the same name for exactly
-                ;; the frame's extent, and vanishes with it. The lane
-                ;; rides the compile state (assoc-preserved through
-                ;; function children, threaded by zc-scope), so a
-                ;; nested compiled function inside the frame expands
-                ;; through it too.
                 (let ((local-macro (get (get s :local-macros {}) (get head :value) nil)))
                   (if (if local-macro (= (get local-macro :kind nil) :macro) false)
-                    (zi-expand local-macro (zc-tail children 1) x)
-                    ;; ADR-087 §3/D4.3 lookup order: the module's OWN landed
-                    ;; macros (header imports + its defmacro/defsyntax) win
-                    ;; first — an actually-landed import claims its name and
-                    ;; a module definition wins its import — then the Shape
-                    ;; supply (a pure fallback for names nothing else
-                    ;; claimed), then the live env. A landed NON-macro
-                    ;; claim (:kind :claimed or :function) blocks the Shape
-                    ;; supply but is not expandable: the head falls through
-                    ;; to the ordinary env resolution, whose runtime import
-                    ;; answers it.
-                    ;; ADR-098 决定 3: inside a MODULE BODY the live-env
-                    ;; leg reads the PRELUDE TIER only (`:lookup-prelude-fn`)
-                    ;; — the requiring scope's private bindings (a script's
-                    ;; macro, a REPL's value) are not a tier the module may
-                    ;; see. A script's compile keeps the full `:lookup-fn`.
+                    [true (zi-expand local-macro (zc-tail children 1) x)]
                     (let ((module-macro (get (get s :module-macros {}) (get head :value) nil)))
                       (if (if module-macro (= (get module-macro :kind nil) :macro) false)
-                        (zi-expand module-macro (zc-tail children 1) x)
+                        [true (zi-expand module-macro (zc-tail children 1) x)]
                         (let ((shape-macro (get (get s :shape-macros {}) (get head :value) nil)))
                           (if shape-macro
-                            (zi-expand shape-macro (zc-tail children 1) x)
+                            [true (zi-expand shape-macro (zc-tail children 1) x)]
                             (let* ((found (interpreter/env
                                                          (if (get s :module-body nil)
                                                            :lookup-prelude-fn
@@ -4436,11 +4410,10 @@
                                                          (zc-prelude-hides? s (get head :value))))
                                    (descriptor (if (get found 0) (interpreter/callable-info (get found 1)) nil)))
                               (if (if descriptor (= (get descriptor :kind nil) :macro) false)
-                                (zi-expand descriptor (zc-tail children 1) x)
-                                x))))))))))
-            )
-            x))
-        x))
+                                [true (zi-expand descriptor (zc-tail children 1) x)]
+                                [false x])))))))))))
+            [false x]))
+        [false x]))
     (if (and (list? x) (> (count x) 0))
       (let* ((h (first x))
              (head-name (cond
@@ -4448,7 +4421,7 @@
                           ((and (map? h) (= (get h :kind nil) :symbol)) (get h :value nil))
                           (else nil))))
         (if (or (nil? head-name) (zc-special-op? head-name))
-          x
+          [false x]
           (let* ((local-macro (get (get s :local-macros {}) head-name nil))
                  (module-macro (if local-macro nil (get (get s :module-macros {}) head-name nil)))
                  (shape-macro (if (or local-macro module-macro) nil (get (get s :shape-macros {}) head-name nil)))
@@ -4467,16 +4440,16 @@
               (let ((node (if (map? h)
                             {:kind :list :children (into [] x) :span (get h :span nil) :origin (get h :origin nil)}
                             (zi-expand-data x "compiler" nil))))
-                (zi-expand descriptor (zc-tail (get node :children) 1) node))
-              x))))
-      x)))
+                [true (zi-expand descriptor (zc-tail (get node :children) 1) node)])
+              [false x]))))
+      [false x])))
 
 (defun zc-expand (s x)
   (loop ((current x) (n 0))
     (do
       (zc-check s (< n 1024) "macro expansion limit exceeded")
-      (let ((next (zc-expand-once s current)))
-        (if (= next current) current (recur next (+ n 1)))))))
+      (let ((step (zc-expand-once s current)))
+        (if (get step 0) (recur (get step 1) (+ n 1)) (get step 1))))))
 (defun zc-expr (s raw tail)
   ;; Two-tail entry (contract let_loop_tail_contract.rs): tail keeps its
   ;; original meaning — this expression is the enclosing FUNCTION's tail
@@ -4498,7 +4471,20 @@
          (x (if (list? form) (compiler/form expanded) form)))
     (cond
       ((symbol? x) (zc-load located expanded tail call-tail))
+      ((and (map? expanded) (= (get expanded :kind nil) :set))
+        (let ((children (get expanded :children)))
+          (zc-emit (zc-many located children) [:set (count children)])))
+      ((and (map? expanded) (= (get expanded :kind nil) :map))
+        (let ((children (get expanded :children)))
+          (zc-emit
+            (loop ((i 0) (state located))
+              (if (>= i (count children)) state
+                (recur (+ i 2)
+                  (zc-expr (zc-expr state (get children i) false)
+                    (get children (+ i 1)) false))))
+            [:map (/ (count children) 2)])))
       ((vector? x) (zc-emit (zc-many located x) [:vector (count x)]))
+      ((set? x) (let ((items (into [] x))) (zc-emit (zc-many located items) [:set (count items)])))
       ((map? x) (let ((ks (zc-order x)))
                    (zc-emit (reduce (fn (state k) (zc-expr (zc-expr state k false) (get x k) false)) located ks)
                      [:map (count ks)])))

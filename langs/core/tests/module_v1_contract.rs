@@ -579,10 +579,10 @@ fn shape_clause_requires_the_shape_surface() {
     let root = Root::new("shape");
     fs::create_dir_all(root.dir.join("zio/shape")).expect("shape dir");
     fs::write(
-        root.dir.join("zio/shape/cl.zio"),
-        "(module zio/shape/cl (edition 1) (export [when-shape]))\n(defmacro when-shape (c t e) (list 'if c t e))",
+        root.dir.join("std/src/shape/cl.zio"),
+        "(module std/shape/cl (edition 1) (export [when-shape]))\n(defmacro when-shape (c t e) (list 'if c t e))",
     )
-    .expect("write zio/shape/cl.zio");
+    .expect("write std/src/shape/cl.zio");
     let src = "(module pkg/shaped (edition 1) (shape cl) (export [go]))\n(defun go () (when-shape true 1 2))";
     root.run_ast("shaped", src)
         .expect("shape module on AST face");

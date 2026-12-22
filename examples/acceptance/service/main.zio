@@ -15,9 +15,9 @@
 ;; TLS material is staged inside the granted data root.
 (require [svc/server :refer [listen port-of respond]])
 (require [svc/client :refer [post-text slow-post]])
-(require [zio/io :refer [tcp-listen tcp-accept tcp-connect tcp-read-chunk
+(require [std/io :refer [tcp-listen tcp-accept tcp-connect tcp-read-chunk
                          tcp-write-chunk tls-accept close read-bytes with-open]])
-(require [zio/http :refer [http-serve http-request http-read-chunk]])
+(require [std/http :refer [http-serve http-request http-read-chunk]])
 
 ;; The echo handler: the whole body is drained (a streamed body arrives
 ;; in pieces), then it comes back unchanged, under status 201.

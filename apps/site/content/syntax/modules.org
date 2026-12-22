@@ -37,7 +37,7 @@
 (println (sealed/secret))   ; 预期 stderr: symbol not found: sealed/secret
 #+END_SRC
 
-文件模块按授权根解析（=libs/rill/cli.zio= 的模块名是 =rill/cli=）。装载需要文件宿主授权根（CLI 侧 =--lib-dir libs=）；浏览器会话没有文件系统，所以这块在站点上只作静态展示（=:eval never-export=），契约 runner 仍按 =stdout libs= 实跑。
+文件模块按授权根解析（=libs/rill/src/cli.zio= 的模块名是 =rill/cli=）。装载需要文件宿主授权根（CLI 侧 =--lib-dir libs=）；浏览器会话没有文件系统，所以这块在站点上只作静态展示（=:eval never-export=），契约 runner 仍按 =stdout libs= 实跑。
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio :eval never-export

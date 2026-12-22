@@ -1,0 +1,14 @@
+;; Zio monorepo workspace manifest (package.zio).
+(workspace
+  (edition 1)
+  (runtime ">=0.1 <1.0")
+  (members
+    "libs/std"
+    "libs/zdb"
+    "libs/rill"
+    "libs/numa"
+    "libs/interop"
+    "toolchain/pkg"
+    "toolchain/plugins"
+    "apps/site"
+    "apps/registry"))

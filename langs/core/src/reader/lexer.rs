@@ -23,7 +23,9 @@ pub enum RawBlock {
 pub struct RawBlockParts {
     /// The lexeme's byte length, from the `#` to the closing `#`.
     pub len: u32,
-    /// Offset just past the tag.
+    /// Offset of the tag start (3 for `#!<tag...>`).
+    pub tag_start: u32,
+    /// Offset just past the tag (excluding optional `:delim`).
     pub tag_end: u32,
     /// Inner span of the parameter header `( … )` — the offsets of the
     /// first byte after `(` and of `)` itself; `None` without a header.
@@ -99,10 +101,29 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             // `#|` to the known set: a block comment is scanned here and
             // consumed with whitespace status.
             '#' => {
+                // ADR-001: line 1 col 1 `#!/...` (or `#! ` / `#!\t`) is a
+                // Unix shebang comment, disjoint from `#!<tag>` and
+                // `#!<tag>"..."`.
+                if pos == 0
+                    && input.starts_with("#!")
+                    && matches!(
+                        input.as_bytes().get(2),
+                        Some(b'/') | Some(b' ') | Some(b'\t')
+                    )
+                {
+                    while let Some(&(_, ch)) = chars.peek() {
+                        chars.next();
+                        if ch == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 chars.next(); // consume the '#'
-                // ADR-090: a raw foreign/DSL block claims the `#`
-                // first; when the probe declines, the ordinary
-                // dispatch rules below stay in charge unchanged.
+                // ADR-006: a `#!<tag[:delim] (params)?>...<!tag[:delim]>#`
+                // raw foreign/DSL block claims `#` first; when the probe
+                // declines, `#!<tag>"..."` and ordinary dispatch rules stay
+                // in charge.
                 match scan_raw_block(input, pos) {
                     Some(RawScan::Block { end, parts }) => {
                         while chars.peek().is_some_and(|&(p, _)| p < end) {
@@ -332,17 +353,18 @@ pub enum ForeignModuleScan {
     Unterminated { end: usize },
 }
 
-/// ADR-087 D6: probe a quoted foreign module specifier at the `#` at
-/// byte `hash`, or `None` when that `#` does not start one. Shape:
-/// `#<tag>"<name>"` with the tag exactly one of the ADR-087 ecosystems
-/// (`js`, `py`, `c`) and the name an ordinary escape-aware string
-/// literal — `#js/name` (package reference) and `#js<…>#` (raw block)
-/// are distinguished by the character right after the tag. Like the
-/// raw-block probe, the scan is one shared pass: the reader and the
-/// formatter agree on where the lexeme ends.
+/// ADR-006/ADR-020: probe a quoted foreign module specifier at the `#`
+/// at byte `hash`, or `None` when that `#` does not start one. Shape:
+/// `#!<tag>"<name>"` with any valid tag `[A-Za-z][A-Za-z0-9_-]*` (no
+/// hardcoded ecosystem whitelist in the reader) and an ordinary
+/// escape-aware string literal. The scan is one shared pass: the reader
+/// and the formatter agree on where the lexeme ends.
 pub fn scan_foreign_module(input: &str, hash: usize) -> Option<ForeignModuleScan> {
     let bytes = input.as_bytes();
-    let mut i = hash + 1;
+    if bytes.get(hash) != Some(&b'#') || bytes.get(hash + 1) != Some(&b'!') {
+        return None;
+    }
+    let mut i = hash + 2;
     if !bytes.get(i).is_some_and(|b: &u8| b.is_ascii_alphabetic()) {
         return None;
     }
@@ -352,9 +374,6 @@ pub fn scan_foreign_module(input: &str, hash: usize) -> Option<ForeignModuleScan
         Some(b) if b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'
     ) {
         i += 1;
-    }
-    if !matches!(&input[hash + 1..i], "js" | "py" | "c") {
-        return None;
     }
     if bytes.get(i) != Some(&b'"') {
         return None;
@@ -369,19 +388,22 @@ pub fn scan_foreign_module(input: &str, hash: usize) -> Option<ForeignModuleScan
     }
     Some(ForeignModuleScan::Unterminated { end: bytes.len() })
 }
-/// ADR-090: probe a raw foreign/DSL block at the `#` at byte `hash`.
-/// Shape: `#tag(params?)<k … >k#`. The `<` run must IMMEDIATELY follow
-/// the tag or the parameter header — whitespace in between leaves the
-/// ordinary dispatch rules in charge — and its length `k` fixes the
-/// closer arity: the FIRST `>` run of at least `k` carets followed by
-/// `#` closes, with the body ending before the last `k` carets of that
-/// run. Upgrading to a longer run is the author's explicit choice; the
-/// reader never upgrades on its own. The parameter header is scanned
-/// raw: any structural or quoting character other than its closing
-/// paren aborts the probe. `None` means this is not a raw block.
+/// ADR-006: probe a raw foreign/DSL block at the `#` at byte `hash`.
+/// Shape: `#!<tag[:delim] (params)?>...<!tag[:delim]>#`.
+/// - `tag`: `[A-Za-z][A-Za-z0-9_-]*`
+/// - optional `:delim`: `[A-Za-z0-9_-]+` (pure lexical delimiter suffix)
+/// - optional `(params)`: plain atoms, no nesting, preceded by optional whitespace
+/// - opener closes with `>`, body ends at the FIRST matching `<!tag[:delim]>#`.
 fn scan_raw_block(input: &str, hash: usize) -> Option<RawScan> {
     let bytes = input.as_bytes();
-    let mut i = hash + 1;
+    if bytes.get(hash) != Some(&b'#')
+        || bytes.get(hash + 1) != Some(&b'!')
+        || bytes.get(hash + 2) != Some(&b'<')
+    {
+        return None;
+    }
+    let tag_start = hash + 3;
+    let mut i = tag_start;
     // tag: `[A-Za-z][A-Za-z0-9_-]*`
     if !bytes.get(i).is_some_and(|b: &u8| b.is_ascii_alphabetic()) {
         return None;
@@ -394,7 +416,30 @@ fn scan_raw_block(input: &str, hash: usize) -> Option<RawScan> {
         i += 1;
     }
     let tag_end = i;
-    // Optional raw parameter header: plain atoms, no nesting.
+    // Optional `:delim` lexical suffix: `[A-Za-z0-9_-]+`
+    let mut closer_suffix_end = tag_end;
+    if bytes.get(i) == Some(&b':') {
+        let delim_start = i + 1;
+        let mut d = delim_start;
+        while matches!(
+            bytes.get(d),
+            Some(b) if b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'
+        ) {
+            d += 1;
+        }
+        if d == delim_start {
+            return None;
+        }
+        closer_suffix_end = d;
+        i = d;
+    }
+    let closer = format!("<!{}>#", &input[tag_start..closer_suffix_end]);
+    let closer_bytes = closer.as_bytes();
+
+    // Optional whitespace + `(params)` header before `>`
+    while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        i += 1;
+    }
     let mut params_inner: Option<(usize, usize)> = None;
     if bytes.get(i) == Some(&b'(') {
         let open = i;
@@ -411,43 +456,28 @@ fn scan_raw_block(input: &str, hash: usize) -> Option<RawScan> {
                 _ => i += 1,
             }
         }
+        while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            i += 1;
+        }
     }
-    // Opening `<` run: its length fixes the closer's arity.
-    let open_start = i;
-    while bytes.get(i) == Some(&b'<') {
-        i += 1;
-    }
-    let k = i - open_start;
-    if k == 0 {
+    if bytes.get(i) != Some(&b'>') {
         return None;
     }
-    // Body scan: the first `>` run of at least `k` carets followed by
-    // `#` closes; the body ends before the run's last `k` carets. The
-    // bytes of a multi-byte scalar are never `<`/`>`/`#`, so raw
-    // relative to the block's `#` so the reader never rescans.
-    let body_start = i;
-    let mut j = i;
-    while j < bytes.len() {
-        if bytes[j] == b'>' {
-            let run_start = j;
-            while j < bytes.len() && bytes[j] == b'>' {
-                j += 1;
-            }
-            if bytes.get(j) == Some(&b'#') && j - run_start >= k {
-                let rel = |n: usize| (n - hash) as u32;
-                return Some(RawScan::Block {
-                    end: j + 1,
-                    parts: RawBlockParts {
-                        tag_end: rel(tag_end),
-                        len: rel(j + 1),
-                        params: params_inner.map(|(s, e)| (rel(s), rel(e))),
-                        body: (rel(body_start), rel(j - k)),
-                    },
-                });
-            }
-        } else {
-            j += 1;
-        }
+    let body_start = i + 1;
+    if let Some(rel_close) = input[body_start..].find(&closer) {
+        let body_end = body_start + rel_close;
+        let end = body_end + closer_bytes.len();
+        let rel = |n: usize| (n - hash) as u32;
+        return Some(RawScan::Block {
+            end,
+            parts: RawBlockParts {
+                tag_start: rel(tag_start),
+                tag_end: rel(tag_end),
+                len: rel(end),
+                params: params_inner.map(|(s, e)| (rel(s), rel(e))),
+                body: (rel(body_start), rel(body_end)),
+            },
+        });
     }
     Some(RawScan::Unterminated)
 }

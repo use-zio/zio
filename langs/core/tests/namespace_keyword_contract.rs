@@ -39,19 +39,19 @@ impl Root {
         .expect("write app/http/server.zio");
         fs::write(
             dir.join("app/user.zio"),
-            "(module app/user (edition 1) (require [zio/json :as json]) (export [alias-kw]))\n(def alias-kw ::json/ok)",
+            "(module app/user (edition 1) (require [std/json :as json]) (export [alias-kw]))\n(def alias-kw ::json/ok)",
         )
         .expect("write app/user.zio");
         fs::write(
             dir.join("app/missing.zio"),
-            "(module app/missing (edition 1) (require [zio/json :as json]) (export [bad]))\n(def bad ::nope/x)",
+            "(module app/missing (edition 1) (require [std/json :as json]) (export [bad]))\n(def bad ::nope/x)",
         )
         .expect("write app/missing.zio");
         fs::write(
-            dir.join("zio/json.zio"),
-            "(module zio/json (edition 1) (export [tag]))\n(def tag \"json-v1\")",
+            dir.join("std/src/json.zio"),
+            "(module std/json (edition 1) (export [tag]))\n(def tag \"json-v1\")",
         )
-        .expect("write zio/json.zio");
+        .expect("write std/src/json.zio");
         fs::write(
             dir.join("pkg/base.zio"),
             "(module pkg/base (edition 1) (export [run]))\n(defun run (x) (+ x 1))",
@@ -139,7 +139,7 @@ fn alias_keyword_expands_to_canonical_path() {
     for (face, run) in BOTH_FACES {
         let value =
             run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
-        assert_eq!(value, kw("zio/json/ok"), "{face} face");
+        assert_eq!(value, kw("std/json/ok"), "{face} face");
     }
 }
 
@@ -149,11 +149,11 @@ fn alias_keyword_expands_to_canonical_path() {
 #[test]
 fn script_scope_alias_works_and_own_form_is_refused() {
     let root = Root::new("script-scope");
-    let alias_script = "(require [zio/json :as json]) ::json/ok";
+    let alias_script = "(require [std/json :as json]) ::json/ok";
     for (face, run) in BOTH_FACES {
         let value = run(&root, "script", alias_script)
             .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
-        assert_eq!(value, kw("zio/json/ok"), "{face} alias");
+        assert_eq!(value, kw("std/json/ok"), "{face} alias");
     }
     let own_script = "::ready";
     for (face, run) in BOTH_FACES {
@@ -220,7 +220,7 @@ fn empty_member_is_typed_refusal() {
 fn external_invocation_keeps_defining_module_literal() {
     let root = Root::new("invoke-context");
     // The caller's own `::json/ok` would read as :pkg/base/ok here — the
-    // callee must still answer :zio/json/ok.
+    // callee must still answer :std/json/ok.
     let script = "(require [pkg/base :as json :refer []]) \
                   (require [app/user :refer []]) \
                   [app/user/alias-kw ::json/ok]";
@@ -230,7 +230,7 @@ fn external_invocation_keeps_defining_module_literal() {
         let Value::Vector(items) = &value else {
             panic!("{face} face: expected vector, got {value:?}")
         };
-        assert_eq!(items[0], kw("zio/json/ok"), "{face} callee literal");
+        assert_eq!(items[0], kw("std/json/ok"), "{face} callee literal");
         assert_eq!(items[1], kw("pkg/base/ok"), "{face} caller literal");
     }
 }

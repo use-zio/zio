@@ -1,0 +1,15 @@
+;; ── std/shape/scheme — Scheme 方言 Shape 兼容层 ───────────────────────
+;; 标准模块 std/shape/scheme 提供 Scheme 相等谓词族 eqv? 与 equal?。
+;; 模块头声明 (shape scheme) 后，经同一条 require 路径将导出导入该模块
+;; 作用域，不污染核心 prelude（核心 prelude 只保留 eq? / = / ==）。
+;;
+;;   (module my/app (edition 1) (shape scheme) ...)
+;;   ; 或显式：(require [std/shape/scheme :refer :all])
+
+(module std/shape/scheme (export [eqv? equal?]))
+
+;; (eqv? a b) — eq? 加上字符串内容相等；集合仍按身份排除。
+(defun eqv? (a b) (core--eqv? a b))
+
+;; (equal? a b more...) — 深结构相等（与核心 = 同语义，支持 2+ 参数）。
+(defun equal? (&rest args) (apply #'core--equal? args))

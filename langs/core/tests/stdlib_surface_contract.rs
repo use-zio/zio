@@ -890,7 +890,7 @@ fn cond_thread_applies_only_truthy_steps() {
         // skips only its own form.
         ("(cond-> 5 (= 5) inc false (error \"never\"))", "6"),
         ("(cond->> 5 true (+ 1) false (* 2))", "6"),
-        ("(= (cond->> [1 2 3] true (map #'inc)) '(2 3 4))", "true"),
+        ("(= (cond->> [1 2 3] true (map #'inc)) [2 3 4])", "true"),
         ("(reduce #'+ 0 (cond->> [1 2 3] true (map #'inc)))", "9"),
         // No truthy steps: the expression itself.
         ("(cond-> 5 false inc)", "5"),

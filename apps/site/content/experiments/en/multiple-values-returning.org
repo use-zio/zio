@@ -4,9 +4,9 @@
 #+LANG: en
 #+TITLE: Experiment: Native Multiple Values
 #+RESET: Resetting destroys this experiment session's bindings (divmod, hop, q, r, a, b, …) and environment, and restores the initial environment — an empty session plus a replay of this file's "Seed code" section; the experiment restarts from Step 1. Bindings, output and observations of the old session are discarded; no state survives a reset.
-#+INIT_ENV: The initial environment is an empty zioge session plus the replay of this file's "Seed code" section (two function definitions). The whole experiment loads NO =zio/shape/cl= — =values= and =multiple-value-bind= are core forms from startup (ADR-005); no image revision is referenced, no file is read, no host capability is requested.
+#+INIT_ENV: The initial environment is an empty zioge session plus the replay of this file's "Seed code" section (two function definitions). The whole experiment loads NO =std/shape/cl= — =values= and =multiple-value-bind= are core forms from startup (ADR-005); no image revision is referenced, no file is read, no host capability is requested.
 
-Multiple values are a return protocol, not a collection: zero values, one nil, and several values are distinct, and a single-value context takes the primary. Every step here runs in a native session without =zio/shape/cl=; observations come from real runner deliveries (see [[../../../v1/en/values-and-expressions.org][Values and Expressions]]).
+Multiple values are a return protocol, not a collection: zero values, one nil, and several values are distinct, and a single-value context takes the primary. Every step here runs in a native session without =std/shape/cl=; observations come from real runner deliveries (see [[../../../v1/en/values-and-expressions.org][Values and Expressions]]).
 
 * Seed code
 

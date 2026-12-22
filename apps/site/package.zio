@@ -1,0 +1,8 @@
+;; apps/site — Zio documentation website & SSR server.
+(package github.com/use-zio/zio/apps/site
+  (version "0.1.0")
+  (edition 1)
+  (kind :app)
+  (license "MIT")
+  (summary "Zio official site and Zio SSR web application")
+  (runtime ">=0.1 <1.0"))

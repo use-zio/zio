@@ -108,10 +108,14 @@ fn key_reads_keyword_pairs_with_defaults() {
 // ── combinations ────────────────────────────────────────────────────
 
 #[test]
-fn optional_rest_and_key_combine() {
+fn optional_and_key_combination_is_refused() {
+    faces_error(
+        "(defun f (a &optional (o 1) &rest r &key (kk 9)) (list a o r kk))",
+        "&optional and &key cannot be combined",
+    );
     faces_value(
-        "(do (defun f (a &optional (o 1) &rest r &key (kk 9)) (list a o r kk)) (f 1 2 :kk 3))",
-        "(1 2 (:kk 3) 3)",
+        "(do (defun f (a &rest r &key (kk 9)) (list a r kk)) (f 1 :kk 3))",
+        "(1 (:kk 3) 3)",
     );
 }
 

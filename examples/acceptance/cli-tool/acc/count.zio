@@ -4,7 +4,7 @@
 ;; EOF. The result carries both totals: the byte count proves the
 ;; whole file was seen, the chunk count proves it was seen in pieces.
 (module acc/count
-  (require [zio/io :refer [with-file read-chunk]])
+  (require [std/io :refer [with-file read-chunk]])
   (export [count-file count-stream]))
 
 (defun count-stream (s chunk-bytes)

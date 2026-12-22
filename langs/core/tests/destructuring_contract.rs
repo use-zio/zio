@@ -84,18 +84,23 @@ fn audit_fn_vector_parameter() {
 #[test]
 fn rest_and_as_combine_in_vector_patterns() {
     assert_faces_value(
-        "(let (([a & c :as all] [1 2 3 4])) [a c all])",
+        "(let (([a &rest c :as all] [1 2 3 4])) [a c all])",
         "[1 (2 3 4) [1 2 3 4]]",
     );
 }
 
 #[test]
 fn rest_collects_a_list_even_from_a_vector() {
-    assert_faces_value("(let (([a & c] [1 2 3])) (list? c))", "true");
-    assert_faces_value("(let (([a & c] [1 2 3])) c)", "(2 3)");
+    assert_faces_value("(let (([a &rest c] [1 2 3])) (list? c))", "true");
+    assert_faces_value("(let (([a &rest c] [1 2 3])) c)", "(2 3)");
     // ADR-053: the empty rest is nil — the empty proper list and nil
     // are one value (CL `'()` = nil).
-    assert_faces_value("(let (([a & c] [1])) c)", "nil");
+    assert_faces_value("(let (([a &rest c] [1])) c)", "nil");
+}
+
+#[test]
+fn bare_ampersand_in_vector_destructuring_is_refused() {
+    assert_faces_error("(let (([a & c] [1 2 3])) c)", "write &rest name");
 }
 
 #[test]

@@ -7,6 +7,10 @@ use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::value::{Macro, Value};
 
+/// Explicit macro expansion step / depth ceiling shared by `macroexpand`,
+/// the AST evaluator, and the compiler's `zc-expand` loop (ADR-004).
+pub const MAX_MACRO_EXPANSIONS: usize = 1024;
+
 /// Apply a macro: bind args (as Sexp data) to params, eval body, return expanded Sexp.
 /// If the body is a `syntax-rules` form, use pattern matching instead of eval.
 /// Bodies under the `defsyntax-rules` head are ADR-061 hygienic pattern
@@ -15,6 +19,18 @@ use crate::value::{Macro, Value};
 pub fn apply_macro(
     m: &Macro,
     args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Sexp, EvalError> {
+    apply_macro_at(m, args, None, env, engine)
+}
+
+/// [`apply_macro`] with the macro call site span attached so expansion-time
+/// failures report the call site as their primary span (R-MACR-08/09).
+pub fn apply_macro_at(
+    m: &Macro,
+    args: &[Sexp],
+    call_span: Option<crate::span::Span>,
     _env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Sexp, EvalError> {
@@ -29,7 +45,12 @@ pub fn apply_macro(
                     // ADR-087 定义处卫生: the macro's captured env is
                     // the definition site its free template references
                     // resolve against.
-                    return crate::hygiene::expand_hygienic_rules_in(&m.body, args, Some(&m.env));
+                    return crate::hygiene::expand_hygienic_rules_at(
+                        &m.body,
+                        args,
+                        Some(&m.env),
+                        call_span,
+                    );
                 }
             }
         }
@@ -69,9 +90,20 @@ pub fn try_expand_by_name(
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Option<Sexp>, EvalError> {
+    try_expand_by_name_at(name, args, None, env, engine)
+}
+
+/// [`try_expand_by_name`] carrying the call site span.
+pub fn try_expand_by_name_at(
+    name: &str,
+    args: &[Sexp],
+    call_span: Option<crate::span::Span>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Option<Sexp>, EvalError> {
     // ADR-087: macros occupy the function namespace exclusively.
     if let Some(Value::Macro(m)) = env.get_fn(name) {
-        apply_macro(&m, args, env, engine).map(Some)
+        apply_macro_at(&m, args, call_span, env, engine).map(Some)
     } else {
         Ok(None)
     }
@@ -241,25 +273,21 @@ fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, Eval
             Ok(Sexp::Vector(new_vec, None))
         }
         Value::Map(m) => {
-            let mut new_map = im::HashMap::new();
+            let mut new_map = Vector::new();
             for (k, v) in m.iter() {
-                new_map.insert(
+                new_map.push_back((
                     value_to_sexp_inner(k, preserve_dsref)?,
                     value_to_sexp_inner(v, preserve_dsref)?,
-                );
+                ));
             }
             Ok(Sexp::Map(new_map, None))
         }
         Value::Set(s) => {
-            // ADR-069: a set goes back to the form the reader gives
-            // it — `(set …)` — so the expansion reads back as the
-            // same set.
-            let mut new_list = Vector::new();
-            new_list.push_back(Sexp::Symbol("set".into(), None));
+            let mut new_items = Vector::new();
             for item in s.items().iter() {
-                new_list.push_back(value_to_sexp_inner(item, preserve_dsref)?);
+                new_items.push_back(value_to_sexp_inner(item, preserve_dsref)?);
             }
-            Ok(Sexp::List(new_list, None))
+            Ok(Sexp::Set(new_items, None))
         }
         Value::Function(_) => Err(EvalError::macro_error("macro returned a function value")),
         Value::NativeFunction(_) => Err(EvalError::macro_error(
@@ -500,8 +528,14 @@ pub(crate) fn sexp_equal(a: &Sexp, b: &Sexp) -> bool {
         (Sexp::Vector(a, _), Sexp::Vector(b, _)) => {
             a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| sexp_equal(a, b))
         }
+        (Sexp::Set(a, _), Sexp::Set(b, _)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| sexp_equal(a, b))
+        }
         (Sexp::Map(a, _), Sexp::Map(b, _)) => {
-            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v))
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|((ak, av), (bk, bv))| sexp_equal(ak, bk) && sexp_equal(av, bv))
         }
         _ => false,
     }
@@ -831,14 +865,23 @@ fn expand_template_scoped(
             Sexp::Vector(result, None)
         }
 
-        // Map: expand each key and value
+        // Set: expand each element
+        Sexp::Set(items, _) => {
+            let result: Vector<Sexp> = items
+                .iter()
+                .map(|item| expand_template_scoped(item, bindings, literals, hygiene_map, scope))
+                .collect();
+            Sexp::Set(result, None)
+        }
+
+        // Map: expand each key and value in source order
         Sexp::Map(m, _) => {
-            let mut result = im::HashMap::new();
+            let mut result = Vector::new();
             for (k, v) in m {
-                result.insert(
+                result.push_back((
                     expand_template_scoped(k, bindings, literals, hygiene_map, scope),
                     expand_template_scoped(v, bindings, literals, hygiene_map, scope),
-                );
+                ));
             }
             Sexp::Map(result, None)
         }

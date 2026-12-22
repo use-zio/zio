@@ -97,10 +97,9 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   → =type-error=；参数计数四变体 → =wrong-arg-count=；DivisionByZero →
   =division-by-zero=；UnhandledEffect → =unhandled-effect=（可被 =any=
   捕获，不在具名清单）；其余一律 → =error=。=any= 匹配一切；
-  RestartRequested（restart 控制转移）*不被* catch 拦截。两元素 catch
-  （=(catch type body)=）在 =*error*= 绑定消息串；三元素
-  （=(catch type e body)=）另把 =e= 绑定为错误对象 map（含 =:type= 与
-  =:message=；类别子句）或投影的条件*实例*（类子句，[[#r-err-09][R-ERR-09]]）。
+  RestartRequested（restart 控制转移）*不被* catch 拦截。三元素 catch
+  （=(catch selector e body...)=）将 =e= 绑定为错误对象 map（类别子句，含 =:type= 与
+  =:message=）或投影的条件实例（类子句，[[#r-err-09][R-ERR-09]]）；省略错误绑定的两元素 catch（=(catch selector body...)=）不引入全局隐式 =*error*= 变量。
   [[../adrs.org][ADR-002]] 决定 2：冻结表之外的名字或关键字是 *CLASS
   selector*——按普通值解析一次、在保护体求值之前（词法类值保持普通值
   解析，绝不做编译期 eval）；未绑定名字以其自身解析错误失败
@@ -132,12 +131,8 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   （继续向外传播）。=(restart-case body (name (params) body2…) …)= 为
   body 的动态范围绑定具名 restart，调用参数个数不符是合同错误；restart
   调用是内部控制转移，穿透 catch。未捕获条件呈现为 =uncaught-condition:
-  <name>= 错误（携带载荷与 span）。*协议提供的可调用值在值命名空间*：
-  =find-restart= 返回的 restart 过程、=handle= 子句的 =resume=、以及
-  续体本身，都是值命名空间里的函数值——按 [[04-evaluation.org][R-EVAL-14]]
-  的严格 Lisp-2（ADR-002），调用它们须用 =call=/=apply= 显式调用
-  （CL 的 handler/restart 续延同一纪律）；把它们存进局部绑定后直接写
-  =(r 42)= 会得到类型化拒绝而不是静默调用。
+  <name>= 错误（携带载荷与 span）。*命名空间分工*：
+  =handler= / =handle= 操作子句与 =&else= 中的局部 =resume= 自动绑定于**局部函数槽**（直接写 =(resume val...)=，取一等续体句柄用 =#'resume=，见 [[07-control.org::#r-ctrl-09][R-CTRL-09]]）；而 =find-restart= 返回的 restart 过程、经 =#'resume= 取出或由 =call-cc= 捕获的一等续体对象位于**值命名空间**，按严格 Lisp-2 须经 =call= / =apply= 显式调用。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/condition.rs；langs/core/src/error.rs；langs/core/src/vm/engine/unwind.rs
 - 合同测试：condition_restart_contract.rs；vm_condition_contract.rs

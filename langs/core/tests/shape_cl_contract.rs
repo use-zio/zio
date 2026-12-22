@@ -1,4 +1,4 @@
-//! ADR-087 §3 Shape 兼容层合同：`(shape cl)` → `zio/shape/cl`。
+//! ADR-087 §3 Shape 兼容层合同：`(shape cl)` → `std/shape/cl`。
 //!
 //! Pin 住的验收面：
 //! ① 两模块同进程，仅声明 Shape 的模块见其宏——Shape 的运行期绑定是本
@@ -29,37 +29,40 @@ use zio_core::error::EvalError;
 use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
 
-const SHAPE_CL_SOURCE: &str = include_str!("../../../libs/zio/shape/cl.zio");
+const SHAPE_CL_SOURCE: &str = include_str!("../../../libs/std/src/shape/cl.zio");
 
 /// 显式 :refer 的优先级对照物：与 Shape 同名（prog1）的方言宏，展开为
 /// 自求值的关键字——两面上「展开结果」都是可观察值，命中即证明被引
 /// 模块的宏赢了。
-const ALT_SOURCE: &str = r#"(module zio/test/alt (export [prog1]))
+const ALT_SOURCE: &str = r#"(module std/test/alt (export [prog1]))
 (defmacro prog1 (&rest forms) (list 'quote :alt-prog1))
 "#;
 
 /// 非宏对照物：与 Shape 同名（prog1）的普通 fn，返回首参——显式导入的
 /// 非宏落地名同样认领 Shape（运行面 fallback 按名跳过、编译面按落地名
 /// 阻断 Shape 供给），头位照 Lisp-2 解析函数槽。
-const PLAINFN_SOURCE: &str = r#"(module zio/test/plainfn (export [prog1]))
+const PLAINFN_SOURCE: &str = r#"(module std/test/plainfn (export [prog1]))
 (defun prog1 (a b) a)
 "#;
 /// 第一个 spec 的对照物：与 prog1 无关的最小模块——`:refer []` 空认领
 /// 不落地任何名，第二个 spec 的显式认领照常结算。
-const ABSENT_SOURCE: &str = r#"(module zio/test/absent (export [nowhere]))
+const ABSENT_SOURCE: &str = r#"(module std/test/absent (export [nowhere]))
 (defun nowhere () :nowhere)
 "#;
 
 fn context() -> (EvalContext, Arc<BufferIoHost>) {
     let io = Arc::new(BufferIoHost::with_files(vec![
-        ("/contracts/zio/shape/cl.zio".into(), SHAPE_CL_SOURCE.into()),
-        ("/contracts/zio/test/alt.zio".into(), ALT_SOURCE.into()),
         (
-            "/contracts/zio/test/plainfn.zio".into(),
+            "/contracts/std/src/shape/cl.zio".into(),
+            SHAPE_CL_SOURCE.into(),
+        ),
+        ("/contracts/std/test/alt.zio".into(), ALT_SOURCE.into()),
+        (
+            "/contracts/std/test/plainfn.zio".into(),
             PLAINFN_SOURCE.into(),
         ),
         (
-            "/contracts/zio/test/absent.zio".into(),
+            "/contracts/std/test/absent.zio".into(),
             ABSENT_SOURCE.into(),
         ),
     ]));
@@ -185,12 +188,12 @@ fn the_root_env_never_defines_the_alt_macro() {
 }
 
 /// ② 显式 `:refer` 优先于 Shape 导出：zio/mixed 声明 Shape 又显式引
-/// zio/test/alt 的 prog1，头位展开命中 alt 的宏（:alt-prog1），既不产
+/// std/test/alt 的 prog1，头位展开命中 alt 的宏（:alt-prog1），既不产
 /// 生 import conflict，也不让 Shape 的 prog1 赢。alt 只经模块头 require
 /// 进入本模块——根 env 从未见过 prog1（前置守卫见上一用例）。
 #[test]
 fn explicit_refer_wins_over_the_shape_surface() {
-    let source = r#"(module zio/mixed (edition 1) (shape cl) (require [zio/test/alt :refer [prog1]]))
+    let source = r#"(module zio/mixed (edition 1) (shape cl) (require [std/test/alt :refer [prog1]]))
   (defun pick () (prog1 :a :b))
   (pick)
 "#;
@@ -202,7 +205,7 @@ fn explicit_refer_wins_over_the_shape_surface() {
 /// prog1（:first），而非 alt 的。
 #[test]
 fn excluded_refer_names_fall_back_to_the_shape() {
-    let source = r#"(module zio/minus (edition 1) (shape cl) (require [zio/test/alt :refer :all :exclude [prog1]]))
+    let source = r#"(module zio/minus (edition 1) (shape cl) (require [std/test/alt :refer :all :exclude [prog1]]))
   (defun pick () (prog1 :first :second))
   (pick)
 "#;
@@ -215,7 +218,7 @@ fn excluded_refer_names_fall_back_to_the_shape() {
 /// 第二项的认领全部丢失）。
 #[test]
 fn second_spec_in_one_require_clause_claims_against_the_shape() {
-    let source = r#"(module zio/two-specs (edition 1) (shape cl) (require [zio/test/absent :refer []] [zio/test/alt :refer [prog1]]))
+    let source = r#"(module zio/two-specs (edition 1) (shape cl) (require [std/test/absent :refer []] [std/test/alt :refer [prog1]]))
   (defun pick () (prog1 :a :b))
   (pick)
 "#;
@@ -230,7 +233,7 @@ fn second_spec_in_one_require_clause_claims_against_the_shape() {
 /// 回首参，绝不是 Shape 宏的 :first。
 #[test]
 fn explicit_non_macro_import_claims_against_the_shape() {
-    let source = r#"(module zio/plainwin (edition 1) (shape cl) (require [zio/test/plainfn :refer [prog1]]))
+    let source = r#"(module zio/plainwin (edition 1) (shape cl) (require [std/test/plainfn :refer [prog1]]))
   (defun pick () (prog1 :a :b))
   (pick)
 "#;
@@ -293,7 +296,7 @@ fn explicit_require_of_the_shape_module_still_works() {
     let ast = bootstrap::eval_source(
         &ctx,
         "shape-req-ast",
-        "(require [zio/shape/cl :refer [prog1]])\n(prog1 :first :second)",
+        "(require [std/shape/cl :refer [prog1]])\n(prog1 :first :second)",
     )
     .unwrap_or_else(|e| panic!("ast face: {e}"));
     assert_eq!(ast, literal(":first"));
@@ -301,7 +304,7 @@ fn explicit_require_of_the_shape_module_still_works() {
     bytecode::compile_source(
         &ctx,
         "shape-req-vm",
-        "(require [zio/shape/cl :refer [prog1]])",
+        "(require [std/shape/cl :refer [prog1]])",
     )
     .and_then(|m| bytecode::execute_module(&ctx, &m))
     .unwrap_or_else(|e| panic!("vm require: {e}"));

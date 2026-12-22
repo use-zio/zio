@@ -42,7 +42,7 @@ fn with_syntax_assembles_at_compile_time_and_never_runs_the_body() {
         "{HANDLER}
 (def probe
   (with-syntax [(js zjs-handler)]
-    (list zjs-runs body-runs (call #js(s n)< raw text ># \"zio\" 4))))
+    (list zjs-runs body-runs (call #!<js (s n)> raw text <!js># \"zio\" 4))))
 (list probe body-runs)
 "
     );
@@ -79,7 +79,7 @@ fn the_handler_sees_the_blocks_own_data_and_provenance() {
                     :block (if (get spans :block) :present :absent))))
     (do (set! seen datum)
         (list 'quote datum))))
-(with-syntax [(js zjs-handler)] #js(s n)< raw text >#)
+(with-syntax [(js zjs-handler)] #!<js (s n)> raw text <!js>#)
 seen
 "#;
     let value = run(&ctx(), "seen", source).expect("handler must be applied at compile time");
@@ -92,7 +92,7 @@ seen
 
 #[test]
 fn unassembled_tag_is_a_typed_compile_error_pointing_at_the_block() {
-    let source = "#js< return x; >#";
+    let source = "#!<js> return x; <!js>#";
     let error = run(&ctx(), "unassembled", source)
         .expect_err("an unassembled raw block must fail at compile time");
     let message = error.to_string();
@@ -124,9 +124,9 @@ fn the_assembly_is_lexical_nesting_shadows_and_exit_restores() {
 (list
   (with-syntax [(js outer-handler)]
     (list
-      (with-syntax [(js inner-handler)] #js< a >#)
-      #js< b >#))
-  (with-syntax [(js outer-handler)] #js< c >#))
+      (with-syntax [(js inner-handler)] #!<js> a <!js>#)
+      #!<js> b <!js>#))
+  (with-syntax [(js outer-handler)] #!<js> c <!js>#))
 "#;
     let value = run(&ctx(), "lexical", source).expect("nested assembly must compile");
     assert_eq!(
@@ -144,10 +144,10 @@ fn a_block_outside_every_frame_is_refused_on_the_same_context() {
     run(
         &context,
         "ok",
-        "(defun h (tag params body spans) (list 'quote :ok)) (with-syntax [(js h)] #js< a >#)",
+        "(defun h (tag params body spans) (list 'quote :ok)) (with-syntax [(js h)] #!<js> a <!js>#)",
     )
     .expect("the assembled form must compile");
-    let error = run(&context, "outside", "#js< b >#")
+    let error = run(&context, "outside", "#!<js> b <!js>#")
         .expect_err("the handler must not outlive its with-syntax form");
     assert!(
         error.to_string().contains("tag-not-assembled"),
@@ -169,10 +169,10 @@ fn a_compile_error_inside_the_frame_does_not_leak_it() {
     run(
         &context,
         "broken",
-        "(with-syntax [(js h)] (this-is-not-bound #js< a >#))",
+        "(with-syntax [(js h)] (this-is-not-bound #!<js> a <!js>#))",
     )
     .expect_err("the broken body must fail compilation");
-    let error = run(&context, "after", "#js< b >#")
+    let error = run(&context, "after", "#!<js> b <!js>#")
         .expect_err("a failed compile must not leave its frame behind");
     assert!(
         error.to_string().contains("tag-not-assembled"),
@@ -186,7 +186,7 @@ fn several_tags_assemble_in_one_form() {
 (defun zjs-handler (tag params body spans) (list 'quote :js-ok))
 (defun zpy-handler (tag params body spans) (list 'quote :py-ok))
 (with-syntax [(js zjs-handler) (py zpy-handler)]
-  (list #js< a ># #py< b >#))
+  (list #!<js> a <!js># #!<py> b <!py>#))
 "#;
     let value = run(&ctx(), "tags", source).expect("both tags must assemble");
     assert_eq!(format!("{value}"), "(:js-ok :py-ok)", "{value}");
@@ -201,7 +201,7 @@ fn the_expansion_is_baked_into_compiled_functions() {
   (list 'fn params (list 'quote (list :made tag))))
 (def maker
   (with-syntax [(js zjs-handler)]
-    (fn (n) #js(x)< uses x >#)))
+    (fn (n) #!<js (x)> uses x <!js>#)))
 (call (call maker 1) 1)
 "#;
     let value = run(&ctx(), "baked", source).expect("the fn body must compile under the frame");
@@ -210,7 +210,7 @@ fn the_expansion_is_baked_into_compiled_functions() {
 
 #[test]
 fn the_handler_must_already_be_bound_when_the_form_compiles() {
-    let source = "(with-syntax [(js no-such-handler)] #js< x >#)";
+    let source = "(with-syntax [(js no-such-handler)] #!<js> x <!js>#)";
     let error = run(&ctx(), "late", source)
         .expect_err("handlers follow the compile-file rule: bound before use");
     assert!(

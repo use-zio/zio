@@ -138,6 +138,34 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
         let start_line = line;
         let standalone = !seen_on_line;
 
+        // Line 1 col 1 Unix shebang (`#!/...` or `#! ` / `#!\t`): reproduce
+        // verbatim on line 1 as a standalone raw line.
+        if index == 0
+            && c == '#'
+            && chars.get(1) == Some(&'!')
+            && matches!(chars.get(2), Some('/') | Some(' ') | Some('\t'))
+        {
+            let mut text = String::new();
+            let mut cursor = 0usize;
+            while let Some(&current) = chars.get(cursor) {
+                if current == '\n' {
+                    break;
+                }
+                text.push(current);
+                cursor += 1;
+            }
+            tokens.push(Token {
+                text: text.trim_end().to_string(),
+                line: start_line,
+                end_line: start_line,
+                standalone: true,
+                raw: true,
+            });
+            seen_on_line = true;
+            index = cursor;
+            continue;
+        }
+
         // ADR-090: a raw foreign/DSL block is one opaque lexeme. The
         // reader's own probe decides where it ends, so the formatter
         // never re-interprets the body's brackets, quotes or
@@ -169,8 +197,8 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
             }
         }
 
-        // ADR-087 D6: a quoted foreign module specifier (`#js"…"`,
-        // `#py"…"`, `#c"…"`) is one opaque lexeme as well: the
+        // ADR-087 D6: a quoted foreign module specifier (`#!js"…"`,
+        // `#!py"…"`, `#!c"…"`) is one opaque lexeme as well: the
         // reader's own scan decides where it ends and the formatter
         // reproduces it byte for byte, like an ADR-090 block.
         if c == '#' {
@@ -836,10 +864,10 @@ mod tests {
     #[test]
     fn raw_blocks_are_reproduced_verbatim() {
         for source in [
-            "#js< return x; >#",
-            "#js(x y)< a + b >#",
-            "#js< a ; b ) \" c >#",
-            "#js<< a ># b >>#",
+            "#!<js> return x; <!js>#",
+            "#!<js (x y)> a + b <!js>#",
+            "#!<js> a ; b ) \" c <!js>#",
+            "#!<js:end> a ># b <!js:end>#",
         ] {
             let formatted = format_source(source).unwrap();
             assert_eq!(
@@ -857,10 +885,10 @@ mod tests {
         // Two blocks side by side: the formatter may put a space
         // between them, but each lexeme keeps its bytes — and the
         // source still reads as the same forms.
-        let source = "[#js< a >##py< b ># 3]";
+        let source = "[#!<js> a <!js>##!<py> b <!py># 3]";
         let formatted = format_source(source).unwrap();
-        assert!(formatted.contains("#js< a >#"), "{formatted}");
-        assert!(formatted.contains("#py< b >#"), "{formatted}");
+        assert!(formatted.contains("#!<js> a <!js>#"), "{formatted}");
+        assert!(formatted.contains("#!<py> b <!py>#"), "{formatted}");
         let before = crate::reader::reader::read_program(source).unwrap();
         let after = crate::reader::reader::read_program(&formatted).unwrap();
         assert_eq!(before, after, "{source}: formatting changed the meaning");
@@ -882,10 +910,10 @@ mod tests {
 
     #[test]
     fn a_raw_block_inside_a_form_keeps_its_bytes() {
-        let source = "(def add #js(s n)< return s.length + n; >#)";
+        let source = "(def add #!<js (s n)> return s.length + n; <!js>#)";
         let formatted = format_source(source).unwrap();
         assert!(
-            formatted.contains("#js(s n)< return s.length + n; >#"),
+            formatted.contains("#!<js (s n)> return s.length + n; <!js>#"),
             "{formatted}"
         );
         assert_eq!(format_source(&formatted).unwrap(), formatted);
@@ -893,10 +921,10 @@ mod tests {
 
     #[test]
     fn a_multiline_raw_block_keeps_its_line_breaks() {
-        let source = "(def f #js<\n  let x = 1;\n  return x;\n>#)";
+        let source = "(def f #!<js>\n  let x = 1;\n  return x;\n<!js>#)";
         let formatted = format_source(source).unwrap();
         assert!(
-            formatted.contains("#js<\n  let x = 1;\n  return x;\n>#"),
+            formatted.contains("#!<js>\n  let x = 1;\n  return x;\n<!js>#"),
             "{formatted}"
         );
         assert_eq!(format_source(&formatted).unwrap(), formatted);
@@ -907,10 +935,10 @@ mod tests {
         // The formatter is a layout pass: the forms a source reads as
         // must survive formatting unchanged.
         for source in [
-            "#js< return x; >#",
-            "#js(x y)< a + b >#",
-            "#js< a ; b ) \" c >#",
-            "(def add #js(s n)< return s.length + n; >#)",
+            "#!<js> return x; <!js>#",
+            "#!<js (x y)> a + b <!js>#",
+            "#!<js> a ; b ) \" c <!js>#",
+            "(def add #!<js (s n)> return s.length + n; <!js>#)",
         ] {
             let formatted = format_source(source).unwrap();
             let before = crate::reader::reader::read_program(source).unwrap();
@@ -921,7 +949,7 @@ mod tests {
 
     #[test]
     fn an_unterminated_raw_block_is_reported_with_its_line() {
-        let err = format_source("#js< return x;").unwrap_err().to_string();
+        let err = format_source("#!<js> return x;").unwrap_err().to_string();
         assert!(err.contains("line 1"), "{err}");
     }
 
@@ -931,11 +959,11 @@ mod tests {
     #[test]
     fn foreign_module_specifiers_are_reproduced_verbatim() {
         for source in [
-            "#js\"lodash-es\"",
-            "#js\"@scope/pkg/sub\"",
-            "#py\"numpy\"",
-            "#c\"sqlite3\"",
-            "#py\"a ; b ) ,\"",
+            "#!js\"lodash-es\"",
+            "#!js\"@scope/pkg/sub\"",
+            "#!py\"numpy\"",
+            "#!c\"sqlite3\"",
+            "#!py\"a ; b ) ,\"",
         ] {
             let formatted = format_source(source).unwrap();
             assert_eq!(
@@ -950,9 +978,9 @@ mod tests {
     #[test]
     fn formatting_a_foreign_module_keeps_what_it_reads() {
         for source in [
-            "#js\"lodash-es\"",
-            "(require [#js\"lodash-es\" :as _])",
-            "[#js< a >##py\"numpy\" 3]",
+            "#!js\"lodash-es\"",
+            "(require [#!js\"lodash-es\" :as _])",
+            "[#!<js> a <!js>##!py\"numpy\" 3]",
         ] {
             let formatted = format_source(source).unwrap();
             let before = crate::reader::reader::read_program(source).unwrap();
@@ -964,7 +992,7 @@ mod tests {
 
     #[test]
     fn an_unterminated_foreign_module_name_is_reported_with_its_line() {
-        let err = format_source("#js\"lodash").unwrap_err().to_string();
+        let err = format_source("#!js\"lodash").unwrap_err().to_string();
         assert!(err.contains("line 1"), "{err}");
     }
 

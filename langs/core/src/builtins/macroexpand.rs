@@ -95,8 +95,15 @@ pub fn macroexpand_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
 
     let mut current = macros::value_to_sexp(&args[0])?;
     let env = engine.env();
+    let mut steps = 0usize;
 
     loop {
+        if steps >= macros::MAX_MACRO_EXPANSIONS {
+            return Err(EvalError::macro_error(format!(
+                "macro expansion limit exceeded ({})",
+                macros::MAX_MACRO_EXPANSIONS
+            )));
+        }
         let next = match &current {
             Sexp::List(list, _) if !list.is_empty() => {
                 if let Sexp::Symbol(name, _) = &list[0] {
@@ -109,7 +116,10 @@ pub fn macroexpand_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             _ => None,
         };
         match next {
-            Some(expanded) => current = expanded,
+            Some(expanded) => {
+                steps += 1;
+                current = expanded;
+            }
             None => break,
         }
     }

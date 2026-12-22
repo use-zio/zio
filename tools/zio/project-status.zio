@@ -72,9 +72,9 @@
 (println "")
 (println "| Fact | Value |")
 (println "| --- | --- |")
-(println (str-join " " "| Workspace crates |"
-                   (count-members (slurp "Cargo.toml")) "|"))
-(println (str-join " " "| Rust tests |" (read-fact) "|"))
-(println (str-join " " "| Special forms |" (count-special-forms) "|"))
-(println (str-join " " "| Native bindings |" (read-fact) "|"))
-(println (str-join " " "| Runnable examples |" (count-runnable-examples) "|"))
+(println (str-join " " ["| Workspace crates |"
+                   (count-members (slurp "Cargo.toml")) "|"]))
+(println (str-join " " ["| Rust tests |" (read-fact) "|"]))
+(println (str-join " " ["| Special forms |" (count-special-forms) "|"]))
+(println (str-join " " ["| Native bindings |" (read-fact) "|"]))
+(println (str-join " " ["| Runnable examples |" (count-runnable-examples) "|"]))

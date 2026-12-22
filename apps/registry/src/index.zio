@@ -1,0 +1,46 @@
+;; ── registry/index — Read-only package index loader and search ─────
+(module registry/index
+  (export [parse-index index-packages find-package search-packages dep-snippet require-snippet]))
+
+(defun parse-index (source-text)
+  (let ((data (read-string source-text)))
+    (if (and (map? data) (= (get data :schema nil) 1) (vector? (get data :packages nil)))
+      data
+      (error "invalid-input: registry index must be {:schema 1 :packages [...]}"))))
+
+(defun index-packages (index)
+  (get index :packages []))
+
+(defun find-package (index source)
+  (let* ((pkgs (index-packages index))
+         (n (count pkgs)))
+    (loop ((i 0))
+      (if (= i n)
+        nil
+        (let ((pkg (get pkgs i)))
+          (if (= (get pkg :source "") source)
+            pkg
+            (recur (+ i 1))))))))
+
+(defun pkg--matches? (pkg needle)
+  (if (= (count needle) 0)
+    true
+    (let ((hay (str-lower (str (get pkg :source "") " "
+                               (get pkg :alias "") " "
+                               (get pkg :summary "") " "
+                               (str-join " " (get pkg :tags [])) " "
+                               (str-join " " (get pkg :modules []))))))
+      (str-contains? hay needle))))
+
+(defun search-packages (index query)
+  (let ((needle (str-lower (str-trim (if (string? query) query "")))))
+    (filter (fn (pkg) (pkg--matches? pkg needle)) (index-packages index))))
+
+(defun dep-snippet (pkg)
+  (str "(dep " (get pkg :alias "pkg") " \"" (get pkg :source "") "\" \"v" (get pkg :version "0.1.0") "\")"))
+
+(defun require-snippet (pkg)
+  (let ((mods (get pkg :modules [])))
+    (if (> (count mods) 0)
+      (str "(require [" (get mods 0) " :as " (get pkg :alias "pkg") "])")
+      "")))

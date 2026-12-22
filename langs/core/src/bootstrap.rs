@@ -113,11 +113,30 @@ impl ModuleRoots {
             )));
         }
         let rel: PathBuf = parts.iter().collect();
-        for root in &self.roots {
-            let candidate = root.join(&rel).with_extension("zio");
-            if !io.file_exists(&candidate.to_string_lossy())? {
-                continue;
+        let pkg_src_rel: Option<PathBuf> = if parts.len() >= 2 {
+            let mut p = PathBuf::from(parts[0]);
+            p.push("src");
+            for seg in &parts[1..] {
+                p.push(seg);
             }
+            Some(p)
+        } else {
+            None
+        };
+        for root in &self.roots {
+            let direct = root.join(&rel).with_extension("zio");
+            let candidate = if io.file_exists(&direct.to_string_lossy())? {
+                direct
+            } else if let Some(ref src_rel) = pkg_src_rel {
+                let pkg_candidate = root.join(src_rel).with_extension("zio");
+                if io.file_exists(&pkg_candidate.to_string_lossy())? {
+                    pkg_candidate
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            };
             let real_root = PathBuf::from(io.canonicalize_path(&root.to_string_lossy())?);
             let real_file = PathBuf::from(io.canonicalize_path(&candidate.to_string_lossy())?);
             if !real_file.starts_with(&real_root) {

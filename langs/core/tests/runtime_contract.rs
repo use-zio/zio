@@ -797,10 +797,10 @@ fn threading_splices_inline_caller_data_verbatim() {
         // die in destructuring validation.
         (
             "(->> [1 2 3] (map #'inc) (map (fn (x) (* x x))))",
-            "(4 9 16)",
+            "[4 9 16]",
         ),
         // First-step inline fn.
-        ("(->> [1 2 3] (map (fn (x) (* x x))))", "(1 4 9)"),
+        ("(->> [1 2 3] (map (fn (x) (* x x))))", "[1 4 9]"),
         // -> and call steps with inline fns.
         ("(-> 3 ((fn (x) (* x x))))", "9"),
         ("(-> 3 (call (fn (x y) (* x y)) 5))", "15"),
@@ -809,13 +809,13 @@ fn threading_splices_inline_caller_data_verbatim() {
         // spelling (g) must not corrupt a caller fn parameter named g.
         (
             "(cond->> [1 2 3] true (map #'inc) true (map (fn (g) (* g g))))",
-            "(4 9 16)",
+            "[4 9 16]",
         ),
         ("(cond-> [1 2 3] true ((fn (g) (reduce #'+ 0 g))))", "6"),
         // Caller binding names reused inside as->/dotimes bodies keep
         // their spelling: a caller (fn [x] …) shadows the threaded name
         // instead of being rewritten to it.
-        ("(as-> [1 2 3] x (map (fn (x) (* x x)) x))", "(1 4 9)"),
+        ("(as-> [1 2 3] x (map (fn (x) (* x x)) x))", "[1 4 9]"),
         (
             "(do (defvar acc nil) \
              (dotimes [i 3] (set! acc (cons ((fn (i) (* i 10)) i) acc))) \
@@ -827,7 +827,7 @@ fn threading_splices_inline_caller_data_verbatim() {
             "(do (defvar bumps 0) \
              (defun bumped () (set! bumps (+ bumps 1)) [1 2 3]) \
              [(->> (bumped) (map #'inc) (map (fn (x) (* x x)))) bumps])",
-            "[(4 9 16) 1]",
+            "[[4 9 16] 1]",
         ),
     ] {
         for (face, result) in [("ast", run(src)), ("vm", vm_run(src))] {

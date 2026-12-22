@@ -96,7 +96,7 @@ fn one_assembly_composes_all_three_lanes_and_restores_them() {
 (def probe\n\
   (with-assembly [MockNet]\n\
     [(describe 1)\n\
-     (call #js(s n)< hello ># 1 2)\n\
+     (call #!<js (s n)> hello <!js># 1 2)\n\
      (perform :ping 7)]))\n\
 (list probe zjs-runs (describe 1))\n"
     );
@@ -123,10 +123,10 @@ fn the_tag_lane_restores_after_the_form() {
     let source = format!(
         "{HANDLER}\n\
 (defassembly OnlyTag (:syntax [(js zjs-handler)]))\n\
-(with-assembly [OnlyTag] (call #js(s n)< x ># 1 2))\n"
+(with-assembly [OnlyTag] (call #!<js (s n)> x <!js># 1 2))\n"
     );
     let context = run_setup(&source);
-    let err = run(&context, "after", "#js(s n)< y >#")
+    let err = run(&context, "after", "#!<js (s n)> y <!js>#")
         .expect_err("a raw block outside every assembly must stay refused");
     assert!(
         err.to_string().contains("tag-not-assembled"),
@@ -147,7 +147,7 @@ fn the_tag_lane_pins_the_handler_value_captured_at_definition() {
 ;; VALUE captured when the defassembly form ran.
 (defun js-v1 (tag params body spans)
   (list 'fn params (list 'quote :v2)))
-(def probe (with-assembly [PinA] (call #js(s n)< x ># 1 2)))
+(def probe (with-assembly [PinA] (call #!<js (s n)> x <!js># 1 2)))
 probe
 "#;
     let value = run_ok(source);
@@ -196,9 +196,9 @@ fn several_assemblies_precede_in_order_and_restore() {
 (defassembly NetA (:syntax [(js js-a)]) (:layers [A]))
 (defassembly NetB (:syntax [(js js-b)]) (:layers [B]))
 (def probe
-  [(with-assembly [NetA] [(describe 1) (call #js(s n)< x ># 1 2)])
-   (with-assembly [NetA NetB] [(describe 1) (call #js(s n)< x ># 1 2)])
-   (with-assembly [NetB NetA] [(describe 1) (call #js(s n)< x ># 1 2)])
+  [(with-assembly [NetA] [(describe 1) (call #!<js (s n)> x <!js># 1 2)])
+   (with-assembly [NetA NetB] [(describe 1) (call #!<js (s n)> x <!js># 1 2)])
+   (with-assembly [NetB NetA] [(describe 1) (call #!<js (s n)> x <!js># 1 2)])
    (describe 1)])
 probe
 "#;
@@ -228,7 +228,7 @@ fn the_tag_lane_sees_the_blocks_own_span() {
     (do (set! seen datum)
         (list 'quote datum))))
 (defassembly SpanNet (:syntax [(js zjs-handler)]))
-(def probe (with-assembly [SpanNet] #js(s n)< raw text >#))
+(def probe (with-assembly [SpanNet] #!<js (s n)> raw text <!js>#))
 seen
 "#;
     let value = run_ok(source);
@@ -413,7 +413,7 @@ const PROBE_DEF_B: &str = r#"
 const PROBE_CONSUMER: &str = r#"
 (def probe
   (with-assembly [Net]
-    [(call #js(s n)< x ># 1 2)
+    [(call #!<js (s n)> x <!js># 1 2)
      (describe 1)
      (perform :ping 7)]))
 probe
@@ -507,7 +507,7 @@ fn a_mid_frame_rebind_cannot_mix_into_the_open_frame() {
     [(do (set! Net {:zio--assembly true :name 'Net
                     :syntax [] :tags [] :layers [] :handlers []})
          :rebound)
-     (call #js(s n)< x ># 1 2)
+     (call #!<js (s n)> x <!js># 1 2)
      (describe 1)
      (perform :ping 7)]))
 probe

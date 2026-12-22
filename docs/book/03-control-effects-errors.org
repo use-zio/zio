@@ -1,28 +1,14 @@
 #+TITLE: 第 3 章：统一控制流、代数效应与条件重启
-#+DESCRIPTION: 全面讲解 Zio 的基础分支循环与尾调用优化、代数效应内核（handle/perform/resume/discard/%handles-effect?）、可配置 Extent 清理与 Fluid 动态变量、call-cc 与 Continuation Barrier，以及 try/catch/finally 与 Condition/Restart 体系；逐项区分当前基线与已采纳目标（ADR-007 等）。
+#+DESCRIPTION: 全面讲解 Zio 的基础分支循环与尾调用优化、代数效应内核（handle/perform/resume/discard/%handles-effect?）、可配置 Extent 清理与 Fluid 动态变量、call-cc 与 Continuation Barrier，以及 try/catch/finally 与 Condition/Restart 体系；系统说明。
 #+ORDER: 4
 
 #+BEGIN_QUOTE
 *阅读指南*：先用当前 CLI 练习分支、循环与 S1/S2 标签化效应，再读 [[file:../design/adrs.org::#adr-007][ADR-007]] 已采纳的一等处理器设计，以及 Extent、Fluid 和条件重启的演进。
 #+END_QUOTE
 
-* 本章能力状态总表
-
-| 主题 | 状态 | 要点说明 |
-|---|---|---|
-| =if= / =do= / =and= / =or= / =cond= / =when= / =unless= 与 =loop=/=recur= + TCO | *当前基线* | =loop= 入口并行绑定、体为单式；真尾位保证常量栈空间 |
-| 标签化 =handle=（主体在前、=(:options)=、=:on=、尾置 =:return=） | *当前基线* | S1 已合入主干；子句在当前 handler 外侧运行，支持 multi-shot 与 O(1) 尾链 |
-| 普通函数化 =perform= / =resume= / =%handles-effect?= 与 =call=/=apply= 穿透 | *当前基线* | S2 已合入主干；=zio/error= 效应续体禁止 =resume= |
-| =call-cc=、=dynamic-wind=、=unwind-protect= 与 Continuation Barrier 5 标签 | *当前基线* | 捕获即深拷贝（ADR-019）；屏障四关卡已落地 |
-| 现行 =try/catch=（按具名错误类别正序匹配）与 =with-handlers=/=restart-case= | *当前基线* | 当前仍由 VM 旧动态帧承载，待 M1 宏化到效应内核 |
-| 可配置 =Extent=：VM 底层原语 =%with-extent=（=:cleanup= × =:reentry= 双轴、=:before=/=:after= 钩子与一次性放电；三合法格 + 一拒绝格） | *当前基线* | 资源宏配置槽与 =(discard k)= 联动待后续收口 |
-| =DynFrame::Fluid= 动态变量与 Fiber 继承隔离（=binding=） | *已采纳目标（ADR-007；未落地）* | 当前基线无此面 |
-| 结构化 ZOS 条件与控制流宏化 | *已采纳目标（ADR-007；未落地）* | 按 ADR-007 以条件实例分派 |
-| =handler=、=with-handler=、局部 =resume=、=&result= 与多值恢复 | *部分落地* | ADR-007 文法已上 CLI：&else／纯 &result／&shallow／&once 单步、make-effect 标签分派、ZOS 条件类（DivisionByZero）实例分派与子句局部函数槽 =resume= 已落地（例见 3.2.4 末与 3.4.2）；&state 集成、跨闭包 resume 逃逸与多值恢复归 M1 |
-
 * 3.1 基础分支、顺序与 =loop=/=recur=
 
-** 3.1.1 分支与短路求值（当前基线）
+** 3.1.1 分支与短路求值
 
 - =(do e1 e2 ...)=：顺序求值并返回末式结果；空 =(do)= 返回 =nil=（Zio 没有 =begin= 或 =progn=）。
 - =(if test then else?)=：两参时为假返回 =nil=。
@@ -30,7 +16,7 @@
 - =(and ...)=（空为 =true=）与 =(or ...)=（空为 =nil=）在头位执行短路求值，返回决定结果的实际值。
 - =(when test body...)= 与 =(unless test body...)=：单分支多表达式语法糖。
 
-** 3.1.2 =loop=/=recur= 与尾调用优化 TCO（当前基线）
+** 3.1.2 =loop=/=recur= 与尾调用优化 TCO
 
 - =(loop bindings body)=：
   - =bindings= 采用*并行绑定*，且绑定名必须为简单符号（不支持解构）；
@@ -40,7 +26,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】loop/recur 计算斐波那契与条件分支
+;; loop/recur 计算斐波那契与条件分支
 (defun fib (n)
   (loop ((i 0) (a 0) (b 1))
     (if (= i n)
@@ -69,7 +55,7 @@
 
 代数效应把“发出需要处理的请求（=perform=）”与“决定怎样响应以及是否回到请求点继续执行（=handle= + =resume=）”彻底分离。
 
-** 3.2.1 S1/S2 标签化 =handle= 文法与核心语义（当前基线）
+** 3.2.1 S1/S2 标签化 =handle= 文法与核心语义
 
 #+BEGIN_SRC text
 (handle body
@@ -86,16 +72,16 @@
 5. *外侧切出执行*：进入 =:on= 或 =:return= 子句前，VM 自动将动态帧切至当前 =handle= *外侧*——在子句内再次 =perform= 同名效应会向上交给外层处理器，绝不自捕获死循环。
 6. *=:return= 触发规则*：=body= 正常结束（包括每次 =resume= 后正常结束）都在当前 =handle= 外侧运行一次 =:return=；若 =:on= 子句不调 =resume= 直接返回（abort），则跳过 =:return=，直接返回该子句值。
 
-** 3.2.2 一等函数原语（当前基线 + 目标 =discard=）
+** 3.2.2 一等函数原语
 
 - =(perform op arg...)=：普通函数（在函数槽，可取 =#'perform=，可经 =call=/=apply= 调用），=op= 在运行期求值为符号或关键字。
 - =(resume k val)=：恢复效应续体 =k=，等价 =(call k val)=。*效应续体严格单参*（无载荷传 =nil=，多值仅投递主值）；默认支持 *multi-shot*（可多次调用，每次均重新套回当前深处理器并返回该分支的 =handle= 结果）。
 - =(%handles-effect? op)=：私有查询原语，检查外层动态链是否存在处理 =op= 的语言处理器（不含当前子句自身，也不混同调度器内置操作）。
-- *【已采纳目标（ADR-007；未落地）】* =(discard k)=：显式关闭效应续体 =k= 并立即触发其截获栈段中全部存活 =Extent= 的清理钩子（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
+- =(discard k)=：显式关闭效应续体 =k= 并立即触发其截获栈段中全部存活 =Extent= 的清理钩子（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】multi-shot 效应、尾置 :return、外侧 re-perform 与关键字/符号隔离
+;; multi-shot 效应、尾置 :return、外侧 re-perform 与关键字/符号隔离
 ;; 1. 非确定性选择（multi-shot + :return 装箱）
 (println
   (handle
@@ -139,7 +125,7 @@
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】配置槽只允许省略或空表；预留键在进入主体前即拒绝
+;; 配置槽只允许省略或空表；预留键在进入主体前即拒绝
 (handle (perform :log nil)
   (:options :restore-handler true)
   (:on :log [msg] k (resume k msg)))
@@ -152,7 +138,7 @@ Error: unsupported-handle-option: :restore-handler is reserved handler vocabular
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】关键字与符号效应 ID 严格隔离：只声明 :ask 处理器拦不住符号 'ask
+;; 关键字与符号效应 ID 严格隔离：只声明 :ask 处理器拦不住符号 'ask
 (handle (perform (quote ask) nil)
   (:on :ask (x) k (resume k :kw-only)))
 #+END_SRC
@@ -170,7 +156,7 @@ Error: unhandled effect: ask
   - =map= / =reduce= / =mapcar= 已迁入 Zio 字节码（S6b，ADR-002 §2.3 补丁 6：源 =assets/std/hof.zio=，bootstrap 安装编译产物），回调经 VM 帧内 Lisp-2 调用原语分发，=perform= / =resume= 无缝穿透外层 =handle=（*当前基线*）。
   - =Extent= 钩子与外语/宿主 native 回调严守 Continuation Barrier，始终禁止越界逃逸。
 
-** 3.2.4 一等处理器、纯 CL 参数表与局部 =resume=（ADR-007 已采纳终版设计）
+** 3.2.4 一等处理器、纯 CL 参数表与局部 =resume=
 
 [[file:../design/adrs.org::#adr-007][ADR-007]] 将代数效应内核重设计为*一等处理器*、*纯 CL 参数表 + 子句局部函数槽 =resume=*、*三态效应身份*与*四级自动低开销执行路径*（一等 =handler= 文法与下述多数切片已在当前 CLI 实测可用，逐块处置见各示例的 =#+ZIO_TEST= 标注；=&state= 集成、跨闭包 =resume= 逃逸与多值／注入面仍随 M1 收口）：
 
@@ -213,7 +199,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】一等 handler + &result 完成变换 + 局部 resume + with-handler 安装
+;; 一等 handler + &result 完成变换 + 局部 resume + with-handler 安装
 ;; :choose 分支恢复两次 → 主体两次正常完成 → &result 分别适配出 (:ok 43) 与 (:ok 44)
 (println
   (with-handler
@@ -238,7 +224,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】&state 每次安装从零：同一一等 handler 安装两次，状态槽互不延续
+;; &state 每次安装从零：同一一等 handler 安装两次，状态槽互不延续
 (let ((op (make-effect :count)))
   (let ((h (handler
              (&state ((acc 0)))
@@ -259,7 +245,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】&state 分支隔离：每次 resume 从当前激活槽分叉独立分支槽，
+;; &state 分支隔离：每次 resume 从当前激活槽分叉独立分支槽，
 ;; 分支完成值经 resume 交回子句，分支槽不回流（子句内 acc 仍为 1，置 100 后第二次恢复得 100）
 (println
   (handle (perform :step)
@@ -348,7 +334,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】三态效应身份（make-effect / 引用符号 / ZOS 类层级）+ &else 兜底代理
+;; 三态效应身份（make-effect / 引用符号 / ZOS 类层级）+ &else 兜底代理
 (let ((counter-op (make-effect :counter)))
   (println
     (list
@@ -375,7 +361,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】多值 resume、#'resume 逃逸 + call、resume-with 与 discard
+;; 多值 resume、#'resume 逃逸 + call、resume-with 与 discard
 (println
   (list
     ;; 1. 多值恢复：(resume q r) 直接向挂起点投递两个值
@@ -420,11 +406,11 @@ state-bindings := ((name init) ...) | [name init ...]
 
 =throw-to= 快捷（=(throw-to k err)=，等价于 =(resume-with k (fn () (error err)))=）已作为原生函数直接可用。
 
-*已落地切片（当前基线）*：=&else= 兜底子句、纯 =&result= 完成变换与子句局部函数槽 =resume= 已在指令 VM 落地——精确子句按书写序胜出，未命中的 =op= 连同实参列表交给 =&else=，其体可像普通操作子句一样 =resume=；同层精确子句优先于本层 =&else=，内层 =&else= 优先于外层精确命中（ADR-007 §1／§4.1）。=&shallow= 命中即卸载本层分派与 =&result=、=&once= 线性单次、=make-effect= 词法标签子句分派与 ZOS 条件类（=DivisionByZero=）实例分派同样已实测可用（最短例见下方）。
+*已落地切片*：=&else= 兜底子句、纯 =&result= 完成变换与子句局部函数槽 =resume= 已在指令 VM 落地——精确子句按书写序胜出，未命中的 =op= 连同实参列表交给 =&else=，其体可像普通操作子句一样 =resume=；同层精确子句优先于本层 =&else=，内层 =&else= 优先于外层精确命中。=&shallow= 命中即卸载本层分派与 =&result=、=&once= 线性单次、=make-effect= 词法标签子句分派与 ZOS 条件类（=DivisionByZero=）实例分派同样已实测可用（最短例见下方）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】&else 兜底：精确子句胜出，未命中 op 连同实参列表交 &else
+;; &else 兜底：精确子句胜出，未命中 op 连同实参列表交 &else
 (println
   (handle
     (list (perform :known) (perform 'legacy-tag 7) (perform :unknown 1 2))
@@ -442,7 +428,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】&shallow 命中即卸载本层分派与 &result；直写子句仍可恢复
+;; &shallow 命中即卸载本层分派与 &result；直写子句仍可恢复
 (println
   (list
     (with-handler (handler (&shallow) (:e (v) (resume (list :caught v))))
@@ -460,12 +446,12 @@ state-bindings := ((name init) ...) | [name init ...]
 
 上文复合目标示例中，=&state= 状态槽与跨闭包 =resume= 逃逸（=take-steps= 例）仍属 planned（逐块剩余子部件见各 skip 理由）；多值 =resume=／=resume-with=／=discard= 与三态效应身份例已晋升实跑（见上）。
 
-** 3.2.5 Effect-First 文件读写与网络操作实战（ADR-008 目标设计）
+** 3.2.5 Effect-First 文件读写与网络操作实战
 
 [[file:../design/drafts/adr-091-effect-first-io.org][ADR-008]] 将文件、流、控制台与网络 IO 完整收口到 ADR-007 代数效应与 ADR-011 ZOS 协议之上：
 
 - *统一 =IOStream= 资源族*：=FileStream=、=TCPSocket=、=TLSSocket=、=BufferedStream=、=MemoryStream= 共享同一套 ZOS 流泛型操作（=read-chunk= / =write-all= / =read-line= / =each-line= / =copy-stream= / =flush= / =seek= / =close=）。
-- *效应协议与库面*：路径与目录走 =FSEffect=（=FSOpen= / =FSStat= / =FSExists= / =FSListDir= / =FSMkdir= / =FSRemove= / =FSRename=），流读写走通用 =StreamEffect=（=StreamRead= / =StreamWrite= / =StreamFlush= / =StreamSeek= / =StreamClose=），网络建连与监听走 =NetEffect=（=TCPConnect= / =TCPListen= / =TCPAccept=）。=zio/io= 以 =read-text= / =write-text= / =read-bytes= / =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=）为主名并保留 =slurp= / =spit= 兼容别名，提供 =(with-file ...)= 与 =(with-tcp-connect ...)= / =(with-tcp-listen ...)=。
+- *效应协议与库面*：路径与目录走 =FSEffect=（=FSOpen= / =FSStat= / =FSExists= / =FSListDir= / =FSMkdir= / =FSRemove= / =FSRename=），流读写走通用 =StreamEffect=（=StreamRead= / =StreamWrite= / =StreamFlush= / =StreamSeek= / =StreamClose=），网络建连与监听走 =NetEffect=（=TCPConnect= / =TCPListen= / =TCPAccept=）。=std/io= 以 =read-text= / =write-text= / =read-bytes= / =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=）为主名并保留 =slurp= / =spit= 兼容别名，提供 =(with-file ...)= 与 =(with-tcp-connect ...)= / =(with-tcp-listen ...)=。
 - *安全与双速执行*：=with-file= / =with-tcp-connect= 默认套用 =Extent(:cleanup :once :reentry :deny)= 防止独占 OS 句柄重复关闭或关闭后重入；VM 启动时安装根级 =HostIOHandler=（衔接最终打开对象与 =FSRename= 两端授权根及 =CapabilitySet=），同步模式命中 Tier 0 零捕获快路径，异步调度器由原 VM 线程通过 =ParkEffect= / 等待表独占保有挂起激活与 =Extent= 义务并走 Tier 2 恢复，单测时可在外层零改动替换为纯内存虚拟文件系统或 Mock 网络。
 
 Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 的地址可写数字 IP 与端口（如 =127.0.0.1:8080=、=[::1]:8080=），也可写主机名与端口（如 =localhost:8080=）。主机名由宿主在同一次期限内解析一次，每个解析结果分别按端点授权校验，只拨已授权的确切地址；没有任何授权能覆盖该端口时，名字不会交给解析器；名称为空或超过 253 字节按 =invalid-input= 拒绝。=tcp-listen= 只接受数字 IP。监听端口可传 =0=，实际端点可从监听器的 =:bound= 槽取得。连接、绑定和接受连接接受 =:timeout-ms= 参数。用 =with-open= 管理监听器和连接的生命周期。
@@ -480,8 +466,8 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-;; 【当前基线】write-line：UTF-8 编码 + 末尾一个 LF，一次 write-all，返回写入字节数
-(require [zio/io :refer [MemoryStream write-line seek read-chunk]])
+;; write-line：UTF-8 编码 + 末尾一个 LF，一次 write-all，返回写入字节数
+(require [std/io :refer [MemoryStream write-line seek read-chunk]])
 
 (let ((s (make-instance MemoryStream)))
   ;; 非 ASCII："héllo" 是 6 个 UTF-8 字节，末尾 LF 共 7 字节
@@ -514,7 +500,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 #+BEGIN_SRC zio :eval never
 ;; 【ADR-008 目标设计，待实现】示例 1：文件读写全谱（整文件、流式缓冲、随机 seek、目录元数据）
 (module app/io-demo
-  (require [zio/io :as io]))
+  (require [std/io :as io]))
 
 ;; 1) 整文件读写（主名 read-text/write-text；slurp/spit 为永久兼容别名）
 (io/write-text "notes/todo.txt" "first line\n")
@@ -553,8 +539,8 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-;; 【当前基线】FSOpen 拦截：路径前缀重写 + 写模式拒绝 + 缺文件回退 + with-file 恰好关闭一次（全程内存，无需真实文件）
-(require [zio/io :refer [FSOpen MemoryStream UTF8Stream write-all read-line seek with-file]])
+;; FSOpen 拦截：路径前缀重写 + 写模式拒绝 + 缺文件回退 + with-file 恰好关闭一次（全程内存，无需真实文件）
+(require [std/io :refer [FSOpen MemoryStream UTF8Stream write-all read-line seek with-file]])
 
 ;; 虚拟沙箱：重写后的路径 → 内容。单测里它顶替真实文件系统（零 OS 句柄）。
 (def profiles
@@ -639,12 +625,12 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 (:write (:denied "notes.txt"))
 #+END_EXAMPLE
 
-需要授权根下真实文件与根级 =HostIOHandler= 的姊妹场景（拦截后 =resume (perform …)= 把重写路径交回宿主打开真实文件）保持 skip；宿主当前对缺文件报 =artifact-unavailable: …=（=FSNotFound= / =FSPermissionDenied= 类尚未绑定进 =zio/io= 出口），真实 =FileStream= 读取路径另在 =with-file= 退出时报 =continuation-reentered-released-resource=（均已实测）：
+需要授权根下真实文件与根级 =HostIOHandler= 的姊妹场景（拦截后 =resume (perform …)= 把重写路径交回宿主打开真实文件）保持 skip；宿主当前对缺文件报 =artifact-unavailable: …=（=FSNotFound= / =FSPermissionDenied= 类尚未绑定进 =std/io= 出口），真实 =FileStream= 读取路径另在 =with-file= 退出时报 =continuation-reentered-released-resource=（均已实测）：
 
 #+ZIO_TEST: skip host 本例把重写后的 FSOpen 交回根级 HostIOHandler 打开 cwd 授权根下的真实文件，需要既有文件夹具（doc runner 每例 cwd 是全新空目录、仅授 --lib-dir libs 根）；且宿主 FileStream 读取路径当前在 with-file 退出时报 continuation-reentered-released-resource，缺文件另报 artifact-unavailable（FSNotFound/FSPermissionDenied 类未绑定）——均已实测
 #+BEGIN_SRC zio :eval never
 ;; 【ADR-008 目标设计，需宿主授权根与真实文件夹具】
-(require [zio/io :as io])
+(require [std/io :as io])
 
 (defun load-user-profile (name)
   (io/read-text (str name ".json")))
@@ -745,9 +731,9 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 * 3.3 动态作用域清理（=Extent=）与动态变量（=Fluid=）
 
-** 3.3.1 当前基线：=dynamic-wind=、=unwind-protect= 与 =call-cc=（当前基线）
+** 3.3.1 =dynamic-wind=、=unwind-protect= 与 =call-cc=
 
-在 M1 S3 落地统一 =Extent= 帧之前，当前基线并存两个经典清理原语以及一等整续体 =call-cc=（即经典 call/cc）：
+Zio 提供经典动态清理原语与一等整续体 =call-cc=：
 
 - =(dynamic-wind before thunk after)=：每次进入执行 =before=、每次离开执行 =after=；通过 =call-cc= 跳出再跳回时自动配对重放。
 - =(unwind-protect body cleanup...)=：无论 =body= 正常返回还是异常逃逸，保证 =cleanup= 至多执行一次（一次性放电，续体重入不再重跑）。
@@ -755,7 +741,7 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】call-cc 提前逃逸、unwind-protect 清理与 dynamic-wind 配对进出
+;; call-cc 提前逃逸、unwind-protect 清理与 dynamic-wind 配对进出
 (let ((log (make-cell [])))
   (defun push-log! (x)
     (cell-set! log (conj (cell-get log) x)))
@@ -779,24 +765,24 @@ Native TCP 使用 =tcp-connect=、=tcp-listen= 和 =tcp-accept=。=tcp-connect= 
 [42 [:body :cleanup :enter :work :leave]]
 #+END_EXAMPLE
 
-** 3.3.2 可配置 =Extent= 四格与资源宏配置槽（当前基线）
+** 3.3.2 可配置 =Extent= 四格与资源宏配置槽
 
-ADR-007 的目标是把 =dynamic-wind=、=unwind-protect= 与独占资源清理合并为单一 VM 帧 =DynFrame::Extent=（底层原语 =%with-extent=），统一使用正交短词表 =:cleanup= × =:reentry= 与进入/退出钩子函数 =:before= / =:after=（ADR-007 §5.1、ADR-008 §2.3 拼写）。该目标尚未完全落地；当前基线 VM 原语已实测*三合法格*与*一拒绝格*，上层资源宏 =with-open= / =with-file= 已落地配置槽（默认 =:cleanup :once=、=:reentry :deny=），逐例验收见 =langs/cli/tests/io_stream_contract.rs= 等合同。
+=Extent= 帧（底层原语 =%with-extent=）将 =dynamic-wind=、=unwind-protect= 与独占资源清理统一为正交双轴配置 =:cleanup :once|:each= × =:reentry :allow|:deny= 及进入/退出钩子函数 =:before= / =:after=；上层资源宏 =with-open= / =with-file= 默认采用 =(:cleanup :once :reentry :deny)=，确保资源至多释放一次且拒绝释放后续体重入。
 
 | =:cleanup= | =:reentry= | 合法性 | 语义与对应上层原语 |
 |---|---|---|---|
-| =:each-exit= | =:allow= | 合法 | 每次离开跑 =:after=，重入时重放 =:before=（=dynamic-wind=） |
+| =:each= | =:allow= | 合法 | 每次离开跑 =:after=，重入时重放 =:before=（=dynamic-wind=） |
 | =:once= | =:allow= | 合法 | =:after= 至多执行一次，允许后续续体重入且不再重放（=unwind-protect= / =finally=） |
 | =:once= | =:deny= | 合法 | =:after= 至多执行一次；释放后若续体试图重入立即报 =continuation-reentered-released-resource=（当前已实现的 =with-open=／=with-file= 默认；=with-lock=／=with-transaction= 仍是目标宏） |
-| =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
+| =:each= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
 
 - *ADR-007 清理合同*：可恢复操作先暂挂，原激活继续时无需重跑钩子；中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌防止重复执行。
-- *资源宏配置槽*：置于绑定向量第 3 项（=(:options key value ...)=），固定资源宏只接受 =:once=（传入 =:each-exit= 报 =invalid-resource-option=）：
+- *资源宏配置槽*：置于绑定向量第 3 项（=(:options key value ...)=），固定资源宏只接受 =:once=（传入 =:each= 报 =invalid-resource-option=）：
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-;; 【当前基线】with-open 配置槽（第 3 项 (:options ...)）：默认 :cleanup :once、:reentry :deny，可显式覆盖
-(require [zio/io :refer [MemoryStream with-open read-chunk write-all]])
+;; with-open 配置槽（第 3 项 (:options ...)）：默认 :cleanup :once、:reentry :deny，可显式覆盖
+(require [std/io :refer [MemoryStream with-open read-chunk write-all]])
 (def s (make-instance MemoryStream))
 (println
   (with-open [stream s (:options :cleanup :once :reentry :deny)]
@@ -818,9 +804,9 @@ true
 
 #+ZIO_TEST: stderr libs
 #+BEGIN_SRC zio
-;; 【稳定负例】with-open 只接受 :cleanup :once；传入 :each-exit 扩展期拒绝
-(require [zio/io :refer [MemoryStream with-open]])
-(with-open [s (make-instance MemoryStream) (:options :cleanup :each-exit)]
+;; with-open 只接受 :cleanup :once；传入 :each 扩展期拒绝
+(require [std/io :refer [MemoryStream with-open]])
+(with-open [s (make-instance MemoryStream) (:options :cleanup :each)]
   :body)
 #+END_SRC
 
@@ -829,12 +815,12 @@ true
 invalid-resource-option: with-open accepts only :cleanup :once
 #+END_EXAMPLE
 
-内存流上的 =with-open= 已可执行（=MemoryStream= 纯内存组合，不持有 OS 句柄；需 =--lib-dir libs=，故标 =libs= 合同标记）——块退出即经 =zio/io/close= 泛型恰好关闭一次：
+内存流上的 =with-open= 已可执行（=MemoryStream= 纯内存组合，不持有 OS 句柄；需 =--lib-dir libs=，故标 =libs= 合同标记）——块退出即经 =std/io/close= 泛型恰好关闭一次：
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-;; 【当前基线】with-open × MemoryStream：读两字节、块退出关闭恰好一次
-(require [zio/io :refer [MemoryStream with-open read-chunk write-all]])
+;; with-open × MemoryStream：读两字节、块退出关闭恰好一次
+(require [std/io :refer [MemoryStream with-open read-chunk write-all]])
 (def s (make-instance MemoryStream))
 (println
   (with-open [stream s]
@@ -852,11 +838,11 @@ invalid-resource-option: with-open accepts only :cleanup :once
 true
 #+END_EXAMPLE
 
-当前基线可用的是底层原语 =%with-extent=：接受*字面量映射*选项 =:cleanup= × =:reentry= 与进入/退出钩子函数 =:before= / =:after=，配一次性放电令牌：
+底层原语 =%with-extent= 接受字面量映射选项 =:cleanup= × =:reentry= 与进入/退出钩子函数 =:before= / =:after=，配一次性放电令牌：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】%with-extent：:once × :allow 一次性放电——续体逃逸触发 :after，重入不再重跑
+;; %with-extent：:once × :allow 一次性放电——续体逃逸触发 :after，重入不再重跑
 (do (def trace [])
   (def note (fn (x) (set! trace (conj trace x)) nil))
   (def k nil)
@@ -880,11 +866,11 @@ true
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】%with-extent：:each-exit × :allow 即 dynamic-wind 格——重入重放 :before、每次离开跑 :after
+;; %with-extent：:each × :allow 即 dynamic-wind 格——重入重放 :before、每次离开跑 :after
 (do (def log [])
   (def saved nil)
   (def stage 0)
-  (%with-extent {:cleanup :each-exit :reentry :allow
+  (%with-extent {:cleanup :each :reentry :allow
                  :before (fn () (set! log (conj log :enter)))
                  :after  (fn () (set! log (conj log :exit)))}
     (call-cc (fn (c) (set! saved c))))
@@ -904,18 +890,18 @@ true
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】:cleanup :each-exit 与 :reentry :deny 组合在安装前即拒绝
-(%with-extent {:cleanup :each-exit :reentry :deny} :x)
+;; :cleanup :each 与 :reentry :deny 组合在安装前即拒绝
+(%with-extent {:cleanup :each :reentry :deny} :x)
 #+END_SRC
 
 #+RESULTS:
 #+BEGIN_EXAMPLE
-Error: invalid-extent-option-combination: :cleanup :each-exit may not combine with :reentry :deny
+Error: invalid-extent-option-combination: :cleanup :each may not combine with :reentry :deny
 #+END_EXAMPLE
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【稳定负例】:once × :deny 在资源释放后续体重入立即拒绝
+;; :once × :deny 在资源释放后续体重入立即拒绝
 (do (def k nil)
   (%with-extent {:cleanup :once :reentry :deny}
     (call-cc (fn (c) (set! k c))))
@@ -939,16 +925,16 @@ Error: continuation-reentered-released-resource: a continuation tried to re-ente
 Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :reentry :before :after at line 1, col 1
 #+END_EXAMPLE
 
-** 3.3.3 =Fluid= 动态变量（已采纳目标，ADR-007；未落地）
+** 3.3.3 =Fluid= 动态变量
 
 - =defvar= / =defparameter= 声明动态变量，=(binding [*log-level* :debug] body...)= 压入 =DynFrame::Fluid=。
 - 新建 Fiber 继承创建时的只读冻结快照，子 Fiber 的重绑与父 Fiber 隔离。ADR-007 将切片的 Prompt 内 Fluid 叠放在目标调用点外链上。
 
 * 3.4 错误处理、Condition 与 Restart
 
-** 3.4.1 当前基线：=try/catch= 与 Condition/Restart（当前基线）
+** 3.4.1 =try/catch= 与 Condition/Restart
 
-当前基线提供三层错误处理机制：
+Zio 提供三层错误处理机制：
 
 1. *=try= / =catch=*：按*书写正序首个匹配*分派；选择器有两种：*具名错误类别*（如 =any=、=error=、=symbol-not-found=、=uninitialized-binding=、=type-error=、=wrong-arg-count=、=division-by-zero=，以及 Extent 守卫的 =continuation-reentered-released-resource= / =invalid-extent-option-combination= 等）与*类选择器*（kernel =Error= 根下的类对象，如 =DivisionByZero=／=Error= 或用户 =(defclass Boom (Error) ...)= 定义的类；不在 =Error= 根下的类——如 =Condition= 本身——不作 catch 选择器）。具名类别子句 =(catch 类别 e body...)= 显式绑定错误映射 ={:type ... :message ...}=（二元形式另可用旧魔术变量 =*error*=）；类子句绑定条件实例本身（=:message=／=:span=／=:data= 槽）。可执行实跑见 3.4.2 末的两个独立 stdout 块。
 2. *=finally=*（尾随清理子句）：现行 =try= 最多接受一个*尾随* =finally=（其后若再出现子句即报 =invalid form: finally must be the last clause of a try=），它在任何退出路径上恰好执行一次——命中 =catch= 之后执行，未命中而原错误继续外逃时也执行；=finally= 自身求值出的值*不替换*被保护体的返回值（多值同理），故它只做清理、不做值传递。可执行用例见 3.4.2 末的独立 stdout 块。
@@ -959,7 +945,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】try/catch 正序匹配 + with-handlers / restart-case 信号点恢复
+;; try/catch 正序匹配 + with-handlers / restart-case 信号点恢复
 (defun safe-div (a b)
   (restart-case
     (if (= b 0)
@@ -985,11 +971,11 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 [[:div0 "division-by-zero"] 1000]
 #+END_EXAMPLE
 
-（每个 stdout 块在独立进程里运行，块内自带定义。）=find-restart= 的可执行面：在 =restart-case= 动态范围内返回对应 restart 的*函数值*（ADR-002 严格 Lisp-2 之下须经 =call= 调用），离开该范围后同名检查得 =nil=；=condition?= 在真实命中的 =with-handlers= 处理器上断言信号点交付的是条件值：
+（每个 stdout 块在独立进程里运行，块内自带定义。）=find-restart= 的可执行面：在 =restart-case= 动态范围内返回对应 restart 的*函数值*，离开该范围后同名检查得 =nil=；=condition?= 在真实命中的 =with-handlers= 处理器上断言信号点交付的是条件值：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】find-restart 动态范围内返回 restart 函数值（经 call 调用），离开范围后为 nil
+;; find-restart 动态范围内返回 restart 函数值（经 call 调用），离开范围后为 nil
 (defun safe-div (a b)
   (restart-case
     (if (= b 0)
@@ -1014,7 +1000,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 100
 #+END_EXAMPLE
 
-** 3.4.2 统一结构化错误与控制流全宏化（已采纳目标，ADR-007；未落地）
+** 3.4.2 统一结构化错误与控制流全宏化
 
 目标态下，全部错误与控制流统一归口到代数效应内核之上：
 - *结构化条件实例*：非致命运行时错误统一构造为 ZOS 条件类实例（=Condition= → =Error= → =ArithmeticError= → =DivisionByZero= 等），按 ADR-007 用 =Effect= 根下的 =Condition= 实例分派。=:message= 为纯文本，位置归 =:span=，载荷归 =:data=。=error= 所发事件不可恢复，尝试恢复报 =effect-cannot-resume=。
@@ -1026,7 +1012,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】signal 命中交付实例；perform Error 根实例可恢复；error 命中 decline 取子句值
+;; signal 命中交付实例；perform Error 根实例可恢复；error 命中 decline 取子句值
 (do (defclass Info (Condition) ())
   (defclass Boom (Error) ())
   (println
@@ -1050,7 +1036,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】signal 未命中：原地返回 nil，动态范围继续
+;; signal 未命中：原地返回 nil，动态范围继续
 (do (defclass Info (Condition) ())
   (println (list (signal (make-instance 'Info)) :after)))
 ;; 预期 stdout:
@@ -1064,7 +1050,7 @@ Error: invalid form: unknown %with-extent option :on-exit — known: :cleanup :r
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 【当前基线】error 命中子句调用 resume：拒绝恢复
+;; error 命中子句调用 resume：拒绝恢复
 (do (defclass Boom (Error) ())
   (handle (error (make-instance 'Boom))
     (Boom (e) (resume :oops))))
@@ -1079,7 +1065,7 @@ effect-cannot-resume
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】命中 catch 后才执行尾随 finally，且 finally 不替换返回值
+;; 命中 catch 后才执行尾随 finally，且 finally 不替换返回值
 (println
   (try
     (/ 1 0)
@@ -1106,7 +1092,7 @@ cleanup
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】类层级 catch：DivisionByZero 与 Error 按书写正序取首个命中；
+;; 类层级 catch：DivisionByZero 与 Error 按书写正序取首个命中；
 ;; 尾随 finally 恰好执行一次、在命中 catch 之后跑，且不替换返回值
 (println
  (try
@@ -1141,7 +1127,7 @@ cleanup
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】类子句绑定原条件实例本身（eq? 别名成立），:data 载荷可读；
+;; 类子句绑定原条件实例本身（eq? 别名成立），:data 载荷可读；
 ;; 原生除零未带载荷：:data 槽保持未绑定，读取报 uninitialized-binding
 (def inst (make-instance 'Error :message "boom" :data {:code 7}))
 (println
@@ -1171,9 +1157,9 @@ cleanup
 
 *当前面与采纳目标的分界*：类层级 catch 与条件实例槽（=:message=／=:span=／=:data=）是*当前已可见*的面——本节两个块只按实跑面承诺：原生除零与显式实例的 =:message= 为纯文本（=division by zero= 或用户所设文本）；字符串报错的旧投影仍带调试引号，属待修项，此处不作该承诺。通盘退役旧 =error!= 与魔术变量 =*error*=（统一报错入口为 =error=）仍是*采纳目标*，随 M1 S5/S6c 收口：现行 CLI 里 =error!= 与 =*error*= 仍可用，具名类别子句仍绑定旧错误映射。
 
-* 3.5 Continuation Barrier 四关卡（当前基线）
+* 3.5 Continuation Barrier 四关卡
 
-当 Zio 代码运行在宿主或外语回调（如 JS 事件、C 回调、WASM 导出）内部时，若把内部捕获的续体带出回调之后再调用，会破坏宿主的栈帧与生命周期不变式。Zio 通过统一 *Continuation Barrier* 四关卡（ADR-019 / ADR-019 / ADR-020）防止越界：
+当 Zio 代码运行在宿主或外语回调（如 JS 事件、C 回调、WASM 导出）内部时，若把内部捕获的续体带出回调之后再调用，会破坏宿主的栈帧与生命周期不变式。Zio 通过统一 *Continuation Barrier* 四关卡防止越界：
 
 1. *Gate 1（捕获标记）*：在回调动态域内捕获的续体自动打上边界标签（固定 5 入口词表：=:host-callback=、=:js-callback=、=:py-sidecar=、=:wasm-export=、=:c-callback=）。
 2. *Gate 2（调用越界拒绝）*：域退出后在任何 invoke 点重入该续体即报 ={:type :continuation-barrier :boundary <入口>}=（span 指向捕获点；仅会话级例外能力位 =ContinuationEscape= 可解除 Gate 2）。

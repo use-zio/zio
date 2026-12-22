@@ -223,8 +223,8 @@ fn sibling_dependency_requires_let_star_in_the_generated_wraps() {
     assert_faces_value(&ctx, "((fn (a &rest r) (list a r)) 1 2 3)", "(1 (2 3))");
     assert_faces_value(
         &ctx,
-        "(defun f (a &optional (b 10) &key (k 42)) (list a b k)) (f 1)",
-        "(1 10 42)",
+        "(defun f (a &optional (b 10)) (list a b)) (defun g (a &key (k 42)) (list a k)) [(f 1) (g 1)]",
+        "[(1 10) (1 42)]",
     );
     // flet/labels wrap the same way.
     assert_faces_value(

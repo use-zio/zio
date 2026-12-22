@@ -657,7 +657,10 @@ fn eval_inner_observed(
         // Vector: evaluate each element
         Sexp::Vector(v, _) => eval_vector(v, env, engine),
 
-        // Map: evaluate each key and value
+        // Set: evaluate each element left-to-right into a Value::Set
+        Sexp::Set(s, _) => eval_set(s, env, engine),
+
+        // Map: evaluate each key and value in source order
         Sexp::Map(m, _) => eval_map(m, env, engine),
     }
 }
@@ -970,8 +973,20 @@ fn eval_vector(
     Ok(TailResult::Value(Value::Vector(Arc::new(values))))
 }
 
+fn eval_set(
+    items: &Vector<Sexp>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(eval_inner(item, env, false, engine)?.into_value());
+    }
+    Ok(TailResult::Value(Value::set(values)))
+}
+
 fn eval_map(
-    items: &im::HashMap<Sexp, Sexp>,
+    items: &Vector<(Sexp, Sexp)>,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -1044,6 +1059,40 @@ fn attach_macro_span(
     }
 }
 
+thread_local! {
+    static MACRO_EXPANSION_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct MacroExpansionGuard;
+
+impl MacroExpansionGuard {
+    fn enter(call_span: Option<Span>) -> Result<Self, EvalError> {
+        let next = MACRO_EXPANSION_DEPTH.with(|d| {
+            let cur = d.get();
+            if cur >= macros::MAX_MACRO_EXPANSIONS {
+                None
+            } else {
+                d.set(cur + 1);
+                Some(cur + 1)
+            }
+        });
+        if next.is_none() {
+            return Err(EvalError::macro_error(format!(
+                "macro expansion limit exceeded ({})",
+                macros::MAX_MACRO_EXPANSIONS
+            ))
+            .with_opt_span(call_span));
+        }
+        Ok(MacroExpansionGuard)
+    }
+}
+
+impl Drop for MacroExpansionGuard {
+    fn drop(&mut self) {
+        MACRO_EXPANSION_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 fn eval_macro(
     mac: &crate::value::Macro,
     first: &Sexp,
@@ -1053,6 +1102,7 @@ fn eval_macro(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    let _guard = MacroExpansionGuard::enter(call_span)?;
     let observation = engine.observation();
     if observation.is_active() {
         let name = mac.name.clone();
@@ -1063,12 +1113,12 @@ fn eval_macro(
         );
     }
     if let Sexp::Symbol(name, _) = first {
-        if let Some(expanded) = macros::try_expand_by_name(name, args, env, engine)? {
+        if let Some(expanded) = macros::try_expand_by_name_at(name, args, call_span, env, engine)? {
             let expanded = attach_macro_span(expanded, first, args, call_span);
             return eval_inner(&expanded, env, tail, engine);
         }
     }
-    let expanded = macros::apply_macro_for_value(mac, args, env, engine)?;
+    let expanded = macros::apply_macro_at(mac, args, call_span, env, engine)?;
     let expanded = attach_macro_span(expanded, first, args, call_span);
     eval_inner(&expanded, env, tail, engine)
 }
@@ -1479,7 +1529,7 @@ mod tests {
         let ctx = language_ctx();
         assert_eq!(
             eval_in_context(&test_read("(map (fn (x) (* x 2)) [1 2 3])").unwrap(), &ctx).unwrap(),
-            Value::from_spine(Arc::new(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(4),
                 Value::Integer(6)
@@ -1581,7 +1631,7 @@ mod tests {
         );
         assert_eq!(
             eval_in_context(
-                &test_read("(str-join \", \" \"a\" \"b\" \"c\")").unwrap(),
+                &test_read("(str-join \", \" [\"a\" \"b\" \"c\"])").unwrap(),
                 &ctx,
             )
             .unwrap(),
@@ -1735,7 +1785,7 @@ mod tests {
             ("(apply #'+ [10 20])", Value::Integer(30)),
             ("(nth (list 10 20 30) 1)", Value::Integer(20)),
             ("(last (list 10 20 30))", Value::Integer(30)),
-            ("(nth (list 10 20 30) 99)", Value::Nil),
+            ("(nth (list 10 20 30) 99 nil)", Value::Nil),
         ] {
             let expression = test_read(input).unwrap();
             assert_eq!(eval_in_context(&expression, &ctx).unwrap(), expected);

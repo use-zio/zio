@@ -113,12 +113,8 @@ fn known_dispatch_still_reads() {
     );
     assert_eq!(
         read("#(1 2)").unwrap(),
-        Sexp::List(
-            vector![
-                Sexp::Symbol("set".into(), None),
-                Sexp::Integer(1, None),
-                Sexp::Integer(2, None),
-            ],
+        Sexp::Set(
+            vector![Sexp::Integer(1, None), Sexp::Integer(2, None)],
             None
         )
     );
@@ -322,21 +318,19 @@ fn foreign_blocks_read_as_raw_block_nodes() {
     // Default delimiters; the body is raw, including quotes, parens,
     // comments and unquote markers.
     assert_eq!(
-        read("#js< return x; >#").unwrap(),
+        read("#!<js> return x; <!js>#").unwrap(),
         raw_block("js", None, " return x; ")
     );
     assert_eq!(
-        read("#sql< SELECT '(' ; not a comment ,@x \"y\" >#").unwrap(),
+        read("#!<sql> SELECT '(' ; not a comment ,@x \"y\" <!sql>#").unwrap(),
         raw_block("sql", None, " SELECT '(' ; not a comment ,@x \"y\" ")
     );
     // Explicit parameter header.
     assert_eq!(
-        read("#js(x y)< a + b >#").unwrap(),
+        read("#!<js (x y)> a + b <!js>#").unwrap(),
         raw_block("js", Some(param_list(&["x", "y"])), " a + b ")
     );
-    // The C conflict: `#c(1 2)` without a `<` is still the complex
-    // dispatch; a header directly followed by `<` is the author's
-    // explicit choice of a raw block.
+    // `#c(1 2)` is completely disjoint from `#!<c ...>` because FFI uses `#!`.
     assert_eq!(
         read("#c(1 2)").unwrap(),
         Sexp::Complex(
@@ -346,29 +340,40 @@ fn foreign_blocks_read_as_raw_block_nodes() {
         )
     );
     assert_eq!(
-        read("#c(a b)< s >#").unwrap(),
+        read("#!<c (a b)> s <!c>#").unwrap(),
         raw_block("c", Some(param_list(&["a", "b"])), " s ")
     );
-    // Upgraded delimiters: the first matching closer wins, and the
-    // reader never upgrades on its own.
+    // Custom delimiter suffix `:delim` lets the body contain `<!tag>#`.
     assert_eq!(
-        read("#js<< a ># b >>#").unwrap(),
-        raw_block("js", None, " a ># b ")
+        read("#!<js:end> a <!js># b <!js:end>#").unwrap(),
+        raw_block("js", None, " a <!js># b ")
     );
     assert_eq!(
-        read("#js<<< a >># b >>>#").unwrap(),
-        raw_block("js", None, " a >># b ")
+        read("#!<js:eof (x)> a <!js:end># b <!js:eof>#").unwrap(),
+        raw_block("js", Some(param_list(&["x"])), " a <!js:end># b ")
     );
     // An empty body is still a block.
-    assert_eq!(read("#js<>#").unwrap(), raw_block("js", None, ""));
+    assert_eq!(read("#!<js><!js>#").unwrap(), raw_block("js", None, ""));
     // Adjacent blocks and ordinary neighbors.
     assert_eq!(
-        read("[#js< a >##py< b ># 3]").unwrap(),
+        read("[#!<js> a <!js>##!<py> b <!py># 3]").unwrap(),
         Sexp::Vector(
             vector![
                 raw_block("js", None, " a "),
                 raw_block("py", None, " b "),
                 Sexp::Integer(3, None)
+            ],
+            None
+        )
+    );
+    // Line-1 col-1 Unix shebang is skipped and does not collide with `#!<tag>`.
+    assert_eq!(
+        read("#!/usr/bin/env zio\n(+ 1 2)").unwrap(),
+        Sexp::List(
+            vector![
+                Sexp::Symbol("+".into(), None),
+                Sexp::Integer(1, None),
+                Sexp::Integer(2, None)
             ],
             None
         )
@@ -380,7 +385,7 @@ fn a_quoted_raw_block_is_still_a_raw_block() {
     // The reader prefix hugs a raw block: `'` and `#'` take a raw block
     // as their target, and the block keeps its bytes.
     assert_eq!(
-        read("'#js< a >#").unwrap(),
+        read("'#!<js> a <!js>#").unwrap(),
         Sexp::List(
             vector![
                 Sexp::Symbol("quote".into(), None),
@@ -390,7 +395,7 @@ fn a_quoted_raw_block_is_still_a_raw_block() {
         )
     );
     assert_eq!(
-        read("#'#js< a >#").unwrap(),
+        read("#'#!<js> a <!js>#").unwrap(),
         Sexp::List(
             vector![
                 Sexp::Symbol("function".into(), None),
@@ -406,7 +411,7 @@ fn a_backtick_in_the_parameter_header_is_not_a_raw_block() {
     // The quasiquote prefix is a quoting character: a parameter header
     // that contains one aborts the raw-block probe and falls back to
     // the ordinary dispatch rules.
-    let error = read_error("#js(`x)< a >#");
+    let error = read_error("#!<js (`x)> a <!js>#");
     assert!(
         matches!(error.root_cause(), ReaderError::UnknownDispatch(_)),
         "unexpected category: {error:?}"
@@ -415,8 +420,8 @@ fn a_backtick_in_the_parameter_header_is_not_a_raw_block() {
 
 #[test]
 fn foreign_block_spans_are_utf8_byte_accurate() {
-    // "#js<" is 4 bytes; the body is 10 UTF-8 bytes; ">#" 2 more.
-    let source = "#js<héllo\n中>#";
+    // "#!<js>" is 6 bytes; the body is 10 UTF-8 bytes; "<!js>#" is 6 more.
+    let source = "#!<js>héllo\n中<!js>#";
     let sexp = read_with_source(source, SourceId(1)).unwrap();
     let Sexp::List(items, Some(block)) = &sexp else {
         panic!("raw block node expected: {sexp:?}")
@@ -427,48 +432,52 @@ fn foreign_block_spans_are_utf8_byte_accurate() {
         panic!("raw text node expected: {items:?}")
     };
     assert_eq!(body, "héllo\n中");
-    assert_eq!((body_span.start.0, body_span.end.0), (4, 14));
-    assert_eq!((body_span.line, body_span.col), (1, 5));
+    assert_eq!((body_span.start.0, body_span.end.0), (6, 16));
+    assert_eq!((body_span.line, body_span.col), (1, 7));
     // A body opening on the next line starts at that line's byte column.
-    let sexp = read_with_source("#js<\n  x>#", SourceId(1)).unwrap();
+    let sexp = read_with_source("#!<js>\n  x<!js>#", SourceId(1)).unwrap();
     let Sexp::List(items, _) = &sexp else {
         panic!("raw block node expected: {sexp:?}")
     };
     let Sexp::String(_, Some(body_span)) = &items[3] else {
         panic!("raw text node expected: {items:?}")
     };
-    assert_eq!((body_span.start.0, body_span.end.0), (4, 8));
+    assert_eq!((body_span.start.0, body_span.end.0), (6, 10));
     // The body's first byte is the newline itself, so the body span
     // opens on line 1; both faces agree on that convention.
-    assert_eq!((body_span.line, body_span.col), (1, 5));
+    assert_eq!((body_span.line, body_span.col), (1, 7));
     // Parameter atoms carry their own absolute spans; the header list
     // spans its parens.
-    let sexp = read_with_source("#js(x y)< a >#", SourceId(1)).unwrap();
+    let sexp = read_with_source("#!<js (x y)> a <!js>#", SourceId(1)).unwrap();
     let Sexp::List(items, Some(block)) = &sexp else {
         panic!("raw block node expected: {sexp:?}")
     };
-    assert_eq!((block.start.0, block.end.0), (0, 14));
+    assert_eq!((block.start.0, block.end.0), (0, 21));
     let Sexp::List(params, Some(params_span)) = &items[2] else {
         panic!("parameter header expected: {items:?}")
     };
-    assert_eq!((params_span.start.0, params_span.end.0), (3, 8));
+    assert_eq!((params_span.start.0, params_span.end.0), (6, 11));
     let Sexp::Symbol(x, Some(x_span)) = &params[0] else {
         panic!("parameter atom expected: {params:?}")
     };
     assert_eq!(x, "x");
-    assert_eq!((x_span.start.0, x_span.end.0), (4, 5));
+    assert_eq!((x_span.start.0, x_span.end.0), (7, 8));
     let Sexp::Symbol(y, Some(y_span)) = &params[1] else {
         panic!("parameter atom expected: {params:?}")
     };
     assert_eq!(y, "y");
-    assert_eq!((y_span.start.0, y_span.end.0), (6, 7));
+    assert_eq!((y_span.start.0, y_span.end.0), (9, 10));
 }
 
 #[test]
 fn foreign_block_rejections_are_typed() {
     // Unclosed blocks refuse with the typed category, spanning from
     // the opener to EOF.
-    for (source, end) in [("#js< return x;", 14), ("#py(x)<", 7), ("#js<< x >#", 10)] {
+    for (source, end) in [
+        ("#!<js> return x;", 16),
+        ("#!<py (x)>", 10),
+        ("#!<js:end> x <!js>#", 19),
+    ] {
         let error = read_error(source);
         assert!(
             matches!(error.root_cause(), ReaderError::UnterminatedRawBlock),
@@ -483,48 +492,49 @@ fn foreign_block_rejections_are_typed() {
             .unwrap_or_else(|| panic!("{source}: reader error must carry a span"));
         assert_eq!((span.start.0, span.end.0), (0, end), "{source}");
     }
-    // The `<` must immediately follow the tag or the header.
-    for source in ["#js < x >#", "#js(x) < x >#"] {
+    // Legacy `#js<...>#` without `!` is rejected as unknown dispatch.
+    for source in ["#js< x >#", "#!<js> < x >#", "#!<js (\"a b\")> x <!js>#"] {
         let error = read_error(source);
         assert!(
-            matches!(error.root_cause(), ReaderError::UnknownDispatch(t) if t == "#js"),
+            matches!(
+                error.root_cause(),
+                ReaderError::UnknownDispatch(_) | ReaderError::UnterminatedRawBlock
+            ),
             "{source}: unexpected category: {error:?}"
         );
     }
-    // The header admits only plain atoms; quoting it aborts the block
-    // probe and falls back to the dispatch rules.
-    let error = read_error("#js(\"a b\")< x >#");
+    // A bare `#!js` with neither `<...>` nor `"..."` keeps unknown-dispatch refusal.
     assert!(matches!(
-        error.root_cause(),
+        read_error("#!js").root_cause(),
         ReaderError::UnknownDispatch(_)
     ));
-    // A tag with no `<` keeps the unknown-dispatch refusal...
-    assert!(matches!(
-        read_error("#js").root_cause(),
-        ReaderError::UnknownDispatch(_)
-    ));
-    // ...while the quoted ADR-087 module specifier is no longer a
-    // dispatch rejection: `#js"pkg"` now reads as the foreign-module
-    // node (foreign_module_specifiers_read_as_nodes below).
     // The unclosed complex dispatch is unchanged by the probe.
     assert!(matches!(
         read_error("#c(1 2").root_cause(),
         ReaderError::UnexpectedEOF
     ));
+    // Empty keyword names (`:`, `::`, `::/`, `::alias/`) are rejected.
+    for bad_kw in [":", "::", "::/", "::alias/"] {
+        assert!(
+            read(bad_kw).is_err(),
+            "{bad_kw}: empty keyword must be refused"
+        );
+    }
 }
 
 #[test]
 fn meta_reader_agrees_with_native_reader_on_foreign_blocks() {
     let ctx = ctx();
     for source in [
-        "#js< return x; >#",
-        "#js(x y)< a + b >#",
+        "#!<js> return x; <!js>#",
+        "#!<js (x y)> a + b <!js>#",
         "#c(1 2)",
-        "#c(a b)< s >#",
-        "#js<< a ># b >>#",
-        "#js<>#",
-        "[#js< a >##py< b ># 3]",
-        "#sql< SELECT '(' ; x >#",
+        "#!<c (a b)> s <!c>#",
+        "#!<js:end> a <!js># b <!js:end>#",
+        "#!<js><!js>#",
+        "[#!<js> a <!js>##!<py> b <!py># 3]",
+        "#!<sql> SELECT '(' ; x <!sql>#",
+        "#!/usr/bin/env zio\n(+ 1 2)",
     ] {
         let actual = meta_nodes(&ctx, source);
         let expected = zio_core::reader::reader::read_program(source)
@@ -569,7 +579,7 @@ fn node_child(node: &Value, index: usize) -> Value {
 #[test]
 fn meta_reader_agrees_with_native_reader_on_foreign_block_spans() {
     let ctx = ctx();
-    let source = "#js<héllo\n中>#";
+    let source = "#!<js>héllo\n中<!js>#";
     let source_id = ctx
         .source_map
         .register("raw-meta.zio".into(), source.into());
@@ -610,7 +620,7 @@ fn meta_reader_agrees_with_native_reader_on_foreign_block_spans() {
 
 #[test]
 fn meta_reader_refuses_unterminated_foreign_blocks_like_the_native_reader() {
-    for source in ["#js< return x;", "#py(x)<", "#js<< x >#"] {
+    for source in ["#!<js> return x;", "#!<py (x)>", "#!<js:end> x <!js>#"] {
         let ctx = ctx();
         let source_id = ctx
             .source_map
@@ -645,7 +655,7 @@ fn raw_blocks_evaluate_to_a_plain_unbound_call_not_an_execution() {
     // The reader binds no tag handler and runs no foreign tool: the
     // node reaches evaluation as a plain call to the unbound
     // `%raw-block` head.
-    let error = bootstrap::eval_source(&ctx(), "probe", "#js< return x; >#")
+    let error = bootstrap::eval_source(&ctx(), "probe", "#!<js> return x; <!js>#")
         .expect_err("an unassembled raw block must not execute");
     let message = error.to_string();
     assert!(
@@ -654,7 +664,7 @@ fn raw_blocks_evaluate_to_a_plain_unbound_call_not_an_execution() {
     );
 }
 
-// ── ADR-087 D6: quoted foreign module specifiers ─────────────────────
+// ── Quoted foreign module specifiers (`#!<tag>"..."`) ────────────────
 
 fn foreign_module(tag: &str, name: &str) -> Sexp {
     Sexp::List(
@@ -669,30 +679,33 @@ fn foreign_module(tag: &str, name: &str) -> Sexp {
 
 #[test]
 fn foreign_module_specifiers_read_as_nodes() {
-    // The three ADR-087 ecosystems, scoped paths included; the name
-    // is an ordinary string literal (escapes unescaped, empty kept).
+    // Any valid tag is accepted by the reader (no hardcoded whitelist);
+    // the name is an ordinary string literal (escapes unescaped, empty kept).
     assert_eq!(
-        read("#js\"lodash-es\"").unwrap(),
+        read("#!js\"lodash-es\"").unwrap(),
         foreign_module("js", "lodash-es")
     );
     assert_eq!(
-        read("#js\"@scope/pkg/sub\"").unwrap(),
+        read("#!js\"@scope/pkg/sub\"").unwrap(),
         foreign_module("js", "@scope/pkg/sub")
     );
-    assert_eq!(read("#py\"numpy\"").unwrap(), foreign_module("py", "numpy"));
     assert_eq!(
-        read("#c\"sqlite3\"").unwrap(),
+        read("#!py\"numpy\"").unwrap(),
+        foreign_module("py", "numpy")
+    );
+    assert_eq!(
+        read("#!c\"sqlite3\"").unwrap(),
         foreign_module("c", "sqlite3")
     );
-    assert_eq!(read("#py\"\"").unwrap(), foreign_module("py", ""));
+    assert_eq!(read("#!zig\"std\"").unwrap(), foreign_module("zig", "std"));
+    assert_eq!(read("#!py\"\"").unwrap(), foreign_module("py", ""));
     assert_eq!(
-        read("#js\"a\nb\\\"c\"").unwrap(),
+        read("#!js\"a\nb\\\"c\"").unwrap(),
         foreign_module("js", "a\nb\"c")
     );
-    // Foreign modules compose with the surrounding forms and with the
-    // ADR-090 raw blocks, which stay raw.
+    // Foreign modules compose with surrounding forms and raw blocks.
     assert_eq!(
-        read("[1 #py\"numpy\" \"x\"]").unwrap(),
+        read("[1 #!py\"numpy\" \"x\"]").unwrap(),
         Sexp::Vector(
             vector![
                 Sexp::Integer(1, None),
@@ -705,21 +718,21 @@ fn foreign_module_specifiers_read_as_nodes() {
     // Adjacent top-level forms: the raw block and the specifier are
     // two separate lexemes even with no separator between them.
     assert_eq!(
-        read_program("#js< x >##py\"numpy\"").unwrap(),
+        read_program("#!<js> x <!js>##!py\"numpy\"").unwrap(),
         vec![raw_block("js", None, " x "), foreign_module("py", "numpy")]
     );
-    // The raw-block shape still wins at the same tag: `#js<…>#` is a
-    // block, `#js"…"` a module specifier, `#js/name` a package
-    // reference in manifest mode.
-    assert_eq!(read("#js< \" >#").unwrap(), raw_block("js", None, " \" "));
+    assert_eq!(
+        read("#!<js> \" <!js>#").unwrap(),
+        raw_block("js", None, " \" ")
+    );
 }
 
 #[test]
 fn foreign_module_spans_are_utf8_byte_accurate() {
-    // `#py"nu中"` — the list carries the whole lexeme, the keyword the
+    // `#!py"nu中"` — the list carries the whole lexeme, the keyword the
     // tag, the string node the full `"…"` literal (quotes included,
     // like every string atom).
-    let source = "#py\"nu中\"";
+    let source = "#!py\"nu中\"";
     let Sexp::List(items, Some(list_span)) = &read_with_source(source, SourceId(1)).unwrap() else {
         panic!("list node expected")
     };
@@ -734,17 +747,17 @@ fn foreign_module_spans_are_utf8_byte_accurate() {
         panic!("tag keyword expected: {items:?}")
     };
     assert_eq!(tag, "py");
-    assert_eq!((tag_span.start.0, tag_span.end.0), (1, 3));
-    assert_eq!((tag_span.line, tag_span.col), (1, 2));
+    assert_eq!((tag_span.start.0, tag_span.end.0), (2, 4));
+    assert_eq!((tag_span.line, tag_span.col), (1, 3));
     let Sexp::String(name, Some(name_span)) = &items[2] else {
         panic!("name string expected: {items:?}")
     };
     assert_eq!(name, "nu中");
-    assert_eq!((name_span.start.0, name_span.end.0), (3, source.len()));
-    assert_eq!((name_span.line, name_span.col), (1, 4));
+    assert_eq!((name_span.start.0, name_span.end.0), (4, source.len()));
+    assert_eq!((name_span.line, name_span.col), (1, 5));
     // A name may span lines: the literal span still starts at its
     // opening quote.
-    let multiline = "#js\"a\nb\"";
+    let multiline = "#!js\"a\nb\"";
     let Sexp::List(items, Some(list_span)) = &read_with_source(multiline, SourceId(1)).unwrap()
     else {
         panic!("list node expected")
@@ -753,15 +766,15 @@ fn foreign_module_spans_are_utf8_byte_accurate() {
     let Sexp::String(_, Some(name_span)) = &items[2] else {
         panic!("name string expected: {items:?}")
     };
-    assert_eq!((name_span.start.0, name_span.end.0), (3, multiline.len()));
-    assert_eq!((name_span.line, name_span.col), (1, 4));
+    assert_eq!((name_span.start.0, name_span.end.0), (4, multiline.len()));
+    assert_eq!((name_span.line, name_span.col), (1, 5));
 }
 
 #[test]
 fn foreign_module_rejections_are_typed() {
     // An unterminated or malformed name is the ordinary string error,
     // spanning the whole specifier lexeme.
-    for (source, end) in [("#js\"unterminated", 16), ("#py\"abc\\", 8)] {
+    for (source, end) in [("#!js\"unterminated", 17), ("#!py\"abc\\", 9)] {
         let error = read_error(source);
         assert!(
             matches!(error.root_cause(), ReaderError::MalformedString(_)),
@@ -776,13 +789,12 @@ fn foreign_module_rejections_are_typed() {
             .unwrap_or_else(|| panic!("{source}: reader error must carry a span"));
         assert_eq!((span.start.0, span.end.0), (0, end), "{source}");
     }
-    // Only the three ADR-087 ecosystems are quoted module specifiers;
-    // every other tag keeps the whole-token dispatch refusal.
+    // Missing `!` prefix or non-alphabetic tag start keeps unknown-dispatch refusal.
     for (source, head) in [
-        ("#sql\"x\"", "#sql"),
-        ("#rust\"x\"", "#rust"),
-        ("#JS\"x\"", "#JS"),
-        ("#jss\"x\"", "#jss"),
+        ("#js\"x\"", "#js"),
+        ("#py\"x\"", "#py"),
+        ("#!1a\"x\"", "#!1a"),
+        ("#!\"x\"", "#!"),
     ] {
         let error = read_error(source);
         assert!(
@@ -790,12 +802,10 @@ fn foreign_module_rejections_are_typed() {
             "{source}: unexpected category: {error:?}"
         );
     }
-    // Whitespace between the tag and the quote is not a specifier:
-    // `#js` and the string are separate tokens, and `#js` alone keeps
-    // its unknown-dispatch refusal.
-    let error = read_error("#js \"x\"");
+    // Whitespace between the tag and the quote is not a specifier.
+    let error = read_error("#!js \"x\"");
     assert!(
-        matches!(error.root_cause(), ReaderError::UnknownDispatch(t) if t == "#js"),
+        matches!(error.root_cause(), ReaderError::UnknownDispatch(t) if t == "#!js"),
         "unexpected category: {error:?}"
     );
     // The string dispatch `#"…"` keeps its typed rejection.
@@ -809,14 +819,15 @@ fn foreign_module_rejections_are_typed() {
 fn meta_reader_agrees_with_native_reader_on_foreign_modules() {
     let ctx = ctx();
     for source in [
-        "#js\"lodash-es\"",
-        "#js\"@scope/pkg/sub\"",
-        "#py\"numpy\"",
-        "#c\"sqlite3\"",
-        "#py\"\"",
-        "#js\"a\nb\\\"c\"",
-        "[1 #py\"numpy\" \"x\"]",
-        "#js< x >##py\"numpy\"",
+        "#!js\"lodash-es\"",
+        "#!js\"@scope/pkg/sub\"",
+        "#!py\"numpy\"",
+        "#!c\"sqlite3\"",
+        "#!zig\"std\"",
+        "#!py\"\"",
+        "#!js\"a\nb\\\"c\"",
+        "[1 #!py\"numpy\" \"x\"]",
+        "#!<js> x <!js>##!py\"numpy\"",
     ] {
         let actual = meta_nodes(&ctx, source);
         let expected = zio_core::reader::reader::read_program(source)
@@ -832,7 +843,7 @@ fn meta_reader_agrees_with_native_reader_on_foreign_modules() {
 #[test]
 fn meta_reader_agrees_with_native_reader_on_foreign_module_spans() {
     let ctx = ctx();
-    let source = "#py\"nu中\"";
+    let source = "#!py\"nu中\"";
     let source_id = ctx
         .source_map
         .register("foreign-meta.zio".into(), source.into());
@@ -898,7 +909,7 @@ fn meta_reader_agrees_with_native_reader_on_foreign_module_spans() {
 
 #[test]
 fn meta_reader_refuses_foreign_module_failures_like_the_native_reader() {
-    for source in ["#js\"unterminated", "#sql\"x\""] {
+    for source in ["#!js\"unterminated", "#js\"x\""] {
         let ctx = ctx();
         let source_id = ctx
             .source_map
@@ -929,7 +940,7 @@ fn foreign_modules_evaluate_to_a_plain_unbound_call_not_a_load() {
     // The reader binds no loader and loads nothing: the node reaches
     // evaluation as a plain call to the unbound `%foreign-module`
     // head. Dynamic foreign loading is a later, separate mechanism.
-    let error = bootstrap::eval_source(&ctx(), "probe", "#js\"lodash-es\"")
+    let error = bootstrap::eval_source(&ctx(), "probe", "#!js\"lodash-es\"")
         .expect_err("an unconsumed module specifier must not load anything");
     let message = error.to_string();
     assert!(

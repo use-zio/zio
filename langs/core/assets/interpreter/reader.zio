@@ -83,57 +83,67 @@
         ((= c ")") j)
         ((str-contains? "()[]{}'\"`<>,;#" c) nil)
         (else (recur (+ j 1)))))))
-;; (zi-r-raw-lt-run chars i) — length of the `<` run at i.
-(defun zi-r-raw-lt-run (chars i)
-  (loop ((j i) (n 0))
-    (if (= (zi-r-char chars j) "<") (recur (+ j 1) (+ n 1)) n)))
-;; (zi-r-raw-gt-run chars i) — scalar index just past the `>` run at i.
-(defun zi-r-raw-gt-run (chars i)
+;; (zi-r-raw-delim-end chars i) — scalar index just past `[A-Za-z0-9_-]+`.
+(defun zi-r-raw-delim-end (chars i)
+  (if (zi-r-tag-char? (zi-r-char chars i))
+    (loop ((j i))
+      (if (zi-r-tag-char? (zi-r-char chars j)) (recur (+ j 1)) j))
+    nil))
+;; (zi-r-skip-ws chars i) — skip ASCII whitespace in `#!<tag ...>` headers.
+(defun zi-r-skip-ws (chars i)
   (loop ((j i))
-    (if (= (zi-r-char chars j) ">") (recur (+ j 1)) j)))
-;; (zi-r-raw-close chars i k) — the first matching closer for a body
-;; starting at scalar i with arity k: [body-end lexeme-end], or nil at
-;; EOF. A `>` run of r >= k carets followed by `#` closes, the body
-;; ending before the run's last k carets (first-match rule).
-(defun zi-r-raw-close (chars i k)
-  (loop ((j i))
-    (cond
-      ((= j (count chars)) nil)
-      ((= (zi-r-char chars j) ">")
-        (let ((run-end (zi-r-raw-gt-run chars j)))
-          (if (and (>= (- run-end j) k) (= (zi-r-char chars run-end) "#"))
-            [(- run-end k) (+ run-end 1)]
-            (recur run-end))))
-      (else (recur (+ j 1))))))
-;; (zi-r-raw-scan chars i) — probe a raw block at the `#` at scalar
-;; index i: nil when the shape does not start one; for a complete
-;; block a map carrying the lexeme end and every part's scalar index
-;; (tag end, closing paren of the parameter header or nil, body
-;; start/end), so the decode below never rescans the lexeme; for an
-;; unterminated opener {:kind :unterminated :end (count chars)}.
+    (let ((c (zi-r-char chars j)))
+      (if (and c (or (= c " ") (= c "\t") (= c "\r") (= c "\n")))
+        (recur (+ j 1))
+        j))))
+;; (zi-r-raw-close chars i closer) — find first index >= i matching `closer`
+;; (`<!tag[:delim]>#`), returning [body-end lexeme-end] or nil.
+(defun zi-r-raw-close (chars i closer)
+  (let* ((clen (count closer))
+         (total (count chars)))
+    (loop ((j i))
+      (cond
+        ((> (+ j clen) total) nil)
+        ((= (zi-r-char chars j) "<")
+          (if (and (= (zi-r-char chars (+ j 1)) "!")
+                   (= (zi-r-text chars j (+ j clen)) closer))
+            [j (+ j clen)]
+            (recur (+ j 1))))
+        (else (recur (+ j 1)))))))
+;; (zi-r-raw-scan chars i) — probe `#!<tag[:delim] (params)?>...<!tag[:delim]>#`
+;; at the `#` at scalar index i.
 (defun zi-r-raw-scan (chars i)
-  (let* ((tag-end (zi-r-raw-tag-end chars (+ i 1)))
-         (with-params (if (nil? tag-end) false (= (zi-r-char chars tag-end) "(")))
-         (params-close (if with-params
-                        (zi-r-raw-params-end chars (+ tag-end 1))
-                        nil))
-         (after-head
-           (cond
-             ((nil? tag-end) nil)
-             (with-params (if (nil? params-close) nil (+ params-close 1)))
-             (else tag-end)))
-         (k (if (nil? after-head) 0 (zi-r-raw-lt-run chars after-head)))
-         (closed
-           (if (or (= k 0) (nil? after-head)) nil
-             (zi-r-raw-close chars (+ after-head k) k))))
-    (cond
-      ((nil? tag-end) nil)
-      ((nil? after-head) nil)
-      ((= k 0) nil)
-      ((nil? closed) {:kind :unterminated :end (count chars)})
-      (else {:kind :body :end (get closed 1) :tag-end tag-end
-             :params-close params-close
-             :body-start (+ after-head k) :body-end (get closed 0)}))))
+  (if (and (= (zi-r-char chars i) "#")
+           (= (zi-r-char chars (+ i 1)) "!")
+           (= (zi-r-char chars (+ i 2)) "<"))
+    (let* ((tag-start (+ i 3))
+           (tag-end (zi-r-raw-tag-end chars tag-start)))
+      (if (nil? tag-end)
+        nil
+        (let* ((has-delim (= (zi-r-char chars tag-end) ":"))
+               (delim-end (if has-delim (zi-r-raw-delim-end chars (+ tag-end 1)) tag-end)))
+          (if (nil? delim-end)
+            nil
+            (let* ((closer (str "<!" (zi-r-text chars tag-start delim-end) ">#"))
+                   (p0 (zi-r-skip-ws chars delim-end))
+                   (with-params (= (zi-r-char chars p0) "("))
+                   (params-close (if with-params (zi-r-raw-params-end chars (+ p0 1)) nil))
+                   (after-params (cond
+                                   ((not with-params) p0)
+                                   ((nil? params-close) nil)
+                                   (else (zi-r-skip-ws chars (+ params-close 1))))))
+              (if (or (nil? after-params) (not (= (zi-r-char chars after-params) ">")))
+                nil
+                (let* ((body-start (+ after-params 1))
+                       (closed (zi-r-raw-close chars body-start closer)))
+                  (if (nil? closed)
+                    {:kind :unterminated :end (count chars)}
+                    {:kind :body :end (get closed 1)
+                     :tag-start tag-start :tag-end tag-end
+                     :params-open (if with-params p0 nil)
+                     :params-close params-close
+                     :body-start body-start :body-end (get closed 0)}))))))))
+    nil))
 (defun zi-r-next-nonspace (chars i end)
   (if (>= i end) nil
     (if (get (get chars i) :space)
@@ -164,19 +174,20 @@
 ;; from the lexer probe's single scan on :raw; nothing is rescanned.
 (defun zi-r-raw-node (chars token source-id eof)
   (let* ((raw (get token :raw))
-         (si (get token :si))
+         (tag-start (get raw :tag-start))
          (tag-end (get raw :tag-end))
          (head (zi-r-node :symbol "%raw-block" []
                 (zi-r-span token source-id (get token :start))))
-         (tag-node (zi-r-node :keyword (zi-r-text chars (+ si 1) tag-end) []
-                    (zi-r-raw-span chars source-id (+ si 1)
+         (tag-node (zi-r-node :keyword (zi-r-text chars tag-start tag-end) []
+                    (zi-r-raw-span chars source-id tag-start
                       (zi-r-byte chars tag-end eof))))
+         (params-open (get raw :params-open))
          (params-close (get raw :params-close))
          (params-node
            (if params-close
              (zi-r-node :list nil
-               (zi-r-raw-param-parts chars (+ tag-end 1) params-close source-id eof)
-               (zi-r-raw-span chars source-id tag-end
+               (zi-r-raw-param-parts chars (+ params-open 1) params-close source-id eof)
+               (zi-r-raw-span chars source-id params-open
                  (+ (get (get chars params-close) :byte) 1)))
              (zi-r-node :nil nil [] nil)))
          (body-start (get raw :body-start))
@@ -209,6 +220,10 @@
         (cond
           ((get entry :space) (recur (+ i 1) tokens))
           ((= c ";") (recur (zi-r-comment-end chars i) tokens))
+          ((and (= i 0) (= c "#") (= (zi-r-char chars 1) "!")
+                (let ((c2 (zi-r-char chars 2)))
+                  (or (= c2 "/") (= c2 " ") (= c2 "\t"))))
+            (recur (zi-r-comment-end chars i) tokens))
           ((and (= c "#") (= (zi-r-char chars (+ i 1)) "|"))
             (let ((end (zi-r-block-end chars (+ i 2) 1)))
               (if (nil? end)
@@ -228,16 +243,10 @@
                 ((= c "#")
                   (let ((next (zi-r-char chars (+ i 1))))
                     (if (nil? next) (+ i 1)
-                      (let* ((tag-end (zi-r-raw-tag-end chars (+ i 1)))
-                             (tag-text (if (nil? tag-end) nil (zi-r-text chars (+ i 1) tag-end)))
+                      (let* ((tag-end (if (= next "!") (zi-r-raw-tag-end chars (+ i 2)) nil))
                              (foreign-end
-                               (if (and tag-text
-                                        (or (= tag-text "js") (= tag-text "py") (= tag-text "c"))
-                                        (= (zi-r-char chars tag-end) "\""))
-                                 ;; ADR-087 D6: one opaque specifier lexeme
-                                 ;; `#js"…"` / `#py"…"` / `#c"…"`; an
-                                 ;; unterminated name claims the rest so the
-                                 ;; reader refuses with the string error.
+                               (if (and tag-end (= (zi-r-char chars tag-end) "\""))
+                                 ;; ADR-006/ADR-020: `#!<tag>"..."` opaque foreign module specifier.
                                  (zi-r-string-end chars tag-end)
                                  nil)))
                         (if foreign-end foreign-end
@@ -274,38 +283,26 @@
     (if (vector? res)
       (interpreter/reader-error :string (get res 1) span)
       res)))
-;; (zi-r-foreign-tag text) — the ecosystem tag of an ADR-087 quoted
-;; foreign module specifier token (#js"…" / #py"…" / #c"…"), or nil.
-;; The lexer claims the whole lexeme, so a token of this shape can only
-;; come from its scan: `"` never joins an ordinary atom.
+;; (zi-r-foreign-tag text) — the tag of a `#!<tag>"..."` foreign module specifier, or nil.
 (defun zi-r-foreign-tag (text)
-  (if (str-starts-with? text "#")
+  (if (str-starts-with? text "#!")
     (let* ((chars (interpreter/chars text))
-           (tag-end (zi-r-raw-tag-end chars 1))
-           (tag-text (if (nil? tag-end) nil (zi-r-text chars 1 tag-end))))
-      (if (and tag-end
-               (or (= tag-text "js") (= tag-text "py") (= tag-text "c"))
-               (= (zi-r-char chars tag-end) "\""))
+           (tag-end (zi-r-raw-tag-end chars 2))
+           (tag-text (if (nil? tag-end) nil (zi-r-text chars 2 tag-end))))
+      (if (and tag-end (= (zi-r-char chars tag-end) "\""))
         tag-text
         nil))
     nil))
-;; (zi-r-foreign-node token tag source-id) — decode a specifier token
-;; into (%foreign-module <tag> <name>): the list node carries the whole
-;; token span, the keyword node the tag span, the string node the `"…"`
-;; literal span (quotes included, like every string atom). The tag is
-;; ASCII, so its scalar offsets are byte offsets. The name unescapes
-;; like any string literal, and a malformed name is the ordinary
-;; :string error at the whole-token span, matching the native reader.
 (defun zi-r-foreign-node (token tag source-id)
   (let* ((text (get token :text))
          (tchars (interpreter/chars text))
-         (tag-end (zi-r-raw-tag-end tchars 1))
+         (tag-end (zi-r-raw-tag-end tchars 2))
          (head (zi-r-node :symbol "%foreign-module" []
                 (zi-r-span token source-id (get token :start))))
          (tag-node (zi-r-node :keyword tag []
-                   {:source source-id :start (+ (get token :start) 1)
+                   {:source source-id :start (+ (get token :start) 2)
                     :end (+ (get token :start) tag-end)
-                    :line (get token :line) :col (+ (get token :col) 1)}))
+                    :line (get token :line) :col (+ (get token :col) 2)}))
          (name-node (zi-r-node :string
                      (zi-r-unescape (zi-r-text tchars tag-end (count tchars))
                        (zi-r-span token source-id (get token :end)))
@@ -318,10 +315,6 @@
 (defun zi-r-atom (token source-id)
   (let* ((text (get token :text)) (span (zi-r-span token source-id (get token :end))))
     (cond
-      ;; ADR-087 D6: a quoted foreign module specifier decodes into
-      ;; (%foreign-module <tag> <name>) on both reader faces. ADR-034:
-      ;; any other `#`-initial token is an unknown dispatch — the lexer
-      ;; atomized it, so the refusal names the whole token.
       ((str-starts-with? text "#")
         (let ((tag (zi-r-foreign-tag text)))
           (if (nil? tag)
@@ -329,7 +322,9 @@
             (zi-r-foreign-node token tag source-id))))
       ((str-starts-with? text "\"") (zi-r-node :string (zi-r-unescape text span) [] span))
       ((str-starts-with? text ":")
-        (if (= text ":")
+        (if (or (= text ":")
+                (= text "::")
+                (and (str-starts-with? text "::") (str-ends-with? text "/")))
           (interpreter/reader-error :empty-keyword text span)
           (let ((chars (interpreter/chars text)))
             (zi-r-node :keyword (zi-r-text chars 1 (count chars)) [] span))))
@@ -440,6 +435,8 @@
                 (recur (cons "(" (zi-r-display-work (get item :children) false (cons ")" tail))) parts))
               ((= kind :vector)
                 (recur (cons "[" (zi-r-display-work (get item :children) false (cons "]" tail))) parts))
+              ((= kind :set)
+                (recur (cons "#(" (zi-r-display-work (get item :children) false (cons ")" tail))) parts))
               ((= kind :map)
                 (recur (cons "{" (zi-r-display-work (get item :children) true (cons "}" tail))) parts))
               (else (recur tail (vector-conj parts value))))))))))
@@ -546,10 +543,9 @@
                   (let* ((dispatch (get payload :text)) (after (+ i 2)))
                     (cond
                       ((= dispatch "(")
-                        ;; ADR-097 决定 7: `#( … )` is the one Set
-                        ;; reading; the node is the (set …) call form.
-                        (recur after (cons (zi-r-frame :set ")" token
-                          [(zi-r-node :symbol "set" [] nil)]) stack) forms))
+                        ;; `#( … )` is a first-class :set syntax node,
+                        ;; independent of any `set` function binding.
+                        (recur after (cons (zi-r-frame :set ")" token []) stack) forms))
                       ((= dispatch "{")
                         ;; ADR-097 决定 8: `#{Class :k v …}` is named
                         ;; object construction; the shape checks run at
@@ -664,10 +660,9 @@
                         (let ((delivered (zi-r-deliver (zi-r-construct-node children span)
                                           (cdr stack) forms tokens next eof source-id)))
                           (recur next (get delivered 0) (get delivered 1))))
-                      ;; ADR-097 决定 7: the set reading — the frame
-                      ;; already carries the (set …) head.
+                      ;; `#( … )` closes into a first-class :set node.
                       ((= kind :set)
-                        (let ((delivered (zi-r-deliver (zi-r-node :list nil children span)
+                        (let ((delivered (zi-r-deliver (zi-r-node :set nil children span)
                                           (cdr stack) forms tokens next eof source-id)))
                           (recur next (get delivered 0) (get delivered 1))))
                       ((if (= kind :map) (= (mod (count children) 2) 1) false)
@@ -675,8 +670,7 @@
                       (else
                         (let* ((tail-node (get frame :tail nil))
                                (closed (if (nil? tail-node)
-                                         (zi-r-node kind nil
-                                           (if (= kind :map) (zi-r-map children) children) span)
+                                         (zi-r-node kind nil children span)
                                          (zi-r-node :dotted nil
                                            (vector-conj children tail-node) span)))
                                (delivered (zi-r-deliver closed (cdr stack) forms tokens next eof source-id)))

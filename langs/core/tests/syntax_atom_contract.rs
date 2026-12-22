@@ -19,11 +19,13 @@ fn reader_supported_nonfinite_numbers_round_trip_and_empty_keyword_refused() {
             (a, b) => assert_eq!(a, b, "{source}"),
         }
     }
-    // R-NOTA-09: bare `:` is a typed refusal, never an empty-name keyword.
-    assert!(
-        inspect_source(&map, "atoms.zio", ":").is_err(),
-        "bare ':' must be refused by reader"
-    );
+    // R-NOTA-09: bare `:` and empty qualified keywords are typed refusals.
+    for bad in [":", "::", "::/", "::alias/"] {
+        assert!(
+            inspect_source(&map, "atoms.zio", bad).is_err(),
+            "empty keyword '{bad}' must be refused by reader"
+        );
+    }
 }
 
 #[test]

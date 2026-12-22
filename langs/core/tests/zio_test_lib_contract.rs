@@ -1,4 +1,4 @@
-//! End-to-end contract tests for `libs/zio/test.zio` (ADR-016: native tests,
+//! End-to-end contract tests for `libs/std/src/test.zio` (ADR-016: native tests,
 //! inline `expect` snapshot assertions, `expect-error`, and Effect Mock `with-mock`).
 
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ fn eval_with_libs(name: &str, src: &str) -> Result<Value, String> {
 #[test]
 fn zio_test_expect_passes_and_returns_actual_value() {
     let program = r#"
-(require [zio/test :refer [expect expect-true expect-false]])
+(require [std/test :refer [expect expect-true expect-false]])
 
 (let ((sum (expect (+ 20 22) 42))
       (vec (expect [1 2 3] [1 2 3]))
@@ -41,7 +41,7 @@ fn zio_test_expect_passes_and_returns_actual_value() {
 #[test]
 fn zio_test_expect_failure_and_expect_error() {
     let program = r#"
-(require [zio/test :refer [expect expect-error]])
+(require [std/test :refer [expect expect-error]])
 
 (let ((err1 (expect-error (expect (+ 1 2) 99)))
       (err2 (expect-error (/ 1 0))))
@@ -58,7 +58,7 @@ fn zio_test_expect_failure_and_expect_error() {
 #[test]
 fn zio_test_with_mock_intercepts_effects_deterministically() {
     let program = r#"
-(require [zio/test :refer [expect with-mock]])
+(require [std/test :refer [expect with-mock]])
 
 (defun fetch-greeting ()
   (let ((user (perform :clock/user))
@@ -76,7 +76,7 @@ fn zio_test_with_mock_intercepts_effects_deterministically() {
 #[test]
 fn zio_test_deftest_and_run_suite_structured_report() {
     let program = r#"
-(require [zio/test :refer [expect deftest run-suite]])
+(require [std/test :refer [expect deftest run-suite]])
 
 (deftest test-math
   (expect (* 6 7) 42))

@@ -278,7 +278,7 @@ mod pure_zio_json_tests {
         let roots = crate::bootstrap::ModuleRoots::new(vec![libs_dir]).expect("roots");
         let ctx = crate::bootstrap::language_context(roots).expect("context");
         let program = r#"
-(require [zio/json :refer [json-stringify json-parse]])
+(require [std/json :refer [json-stringify json-parse]])
 
 (defun expect-err (tag thunk)
   (with-handlers ((JsonParseError (fn (_) tag))
@@ -330,7 +330,7 @@ mod pure_zio_json_tests {
             r#"(json-parse "123 trailing")"#,
             r#"(json-stringify (hash-map "$bad" 1))"#,
         ] {
-            let src = format!("(require [zio/json :refer [json-stringify json-parse]]) {bad}");
+            let src = format!("(require [std/json :refer [json-stringify json-parse]]) {bad}");
             assert!(
                 crate::bytecode::run_source(&ctx, "zio-json-bad", &src).is_err(),
                 "expected error for {bad}"

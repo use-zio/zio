@@ -18,7 +18,7 @@
 | [[07-control.org][07 控制流]] | do/序列、if/cond/and/or、loop/recur 引用、call-cc/dynamic-wind/perform 现状、提前退出 | =CTRL= | 草案 |
 | [[08-concurrency.org][08 并发]] | future/promise、通道、协作调度器、取消与预算兜底；FIX-CONC-1 | =CONC= | 草案 |
 | [[09-objects-zos.org][09 对象与 ZOS]] | defclass/槽/defgeneric/defmethod、C3 继承、反射面现状 | =ZOS= | 草案 |
-| [[10-modules.org][10 模块]] | module/require/export、导入冲突、限定名、循环依赖、模块根序、load 分工、defpackage、脚本授权面 | =MOD= | 草案 |
+| [[10-modules.org][10 模块]] | module/require/export、导入冲突、限定名、循环依赖、模块根序、load 分工、脚本授权面 | =MOD= | 草案 |
 | [[11-errors.org][11 错误与条件]] | 错误形态与 span、try/catch 类别、条件/restart/清理 | =ERR= | 草案 |
 | [[12-stdlib.org][12 标准库]] | 来源分层与遮蔽、集合/序列/字符串、IO、JSON、时间与随机 | =LIB= | 草案 |
 | [[13-ffi-embed.org][13 外语前缀与反向嵌入]] | rs//host//py//js/ 四族、嵌入入口、跨界值语义、capability-denied | =FFI= | 草案 |

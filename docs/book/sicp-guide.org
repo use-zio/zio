@@ -137,7 +137,7 @@ force 两次后 evaluations = 1
 
 ** 2.4 非确定性与 call-cc 的现状
 
-SICP 4.3 的经典 =amb=​ 求值器靠 =call/cc=​ 实现回溯。zio 有完整的一等续体 =call-cc=​(multi-shot,见[[language-reference.org][语言参考]]),​*全位置可用*——顶层、尾位置、实参位置、initializer 位置、嵌套表达式,恢复语义由续体合同的形态矩阵逐形态钉住。彻底 Lisp-2 后续体对象在值槽交付:调用续体写 =(call k v)=,头位裸 =(k v)= 会按值槽头位规则报错。以下示例已在当前基线逐块实跑核对:
+SICP 4.3 的经典 =amb=​ 求值器靠 =call/cc=​ 实现回溯。zio 有完整的一等续体 =call-cc=​（见[[language-reference.org][语言参考]]），​*全位置可用*——顶层、尾位置、实参位置、initializer 位置与嵌套表达式。在严格 Lisp-2 下续体对象位于值槽：调用续体写 =(call k v)=​，头位裸 =(k v)=​ 会报错。示例：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -174,7 +174,7 @@ SICP 4.3 的经典 =amb=​ 求值器靠 =call/cc=​ 实现回溯。zio 有完�
 
 ** 2.5 全局操作表:嵌套映射 + set!
 
-SICP 3.3.3 用一张全局表格支撑数据导向编程(=put=​/​=get=)。zio 的 =get=​ 是映射上的操作,没有全局注册表;绕道方式是一张嵌套映射加 =set!=​ 持有——二维键 =(操作, 类型)=​ 对应两层映射。​*此项目前仍需绕道*​(操作表原语已列入整改清单,未落地);注意 ZOS 的 =defgeneric=​/​=defmethod=​ 才是数据导向派发的生产机制,本节的表格是它的教学底层。
+SICP 3.3.3 用一张全局表格支撑数据导向编程（=put=​/​=get=​）。在 Zio 中可以用嵌套映射加 =set!=​ 演示二维分派表的教学底层；实际工程中数据导向分派直接使用 ZOS 的 =defgeneric=​／=defmethod=​ 与 =defprotocol=​。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio

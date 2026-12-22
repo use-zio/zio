@@ -17,7 +17,7 @@
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-(1 4 9)
+[1 4 9]
 #+END_EXAMPLE
 
 * 设计思路

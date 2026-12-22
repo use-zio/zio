@@ -3,25 +3,12 @@
 #+ORDER: 3
 
 #+BEGIN_QUOTE
-*阅读指南*：Zio 当前基线采用彻底 Lisp-2（ADR-002 决定 1 已落地）：头位只查函数槽，不回退读值槽。掌握本章后，你将不再混淆函数槽与值槽，并能自如编写各类参数表与解构绑定。
+*阅读指南*：Zio 当前基线采用彻底 Lisp-2：头位只查函数槽，不回退读值槽。掌握本章后，你将不再混淆函数槽与值槽，并能自如编写各类参数表与解构绑定。
 #+END_QUOTE
-
-* 本章能力状态总表
-
-| 主题 | 状态 | 要点说明 |
-|---|---|---|
-| 彻底 Lisp-2 双槽（头位零值槽回退、=#'f=、=call=/=apply=） | *当前基线* | 头位只查函数槽；值槽函数对象经 =call= 调用 |
-| 线程宏 =->= / =->>= 新增 =(call f ...)= 步骤 | *当前基线* | 无缝衔接值槽中的函数对象 |
-| =let= 并行绑定、=let*= 顺序绑定、=flet=/=labels=、=set!= | *当前基线* | 绑定一律成对：=((x 1) (y 2))=；=letfn= 已退场 |
-| =def= / =defvar= / =defparameter= / =defconstant= 与未初始化诊断 | *当前基线* | 词法前向自引用报 =UninitializedBinding= |
-| 参数表两形态（单参数表、多分支）=&optional=/=&rest=/=&key= 惰性 =initform= | *当前基线* | 固定数分支优先、与源序无关；缺参才按序求值 =initform= |
-| 序列解构 =[a b & rest :as all]= 与映射解构 ={:keys [...] :as m}= | *当前基线* | 映射解构当前仅支持 =:keys= 与 =:as=（明确拒绝 =:or=） |
-| Multiple Values（=values= / =multiple-value-bind= / =nth-value=） | *当前基线* | 尾位转发、单值消费点自动取主值 |
-| CL 参数表三元 =supplied-p=（=(y 1 y?)=） | *部分落地* | 三元 =supplied-p= 仍归 M1 收口；当前仅接受单名 =y= 或二元 =(y 1)= |
 
 * 2.1 彻底 Lisp-2 双槽命名空间
 
-** 2.1.1 函数槽与值槽的绝对隔离（当前基线）
+** 2.1.1 函数槽与值槽的绝对隔离
 
 在 Zio 中，每个词法作用域与模块都同时维护两张互不干扰的符号表：*函数槽（function slot）* 与 *值槽（value slot）*。
 
@@ -40,7 +27,7 @@
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】双槽共存、#' 取函数对象、call/apply 与线程宏 (call ...)
+;; 双槽共存、#' 取函数对象、call/apply 与线程宏 (call ...)
 (let ((list 42)
       (scale (fn (factor x) (* factor x))))
   (println
@@ -77,13 +64,13 @@ Error: head 'f' names no function: a value binding of 'f' exists — call it exp
 
 * 2.2 绑定、作用域与前向引用
 
-** 2.2.1 =let= 并行 vs =let*= 顺序（当前基线）
+** 2.2.1 =let= 并行 vs =let*= 顺序
 
 - *=let= 是并行绑定*：所有初始化表达式在外层环境中求值，彼此不可见，全部算完后一起绑定进新作用域。
 - *=let*= 是顺序绑定*：从前到后逐个求值并立即生效，后一个初值可以引用前一个绑定。
-- 绑定一律成对（ADR-002 S5）：=(let ((x 1) (y 2)) ...)=，=let*= 同形。
+- 绑定一律成对：=(let ((x 1) (y 2)) ...)=，=let*= 同形。
 
-** 2.2.2 局部函数 =flet= / =labels= 与变量变异 =set!=（当前基线）
+** 2.2.2 局部函数 =flet= / =labels= 与变量变异 =set!=
 
 - *=flet=*：局部函数体捕获*外层*函数环境，不可自递归或互递归（适合局部包装同名外层函数）。
 - *=labels=*：所有局部函数在同一作用域互相可见，支持自递归与互递归（=letfn= 已退场，统一写 =labels=）。
@@ -91,7 +78,7 @@ Error: head 'f' names no function: a value binding of 'f' exists — call it exp
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】let 并行 vs let* 顺序、flet 包装与 labels 互递归
+;; let 并行 vs let* 顺序、flet 包装与 labels 互递归
 (let ((x 10))
   (let ((x 1)
         (y x))                   ;; 并行：y 读到外层的 x=10
@@ -109,7 +96,7 @@ Error: head 'f' names no function: a value binding of 'f' exists — call it exp
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】局部函数两式、成对绑定与 call 调用值槽函数
+;; 局部函数两式、成对绑定与 call 调用值槽函数
 (flet ((twice (x) (* 2 x)))
   (println (call #'twice 21)))
 (labels ((e? (n) (if (= n 0) true (o? (- n 1))))
@@ -131,7 +118,7 @@ true
 7
 #+END_SRC
 
-** 2.2.3 顶层定义族与未初始化保护（当前基线）
+** 2.2.3 顶层定义族与未初始化保护
 
 | 形式 | 写入槽位 | 重复定义语义 | 说明 |
 |---|---|---|---|
@@ -143,7 +130,7 @@ true
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】CL 极性三式：defvar 已绑定不求值 init、defparameter 总是重绑、defconstant 同值幂等
+;; CL 极性三式：defvar 已绑定不求值 init、defparameter 总是重绑、defconstant 同值幂等
 (def log (make-cell 0))
 (defvar tuned 10)                        ;; 未绑定：绑定 10
 (defvar tuned (do (cell-set! log 1) 99)) ;; 已绑定：保持 10，init 根本不求值 → 副作用缺失
@@ -172,7 +159,7 @@ Error: invalid form: defconstant limit already bound to a different value
 
 * 2.3 参数表两形态与惰性 =initform=
 
-=defun=、=fn=、=flet=、=labels= 的参数位接受*单参数表*与*多分支*两种形制（[[../design/adrs.org::#adr-002][ADR-002]]）；=defmacro= 统一使用单参数表的圆括号形式与 =&rest=（彻底清退裸 =&= 与方括号 =[...] = 参数表）。
+=defun=、=fn=、=flet=、=labels= 的参数位接受*单参数表*与*多分支*两种形制；=defmacro= 统一使用单参数表的圆括号形式与 =&rest=（彻底清退裸 =&= 与方括号 =[...] = 参数表）。
 
 : P 是参数位上的 form（=fn= 的首元素、=defun= 名字之后的 form、=flet=／=labels= 每个 spec 的参数位）。
 : P 是列表、且 P 的首项是一个圆括号列表（空表 =()= 也算）时进入多分支形制；否则 P 是单参数表。
@@ -185,28 +172,28 @@ Error: invalid form: defconstant limit already bound to a different value
 - *惰性 =initform= 合同（已落地）*：=&optional= 与 =&key= 的默认值表达式*仅在对应实参缺失时按序求值*，且可以引用排在它前面的参数；显式传入 =nil= 视作已提供实参，不会触发默认值。
 - *严格参数校验*：无 =&rest=/=&key= 时多传实参在函数体执行前即被拒绝（=wrong argument count: expected N, got M=）；=&optional= 与 =&key= 并存时，在满足必需参数后遇首个关键字实参即切入键区（未给的 =&optional= 取其 initform）；=&key= 遇奇数键值尾、非关键字键、未声明键或无 =&rest= 时的多余位置实参均在函数体执行前报 =invalid-keyword-arg=。
 
-** 2.3.2 多分支参数表（固定数优先，当前基线）
+** 2.3.2 多分支参数表
 
 - 写法：=((x) body1) ((x y) body2)= —— 函数名之后每个同级 form 是一个分支：分支以圆括号参数表开头，参数表之后是该分支自己的函数体。
 - =(fn () …)= 是单零参形制；=(fn (() …))= 是多分支的零参分支（以空参数表 =()= 开头）。
 - *分派*：先按实参数量确定候选分支，固定数分支优先于 =&rest= 分支，且与分支书写顺序无关；=no-matching-arity= 携带期望 arity 向量与实参个数。
-- *定义期拒绝*：重复固定参数数、两条及以上 =&rest= 分支、多分支内出现 =&optional=/=&key=。
+- *定义期拒绝*：重复固定参数数、两条及以上 =&rest= 分支、多分支内出现 =&optional=/=&key=、同一参数表内混用 =&optional= 与 =&key=。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】单参数表惰性 initform + 多分支多元数分派
+;; 单参数表惰性 initform + 多分支多元数分派
 (let ((counter (make-cell 0)))
-  (defun greet (name &optional (tag (do (cell-set! counter (inc (cell-get counter)))
-                                        "default"))
-                     &key (sep ": ") (suffix "!"))
+  (defun greet (name &key (tag (do (cell-set! counter (inc (cell-get counter)))
+                                   "default"))
+                     (sep ": ") (suffix "!"))
     (str tag sep name suffix))
   (defun area
     ((r) (* 3 r r))
     ((w h) (* w h)))
   (println
-    [(greet "Zio" "hi")                      ;; 显式提供 tag，不触发默认求值
+    [(greet "Zio" :tag "hi")                 ;; 显式提供 tag，不触发默认求值
      (cell-get counter)                      ;; => 0（证实 initform 惰性）
-     (greet "Zio" nil :suffix "?")           ;; 传 nil 亦视为已提供
+     (greet "Zio" :tag nil :suffix "?")      ;; 传 nil 亦视为已提供
      (cell-get counter)                      ;; => 0
      (greet "Zio")                           ;; 缺省 tag，此时才求值
      (cell-get counter)                      ;; => 1
@@ -220,7 +207,7 @@ Error: invalid form: defconstant limit already bound to a different value
 
 
 #+BEGIN_QUOTE
-*【已采纳目标（ADR-002 决定 1；未落地）】*：CL 括号参数表的三元 =supplied-p= 标志位（如 =(y 1 y?)= 用于区分“未传参”与“显式传了 =1=”）；当前基线仅接受单名 =y= 或二元 =(y 1)=。
+=&optional= 与 =&key= 项接受单名 =y= 或二元 =(y default-expr)=。
 #+END_QUOTE
 
 #+ZIO_TEST: stderr
@@ -247,9 +234,9 @@ Error: uncaught-condition: invalid-keyword-arg
 
 解构可用于 =let= / =let*= 与*单参数表的必需模式位*（不支持用于 =loop= 绑定，=&optional=/=&key= 的项也不解构）：
 
-** 2.4.1 序列解构与映射解构（当前基线）
+** 2.4.1 序列解构与映射解构
 
-- *序列解构*：=[a b & rest :as all]=
+- *序列解构*：=[a b &rest rest :as all]=
   - 支持任意嵌套（如 =[[x y] {:keys [id]}]=）。
   - 固定位置按索引读取：*若输入序列长度不足，报错*（不静默补 =nil=）。
   - =& rest= 恒收集为 List；=:as all= 绑定原始整个值。
@@ -259,8 +246,8 @@ Error: uncaught-condition: invalid-keyword-arg
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】嵌套序列解构 + 映射 :keys/:as 解构
-(defun describe-req ([method path & rest] {:keys [host port] :as cfg})
+;; 嵌套序列解构 + 映射 :keys/:as 解构
+(defun describe-req ([method path &rest rest] {:keys [host port] :as cfg})
   [method path rest host port (count cfg)])
 
 (let (([a [b c] :as pair] [1 [2 3]])
@@ -276,7 +263,7 @@ Error: uncaught-condition: invalid-keyword-arg
 
 
 #+BEGIN_QUOTE
-*易错提醒（当前基线边界）*：当前映射解构仅支持 =:keys= 与 =:as=，*明确拒绝 =:or= / =:strs= / =:syms=*（书写 =:or= 会直接报错）。需要缺省值时，先解构再配合 =(or port 8080)= 或 =if= 显式兜底。
+*易错提醒*：当前映射解构仅支持 =:keys= 与 =:as=，*明确拒绝 =:or= / =:strs= / =:syms=*（书写 =:or= 会直接报错）。需要缺省值时，先解构再配合 =(or port 8080)= 或 =if= 显式兜底。
 #+END_QUOTE
 
 #+ZIO_TEST: stderr
@@ -289,7 +276,7 @@ Error: uncaught-condition: invalid-keyword-arg
 Error: invalid form: map destructuring supports :keys and :as; :or is not supported yet
 #+END_SRC
 
-* 2.5 Multiple Values 多值返回协议（当前基线）
+* 2.5 Multiple Values 多值返回协议
 
 Zio 支持零开销的 Common Lisp 风格多值返回协议：
 
@@ -304,7 +291,7 @@ Zio 支持零开销的 Common Lisp 风格多值返回协议：
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; 【当前基线】多值生产、截断、接收与尾位透传
+;; 多值生产、截断、接收与尾位透传
 (defun divmod-pair (a b)
   (values (truncate (/ a b)) (rem a b)))
 

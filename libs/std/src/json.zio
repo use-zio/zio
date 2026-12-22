@@ -1,0 +1,420 @@
+;; ── std/json — 纯 Zio RFC 8259 JSON 编解码（TASK-24 / core-boundary.org）──
+;;
+;; 边界分层（docs/design/core-boundary.org）：
+;; - Stage 2 迁移目标：替代 `langs/core/src/builtins/json.rs` 中的 Rust
+;;   `serde_json` 路径，使 JSON 编解码回归纯 Zio 标准库，零外部依赖。
+;; - 与 `builtins/json.rs` 保持一致的确定性语义：
+;;   * 对象键仅接受字符串与 keyword，按字典序排序输出；
+;;   * 拒绝 `$` 前缀的对象键与规范化后冲突的键；
+;;   * 对象值位置的 keyword / symbol 编码为 `{"$keyword":...}` / `{"$symbol":...}`，
+;;     有理数编码为 `{"$rational":"p/q"}`，数组位置的 keyword 编码为纯字符串；
+;;   * 解析时严格遵循 RFC 8259（禁止前导零、尾随逗号、尾随垃圾、控制字符），
+;;     并还原单个 `$keyword` / `$symbol` / `$rational` 标签对象。
+;;
+;; 装载：(require [std/json :refer [json-stringify json-parse]])
+
+(module std/json
+  (export [json-stringify json-parse]))
+
+;; ── 十六进制辅助（用于 \u00xx 编码与 \uXXXX 解码）──────────────────────
+
+(def *hex-digits* "0123456789abcdef")
+
+(defun json--hex-digit (n)
+  (subs *hex-digits* n (+ n 1)))
+
+(defun json--u4-hex (code)
+  (let ((d3 (mod (quot code 4096) 16))
+        (d2 (mod (quot code 256) 16))
+        (d1 (mod (quot code 16) 16))
+        (d0 (mod code 16)))
+    (str "\\u" (json--hex-digit d3) (json--hex-digit d2)
+               (json--hex-digit d1) (json--hex-digit d0))))
+
+(defun json--hex-val (ch)
+  (let ((c (char->integer (string->char ch))))
+    (cond
+      ((and (>= c 48) (<= c 57)) (- c 48))
+      ((and (>= c 65) (<= c 70)) (+ 10 (- c 65)))
+      ((and (>= c 97) (<= c 102)) (+ 10 (- c 97)))
+      (true nil))))
+
+;; ── RFC 8259 字符串转义 ──────────────────────────────────────────────
+
+(defun json--escape-char (ch)
+  (let ((code (char->integer (string->char ch))))
+    (cond
+      ((= code 34) "\\\"")
+      ((= code 92) "\\\\")
+      ((= code 8)  "\\b")
+      ((= code 12) "\\f")
+      ((= code 10) "\\n")
+      ((= code 13) "\\r")
+      ((= code 9)  "\\t")
+      ((< code 32) (json--u4-hex code))
+      (true ch))))
+
+(defun json--escape-loop (s idx len acc)
+  (if (>= idx len)
+    acc
+    (json--escape-loop s (+ idx 1) len
+      (str acc (json--escape-char (subs s idx (+ idx 1)))))))
+
+(defun json--quote-string (s)
+  (str "\"" (json--escape-loop s 0 (length s) "") "\""))
+
+;; ── 序列化（json-stringify）──────────────────────────────────────────
+
+(defun json--tagged (tag val-str)
+  (str "{" (json--quote-string tag) ":" (json--quote-string val-str) "}"))
+
+(defun json--stringify-seq-loop (items idx len acc)
+  (if (>= idx len)
+    (str "[" acc "]")
+    (let ((part (json--encode-array-item (nth items idx)))
+          (sep (if (= idx 0) "" ",")))
+      (json--stringify-seq-loop items (+ idx 1) len (str acc sep part)))))
+
+(defun json--list->vec (xs acc)
+  (if (empty? xs)
+    acc
+    (json--list->vec (rest xs) (conj acc (first xs)))))
+
+(defun json--encode-array-item (v)
+  (if (= (type v) :keyword)
+    (json--quote-string (name v))
+    (json-stringify v)))
+
+(defun json--encode-map-value (v)
+  (cond
+    ((= (type v) :keyword) (json--tagged "$keyword" (name v)))
+    ((= (type v) :symbol)  (json--tagged "$symbol" (name v)))
+    (true (json-stringify v))))
+
+(defun json--normalize-key (k)
+  (let ((t (type k)))
+    (cond
+      ((= t :string) k)
+      ((= t :keyword) (name k))
+      (true (error 'JsonEncodeError (str "unsupported JSON object key: " t))))))
+
+(defun json--collect-map-entries (m ks idx len pairs seen)
+  (if (>= idx len)
+    pairs
+    (let ((orig-k (nth ks idx)))
+      (let ((norm-k (json--normalize-key orig-k)))
+      (cond
+        ((str-starts-with? norm-k "$")
+         (error 'JsonEncodeError (str "reserved JSON object key prefix: " norm-k)))
+        ((not (nil? (get seen norm-k nil)))
+         (error 'JsonEncodeError (str "colliding normalized JSON object key: " norm-k)))
+        (true
+         (json--collect-map-entries m ks (+ idx 1) len
+           (conj pairs (vector norm-k (get m orig-k)))
+           (put seen norm-k true))))))))
+
+(defun json--stringify-map-loop (sorted-keys lookup idx len acc)
+  (if (>= idx len)
+    (str "{" acc "}")
+    (let ((k (nth sorted-keys idx))
+          (sep (if (= idx 0) "" ",")))
+      (let ((v (get lookup k)))
+      (json--stringify-map-loop sorted-keys lookup (+ idx 1) len
+        (str acc sep (json--quote-string k) ":" (json--encode-map-value v)))))))
+
+(defun json--build-lookup (pairs idx len acc)
+  (if (>= idx len)
+    acc
+    (let ((p (nth pairs idx)))
+      (json--build-lookup pairs (+ idx 1) len (put acc (nth p 0) (nth p 1))))))
+
+(defun json--extract-keys (pairs idx len acc)
+  (if (>= idx len)
+    acc
+    (json--extract-keys pairs (+ idx 1) len (conj acc (nth (nth pairs idx) 0)))))
+
+(defun json--stringify-map (m)
+  (let ((ks (keys m)))
+    (let ((kvec (if (= (type ks) :vector) ks (json--list->vec ks (vector)))))
+      (let ((pairs (json--collect-map-entries m kvec 0 (length kvec) (vector) (hash-map))))
+        (let ((sorted-keys (sort (json--extract-keys pairs 0 (length pairs) (vector))))
+              (lookup (json--build-lookup pairs 0 (length pairs) (hash-map))))
+          (let ((skvec (if (= (type sorted-keys) :vector)
+                         sorted-keys
+                         (json--list->vec sorted-keys (vector)))))
+            (json--stringify-map-loop skvec lookup 0 (length skvec) "")))))))
+
+(defun json--finite-float-str (x)
+  (let ((s (number->string x)))
+    (if (or (= s "NaN") (= s "nan") (= s "inf") (= s "-inf")
+            (= s "+inf") (= s "Infinity") (= s "-Infinity"))
+      (error 'JsonEncodeError "JSON requires finite numbers")
+      s)))
+
+(defun json-stringify (v)
+  "将 Zio 值确定性编码为 RFC 8259 JSON 字符串。"
+  (let ((t (type v)))
+    (cond
+      ((= t :nil)     "null")
+      ((= t :boolean) (if v "true" "false"))
+      ((= t :integer) (number->string v))
+      ((= t :float)   (json--finite-float-str v))
+      ((= t :rational) (json--tagged "$rational" (str v)))
+      ((= t :string)  (json--quote-string v))
+      ((= t :keyword) (json--quote-string (name v)))
+      ((= t :symbol)  (json--quote-string (name v)))
+      ((= t :vector)  (json--stringify-seq-loop v 0 (length v) ""))
+      ((= t :list)
+       (let ((vec (json--list->vec v (vector))))
+         (json--stringify-seq-loop vec 0 (length vec) "")))
+      ((= t :map)     (json--stringify-map v))
+      (true (error 'JsonEncodeError (str "unsupported JSON value type: " t))))))
+
+;; ── 解析（json-parse）：纯 Zio 递归下降解析器 ─────────────────────────
+;; 返回约定：内部解析函数返回 (vector value next-pos)。
+
+(defun json--ws? (ch)
+  (or (= ch " ") (= ch "\t") (= ch "\n") (= ch "\r")))
+
+(defun json--skip-ws (s pos len)
+  (if (>= pos len)
+    pos
+    (if (json--ws? (subs s pos (+ pos 1)))
+      (json--skip-ws s (+ pos 1) len)
+      pos)))
+
+(defun json--digit? (ch)
+  (let ((c (char->integer (string->char ch))))
+    (and (>= c 48) (<= c 57))))
+
+(defun json--parse-hex4 (s pos len)
+  (if (> (+ pos 4) len)
+    (error 'JsonParseError (str "truncated \\u escape at position " pos))
+    (let ((h3 (json--hex-val (subs s pos (+ pos 1))))
+          (h2 (json--hex-val (subs s (+ pos 1) (+ pos 2))))
+          (h1 (json--hex-val (subs s (+ pos 2) (+ pos 3))))
+          (h0 (json--hex-val (subs s (+ pos 3) (+ pos 4)))))
+      (if (or (nil? h3) (nil? h2) (nil? h1) (nil? h0))
+        (error 'JsonParseError (str "invalid \\u hex escape at position " pos))
+        (+ (* h3 4096) (* h2 256) (* h1 16) h0)))))
+
+(defun json--parse-string-loop (s pos len acc)
+  (if (>= pos len)
+    (error 'JsonParseError "unterminated JSON string")
+    (let ((ch (subs s pos (+ pos 1))))
+      (cond
+        ((= ch "\"") (vector acc (+ pos 1)))
+        ((= ch "\\")
+         (if (>= (+ pos 1) len)
+           (error 'JsonParseError "unterminated escape in JSON string")
+           (let ((esc (subs s (+ pos 1) (+ pos 2))))
+             (cond
+               ((= esc "\"") (json--parse-string-loop s (+ pos 2) len (str acc "\"")))
+               ((= esc "\\") (json--parse-string-loop s (+ pos 2) len (str acc "\\")))
+               ((= esc "/")  (json--parse-string-loop s (+ pos 2) len (str acc "/")))
+               ((= esc "b")  (json--parse-string-loop s (+ pos 2) len (str acc (char->string (integer->char 8)))))
+               ((= esc "f")  (json--parse-string-loop s (+ pos 2) len (str acc (char->string (integer->char 12)))))
+               ((= esc "n")  (json--parse-string-loop s (+ pos 2) len (str acc "\n")))
+               ((= esc "r")  (json--parse-string-loop s (+ pos 2) len (str acc "\r")))
+               ((= esc "t")  (json--parse-string-loop s (+ pos 2) len (str acc "\t")))
+               ((= esc "u")
+                (let ((u1 (json--parse-hex4 s (+ pos 2) len)))
+                  (if (and (>= u1 55296) (<= u1 56319))
+                    ;; 高代理项：必须紧跟低代理项 \uDC00..\uDFFF
+                    (if (and (<= (+ pos 12) len)
+                             (= (subs s (+ pos 6) (+ pos 8)) "\\u"))
+                      (let ((u2 (json--parse-hex4 s (+ pos 8) len)))
+                        (if (and (>= u2 56320) (<= u2 57343))
+                          (let ((cp (+ 65536 (* (- u1 55296) 1024) (- u2 56320))))
+                            (json--parse-string-loop s (+ pos 12) len
+                              (str acc (char->string (integer->char cp)))))
+                          (error 'JsonParseError "invalid low surrogate in JSON string")))
+                      (error 'JsonParseError "unpaired high surrogate in JSON string"))
+                    (if (and (>= u1 56320) (<= u1 57343))
+                      (error 'JsonParseError "unpaired low surrogate in JSON string")
+                      (json--parse-string-loop s (+ pos 6) len
+                        (str acc (char->string (integer->char u1))))))))
+               (true (error 'JsonParseError (str "invalid escape \\" esc " at position " pos)))))))
+        ((< (char->integer (string->char ch)) 32)
+         (error 'JsonParseError (str "unescaped control character in string at position " pos)))
+        (true (json--parse-string-loop s (+ pos 1) len (str acc ch)))))))
+
+(defun json--parse-string (s pos len)
+  (json--parse-string-loop s (+ pos 1) len ""))
+
+(defun json--scan-digits (s pos len)
+  (if (and (< pos len) (json--digit? (subs s pos (+ pos 1))))
+    (json--scan-digits s (+ pos 1) len)
+    pos))
+
+(defun json--parse-number (s start len)
+  (let ((p0 (if (and (< start len) (= (subs s start (+ start 1)) "-"))
+              (+ start 1)
+              start)))
+    (if (>= p0 len)
+      (error 'JsonParseError (str "invalid number at position " start))
+      (let ((first-d (subs s p0 (+ p0 1))))
+        (if (not (json--digit? first-d))
+          (error 'JsonParseError (str "invalid number at position " start))
+          (let ((p1 (if (= first-d "0")
+                      (do
+                        (if (and (< (+ p0 1) len) (json--digit? (subs s (+ p0 1) (+ p0 2))))
+                          (error 'JsonParseError (str "leading zero in JSON number at position " start))
+                          nil)
+                        (+ p0 1))
+                      (json--scan-digits s (+ p0 1) len))))
+            (let ((p2 (if (and (< p1 len) (= (subs s p1 (+ p1 1)) "."))
+                        (let ((after-dot (json--scan-digits s (+ p1 1) len)))
+                          (if (= after-dot (+ p1 1))
+                            (error 'JsonParseError (str "missing fractional digits at position " p1))
+                            after-dot))
+                        p1)))
+              (let ((p3 (if (and (< p2 len)
+                                 (or (= (subs s p2 (+ p2 1)) "e")
+                                     (= (subs s p2 (+ p2 1)) "E")))
+                          (let ((pe (if (and (< (+ p2 1) len)
+                                             (or (= (subs s (+ p2 1) (+ p2 2)) "+")
+                                                 (= (subs s (+ p2 1) (+ p2 2)) "-")))
+                                      (+ p2 2)
+                                      (+ p2 1))))
+                            (let ((after-exp (json--scan-digits s pe len)))
+                              (if (= after-exp pe)
+                                (error 'JsonParseError (str "missing exponent digits at position " p2))
+                                after-exp)))
+                          p2)))
+                (let ((raw (subs s start p3)))
+                  (let ((num (string->number raw)))
+                    (if (nil? num)
+                      (error 'JsonParseError (str "failed to parse number: " raw))
+                      (vector num p3))))))))))))
+
+(defun json--parse-array-loop (s pos len acc)
+  (let ((p (json--skip-ws s pos len)))
+    (if (>= p len)
+      (error 'JsonParseError "unterminated JSON array")
+      (if (= (subs s p (+ p 1)) "]")
+        (vector acc (+ p 1))
+        (let ((res (json--parse-value s p len)))
+          (let ((next-acc (conj acc (nth res 0)))
+                (p2 (json--skip-ws s (nth res 1) len)))
+            (if (>= p2 len)
+              (error 'JsonParseError "unterminated JSON array")
+              (let ((sep (subs s p2 (+ p2 1))))
+                (cond
+                  ((= sep "]") (vector next-acc (+ p2 1)))
+                  ((= sep ",")
+                   (let ((p3 (json--skip-ws s (+ p2 1) len)))
+                     (if (and (< p3 len) (= (subs s p3 (+ p3 1)) "]"))
+                       (error 'JsonParseError (str "trailing comma in array at position " p2))
+                       (json--parse-array-loop s p3 len next-acc))))
+                  (true (error 'JsonParseError (str "expected ',' or ']' at position " p2))))))))))))
+
+(defun json--digits-only? (s idx len)
+  (if (>= idx len)
+    (> len 0)
+    (if (json--digit? (subs s idx (+ idx 1)))
+      (json--digits-only? s (+ idx 1) len)
+      false)))
+
+(defun json--signed-int-text? (s)
+  (let ((len (length s)))
+    (cond
+      ((= len 0) false)
+      ((= (subs s 0 1) "-") (json--digits-only? s 1 len))
+      (true (json--digits-only? s 0 len)))))
+
+(defun json--parse-rational-display (text)
+  (let ((parts (str-split "/" text)))
+    (if (not (= (length parts) 2))
+      nil
+      (let ((num-s (nth parts 0))
+            (den-s (nth parts 1)))
+        (if (and (json--signed-int-text? num-s)
+                 (json--digits-only? den-s 0 (length den-s)))
+          (let ((num (string->number num-s))
+                (den (string->number den-s)))
+            (if (and (not (nil? num)) (not (nil? den)) (> den 0))
+              (let ((r (/ num den)))
+                (if (and (= (type r) :rational) (= (str r) text))
+                  r
+                  nil))
+              nil))
+          nil)))))
+
+(defun json--decode-tagged-map (m)
+  (if (= (count m) 1)
+    (let ((kw (get m "$keyword" nil))
+          (sym (get m "$symbol" nil))
+          (rat (get m "$rational" nil)))
+      (cond
+        ((and (not (nil? kw)) (= (type kw) :string)) (keyword kw))
+        ((and (not (nil? sym)) (= (type sym) :string)) (symbol sym))
+        ((and (not (nil? rat)) (= (type rat) :string))
+         (let ((parsed (json--parse-rational-display rat)))
+           (if (nil? parsed) m parsed)))
+        (true m)))
+    m))
+
+(defun json--parse-object-loop (s pos len acc)
+  (let ((p (json--skip-ws s pos len)))
+    (if (>= p len)
+      (error 'JsonParseError "unterminated JSON object")
+      (if (= (subs s p (+ p 1)) "}")
+        (vector (json--decode-tagged-map acc) (+ p 1))
+        (if (not (= (subs s p (+ p 1)) "\""))
+          (error 'JsonParseError (str "expected string key in object at position " p))
+          (let ((kres (json--parse-string s p len)))
+            (let ((k (nth kres 0))
+                  (p-colon (json--skip-ws s (nth kres 1) len)))
+              (if (or (>= p-colon len) (not (= (subs s p-colon (+ p-colon 1)) ":")))
+                (error 'JsonParseError (str "expected ':' after object key at position " p-colon))
+                (let ((vres (json--parse-value s (json--skip-ws s (+ p-colon 1) len) len)))
+                  (let ((next-acc (put acc k (nth vres 0)))
+                        (p2 (json--skip-ws s (nth vres 1) len)))
+                    (if (>= p2 len)
+                      (error 'JsonParseError "unterminated JSON object")
+                      (let ((sep (subs s p2 (+ p2 1))))
+                        (cond
+                          ((= sep "}") (vector (json--decode-tagged-map next-acc) (+ p2 1)))
+                          ((= sep ",")
+                           (let ((p3 (json--skip-ws s (+ p2 1) len)))
+                             (if (and (< p3 len) (= (subs s p3 (+ p3 1)) "}"))
+                               (error 'JsonParseError (str "trailing comma in object at position " p2))
+                               (json--parse-object-loop s p3 len next-acc))))
+                          (true (error 'JsonParseError (str "expected ',' or '}' at position " p2))))))))))))))))
+
+(defun json--parse-value (s pos len)
+  (let ((p (json--skip-ws s pos len)))
+    (if (>= p len)
+      (error 'JsonParseError "unexpected end of JSON input")
+      (let ((ch (subs s p (+ p 1))))
+        (cond
+          ((= ch "\"") (json--parse-string s p len))
+          ((= ch "[")  (json--parse-array-loop s (+ p 1) len (vector)))
+          ((= ch "{")  (json--parse-object-loop s (+ p 1) len (hash-map)))
+          ((= ch "t")
+           (if (and (<= (+ p 4) len) (= (subs s p (+ p 4)) "true"))
+             (vector true (+ p 4))
+             (error 'JsonParseError (str "invalid literal at position " p))))
+          ((= ch "f")
+           (if (and (<= (+ p 5) len) (= (subs s p (+ p 5)) "false"))
+             (vector false (+ p 5))
+             (error 'JsonParseError (str "invalid literal at position " p))))
+          ((= ch "n")
+           (if (and (<= (+ p 4) len) (= (subs s p (+ p 4)) "null"))
+             (vector nil (+ p 4))
+             (error 'JsonParseError (str "invalid literal at position " p))))
+          ((or (= ch "-") (json--digit? ch))
+           (json--parse-number s p len))
+          (true (error 'JsonParseError (str "unexpected character '" ch "' at position " p))))))))
+
+(defun json-parse (s)
+  "将 RFC 8259 JSON 字符串解析为 Zio 值（数组为 vector，对象为 map，自动还原 $keyword/$symbol/$rational 标签）。"
+  (if (not (= (type s) :string))
+    (error 'JsonParseError "json-parse requires a string")
+    (let ((len (length s)))
+      (let ((res (json--parse-value s 0 len)))
+        (let ((end-pos (json--skip-ws s (nth res 1) len)))
+          (if (< end-pos len)
+            (error 'JsonParseError (str "trailing characters after JSON value at position " end-pos))
+            (nth res 0)))))))

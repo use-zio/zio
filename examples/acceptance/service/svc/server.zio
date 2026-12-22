@@ -2,10 +2,10 @@
 ;;
 ;; (listen address) opens the listener; (port-of listener) is the
 ;; numeric port it bound; (respond conn status headers body) writes one
-;; response. The accept loop itself is zio.http's http-serve, driven
+;; response. The accept loop itself is std.http's http-serve, driven
 ;; from the entry.
 (module svc/server
-  (require [zio/http :refer [http-listen http-respond]])
+  (require [std/http :refer [http-listen http-respond]])
   (export [listen port-of respond]))
 
 ;; (listen address) — an HTTP listener on an ephemeral loopback port.

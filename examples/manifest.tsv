@@ -12,5 +12,5 @@ pipeline-demo.zio|runnable|=== Pipeline DSL ===
 toolchain/semantics.zio|runnable|[7/2 9223372036854775807]
 interop/js.zio|runnable|js interop done
 toolchain/query.zio|runnable|PASS query metadata
-multiprocess.zio|documentary|--app 多进程 map-reduce（zio.proc 流式进程，运行命令见文件头）
+multiprocess.zio|documentary|--app 多进程 map-reduce（std.proc 流式进程，运行命令见文件头）
 network.zio|documentary|--app HTTP 服务端+客户端（host/http-*，运行命令见文件头）

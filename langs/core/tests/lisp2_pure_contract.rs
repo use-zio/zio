@@ -36,7 +36,7 @@ fn lexical_values_do_not_shadow_function_heads() {
 
 #[test]
 fn higher_order_arguments_require_function_values() {
-    assert_both("(map #'inc [1 2])", "List([Integer(2), Integer(3)], None)");
+    assert_both("(map #'inc [1 2])", "Vector([Integer(2), Integer(3)])");
     for (face, result) in [
         ("bootstrap", bootstrap_eval("(map + [1 2])")),
         ("vm", vm_eval("(map + [1 2])")),
@@ -69,7 +69,7 @@ fn thread_call_step_invokes_a_function_value() {
 #[test]
 fn duplicate_core_implementations_are_removed() {
     assert_both(
-        "[(filter #'odd? [1 2 3]) (str-join \",\" \"a\" \"b\") ]",
+        "[(filter #'odd? [1 2 3]) (str-join \",\" [\"a\" \"b\"]) ]",
         "Vector([Vector([Integer(1), Integer(3)]), String(\"a,b\")])",
     );
 }

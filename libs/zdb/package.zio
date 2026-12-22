@@ -1,0 +1,13 @@
+;; zdb — Zio database toolkit: Datalog fact store, Entity model, and protocol-based ORM with dialect adapters.
+(package github.com/use-zio/zio/libs/zdb
+  (version "0.1.0")
+  (edition 1)
+  (kind :lib)
+  (license "MIT")
+  (summary "Datalog query engine, ZOS entity model, and multi-adapter ORM (SQLite, PostgreSQL)")
+  (runtime ">=0.1 <1.0")
+  (module zdb.datalog (source "src/datalog.zio"))
+  (module zdb.entity (source "src/entity.zio"))
+  (module zdb.orm (source "src/orm.zio"))
+  (module zdb.adapters.sqlite (source "src/adapters/sqlite.zio"))
+  (module zdb.adapters.postgres (source "src/adapters/postgres.zio")))

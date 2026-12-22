@@ -113,11 +113,11 @@ true
 (println (->> [1 2 3 4 5]
      (filter #'even?)
      (map #'square)))
-;; => (4 16)
+;; => [4 16]
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-(4 16)
+[4 16]
 #+END_EXAMPLE
 
 文件、网络与进程见[[file:capabilities.org][能力与授权]]；调用 Python/JS/Rust 库见[[file:ecosystem.org][生态与互操作]]。

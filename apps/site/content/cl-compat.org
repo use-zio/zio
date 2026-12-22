@@ -1,11 +1,11 @@
 #+TITLE: Common Lisp 形状兼容层
-#+DESCRIPTION: Common Lisp 形状写 Zio：defun、defvar、labels、fn、多值与 &optional/&key 是核心语法；zio/shape/cl 提供 dolist、prog1、prog2 与 ignore-errors。
+#+DESCRIPTION: Common Lisp 形状写 Zio：defun、defvar、labels、fn、多值与 &optional/&key 是核心语法；std/shape/cl 提供 dolist、prog1、prog2 与 ignore-errors。
 #+ORDER: 9
 #+MODULE: manual
 
 * 定位与加载
 
-标准模块 =zio/shape/cl= 提供四个 CL 方言宏。声明式模块在头部写 =(shape cl)=，普通脚本可显式导入。运行依赖这些宏的示例时，将 =libs/= 加入 CLI 的授权模块根，例如传入 =--lib-dir libs=。
+标准模块 =std/shape/cl= 提供四个 CL 方言宏。声明式模块在头部写 =(shape cl)=，普通脚本可显式导入。运行依赖这些宏的示例时，将 =libs/= 加入 CLI 的授权模块根，例如传入 =--lib-dir libs=。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -83,7 +83,7 @@ labels 与 flet 是核心特殊形式（ADR-002 L1 增补注，2026-11-18）：f
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-(require [zio/shape/cl :refer :all])
+(require [std/shape/cl :refer :all])
 (def seen [])
 (dolist [x [1 2 3]]
   (set! seen (conj seen (* x x))))
@@ -100,7 +100,7 @@ seen
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-(require [zio/shape/cl :refer :all])
+(require [std/shape/cl :refer :all])
 [(prog1 (+ 1 2) :after) (prog2 :before (+ 1 2) :after)]
 #+END_SRC
 #+RESULTS:
@@ -114,7 +114,7 @@ seen
 
 #+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
-(require [zio/shape/cl :refer :all])
+(require [std/shape/cl :refer :all])
 [(ignore-errors (error "boom")) (ignore-errors (+ 1 2))]
 #+END_SRC
 #+RESULTS:

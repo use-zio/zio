@@ -834,12 +834,11 @@ fn missing_native_binding_and_version_mismatch_are_named_errors() {
             && error.to_string().contains("only-in-one"),
         "{error}"
     );
-    // ADR-045 决定 5: compatibility is major.minor — 0.0.0 shares the
-    // current 0.0 minor and is ACCEPTED, so a real mismatch must differ
-    // there. Runtime is refused BEFORE bindings, hence the binding-free image.
+    // Compatibility is major.minor — pick a synthetic future major.minor
+    // so the mismatch check stays valid across workspace version bumps.
     let plain = save::save_image(&ctx1, &[Value::Nil], &ImageLimits::default()).expect("save");
     let mut stale = plain;
-    stale.header.runtime = "0.1.0".into();
+    stale.header.runtime = "99.99.0".into();
     let error = restore::restore_image(&ctx2, &stale, &ImageLimits::default()).unwrap_err();
     assert!(
         error.to_string().contains("runtime compatibility mismatch"),

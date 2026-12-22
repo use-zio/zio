@@ -1,7 +1,7 @@
 ---
 id: TASK-25
 title: 第三阶段：理顺 libs 与 toolchain 分层边界并系统推进各个库演进
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T13:25:00Z'
 labels:

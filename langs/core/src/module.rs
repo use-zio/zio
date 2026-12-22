@@ -965,42 +965,60 @@ impl PackageGraph {
         // Only the requiring scope's declared edges authorize a pack —
         // a pack's own deps for its modules, the project manifest's
         // roots for project code. Flat granted roots never decide this.
-        let mut candidates: Vec<&PackageNode> = Vec::new();
+        // Each candidate carries the matched local alias (if matched by
+        // alias rather than canonical package id) so `<alias>/<mod>` can
+        // resolve cleanly to `<pack.root>/src/<mod>.zio`.
+        let mut candidates: Vec<(&PackageNode, Option<String>)> = Vec::new();
+        let matches_prefix = |target: &str| {
+            !target.is_empty() && (base == target || base.starts_with(&format!("{target}/")))
+        };
         if let Some(PackageOwner::Pack(key)) = &owner {
             let pack = &self.packs[key];
             // The requiring pack's own modules need no edge.
-            if base == pack.package || base.starts_with(&format!("{}/", pack.package)) {
-                candidates.push(pack);
+            if matches_prefix(&pack.package) {
+                candidates.push((pack, None));
+            } else if let Some(short) = pack.package.rsplit('/').next()
+                && matches_prefix(short)
+            {
+                candidates.push((pack, Some(short.to_string())));
             }
-            for child_key in pack.deps.values() {
+            for (alias, child_key) in &pack.deps {
                 if let Some(child) = self.packs.get(child_key)
-                    && (base == child.package || base.starts_with(&format!("{}/", child.package)))
-                    && !candidates.iter().any(|existing| existing.key == child.key)
+                    && !candidates
+                        .iter()
+                        .any(|(existing, _)| existing.key == child.key)
                 {
-                    candidates.push(child);
+                    if matches_prefix(&child.package) {
+                        candidates.push((child, None));
+                    } else if matches_prefix(alias) {
+                        candidates.push((child, Some(alias.clone())));
+                    }
                 }
             }
         } else {
-            for key in self.roots.values() {
+            for (alias, key) in &self.roots {
                 if let Some(pack) = self.packs.get(key)
-                    && (base == pack.package || base.starts_with(&format!("{}/", pack.package)))
-                    && !candidates.iter().any(|existing| existing.key == pack.key)
+                    && !candidates
+                        .iter()
+                        .any(|(existing, _)| existing.key == pack.key)
                 {
-                    candidates.push(pack);
+                    if matches_prefix(&pack.package) {
+                        candidates.push((pack, None));
+                    } else if matches_prefix(alias) {
+                        candidates.push((pack, Some(alias.clone())));
+                    }
                 }
             }
         }
         if let Some(major) = major {
-            candidates.retain(|pack| pack.major == major);
+            candidates.retain(|(pack, _)| pack.major == major);
         }
         match candidates.len() {
             0 => {
                 let locked: Vec<&PackageNode> = self
                     .packs
                     .values()
-                    .filter(|pack| {
-                        base == pack.package || base.starts_with(&format!("{}/", pack.package))
-                    })
+                    .filter(|pack| matches_prefix(&pack.package))
                     .collect();
                 if let Some(first) = locked.first() {
                     if let Some(major) = major {
@@ -1022,9 +1040,36 @@ impl PackageGraph {
                 Ok(Resolution::Plain(segments))
             }
             1 => {
-                let pack = candidates[0];
-                let stem = pack.root.join(&base);
-                let (file, module_path) = Self::contained_file(&pack.root, &stem, io, path)?;
+                let (pack, matched_alias) = &candidates[0];
+                let direct_stem = pack.root.join(&base);
+                let direct_file = {
+                    let mut s = direct_stem.as_os_str().to_os_string();
+                    s.push(".zio");
+                    PathBuf::from(s)
+                };
+                let (file, module_path) = if io.file_exists(&direct_file.to_string_lossy())? {
+                    Self::contained_file(&pack.root, &direct_stem, io, path)?
+                } else if let Some(alias) = matched_alias {
+                    let src_stem = if let Some(rest) = base.strip_prefix(&format!("{alias}/")) {
+                        pack.root.join("src").join(rest)
+                    } else {
+                        let by_alias = pack.root.join("src").join(alias);
+                        let by_alias_file = {
+                            let mut s = by_alias.as_os_str().to_os_string();
+                            s.push(".zio");
+                            PathBuf::from(s)
+                        };
+                        if io.file_exists(&by_alias_file.to_string_lossy())? {
+                            by_alias
+                        } else {
+                            pack.root.join("src").join("mod")
+                        }
+                    };
+                    let (file, _) = Self::contained_file(&pack.root, &src_stem, io, path)?;
+                    (file, base.clone())
+                } else {
+                    Self::contained_file(&pack.root, &direct_stem, io, path)?
+                };
                 Ok(Resolution::Graph(
                     PackageOwner::Pack(pack.key.clone()).resolved(self, file, module_path),
                 ))
@@ -1032,13 +1077,13 @@ impl PackageGraph {
             _ => {
                 let majors: Vec<String> = candidates
                     .iter()
-                    .map(|pack| pack.major.to_string())
+                    .map(|(pack, _)| pack.major.to_string())
                     .collect();
                 Err(EvalError::custom(format!(
                     "require {path}: package {} is locked at majors {}; write the major explicitly, e.g. {base}@{}",
-                    candidates[0].package,
+                    candidates[0].0.package,
                     majors.join(", "),
-                    candidates[0].major
+                    candidates[0].0.major
                 )))
             }
         }
@@ -1217,8 +1262,8 @@ impl ModuleHeader {
             return Ok(());
         };
         let shape_path = match shape.as_str() {
-            "cl" => "zio/shape/cl",
-            "scheme" => "zio/shape/scheme",
+            "cl" => "std/shape/cl",
+            "scheme" => "std/shape/scheme",
             _ => {
                 return Err(EvalError::custom(format!(
                     "module header (shape {shape}) is not enabled; only cl and scheme are supported"
@@ -1969,7 +2014,7 @@ fn form_head(form: &Sexp) -> Option<&str> {
 fn refuse_nested_declaration(form: &Sexp, macro_body: bool) -> Result<(), EvalError> {
     let Sexp::List(items, _) = form else {
         return match form {
-            Sexp::Vector(items, _) => {
+            Sexp::Vector(items, _) | Sexp::Set(items, _) => {
                 for inner in items {
                     refuse_nested_declaration(inner, macro_body)?;
                 }

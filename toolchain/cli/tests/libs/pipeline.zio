@@ -1,0 +1,43 @@
+;; libs/std/src/pipeline.zio contract — pipeline DSL expands to plain Zio.
+(require [std/pipeline :refer [pipeline]])
+
+(defun check (label actual expected)
+  (if (= actual expected)
+    (println "PASS" label)
+    (println "FAIL" label "got:" actual "want:" expected)))
+
+(def nums [1 2 3 4 5 6])
+
+(def doubled (pipeline nums
+  (filter (fn (x) (> x 2)))
+  (map (fn (x) (* x 10)))))
+(check "filter-map" doubled [30 40 50 60])
+
+(def n (pipeline nums (filter (fn (x) (> x 2))) (aggregate count)))
+(check "aggregate-count" n 4)
+
+;; Extended v0.1.0 stable stages: keep, remove, take, drop, distinct, emit
+(def refined (pipeline [1 2 2 3 4 5 5 6]
+  (distinct)
+  (remove #'even?)
+  (keep (fn (x) (if (> x 1) (* x 10) nil)))
+  (drop 1)
+  (take 1)))
+(check "extended-stages" refined [50])
+
+(def emitted (pipeline [1 2 3]
+  (map #'inc)
+  (emit (fn (xs) (reduce #'+ 0 xs)))))
+(check "emit-stage" emitted 9)
+
+;; the expansion is plain, readable Zio — pinned so it stays stable
+(def expansion (macroexpand-1 (quote (pipeline nums (filter (fn (x) (> x 2))) (map (fn (x) (* x 10)))))))
+(check "expansion-shape" expansion
+       (quote (map (fn (x) (* x 10)) (filter (fn (x) (> x 2)) nums))))
+
+;; unknown stage and unsupported aggregate embed error calls
+(def bad (macroexpand-1 (quote (pipeline nums (frobnicate 1)))))
+(check "unknown-stage-detected" (str-contains? (str bad) "unknown pipeline stage") true)
+
+(def bad-agg (macroexpand-1 (quote (pipeline nums (aggregate median)))))
+(check "unsupported-aggregate-detected" (str-contains? (str bad-agg) "unsupported aggregate") true)

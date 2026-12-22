@@ -1,0 +1,40 @@
+;; Zio Registry test suite: index parsing, search, HTML pages, and API routes.
+(require [std/test :refer [deftest expect expect-true]])
+(require [registry/index :refer [parse-index index-packages find-package search-packages dep-snippet]])
+(require [registry/main :refer [handle-request]])
+
+(def sample-index
+  "{:schema 1
+    :packages
+    [{:source \"github.com/use-zio/zio/libs/rill\"
+      :alias \"rill\" :version \"0.5.0\" :license \"MIT\"
+      :summary \"CLI argument parser\" :tags [\"cli\" \"official\"] :modules [\"rill/cli\"]}
+     {:source \"github.com/use-zio/zio/libs/zdb\"
+      :alias \"zdb\" :version \"0.1.0\" :license \"MIT\"
+      :summary \"Datalog and ORM\" :tags [\"database\" \"orm\"] :modules [\"zdb/datalog\" \"zdb/orm\"]}]}")
+
+(deftest registry-index-and-search
+  (let ((idx (parse-index sample-index)))
+    (expect (count (index-packages idx)) 2)
+    (expect (get (find-package idx "github.com/use-zio/zio/libs/zdb") :alias) "zdb")
+    (expect (count (search-packages idx "orm")) 1)
+    (expect (dep-snippet (find-package idx "github.com/use-zio/zio/libs/rill"))
+            "(dep rill \"github.com/use-zio/zio/libs/rill\" \"v0.5.0\")")))
+
+(deftest registry-http-routes
+  (let ((home (handle-request sample-index {:method "GET" :path "/"})))
+    (expect (get home :status) 200)
+    (expect-true (str-contains? (get home :body) "github.com/use-zio/zio/libs/zdb")))
+  (let ((detail (handle-request sample-index {:method "GET" :path "/pkg/github.com/use-zio/zio/libs/zdb"})))
+    (expect (get detail :status) 200)
+    (expect-true (str-contains? (get detail :body) "(dep zdb")))
+  (let ((api (handle-request sample-index {:method "GET" :path "/api/index.zio"})))
+    (expect (get api :status) 200)
+    (expect (get (get api :headers) "content-type") "application/zio; charset=utf-8"))
+  (let ((search (handle-request sample-index {:method "GET" :path "/api/search?q=cli"})))
+    (expect (get search :status) 200)
+    (expect-true (str-contains? (get search :body) "github.com/use-zio/zio/libs/rill")))
+  (let ((post (handle-request sample-index {:method "POST" :path "/api/index.zio"})))
+    (expect (get post :status) 405))
+  (let ((missing (handle-request sample-index {:method "GET" :path "/pkg/github.com/none/missing"})))
+    (expect (get missing :status) 404)))

@@ -1210,9 +1210,11 @@ pub(super) fn run_loop_inner(
                     | Instruction::HeadNotCallable
                     | Instruction::Closure(_)
                     | Instruction::VectorN(_)
+                    | Instruction::SetN(_)
                     | Instruction::MapN(_)
                     | Instruction::QuasiConj(_)
-                    | Instruction::QuasiList => {
+                    | Instruction::QuasiList
+                    | Instruction::QuasiSet => {
                         break 'fast exec_stack_ops(&mut state, instr, engine);
                     }
                     Instruction::CallCC(_) => {

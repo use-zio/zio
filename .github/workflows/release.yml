@@ -366,13 +366,18 @@ jobs:
               output = subprocess.check_output([cli, script], cwd=temp, timeout=30)
               assert output.strip() == b'42', output
 
-          # The archive is the language distribution: the standard
-          # resources travel with it and no tool binary does.
+          # The archive is the language distribution: runtime + built-in std
+          # travel with it; independent packages (rill/numa/interop/zdb) and
+          # tool binaries do NOT.
           for required in ['share/zio/std/core.zio', 'share/zio/grammar/grammar.js',
-                           'share/zio/registry/packs.zio', 'share/zio/examples',
-                           'share/zio/libs', 'share/zio/wasi/zio-wasi-template.wasm',
+                           'share/zio/examples', 'share/zio/libs/std',
+                           'share/zio/wasi/zio-wasi-template.wasm',
                            'manifest.json']:
               assert (archive / required).exists(), required
+          for excluded in ['share/zio/libs/rill', 'share/zio/libs/numa',
+                           'share/zio/libs/interop', 'share/zio/libs/zdb',
+                           'share/zio/registry']:
+              assert not (archive / excluded).exists(), f'unexpectedly bundled: {excluded}'
           cli_bin = archive / 'bin' / f'zio{suffix}'
           assert cli_bin.is_file(), cli_bin
           bin_names = sorted(p.name for p in (archive / 'bin').iterdir() if p.is_file())
@@ -670,32 +675,6 @@ jobs:
             nfpm package --config "$ZIO_NFPM_CONFIG" --packager deb --target dist/
             nfpm package --config "$ZIO_NFPM_CONFIG" --packager rpm --target dist/
           done
-
-      - name: Build official package packs from native release artifacts
-        if: needs.plan.outputs.component == 'core'
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          stage="$(mktemp -d)"
-          trap 'rm -rf "$stage"' EXIT
-          # The packs wrap the language libraries. The zio/mcp archive is
-          # published by the independent mcp-v* release, so the language
-          # release neither carries nor repackages it.
-          archive="zio-$VERSION-x86_64-unknown-linux-gnu"
-          tar -xzf "dist/$archive.tar.gz" -C "$stage" "$archive/bin/zio"
-          bash tools/build-registry-packs.sh --cli "$stage/$archive/bin/zio" -o "$stage" \
-            --smoke-install
-          cp "$stage"/registry/pack-*.tar.gz dist/
-          node -e '
-            const fs = require("node:fs");
-            const index = fs.readFileSync(process.argv[1], "utf8");
-            const header = "{:schema 1\n";
-            if (!index.startsWith(header)) throw new Error("unexpected pack index header");
-            const source = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/{archive}`;
-            fs.writeFileSync("dist/packs.zio", header + ` :source ${JSON.stringify(source)}\n` + index.slice(header.length));
-          ' "$stage/registry/packs.zio"
 
       - name: Stage WASM notice and render channel metadata
         if: needs.plan.outputs.component == 'core'

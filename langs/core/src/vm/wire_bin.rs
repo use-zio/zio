@@ -519,6 +519,13 @@ fn encode_constant(out: &mut Vec<u8>, c: &WireConstant, interner: &mut StringInt
                 write_usize(out, i);
             }
         }
+        WireConstant::Set { value } => {
+            out.push(0x14);
+            write_usize(out, value.len());
+            for &i in value {
+                write_usize(out, i);
+            }
+        }
     }
 }
 
@@ -594,6 +601,15 @@ fn decode_constant(
                 value.push(cur.read_usize()?);
             }
             Ok(WireConstant::Dotted { value })
+        }
+        0x14 => {
+            let len = cur.read_usize()?;
+            cur.checked_count(len, limits.max_constants, 1, "set constant")?;
+            let mut value = Vec::with_capacity(len);
+            for _ in 0..len {
+                value.push(cur.read_usize()?);
+            }
+            Ok(WireConstant::Set { value })
         }
         tag => Err(EvalError::custom(format!(
             "ZBW1: unknown constant tag 0x{tag:02x}"
@@ -958,6 +974,11 @@ fn encode_instruction(out: &mut Vec<u8>, instr: &WireInstruction, interner: &mut
             out.push(91);
             write_usize(out, *a);
         }
+        I::SetN(a) => {
+            out.push(92);
+            write_usize(out, *a);
+        }
+        I::QuasiSet => out.push(93),
     }
 }
 
@@ -1168,6 +1189,8 @@ fn decode_instruction(
         }
         90 => I::MethodDoc(cur.read_usize()?),
         91 => I::ModuleDoc(cur.read_usize()?),
+        92 => I::SetN(cur.read_usize()?),
+        93 => I::QuasiSet,
         _ => return Err(EvalError::custom(format!("ZBW1: unknown opcode {op}"))),
     })
 }

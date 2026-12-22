@@ -236,19 +236,19 @@ fn nested_expansions_never_share_an_operational_name() {
 // ── 4. span attribution ────────────────────────────────────────────
 
 #[test]
-fn defsyntax_expansion_errors_point_at_the_definition() {
-    // Expansion-time failure (a genuinely non-matching shape: the only
-    // clause wants a two-element list, the call passes a number): the
-    // definition site. The defsyntax form sits on line 1; the call on
-    // line 2.
+fn defsyntax_expansion_errors_point_at_the_call_site() {
+    // R-MACR-08/09: expansion-time failure primary span points at the
+    // CALL site (line 2, col 1) while retaining definition context (line 1, col 12).
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let error = run_err(
             face,
             "(defsyntax list-pair () ((_ (a b)) (list a b)))\n(list-pair 5)",
         );
         assert!(
-            error.contains("no matching defsyntax clause") && error.contains("at line 1, col 12"),
-            "{}: expansion error names the definition: {error}",
+            error.contains("no matching defsyntax clause")
+                && error.contains("at line 2, col 1")
+                && error.contains("defined at line 1, col 12"),
+            "{}: expansion error points at call site with def context: {error}",
             face.name()
         );
     }
@@ -267,13 +267,10 @@ fn defsyntax_arity_failures_raise_the_typed_binding_errors() {
             "{}: fixed-arity shortfall is WrongArgCount: {error}",
             face.name()
         );
-        // The layer's span rule: an expansion-time failure of a hygienic
-        // macro (arity or clause shape) attributes to the macro
-        // DEFINITION — the failure is the template's, not the caller's.
-        // `defmacro` keeps its frozen call-site attribution.
+        // R-MACR-08/09: primary span points at the call site (line 2, col 1).
         assert!(
-            error.contains("at line 1, col 12"),
-            "{}: hygienic arity failure names the definition: {error}",
+            error.contains("at line 2, col 1"),
+            "{}: hygienic arity failure points at call site: {error}",
             face.name()
         );
         let error = run_err(
@@ -437,6 +434,96 @@ fn stdlib_macros_keep_working_through_the_hygiene_layer() {
                 vector(&[0, 1, 2]),
             ])),
             "{}: migrated stdlib macros still work",
+            face.name()
+        );
+    }
+}
+
+#[test]
+fn self_referential_macro_hits_expansion_limit_consistently() {
+    // Immediate self-referential macro must deterministically hit the
+    // expansion limit on BOTH evaluation and macroexpand paths.
+    for face in [Face::Ast, Face::Vm] {
+        let eval_err = run_err(face, "(defmacro self-ref () '(self-ref))\n(self-ref)");
+        assert!(
+            eval_err.contains("macro expansion limit exceeded"),
+            "{}: eval path must hit expansion limit: {eval_err}",
+            face.name()
+        );
+        let expand_err = run_err(
+            face,
+            "(defmacro self-ref () '(self-ref))\n(macroexpand '(self-ref))",
+        );
+        assert!(
+            expand_err.contains("macro expansion limit exceeded"),
+            "{}: macroexpand path must hit expansion limit: {expand_err}",
+            face.name()
+        );
+    }
+}
+
+#[test]
+fn recursive_defsyntax_scales_linearly_without_quadratic_blowup() {
+    // 250-step recursive defsyntax wrapping caller subtrees must complete
+    // cleanly without O(n^2) re-walking of caller subtrees.
+    let mut expr = String::from("0");
+    for _ in 0..250 {
+        expr = format!("(inc-wrap {expr})");
+    }
+    let src = format!(
+        "(defsyntax inc-wrap () ((_ x) (+ 1 x)))\n\
+         (defsyntax chain ()\n\
+           ((_ a) a)\n\
+           ((_ a b rest ...) (chain (+ a b) rest ...)))\n\
+         (chain 0 {})",
+        "1 ".repeat(250)
+    );
+    let value = run(Face::Vm, &src);
+    assert_eq!(value, Value::Integer(250));
+}
+
+#[test]
+fn first_class_set_literal_and_ordered_map_literal_semantics() {
+    for face in [Face::Ast, Face::Vm] {
+        // 1. #(1 2) is first-class Sexp::Set: read-string returns Value::Set,
+        //    local flet shadowing `set` does not hijack #(1 2 3), and
+        //    quasiquoted `#(1 ,x ,@xs)` builds a real set.
+        let value = run(
+            face,
+            "(let ((x 2) (xs [3 4]))\n\
+               [(set? (read-string \"#(1 2)\"))\n\
+                (flet ((set (&rest _) :hijacked)) (set? #(1 2 3)))\n\
+                (count (flet ((set (&rest _) :hijacked)) #(1 2 3)))\n\
+                (count `#(1 ,x ,@xs))])",
+        );
+        assert_eq!(
+            value,
+            Value::Vector(Arc::new(im::vector![
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Integer(3),
+                Value::Integer(4),
+            ])),
+            "{}: first-class set literal contract",
+            face.name()
+        );
+        // 2. Ordered Sexp::Map: duplicate key expressions BOTH evaluate
+        //    left-to-right and are NOT deduplicated at read time!
+        let map_val = run(
+            face,
+            "(let ((n (make-cell 0)))\n\
+               (defun next-id () (let ((v (+ (cell-get n) 1))) (cell-set! n v) v))\n\
+               (def m {(next-id) :a (next-id) :b})\n\
+               [(cell-get n) (get m 1) (get m 2)])",
+        );
+        assert_eq!(
+            map_val,
+            Value::Vector(Arc::new(im::vector![
+                Value::Integer(2),
+                Value::Keyword("a".into()),
+                Value::Keyword("b".into()),
+            ])),
+            "{}: map literal preserves source order and evaluates duplicate key expressions",
             face.name()
         );
     }

@@ -1499,6 +1499,7 @@ impl From<Sexp> for Value {
                 Value::dotted(l.into_iter().map(Value::from).collect(), tail)
             }
             Sexp::Vector(v, _) => Value::Vector(Arc::new(v.into_iter().map(Value::from).collect())),
+            Sexp::Set(s, _) => Value::set(s.into_iter().map(Value::from)),
             Sexp::Map(m, _) => Value::Map(Arc::new(
                 m.into_iter()
                     .map(|(k, v)| (Value::from(k), Value::from(v)))

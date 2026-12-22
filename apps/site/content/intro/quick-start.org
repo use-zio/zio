@@ -43,14 +43,14 @@ REPL 与页面代码块共享语义：表达式求值返回值，=println= 系�
 #+BEGIN_SRC zio
 (def languages ["zio" "lisp" "common-lisp"])
 (println (map (fn (lang) (count lang)) languages))
-;; => (3 4 11)
+;; => [3 4 11]
 
 (println (reduce #'+ 0 [1 2 3 4]))
 ;; => 10
 #+END_SRC
 #+RESULTS:
 #+BEGIN_EXAMPLE
-(3 4 11)
+[3 4 11]
 10
 #+END_EXAMPLE
 

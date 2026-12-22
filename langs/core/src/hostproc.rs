@@ -268,16 +268,16 @@ fn mint_process(
     process: u64,
     pid: u32,
 ) -> Result<Value, EvalError> {
-    let Some(module) = engine.find_module(&["zio".into(), "proc".into()]) else {
+    let Some(module) = engine.find_module(&["std".into(), "proc".into()]) else {
         backend.close_process(process);
         return Err(EvalError::custom(
-            "backend-failed: the zio.proc module is no longer loaded",
+            "backend-failed: the std.proc module is no longer loaded",
         ));
     };
     let Some(class) = module.env.get_owned("Process") else {
         backend.close_process(process);
         return Err(EvalError::custom(
-            "backend-failed: the zio.proc module does not define Process",
+            "backend-failed: the std.proc module does not define Process",
         ));
     };
     let result = crate::builtins::zos_access::make_instance_fn(

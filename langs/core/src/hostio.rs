@@ -634,18 +634,18 @@ pub(crate) fn make_host_stream(
     slot: &str,
     metadata: Value,
 ) -> Result<Value, EvalError> {
-    let Some(module) = engine.find_module(&["zio".into(), "io".into()]) else {
+    let Some(module) = engine.find_module(&["std".into(), "io".into()]) else {
         let _ = stream.close();
         return Err(typed_open_error(
             "backend-failed",
-            "the zio.io module is no longer loaded",
+            "the std.io module is no longer loaded",
         ));
     };
     let Some(stream_class) = module.env.get_owned(class_name) else {
         let _ = stream.close();
         return Err(typed_open_error(
             "backend-failed",
-            &format!("the zio.io module does not define {class_name}"),
+            &format!("the std.io module does not define {class_name}"),
         ));
     };
     let handle = match engine.ensure_host_stream_class() {
@@ -1038,7 +1038,7 @@ fn register_bridge(env: &Gc<Env>) {
 /// and the bridge binds it to the opened stream in the context's
 /// registry.
 pub const ROOT_IO_HANDLER_CLASS: &str = r#"(defclass zio--host-stream nil ())"#;
-pub const ROOT_IO_HANDLER_REQUIRE: &str = r#"(require [zio/io
+pub const ROOT_IO_HANDLER_REQUIRE: &str = r#"(require [std/io
          :refer [FSOpen FSStat FSExists FSListDir FSMkdir FSRemove FSRename
                  StreamRead StreamWrite StreamFlush StreamSeek StreamClose
                  FileStream]])"#;
@@ -1145,7 +1145,7 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
     // refusal, an export conflict — and surfaces as `Err`. The load
     // registers in the ModuleTable, so the require unit below reuses
     // the resolution instead of a second disk/authority walk.
-    let zio_io: Vec<String> = vec!["zio".into(), "io".into()];
+    let zio_io: Vec<String> = vec!["std".into(), "io".into()];
     let loaded = ctx.modules.borrow().is_loaded(&zio_io);
     if !loaded {
         // Bundles can provide the module directly, without a filesystem root.
@@ -1160,7 +1160,7 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
         match loader.as_ref() {
             None => return Ok(None),
             Some(load) => {
-                load(&zio_io, "zio/io", &env)?;
+                load(&zio_io, "std/io", &env)?;
             }
         }
     }
@@ -1173,15 +1173,15 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
     if has_tcp {
         run_unit(
             "zio-root-io-tcp-require",
-            "(require [zio/io :refer [TCPConnect TCPListen TCPAccept TLSUpgrade]])",
+            "(require [std/io :refer [TCPConnect TCPListen TCPAccept TLSUpgrade]])",
         )?;
     }
-    // The process lane lives in `zio.proc`, a separate library that
-    // requires `zio.io`. Load it only when it resolves for this run's
+    // The process lane lives in `std/proc`, a separate library that
+    // requires `std/io`. Load it only when it resolves for this run's
     // roots; a host that ships no process library keeps the typed
     // unhandled-effect refusal instead of a clause calling a native the
     // root handler cannot reach anyway.
-    let zio_proc: Vec<String> = vec!["zio".into(), "proc".into()];
+    let zio_proc: Vec<String> = vec!["std".into(), "proc".into()];
     let proc_loaded = ctx.modules.borrow().is_loaded(&zio_proc);
     let proc_resolvable = match ctx.root_resolver.borrow().as_ref() {
         None => proc_loaded,
@@ -1192,11 +1192,11 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
         match loader.as_ref() {
             None => {
                 return Err(EvalError::custom(
-                    "backend-failed: zio.proc resolves but no module loader is installed",
+                    "backend-failed: std.proc resolves but no module loader is installed",
                 ));
             }
             Some(load) => {
-                load(&zio_proc, "zio/proc", &env)?;
+                load(&zio_proc, "std/proc", &env)?;
             }
         }
     }
@@ -1209,7 +1209,7 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
     if has_proc {
         run_unit(
             "zio-root-io-proc-require",
-            "(require [zio/proc :refer [ProcSpawn ProcRead ProcWrite ProcCloseInput ProcWait ProcKill]])",
+            "(require [std/proc :refer [ProcSpawn ProcRead ProcWrite ProcCloseInput ProcWait ProcKill]])",
         )?;
     }
     // The private zero-slot handle class is the SAME value the parked
@@ -1279,7 +1279,7 @@ pub fn ensure_root_io_handler(ctx: &EvalContext, op: &Value) -> Result<Option<Va
     // lazy path would assemble for anyway — an unrelated unmatched op
     // (unknown keyword, foreign effect) keeps its own typed refusal
     // and never sees the IO error.
-    let module = match ctx.modules.borrow().find(&["zio".into(), "io".into()]) {
+    let module = match ctx.modules.borrow().find(&["std".into(), "io".into()]) {
         Some(module) => module.clone(),
         None => return Ok(None),
     };

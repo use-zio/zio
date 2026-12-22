@@ -56,6 +56,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
                 None,
             ),
             Sexp::Vector(v, _) => Sexp::Vector(v.into_iter().map(go).collect(), None),
+            Sexp::Set(s, _) => Sexp::Set(s.into_iter().map(go).collect(), None),
             Sexp::Map(m, _) => {
                 Sexp::Map(m.into_iter().map(|(k, v)| (go(k), go(v))).collect(), None)
             }
@@ -343,7 +344,7 @@ fn read_from_tokens_inner(
                     Some(tok) if tok.text == "(" => {
                         // ADR-097 决定 7: `#(a b c)` is the one Set
                         // reading — the `(set a b c)` constructor call.
-                        let (mut items, last_end) = read_dispatch_items(
+                        let (items, last_end) = read_dispatch_items(
                             tokens,
                             tok.end(),
                             ")",
@@ -354,8 +355,7 @@ fn read_from_tokens_inner(
                             depth,
                             package_refs,
                         )?;
-                        items.push_front(Sexp::Symbol("set".into(), None));
-                        let sexp = Sexp::List(items, Some(span_of(start, last_end)));
+                        let sexp = Sexp::Set(items, Some(span_of(start, last_end)));
                         if let Some(parent) = stack.last_mut() {
                             push_form(parent, sexp)?;
                         } else {
@@ -662,13 +662,13 @@ fn read_from_tokens_inner(
                         if items.len() % 2 != 0 {
                             return Err(ReaderError::OddMapElements.at(span_of(open_start, end)));
                         }
-                        let mut map = im::HashMap::new();
+                        let mut pairs = Vector::new();
                         let mut iter = items.into_iter();
                         while let Some(key) = iter.next() {
                             let val = iter.next().unwrap();
-                            map.insert(key, val);
+                            pairs.push_back((key, val));
                         }
-                        Sexp::Map(map, span)
+                        Sexp::Map(pairs, span)
                     }
                     _ => unreachable!(),
                 };
@@ -811,8 +811,10 @@ fn build_raw_block(
     // offsets the lexer's one scan recorded; the token carries no
     // copy of them.
     let lexeme = &input[base..base + rel(parts.len)];
-    let tag = &lexeme[1..rel(parts.tag_end)];
-    let tag_span = span_of(BytePos(base + 1), BytePos(base + rel(parts.tag_end)));
+    let tag_start = rel(parts.tag_start);
+    let tag_end = rel(parts.tag_end);
+    let tag = &lexeme[tag_start..tag_end];
+    let tag_span = span_of(BytePos(base + tag_start), BytePos(base + tag_end));
     let params_inner = parts.params;
     let body_start = rel(parts.body.0);
     let body_end = rel(parts.body.1);
@@ -875,29 +877,30 @@ fn build_raw_block(
     ))
 }
 
-/// ADR-087 D6: the byte length of the tag of a quoted foreign module
-/// specifier token (`#js"…"`, `#py"…"`, `#c"…"`, returned length
-/// covering `#` plus tag — the offset of the opening quote), or `None`.
-/// The lexer claims the whole lexeme, so a token of this shape can only
-/// come from its scan: `"` never joins an ordinary atom.
+/// ADR-006/ADR-020: the byte offset of the opening quote in a quoted
+/// foreign module specifier token (`#!<tag>"…"`), or `None`.
 fn foreign_module_tag(token: &str) -> Option<usize> {
-    let rest = token.strip_prefix('#')?;
-    for tag in ["js", "py", "c"] {
-        if let Some(after) = rest.strip_prefix(tag) {
-            if after.starts_with('"') {
-                return Some(1 + tag.len());
-            }
-        }
+    let rest = token.strip_prefix("#!")?;
+    let bytes = rest.as_bytes();
+    if !bytes.first().is_some_and(|b| b.is_ascii_alphabetic()) {
+        return None;
     }
-    None
+    let mut i = 1;
+    while matches!(
+        bytes.get(i),
+        Some(b) if b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'
+    ) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'"') {
+        Some(2 + i)
+    } else {
+        None
+    }
 }
 
-/// ADR-087 D6: decode a foreign module specifier token into the
-/// standard syntax node `(%foreign-module <tag> <name>)`. The tag is a
-/// keyword carrying its span, the name an ordinary unescaped string
-/// carrying the full `"…"` literal's span (quotes included, like every
-/// string atom), and the list node the whole lexeme's span — the same
-/// conventions `build_raw_block` established.
+/// ADR-006/ADR-020: decode a foreign module specifier token into the
+/// standard syntax node `(%foreign-module <tag> <name>)`.
 fn build_foreign_module(
     token: &str,
     tag_end: usize,
@@ -906,13 +909,13 @@ fn build_foreign_module(
     span_of: &dyn Fn(BytePos, BytePos) -> Span,
 ) -> Result<Sexp, ReaderError> {
     let name = unescape_string_literal(&token[tag_end..])?;
-    let tag = &token[1..tag_end];
+    let tag = &token[2..tag_end];
     Ok(Sexp::List(
         vector![
             Sexp::Symbol("%foreign-module".into(), Some(span_of(start, start))),
             Sexp::Keyword(
                 tag.into(),
-                Some(span_of(BytePos(start.0 + 1), BytePos(start.0 + tag_end))),
+                Some(span_of(BytePos(start.0 + 2), BytePos(start.0 + tag_end))),
             ),
             Sexp::String(name, Some(span_of(BytePos(start.0 + tag_end), end))),
         ],
@@ -1012,10 +1015,12 @@ fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
     Ok(if token.starts_with('"') {
         Sexp::String(unescape_string_literal(token)?, span)
     } else if let Some(name) = token.strip_prefix(':') {
-        // R-NOTA-09: a keyword must carry a non-empty name — the bare `:`
-        // is a typed refusal, never an empty-name keyword (the bare `::`
-        // stays with the eval layer's "empty member" refusal).
-        if name.is_empty() {
+        // R-NOTA-09: a keyword must carry a non-empty name — bare `:`,
+        // bare `::`, `::/`, and empty-member `::alias/` are typed refusals.
+        if name.is_empty()
+            || name == ":"
+            || name.starts_with(':') && (name[1..].is_empty() || name.ends_with('/'))
+        {
             return Err(ReaderError::EmptyKeyword(token.to_string()));
         }
         Sexp::Keyword(name.to_string(), span)
@@ -1435,15 +1440,13 @@ mod tests {
             matches!(error.root_cause(), ReaderError::MalformedNumber(t) if t == "1e400"),
             "{error:?}"
         );
-        let error = parse_for_test(":").expect_err("bare colon must refuse");
-        assert!(
-            matches!(error.root_cause(), ReaderError::EmptyKeyword(_)),
-            "{error:?}"
-        );
-        assert_eq!(
-            parse_for_test("::json/"),
-            Ok(Sexp::Keyword(":json/".into(), None))
-        );
+        for bad in [":", "::", "::/", "::json/"] {
+            let error = parse_for_test(bad).expect_err("empty keyword must refuse");
+            assert!(
+                matches!(error.root_cause(), ReaderError::EmptyKeyword(_)),
+                "{bad}: {error:?}"
+            );
+        }
     }
 
     #[test]
@@ -1463,14 +1466,13 @@ mod tests {
 
     #[test]
     fn test_read_map() {
-        use im::hashmap;
         assert_eq!(
             parse_for_test("{:a 1 :b 2}"),
             Ok(Sexp::Map(
-                hashmap! {
-                    Sexp::Keyword("a".into(), None) => Sexp::Integer(1, None),
-                    Sexp::Keyword("b".into(), None) => Sexp::Integer(2, None),
-                },
+                vector![
+                    (Sexp::Keyword("a".into(), None), Sexp::Integer(1, None)),
+                    (Sexp::Keyword("b".into(), None), Sexp::Integer(2, None)),
+                ],
                 None
             ))
         );
@@ -1571,14 +1573,12 @@ mod tests {
 
     #[test]
     fn test_set_literal_is_the_hash_paren_reading() {
-        // ADR-097 决定 7: `#(…)` is the one Set reading; the reader
-        // expands it to the `(set …)` constructor call, the form the set
-        // value type is built from.
+        // `#(…)` reads directly as a first-class Sexp::Set node, independent
+        // of the `set` function binding.
         assert_eq!(
             parse_for_test("#(a b c)"),
-            Ok(Sexp::List(
+            Ok(Sexp::Set(
                 vector![
-                    Sexp::Symbol("set".into(), None),
                     Sexp::Symbol("a".into(), None),
                     Sexp::Symbol("b".into(), None),
                     Sexp::Symbol("c".into(), None),

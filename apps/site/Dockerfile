@@ -18,6 +18,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY langs langs
+COPY toolchain toolchain
 COPY contribs contribs
 COPY libs libs
 COPY examples examples
@@ -35,6 +36,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY langs langs
+COPY toolchain toolchain
 COPY contribs contribs
 COPY libs libs
 COPY examples examples
@@ -112,9 +114,9 @@ COPY --from=runtime-build /src/target/release/zio /usr/local/bin/zio
 # exist inside this stage — point it at the copied runtime instead.
 ENV ZIO_CLI=/usr/local/bin/zio
 WORKDIR /pack
-COPY apps/server ./apps/server
+COPY apps/site/server ./apps/site/server
 # The script resolves its repo root from its own location (<root>/apps/site/scripts/),
-# so keep that layout: root=/pack, apps/server beside it.
+# so keep that layout: root=/pack, apps/site/server beside it.
 COPY apps/site/scripts/build-site-zioge.sh /pack/apps/site/scripts/build-site-zioge.sh
 COPY --from=assets-build /build/apps/site/dist-zio /pack/dist-zio
 RUN chmod +x /pack/apps/site/scripts/build-site-zioge.sh && /pack/apps/site/scripts/build-site-zioge.sh \

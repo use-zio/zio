@@ -220,7 +220,7 @@ fn fn_calls_from_head_position() {
 fn fn_is_a_function_value_through_every_door() {
     faces_value("(call #'(fn (x) (* x 2)) 21)", "42");
     faces_value("(call (function (fn (x) (+ x 1))) 5)", "6");
-    faces_value("(map (fn (x) (* x x)) [1 2 3])", "(1 4 9)");
+    faces_value("(map (fn (x) (* x x)) [1 2 3])", "[1 4 9]");
 }
 
 #[test]

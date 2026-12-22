@@ -296,6 +296,7 @@ pub enum NodeKind {
     Keyword,
     List,
     Vector,
+    Set,
     Map,
     Char,
     /// An improper list `(a b . c)` (ADR-053): the children are the spine
@@ -328,6 +329,7 @@ impl NodeKind {
             NodeKind::Keyword => "keyword",
             NodeKind::List => "list",
             NodeKind::Vector => "vector",
+            NodeKind::Set => "set",
             NodeKind::Map => "map",
             NodeKind::Char => "char",
             NodeKind::Dotted => "dotted",
@@ -348,6 +350,7 @@ impl NodeKind {
             "keyword" => NodeKind::Keyword,
             "list" => NodeKind::List,
             "vector" => NodeKind::Vector,
+            "set" => NodeKind::Set,
             "map" => NodeKind::Map,
             "char" => NodeKind::Char,
             "dotted" => NodeKind::Dotted,
@@ -459,25 +462,23 @@ impl SyntaxNode {
                     .chain(std::iter::once(SyntaxNode::from_sexp(t)))
                     .collect(),
             ),
-            Sexp::List(l, _) | Sexp::Vector(l, _) => (
-                if matches!(sexp, Sexp::List(_, _)) {
-                    NodeKind::List
-                } else {
-                    NodeKind::Vector
+            Sexp::List(l, _) | Sexp::Vector(l, _) | Sexp::Set(l, _) => (
+                match sexp {
+                    Sexp::List(_, _) => NodeKind::List,
+                    Sexp::Vector(_, _) => NodeKind::Vector,
+                    Sexp::Set(_, _) => NodeKind::Set,
+                    _ => unreachable!(),
                 },
                 None,
                 l.iter().map(SyntaxNode::from_sexp).collect(),
             ),
             Sexp::Map(m, _) => {
-                // A map is an unordered collection; keep it as a list of
-                // key/value pairs so the bridge round-trips deterministically.
-                let mut pairs: Vec<(Sexp, Sexp)> =
-                    m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                pairs.sort_by_key(|(k, _)| k.to_string());
-                let mut children = Vec::with_capacity(pairs.len() * 2);
-                for (k, v) in pairs {
-                    children.push(SyntaxNode::from_sexp(&k));
-                    children.push(SyntaxNode::from_sexp(&v));
+                // Preserve exact source order of key/value pairs so duplicate
+                // dynamic key expressions are never lost or reordered.
+                let mut children = Vec::with_capacity(m.len() * 2);
+                for (k, v) in m.iter() {
+                    children.push(SyntaxNode::from_sexp(k));
+                    children.push(SyntaxNode::from_sexp(v));
                 }
                 (NodeKind::Map, None, children)
             }
@@ -537,20 +538,22 @@ impl SyntaxNode {
                     .collect::<Result<_, _>>()?,
                 span,
             ),
+            NodeKind::Set => Sexp::Set(
+                self.children
+                    .iter()
+                    .map(SyntaxNode::to_sexp)
+                    .collect::<Result<_, _>>()?,
+                span,
+            ),
             NodeKind::Map => {
-                let mut map = HashMap::new();
+                let mut pairs = im::Vector::new();
                 let mut children = self.children.iter();
                 while let Some(key) = children.next() {
                     let key = key.to_sexp()?;
                     let value = children.next().expect("validated even map").to_sexp()?;
-                    if map.insert(key, value).is_some() {
-                        return Err(crate::error::EvalError::invalid_form(
-                            "duplicate syntax map key",
-                        )
-                        .with_opt_span(span));
-                    }
+                    pairs.push_back((key, value));
                 }
-                Sexp::Map(map, span)
+                Sexp::Map(pairs, span)
             }
             // ADR-053: the last child is the improper tail; the spine is
             // whatever came before it (validated non-empty).
@@ -687,11 +690,6 @@ impl SyntaxNode {
             doc,
         };
         node.validate_node().ok()?;
-        // Only maps need reconstruction to reject duplicate decoded keys.
-        // Rebuilding every subtree here would make list decoding quadratic.
-        if node.kind == NodeKind::Map {
-            node.to_sexp().ok()?;
-        }
         Some(node)
     }
 
@@ -718,6 +716,7 @@ impl SyntaxNode {
             self.kind,
             NodeKind::List
                 | NodeKind::Vector
+                | NodeKind::Set
                 | NodeKind::Map
                 | NodeKind::Dotted
                 | NodeKind::Complex
@@ -823,6 +822,10 @@ pub(crate) fn strip_dsrefs_to_spelling(sexp: Sexp) -> Sexp {
             span,
         ),
         Sexp::Vector(items, span) => Sexp::Vector(
+            items.into_iter().map(strip_dsrefs_to_spelling).collect(),
+            span,
+        ),
+        Sexp::Set(items, span) => Sexp::Set(
             items.into_iter().map(strip_dsrefs_to_spelling).collect(),
             span,
         ),

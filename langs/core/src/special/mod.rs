@@ -431,7 +431,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
             }
         }
         match form {
-            Sexp::List(items, _) | Sexp::Vector(items, _) => {
+            Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
                 for child in items {
                     reserve_quasi(child, depth, env);
                 }
@@ -488,7 +488,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                     }
                 }
             }
-            Sexp::List(items, _) | Sexp::Vector(items, _) => {
+            Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
                 for child in items {
                     reserve(child, env);
                 }

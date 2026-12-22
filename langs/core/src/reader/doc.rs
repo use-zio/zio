@@ -343,6 +343,11 @@ fn enclosing_span(sexp: &crate::sexp::Sexp, offset: usize, best: &mut Option<Spa
             }
             enclosing_span(tail, offset, best);
         }
+        Sexp::Set(items, _) => {
+            for item in items.iter() {
+                enclosing_span(item, offset, best);
+            }
+        }
         Sexp::Map(entries, _) => {
             for (key, value) in entries.iter() {
                 enclosing_span(key, offset, best);

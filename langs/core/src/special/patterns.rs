@@ -195,11 +195,21 @@ fn destructure_vector(
     let mut iter = items.iter();
     while let Some(item) = iter.next() {
         match item {
-            Sexp::Symbol(s, _) if s == "&" => {
+            Sexp::Symbol(s, _) if s == "&rest" => {
+                if rest.is_some() {
+                    return Err(EvalError::invalid_form(
+                        "vector destructuring accepts only one &rest marker",
+                    ));
+                }
                 let next = iter.next().ok_or_else(|| {
-                    EvalError::invalid_form("vector destructuring & requires a rest pattern")
+                    EvalError::invalid_form("vector destructuring &rest requires a rest pattern")
                 })?;
                 rest = Some(next);
+            }
+            Sexp::Symbol(s, _) if s == "&" => {
+                return Err(EvalError::invalid_form(
+                    "the bare & rest marker is retired in vector destructuring: write &rest name",
+                ));
             }
             Sexp::Keyword(k, _) if k == "as" => {
                 let next = iter.next().ok_or_else(|| {
@@ -217,7 +227,7 @@ fn destructure_vector(
             }
             Sexp::Keyword(k, _) => {
                 return Err(EvalError::invalid_form(format!(
-                    "vector destructuring only supports & rest and :as, got :{k}"
+                    "vector destructuring only supports &rest and :as, got :{k}"
                 )));
             }
             other if rest.is_some() => {
@@ -243,21 +253,20 @@ fn destructure_vector(
 }
 
 fn destructure_map(
-    map: &im::HashMap<Sexp, Sexp>,
+    entries: &Vector<(Sexp, Sexp)>,
     temp: &str,
     pairs: &mut Pairs,
 ) -> Result<(), EvalError> {
-    // Deterministic emission order: :keys first (in the order its vector
-    // lists the names), then :as. Iterate the map's keys sorted by their
-    // keyword text so the pair order cannot drift with hash order.
-    let mut keys: Vec<&Sexp> = map.keys().collect();
-    keys.sort_by(|a, b| format!("{a}").cmp(&format!("{b}")));
+    // Preserve map destructuring semantics while accepting ordered pairs:
+    // iterate sorted by key text for deterministic emission (:keys then :as).
+    let mut indexed: Vec<(&Sexp, &Sexp)> = entries.iter().map(|(k, v)| (k, v)).collect();
+    indexed.sort_by(|(a, _), (b, _)| format!("{a}").cmp(&format!("{b}")));
     let mut as_name: Option<&Sexp> = None;
     let mut key_names: Vec<&Sexp> = Vec::new();
-    for key in keys {
+    for (key, val) in indexed {
         match key {
-            Sexp::Keyword(k, _) if k == "keys" => match map.get(key) {
-                Some(Sexp::Vector(names, _)) => {
+            Sexp::Keyword(k, _) if k == "keys" => match val {
+                Sexp::Vector(names, _) => {
                     for name in names.iter() {
                         match name {
                             Sexp::Symbol(..) => key_names.push(name),
@@ -270,19 +279,14 @@ fn destructure_map(
                         }
                     }
                 }
-                Some(other) => {
+                other => {
                     return Err(EvalError::invalid_form(format!(
                         "map destructuring :keys must be a vector, got {}",
                         other.kind()
                     )));
                 }
-                None => {
-                    return Err(EvalError::invalid_form(
-                        "map destructuring :keys requires a vector",
-                    ));
-                }
             },
-            Sexp::Keyword(k, _) if k == "as" => as_name = map.get(key),
+            Sexp::Keyword(k, _) if k == "as" => as_name = Some(val),
             Sexp::Keyword(k, _) if k == "strs" || k == "syms" || k == "or" => {
                 return Err(EvalError::invalid_form(format!(
                     "map destructuring supports :keys and :as; :{k} is not supported yet"
@@ -389,17 +393,30 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
     let mut optionals: Vec<(String, Option<Sexp>)> = Vec::new();
     let mut rest: Option<String> = None;
     let mut keys: Vec<(String, Option<Sexp>)> = Vec::new();
+    let mut optional_marker = false;
     let mut rest_marker = false;
+    let mut key_marker = false;
     for item in items.iter() {
         match item {
             Sexp::Symbol(s, _) if s == "&optional" => {
                 if branch {
                     return Err(branch_marker_rejected(s));
                 }
+                if key_marker {
+                    return Err(EvalError::invalid_form(
+                        "&optional and &key cannot be combined in the same parameter list",
+                    ));
+                }
+                if optional_marker || rest_marker {
+                    return Err(EvalError::invalid_form(
+                        "&optional is repeated or out of order",
+                    ));
+                }
+                optional_marker = true;
                 section = Section::Optional;
             }
             Sexp::Symbol(s, _) if s == "&rest" => {
-                if rest_marker {
+                if rest_marker || key_marker {
                     return Err(at_most_one_rest());
                 }
                 rest_marker = true;
@@ -409,6 +426,15 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
                 if branch {
                     return Err(branch_marker_rejected(s));
                 }
+                if optional_marker {
+                    return Err(EvalError::invalid_form(
+                        "&optional and &key cannot be combined in the same parameter list",
+                    ));
+                }
+                if key_marker {
+                    return Err(EvalError::invalid_form("&key may appear only once"));
+                }
+                key_marker = true;
                 section = Section::Key;
             }
             Sexp::Symbol(s, _) if s == "&" => {
@@ -942,7 +968,7 @@ mod tests {
     #[test]
     fn test_let_rest_and_as() {
         assert_eq!(
-            run("(let (([a & c :as all] [1 2 3 4])) (get c 0))").unwrap(),
+            run("(let (([a &rest c :as all] [1 2 3 4])) (get c 0))").unwrap(),
             Value::Integer(2)
         );
     }

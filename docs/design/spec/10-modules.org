@@ -1,12 +1,12 @@
 #+TITLE: Zio 语言规范 · 10 模块
-#+DESCRIPTION: 唯一文件头 module、require/export/reexport、导入冲突、限定名、循环依赖、模块路径解析、load 与模块的分工、defpackage 与脚本授权面。
+#+DESCRIPTION: 唯一文件头 module、require/export/reexport、导入冲突、限定名、循环依赖、模块路径解析、load 与模块的分工与脚本授权面。
 #+ORDER: 20
 
 * 本章范围
 
 本章规定模块系统：唯一文件头模块（=module=）、导出与再导出（=export=／=reexport=）、
 导入（=require= 的路径 spec 与 =:as=／=:refer=／=:rename=／=:exclude=）、限定名、
-循环依赖、文件模块的路径解析与根序、=load= 与模块的分工、=defpackage= 与包的关系，
+循环依赖、文件模块的路径解析与根序、=load= 与模块的分工，
 以及脚本授权面。包清单与包身份的内容在 [[../packages.org]] 与
 [[../adrs.org][ADR-015]]，本章不重复。
 
@@ -169,31 +169,22 @@ git 历史，不在本章恢复别名或双解析器。
   在引擎根环境求值，无导出面、无隔离、副作用直入全局，每次调用重新
   求值；=load= 不建立模块身份，被 load 过的文件不因此成为可导入模块。
   =module=/=require= 是*隔离*：子环境 + 导出面 + 缓存。跨文件复用用模块；
-  一次性脚本拼装用 load。=export=／=require= 只属于模块头，写在被 load 的
-  脚本里是头部声明位置错误（R-MOD-01），脚本无导出面。
+  一次性脚本拼装用 load。无头脚本（含被 =load= 的脚本）可在顶层书写
+  =(require …)= 导入模块，但不得书写 =(export …)= 或 =(reexport …)=（脚本无导出面，见 R-MOD-01）。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/io.rs:301-345（do_load）；langs/core/src/bootstrap.rs:179-235（loader）
 - 合同测试：待补合同
 - 验证用例：待补用例（load 相对路径按 source_dir）
 - 相关决定：无（现行合同）
 
-* defpackage 与包
+* 符号包与分发包边界
 
-*** R-MOD-10 defpackage
+*** R-MOD-10 符号包与已废止的 =defpackage=
 
-- 级别：应当
-- 正文：=(defpackage :name (:use :p1) (:export x))= 声明包并 intern
-  符号。=:use= 的目标包必须已注册，否则类型化错误（=defpackage :{name}
-  uses :{use}, but no package with that name is registered=）。同名重
-  声明铸*新*包身份并携带旧 interned 集：旧对象存活但不再注册（ADR-024
-  细则 2）。包与模块是两套设施：包管符号身份（intern），模块管代码
-  装载；包清单内容见 [[../packages.org]]。defpackage 系列的目标是退役，
-  迁移另行决定，不在当前 Edition 内移除。
+- 级别：已废止（=defpackage= 形式已按 [[../adrs.org::#adr-002][ADR-002]] 清退）
+- 正文：模块代码组织统一使用唯一文件头 =(module <path> ...)=（R-MOD-01），包管理与依赖边界统一由 =package.zio=（[[../packages.org]]、[[../adrs.org::#adr-015][ADR-015]]）声明。历史 CL 风格 =(defpackage ...)= 已退出语言表面，不再保留为语言形式。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/special/zos_forms.rs:396 起（do_defpackage）
-- 合同测试：待补合同
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-024]]、[[../adrs.org][ADR-015]]
+- 相关决定：[[../adrs.org::#adr-002][ADR-002]]；[[../adrs.org::#adr-015][ADR-015]]
 
 * 授权面
 
@@ -225,9 +216,7 @@ git 历史，不在本章恢复别名或双解析器。
 *** R-MOD-13 全 / 路径、声明式模块头、双槽导入与遮蔽
 
 - 级别：必须（[[../adrs.org][ADR-002]] 决定 4、5；[[../adrs.org::#adr-013][ADR-013]]）
-- 正文：*全 / 路径统一*：包（=zio/rill=）、模块（=zio/rill/cli=，与
-  文件路径 =zio/rill/cli.zio= 零映射）、成员（=zio/rill/cli/run= 或
-  别名 =cli/run=）统一用 =/=，淘汰点分模块名 =:a.b=。表达式位置按
+- 正文：*全 / 路径与干净短名导入*：内置标准库统一挂在唯一保留根 =std/*=（=std/io=、=std/json=、=std/http= 等，随运行时交付并支持局部导入与 tree-shaking）；外部包在 =package.zio= 中以完整域名源地址映射为本地短名（如 =rill= → =github.com/use-zio/zio/libs/rill=），源码内一律以干净短名导入（如 =(require [rill/cli :as cli])=）并以 =/= 切分模块与成员（=cli/run=），彻底淘汰点分模块名 =:a.b= 与构建期重写模块头。表达式位置按
   *最后一个 =/=* 切出成员名（单 =/= 为除法，=m//= 为模块 =m= 的 =/=）；
   限定名遵守 Lisp-2 且只解析本文件已 =require= 的别名或完整模块路径
   （禁止绕过 =require= 查全局 =ModuleTable=）。同包自引用支持相对路径
@@ -238,14 +227,13 @@ git 历史，不在本章恢复别名或双解析器。
   =:off=、=safety= 默认 =:boundary=，由 [[../adrs.org::#adr-012][ADR-012]] 登记）。
   *导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式声明，支持
   =:exclude=／=:rename=；导出名连同函数槽/值槽/宏一并导出，导入各自落回
-  对应槽；=defsyntax= 自由标识符按定义模块卫生解析；新增 =::kw= 与
-  =::alias/kw= 命名空间关键字（=::ready= 读作 canonical =/= 路径，
-  quoted 容器内同样展开，顶层脚本裸 =::foo= 类型化拒绝）。
+  对应槽；=defsyntax= 自由标识符按定义模块卫生解析；=::kw= 与
+  =::alias/kw= 命名空间关键字仅在模块语法展开阶段解析为规范 =/= 路径，
+  裸 =::= 与空成员 =::alias/= 在读取期拒绝，顶层脚本裸 =::foo= 类型化拒绝。
   *遮蔽优先级*：词法绑定 > 模块顶层定义（遮蔽 prelude 允许、未列 =shadow=
   给警告；与显式导入冲突报错）> 显式 =:refer= > Shape 导出 > prelude。
   *身份与边界*：同名模块重注册仅在开发模式（REPL／=--watch=）允许，
-  正式运行报错；模块唯一身份为 =(包名, 主版本, sha256, 模块路径)=；
-  =defpackage= 系列目标为退役，另行决定。
+  正式运行报错；模块唯一身份由锁定节点（=source=, =subdir=, =commit=, =tree-sha256=）与包内模块路径共同确定。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/module.rs（路径与身份、头子句解析）；langs/core/src/special/module_forms.rs；langs/core/src/special/bindings.rs（双槽导入）；langs/core/src/hygiene.rs（defsyntax 定义位）；langs/core/src/reader/reader.rs（命名空间关键字）
 - 合同测试：langs/core/tests/module_v1_contract.rs；langs/cli/tests/module_identity_contract.rs；langs/core/tests/syntax_object_hygiene_contract.rs；langs/cli/tests/module_surface_contract.rs

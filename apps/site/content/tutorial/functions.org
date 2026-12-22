@@ -36,7 +36,7 @@
 #+RESULTS:
 #+BEGIN_EXAMPLE
 81
-(1 4 9 16)
+[1 4 9 16]
 [1 3 5]
 15
 #+END_EXAMPLE
@@ -83,11 +83,11 @@
 
 * 解构
 
-=let= 与 fn 参数都支持向量模式与 map 模式（可嵌套）：向量 =[a b & rest :as all]=（=rest= 是 list、不足报错、多余丢弃）；map ={:keys [x y] :as m}=（缺键绑 nil）。
+=let= 与 fn 参数都支持向量模式与 map 模式（可嵌套）：向量 =[a b &rest rest :as all]=（=rest= 是 list、不足报错、多余丢弃）；map ={:keys [x y] :as m}=（缺键绑 nil）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-(let (([a b & rest :as all] [1 2 3 4]))
+(let (([a b &rest rest :as all] [1 2 3 4]))
   [a b rest all])
 #+END_SRC
 #+RESULTS:

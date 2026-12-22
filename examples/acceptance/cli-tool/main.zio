@@ -21,7 +21,7 @@
 ;; `(get config :root)`) and the share (read).
 (require [self/acc/count :refer [count-file count-stream]])
 (require [self/acc/echo :refer [echo-through]])
-(require [zio/io :refer [MemoryStream close write-all write-bytes FSRename]])
+(require [std/io :refer [MemoryStream close write-all write-bytes FSRename]])
 (require [zio/accept/util :refer [report]])
 
 ;; Both entry paths count the same UTF-8 bytes and observe the closed

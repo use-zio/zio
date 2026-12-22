@@ -1,0 +1,58 @@
+;; ── zdb/adapters/postgres — PostgreSQL dialect adapter for zdb/orm ─
+;;
+;; Uses `$1`, `$2`, ... positional parameter placeholders and delegates
+;; execution to a host-supplied executor callback `{:query fn :exec fn :close fn}`.
+
+(module zdb/adapters/postgres
+  (require [zdb/orm :refer [DBDriver connect]])
+  (export [PostgresDriver postgres-driver postgres-connect postgres-log]))
+
+(defclass PostgresDriver ()
+  ((dsn :initarg :dsn :initform "")
+   (executor :initarg :executor :initform nil)
+   (log :initarg :log :initform nil)))
+
+(defun pg--record (driver entry)
+  (let ((cell (slot-value driver :log)))
+    (when (not (nil? cell))
+      (cell-set! cell (vector-conj (cell-get cell) entry)))))
+
+(extend-protocol DBDriver PostgresDriver
+  (driver-dialect [this] :postgres)
+  (driver-placeholder [this index] (str "$" index))
+  (driver-query [this sql params]
+    (pg--record this {:op :query :sql sql :params params})
+    (let ((ex (slot-value this :executor)))
+      (if (and (map? ex) (fn? (get ex :query nil)))
+        (call (get ex :query) sql params)
+        [])))
+  (driver-exec [this sql params]
+    (pg--record this {:op :exec :sql sql :params params})
+    (let ((ex (slot-value this :executor)))
+      (if (and (map? ex) (fn? (get ex :exec nil)))
+        (call (get ex :exec) sql params)
+        {:rows-affected 0})))
+  (driver-begin [this]
+    (pg--record this {:op :begin :sql "BEGIN" :params []})
+    :ok)
+  (driver-commit [this]
+    (pg--record this {:op :commit :sql "COMMIT" :params []})
+    :ok)
+  (driver-rollback [this]
+    (pg--record this {:op :rollback :sql "ROLLBACK" :params []})
+    :ok)
+  (driver-close [this]
+    (pg--record this {:op :close})
+    (let ((ex (slot-value this :executor)))
+      (when (and (map? ex) (fn? (get ex :close nil)))
+        (call (get ex :close))))
+    :closed))
+
+(defun postgres-driver (&key (dsn "") (executor nil))
+  (make-instance PostgresDriver :dsn dsn :executor executor :log (make-cell [])))
+
+(defun postgres-connect (&key (dsn "") (executor nil))
+  (connect (postgres-driver :dsn dsn :executor executor)))
+
+(defun postgres-log (conn)
+  (cell-get (slot-value (slot-value conn :driver) :log)))

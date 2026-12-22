@@ -22,17 +22,15 @@
 - 会话：单例同线程（ADR-014）；eval 只收表达式，跨 eval 状态用 =setattr= 表达式落位；=py/close= 幂等。
 - 复用包的边界：装在授权解释器里的任何包（标准库或三方）都可 =py/call=；包自己的副作用属于该解释器进程的授权范围。
 
-** js/ — 两个家族（如实分立）
+** js/ — 统一互操作面与目标专属底层分离
 
-同一前缀、两个家族，语义*不*互为子集，由各自合同测试钉死：
+Browser WASM（=globalThis= 直通）与 Native 嵌入式 QuickJS（显式引擎句柄）的底层机制不同，两族原语分别归入对应目标前缀，避免在同一 =js/= 命名空间下发生签名冲突；面向应用层的统一写法一律通过外语模块说明符 =#!js"..."=、原始块 =#!<js ...>...<!js>#= 与 =.= / =.!= 链式互操作机制宏暴露，由构建目标按运行环境自动绑定具体宿主提供者。
 
-| | wasm 浏览器族 | native 引擎族（QuickJS） |
-|---+---+---|
-| 绑定 | globalThis 直通，无句柄 | 引擎句柄（js/new 建） |
-| 面 | js/eval、js/prop、js/set、js/call、js/console-log、js/dom-set-text、点分 =js/<global.path>= 符号 | js/new、js/eval(engine,src)、js/call、js/call-this、js/get、js/set、js/on、js/eval-property |
-| 值 | 原语直映射、复合经 JSON 深转、JS 对象为 opaque =#<js-object>= | i64 与 BigInt 保持精确。正规列表与向量入参转为数组，字符串键或关键字键的 Map 入参转为对象。JS 对象和数组返回为 =#js<engine>:<slot>= 句柄。 |
-
-统一两族是 ZIO-030/031 的设计工作（同一 =js/eval= 在两族签名冲突，不能在此战役里强行翻面）；两族各自的真实边界由合同测试与 feature-matrix 声明。
+| 维度 | Browser WASM 宿主 | Native QuickJS 宿主 |
+|---|---|---|
+| 底层机制 | =globalThis= 直通，无引擎句柄 | 显式引擎句柄（=js/new=） |
+| 统一应用面 | =#!js"..."= + =.= / =.!= / =#'obj.fn= | =#!js"..."= + =.= / =.!= / =#'obj.fn= |
+| 值映射 | 原语直映射、JS 对象为不透明句柄 | =i64=/=BigInt= 精确映射，JS 对象为 =#js<engine>:<slot>= 句柄 |
 
 * 反向嵌入
 

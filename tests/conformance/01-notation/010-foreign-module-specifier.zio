@@ -2,4 +2,4 @@
 ;; the standard node `(%foreign-module <tag> <name>)`. The reader
 ;; performs zero loading: the specifier is data, awaiting the module
 ;; consumption slice.
-(println (read-string "#js\"lodash-es\""))
+(println (read-string "#!js\"lodash-es\""))

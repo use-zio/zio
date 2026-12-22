@@ -282,7 +282,7 @@ fn zio_archive_effect_module_loads_and_dispatches() {
     let roots = zio_core::bootstrap::ModuleRoots::new(vec![libs_dir]).expect("roots");
     let ctx = zio_core::bootstrap::language_context(roots).expect("context");
     let program = r#"
-(require [zio/archive :refer [ArchiveEffect ZipPack Sha256Digest
+(require [std/archive :refer [ArchiveEffect ZipPack Sha256Digest
                               ArchiveEntry ArchiveLimits
                               default-limits make-entry validate-entry-name
                               zip-pack sha256-hex]])
@@ -320,7 +320,7 @@ fn zio_archive_effect_module_loads_and_dispatches() {
       digest)
 "#;
     let value = zio_core::bytecode::run_source(&ctx, "archive-effect-test", program)
-        .expect("zio/archive module executes");
+        .expect("std/archive module executes");
     assert_eq!(
         value.to_string(),
         r#"("res/data.txt" :rejected :rejected :rejected :rejected "res/hello.txt" 100 (:packed 1 true) "sha256:abc")"#

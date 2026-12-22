@@ -9,7 +9,7 @@
 #   tools/build.sh c-embed [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #
 # core is the language CLI (`zio`), mcp the Rust MCP server. lsp is the
-# language server: the bootstrap CLI (zio) compiles apps/lsp/main.zio
+# language server: the bootstrap CLI (zio) compiles toolchain/lsp/zio/main.zio
 # to .zioc and bundles the payload into a copy of itself. No Rust
 # zio-lsp crate is built or shipped here.
 #
@@ -157,7 +157,7 @@ if [ "$COMPONENT" = "lsp" ]; then
   if [ ! -f "$bootstrap" ]; then
     die "missing bootstrap binary $bootstrap"
   fi
-  source_file="$ROOT/apps/lsp/main.zio"
+  source_file="$ROOT/toolchain/lsp/zio/main.zio"
   if [ ! -f "$source_file" ]; then
     die "missing language server source $source_file"
   fi

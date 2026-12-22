@@ -16,8 +16,7 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
 *** R-MACR-01 defmacro
 
 - 级别：必须
-- 正文：=(defmacro name [params] body…)= 定义宏，回显
-  =#<macro name (params)>=。宏是头位展开机制：调用点按*数据*取实参
+- 正文：=(defmacro name (params…) body…)= 定义过程宏，统一使用圆括号参数表与 =&rest=（R-CALL-07）。宏是头位展开机制：调用点按*数据*取实参
   （不求值），宏体返回的 form 在调用点替换原 form 后继续求值。宏值
   不是函数值：经 =call=/=apply= 调用宏值被拒绝而不展开
   （[[05-callables.org][R-CALL-03/04]]）；头位之外的名字解析不会把
@@ -85,21 +84,13 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-021]]
 
-*** R-MACR-05 展开深度（无上限，风险）
+*** R-MACR-05 展开深度与工作量预算
 
-- 级别：未定义（现状记录，含风险）
-- 正文：展开与求值路径*没有深度或工作量上限*。实测：自递归宏
-  =(deep 2000)= 头位求值正确但耗时 27s（展开开销随深度近平方增长）；
-  =deep 3000= 60s 未完成（须外部 =--timeout-ms= 兜底）；展开结果与原
-  form 完全相同的立即自引用在*求值路径*把该 form 当数据返回（实测
-  =(selfloop)= 回显 =(selfloop)=、后续 form 继续执行），同一形态在
-  =macroexpand= 函数路径则*循环不终止*（10s 超时）——两路径行为不一
-  致。程序不得依赖这些边界；是否加展开深度/工作量上限待裁决。
-- 适用：core / 全 profile；Edition 1（现状）
-- 实现锚点：langs/core/src/macros.rs（try_expand_by_name，无深度参数）；langs/core/src/builtins/macroexpand.rs:89-116（macroexpand 循环）
-- 合同测试：待补合同（建议钉住：deep 2000 结果正确；超时行为不钉）
-- 验证用例：待补用例
-- 相关决定：待裁决
+- 级别：必须（[[../adrs.org::#adr-004][ADR-004]]）
+- 正文：宏展开受显式的展开深度上限与工作量预算约束，超限时在求值路径与 =macroexpand= 路径均返回类型化错误（=ZIO-E005= / =ZIO-E011=），不得出现死循环或平方级退化。立即自引用宏在求值路径与 =macroexpand= 路径一致受预算上限类型化拒绝。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/macros.rs；langs/core/src/builtins/macroexpand.rs；langs/core/assets/interpreter/expand.zio
+- 相关决定：[[../adrs.org::#adr-004][ADR-004]]
 
 * 卫生
 
@@ -138,30 +129,21 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-004]] 决定 1/3
 
-*** R-MACR-08 卫生捕获规则
+*** R-MACR-08 卫生捕获与自由引用规则
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-004]] 决定 1）
-- 正文：卫生宏*模板引入*的绑定不得表现为调用点的新词法绑定——即不得
-  被捕获；经模式变量代入的*调用点数据*不参与重命名（对同名模板
-  binder 不透明）；模板内的自由引用在调用点环境解析；展开产物丢弃
-  模板来源 span（与 =defmacro= 的数据化展开同口径）。
+- 级别：必须（[[../adrs.org::#adr-004][ADR-004]]、[[10-modules.org][R-MOD-13]]）
+- 正文：卫生宏 =defsyntax= 同时保证两项引用透明性：①*模板引入*的局部绑定不得捕获调用点数据，且经模式变量代入的调用点数据不参与重命名；②*模板内的自由标识符*按宏的**定义模块与定义 Edition** 卫生解析，不受调用点同名局部绑定、=(prelude :none)= 或跨 Edition 导入劫持。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/hygiene.rs（绑定分析与卫生重命名）
-- 合同测试：syntax_object_hygiene_contract.rs::hygienic_temp_is_not_captured_at_the_call_site、::caller_data_colliding_with_the_template_binder_is_not_renamed、::defsyntax_free_references_resolve_at_the_call_site
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-004]] 决定 1
+- 实现锚点：langs/core/src/hygiene.rs；langs/core/assets/interpreter/expand.zio
+- 相关决定：[[../adrs.org::#adr-004][ADR-004]]；[[../adrs.org::#adr-013][ADR-013]]；[[../adrs.org::#adr-026][ADR-026]]
 
 *** R-MACR-09 展开期错误 span 归属
 
-- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-004]] 决定 3）
-- 正文：卫生宏的*展开期*失败（模式不匹配、arity 失败等）span 归*宏
-  定义位*；卫生宏展开产物的*运行期*失败 span 归*调用点*；=defmacro=
-  的展开期与运行期失败均归调用点（冻结合同，不变）。
+- 级别：必须（[[../adrs.org::#adr-001][ADR-001]]、[[11-errors.org][R-ERR-02]]）
+- 正文：=defsyntax= 与 =defmacro= 的展开期失败（模式不匹配、arity 失败等）及展开产物运行期失败，**主 span 均归调用点**，并在结构化诊断中附带完整宏展开链与宏定义位作为次级上下文。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/special/bindings.rs（do_defsyntax 记录定义位 span）；langs/core/src/vm/frontend.rs（install_rules 送入定义位）
-- 合同测试：syntax_object_hygiene_contract.rs::defsyntax_expansion_errors_point_at_the_definition、::runtime_errors_in_hygienic_expansions_carry_the_call_site、::defmacro_control_group_keeps_the_frozen_shadowing_contract
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-004]] 决定 3
+- 实现锚点：langs/core/src/hygiene.rs；langs/core/src/error.rs
+- 相关决定：[[../adrs.org::#adr-001][ADR-001]]；[[../adrs.org::#adr-004][ADR-004]]
 
 *** R-MACR-10 syntax object 形状
 

@@ -108,7 +108,7 @@ pub fn refuse_defsite_datum(form: &Sexp) -> Result<(), EvalError> {
         Sexp::Symbol(name, span) if is_defsite_spelling(name) => {
             Err(defsite_capture_conflict(name).with_opt_span(*span))
         }
-        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+        Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
             items.iter().try_for_each(refuse_defsite_datum)
         }
         Sexp::Dotted(items, tail, _) => {
@@ -205,6 +205,7 @@ enum HNode {
     Caller(Sexp),
     List(Vec<HNode>),
     Vector(Vec<HNode>),
+    Set(Vec<HNode>),
     Map(Vec<(HNode, HNode)>),
     /// A non-identifier template atom (numbers, strings, nil, …).
     Lit(Sexp),
@@ -269,6 +270,19 @@ pub fn expand_hygienic_rules_in(
     rules: &Sexp,
     args: &[Sexp],
     def_env: Option<&Gc<Env>>,
+) -> Result<Sexp, EvalError> {
+    expand_hygienic_rules_at(rules, args, def_env, None)
+}
+
+/// [`expand_hygienic_rules_in`] with the macro call site span attached
+/// (R-MACR-08/09): expansion-time call failures attribute their primary
+/// span to the call site (falling back to the definition site when none
+/// is available) while preserving the definition site as context.
+pub fn expand_hygienic_rules_at(
+    rules: &Sexp,
+    args: &[Sexp],
+    def_env: Option<&Gc<Env>>,
+    call_span: Option<Span>,
 ) -> Result<Sexp, EvalError> {
     let list = match rules {
         Sexp::List(l, _) => l,
@@ -371,7 +385,7 @@ pub fn expand_hygienic_rules_in(
     // WrongArgCount, a clause set with any root ellipsis raises
     // MissingRequiredArg below the floor. Genuinely non-matching
     // shapes stay a clause-match failure.
-    arity_or_no_clause(&clauses, args, def_site)
+    arity_or_no_clause(&clauses, args, call_span, def_site)
 }
 
 /// Unwrap a clause into its (pattern, template) pair, or None.
@@ -412,8 +426,10 @@ fn root_arity(pattern: &Sexp) -> Option<(usize, bool)> {
 fn arity_or_no_clause(
     clauses: &[&Sexp],
     args: &[Sexp],
+    call_span: Option<Span>,
     def_site: Option<Span>,
 ) -> Result<Sexp, EvalError> {
+    let primary = call_span.or(def_site);
     let (mut min_fixed, mut max_fixed, mut any_variadic) = (usize::MAX, 0usize, false);
     for clause in clauses {
         if let Some((list, _)) = clause_pair(clause)
@@ -432,20 +448,21 @@ fn arity_or_no_clause(
             } else {
                 EvalError::wrong_arg_count(min_fixed, got)
             };
-            return Err(match def_site {
-                Some(span) => error.with_span(span),
-                None => error,
-            });
+            return Err(error.with_opt_span(primary));
         }
         if !any_variadic && got > max_fixed {
             let error = EvalError::wrong_arg_count(max_fixed, got);
-            return Err(match def_site {
-                Some(span) => error.with_span(span),
-                None => error,
-            });
+            return Err(error.with_opt_span(primary));
         }
     }
-    Err(macro_def_error("no matching defsyntax clause", def_site))
+    let msg = match def_site {
+        Some(ds) if call_span.is_some() => format!(
+            "no matching defsyntax clause (defined at line {}, col {})",
+            ds.line, ds.col
+        ),
+        _ => "no matching defsyntax clause".to_string(),
+    };
+    Err(macro_def_error(&msg, primary))
 }
 
 /// Expansion-time failure inside the hygiene layer: always carries the
@@ -483,6 +500,7 @@ fn build_tree(
         }
         Sexp::List(items, _) => HNode::List(build_items(items, bindings, literals, session)),
         Sexp::Vector(items, _) => HNode::Vector(build_items(items, bindings, literals, session)),
+        Sexp::Set(items, _) => HNode::Set(build_items(items, bindings, literals, session)),
         Sexp::Map(map, _) => {
             let mut pairs = Vec::new();
             for (k, v) in map.iter() {
@@ -592,7 +610,9 @@ fn resolve_scoped(tree: &mut HNode, session: &mut Session, scope: &mut Scope) {
         }
         HNode::Caller(_) => {}
         HNode::Lit(_) => {}
-        HNode::List(items) | HNode::Vector(items) => resolve_form(items, session, scope),
+        HNode::List(items) | HNode::Vector(items) | HNode::Set(items) => {
+            resolve_form(items, session, scope)
+        }
         HNode::Map(pairs) => {
             for (k, v) in pairs {
                 resolve_scoped(k, session, scope);
@@ -958,7 +978,7 @@ fn resolve_defsite_at(tree: &mut HNode, def_env: &Gc<Env>, depth: QuasiDepth) {
                 }
             }
         }
-        HNode::List(items) | HNode::Vector(items) => {
+        HNode::List(items) | HNode::Vector(items) | HNode::Set(items) => {
             let head = match items.first() {
                 Some(HNode::Ident { name, .. }) => Some(name.as_str()),
                 _ => None,
@@ -1045,7 +1065,7 @@ fn pattern_symbols(pattern: &Sexp, literals: &[String], out: &mut Vec<String>) {
                 out.push(s.clone());
             }
         }
-        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+        Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
             for item in items.iter() {
                 pattern_symbols(item, literals, out);
             }
@@ -1095,7 +1115,7 @@ fn template_free_idents_at(
                 out.push(s.clone());
             }
         }
-        Sexp::List(items, _) | Sexp::Vector(items, _) => {
+        Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
             let head = match items.front() {
                 Some(Sexp::Symbol(h, _)) => Some(h.as_str()),
                 _ => None,
@@ -1209,12 +1229,19 @@ fn lower(tree: &HNode) -> Result<Sexp, EvalError> {
             }
             Sexp::Vector(out, None)
         }
+        HNode::Set(items) => {
+            let mut out = im::Vector::new();
+            for item in items {
+                out.push_back(lower(item)?);
+            }
+            Sexp::Set(out, None)
+        }
         HNode::Map(pairs) => {
-            let mut out = im::HashMap::new();
+            let mut out = im::Vector::new();
             for (k, v) in pairs {
                 let key = lower(k)?;
                 let value = lower(v)?;
-                out.insert(key, value);
+                out.push_back((key, value));
             }
             Sexp::Map(out, None)
         }

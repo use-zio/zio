@@ -186,7 +186,7 @@ check('判不出脏不脏时是占位串而不是 false', () => {
 // 页脚合同的目标是真正渲染页脚的代码：apps/server/html.zio（Base.astro 已随
 // Astro 构建期退役删除，SSR 壳 html--site-page 与它逐字同形）。Zio 源里占位
 // 串写作 (get info "ref" "dev")，显式排除是 (not (= ref "dev"))。
-const serverShell = () => readFileSync(join(repoRoot, 'apps/server/html.zio'), 'utf8');
+const serverShell = () => readFileSync(join(repoRoot, 'apps/site/server/html.zio'), 'utf8');
 
 check('页脚读的是 ref 而不是旧的 branch 键', () => {
   const shell = serverShell();

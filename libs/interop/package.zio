@@ -1,0 +1,9 @@
+;; interop — Host-engine interoperability helpers (JS bridge).
+(package github.com/use-zio/zio/libs/interop
+  (version "0.1.0")
+  (edition 1)
+  (kind :lib)
+  (license "MIT")
+  (summary "Ergonomic JavaScript and foreign-engine interoperability helpers")
+  (runtime ">=0.1 <1.0")
+  (module interop.js (source "src/js.zio")))

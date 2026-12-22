@@ -454,8 +454,8 @@ fn compiler_shape_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
         }
     };
     let shape_path = match shape {
-        "cl" => "zio/shape/cl",
-        "scheme" => "zio/shape/scheme",
+        "cl" => "std/shape/cl",
+        "scheme" => "std/shape/scheme",
         _ => return Ok(Value::Nil),
     };
     let segments = crate::module::module_path_segments(shape_path);
@@ -719,13 +719,20 @@ fn pre_expand_stage0_sexp(
             }
             Ok(Sexp::Vector(out, span))
         }
+        Sexp::Set(items, span) => {
+            let mut out = im::Vector::new();
+            for item in items {
+                out.push_back(pre_expand_stage0_sexp(item, env, engine)?);
+            }
+            Ok(Sexp::Set(out, span))
+        }
         Sexp::Map(pairs, span) => {
-            let mut out = im::HashMap::new();
+            let mut out = im::Vector::new();
             for (k, v) in pairs {
-                out.insert(
+                out.push_back((
                     pre_expand_stage0_sexp(k, env, engine)?,
                     pre_expand_stage0_sexp(v, env, engine)?,
-                );
+                ));
             }
             Ok(Sexp::Map(out, span))
         }

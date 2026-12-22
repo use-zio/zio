@@ -11,8 +11,8 @@
 ;; the server must NOT wait for: while it is still sending, a second
 ;; request has to be answered.
 (module svc/client
-  (require [zio/io :refer [tcp-connect tcp-write-chunk tcp-read-chunk close]]
-           [zio/http :refer [http-request http-read-chunk]])
+  (require [std/io :refer [tcp-connect tcp-write-chunk tcp-read-chunk close]]
+           [std/http :refer [http-request http-read-chunk]])
   (export [post-text slow-post read-all]))
 
 ;; (read-all socket) — everything the raw socket sends, until EOF.

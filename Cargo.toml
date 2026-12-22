@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["langs/core", "langs/zioge", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py", "contribs/native/c-embed"]
+members = ["langs/core", "langs/wasi", "toolchain/zioge", "toolchain/cli", "toolchain/mcp", "toolchain/lsp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/native/py", "contribs/native/c-embed"]
 # The python binding crate is deliberately NOT a workspace member (M0
 # decoupling): it carries its own Cargo.lock, is built/tested through
 # `just test-contribs` and the release wheel job, and must not drag
@@ -30,7 +30,7 @@ authors = ["lszio"]
 # `default-features = false` — cargo rejects that override against an
 # implied `true`.
 zio-core = { version = "0.1.0-alpha.6", path = "langs/core", default-features = false }
-zio-zioge = { version = "0.1.0-alpha.6", path = "langs/zioge" }
+zio-zioge = { version = "0.1.0-alpha.6", path = "toolchain/zioge" }
 zio-host = { version = "0.1.0-alpha.6", path = "contribs/native/host" }
 zio-js = { version = "0.1.0-alpha.6", path = "contribs/native/js" }
 zio-py = { version = "0.1.0-alpha.6", path = "contribs/native/py" }

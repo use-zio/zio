@@ -54,7 +54,7 @@
 *** R-ZOS-03 defgeneric / defmethod
 
 - 级别：必须
-- 正文：=(defgeneric name (params…))= 在*函数槽*定义泛型函数（[[../adrs.org::#adr-002][ADR-002]]）；=(defmethod name [qualifier] [:in Layer] ((p Class) …) body…)= 定义方法，specializer 按位置与形参对应——合法特化项仅允许裸符号（=T= 特化）或二元列表 =(param-symbol ClassName-symbol)=，*畸形特化项（如 =((x :Integer))=）必须在定义期报类型化错误，不得静默丢弃*。qualifier 支持 =:before=／=:after=／=:around= 与 primary：标准组合顺序 =around → before → primary → after=，=(call-next-method)= 在方法体内调用链上下一方法。
+- 正文：=(defgeneric name (params…))= 在*函数槽*定义泛型函数（[[../adrs.org::#adr-002][ADR-002]]）；=(defmethod name [qualifier] [:in Layer] ((p Class) …) body…)= 定义方法，方法体支持多表达式隐式 =do=，specializer 按位置与形参对应——合法特化项仅允许裸符号（=T= 特化）或二元列表 =(param-symbol ClassName-symbol)=，*畸形特化项（如 =((x :Integer))=）必须在定义期报类型化错误，不得静默丢弃*。qualifier 支持 =:before=／=:after=／=:around= 与 primary：标准组合顺序 =around → before → primary → after=，=(call-next-method)= 在方法体内调用链上下一方法。
   *多分派参数优先规则*（[[../adrs.org::#adr-011][ADR-011]]）：多参数方法按 CLOS 默认从左到右参数优先规则判序——在首个特化具体性不同的参数位上，按实参类 C3 CPL 位置更靠前者优先；仅当所有参数位特化完全相同且同限定符无法区分时，报类型化冲突错误（不按注册先后蒙混）。
   *扩展点权限*（**可见即可扩展**）：=defmethod= 按名字在*函数槽*解析目标泛型函数，解析到即可追加方法；追加不改写既有方法体；新增后派发缓存原子失效，在途调用保持进入时快照。*方法集全局共享*；目标解析失败按 =GenericFunctionNotFound= / =NotAGenericFunction= 类型化拒绝；内建/宿主泛型函数扩展点默认关闭。
   *动态 Layer*：=deflayer= / =with-layers= / =without-layers= 的 Layer 注册表归运行时会话独占（[[../adrs.org::#adr-009][ADR-009]]），绝不使用进程级全局静态表。
@@ -68,25 +68,11 @@
 
 *** R-ZOS-04 反射入口（经类对象访问）
 
-- 级别：必须（现状合同）
-- 正文：反射内建收*类对象*（=Value::Object=）：=class-of= 返回任何
-  值的类名符号（内置值返回 =Integer=/=String= 等）、=class-name=/
-  =class-direct-superclasses=/=class-precedence-list=/=class-slots=
-  /=slot-definitions= 收类对象，返回名字/槽名符号表；泛型侧
-  =generic-function-name=／=generic-function-methods= 收泛型对象
-  （实测 =(((Integer) :primary))= 形态的方法描述表）。*取类对象的
-  现行途径是 =(class-of instance)=*：=find-class= 不存在（实测
-  =symbol not found: find-class=；多个内建 docstring 示例写
-  =(find-class 'Point)= 是 doc 错误——已按实测为准）；把类名符号
-  直接传给反射内建报 =expected class object, got symbol=。
-  泛型侧反射读到的**方法集是全局的**：=generic-function-methods= 列出
-  该泛型函数当前的全部方法，包括别的模块追加的（[[../adrs.org][ADR-011]]
-  决定 3 的可见性条款）。
+- 级别：必须
+- 正文：反射内建统一接受*类对象*（=Value::Object=）：=(class-of value)= 返回该值对应的**类对象**（内置值同样返回对应内建类对象，可直接传给 =class-name=、=class-direct-superclasses=、=class-precedence-list=、=class-slots= 与 =slot-definitions=）；由 =defclass= 定义的类名在值槽绑定类对象本身。需要类名符号时使用 =(class-name (class-of value))=。把符号直接传给类反射内建报类型化错误。泛型侧 =generic-function-name=／=generic-function-methods= 接收泛型函数对象，返回该泛型函数当前的全部方法集。
 - 适用：core / 全 profile；Edition 1
-- 实现锚点：langs/core/src/builtins/zos_access.rs:370-375（value_to_class_ref 只收 Object）、:46-58（class-of doc）、:83-93（CPL doc 的 find-class 错误示例）
-- 合同测试：待补合同
-- 验证用例：待补用例
-- 相关决定：[[../zos-spec.org]]（反射）
+- 实现锚点：langs/core/src/builtins/zos_access.rs
+- 相关决定：[[../zos-spec.org]]；[[../adrs.org::#adr-011][ADR-011]]
 
 *** R-ZOS-05 槽写入（已落地）
 
@@ -154,11 +140,9 @@
 
 - 级别：必须（基线已落地 [[../adrs.org][ADR-011]]；决定 1、2、7、9 已由 [[../adrs.org::#adr-012][ADR-012]] 修订，只读写入与 =:init= 惰性跳过由 [[../adrs.org::#adr-011][ADR-011]] 补齐）
 - 正文：*类型判定入口唯一*——判断「值是否属于某类型」只有两个合法
-  入口：①类身份 + 继承链（is-a：值所属类等于目标类，或其 C3 继承链
-  含目标类）；②行为协议（=defprotocol= / =satisfies?=——当前基线未引入，随 R-ZOS-11 / ADR-012 正式启用，不得与 =is-a= 混用）。
-  *动态基底与渐进演进*：当前基线为纯动态类型，无静态返回类型，条件表达式
-  的分支类型在无声明约束时仍允许返回不同类的值；后续通过 R-ZOS-11（ADR-012）
-  叠加零语法侵入的一等类型代数、可选渐进静态检查与编译器特化（默认 =typecheck :off=，动态基底不变）。*槽协议
+  入口：①类身份 + 继承链（=is-a=：值所属类等于目标类，或其 C3 继承链
+  含目标类）；②行为协议（=defprotocol= / =extend-protocol= / =satisfies?=，锚定为基于 =defgeneric= 的命名契约集合，不得与 =is-a= 混用）。
+  *动态基底与渐进演进*：默认保持动态类型基底，无静态返回类型约束；可通过 R-ZOS-11（ADR-012）叠加零语法侵入的一等类型代数、可选渐进静态检查与编译器特化（默认 =typecheck :off=）。*槽协议
   五态*：不存在 → 读报类型化错误 =slot not found=；**存在未绑定** →
   读得 =UninitializedBinding{name, definition_site}=（与
   [[../adrs.org][ADR-002]] 同族形态——未绑定不是一个值，故不给 nil）；
@@ -219,7 +203,7 @@
   拒绝后续 =set-slot!= 与已绑定类共享槽二次覆写）、=:required true=、=:type T=，
   并保留 =:reader=/=:writer=/=:accessor= 经典命名；支持 =(:metaclass ...)= 类选项；
   构造失败原子回滚不留半初始化实例；旧拼写 =:initarg=/=:initform=/=:allocation=
-  收口至 =zio/shape/cl=。
+  收口至 =std/shape/cl=。
   *类共享槽的事务迁移与版本可见性*（ADR-011 决定 3 × ADR-011）：
   =:scope :class= 槽的存储归属声明它的已提交 ClassVersion（每版次一份）；
   =update-class= 提交时新版本存储一次播种——该槽的迁移函数在提交点对旧共享值
@@ -264,10 +248,10 @@
 *** R-ZOS-11 Lisp 原生一等类型、行为协议与渐进声明（已裁决·待落地）
 
 - 级别：必须（已裁决·待落地；[[../adrs.org::#adr-012][ADR-012]]，修订 ADR-011 决定 1、2、7、9）
-- 正文：*一等类型代数与协议*：保留 =is-a=（名义类 + C3 继承链）并正式启用
-  =defprotocol= / =extend-protocol= / =satisfies?= 行为协议入口；引入一等
+- 正文：*一等类型代数与行为协议统一*：保留 =is-a=（名义类 + C3 继承链）并启用
+  =defprotocol= / =extend-protocol= / =satisfies?= 行为协议入口；*=defprotocol= 明确锚定为基于 =defgeneric= 的命名契约集合*（协议声明自动生成对应泛型函数，=extend-protocol= 注册方法实现并登记协议满足表，与 =defmethod=、方法组合、=Layer= 和 =explain-dispatch= 共享同一分派引擎）。引入一等
   类型组合子（=Or=/=?=/=And=/=Not=/=OneOf=/=Vector=/=List=/=Set=/=Map=/
-  =Tuple=/=MapShape=/=Fn=/=Where=）、=deftype=、=(type? v T)= 与
+  =Tuple=/=MapShape=/=Fn=/=Forall=/=Where=；预留参数化多态类型变量与多分支 =ftype= 交集签名文法）、=deftype=、=(type? v T)= 与
   =(check-type v T)=，同时约束 =defclass :type= 构造与 =set-slot!= 写入
   （失败抛 =type-error=）。*零语法侵入声明与边界*：不改 Reader 与 =defun=/=let=/
   =loop= 原始形态，通过模块头 =(typecheck :off|:warn|:strict)= / =(safety

@@ -1,0 +1,146 @@
+;; ── std/archive — 归档与压缩效应协议（TASK-24 / core-boundary.org）────
+;;
+;; 边界分层（docs/design/core-boundary.org）：
+;; - Layer 1（zio-core）：语言核不绑死 zip/tar/flate2 宿主压缩库；
+;;   `zio-core` 的 `archive` Cargo feature 可关闭（嵌入式/极简构建）。
+;; - Layer 2（本模块 std/archive）：在 Zio 语言层定义统一的归档效应类
+;;   （ArchiveEffect / ZipPack / ZipUnpack / TarGzExtract / Sha256Digest）
+;;   与确定性条目路径校验（对齐 ADR-045 冻结路径规则）。
+;; - Layer 3（Native / WASM / 自定义宿主）：通过安装效应处理器绑定具体
+;;   平台实现（如宿主的 zip/flate2/tar 或浏览器的 CompressionStream）。
+;;
+;; 装载：(require [std/archive :refer [ArchiveEffect ZipPack ZipUnpack
+;;                                     TarGzExtract Sha256Digest
+;;                                     ArchiveEntry ArchiveLimits
+;;                                     validate-entry-name
+;;                                     zip-pack zip-unpack
+;;                                     tar-gz-extract sha256-hex]])
+
+(module std/archive
+  (require [std/io :refer [IOEffect]])
+  (export [ArchiveEffect ZipPack ZipUnpack TarGzExtract Sha256Digest
+           ArchiveEntry ArchiveLimits
+           *default-max-entries* *default-max-entry-bytes*
+           *default-max-total-bytes* *default-max-compression-ratio*
+           default-limits make-entry validate-entry-name
+           zip-pack zip-unpack tar-gz-extract sha256-hex]))
+
+;; ── ADR-045 冻结默认预算常量 ─────────────────────────────────────────
+
+(def *default-max-entries* 100000)
+(def *default-max-entry-bytes* 536870912)
+(def *default-max-total-bytes* 1073741824)
+(def *default-max-compression-ratio* 100)
+
+;; ── 值类型：归档条目与解压预算 ───────────────────────────────────────
+
+(defclass ArchiveEntry nil
+  ((name :required true :readonly true)
+   (bytes :required true :readonly true)))
+
+(defclass ArchiveLimits nil
+  ((max-entries :init 100000)
+   (max-entry-bytes :init 536870912)
+   (max-total-bytes :init 1073741824)
+   (max-compression-ratio :init 100)))
+
+;; ── 归档效应类层次 ──────────────────────────────────────────────────
+
+(defclass ArchiveEffect IOEffect ())
+
+(defclass ZipPack ArchiveEffect
+  ((entries :required true)
+   (deterministic :init true)))
+
+(defclass ZipUnpack ArchiveEffect
+  ((bytes :required true)
+   (limits :init nil)))
+
+(defclass TarGzExtract ArchiveEffect
+  ((bytes :required true)
+   (limits :init nil)))
+
+(defclass Sha256Digest ArchiveEffect
+  ((bytes :required true)))
+
+;; ── 纯 Zio 路径规则校验（对齐 ADR-045）───────────────────────────────
+
+(defun archive--check-segments-at (segs idx len)
+  (if (>= idx len)
+    true
+    (let ((seg (nth segs idx)))
+      (if (or (= seg "") (= seg ".") (= seg ".."))
+        false
+        (archive--check-segments-at segs (+ idx 1) len)))))
+
+(defun archive--check-segments (segs)
+  (archive--check-segments-at segs 0 (length segs)))
+
+(defun archive--has-control-char-at? (s idx len)
+  (if (>= idx len)
+    false
+    (let ((code (char->integer (string->char (subs s idx (+ idx 1))))))
+      (if (or (< code 32) (= code 127))
+        true
+        (archive--has-control-char-at? s (+ idx 1) len)))))
+
+(defun archive--has-control-char? (s)
+  (archive--has-control-char-at? s 0 (length s)))
+
+(defun validate-entry-name (name)
+  "按 ADR-045 规则校验归档条目路径：相对路径、'/' 分隔、无空段/点段、非保留前缀。"
+  (cond
+    ((not (= (type name) :string))
+     (error 'ArchiveArgument "archive entry name must be a string"))
+    ((= name "")
+     (error 'ArchiveArgument "archive entry name must not be empty"))
+    ((str-starts-with? name "/")
+     (error 'ArchiveArgument (str "archive entry must be relative: " name)))
+    ((str-ends-with? name "/")
+     (error 'ArchiveArgument (str "archive entry must not end with '/': " name)))
+    ((or (str-contains? name "\\") (str-contains? name ":"))
+     (error 'ArchiveArgument (str "archive entry contains forbidden separator: " name)))
+    ((archive--has-control-char? name)
+     (error 'ArchiveArgument (str "archive entry contains control character: " name)))
+    ((not (archive--check-segments (str-split "/" name)))
+     (error 'ArchiveArgument (str "archive entry contains empty or dot segment: " name)))
+    ((or (= name "manifest.zio")
+         (str-starts-with? name "snapshot/")
+         (str-starts-with? name "hooks/"))
+     (error 'ArchiveArgument (str "archive entry uses reserved zioge name: " name)))
+    (true name)))
+
+;; ── 构造器与高层效应操作 ────────────────────────────────────────────
+
+(defun default-limits ()
+  (make-instance ArchiveLimits
+    :max-entries *default-max-entries*
+    :max-entry-bytes *default-max-entry-bytes*
+    :max-total-bytes *default-max-total-bytes*
+    :max-compression-ratio *default-max-compression-ratio*))
+
+(defun make-entry (name bytes)
+  (validate-entry-name name)
+  (make-instance ArchiveEntry :name name :bytes bytes))
+
+(defun zip-pack (entries &key (deterministic true))
+  "将 ArchiveEntry 序列打包为确定性 ZIP 字节（经 ArchiveEffect 分派到宿主或自定义 handler）。"
+  (perform (make-instance ZipPack
+             :entries entries
+             :deterministic deterministic)))
+
+(defun zip-unpack (bytes &key (limits nil))
+  "按预算解包 ZIP 字节为 ArchiveEntry 列表。"
+  (perform (make-instance ZipUnpack
+             :bytes bytes
+             :limits (if (nil? limits) (default-limits) limits))))
+
+(defun tar-gz-extract (bytes &key (limits nil))
+  "按预算解包 tar.gz 字节流。"
+  (perform (make-instance TarGzExtract
+             :bytes bytes
+             :limits (if (nil? limits) (default-limits) limits))))
+
+(defun sha256-hex (bytes)
+  "计算字节或字符串的 SHA-256 小写十六进制摘要。"
+  (perform (make-instance Sha256Digest :bytes bytes)))

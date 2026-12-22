@@ -32,7 +32,7 @@
 
 ## 代码与权限边界
 
-- `langs/` 持语言语义；`libs/` 持领域中立内置包（std/numa/rill/interop/zio/pkg/plugins，清单与边界以 `docs/design/repository-structure.org` 为准）；`contribs/` 持可信宿主/引擎/传输/编辑器、绑定与平台探测（native/{host,js,py,proc,c-embed}、language-server、python、tensor、platforms/esp32）、npm 打包适配（node/）与发行打包模板（packaging/：Homebrew、Guix、pacman、nfpm）；`apps/` 持站点（site/）、应用宿主（server/）与自举 LSP 源码（lsp/main.zio）。学习评价、发布治理、PLC 数据和 UI 不进入 core。
+- `langs/` 持语言内核与运行时（core/wasi）；`toolchain/` 持全部工具链（cli/zioge/mcp/lsp/pkg/plugins）；`libs/` 持统一 `package.zio` 规范的 Zio 库：唯一内置标准库 `std`（随运行时发行，按模块局部导入与 tree-shaking）与官方独立包 `rill`/`numa`/`interop`/`zdb`（不进入核心发行产物，清单与边界以 `docs/design/repository-structure.org` 为准）；`contribs/` 持可信宿主/引擎/传输/编辑器、绑定与平台探测（native/{host,js,py,proc,c-embed}、python、tensor、platforms/esp32）、npm 打包适配（node/）与发行打包模板（packaging/：Homebrew、Guix、pacman、nfpm）；`apps/` 持官网（site/）与过渡期只读包发现站（registry/）。学习评价、发布治理、PLC 数据和 UI 不进入 core。
 - 授权由启动器/宿主给定，候选代码、库、宏和 MOP 不得自行扩大文件根、可执行文件、环境变量或其他 grants。
 - fuel、deadline/取消、递归深度、进程隔离分别记账和验证，不能相互替代；不可抢占的 native 调用必须如实记录限制。
 - 静止镜像与活动续体、堆回收与外部资源清理、GC 与线程安全分别设计，不互相冒充。

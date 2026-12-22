@@ -14,8 +14,8 @@
 (host/http-request {:method "GET" :url "https://example.com" :headers {}})
 ;; => {:status 200, :body <buffer>, ...}
 
-;; :process-spawn 授权后（子进程走 zio.proc 的流式表面）
-(require [zio/proc :refer [spawn-process process-read-chunk close]])
+;; :process-spawn 授权后（子进程走 std.proc 的流式表面）
+(require [std/proc :refer [spawn-process process-read-chunk close]])
 (let ((p (spawn-process {:executable "/usr/bin/python3" :argv ["-I" "-u" "-c" "..."]})))
   (process-read-chunk p 65536)
   (close p))

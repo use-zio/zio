@@ -11,9 +11,9 @@
 ;; payload). The launcher stages the helper under its work tree and writes
 ;; that HOST directory into <data>/helper-path; the app mounts it read-only
 ;; at /helper (see run.sh).
-(require [zio/proc :refer [spawn-process process-read-chunk process-write-chunk
+(require [std/proc :refer [spawn-process process-read-chunk process-write-chunk
                            process-close-stdin process-wait]])
-(require [zio/io :refer [close]])
+(require [std/io :refer [close]])
 
 (defun child-config (scratch helper mode)
   {"executable" "/helper/zlib-helper"

@@ -75,7 +75,7 @@ done < <(cd "$site_dist" && find . -type f -print | sed 's|^\./||' | LC_ALL=C so
 count="${#resources[@]}"
 printf 'packing %s dist files as resources\n' "$((count / 2))"
 
-cd "$root/apps/server"
+cd "$root/apps/site/server"
 "$zio_bin" image save main.zio \
   --kind app --entry main --root main \
   -o "$output" \

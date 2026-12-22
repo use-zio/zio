@@ -21,7 +21,7 @@ if [ ! -f "$FIXTURES/ca-cert.pem" ]; then
 fi
 
 [ -x "$ZIO" ] || { echo "service: missing executable $ZIO" >&2; exit 1; }
-[ -f "$LIBS/zio/http.zio" ] || { echo "service: missing libraries at $LIBS" >&2; exit 1; }
+[ -f "$LIBS/std/src/http.zio" ] || { echo "service: missing libraries at $LIBS" >&2; exit 1; }
 [ -f "$FIXTURES/ca-cert.pem" ] || { echo "service: missing TLS fixtures at $FIXTURES" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/zio-accept-service.XXXXXX")"

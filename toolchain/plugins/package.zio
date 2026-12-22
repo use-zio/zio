@@ -1,0 +1,9 @@
+;; toolchain/plugins — NDJSON subprocess worker capability pack.
+(package github.com/use-zio/zio/toolchain/plugins
+  (version "0.1.0")
+  (edition 1)
+  (kind :plugin)
+  (license "MIT")
+  (summary "NDJSON subprocess worker orchestration over std/io and std/proc")
+  (runtime ">=0.1 <1.0")
+  (module plugins.procs (source "src/procs.zio")))

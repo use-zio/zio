@@ -1,0 +1,183 @@
+;; ── zdb/orm — Protocol-oriented ORM & SQL builder over ZOS ─────────
+;;
+;; Provides a dialect-agnostic SQL query builder, transaction scope, and
+;; entity repository helpers backed by the `DBDriver` protocol. Concrete
+;; database adapters (`zdb/adapters/sqlite`, `zdb/adapters/postgres`, …)
+;; implement `DBDriver` without leaking dialect details into callers.
+
+(module zdb/orm
+  (require [zdb/entity :refer [entity-id]])
+  (export [DBDriver DBConnection
+           connect disconnect query exec
+           begin-tx commit-tx rollback-tx with-tx
+           driver-placeholder driver-dialect
+           sql-select sql-insert sql-update sql-delete
+           compile-sql
+           repo-find repo-insert repo-delete]))
+
+;; Driver protocol implemented by each database adapter.
+(defprotocol DBDriver
+  (driver-dialect [driver])
+  (driver-placeholder [driver index])
+  (driver-query [driver sql params])
+  (driver-exec [driver sql params])
+  (driver-begin [driver])
+  (driver-commit [driver])
+  (driver-rollback [driver])
+  (driver-close [driver]))
+
+;; Connection wrapper holding a validated DBDriver implementation.
+(defclass DBConnection ()
+  ((driver :initarg :driver :reader conn-driver)
+   (open? :initarg :open? :initform true)))
+
+(defun connect (driver)
+  (if (satisfies? driver DBDriver)
+    (make-instance DBConnection :driver driver :open? true)
+    (error "invalid-input: driver must satisfy zdb/orm DBDriver protocol")))
+
+(defun disconnect (conn)
+  (protocol-dispatch DBDriver 'driver-close (slot-value conn :driver)))
+
+(defun driver-dialect (conn)
+  (protocol-dispatch DBDriver 'driver-dialect (slot-value conn :driver)))
+
+(defun driver-placeholder (conn index)
+  (protocol-dispatch DBDriver 'driver-placeholder (slot-value conn :driver) index))
+
+(defun query (conn sql &optional (params []))
+  (protocol-dispatch DBDriver 'driver-query (slot-value conn :driver) sql params))
+
+(defun exec (conn sql &optional (params []))
+  (protocol-dispatch DBDriver 'driver-exec (slot-value conn :driver) sql params))
+
+(defun begin-tx (conn)
+  (protocol-dispatch DBDriver 'driver-begin (slot-value conn :driver)))
+
+(defun commit-tx (conn)
+  (protocol-dispatch DBDriver 'driver-commit (slot-value conn :driver)))
+
+(defun rollback-tx (conn)
+  (protocol-dispatch DBDriver 'driver-rollback (slot-value conn :driver)))
+
+;; Run `thunk` inside a database transaction: commits on normal return,
+;; rolls back and re-signals on error.
+(defun with-tx (conn thunk)
+  (begin-tx conn)
+  (try
+    (let ((result (call thunk conn)))
+      (commit-tx conn)
+      result)
+    (catch any err
+      (rollback-tx conn)
+      (error (str err)))))
+
+;; ── Pure SQL query AST builders ─────────────────────────────────────
+
+(defun orm--ident (x)
+  (cond
+    ((string? x) x)
+    ((keyword? x) (name x))
+    ((symbol? x) (str x))
+    (else (error (str "invalid-input: SQL identifier must be string, keyword, or symbol, got " (type x))))))
+
+(defun sql-select (table &key (columns [:*]) (where nil) (limit nil))
+  {:op :select
+   :table (orm--ident table)
+   :columns columns
+   :where where
+   :limit limit})
+
+(defun sql-insert (table values)
+  {:op :insert
+   :table (orm--ident table)
+   :values values})
+
+(defun sql-update (table values &key (where nil))
+  {:op :update
+   :table (orm--ident table)
+   :values values
+   :where where})
+
+(defun sql-delete (table &key (where nil))
+  {:op :delete
+   :table (orm--ident table)
+   :where where})
+
+(defun orm--compile-where (conn where start-idx)
+  (if (or (nil? where) (= (count where) 0))
+    ["" [] start-idx]
+    (let* ((ks (sort-by #'orm--ident (keys where)))
+           (n (count ks)))
+      (loop ((i 0) (idx start-idx) (clauses []) (params []))
+        (if (= i n)
+          [(str " WHERE " (str-join " AND " clauses)) params idx]
+          (let* ((k (get ks i))
+                 (col (orm--ident k))
+                 (ph (driver-placeholder conn idx)))
+            (recur (+ i 1) (+ idx 1)
+                   (vector-conj clauses (str col " = " ph))
+                   (vector-conj params (get where k)))))))))
+
+;; Compile a query map into {:sql "..." :params [...]} using the connection's
+;; dialect placeholder syntax (`?` for SQLite, `$1`/`$2` for Postgres).
+(defun compile-sql (conn q)
+  (let ((op (get q :op nil))
+        (table (get q :table "")))
+    (cond
+      ((= op :select)
+       (let* ((cols (get q :columns [:*]))
+              (col-sql (str-join ", " (map (fn (c) (if (= c :*) "*" (orm--ident c))) cols)))
+              (w (orm--compile-where conn (get q :where nil) 1))
+              (limit (get q :limit nil))
+              (lim-sql (if (nil? limit) "" (str " LIMIT " limit))))
+         {:sql (str "SELECT " col-sql " FROM " table (get w 0) lim-sql)
+          :params (get w 1)}))
+      ((= op :insert)
+       (let* ((vals-map (get q :values {}))
+              (ks (sort-by #'orm--ident (keys vals-map)))
+              (n (count ks)))
+         (loop ((i 0) (cols []) (phs []) (params []))
+           (if (= i n)
+             {:sql (str "INSERT INTO " table " (" (str-join ", " cols) ") VALUES (" (str-join ", " phs) ")")
+              :params params}
+             (let ((k (get ks i)))
+               (recur (+ i 1)
+                      (vector-conj cols (orm--ident k))
+                      (vector-conj phs (driver-placeholder conn (+ i 1)))
+                      (vector-conj params (get vals-map k))))))))
+      ((= op :update)
+       (let* ((vals-map (get q :values {}))
+              (ks (sort-by #'orm--ident (keys vals-map)))
+              (n (count ks))
+              (set-part
+               (loop ((i 0) (sets []) (params []))
+                 (if (= i n)
+                   [sets params (+ i 1)]
+                   (let ((k (get ks i)))
+                     (recur (+ i 1)
+                            (vector-conj sets (str (orm--ident k) " = " (driver-placeholder conn (+ i 1))))
+                            (vector-conj params (get vals-map k)))))))
+              (w (orm--compile-where conn (get q :where nil) (get set-part 2))))
+         {:sql (str "UPDATE " table " SET " (str-join ", " (get set-part 0)) (get w 0))
+          :params (into (get set-part 1) (get w 1))}))
+      ((= op :delete)
+       (let ((w (orm--compile-where conn (get q :where nil) 1)))
+         {:sql (str "DELETE FROM " table (get w 0))
+          :params (get w 1)}))
+      (else (error (str "invalid-input: unknown SQL query op " op))))))
+
+;; ── Repository helpers bridging zdb/entity ──────────────────────────
+
+(defun repo-find (conn table where &key (columns [:*]) (limit nil))
+  (let ((compiled (compile-sql conn (sql-select table :columns columns :where where :limit limit))))
+    (query conn (get compiled :sql) (get compiled :params))))
+
+(defun repo-insert (conn table record)
+  (let ((compiled (compile-sql conn (sql-insert table record))))
+    (exec conn (get compiled :sql) (get compiled :params))))
+
+(defun repo-delete (conn table entity-or-id)
+  (let* ((id (if (map? entity-or-id) (entity-id entity-or-id) entity-or-id))
+         (compiled (compile-sql conn (sql-delete table :where {:id id}))))
+    (exec conn (get compiled :sql) (get compiled :params))))
