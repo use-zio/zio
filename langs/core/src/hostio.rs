@@ -313,13 +313,13 @@ pub(crate) fn begin_async_host_op(
             }
         }
     }
-    let Some(module) = engine.find_module(&["zio".into(), "io".into()]) else {
+    let Some(module) = engine.find_module(&["std".into(), "io".into()]) else {
         return Ok(None);
     };
     let owner = scheduler.borrow().id;
     if !is_io_instance(op, &module.env, "FSOpen") {
         if engine.async_proc().is_some()
-            && let Some(proc_module) = engine.find_module(&["zio".into(), "proc".into()])
+            && let Some(proc_module) = engine.find_module(&["std".into(), "proc".into()])
             && let Some(request) = crate::hostproc::begin(engine, &proc_module.env, op, owner)?
         {
             return Ok(Some(request));
@@ -1026,7 +1026,7 @@ fn register_bridge(env: &Gc<Env>) {
 /// The root-level `HostIOHandler` definition (ADR-091 §3.1). Runs in the
 /// instruction VM — `(handler …)` is a VM-only form the AST bootstrap
 /// must not fake a second surface for — in a private env holding the
-/// bridge natives; the `zio.io` op classes are required first (the
+/// bridge natives; the `std.io` op classes are required first (the
 /// fallback gate). The resulting handler value is the outermost
 /// fallback every `perform` falls to when no user handler matches. Its
 /// clauses only re-enter the host substrate — nothing here widens
@@ -1085,8 +1085,8 @@ const TCP_ROOT_IO_CLAUSES: &str = r#"
     (TCPAccept (ev) (resume (%host-tcp-accept ev)))
     (TLSUpgrade (ev) (resume (%host-tls-upgrade ev)))"#;
 
-/// The process lane's clauses, sourced from `zio.proc` (a separate
-/// library that requires `zio.io`). They are appended only when that
+/// The process lane's clauses, sourced from `std.proc` (a separate
+/// library that requires `std.io`). They are appended only when that
 /// module resolves for this run, so a host shipping no process library
 /// keeps the typed unhandled-effect refusal.
 const PROC_ROOT_IO_CLAUSES: &str = r#"
@@ -1102,7 +1102,7 @@ const PROC_ROOT_IO_CLAUSES: &str = r#"
 /// private env (child of the context root) that carries the bridge
 /// natives and nothing else:
 ///
-/// 1. The `zio.io` module itself, loaded through the context's own
+/// 1. The `std.io` module itself, loaded through the context's own
 ///    loader (one resolution, reused by the require below via the
 ///    ModuleTable cache). `Ok(None)` means ONLY that the module is not
 ///    found for this run's roots — the documented no-IO-library
@@ -1136,7 +1136,7 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
     };
     // The fallback gate sits at the RESOLUTION seam, not around the
     // whole require unit: the armed resolver probe answers ONLY whether
-    // `zio.io` itself resolves under this run's granted roots — that,
+    // `std.io` itself resolves under this run's granted roots — that,
     // and nothing else, is the documented no-IO-library fallback
     // (`Ok(None)`). A probe error is a real resolution refusal (outside
     // the roots, invalid name, IO failure) and surfaces; once the
@@ -1247,12 +1247,12 @@ pub fn install_root_io_handler(ctx: &EvalContext) -> Result<Option<Value>, EvalE
 /// ADR-091 §3.1 lazy-once assembly, consulted by the dispatch's
 /// no-clause fallback when the root slot is empty (the script-run
 /// launcher defers the install — a normal run must not pay the
-/// full-library load it never uses; measured: ~49s of eager `zio.io`
+/// full-library load it never uses; measured: ~49s of eager `std.io`
 /// compilation per CLI invocation under `--lib-dir`). The gates, in
 /// order:
 ///
 /// 1. installed — fast path;
-/// 2. the authoritative `zio.io` module is ALREADY loaded, by canonical
+/// 2. the authoritative `std.io` module is ALREADY loaded, by canonical
 ///    module identity in the shared table — an unmatched unknown
 ///    keyword/effect never triggers a library load here; absent →
 ///    `Ok(None)` and the typed unhandled-effect refusal stands;
@@ -1299,7 +1299,7 @@ pub fn ensure_root_io_handler(ctx: &EvalContext, op: &Value) -> Result<Option<Va
 }
 
 /// Whether the unmatched op is a real IO op. The authority is the
-/// `IOEffect` class committed in the loaded `zio.io` module's OWN env —
+/// `IOEffect` class committed in the loaded `std.io` module's OWN env —
 /// `get_owned`, never the parent chain: the module env's parents are
 /// user-visible space, and a root-level same-named binding there is
 /// never the library's. The binding must be an actual class object,

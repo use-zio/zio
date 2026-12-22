@@ -410,7 +410,7 @@ pub(super) fn dispatch_perform<'a>(
             // after the language walk declined and the scheduler kept its park
             // fallback, before the typed unhandled-effect refusal. No installed
             // root first offers the lazy-once assembly (`assemble_root_io_handler`):
-            // it assembles only for a real IO op whose authoritative `zio.io`
+            // it assembles only for a real IO op whose authoritative `std.io`
             // module is already loaded, and never triggers a library load from
             // an unknown op. Nothing installable fails closed here.
             //
