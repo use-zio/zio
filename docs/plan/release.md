@@ -122,32 +122,30 @@ The current workflow produces native archives for `zio`, `zio-lsp` and `zio-mcp`
 
 Every archive is named `<component>-<version>-<target>.<ext>`:
 
-- the component is `zio` for the language distribution, `zio-lsp` or `zio-mcp` for the tools, and `zio-c-embed` for the C embedding SDK archive,
-- the version is the part after the tag prefix (`v0.7.5` or `lsp-v0.7.5` → `0.7.5`);
+- the component is `zio` for the language distribution, `zio-lsp` or `zio-mcp` for the tools, and `libzio` for the C embedding SDK archive,
+- the version is the part after the tag prefix (`v0.1.0-rc.2` or `lsp-v0.1.0` → `0.1.0-rc.2` / `0.1.0`);
 - the target is the Rust triple, the single platform identity: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`;
 - the extension is `.tar.gz` on Unix and `.zip` on Windows.
 
 The archive's top directory is the archive basename, so extraction produces `<component>-<version>-<target>/`. The checksum sidecar is `<archive>.sha256`. Every step of the release (staging directory, tar/zip, artifact upload, smoke and probe paths, checksums, channel templates) uses these names.
 
-- `zio` (`v*`, workflow `Release`) — seven native archives `zio-<version>-<target>.tar.gz` (`.zip` on Windows) for GNU and musl Linux on x86_64 and aarch64, macOS on arm64 and x86_64, and Windows x86_64, each with a checksum sidecar. Every archive carries one launcher binary, `bin/zio` (beside the `zio-env` PATH helpers), the `share/zio` standard language resources (libraries, std and toolchain sources, Tree-sitter grammar, docs design/book, examples, and the pack registry), the `share/tensor` backend resource, and `manifest.json`. No language-server or MCP binary is staged or smoke-tested here.
+- `zio` (`v*`, workflow `Release`) — seven native archives `zio-<version>-<target>.tar.gz` (`.zip` on Windows) for GNU and musl Linux on x86_64 and aarch64, macOS on arm64 and x86_64, and Windows x86_64, each with a checksum sidecar. Every archive carries one launcher binary, `bin/zio` (beside the `zio-env` PATH helpers), the `share/zio` standard language resources (built-in `std` library, std and toolchain sources, Tree-sitter grammar, docs design/book, examples, and WASI runtime template), the `share/tensor` backend resource, and `manifest.json`. Independent packages (`rill`, `numa`, `interop`, `zdb`) and tool binaries are not bundled here.
 - `zio-lsp` (`lsp-v*`, workflow `Release`) — one archive `zio-lsp-<version>-<target>` per native target containing the self-built `bin/zio-lsp` and `manifest.json`, with a checksum sidecar.
 - `zio-mcp` (`mcp-v*`, workflow `Release`) — the same shape as `zio-mcp-<version>-<target>` containing `bin/zio-mcp`.
 
-**The SDK archive (R3).** Each `zio-c-embed-<version>-<target>` archive contains `include/zio.h`, the target's static library (`lib/libzio_embed.a` on Unix, `lib/zio_embed.lib` on Windows), the example host program `examples/host.c`, the module `examples/demo.zio` it loads, and `manifest.json`. It carries no `bin/` binary, no `share` tree and no channel metadata. The workflow verifies the staged tree's exact file set and manifest fields, and checks every packed SDK archive again before the release is assembled.
+**The SDK archive (`libzio`, R3).** Each `libzio-<version>-<target>` archive contains `include/zio.h`, the target's static library (`lib/libzio.a` on Unix, `lib/zio.lib` on Windows), the example host program `examples/host.c`, the module `examples/demo.zio` it loads, and `manifest.json`. It carries no `bin/` binary, no `share` tree and no channel metadata. The workflow verifies the staged tree's exact file set and manifest fields, and checks every packed SDK archive again before the release is assembled.
 
-**The browser WASM artifact.** The core release's WASM job publishes `zio.js`, `zio.d.ts`, `zio.wasm`, and `zio.wasm.d.ts` as release assets alongside `zio-wasm-NOTICE.txt`. The public artifact uses the `zio` name; `@lszio/zio-core` remains the npm package name and points its `main`/`types`/`files` at those four files. The internal wasm-bindgen import namespace `./zio_bg.js` is retained because it is baked into the wasm module, not a public filename. The old `zio_core.*` public names are removed without aliases; site and npm consumers must migrate in the same change.
+**The WebAssembly artifact (`zio-wasm` / `@use-zio/zio`).** The core release's WASM job publishes `zio-wasm-<version>.tar.gz` and `zio-wasm-<version>.tar.gz.sha256` containing `zio.js`, `zio.d.ts`, `zio.wasm`, `zio.wasm.d.ts`, and `NOTICE.txt`. The sole npm package is `@use-zio/zio` (`contribs/node/zio/`), pointing `main`/`types`/`files` at those WebAssembly engine files.
 
-The five non-musl core jobs also build one Python abi3 wheel each, and a separate WASM job builds the browser engine. The core release assembly job reuses those uploaded artifacts to build the distribution channels:
+The core release assembly job reuses the uploaded artifacts to build the distribution channels:
 
-- `.deb` and `.rpm` packages, rendered by nfpm from [`contribs/packaging/nfpm.yaml`](../../contribs/packaging/nfpm.yaml) for the x86_64 and aarch64 GNU archives (nfpm is retained for deb/rpm);
+- `.deb` and `.rpm` packages, rendered by nfpm from [`contribs/packaging/nfpm.yaml`](../../contribs/packaging/nfpm.yaml) for the x86_64 and aarch64 GNU archives;
 - `zio.rb`, the Homebrew formula rendered from [`contribs/packaging/homebrew/zio.rb.tmpl`](../../contribs/packaging/homebrew/zio.rb.tmpl);
 - `PKGBUILD`, the pacman package definition rendered from [`contribs/packaging/pacman/PKGBUILD.in`](../../contribs/packaging/pacman/PKGBUILD.in) for `zio-<version>-x86_64-unknown-linux-gnu`;
 - `zio.scm`, the Guix package definition rendered from [`contribs/packaging/guix/zio.scm.in`](../../contribs/packaging/guix/zio.scm.in) for the same archive;
-- the official `zio/rill` and `zio/numa` packs, and `release-info.json`.
+- `release-info.json`.
 
-Every channel template is authoring source, never a shipped artifact with placeholders: the release renders `zio.rb`, `PKGBUILD`, and `zio.scm` from the exact version, archive URL, and archive SHA-256, and the job fails if any `{{...}}` placeholder survives. The three rendered files are release assets of the language release, and `release-info.json` records them like every other asset. A tool release renders and attaches none of them. The metadata records each asset's size, SHA-256, and download URL alongside the tag, commit, and build time. Tool releases deliberately publish no wheel, `.deb`, `.rpm`, registry pack, or channel metadata: those belong to the language release. GitHub Release is the distribution channel, with Homebrew, pacman, and Guix consuming the rendered files and nfpm covering deb/rpm.
-
-The `@lszio/zio` npm package downloads the core archive and exposes the `zio` bin only. It publishes no `zio-lsp` bin: editors install the language server from the independent `lsp-v*` release and put it on PATH, where `zio lsp` finds it.
+Every channel template is authoring source, never a shipped artifact with placeholders: the release renders `zio.rb`, `PKGBUILD`, and `zio.scm` from the exact version, archive URL, and archive SHA-256, and the job fails if any `{{...}}` placeholder survives. The three rendered files are release assets of the language release, and `release-info.json` records them like every other asset. A tool release renders and attaches none of them. The metadata records each asset's size, SHA-256, and download URL alongside the tag, commit, and build time. GitHub Release is the distribution channel, with Homebrew, pacman, and Guix consuming the rendered files and nfpm covering deb/rpm.
 
 The self-host status of the tools is recorded in [tooling self-hosting](tooling-selfhost.md): `zio-lsp` is Zio-built, `zio-mcp` is still the Rust bootstrap.
 

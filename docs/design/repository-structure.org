@@ -98,12 +98,11 @@ flowchart TB
 | =zio-zioge= | =toolchain/zioge= | =zio-core= | =.zioge= 镜像打包、解包与外部绑定编排 |
 | =zio-mcp= | =toolchain/mcp= | =zio-core=、=zio-host= | stdio JSON-RPC 执行与探索服务 |
 | =zio-lsp= | =toolchain/lsp= | =zio-core= | LSP 语言服务引导、自举源码与协议合同 |
-| =zio-c-embed= | =contribs/native/c-embed= | =zio-core= | C 嵌入 SDK（=include/zio.h= 与静态库） |
+| =libzio= | =contribs/native/libzio= | =zio-core= | C 嵌入 SDK（=include/zio.h= 与 =libzio.a= / =zio.lib=） |
 | =zio-host= | =contribs/native/host= | =zio-core=、=zio-zioge=、=zio-proc= | 平台 I/O、网络与张量宿主能力提供者 |
 | =zio-js= | =contribs/native/js= | =zio-core= | 嵌入式 JS 引擎绑定 |
 | =zio-py= | =contribs/native/py= | =zio-core=、=zio-proc= | Python sidecar 桥接 |
 | =zio-proc= | =contribs/native/proc= | 无 | 受限子进程传输 |
-| =zio-lang=（wheel） | =contribs/python/zio-lang= | =zio-core= | PyO3 Python 绑定（独立 Cargo workspace） |
 
 * 统一包布局与库分层
 

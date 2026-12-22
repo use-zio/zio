@@ -192,7 +192,7 @@ fn the_acceptance_projects_run_from_release_archives() {
     let root = workspace_root();
     let base = scratch_root();
     let core = release_tree(&root, "core", &base);
-    let c_embed = release_tree(&root, "c-embed", &base);
+    let c_embed = release_tree(&root, "libzio", &base);
     let core_manifest = assert_release_manifest(&core);
     let c_embed_manifest = assert_release_manifest(&c_embed);
     assert_same_release(&core_manifest, &c_embed_manifest);

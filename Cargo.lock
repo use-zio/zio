@@ -927,6 +927,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libzio"
+version = "0.1.0-rc.1"
+dependencies = [
+ "libc",
+ "num-bigint",
+ "parking_lot",
+ "zio-core",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2360,16 +2370,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "zio-c-embed"
-version = "0.1.0-rc.1"
-dependencies = [
- "libc",
- "num-bigint",
- "parking_lot",
- "zio-core",
 ]
 
 [[package]]

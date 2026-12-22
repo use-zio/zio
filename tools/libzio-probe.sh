@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Compile, link and run the external C host probe against an unpacked
-# zio-c-embed SDK tree.
+# libzio SDK tree.
 #
-#   tools/c-embed-probe.sh <sdk-tree> <artifact.zioc>
+#   tools/libzio-probe.sh <sdk-tree> <artifact.zioc>
 #
 # <sdk-tree> is a directory holding `include/zio.h`, the static library
-# (`lib/libzio_embed.a`, `lib/zio_embed.lib`) and `examples/host.c` — the
-# contents of a released `zio-c-embed` archive. The probe compiles
+# (`lib/libzio.a`, `lib/zio.lib`) and `examples/host.c` — the
+# contents of a released `libzio` archive. The probe compiles
 # against THAT header, links THAT library and builds THAT program
 # source; no other include or library path is added, so a green run
 # proves the archive alone carries a usable SDK. A tree without
@@ -20,21 +20,21 @@
 set -euo pipefail
 
 die() {
-  echo "c-embed-probe: $*" >&2
+  echo "libzio-probe: $*" >&2
   exit 2
 }
 
 SDK="${1:-}"
 ARTIFACT="${2:-}"
 [ -n "$SDK" ] && [ -n "$ARTIFACT" ] \
-  || die "usage: c-embed-probe.sh <sdk-tree> <artifact.zioc>"
+  || die "usage: libzio-probe.sh <sdk-tree> <artifact.zioc>"
 [ -f "$SDK/include/zio.h" ] || die "missing $SDK/include/zio.h"
 [ -f "$ARTIFACT" ] || die "missing artifact $ARTIFACT"
 
-if [ -f "$SDK/lib/libzio_embed.a" ]; then
-  LIB="$SDK/lib/libzio_embed.a"
-elif [ -f "$SDK/lib/zio_embed.lib" ]; then
-  LIB="$SDK/lib/zio_embed.lib"
+if [ -f "$SDK/lib/libzio.a" ]; then
+  LIB="$SDK/lib/libzio.a"
+elif [ -f "$SDK/lib/zio.lib" ]; then
+  LIB="$SDK/lib/zio.lib"
 else
   die "no static library under $SDK/lib"
 fi
@@ -44,7 +44,7 @@ fi
 SOURCE="$SDK/examples/host.c"
 [ -f "$SOURCE" ] || die "missing host program $SOURCE"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/zio-c-embed-probe.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/libzio-probe.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "${OS:-}" = "Windows_NT" ]; then

@@ -1,26 +1,27 @@
-# C embedding SDK (ADR-094)
+# C embedding SDK (`libzio`, ADR-094)
 
-`zio-c-embed` publishes `include/zio.h` and `lib/libzio_embed.a`: a
+`libzio` publishes `include/zio.h` and `lib/libzio.a` (`lib/zio.lib` on Windows): a
 thread-affine session over `.zioc` artifacts with ABI negotiation,
 structured errors, synchronous host callbacks and explicit ownership.
 
-The crate is the `zio_embed` Rust library (`rlib`) plus the C `staticlib`
-and `cdylib`; `lib name = "zio_embed"`, so cargo writes `libzio_embed.*`.
+The crate is package `libzio` (internal Rust lib name `zio_embed` to avoid
+colliding with the CLI's `zio` target); `tools/build.sh libzio` and
+`tools/package.sh libzio` stage the final static library as `libzio.a` / `zio.lib`.
 
 ## Build and test
 
 ```sh
-cargo build -p zio-c-embed          # rlib + staticlib + cdylib
-cargo test -p zio-c-embed           # builds a .zioc, compiles main.c with cc, runs it
-bash tools/build.sh c-embed         # library only; prints the cargo artifact path
-bash tools/package.sh c-embed -o /tmp/zio-c-embed-pkg
+cargo build -p libzio             # rlib + staticlib + cdylib
+cargo test -p libzio              # builds a .zioc, compiles main.c with cc, runs it
+bash tools/build.sh libzio        # library only; prints the artifact path
+bash tools/package.sh libzio -o /tmp/libzio-pkg
 ```
 
-`tools/package.sh c-embed -o DIR` stages exactly:
+`tools/package.sh libzio -o DIR` stages exactly:
 
 ```
 DIR/include/zio.h
-DIR/lib/libzio_embed.a
+DIR/lib/libzio.a
 DIR/examples/host.c
 DIR/examples/demo.zio
 DIR/manifest.json
@@ -39,15 +40,15 @@ rejects a truncated result struct, exhausts a fuel budget, checks that
 
 ```sh
 # 1. Compile the demo module to a portable artifact.
-cargo run -p zio-lang -- compile examples/c-embed/demo.zio -o /tmp/demo.zioc
+cargo run -p zio-lang -- compile examples/libzio/demo.zio -o /tmp/demo.zioc
 
 # 2. Build the SDK.
-cargo build -p zio-c-embed
+cargo build -p libzio
 
 # 3. Compile the C program against the header and the static library.
 cc -std=c11 -Wall -Wextra \
-  -I contribs/native/c-embed/include \
-  examples/c-embed/main.c \
+  -I contribs/native/libzio/include \
+  examples/libzio/main.c \
   target/debug/libzio_embed.a \
   -lpthread -ldl -lm \
   -o /tmp/embed-demo
@@ -62,13 +63,13 @@ With `CARGO_TARGET_DIR` set, link against
 The packaged tree works the same way:
 
 ```sh
-cc -std=c11 -I /tmp/zio-c-embed-pkg/include examples/c-embed/main.c \
-  /tmp/zio-c-embed-pkg/lib/libzio_embed.a -lpthread -ldl -lm -o /tmp/embed-demo
+cc -std=c11 -I /tmp/libzio-pkg/include examples/libzio/main.c \
+  /tmp/libzio-pkg/lib/libzio.a -lpthread -ldl -lm -o /tmp/embed-demo
 ```
 
 ## The release probe
 
-`contribs/native/c-embed/probe/host.c` is the external host the release
+`contribs/native/libzio/probe/host.c` is the external host the release
 runs: it compiles and links against the unpacked SDK archive alone and
 checks the published ABI end to end — the version query, the refusal of
 an incompatible caller, an unknown grant bit, the load, a failed load
@@ -79,11 +80,11 @@ idempotent close.
 
 ```sh
 # The tree the SDK archive unpacks to.
-bash tools/c-embed-probe.sh <sdk-tree> <artifact.zioc>
+bash tools/libzio-probe.sh <sdk-tree> <artifact.zioc>
 
 # The released archives themselves: the SDK archive and the language
 # archive of the same version and target.
-bash tools/c-embed-archive-probe.sh <sdk-archive.tar.gz|zip> <cli-archive.tar.gz|zip>
+bash tools/libzio-archive-probe.sh <sdk-archive.tar.gz|zip> <cli-archive.tar.gz|zip>
 ```
 
 The archive probe refuses archives whose manifests disagree on version

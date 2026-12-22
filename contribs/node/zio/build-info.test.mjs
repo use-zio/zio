@@ -171,8 +171,8 @@ test('regenerating the identity file twice gives the same bytes', { skip: withou
   // 两次生成脚本，第二次会把第一次的输出当成未提交修改，身份就变了。
   const root = gitFixture();
   try {
-    const identity = join(root, 'contribs/node/zio-core/build-info.json');
-    mkdirSync(join(root, 'contribs/node/zio-core'), { recursive: true });
+    const identity = join(root, 'contribs/node/zio/build-info.json');
+    mkdirSync(join(root, 'contribs/node/zio'), { recursive: true });
     writeFileSync(identity, '{}\n');
     const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     run(['add', '.']);

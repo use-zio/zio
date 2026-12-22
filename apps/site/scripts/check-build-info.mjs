@@ -25,7 +25,7 @@ import { getBuildInfo, UNKNOWN } from '../src/lib/build-info.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
-// 合同字段：站点与 npm 包（contribs/node/zio-core/build-info.json）共用。
+// 合同字段：站点与 npm 包（contribs/node/zio/build-info.json）共用。
 const CONTRACT_FIELDS = ['name', 'version', 'commit', 'ref', 'build_time', 'target', 'profile', 'dirty'];
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const COMMIT_HASH = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;

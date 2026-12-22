@@ -1,7 +1,7 @@
 #+TITLE: 反向嵌入
 #+PARENT: js-families
 #+CATEGORY: interop
-#+SUMMARY: 宿主语言调用 Zio：Rust crate、WASM 包、pyo3——嵌入者决定授权。
+#+SUMMARY: 宿主语言调用 Zio：Rust crate、libzio C SDK 与 @use-zio/zio WASM 包——嵌入者决定授权。
 #+ORDER: 29
 
 * 概念
@@ -15,20 +15,19 @@ let value = eval_source(&ctx, "(+ 1 2)")?;
 #+END_SRC
 
 #+BEGIN_SRC js
-// 浏览器/Node: @lszio/zio-core（WASM）
+// 浏览器/Node: @use-zio/zio（WASM）
 const session = new ZioSession();
 const { value, output } = session.eval_capture("(println \"hi\") (+ 1 2)");
 #+END_SRC
 
-#+BEGIN_SRC python
-# Python: pyo3 包 zio
-import zio
-result = zio.eval("(reduce + [1 2 3])")   # => 6
+#+BEGIN_SRC c
+// C / 原生宿主: libzio（include/zio.h + libzio.a）
+zio_session_t *s = zio_session_open(&opts);
 #+END_SRC
 
 * 设计思路
 
-反向嵌入与正向调用的授权方向相反：正向是"Zio 程序拿外语能力"，反向是"外语宿主给 Zio 多少能力"。合同核心：*默认零授权*——=ModuleRoots::empty()= 与空能力集合起步，嵌入者显式加根与授权；会话生命周期（eval/eval_capture/reset）与预算、取消共享 harness 合同。本站点的全部编辑器、REPL 与函数地图示例就是 =@lszio/zio-core= 的真实用户。
+反向嵌入与正向调用的授权方向相反：正向是"Zio 程序拿外语能力"，反向是"外语宿主给 Zio 多少能力"。合同核心：*默认零授权*——=ModuleRoots::empty()= 与空能力集合起步，嵌入者显式加根与授权；会话生命周期（eval/eval_capture/reset）与预算、取消共享 harness 合同。本站点的全部编辑器、REPL 与函数地图示例就是 =@use-zio/zio= 的真实用户。
 
 * 延伸知识
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run the external C host against an unpacked zio-c-embed RELEASE archive.
+# Run the external C host against an unpacked libzio RELEASE archive.
 #
-#   tools/c-embed-archive-probe.sh <sdk-archive> <cli-archive>
+#   tools/libzio-archive-probe.sh <sdk-archive> <cli-archive>
 #
-# <sdk-archive> is a released `zio-c-embed-<version>-<target>` archive
+# <sdk-archive> is a released `libzio-<version>-<target>` archive
 # (.tar.gz or .zip); <cli-archive> is the matching released language
 # archive of the SAME version and target. Both are unpacked into a
 # scratch directory; the host program, the header, the library and the
@@ -18,14 +18,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 die() {
-  echo "c-embed-archive-probe: $*" >&2
+  echo "libzio-archive-probe: $*" >&2
   exit 2
 }
 
 SDK_ARCHIVE="${1:-}"
 CLI_ARCHIVE="${2:-}"
 [ -n "$SDK_ARCHIVE" ] && [ -n "$CLI_ARCHIVE" ] \
-  || die "usage: c-embed-archive-probe.sh <sdk-archive> <cli-archive>"
+  || die "usage: libzio-archive-probe.sh <sdk-archive> <cli-archive>"
 [ -f "$SDK_ARCHIVE" ] || die "missing $SDK_ARCHIVE"
 [ -f "$CLI_ARCHIVE" ] || die "missing $CLI_ARCHIVE"
 
@@ -36,7 +36,7 @@ else
   PY=python
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/zio-c-embed-archive.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/libzio-archive.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 unpack() {
@@ -124,7 +124,7 @@ for field in ('version', 'target', 'commit', 'profile'):
         raise SystemExit(
             f"SDK and CLI archives disagree on {field}: "
             f"{sdk[field]!r} vs {cli[field]!r}")
-if sdk['name'] != 'zio-c-embed':
+if sdk['name'] != 'libzio':
     raise SystemExit(f"unexpected SDK manifest name: {sdk['name']!r}")
 if sdk['profile'] != 'release':
     raise SystemExit(f"the SDK archive is not a release assembly: {sdk['profile']!r}")
@@ -154,4 +154,4 @@ fi
 # tree cannot lend it anything.
 (cd "$WORK" && "$cli_arg" compile "$demo_arg" -o "$artifact_arg")
 
-bash "$ROOT/tools/c-embed-probe.sh" "$sdk_tree" "$artifact_arg"
+bash "$ROOT/tools/libzio-probe.sh" "$sdk_tree" "$artifact_arg"

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const DEMO_SOURCE: &str = include_str!("../../../../examples/c-embed/demo.zio");
+const DEMO_SOURCE: &str = include_str!("../../../../examples/libzio/demo.zio");
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -77,7 +77,7 @@ fn static_library() -> PathBuf {
     match candidates.pop() {
         Some(path) => path,
         None => panic!(
-            "static library {name} not found near {} (build the crate first: cargo build -p zio-c-embed)",
+            "static library {name} not found near {} (build the crate first: cargo build -p libzio)",
             exe.display()
         ),
     }
@@ -131,7 +131,7 @@ fn c_abi_contract() {
     std::fs::create_dir_all(&tmp).expect("create temp dir");
     let artifact = build_artifact(&tmp);
     let library = static_library();
-    let source = workspace_root().join("examples/c-embed/main.c");
+    let source = workspace_root().join("examples/libzio/main.c");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
 
     let current = tmp.join("embed-current");

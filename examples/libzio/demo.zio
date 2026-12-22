@@ -1,7 +1,7 @@
-;; Example module for the C embedding SDK (examples/c-embed).
+;; Example module for the C embedding SDK (`libzio`, examples/libzio).
 ;;
 ;; Compile it to a portable artifact:
-;;   cargo run -p zio-lang -- compile examples/c-embed/demo.zio -o /tmp/demo.zioc
+;;   cargo run -p zio-lang -- compile examples/libzio/demo.zio -o /tmp/demo.zioc
 (module embed/demo
   (export [add echo-text echo-bytes big echo-big call-host bump count spin]))
 

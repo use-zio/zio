@@ -37,7 +37,7 @@ Browser WASM（=globalThis= 直通）与 Native 嵌入式 QuickJS（显式引擎
 | 语言 | 面 | 状态 |
 |---+---+---|
 | Rust | crates.io =zio-core=：=language_context(roots)= + =eval_source=，harness =Session= 提供独立运行，=ModuleSession= 保留已装载制品的模块状态 | 发布面随 tag 自动发布 |
-| JS | npm =@lszio/zio-core=（wasm 引擎）：=ZioSession=（eval/eval_capture/eval_json/run_bundle） | 发布面随 tag 自动发布 |
+| JS | npm =@use-zio/zio=（WASM 引擎）：=ZioSession=（eval/eval_capture/eval_json/run_bundle） | 发布面随 tag 同步归档 |
 | Python | =zio-lang=（pyo3）：=zio.eval(source)=、=zio.Session=（eval/eval_capture/reset）、=zio.ZioError= | 本战役交付；PyPI 发布面为后续工作 |
 
 反向面默认零授权：ModuleRoots 空、CapabilitySet 空——语言面完整、能力面为零（fail-closed 默认形状）。需要能力由嵌入者显式授予。

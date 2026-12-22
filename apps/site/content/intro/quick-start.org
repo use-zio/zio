@@ -6,8 +6,8 @@
 
 三选一：
 
-1. *npm*（推荐）：​=~ npm install -g @lszio/zio=​——首次运行 =zio= 时自动下载平台二进制并校验 sha256。
-2. *直接下载*：到[[/download/][下载页]]取平台归档，​=source zio-env.sh=​ 设好 =PATH= 与 =ZIO_PATH=。
+1. *包管理器 / 直接下载*：到[[/download/][下载页]]取平台归档（支持 Homebrew / `.deb` / `.rpm` / pacman / Guix 或直接解包并执行 =source zio-env.sh=）。
+2. *浏览器 / Node.js 嵌入*：​=~ npm install @use-zio/zio=​ 获取官方 WebAssembly 运行时（=ZioSession=）。
 3. *不安装*：直接用[[/playground/][在线运行]]，浏览器里就有完整语言内核（WASM）。
 
 验证：

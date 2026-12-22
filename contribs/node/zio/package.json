@@ -1,32 +1,33 @@
 {
-  "name": "@lszio/zio",
+  "name": "@use-zio/zio",
   "version": "0.1.0-rc.1",
-  "description": "Zio general-purpose Lisp toolchain: REPL, scripts, bytecode compiler, runtime images and formatter",
+  "description": "Zio general-purpose Lisp engine for browsers and Node.js, with persistent WASM sessions, macros and bytecode tooling",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/use-zio/zio.git"
   },
   "homepage": "https://github.com/use-zio/zio#readme",
-  "bugs": "https://github.com/use-zio/zio/issues",
   "keywords": [
     "zio",
     "lisp",
     "language",
-    "compiler",
-    "cli"
+    "wasm",
+    "compiler"
   ],
-  "type": "commonjs",
-  "bin": {
-    "zio": "bin/zio.js"
-  },
+  "type": "module",
+  "main": "zio.js",
+  "types": "zio.d.ts",
   "files": [
-    "bin",
-    "install.js",
-    "README.md"
+    "zio.js",
+    "zio.d.ts",
+    "zio.wasm",
+    "zio.wasm.d.ts",
+    "build-info.json"
   ],
-  "engines": {
-    "node": ">=18"
+  "scripts": {
+    "build:info": "node scripts/build-info.mjs",
+    "check:build-info": "node build-info.test.mjs"
   },
   "publishConfig": {
     "access": "public"

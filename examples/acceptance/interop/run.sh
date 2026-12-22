@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # M1.8 acceptance (interop): a real C library behind a supervised child, and
 # the same portable Zio artifact loaded through the versioned C host ABI.
-#   examples/acceptance/interop/run.sh <core-tree> <c-embed-tree>
+#   examples/acceptance/interop/run.sh <core-tree> <libzio-tree>
 #
 # Trees are what tools/package.sh stages:
-#   tools/package.sh core    -o DIR  -> DIR/bin/zio, DIR/share/zio/libs
-#   tools/package.sh c-embed -o DIR  -> DIR/include/zio.h, DIR/lib/libzio_embed.a
+#   tools/package.sh core   -o DIR  -> DIR/bin/zio, DIR/share/zio/libs
+#   tools/package.sh libzio -o DIR  -> DIR/include/zio.h, DIR/lib/libzio.a
 # Nothing else from the checkout is used at run time: the module source
 # and the C program come from the archives themselves.
 set -euo pipefail
@@ -19,7 +19,7 @@ LIBS="$CORE/share/zio/libs"
 [ -x "$ZIO" ] || { echo "interop: missing executable $ZIO" >&2; exit 1; }
 [ -f "$LIBS/std/src/io.zio" ] || { echo "interop: missing libraries at $LIBS" >&2; exit 1; }
 [ -f "$CEMBED/include/zio.h" ] || { echo "interop: missing header" >&2; exit 1; }
-[ -f "$CEMBED/lib/libzio_embed.a" ] || { echo "interop: missing library" >&2; exit 1; }
+[ -f "$CEMBED/lib/libzio.a" ] || { echo "interop: missing library" >&2; exit 1; }
 
 # The C compiler must match the SDK's target: a musl SDK links with
 # musl-gcc, and glibc's cc cannot link a musl-built static library.
@@ -68,7 +68,7 @@ grep -qx 'interop: done' "$WORK/app.out"
 #    only the SDK compiles, links and runs from it alone.
 "$ZIO" compile "$CEMBED/examples/demo.zio" -o "$WORK/demo.zioc"
 "$CC_BIN" -std=c11 -Wall -Wextra -I "$CEMBED/include" \
-  "$CORE/share/zio/examples/c-embed/main.c" "$CEMBED/lib/libzio_embed.a" \
+  "$CORE/share/zio/examples/libzio/main.c" "$CEMBED/lib/libzio.a" \
   -lpthread -ldl -lm -o "$WORK/embed-demo"
 "$WORK/embed-demo" "$WORK/demo.zioc" >"$WORK/c.out" 2>"$WORK/c.err"
 tail -n 3 "$WORK/c.out"

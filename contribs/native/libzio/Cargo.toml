@@ -1,5 +1,5 @@
 [package]
-name = "zio-c-embed"
+name = "libzio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

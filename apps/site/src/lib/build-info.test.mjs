@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { getBuildInfo, UNKNOWN } from './build-info.mjs';
 
-// 合同形状：站点与 npm 包（contribs/node/zio-core/build-info.json）共用同一组
+// 合同形状：站点与 npm 包（contribs/node/zio/build-info.json）共用同一组
 // 字段名，一个读取器可以不看来源就解析任一产物的身份。
 const CONTRACT_FIELDS = ['name', 'version', 'commit', 'ref', 'build_time', 'target', 'profile', 'dirty'];
 // 构建时间统一为秒精度的 UTC ISO-8601：没有毫秒，没有时区偏移。
@@ -212,14 +212,14 @@ test('the identity file itself does not make the tree dirty', { skip: withoutGit
   // 身份文件（npm 包的 build-info.json）是构建写出的产物，不是构建的输入：
   // 它被改写不算工作树脏，否则生成脚本连跑两次会得到不同的身份。站点构建期
   // 刷新的发行快照（fetch-release.mjs 写 release-latest.json）同理。
-  mkdirSync(join(root, 'contribs/node/zio-core'), { recursive: true });
+  mkdirSync(join(root, 'contribs/node/zio'), { recursive: true });
   mkdirSync(join(root, 'apps/site/src/data'), { recursive: true });
-  writeFileSync(join(root, 'contribs/node/zio-core/build-info.json'), '{}\n');
+  writeFileSync(join(root, 'contribs/node/zio/build-info.json'), '{}\n');
   writeFileSync(join(root, 'apps/site/src/data/release-latest.json'), '{}\n');
   run(['add', '.']);
   run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'identity']);
   assert.equal(getBuildInfo(root, {}).dirty, false);
-  writeFileSync(join(root, 'contribs/node/zio-core/build-info.json'), '{"changed":true}\n');
+  writeFileSync(join(root, 'contribs/node/zio/build-info.json'), '{"changed":true}\n');
   assert.equal(getBuildInfo(root, {}).dirty, false, '身份文件被改写不算工作树脏');
   writeFileSync(join(root, 'apps/site/src/data/release-latest.json'), '{"refreshed":true}\n');
   assert.equal(getBuildInfo(root, {}).dirty, false, '构建期刷新的发行快照不算工作树脏');

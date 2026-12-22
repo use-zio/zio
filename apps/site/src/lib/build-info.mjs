@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // 构建产物身份（build provenance）：这份 JSON 形状在站点与 npm 包
-// （contribs/node/zio-core/build-info.json）之间共用，也与 Rust 侧
+// （contribs/node/zio/build-info.json）之间共用，也与 Rust 侧
 // （langs/core/src/build.rs）的 `zio version --json` 共用，一个读取器不看来源
 // 就能解析任一产物的身份。
 //
@@ -47,7 +47,7 @@ const ARCH_NAMES = {
 // 输入。它被改写（每次重新生成都会改写）不算工作树脏，否则生成脚本会把自己的
 // 输出算成未提交修改，连跑两次得到的身份就不同了。站点侧与 npm 侧用同一条
 // 规则，两边对账时读到的是同一件事。
-const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
+const IDENTITY_FILE = 'contribs/node/zio/build-info.json';
 // 构建写出的文件不算工作树脏：它们是构建的产物，不是构建的输入（身份文件、
 // 站点构建期刷新的发行快照 fetch-release.mjs、apps/site/scripts/build-wasm.sh 写的 wasm 同理）。
 const BUILD_WRITTEN_FILES = [

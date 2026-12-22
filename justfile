@@ -127,16 +127,12 @@ release-consistency:
 
 # ── contribs 独立门禁（M0 起与默认快速门禁解耦） ────────────────────
 
-# Python 绑定（pyo3，standalone crate，自带 Cargo.lock）
-test-python:
-    env RUST_MIN_STACK=134217728 cargo test --locked --manifest-path contribs/python/zio-lang/Cargo.toml
-
 # contribs/tensor：纯 Python CPU 合同
 test-tensor:
     python3 -m unittest discover -s contribs/tensor/tests
 
-# 两个 contribs 一起跑
-test-contribs: test-python test-tensor
+# contribs 合同入口
+test-contribs: test-tensor
 
 # ── 专项构建 ─────────────────────────────────────────────────────────
 
@@ -149,8 +145,7 @@ test-wasm:
     ./apps/site/scripts/build-wasm.sh
     node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version); console.log('engine build-info identity ok');"
     env RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test bundle_contract browser_bundle_runs_through_the_wasm_engine
-    node --test contribs/node/zio/package-contract.test.mjs
-    node --test contribs/node/zio-core/build-info.test.mjs
+    node --test contribs/node/zio/build-info.test.mjs
 
 # LSP 门禁：用 zio 自身构建 toolchain/lsp/zio/main.zio + 协议探针
 test-lsp:

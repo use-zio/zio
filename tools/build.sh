@@ -6,14 +6,14 @@
 #   tools/build.sh core [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #   tools/build.sh mcp  [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #   tools/build.sh lsp  -o OUTPUT  [--profile debug|release] [--target TRIPLE]
-#   tools/build.sh c-embed [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
+#   tools/build.sh libzio [-o OUTPUT] [--profile debug|release] [--target TRIPLE]
 #
 # core is the language CLI (`zio`), mcp the Rust MCP server. lsp is the
 # language server: the bootstrap CLI (zio) compiles toolchain/lsp/zio/main.zio
 # to .zioc and bundles the payload into a copy of itself. No Rust
 # zio-lsp crate is built or shipped here.
 #
-# c-embed builds the versioned C embedding SDK library only (ADR-094); its
+# libzio builds the versioned C embedding SDK library only (ADR-094); its
 # header and manifest are staged by tools/package.sh.
 #
 # OUTPUT is the file the built artifact is written to; a directory, or a
@@ -58,9 +58,9 @@ case "$COMPONENT" in
   core) PACKAGE="zio-lang"; BINARY="zio" ;;
   mcp)  PACKAGE="zio-mcp"; BINARY="zio-mcp" ;;
   lsp)  PACKAGE="zio-lang"; BINARY="zio-lsp" ;;
-  c-embed) PACKAGE="zio-c-embed"; BINARY="libzio_embed.a" ;;
+  libzio) PACKAGE="libzio"; BINARY="libzio.a" ;;
   *)
-    die "unknown component '$COMPONENT' (expected core, lsp, mcp or c-embed)"
+    die "unknown component '$COMPONENT' (expected core, lsp, mcp or libzio)"
     ;;
 esac
 
@@ -109,8 +109,8 @@ case "$PROFILE" in
 esac
 
 case "$TRIPLE" in
-  *windows*) EXE=".exe"; STATICLIB="zio_embed.lib" ;;
-  *) EXE=""; STATICLIB="libzio_embed.a" ;;
+  *windows*) EXE=".exe"; CARGO_STATICLIB="zio_embed.lib"; STATICLIB="zio.lib" ;;
+  *) EXE=""; CARGO_STATICLIB="libzio_embed.a"; STATICLIB="libzio.a" ;;
 esac
 
 # Resolve -o to the file to write: a directory (or a trailing slash)
@@ -169,20 +169,21 @@ if [ "$COMPONENT" = "lsp" ]; then
   "$bootstrap" compile "$source_file" -o "$zioc"
   "$bootstrap" build "$zioc" --target native -o "$dest"
   echo "==> $dest"
-elif [ "$COMPONENT" = "c-embed" ]; then
-  src="$BIN/$STATICLIB"
+elif [ "$COMPONENT" = "libzio" ]; then
+  src="$BIN/$CARGO_STATICLIB"
   if [ ! -f "$src" ]; then
     die "missing library $src"
   fi
   artifact="$src"
-  case "${TARGET:-}" in
+  case "${TARGET:-${TRIPLE:-}}" in
     *-musl)
       # Rust staticlibs for *-unknown-linux-musl omit Rust's musl-compiled
       # libunwind.a, so musl-gcc falls back to host glibc's libgcc_eh.a
       # (which references glibc-only `_dl_find_object` on GCC 13+). Merge
       # Rust's self-contained musl libunwind.a into the static archive so
       # any musl C host links cleanly with plain `musl-gcc`.
-      target_libdir="$(rustc --print target-libdir --target "$TARGET")"
+      musl_triple="${TARGET:-$TRIPLE}"
+      target_libdir="$(rustc --print target-libdir --target "$musl_triple")"
       musl_unwind="$target_libdir/self-contained/libunwind.a"
       if [ ! -f "$musl_unwind" ]; then
         die "missing musl self-contained unwind archive $musl_unwind"

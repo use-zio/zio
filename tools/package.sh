@@ -8,7 +8,7 @@
 #   tools/package.sh core -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
 #   tools/package.sh lsp  -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
 #   tools/package.sh mcp  -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
-#   tools/package.sh c-embed -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
+#   tools/package.sh libzio -o DIR [--profile debug|release] [--target TRIPLE] [--version V]
 #
 # DIR is replaced wholesale; it is not merged into an existing tree.
 # Layout for core:
@@ -23,9 +23,9 @@
 # lsp and mcp stage one binary plus DIR/manifest.json, nothing else: those
 # tools are released on their own tag families, never inside the language
 # archive.
-# c-embed stages the C embedding SDK (ADR-094):
+# libzio stages the C embedding SDK (ADR-094):
 #   DIR/include/zio.h     the published C header
-#   DIR/lib/libzio_embed.a the static library (zio_embed.lib on Windows)
+#   DIR/lib/libzio.a      the static library (zio.lib on Windows)
 #   DIR/examples/host.c   an external C host program
 #   DIR/examples/demo.zio the module that program loads
 #   DIR/manifest.json     components with checksums and build provenance
@@ -71,9 +71,9 @@ case "$COMPONENT" in
   core) BINARY="zio" ;;
   mcp)  BINARY="zio-mcp" ;;
   lsp)  BINARY="zio-lsp" ;;
-  c-embed) BINARY="zio-c-embed" ;;
+  libzio) BINARY="libzio" ;;
   *)
-    die "unknown component '$COMPONENT' (expected core, lsp, mcp or c-embed)"
+    die "unknown component '$COMPONENT' (expected core, lsp, mcp or libzio)"
     ;;
 esac
 
@@ -135,8 +135,8 @@ case "$OUT" in
 esac
 
 case "$TRIPLE" in
-  *windows*) EXE=".exe"; IS_WINDOWS=1; STATICLIB="zio_embed.lib" ;;
-  *) EXE=""; IS_WINDOWS=0; STATICLIB="libzio_embed.a" ;;
+  *windows*) EXE=".exe"; IS_WINDOWS=1; STATICLIB="zio.lib" ;;
+  *) EXE=""; IS_WINDOWS=0; STATICLIB="libzio.a" ;;
 esac
 
 # sha256 of a file, by whichever tool this platform has. An archive
@@ -207,19 +207,19 @@ rm -rf "$OUT"
 # external host needs, and the manifest — no binary and no share tree
 # (ADR-094). The examples travel with the SDK so a consumer that
 # downloaded only this archive can compile, link and run a C host.
-if [ "$COMPONENT" = "c-embed" ]; then
+if [ "$COMPONENT" = "libzio" ]; then
   mkdir -p "$OUT/include" "$OUT/lib" "$OUT/examples"
-  build_args=("c-embed" -o "$OUT/lib/$STATICLIB" "--profile" "$PROFILE")
+  build_args=("libzio" -o "$OUT/lib/$STATICLIB" "--profile" "$PROFILE")
   if [ -n "$TRIPLE" ]; then
     build_args+=("--target" "$TRIPLE")
   fi
   bash "$ROOT/tools/build.sh" "${build_args[@]}"
-  cp "$ROOT/contribs/native/c-embed/include/zio.h" "$OUT/include/zio.h"
-  cp "$ROOT/contribs/native/c-embed/probe/host.c" "$OUT/examples/host.c"
-  cp "$ROOT/examples/c-embed/demo.zio" "$OUT/examples/demo.zio"
+  cp "$ROOT/contribs/native/libzio/include/zio.h" "$OUT/include/zio.h"
+  cp "$ROOT/contribs/native/libzio/probe/host.c" "$OUT/examples/host.c"
+  cp "$ROOT/examples/libzio/demo.zio" "$OUT/examples/demo.zio"
   write_manifest
   echo
-  echo "packaged zio-c-embed to $OUT"
+  echo "packaged libzio to $OUT"
   exit 0
 fi
 

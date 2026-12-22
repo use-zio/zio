@@ -93,7 +93,7 @@ native =(js/new)= 零参 = 引擎会话（现状不变）；=(js/new opts)= 带�
 
 | 消费者 | 现状 | 统一后 | 需要的动作 |
 |---+---+---|---|
-| npm =@lszio/zio-core= 单参用法 | 隐式全局会话 | 同左（合同冻结） | *零迁移* |
+| npm =@use-zio/zio= 单参用法 | 隐式全局会话 | 同左（合同冻结） | *零迁移* |
 | native 双参 =(js/eval engine source)= | 引擎句柄形态 | 同左 | *零迁移* |
 | native 想用单参 | wrong-arg-count 拒绝 | 先 =(js/new {:global? true})= | 新增一行建立会话 |
 

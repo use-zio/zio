@@ -8,13 +8,13 @@ name: Release
 #
 # The tag family selects the component; a run builds exactly one component on
 # every native target. The language release is the only one that also builds
-# the WASM payload and assembles wheels, .deb/.rpm packages, registry packs,
-# the Homebrew/Guix/pacman channel metadata and release-info.json. Tool
-# releases carry one binary and its manifest per archive and are never marked
-# as the repository's latest release.
+# the WASM archive (`zio-wasm-<version>.tar.gz`) and assembles .deb/.rpm
+# packages, the Homebrew/Guix/pacman channel metadata and release-info.json.
+# Tool releases carry one binary and its manifest per archive and are never
+# marked as the repository's latest release.
 #
 # The language release carries the C embedding SDK as a second, independent
-# archive per target (`zio-c-embed-<version>-<target>`); it has no tag family
+# archive per target (`libzio-<version>-<target>`); it has no tag family
 # of its own (ADR-094, R3). Each SDK archive is verified on its own runner by
 # an external C host that compiles and links against the unpacked archive
 # alone.
@@ -189,7 +189,7 @@ jobs:
       # archive, and the checksum sidecar all share that basename.
       #
       # The language release carries a second, independent archive: the C
-      # embedding SDK, `zio-c-embed-<version>-<target>`. It has no tag
+      # embedding SDK, `libzio-<version>-<target>`. It has no tag
       # family of its own — it rides the language release's tag.
       - name: Resolve archive name
         id: artifact
@@ -201,7 +201,7 @@ jobs:
         run: |
           if [ "$COMPONENT" = core ]; then
             echo "name=zio-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
-            echo "sdk_name=zio-c-embed-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
+            echo "sdk_name=libzio-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
           else
             echo "name=zio-$COMPONENT-$VERSION-$TARGET" >> "$GITHUB_OUTPUT"
             echo "sdk_name=" >> "$GITHUB_OUTPUT"
@@ -255,7 +255,7 @@ jobs:
       # language release (ADR-094): its own tree, its own archive, its own
       # checksum. It is built for the SAME target as the language archive
       # above — a cross-target SDK would not link on this runner.
-      - name: Build and stage the C embedding SDK
+      - name: Build and stage the C embedding SDK (libzio)
         if: needs.plan.outputs.component == 'core'
         shell: bash
         env:
@@ -266,7 +266,7 @@ jobs:
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
           ZIO_BUILD_TARGET: ${{ matrix.target }}
-        run: ./tools/package.sh c-embed -o "dist/$SDK_ARCHIVE" --profile release --target "$TARGET"
+        run: ./tools/package.sh libzio -o "dist/$SDK_ARCHIVE" --profile release --target "$TARGET"
 
       - name: Verify the staged SDK tree
         if: needs.plan.outputs.component == 'core'
@@ -285,13 +285,13 @@ jobs:
           from pathlib import Path
 
           tree = Path('dist') / os.environ['SDK_ARCHIVE']
-          library = 'lib/zio_embed.lib' if os.name == 'nt' else 'lib/libzio_embed.a'
+          library = 'lib/zio.lib' if os.name == 'nt' else 'lib/libzio.a'
           payload = ['include/zio.h', 'examples/host.c', 'examples/demo.zio', library]
           expected = sorted(payload + ['manifest.json'])
           files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob('*') if p.is_file())
           assert files == expected, files
           manifest = json.loads((tree / 'manifest.json').read_text(encoding='utf-8'))
-          assert manifest['name'] == 'zio-c-embed', manifest
+          assert manifest['name'] == 'libzio', manifest
           assert manifest['version'] == os.environ['VERSION'], manifest
           assert manifest['ref'] == os.environ['TAG'], manifest
           assert manifest['commit'] == os.environ['COMMIT'], manifest
@@ -427,20 +427,6 @@ jobs:
           fi
           ZIO_MCP_BIN="$bin" node tools/mcp_live_test.mjs
 
-      # Wheels belong to the language release only.
-      - name: Build Python wheel on supported native targets
-        if: ${{ !matrix.musl && needs.plan.outputs.component == 'core' }}
-        shell: bash
-        run: |
-          python -m pip install "maturin>=1.7,<2.0"
-          maturin build --locked --release --target "${{ matrix.target }}" \
-            --manifest-path contribs/python/zio-lang/Cargo.toml --out dist/assets
-        env:
-          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
-          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
-          ZIO_BUILD_TARGET: ${{ matrix.target }}
-          ZIO_BUILD_PROFILE: release
-
       - name: Package archive and checksum
         shell: bash
         env:
@@ -513,7 +499,7 @@ jobs:
           esac
           [ -f "$sdk" ] || { echo "missing $sdk" >&2; exit 1; }
           [ -f "$cli" ] || { echo "missing $cli" >&2; exit 1; }
-          bash tools/c-embed-archive-probe.sh "$sdk" "$cli"
+          bash tools/libzio-archive-probe.sh "$sdk" "$cli"
       # The SDK is linked by a C host, so the archive must actually link
       # on its own target: a musl SDK needs musl-gcc, and glibc's cc
       # cannot link a musl-built static library. The probe picks the
@@ -534,7 +520,7 @@ jobs:
           printf '#include "zio.h"\nint main(void){uint32_t v=zio_embed_abi_version();return ((v>>16)!=ZIO_EMBED_ABI_MAJOR||(v&0xffffu)!=ZIO_EMBED_ABI_MINOR);}\n' \
             > "$RUNNER_TEMP/link-check.c"
           musl-gcc -std=c11 -I "$tree/include" "$RUNNER_TEMP/link-check.c" \
-            "$tree/lib/libzio_embed.a" -lpthread -ldl -lm -o "$RUNNER_TEMP/link-check"
+            "$tree/lib/libzio.a" -lpthread -ldl -lm -o "$RUNNER_TEMP/link-check"
           "$RUNNER_TEMP/link-check"
 
       - name: Build the locked CLI project from a clean install
@@ -596,13 +582,23 @@ jobs:
       - id: stamp
         run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
-      - name: Build and stage WASM payload
+      - name: Build and archive WASM payload
         run: |
+          set -euo pipefail
           ./apps/site/scripts/build-wasm.sh
-          mkdir -p dist/zio-wasm
+          archive="zio-wasm-${VERSION}"
+          stage="dist/stage/$archive"
+          mkdir -p "$stage" dist/wasm-assets
           cp apps/site/public/wasm/zio.js apps/site/public/wasm/zio.d.ts \
-            apps/site/public/wasm/zio.wasm apps/site/public/wasm/zio.wasm.d.ts dist/zio-wasm/
+            apps/site/public/wasm/zio.wasm apps/site/public/wasm/zio.wasm.d.ts "$stage/"
+          printf 'Zio WebAssembly engine (@use-zio/zio) %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' \
+            "$VERSION" "$TAG" "$COMMIT" > "$stage/NOTICE.txt"
+          tar -czf "dist/wasm-assets/$archive.tar.gz" -C dist/stage "$archive"
+          (cd dist/wasm-assets && sha256sum "$archive.tar.gz" > "$archive.tar.gz.sha256")
         env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
@@ -610,7 +606,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wasm
-          path: dist/zio-wasm
+          path: dist/wasm-assets
           if-no-files-found: error
 
   github-release:
@@ -676,7 +672,7 @@ jobs:
             nfpm package --config "$ZIO_NFPM_CONFIG" --packager rpm --target dist/
           done
 
-      - name: Stage WASM notice and render channel metadata
+      - name: Verify WASM archive and render channel metadata
         if: needs.plan.outputs.component == 'core'
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -684,8 +680,8 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           set -euo pipefail
-          test -f dist/zio.wasm
-          printf 'Zio browser engine %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' "$VERSION" "$TAG" "$COMMIT" > dist/zio-wasm-NOTICE.txt
+          test -f "dist/zio-wasm-${VERSION}.tar.gz"
+          test -f "dist/zio-wasm-${VERSION}.tar.gz.sha256"
           node <<'JS'
           const fs = require('node:fs');
           const version = process.env.VERSION;
@@ -781,9 +777,9 @@ jobs:
           from pathlib import Path
 
           version = os.environ['VERSION']
-          archives = sorted(Path('dist').glob(f'zio-c-embed-{version}-*.tar.gz')) \
-              + sorted(Path('dist').glob(f'zio-c-embed-{version}-*.zip'))
-          expected_archives = {p.name.replace('zio-', 'zio-c-embed-', 1)
+          archives = sorted(Path('dist').glob(f'libzio-{version}-*.tar.gz')) \
+              + sorted(Path('dist').glob(f'libzio-{version}-*.zip'))
+          expected_archives = {p.name.replace('zio-', 'libzio-', 1)
                                for p in Path('dist').glob(f'zio-{version}-*')
                                if p.name.endswith(('.tar.gz', '.zip'))}
           assert archives and {p.name for p in archives} == expected_archives, archives
@@ -794,19 +790,19 @@ jobs:
                       members = sorted(m for m in bundle.namelist() if not m.endswith('/'))
                       prefix = name[: -len('.zip')]
                       manifest = json.loads(bundle.read(f'{prefix}/manifest.json'))
-                  library = f'{prefix}/lib/zio_embed.lib'
+                  library = f'{prefix}/lib/zio.lib'
               else:
                   with tarfile.open(path) as bundle:
                       members = sorted(m.name for m in bundle.getmembers() if m.isfile())
                       prefix = name[: -len('.tar.gz')]
                       manifest = json.load(bundle.extractfile(f'{prefix}/manifest.json'))
-                  library = f'{prefix}/lib/libzio_embed.a'
+                  library = f'{prefix}/lib/libzio.a'
               expected = sorted([f'{prefix}/include/zio.h', f'{prefix}/examples/host.c',
                                  f'{prefix}/examples/demo.zio', library,
                                  f'{prefix}/manifest.json'])
               assert members == expected, (name, members)
-              assert prefix == f"zio-c-embed-{version}-{manifest['target']}", name
-              assert manifest['name'] == 'zio-c-embed', (name, manifest)
+              assert prefix == f"libzio-{version}-{manifest['target']}", name
+              assert manifest['name'] == 'libzio', (name, manifest)
               assert manifest['version'] == version, (name, manifest)
               assert manifest['ref'] == os.environ['TAG'], (name, manifest)
               assert manifest['commit'] == os.environ['COMMIT'], (name, manifest)

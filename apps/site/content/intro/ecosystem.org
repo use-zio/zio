@@ -28,8 +28,8 @@ sidecar 进程跑真实解释器（=python -I=​）：NDJSON 帧协议、进程
 * 反向嵌入——宿主语言调用 Zio
 
 - Rust：=zio-core= crate，=language_context + eval_source=​，或走 harness 会话（预算/取消/输出捕获）；
-- 浏览器/Node：npm =@lszio/zio-core=​（WASM，=ZioSession=​——本站点的编辑器与 REPL 就是这么跑的）;
-- Python：pyo3 包 =zio=​，​=zio.eval(source)=​；默认零授权。
+- C / 原生宿主：=libzio= SDK（=include/zio.h= + =libzio.a= / =zio.lib=），版本化 ABI 与默认零授权会话；
+- 浏览器/Node：npm =@use-zio/zio=​（WASM，=ZioSession=​——本站点的编辑器与 REPL 就是这么跑的）。
 
 * 能力包与分发
 

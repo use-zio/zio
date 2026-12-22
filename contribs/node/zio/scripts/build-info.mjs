@@ -1,4 +1,4 @@
-// 生成 npm 包内的构建产物身份：contribs/node/zio-core/build-info.json。
+// 生成 npm 包内的构建产物身份：contribs/node/zio/build-info.json。
 //
 // 这份 JSON 的形状与站点侧（apps/site/src/lib/build-info.mjs）完全一致：名字、
 // 版本、提交、来源 ref、构建时间、目标平台、构建 profile、工作区是否干净。
@@ -22,10 +22,10 @@
 //
 // 调用方式（发布管线用）：
 //
-//   脚本路径：contribs/node/zio-core/scripts/build-info.mjs
+//   脚本路径：contribs/node/zio/scripts/build-info.mjs
 //   cwd：不限 —— 仓库根与输出路径都由脚本自身位置推出（import.meta.url）；
-//         从仓库根跑最直观：node contribs/node/zio-core/scripts/build-info.mjs
-//   输出文件：contribs/node/zio-core/build-info.json（就地覆盖）
+//         从仓库根跑最直观：node contribs/node/zio/scripts/build-info.mjs
+//   输出文件：contribs/node/zio/build-info.json（就地覆盖）
 //   环境变量：ZIO_BUILD_COMMIT / ZIO_BUILD_REF / ZIO_BUILD_TIME /
 //             ZIO_BUILD_TARGET / ZIO_BUILD_PROFILE / ZIO_BUILD_DIRTY /
 //             SOURCE_DATE_EPOCH —— 管线有值就注入，没有就退回工作树事实。
@@ -34,8 +34,8 @@
 //     export ZIO_BUILD_COMMIT="${{ github.sha }}" \
 //            ZIO_BUILD_REF="${{ needs.plan.outputs.tag }}" \
 //            ZIO_BUILD_TIME="${{ steps.stamp.outputs.build_time }}"
-//     node contribs/node/zio-core/scripts/build-info.mjs
-//     cp contribs/node/zio-core/build-info.json dist/npm/
+//     node contribs/node/zio/scripts/build-info.mjs
+//     cp contribs/node/zio/build-info.json dist/npm/
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -68,7 +68,7 @@ const ARCH_NAMES = {
 // 生成都会改写）不算工作树脏，否则连跑两次生成脚本会得到不同的身份 —— 第一次
 // 写出的文件被第二次当成未提交修改。站点侧（apps/site/src/lib/build-info.mjs）
 // 用同一条规则，两边对账时读到的是同一件事。
-const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
+const IDENTITY_FILE = 'contribs/node/zio/build-info.json';
 // 构建写出的文件不算工作树脏：它们是构建的产物，不是构建的输入（身份文件与
 // 站点构建期刷新的发行快照 fetch-release.mjs 同理）。与站点侧共用同一条规则。
 const BUILD_WRITTEN_FILES = [
@@ -80,9 +80,9 @@ const BUILD_WRITTEN_FILES = [
   'apps/site/public/wasm/zio.wasm.d.ts',
 ];
 
-// 仓库根：从脚本自身位置推出（contribs/node/zio-core/scripts → 仓库根）。
+// 仓库根：从脚本自身位置推出（contribs/node/zio/scripts → 仓库根）。
 export const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-// 包内身份文件：contribs/node/zio-core/build-info.json
+// 包内身份文件：contribs/node/zio/build-info.json
 export const buildInfoPath = fileURLToPath(new URL('../build-info.json', import.meta.url));
 
 // 收集身份事实。root 是仓库根，env 允许调用方注入管线变量（测试用）。

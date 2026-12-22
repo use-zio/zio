@@ -32,7 +32,7 @@
 
 ## 代码与权限边界
 
-- `langs/` 持语言内核与运行时（core/wasi）；`toolchain/` 持全部工具链（cli/zioge/mcp/lsp/pkg/plugins）；`libs/` 持统一 `package.zio` 规范的 Zio 库：唯一内置标准库 `std`（随运行时发行，按模块局部导入与 tree-shaking）与官方独立包 `rill`/`numa`/`interop`/`zdb`（不进入核心发行产物，清单与边界以 `docs/design/repository-structure.org` 为准）；`contribs/` 持可信宿主/引擎/传输/编辑器、绑定与平台探测（native/{host,js,py,proc,c-embed}、python、tensor、platforms/esp32）、npm 打包适配（node/）与发行打包模板（packaging/：Homebrew、Guix、pacman、nfpm）；`apps/` 持官网（site/）与过渡期只读包发现站（registry/）。学习评价、发布治理、PLC 数据和 UI 不进入 core。
+- `langs/` 持语言内核与运行时（core/wasi）；`toolchain/` 持全部工具链（cli/zioge/mcp/lsp/pkg/plugins）；`libs/` 持统一 `package.zio` 规范的 Zio 库：唯一内置标准库 `std`（随运行时发行，按模块局部导入与 tree-shaking）与官方独立包 `rill`/`numa`/`interop`/`zdb`（不进入核心发行产物，清单与边界以 `docs/design/repository-structure.org` 为准）；`contribs/` 持可信宿主/引擎/传输/编辑器、C 嵌入 SDK 与平台探测（native/{host,js,py,proc,libzio}、tensor、platforms/esp32）、npm WASM 包（node/zio → `@use-zio/zio`）与发行打包模板（packaging/：Homebrew、Guix、pacman、nfpm）；`apps/` 持官网（site/）与过渡期只读包发现站（registry/）。学习评价、发布治理、PLC 数据和 UI 不进入 core。
 - 授权由启动器/宿主给定，候选代码、库、宏和 MOP 不得自行扩大文件根、可执行文件、环境变量或其他 grants。
 - fuel、deadline/取消、递归深度、进程隔离分别记账和验证，不能相互替代；不可抢占的 native 调用必须如实记录限制。
 - 静止镜像与活动续体、堆回收与外部资源清理、GC 与线程安全分别设计，不互相冒充。
@@ -57,7 +57,7 @@
 
 - 快速门：`just check`（fmt + lint + 快速单测，目标 < 2 min）；全量回归：`just test`；分档复跑：`just verify <profile>`（`check` / `ci` / `wasm` / `release` / `selfhost`，产出 `target/reports/latest.{md,json}`）。全量门由 `just` recipe 统一设置 `RUST_MIN_STACK=134217728`。
 - 组件构建走 `tools/build.sh core|lsp|mcp`（只编译，`-o` 可选）；装配发行树走 `tools/package.sh <component> -o DIR`（恰好一个二进制 + `manifest.json`）。性能测量用 `--profile release`，不用 debug 耗时下结论。
-- 定向合同与 smoke 先按工作包选择（`just test-contract`、`just test-org-syntax` 等）。Python 进程内测试链接 libpython；扩展模式由发行工作流另用 maturin 构建。
+- 定向合同与 smoke 先按工作包选择（`just test-contract`、`just test-org-syntax` 等）。
 - 文档路径迁移后运行链接检查、`tools/project-status.sh --check` 和站点构建；语法示例逐块使用 fresh CLI 验 stdout/错误。
 - 站点改动构建后在真实浏览器打开对应入口并检查导航与渲染；本地验证不等于线上部署。
 - 有平台/权限/工具链前置未满足则记录准确缺口，不以另一 profile 的成功替代。

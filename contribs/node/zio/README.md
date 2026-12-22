@@ -1,61 +1,108 @@
-# @lszio/zio
+# @use-zio/zio
 
-The Zio language toolchain. The package carries no binaries of its own:
-on first run it downloads the release archive that matches the installed
-version, verifies it against the published checksum, and runs the `zio`
-inside it.
+The Zio language engine compiled to WebAssembly — bytecode VM, macros,
+ZOS objects and the self-hosting compiler frontend, for browser and Node
+embedding. The native CLI runs the same core, but the WASM package is a
+separate host surface: it exposes a session API, not the native host
+(file access, processes, QuickJS bindings). Capability status is tracked
+in the [feature matrix](https://github.com/use-zio/zio/blob/main/docs/plan/feature-matrix.md),
+which is the authority on what runs where.
+
+The release workflow builds the npm package from the matching Zio tag.
 
 ## Install
 
-```bash
-npm install -g @lszio/zio
+```sh
+npm install @use-zio/zio
 ```
 
-Pin a published version with `@lszio/zio@<version>`. The `alpha` channel is used for tagged prereleases. See the [release guide](https://github.com/use-zio/zio/blob/main/docs/plan/release.md) for artifact and publication status.
+Pin a published version with `@use-zio/zio@<version>`. The `rc` or `alpha` channel is used for tagged prereleases. See the [release guide](https://github.com/use-zio/zio/blob/main/docs/plan/release.md) for publication status.
 
-```bash
-zio program.zio          # run a script
-zio                     # REPL
-zio fmt program.zio     # format (--write writes back, --check checks)
-zio lsp                 # start the zio-lsp installed from lsp-v*
+## Node (>= 18)
+
+```js
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import init, { ZioSession } from '@use-zio/zio';
+
+// The web-target glue fetches by URL; in Node, pass the module bytes.
+const require = createRequire(import.meta.url);
+await init({ module_or_path: readFileSync(
+  require.resolve('@use-zio/zio/zio.wasm')) });
+
+const session = new ZioSession();
+session.eval('(defun sq (x) (* x x)) (sq 7)'); // => "49"
 ```
 
-The `zio-lsp` language server is not part of this package. Install it from the independent `lsp-v*` release — one archive per target, named `zio-lsp-<version>-<target>.<ext>` — and put `zio-lsp` on PATH; `zio lsp` and editor clients then start that server. The artifact split and its release cadence are documented in the [release guide](https://github.com/use-zio/zio/blob/main/docs/plan/release.md).
+## Browser
 
-Note: `zio` runs scripts by file path or stdin (`-`); there is no
-`--eval` mode.
+```js
+import init, { ZioSession } from '@use-zio/zio';
+await init(); // fetches zio.wasm next to the glue
+const session = new ZioSession();
+```
 
-## Platforms
+The `.wasm` file is a static asset: in a bundler build, make sure
+`zio.wasm` is emitted and served alongside the JS (or load it
+from your own URL via `init({ module_or_path })`), with an
+`application/wasm` MIME type so `WebAssembly.instantiateStreaming` works.
 
-The release publishes archives for seven native targets, named
-`zio-<version>-<target>.<ext>` — for example
-`zio-0.7.5-x86_64-unknown-linux-gnu.tar.gz`. Each archive has a
-`.sha256` sidecar, and unpacks to a top directory named after the
-archive basename:
+## Sessions and errors
 
-| target | extension |
-| --- | --- |
-| `x86_64-unknown-linux-gnu` | `.tar.gz` |
-| `aarch64-unknown-linux-gnu` | `.tar.gz` |
-| `x86_64-unknown-linux-musl` | `.tar.gz` |
-| `aarch64-unknown-linux-musl` | `.tar.gz` |
-| `x86_64-apple-darwin` | `.tar.gz` |
-| `aarch64-apple-darwin` | `.tar.gz` |
-| `x86_64-pc-windows-msvc` | `.zip` |
+- `ZioSession` is one persistent Env + EvalContext across calls:
+  top-level definitions survive between `eval` calls on the same session.
+  The module-level `eval_zio` export is a single-shot eval with a fresh
+  environment each call — use `ZioSession` when state must persist.
+- `eval` returns the last value's representation as a string; on failure
+  it returns an `Error: ...` string rather than throwing. Check the
+  return value's prefix.
+- `ZioSession.run_bundle(payload)` runs a bundle emitted by
+  `zio build` against the session's authority.
 
-The wrapper resolves five of those by `process.platform` and
-`process.arch`: glibc Linux `x64` and `arm64`, macOS `x64` and `arm64`,
-and Windows `x64`. The musl Linux builds are published but not selected
-by the wrapper; on those hosts download the target's archive from the
-release directly. Downloads need `curl` (or a curl-compatible tool) and,
-for `.tar.gz` archives, `tar` on PATH. On a host pair with no matching
-entry the wrapper reports the lookup failure rather than pretending to
-run.
+See the [Zio repository](https://github.com/use-zio/zio) for the language
+reference and the landing-page playground that uses this exact bundle.
 
-The engine as WebAssembly shares the same core — bytecode VM, macros and
-the self-hosting compiler frontend — but runs on its own host surface
-(session API in browser and Node, not the native host). It is published
-separately as [`@lszio/zio-core`](https://www.npmjs.com/package/@lszio/zio-core).
+## Build provenance
 
-Documentation and the language reference live in the
-[Zio repository](https://github.com/use-zio/zio).
+The package carries `build-info.json`: the identity of the build that
+produced this artifact.
+
+```json
+{
+  "name": "zio",
+  "version": "0.6.0",
+  "commit": "40-hex, or \"dev\" when unknown",
+  "ref": "branch or tag, or \"dev\" when unknown",
+  "build_time": "2026-11-17T07:30:00Z",
+  "target": "macos-arm64",
+  "profile": "release",
+  "dirty": true
+}
+```
+
+The shape is the one the documentation site uses too, and the one
+`zio version --json` prints, so a single reader parses all three. Two rules
+hold: a fact the build cannot know stays the placeholder string `"dev"`
+(rather than being invented or reported as `false`), and the build time
+comes from the pipeline stamp (`ZIO_BUILD_TIME`), then `SOURCE_DATE_EPOCH`,
+then the commit's own timestamp — only the wall clock, as a last resort,
+differs between two builds of the same tree. The commit time is taken as
+Unix seconds and converted to UTC, so the value is always `...Z` and never
+carries a committer-timezone offset.
+
+Regenerate it from a checkout with:
+
+```sh
+node contribs/node/zio/scripts/build-info.mjs
+```
+
+The script path is `contribs/node/zio/scripts/build-info.mjs`; it may be
+run from any working directory (the repository root and the output path are
+derived from the script's own location), and it writes
+`contribs/node/zio/build-info.json` in place. `ZIO_BUILD_COMMIT`,
+`ZIO_BUILD_REF`, `ZIO_BUILD_TIME`, `ZIO_BUILD_TARGET`, `ZIO_BUILD_PROFILE`,
+`ZIO_BUILD_DIRTY` and `SOURCE_DATE_EPOCH` are honoured when the pipeline
+sets them.
+
+The file is committed, so the package's `files` list always points at
+something that exists; the release flow regenerates it before publishing.

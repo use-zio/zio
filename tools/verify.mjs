@@ -80,7 +80,6 @@ const GATES = {
   wasm: { recipe: ['test-wasm'], title: 'WASM 引擎 + npm 合同', prereq: needsWasm },
   lsp: { recipe: ['test-lsp'], title: 'LSP 构建 + 协议探针', prereq: needsPython('lsp') },
   mcp: { recipe: ['test-mcp'], title: 'MCP 构建 + stdio 合同探针' },
-  'contribs-python': { recipe: ['test-python'], title: 'Python 绑定（standalone）', prereq: needsPython('python 绑定') },
   'contribs-tensor': { recipe: ['test-tensor'], title: 'tensor CPU 合同', prereq: needsPythonModule('torch', 'tensor') },
   'self-host': { recipe: ['test-self-host-raw'], title: '三阶段自举固定点' },
   'build-cli': { recipe: ['build-cli'], title: 'Release CLI 构建' },
@@ -91,11 +90,11 @@ const PROFILES = {
   // 日常开发默认门禁（目标 < 2 min）
   check: ['fmt-check', 'version', 'lint', 'unit'],
   // CI rust 侧（WASM 在 web job 跑）：全量回归剥离 WASM 与自举
-  ci: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-python', 'contribs-tensor'],
+  ci: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-tensor'],
   // CI web 侧
   wasm: ['wasm'],
   // 发布前：ci + WASM + 发布产物与一致性断言
-  release: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-python', 'contribs-tensor', 'wasm', 'build-cli', 'release-consistency'],
+  release: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-tensor', 'wasm', 'build-cli', 'release-consistency'],
   // 自举固定点（独立档位）
   selfhost: ['build-cli', 'self-host'],
 };
@@ -202,7 +201,7 @@ const ARTIFACTS = [
   'target/mcp-selftest/bin/zio-mcp',
   'apps/site/public/wasm/zio.wasm',
   'apps/site/public/wasm/zio.js',
-  'contribs/node/zio-core/build-info.json',
+  'contribs/node/zio/build-info.json',
 ];
 
 function artifactsInfo() {
