@@ -3,6 +3,16 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-rc.1 — 2026-12-22（首个 RC 候选版：语法/宏语义收敛、工作区重组、单一 `std`/`zdb` 与 Go 风格 Git 包管理）
+
+- **语法、Reader 与宏系统收敛（TASK-26..29）**：
+  - `Extent` 选项统一为 `:cleanup :once | :each`、`:reentry :allow | :deny`；单参数表禁止 `&optional` 与 `&key` 混用；`loop`/`defmethod` 支持多表达式隐式 `do`；向量解构统一 `&rest`；`with-file`/`with-open` 同时接受 `(...)` 与 `[...]`；`nth` 越界报错并支持第 3 参 `default`，`map` 保留集合种类，`str-join` 收紧为严格 2 参 `(str-join sep coll)`。
+  - FFI 语法分离至独立 `#!` 前缀（`#!<tag[:delim] (params)?>...<!tag[:delim]>#` 与无白名单 `#!<tag>"..."`，首行首列保留 `#!/...` shebang）；拒绝空关键字 `:` / `::` / `::/` / `::alias/`；落盘一等 `Sexp::Set` 与有序 `Sexp::Map`，并补齐向后兼容的 ZBW1 指令（`SetN`/`QuasiSet`/`Constant::Set`）与重编 stdlib 字节码。
+  - `defsyntax` 展开错误主 span 归调用点并附定义位；展开深度/步数预算（`1024`）覆盖 `macroexpand` / `eval` / `compiler.zio`；修复递归宏展开的 O(n²) 重复遍历瓶颈。
+- **目录重组与瘦身发行（TASK-25）**：`cli`/`zioge`/`mcp`/`lsp` 迁入 `toolchain/`；站点后端合并至 `apps/site/server/`，`DESIGN.md` 归入 `apps/site/`，`Dockerfile.zio` 迁入 `contribs/packaging/docker/`；核心发行产物（`tools/package.sh core` 与 `release.yml`）瘦身为仅含运行时与内置 `libs/std/`，排除 `rill`/`numa`/`interop`/`zdb` 与旧静态 pack。
+- **单一 `std`、`zdb` 与统一 `package.zio` 布局**：`libs/` 统一 `<pkg>/{package.zio, src/, tests/}`，一次性合并 `libs/zio/*` 与 `persistent`/`pipeline` 为单一内置 `libs/std/` 并支持 `zio build` 静态 `require` 闭包 tree-shaking；合并 `datalog` + `entity` + 面向 `DBDriver` 协议的 ORM 与 `sqlite`/`postgres` 适配器为官方独立包 `libs/zdb/`；全仓 10 个工作区/子包补齐 `package.zio`。
+- **Go 风格全域名 Git 包管理与只读 Registry**：实现 `package.zio` + `zio.lock` schema 3 + 内容寻址缓存 `$ZIO_HOME/cache/pkg/<tree-sha256>/` + 本地短别名导入解析（源码零域名）；新增过渡期只读包发现应用 `apps/registry/`；同步收敛 `docs/design/` 与对外 `docs/book/` 文档。
+
 ## 0.1.0-alpha.6 — 2026-12-21（修复 `nfpm.yaml` `changelog` 字段导致 `.deb`/`.rpm` 打包失败）
 
 - **Linux `.deb`/`.rpm` 打包**：移除 `contribs/packaging/nfpm.yaml` 中误填为 HTTP URL 的 `changelog` 字段（`nfpm` 将该字段视为本地 YAML 文件路径并执行 `stat`），已在本地使用 `nfpm` v2.41.2 实测产出 `zio_0.1.0~alpha.6_amd64.deb` 与 `zio-0.1.0~alpha.6-1.x86_64.rpm`。
