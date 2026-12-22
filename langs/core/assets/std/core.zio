@@ -71,38 +71,17 @@
 (defmacro let* (bindings &rest body)
   (if (= (count body) 0)
     (error "let* requires a body")
-    (if (vector? bindings)
-      (if (= (count bindings) 0)
-        (cons 'let (cons '() body))
-        (if (list? (get bindings 0))
-          (loop ((i (- (count bindings) 2))
-                 (acc (cons 'let (cons (list (get bindings (- (count bindings) 1))) body))))
+    (if (or (list? bindings) (nil? bindings))
+      (let ((pairs (into [] (if (nil? bindings) '() bindings))))
+        (if (= (count pairs) 0)
+          (cons 'let (cons '() body))
+          (loop ((i (- (count pairs) 2))
+                 (acc (cons 'let (cons (list (get pairs (- (count pairs) 1))) body))))
             (if (< i 0)
               acc
               (recur (- i 1)
-                (list 'let (list (get bindings i)) acc))))
-          (if (= (mod (count bindings) 2) 1)
-            (error "let* vector bindings must have an even number of forms")
-            (loop ((i (- (count bindings) 4))
-                   (acc (cons 'let
-                          (cons (list (list (get bindings (- (count bindings) 2))
-                                            (get bindings (- (count bindings) 1))))
-                                body))))
-              (if (< i 0)
-                acc
-                (recur (- i 2)
-                  (list 'let (list (list (get bindings i) (get bindings (+ i 1)))) acc)))))))
-      (if (or (list? bindings) (nil? bindings))
-        (let ((pairs (into [] (if (nil? bindings) '() bindings))))
-          (if (= (count pairs) 0)
-            (cons 'let (cons '() body))
-            (loop ((i (- (count pairs) 2))
-                   (acc (cons 'let (cons (list (get pairs (- (count pairs) 1))) body))))
-              (if (< i 0)
-                acc
-                (recur (- i 1)
-                  (list 'let (list (get pairs i)) acc))))))
-        (error "let* bindings must be a list or vector")))))
+                (list 'let (list (get pairs i)) acc))))))
+      (error "bindings must be a list of (name init) pairs"))))
 
 ;; ── Quasiquote Macro Expander (Cut 36: Batch A) ──────────────
 ;; Pure-Zio macro expansion of quasiquote/unquote/unquote-splicing.
@@ -249,7 +228,7 @@
 (defmacro with-handlers (&rest forms)
   (cons '%with-handlers forms))
 
-;; (restart-case form (name [params...] body...)...) — establish dynamic restarts.
+;; (restart-case form (name (params...) body...)...) — establish dynamic restarts.
 (defmacro restart-case (&rest forms)
   (cons '%restart-case forms))
 

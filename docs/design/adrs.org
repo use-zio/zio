@@ -128,7 +128,7 @@
 *决定*：
 1. *一等多值协议*：提供 =values=、=multiple-value-bind=、=multiple-value-list=、=nth-value= 与 =multiple-value-call=；普通单值上下文只取主值（零值退化为 =nil=），多值消费者可精确区分零值与单值 =nil=。
 2. *双通道实现与 seal 纪律*：VM 通过线程本地多值寄存器传递附加值（单值路径零写入）；编译器在所有非多值消费点发射 =:mv-seal= 清除残留，函数调用入口与非局部退出无条件清除。
-3. *跨边界传播*：=call=、=apply=、尾调用与定界续体恢复（=resume= / =resume-with=）均透传多值寄存器状态。
+3. *跨边界传播*：=call=、=apply=、尾调用与定界续体恢复（=resume= / =resume-with=）均透传多值寄存器状态。恢复点接收投递的值序列，=resume= 调用接收恢复分支正常完成的值序列，=handle= / =with-handler= 的调用方接收最终子句或主体的返回值序列。各处仅在单值上下文取主值，避免处理器的内部跳转改变返回个数。
 
 ** ADR-006：固定词法外语／DSL 块（=#!<tag>...<!tag>#=）与编译期工具链收敛
 :PROPERTIES:
@@ -215,7 +215,7 @@
 *状态*：已采纳。
 
 *决定*：
-1. *完整 AMOP 与事务化重定义*：元对象闭环包含 =StandardObject=、=StandardClass=、=DirectSlotDefinition=、=EffectiveSlotDefinition=、=StandardGenericFunction=、=StandardMethod=、=MethodCombination= 与 =Layer=；公开五大可定制元协议族与 =set-slot!=。泛型函数绑定于函数槽，多分派采用 CLOS 默认从左到右参数优先规则判序（仅特化完全相同且无法区分时报类型化冲突）。允许未绑定超类名在定义期铸前向占位引用（支持先定义子类、后定义父类）。类重定义在 =update-class= 事务内计算 diff 并原子切换版本指针，实例惰性迁移；若修改超类，须级联重算全部受影响子类的 CPL 并失效相关分派缓存；不兼容重定义回滚。
+1. *完整 AMOP 与事务化重定义*：元对象闭环包含 =StandardObject=、=StandardClass=、=DirectSlotDefinition=、=EffectiveSlotDefinition=、=StandardGenericFunction=、=StandardMethod=、=MethodCombination= 与 =Layer=；公开五大可定制元协议族与 =set-slot!=。泛型函数绑定于函数槽，多分派采用 CLOS 默认从左到右参数优先规则判序（同一方法表内限定符和完整特化序列都相同的 =defmethod= 在登记前报类型化冲突，避免加载顺序决定行为；基础表和各 Layer 独立校验）。允许未绑定超类名在定义期铸前向占位引用（支持先定义子类、后定义父类）。类重定义在 =update-class= 事务内计算 diff 并原子切换版本指针，实例惰性迁移；若修改超类，须级联重算全部受影响子类的 CPL 并失效相关分派缓存；不兼容重定义回滚。
 2. *快路径守门与单态缓存*：泛型函数维护单调 =gf_dispatch_epoch= 与 GC 追踪的单态缓存（=mono_cache=）；方法增删、组合替换或类重定义原子失效快路径、PIC 与去虚化站点，在途调用保持进入时快照。
 3. *双轨局部装配（Assembly）*：
    - 编译期词法装配（=with-syntax=）：局部 Shape、局部宏与 =#!<tag>...<!tag>#= 展开器，零运行时开销。
@@ -256,7 +256,7 @@
 1. *唯一声明式模块头*：可导入源码第一形式必须且只能是字面模块头 =(module a/b (edition 1) (shape ...) (typecheck ...) (require ...) (shadow ...) (export ...) (reexport ...))=；拒绝包裹式、内联、嵌套或宏生成模块头；无头源码仅作脚本或 REPL 输入。
 2. *全 =/= 路径体系*：包（=zio/rill=）、模块（=zio/rill/cli=）与限定成员（=cli/run=）统一用 =/=，释放 =.= 给对象与外语点链（=.= / =.!=/=a.b.c=）。支持同包相对路径（=./util=、=../common=）与包根锚定（=self/config=），新增 =::kw= / =::alias/kw= 命名空间关键字。
 3. *显式导入导出与双槽保真*：默认私有，仅可导出自有绑定；=:as= 绝不污染裸名，=:refer= 须显式，导入冲突类型化拒绝不静默遮蔽，循环依赖拒绝；导入导出完整保真函数槽、值槽与宏。
-4. *REPL 与热重载边界*：模块只见 Prelude、显式依赖与自身，不捕获 REPL 私有绑定；开发重载仅在新版本校验成功后替换注册，不回滚外部副作用，已捕获的函数引用保留旧定义身份。
+4. *REPL 与热重载边界*：模块只见 Prelude、显式依赖与自身，不捕获 REPL 私有绑定；开发重载仅在新版本校验成功后替换注册，不回滚外部副作用，已捕获的函数引用保留旧定义身份。为使失败的扩展加载可以重试，模块体求值或导出校验失败时撤销该模块本次登记的 =defmethod=，保留已成功加载的依赖所登记的方法。
 
 ** ADR-014：Prelude 与单一内置标准库 =std=
 :PROPERTIES:

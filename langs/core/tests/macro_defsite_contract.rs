@@ -1,7 +1,6 @@
-//! ADR-087 定义处卫生 contract: a `defsyntax` macro's free template
-//! identifiers resolve at the macro's DEFINITION site, not the call
-//! site. A template identifier the binding analysis leaves free whose
-//! name the definition env OWNS lowers to a scoped definition-site
+//! R-MACR-08. A `defsyntax` template can refer to local definitions,
+//! explicit imports and the defining module's selected prelude. A free
+//! identifier resolved there lowers to a scoped definition-site
 //! reference (`Sexp::DsRef`/`NodeKind::DsRef` carrying the opaque lane
 //! key `name,ds-<identity>`): the binding lives in the definition env's
 //! PRIVATE defsite lane — a separate env table plain symbol resolution
@@ -12,9 +11,9 @@
 //! substituted through a pattern variable keeps its own lexical world
 //! even when its spelling collides with a defsite name.
 //!
-//! Faces: the AST face (bootstrap::eval_source), the meta face
-//! (interpreter::eval_source, expand.zio) and the VM face
-//! (bytecode::run_source) must agree. The cross-module case is the
+//! Exercise bootstrap::eval_source, interpreter::eval_source and
+//! bytecode::run_source. The interpreter API delegates to the VM.
+//! The cross-module case is the
 //! require-install seam: the require lands the macro AND its defsite
 //! deps in the caller's lane before any call expands.
 
@@ -202,6 +201,216 @@ fn exported_macro_resolves_its_definition_site_private_fn() {
         assert_eq!(value, int(40), "{face} face");
     }
 }
+// R-MACR-08: a template's lexical scope and its module of origin must
+// survive expansion independently of the caller's spelling choices.
+#[test]
+fn template_initializers_observe_the_right_scope() {
+    let source = r#"
+(def x 40)
+(defsyntax probe () ((_ arg)
+  [(let ((x 1) (y x)) [x y arg])
+   (let* ((x x) (y x)) [x y arg])
+   (loop ((x 2) (y x)) [x y arg])
+   (let ((x 3)) [(let ((x 4)) x) x])
+   x]))
+(let ((x 7)) (probe x))"#;
+    for face in [Face::Ast, Face::Meta, Face::Vm] {
+        assert_eq!(
+            run(face, source).to_string(),
+            "[[1 40 7] [40 40 7] [2 40 7] [4 3] 40]",
+            "{}",
+            face.name()
+        );
+    }
+}
+
+#[test]
+fn template_defsite_preserves_both_namespaces_and_nil() {
+    let source = r#"
+(def x 40) (defun x () 2) (def missing nil)
+(defsyntax probe () ((_) [x (x) missing]))
+(let ((x 7) (missing 9)) (flet ((x () 11)) (probe)))"#;
+    for face in [Face::Ast, Face::Meta, Face::Vm] {
+        assert_eq!(
+            run(face, source).to_string(),
+            "[40 2 nil]",
+            "{}",
+            face.name()
+        );
+    }
+}
+
+#[test]
+fn template_keeps_value_and_function_binders_independent() {
+    let source = r#"
+(def x 40) (defun x () 2)
+(defsyntax probe () ((_ arg)
+  [(let ((x 7)) [x (x) (call #'x) arg])
+   (flet ((x () (+ (x) 1))) [x (x) (call #'x) arg])
+   (let ((x 7)) (labels ((x (n) (if (= n 0) x (y (- n 1)))) (y (n) (x n))) (x 1)))
+   (flet ((x (x) (+ x 1))) (let ((x 4)) [x (x x)]))]))
+(let ((x 9)) (flet ((x () 99)) (probe x)))"#;
+    for face in [Face::Ast, Face::Meta, Face::Vm] {
+        assert_eq!(
+            run(face, source).to_string(),
+            "[[7 2 2 9] [40 3 3 9] 7 [4 5]]",
+            "{}",
+            face.name()
+        );
+    }
+}
+
+fn run_imported_template(label: &str, source: &str, expected: &str) {
+    for face in [Face::Ast, Face::Vm] {
+        let root = Root::new(label);
+        fs::write(
+            root.dir.join("pkg/mac.zio"),
+            r#"
+(module pkg/mac (edition 1) (export [calc pair caller]))
+(def x 40)
+(defsyntax calc () ((_ e) (+ x e)))
+(defsyntax pair () ((_ e) (let ((x 1) (y x)) [x y e])))
+(defmacro caller () 'x)
+"#,
+        )
+        .unwrap();
+        let value = run_on(face, &root.ctx, "consumer", source)
+            .unwrap_or_else(|e| panic!("{}: {e}", face.name()));
+        assert_eq!(value.to_string(), expected, "{}", face.name());
+    }
+}
+
+#[test]
+fn template_import_keeps_local_binders_and_caller_syntax_separate() {
+    run_imported_template(
+        "bindings",
+        "(require [pkg/mac :refer [pair caller]]) (let ((x 7)) [(pair x) (caller)])",
+        "[[1 40 7] 7]",
+    );
+}
+
+#[test]
+fn template_import_uses_the_defining_modules_prelude() {
+    run_imported_template(
+        "prelude",
+        "(require [pkg/mac :refer [calc]]) (flet ((+ (a b) 999)) (calc 2))",
+        "42",
+    );
+    run_imported_template(
+        "masked",
+        "(module pkg/client (prelude :none) (require [pkg/mac :refer [calc]]))\n(calc 2)",
+        "42",
+    );
+}
+
+#[test]
+fn template_resolves_local_references_only_in_code() {
+    let source = r#"
+(defsyntax probe () ((_) (let ((x 42)) ['x (quasiquote (x (unquote x)))])))
+(probe)"#;
+    for face in [Face::Ast, Face::Meta, Face::Vm] {
+        assert_eq!(
+            run(face, source).to_string(),
+            "[x (x 42)]",
+            "{}",
+            face.name()
+        );
+    }
+}
+
+#[test]
+fn template_import_can_use_a_local_replacement_for_a_hidden_name() {
+    for face in [Face::Ast, Face::Vm] {
+        let root = Root::new("replacement");
+        fs::write(
+            root.dir.join("pkg/masked.zio"),
+            r#"
+(module pkg/masked (prelude :exclude [count]) (export [size]))
+(defun count (e) 42)
+(defsyntax size () ((_ e) (let ((x e)) (count x))))
+"#,
+        )
+        .unwrap();
+        let result = run_on(
+            face,
+            &root.ctx,
+            "consumer",
+            "(require [pkg/masked :refer [size]]) (flet ((count (a) 999)) (size [1 2]))",
+        );
+        assert_eq!(result.unwrap(), int(42), "{}", face.name());
+    }
+}
+
+#[test]
+fn imported_template_cannot_borrow_unknown_names_from_the_caller() {
+    for face in [Face::Ast, Face::Vm] {
+        let root = Root::new("unresolved");
+        fs::write(
+            root.dir.join("pkg/unresolved.zio"),
+            r#"
+(module pkg/unresolved (export [probe]))
+(defsyntax probe ()
+  ((_) unknown-value)
+  ((_ a) (unknown-function a))
+  ((_ a b) (let* ((x a) (y (+ x b)))
+             (if true [(call (fn (n &rest r) n) y) 'unknown-value] nil))))
+"#,
+        )
+        .unwrap();
+        let import = "(require [pkg/unresolved :refer [probe]])";
+        let ok = run_on(face, &root.ctx, "known", &format!("{import} (probe 40 2)"));
+        assert_eq!(
+            ok.unwrap().to_string(),
+            "[42 unknown-value]",
+            "{}",
+            face.name()
+        );
+        for (name, body) in [
+            ("unknown-value", "(let ((unknown-value 91)) (probe))"),
+            (
+                "unknown-function",
+                "(flet ((unknown-function (x) 91)) (probe 1))",
+            ),
+        ] {
+            let err = run_on(face, &root.ctx, name, body).expect_err("caller captured a free name");
+            assert!(err.to_string().contains(name), "{}: {err}", face.name());
+        }
+    }
+}
+
+#[test]
+fn template_import_respects_the_defining_modules_exclusions() {
+    for (mask, name) in [
+        (":exclude [count]", "count"),
+        (":none", "count"),
+        (":exclude [/]", "/"),
+    ] {
+        for face in [Face::Ast, Face::Vm] {
+            let root = Root::new("excluded");
+            fs::write(
+                root.dir.join("pkg/masked.zio"),
+                r#"
+(module pkg/masked (prelude MASK) (export [size]))
+(defsyntax size () ((_ e) (count e)))
+"#
+                .replace("MASK", mask)
+                .replace("count", name),
+            )
+            .unwrap();
+            let err = run_on(
+                face,
+                &root.ctx,
+                "consumer",
+                &format!(
+                    "(require [pkg/masked :refer [size]]) (flet (({name} (a) 999)) (size [1 2]))"
+                ),
+            )
+            .expect_err("the caller cannot supply a masked prelude binding");
+            assert!(err.to_string().contains(name), "{}: {err}", face.name());
+        }
+    }
+}
+
 // ── 5. quote/quasiquote depth (一致 with quasi in data.rs) ──────────
 
 /// A template's free reference inside a DEPTH-1 unquote is CODE — the
@@ -359,6 +568,15 @@ fn interpreter_env_cannot_reach_the_lane() {
             "{face} face: typed lane refusal expected, got: {error}"
         );
     }
+    let error = root
+        .run_ast("bind", "(interpreter/env :defsite-bind 0 \"hidden\")")
+        .expect_err("a caller must not register definition-site bindings");
+    assert!(
+        error
+            .to_string()
+            .contains("definition-site lane is private"),
+        "{error}"
+    );
     // The identity mint is equally unreachable — a forged
     // `name,ds-<identity>` key cannot be assembled from user code.
     let error = root

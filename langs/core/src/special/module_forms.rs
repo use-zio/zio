@@ -80,32 +80,33 @@ pub(crate) fn open_module(
     Ok((module_env, exports))
 }
 
-/// ADR-098: close one module unit — end the definition mark, validate
-/// the header's export surface against the module env's owned bindings,
-/// and register the module under its declared name. A validation
-/// failure publishes nothing and leaves no defining mark behind.
-pub(crate) fn close_module(
+/// Keep the module marked as defining through body evaluation. A method
+/// added to an imported GF is immediately callable, but belongs to this
+/// load until both the body and the export check succeed.
+pub(crate) fn evaluate_module(
     engine: &dyn EvalEngine,
-    module_name: &[String],
-    module_env: Gc<Env>,
-    exports: Vec<String>,
+    declaration: &crate::module::ModuleDeclaration,
     doc: Option<crate::doc::Doc>,
     source: Option<crate::span::SourceId>,
-) -> Result<(), EvalError> {
-    engine.end_module_definition(module_name);
+    body: impl FnOnce(&Gc<Env>) -> Result<Value, EvalError>,
+) -> Result<Value, EvalError> {
+    let name = &declaration.segments;
+    let (env, exports) = open_module(engine, name, &declaration.header)?;
+    env.begin_module_methods();
+    let result = body(&env);
+    engine.end_module_definition(name);
     let module = crate::module::Module {
-        name: module_name.to_vec(),
-        env: module_env,
+        name: name.clone(),
+        env,
         exports,
-        // The SourceId the SAME context registered for this unit — the
-        // original text a frozen image keeps for doc queries. Never a
-        // re-read, never a fresh registration.
         source,
         doc: std::cell::RefCell::new(doc),
     };
-    module.validate_exports()?;
+    let result = result.and_then(|value| module.validate_exports().map(|()| value));
+    module.env.finish_module_methods(result.is_ok());
+    let value = result?;
     engine.register_module(module);
-    Ok(())
+    Ok(value)
 }
 
 /// ADR-098 决定 1/2 (reference AST face): run one module unit — the
@@ -120,33 +121,16 @@ pub(crate) fn run_module_unit(
     doc: Option<crate::doc::Doc>,
     source: Option<crate::span::SourceId>,
 ) -> Result<Value, EvalError> {
-    let (module_env, exports) = open_module(engine, &declaration.segments, &declaration.header)?;
-    engine.push_module_exports();
-    let result = if body.is_empty() {
-        Ok(TailResult::Value(Value::Nil))
-    } else {
-        eval_last_body(body, &module_env, false, engine)
-    };
-    // The export accumulator stays empty by construction: a body-level
-    // `(export …)` is refused (ADR-098 决定 2), so the header's export
-    // surface is the module's only one.
-    let _declared = engine.take_module_exports();
-    let value = match result {
-        Ok(value) => value.into_value(),
-        Err(error) => {
-            engine.end_module_definition(&declaration.segments);
-            return Err(error);
-        }
-    };
-    close_module(
-        engine,
-        &declaration.segments,
-        module_env,
-        exports,
-        doc,
-        source,
-    )?;
-    Ok(value)
+    evaluate_module(engine, declaration, doc, source, |env| {
+        engine.push_module_exports();
+        let result = if body.is_empty() {
+            Ok(TailResult::Value(Value::Nil))
+        } else {
+            eval_last_body(body, env, false, engine)
+        };
+        let _declared = engine.take_module_exports();
+        result.map(TailResult::into_value)
+    })
 }
 
 /// Load (or find) a module by path segments, shared by the legacy and
@@ -730,7 +714,7 @@ pub fn resolve_qualified_fn(engine: &dyn EvalEngine, symbol: &str) -> Option<Val
 
 /// The nearest env on the chain (this scope outward) that owns a module
 /// scope — the scope that gates qualified `a/b` access here.
-fn scope_owner(env: &Gc<Env>) -> Option<Gc<Env>> {
+pub(crate) fn scope_owner(env: &Gc<Env>) -> Option<Gc<Env>> {
     let mut current = env.clone();
     loop {
         if current.has_module_scope() {
@@ -775,16 +759,7 @@ fn resolve_qualified_scoped(
     symbol: &str,
 ) -> Option<(crate::module::Module, String)> {
     let owner = scope_owner(env)?;
-    // Same member rule as `resolve_qualified_module` (R-MOD-13): the
-    // member follows the LAST `/`; a trailing `//` is the member named
-    // `/` (`m//` is module m's own division).
-    let (ns, name) = match symbol.strip_suffix("//") {
-        Some(prefix) => (prefix, "/"),
-        None => symbol.rsplit_once('/')?,
-    };
-    if ns.is_empty() || name.is_empty() {
-        return None;
-    }
+    let (ns, name) = crate::module::qualified_parts(symbol)?;
     let module_path = owner.module_scope().and_then(|scope| {
         // A module always names its own exports through its own path
         // (R-MOD-13): the wrapped `(module zio/io …)` file's macros

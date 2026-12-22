@@ -6,11 +6,12 @@
 
 (defun make-adder (k) (fn (x) (+ x k)))
 (println (call (make-adder 10) 5))
-(println (let* ((x 2) (y (+ x 3))) (* x y)))
+;; Parallel let initializers see the outer x.
+(println (let ((x 5)) (let ((x 2) (y x)) (* x y))))
 (println (let ((x 3)) `(+ ,x 1)))
 (println (< 9007199254740993 9007199254740994))
 
-;; Both let and let* bind sequentially. Only nil and false are falsey.
+;; In let*, y sees the preceding x. Only nil and false are falsey.
 (println (let* ((x 2) (y (+ x 3))) (* x y)))
 (println [(if nil 1 0) (if false 1 0) (if 0 1 0) (if [] 1 0)])
 
@@ -43,6 +44,6 @@
 
 ;; ZOS is a library-facing object system on the same language.
 (defclass BaselineBox () ((value :initarg :value)))
-(defgeneric describe-box [box])
+(defgeneric describe-box (box))
 (defmethod describe-box ((box BaselineBox)) (slot-value box :value))
 (println (describe-box (make-instance BaselineBox :value 42)))

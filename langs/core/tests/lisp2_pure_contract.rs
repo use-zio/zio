@@ -56,7 +56,7 @@ fn defn_and_defgeneric_install_function_slot_bindings() {
         "Integer(5)",
     );
     assert_both(
-        "(defgeneric identity-g [x]) (defmethod identity-g ((x Integer)) x) (identity-g 7)",
+        "(defgeneric identity-g (x)) (defmethod identity-g ((x Integer)) x) (identity-g 7)",
         "Integer(7)",
     );
 }
@@ -165,6 +165,21 @@ fn function_reference_to_a_pending_local_definition_is_typed() {
     ] {
         let error = result.expect_err(face);
         assert!(error.contains("uninitialized"), "{face}: {error}");
+    }
+}
+
+#[test]
+fn local_functions_preserve_same_named_values_and_captures() {
+    for source in [
+        "(let ((x 40)) (flet ((x () 2)) (+ x (x))))",
+        "(let ((x 39)) (flet ((x () 2)) (call (fn () (set! x 40))) (+ x (x))))",
+        "(flet ((x () 1)) (flet ((x () (+ (x) 1))) (+ 40 (call (fn () (x))))))",
+        "(let ((x 40)) (labels ((x () (y)) (y () (+ x 2))) (call #'x)))",
+        "(let ((x 40)) (flet ((x () 2)) (call (fn () (+ x (call #'x))))))",
+        "(flet ((x () 2)) (let ((x 40)) (call (fn () (+ x (x))))))",
+        "(let ((x 40)) (flet ((x () 2)) (call (call (fn () (fn () (+ x (x))))))))",
+    ] {
+        assert_both(source, "Integer(42)");
     }
 }
 

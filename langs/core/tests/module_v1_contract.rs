@@ -577,7 +577,7 @@ fn exclude_drops_names_from_both_selection_shapes() {
 #[test]
 fn shape_clause_requires_the_shape_surface() {
     let root = Root::new("shape");
-    fs::create_dir_all(root.dir.join("zio/shape")).expect("shape dir");
+    fs::create_dir_all(root.dir.join("std/src/shape")).expect("shape dir");
     fs::write(
         root.dir.join("std/src/shape/cl.zio"),
         "(module std/shape/cl (edition 1) (export [when-shape]))\n(defmacro when-shape (c t e) (list 'if c t e))",
@@ -864,7 +864,7 @@ fn shadow_gate_covers_definition_kinds_and_spares_scripts() {
     let root = Root::new("shadow-kinds");
     // defclass and defgeneric over an unshadowed import are refused too.
     for (kind, form) in [
-        ("defgeneric", "(defgeneric run [x])"),
+        ("defgeneric", "(defgeneric run (x))"),
         ("defclass", "(defclass run [] [])"),
         ("defmacro", "(defmacro run () 1)"),
         ("def", "(def run 1)"),
@@ -920,4 +920,152 @@ fn probe_vm_module_def_leak() {
             Err(e) => println!("PROBE {what}: unbound: {e}"),
         }
     }
+}
+
+#[test]
+fn method_conflict_rejects_the_extension_before_dispatch_and_allows_retry() {
+    for (face, run) in [
+        (
+            "vm",
+            Root::run_vm as fn(&Root, &str, &str) -> Result<Value, EvalError>,
+        ),
+        ("ast", Root::run_ast),
+    ] {
+        let root = Root::new(&format!("method-conflict-{face}"));
+        fs::write(
+            root.dir.join("pkg/render.zio"),
+            "(module pkg/render (export [render Item Other]))
+          (defclass Item () ()) (defclass Other () ())
+          (defgeneric render (x)) (defmethod render (x) 0)",
+        )
+        .unwrap();
+        fs::write(
+            root.dir.join("pkg/first.zio"),
+            "(module pkg/first (require [pkg/render :refer [render Item]]))
+          (defmethod render ((x Item)) 1)",
+        )
+        .unwrap();
+        let extension = root.dir.join("pkg/second.zio");
+        let prefix =
+            "(module pkg/second (require [pkg/render :refer [render Item Other]] [pkg/first]))
+          (defmethod render ((x Other)) 2)
+          (render (make-instance Other))";
+        fs::write(
+            &extension,
+            format!("{prefix}\n(defmethod render ((different Item)) 3)"),
+        )
+        .unwrap();
+        run(
+            &root,
+            "base",
+            "(require [pkg/render :refer [render Item Other]]) (def saved #'render)",
+        )
+        .unwrap();
+        let require = "(require [pkg/second :as second])";
+        let err = run(&root, "conflict", require).unwrap_err().to_string();
+        for detail in [
+            "ambiguous applicable methods",
+            "render",
+            "primary",
+            "Item",
+            "pkg/first",
+            "pkg/second",
+        ] {
+            assert!(err.contains(detail), "{face} missing {detail}: {err}");
+        }
+        let check = "[(call saved (make-instance Item)) (render (make-instance Other))]";
+        assert_eq!(
+            Root::vector(&run(&root, "after", check).unwrap()),
+            [int(1), int(0)],
+            "{face}"
+        );
+        let origins = run(
+            &root,
+            "origins",
+            "(let ((ms (get (explain-dispatch #'render (make-instance Item)) :primary)))
+            [(get (nth ms 0) :module) (get (nth ms 1) :module)])",
+        )
+        .unwrap();
+        assert_eq!(
+            Root::vector(&origins),
+            [
+                Value::String("pkg/first".into()),
+                Value::String("pkg/render".into())
+            ]
+        );
+        fs::write(&extension, prefix).unwrap();
+        run(&root, "retry", require).unwrap();
+        assert_eq!(
+            Root::vector(&run(&root, "retried", check).unwrap()),
+            [int(1), int(2)],
+            "{face}"
+        );
+    }
+}
+
+#[test]
+fn method_conflict_is_local_to_the_table_qualifier_and_complete_signature() {
+    let root = Root::new("method-layer");
+    root.run_vm(
+        "define",
+        "(defclass A () ()) (defclass B () ())
+      (deflayer Preview ()) (deflayer Draft ()) (defgeneric f (x y))
+      (defmethod f ((x A) y) 1)
+      (defmethod f ((x A) (y B)) 2)
+      (defmethod f :before ((x A) (y B)) nil)
+      (defmethod f ((x A) (y B)) :in Preview 3)
+      (defmethod f ((x A) (y B)) :in Draft 4)
+      (def a (make-instance 'A)) (def b (make-instance 'B))",
+    )
+    .unwrap();
+    for (form, detail) in [
+        ("(defmethod f :before ((x A) (y B)) nil)", "before"),
+        ("(defmethod f ((x A) (y B)) :in Preview 5)", "Preview"),
+        ("(defmethod f ((x A) z) 6)", "primary"),
+    ] {
+        let err = root.run_vm("duplicate", form).unwrap_err();
+        assert!(matches!(err, EvalError::InvalidForm(..)), "{err}");
+        assert!(err.to_string().contains(detail), "{err}");
+    }
+    let values = root
+        .run_vm(
+            "unaffected",
+            "[(f a a) (f a b) (with-layers [Preview] (f a b)) (with-layers [Draft] (f a b))]",
+        )
+        .unwrap();
+    assert_eq!(Root::vector(&values), [int(1), int(2), int(3), int(4)]);
+}
+
+#[test]
+fn method_registration_reverts_layer_changes_on_failed_export_validation() {
+    let root = Root::new("method-exports");
+    fs::write(
+        root.dir.join("pkg/api.zio"),
+        "(module pkg/api (export [view Preview]))
+        (defgeneric view (x)) (defmethod view (x) 1) (deflayer Preview ())",
+    )
+    .unwrap();
+    root.run_vm("setup", "(require [pkg/api :refer [view Preview]])")
+        .unwrap();
+    let body = "(defmethod view (x) :in Preview 2) (with-layers [Preview] (view 0))";
+    let extension = |exports: &str| {
+        format!("(module pkg/broken (require [pkg/api :refer [view Preview]]) {exports}) {body}")
+    };
+    let err = root
+        .run_vm("missing-export", &extension("(export [missing])"))
+        .unwrap_err();
+    assert!(err.to_string().contains("missing"), "{err}");
+    let call = "(with-layers [Preview] (view 0))";
+    assert_eq!(root.run_vm("old", call).unwrap(), int(1));
+    root.run_vm("retry", &extension("")).unwrap();
+    assert_eq!(root.run_vm("new", call).unwrap(), int(2));
+}
+
+#[test]
+fn method_registration_rejects_malformed_specializers_before_comparing_signatures() {
+    let root = Root::new("method-bad-spec");
+    let err = root
+        .run_vm("bad", "(defgeneric f (x)) (defmethod f ((x :Integer)) 1)")
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid specializer"), "{err}");
 }

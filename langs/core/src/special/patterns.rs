@@ -354,31 +354,18 @@ fn branch_marker_rejected(marker: &str) -> EvalError {
     ))
 }
 
-/// Parse one parenthesized parameter table (ADR-096 决定 3 / ADR-097 A2).
+/// Parse one parenthesized parameter table (ADR-002 §3).
 ///
 /// The carrier is always a paren list; a vector parameter table is
 /// retired. `branch` selects the multi-branch rules: only required
 /// patterns plus at most one `&rest`, with `&optional`/`&key` rejected at
-/// definition time (ADR-097 A5). The single-table form also reads the CL
+/// definition time. The single-table form also reads the CL
 /// lambda-list markers with their ordered, lazy initforms (R-CALL-07).
 pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, EvalError> {
-    let items = match param_sexp {
-        Sexp::List(items, _) => items,
-        // `()` reads as Nil, and so does a macro-built empty table.
-        Sexp::Nil => {
-            return Ok(FnParams {
-                params: Vector::new(),
-                rest_param: None,
-                wrap: None,
-            });
-        }
-        other => {
-            return Err(EvalError::invalid_form(format!(
-                "a parameter table must be a parenthesized list (…), got {}",
-                other.kind()
-            )));
-        }
-    };
+    parse_param_items(&super::parameter_table(param_sexp)?, branch)
+}
+
+pub(super) fn parse_param_items(items: &Vector<Sexp>, branch: bool) -> Result<FnParams, EvalError> {
     #[derive(PartialEq)]
     enum Section {
         Required,
@@ -672,10 +659,7 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
                     Sexp::List(
                         Vector::from(vec![
                             sym("loop"),
-                            Sexp::Vector(
-                                Vector::from(vec![sym("i"), Sexp::Integer(start, None)]),
-                                None,
-                            ),
+                            bindings_section(vec![("i".into(), Sexp::Integer(start, None))]),
                             Sexp::List(
                                 Vector::from(vec![
                                     sym("if"),
@@ -987,7 +971,7 @@ mod tests {
         // (a defun whose loop recur carries an inner loop as an argument,
         // reached through let/cond chains). This runs on the same face the
         // bootstrap compiler executes on.
-        let src = r#"(do (defun bind2 (pairs target init) (vector-conj (vector-conj pairs target) init)) (defun require2 (ok msg) (if ok true (error (quote probe) msg))) (defun md (x temp pairs) (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let ((k (get ks i))) (cond ((= k :keys) (let ((names (get x k))) (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let ((nm (get names j))) (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
+        let src = r#"(do (defun bind2 (pairs target init) (vector-conj (vector-conj pairs target) init)) (defun require2 (ok msg) (if ok true (error (quote probe) msg))) (defun md (x temp pairs) (loop ((ks (keys x)) (i 0) (p pairs)) (if (= i (count ks)) p (let ((k (get ks i))) (cond ((= k :keys) (let ((names (get x k))) (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop ((j 0) (pp p)) (if (= j (count names)) pp (let ((nm (get names j))) (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
         let value = run(src).unwrap();
         let pairs = match value {
             Value::Vector(items) => items,

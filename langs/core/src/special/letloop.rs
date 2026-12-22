@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn test_loop_recur() {
         let ctx = make_ctx();
-        let expr = parse("(loop [i 0 acc 0] (if (< i 5) (recur (+ i 1) (+ acc i)) acc))");
+        let expr = parse("(loop ((i 0) (acc 0)) (if (< i 5) (recur (+ i 1) (+ acc i)) acc))");
         assert_eq!(eval::eval(&expr, &ctx).unwrap(), Value::Integer(10));
     }
 }

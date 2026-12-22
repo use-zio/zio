@@ -30,7 +30,7 @@ impl Root {
             std::env::temp_dir().join(format!("zio-ns-keyword-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("app/http")).expect("root dir");
-        fs::create_dir_all(dir.join("zio")).expect("root dir");
+        fs::create_dir_all(dir.join("std/src")).expect("root dir");
         fs::create_dir_all(dir.join("pkg")).expect("root dir");
         fs::write(
             dir.join("app/http/server.zio"),
@@ -205,7 +205,9 @@ fn empty_member_is_typed_refusal() {
             let error =
                 run(&root, "script", token).expect_err("{face} face: {token} must be refused");
             assert!(
-                error.to_string().contains("empty member"),
+                error
+                    .to_string()
+                    .contains(&format!("keyword must have a non-empty name: {token}")),
                 "{face} face typed refusal for {token}, got: {error}"
             );
         }

@@ -6,10 +6,8 @@
 //! contexts take the primary, `multiple-value-*` forms are the multiple
 //! contexts. Pinned on the AST, meta and VM faces.
 //!
-//! ABI notes (ADR-050 §2–§4): the value register is set by `values`
-//! delivery, cleared at function-call entry, consumed (and cleared) by
-//! the mv forms; non-local exits do NOT preserve values across
-//! continuation resume — a typed contract, not an oversight.
+//! The register is cleared on call entry and consumed by the mv forms.
+//! Transfers install their own value sequence on re-entry (ADR-005).
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::interpreter;
@@ -445,8 +443,8 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
     // handle/perform are VM-only forms (ADR-043; the AST and meta faces
     // reject them with a typed error instead of a second surface). Two
     // pinned behaviors: the handler BODY's values delivery survives the
-    // handle completion; a resume delivers the PRIMARY only (typed
-    // contract — continuations carry a single value).
+    // handle completion. Passing `(values 1 2)` as ONE ordinary argument
+    // to `call` consumes its primary before the continuation is invoked.
     let session = || Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session().eval(
         "mv-handle-body",
@@ -466,7 +464,7 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
         // The clause-local `resume` is a FUNCTION slot (ADR-088 §1,
         // strict Lisp-2): `(resume v)` resumes in head position, and
         // taking the continuation as a first-class value — the only way
-        // to hand it to `funcall` — goes through `#'resume`.
+        // to hand it to `call` — goes through `#'resume`.
         "(multiple-value-bind (a b) (handle (perform 'fetch) ('fetch () (call #'resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
@@ -476,12 +474,84 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
     );
 }
 
+fn handler_values(source: &str, expected: &str) {
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let result = session.eval("mv-handler", source);
+    assert!(result.error.is_none(), "{source}: {:?}", result.error);
+    assert_eq!(result.value.unwrap().to_string(), expected, "{source}");
+}
+
 #[test]
-fn non_local_exits_do_not_preserve_values_typed_contract() {
-    // ADR-050 §2: call-cc is VM-only (ADR-021); the register is cleared
-    // on unwind — the FIRST execution of the bind sees the values (the
-    // delivery happened inline), but a RESUME delivers a single value
-    // (typed contract, mirrors CL's implementation-defined behavior).
+fn handler_values_cross_resume_and_clause_returns() {
+    handler_values(
+        "[(multiple-value-list (handle (perform :ask) (:ask () (resume 1 2))))
+          (multiple-value-list (handle (perform :ask) (:ask () (values 3 4))))
+          (multiple-value-list (handle (call #'perform :ask) (:ask () (values 5 6))))
+          (multiple-value-list (with-handler (handler (:ask () (resume 7 8)))
+                                (fn () (perform :ask))))]",
+        "[(1 2) (3 4) (5 6) (7 8)]",
+    );
+}
+
+#[test]
+fn handler_values_follow_escaped_and_alternate_resume_paths() {
+    handler_values(
+        "[(multiple-value-list (let ((k (handle (perform :ask) (:ask () #'resume))))
+                                 (call k 1 2)))
+          (multiple-value-list (handle (perform :ask) (&shallow) (:ask () (resume 3 4))))
+          (multiple-value-list (handle (perform :ask) (&once :ask () (resume 5 6))))
+          (multiple-value-list (handle (perform :ask) (&else (op args) (values 7 8))))
+          (multiple-value-list (handle (if (perform :ask) 9 8) (:ask () (resume 1 2))))]",
+        "[(1 2) (3 4) (5 6) (7 8) (9)]",
+    );
+}
+
+#[test]
+fn handler_values_distinguish_zero_from_one_nil() {
+    handler_values(
+        "[(multiple-value-list (handle (perform :ask) (:ask () (values))))
+          (multiple-value-list (handle (perform :ask) (:ask () (resume))))
+          (multiple-value-list (handle (perform :ask)
+                                 (:ask () (resume-with #'resume (fn () (values))))))]",
+        "[nil (nil) nil]",
+    );
+}
+
+#[test]
+fn handler_values_are_local_to_each_completion() {
+    handler_values(
+        "[(handle (perform :ask)
+            (:ask () [(multiple-value-list (resume 1 2))
+                      (multiple-value-list (resume 3))
+                      (multiple-value-list (resume 4 5))]))
+          (multiple-value-list (handle (perform :ask)
+                                 (:ask () (resume 1 2))
+                                 (&result (v) (values v 9))))
+          (multiple-value-list (handle (perform :outer)
+                                 (:outer () (handle (perform :inner) (:inner () (values 7 8)))
+                                            (resume 6))))
+          (multiple-value-list (+ 10 (handle (perform :ask) (:ask () (resume 1 2)))))]",
+        "[[(1 2) (3) (4 5)] (1 9) (6) (11)]",
+    );
+}
+
+#[test]
+fn handler_values_survive_cleanup_without_leaking_into_the_next_call() {
+    handler_values(
+        "[(multiple-value-list (handle (unwind-protect (perform :ask) (values 8 9))
+                                 (:ask () (resume 1 2))))
+          (multiple-value-list (do (handle (perform :ask) (:ask () (values 3 4)))
+                                   (values 5)))
+          (multiple-value-list (handle (do (perform :ask) 6) (:ask () (resume 1 2))))
+          (multiple-value-list (let ((x (with-handler (handler (:ask () (values 1 2)))
+                                          (fn () (perform :ask))))) x))
+          (multiple-value-list {:x (handle (perform :ask) (:ask () (resume 7 8)))})]",
+        "[(1 2) (5) (6) (1) ({:x 7})]",
+    );
+}
+
+#[test]
+fn call_cc_single_argument_reentry_replaces_the_previous_delivery() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     // The first bind sees both values. Re-entry into the same bind delivers
     // one value, so the second binding is nil.

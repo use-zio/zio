@@ -254,6 +254,9 @@ pub fn do_function(
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     match args.first() {
+        Some(reference @ Sexp::DsRef(..)) => {
+            crate::eval::eval_head(reference, env, engine).map(TailResult::Value)
+        }
         Some(Sexp::Symbol(s, _)) => {
             if let Some(value) = env.get_fn_checked(s)?.or(engine.env().get_fn_checked(s)?) {
                 return Ok(TailResult::Value(value));

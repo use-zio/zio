@@ -207,7 +207,7 @@ b
 
 *参数表两形态*​：*单参数表* =(a b)= 支持 =&optional=​（含惰性 initform）／​=&rest=​／​=&key=​（含惰性 initform）与必需位解构；*多分支* =((x) …) ((x y) …)= 按实参个数分派，固定数分支优先且与书写顺序无关，无分支匹配报 =no-matching-arity=。符号头只解析词法与全局函数槽。用 =#'name=​ 读取函数槽中的绑定。调用已经存入值槽的函数值时写 =(call f ...)=​。
 
-函数／do／let 的最后表达式、命中的 if／cond 分支末尾及 and／or 最后操作数可传递尾位置；实参、条件、initializer 不在尾位置。​=loop=​ body 是单个表达式，多步用 =do=​。​*loop 的所有初值在外层环境求值*​，不是 let 的顺序绑定。​=recur=​ 只在 loop 尾位置，参数数目等于绑定数；先按旧一轮的绑定从左到右计算全部参数，再替换下一轮。不承诺函数级 recur，也不把完整 continuation 当作尾调用的同义词。
+函数／do／let 的最后表达式、命中的 if／cond 分支末尾及 and／or 最后操作数可传递尾位置；实参、条件、initializer 不在尾位置。​=loop= 的初值与 =let= 一样在外层环境中求值。循环体按隐式 =do= 顺序执行，最后一个表达式处于尾位置。=recur=​ 只在 loop 尾位置，参数数目等于绑定数；先按旧一轮的绑定从左到右计算全部参数，再替换下一轮。不承诺函数级 recur，也不把完整 continuation 当作尾调用的同义词。
 
 *示例 3：闭包、rest 与外层初值。*
 #+ZIO_TEST: stdout
@@ -373,7 +373,7 @@ Error: invalid form: export declarations belong in a module header; a headerless
 
 #+BEGIN_SRC zio
 (defclass Counter nil ((value :initarg :value)))
-(defgeneric total [a b])
+(defgeneric total (a b))
 (defmethod total ((a Counter) (b Counter))
   (+ (slot-value a :value) (slot-value b :value)))
 (defmethod total :around ((a Counter) (b Counter))
@@ -394,7 +394,7 @@ Error: invalid form: export declarations belong in a module header; a headerless
 | =(try body... (catch type handler...))= | 按书写顺序选择首个匹配的 =catch=​。=type= 可为具名错误类别（子句绑定 ={:type :message}= 映射，局部 =*error*=​ 保存消息字符串）或 kernel =Error= 根下的类（如 =DivisionByZero= / =Error=，子句绑定条件实例本身，读 =:message= / =:span= / =:data= 槽）。 |
 | =(error 'name payload...)=​／​=signal-condition!= | 名称求值后为符号，payload 左到右；未恢复产生结构化 condition 错误 |
 | =(with-handlers ((name handler-fn) ...) body...)= | 最近动态 handler 优先；handler 普通返回表示拒绝处理，并非恢复 |
-| =(restart-case body (name [args...] body...) ...)= | 绑定本地、同步、固定参数恢复入口 |
+| =(restart-case body (name (args...) body...) ...)= | 绑定本地、同步、固定参数恢复入口 |
 | =(invoke-restart 'name args...)= | 非普通错误；​=catch any=​ 不截获 restart 转移 |
 | =(find-restart 'name)= | 查找当前动态入口，找不到 nil；不能恢复已经退出的计算 |
 | =(unwind-protect body cleanup...)= | 正常、错误、restart 转移和受保护 recur 都清理，保留 body 结果 |
@@ -412,7 +412,7 @@ Error: invalid form: export declarations belong in a module header; a headerless
       (unwind-protect
         (error 'read-failure "unavailable")
         (println "cleanup")))
-    (use-value [value] value)))
+    (use-value (value) value)))
 (println (try (/ 1 0) (catch division-by-zero "caught")))
 #+END_SRC
 #+RESULTS:
@@ -513,7 +513,9 @@ Error: parse error in stdin.zio: unknown dispatch: #car
 | =(letfn ((f …) …) …)= | =(labels ((f …) …) …)= | =letfn= 退场，互递归统一写 =labels= |
 | 向量参数表 =(defun f [a b] …)= | =(defun f (a b) …)= | 参数表一律圆括号；解构模式仍是 =[a b]=／={:keys [...]}= |
 | 向量子句 =(defun f ([x] …) ([x y] …))= | =(defun f ((x) …) ((x y) …))= | 多分支以圆括号参数表开头，分支体写在分支内 |
-| 扁平绑定 =(let [x 1 y 2] …)= | =(let ((x 1) (y 2)) …)= | 文档与迁移统一成对；并行／顺序语义不变 |
+| 扁平绑定 =(let [x 1 y 2] …)= | =(let ((x 1) (y 2)) …)= | =let*= 和 =loop= 同样使用成对的圆括号绑定节，空节写 =()= |
+| 泛型与方法 =(defgeneric f [x])= 、 =(defmethod f [x] x)= | =(defgeneric f (x))= 、 =(defmethod f (x) x)= | 方法的特化参数写作 =((x Class))= |
+| 重启子句 =(retry [] body)= | =(retry () body)= | =restart-case= 的子句只接受固定数量的参数 |
 | 关键字调用头 =(:k m)= | =(get m :k)= | 关键字不再作调用头 |
 | 旧向量 =#(1 2)= | =[1 2]= | =#(...)= 现在是集合；旧源码须按来源改写，不能凭裸文本猜 |
 | 旧集合 =#{1 2}= | =#(1 2)= | =#{...}= 现在是对象构造（=#{Class :k v}=） |

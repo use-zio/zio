@@ -6,17 +6,17 @@
 
 | 轴 | 载体 | 当前值 | 首版动作 |
 | --- | --- | --- | --- |
-| 发布版本 | `Cargo.toml` `[workspace.package] version` | `0.0.1`（开发基线） | `v0.1.0` 是里程碑决定，只在专门的 release MR 由 `tools/bump-version.sh` bump |
-| 包语义面 | 包声明 `(edition 1)`、`zio.lock` schema 2 的 `:edition` | `edition 1` | 首版不再新增 edition；破坏稳定语义走新 edition（ADR-095 已采纳原则）。ADR-096 与 ADR-097 只批准**它们明确列举的语法方向**的一次性切换（§1.1） |
-| 破坏性变更 | 新增显式 Edition | 未发布 | 原则已采纳（ADR-095）：破坏稳定语义走显式 Edition，不借版本号；双 edition 共存与旧 edition 退役细则待定（P1） |
+| 发布版本 | [工作区清单](../../Cargo.toml) `[workspace.package] version` | `0.1.0-rc.2`（本次检出） | `v0.1.0` 是里程碑决定，只在专门的 release MR 由 `tools/bump-version.sh` bump |
+| 包语义面 | 包声明 `(edition 1)`、`zio.lock` schema 2 的 `:edition` | `edition 1` | 首版保持 edition 1。语法与模块边界见 [ADR-002](../design/adrs.org#adr-002)、[ADR-013](../design/adrs.org#adr-013)，历史切换记录见 §1.1 |
+| 破坏性变更 | 新增显式 Edition | 未发布 | 按 [ADR-026](../design/adrs.org#adr-026) 通过新 Edition 引入，附规范差值、双侧一致性用例与迁移说明 |
 
 版本号不承担语义兼容承诺：升 minor 不等于语义破坏，语义破坏也不靠版本号表达。详见 [roadmap.md §1](roadmap.md#1-版本轴与-edition-轴)。
 
 ### 1.1 ADR-096/097 的一次性语法切换
 
-[ADR-096](../design/adrs.org#adr-096) 与 [ADR-097](../design/adrs.org#adr-097) 已采纳：ADR-096 批准 S1–S7（`defun`/`fn` 主面、统一括号参数表、`call` 入口、`get` 主面、文件头式模块等），ADR-097 收编其中原待决的**多 arity 表面与分派**与**Set／对象读取记法**两条，定为多分支参数表与读法唯一化。两者只批准**它们明确列举的语法方向**；冻结对其余新特性仍然有效，本条不是对开发基线的整体解冻。**ADR-096/097/098 迁移验收于 2026-12-14 在当时的修订完成（历史记录：完整发布档 12 gate PASS／0 FAIL／0 SKIP，末项 `test-self-host-raw` 亦通过）；2026-12-15 当前工作树进度另见 §9.1。该迁移验收不等同于 M1 退出；当前尚未对外发布、未提交，发布版本与 edition 均不变。**
+[ADR-096 与 ADR-097（历史编号，现见 ADR-002）](../design/adrs.org#adr-002) 已采纳：ADR-096 批准 S1–S7（`defun`/`fn` 主面、统一括号参数表、`call` 入口、`get` 主面、文件头式模块等），ADR-097 收编其中原待决的**多 arity 表面与分派**与**Set／对象读取记法**两条，定为多分支参数表与读法唯一化。两者只批准**它们明确列举的语法方向**；冻结对其余新特性仍然有效，本条不是对开发基线的整体解冻。**ADR-096/097/098 迁移验收于 2026-12-14 在当时的修订完成（历史记录：完整发布档 12 gate PASS／0 FAIL／0 SKIP，末项 `test-self-host-raw` 亦通过）；2026-12-15 当前工作树进度另见 §9.1。该迁移验收不等同于 M1 退出；当前尚未对外发布、未提交，发布版本与 edition 均不变。**
 
-模块边界按 [ADR-098](../design/adrs.org#adr-098) 与 [R-MOD-14](../design/spec/10-modules.org) 验收，细化 S7，不新增 Edition 或冻结例外；语法切换已落盘，模块面（文件模块 18/18）已过并纳入本轮发布档。
+模块边界按 [ADR-098（历史编号，现见 ADR-013）](../design/adrs.org#adr-013) 与 [R-MOD-14](../design/spec/10-modules.org) 验收，细化 S7，不新增 Edition 或冻结例外；语法切换已落盘，模块面（文件模块 18/18）已过并纳入本轮发布档。
 
 切换状态记录（2026-12-14；以最新实跑为准）：
 
@@ -409,7 +409,105 @@ S1、S2 先列依赖，S6 可并行审查。S3、S4、S5 各按直接前置推�
 | **#94** | 窄口强契约、三态渐进边界（`:shallow`/`:deep`/`:optional`）、能力令牌与 Effect `:one-shot`（ADR-012 深化） | **M2（L2 检查）→ M3（JIT 守卫）** | 归入 [m2-m4-plan.md](m2-m4-plan.md) M2 ADR-012 Stage 2 与 M3 Stage 3；具体声明语法目前为**提议**，须先经 ADR 裁决再落代码，不破 v0.1.0 冻结 |
 | **#97** | Level 2 轻量自动验证层：JIT Translation Validation、`Model` 规约与可选 SMT 反例引擎 | **M3（轨道 A）→ M3+/实验（轨道 B）** | 轨道 A（JIT/编译器等价翻译验证）直接服务 M3“优化开关 `drift == 0`”门禁；轨道 B（`:verify` + 区间分析/可选外部 SMT）为 `toolchain/` 独立实验工具，严禁污染 `zio-core` |
 
+## 13. 效应恢复与多值返回（2026-12-22）
+
+基于 `aaf5493` 的本地工作树，依据 [ADR-005](../design/adrs.org#adr-005) 和 [R-CTRL-09](../design/spec/07-control.org#r-ctrl-09) 核验 VM 行为。修复前新增的前三项 `multiple_values_contract::handler_values` 用例均失败。`(multiple-value-list (handle (perform :ask) (:ask () (resume 1 2))))` 原来得到 `(1)`，修复后得到 `(1 2)`。VM 在恢复分支和操作子句完成时转交该次返回值，编译器在单值消费处清除附加值。
+
+- `just check` 四门通过，单测 313 通过，默认跳过编译器和标准库制品重建两项。
+- `tools/build.sh core --profile debug -o <临时目录>/zio` 新编 CLI，逐块核对手册 §3.2.1–3.2.2 的 3 个 stdout 和 2 个 stderr 示例。另测 19 个组合用例，覆盖逃逸、浅处理、条件分支、零值与映射字面量，全部符合预期。
+- `just test-org-syntax` 23 项通过，含 Org 语料示例合同。
+- 下列定向合同 202 通过，0 失败，含 5 项新增的处理器多值回归。未跑全量、发行或自举验证。当前环境没有可用的 paca 接口，本轮未同步。
+
+```sh
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --test contracts -- multiple_values_contract effect_contract resume_delivery_contract with_handler_dynscope_contract extent_contract condition_restart_contract let_loop_tail_contract map_literal compiler_contract handler_contract mv_seal
+```
+
+## 14. 模块扩展与泛型方法冲突（2026-12-22）
+
+本地工作树基于 `aaf5493`，对应 [ADR-011](../design/adrs.org#adr-011)、[ADR-013](../design/adrs.org#adr-013)、[R-ZOS-03](../design/spec/09-objects-zos.org) 与 [R-MOD-14](../design/spec/10-modules.org)。修复前，两项新增冲突用例均因重复登记成功而失败。现在 `defmethod` 在写入前检查同一表中的限定符和完整特化序列。模块体或导出校验失败会撤销本次加载登记的方法，已成功加载的依赖和外部副作用保留。
+
+- [模块合同](../../langs/core/tests/module_v1_contract.rs) 新增 4 项，覆盖登记时拒绝、依赖方法与旧函数引用、失败后重试、限定符和 Layer 隔离、导出校验失败后的缓存失效、畸形特化拒绝。`explain-dispatch` 逐项断言 `:module`。
+- 修正 Shape 和命名空间测试临时目录为实际写入的 `std/src` 布局。空成员负例按 [R-NOTA-09](../design/spec/01-notation.org) 核对读取期诊断及原始输入。以下定向合同 340 通过，0 失败，1451 项未选。
+
+```sh
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --test contracts -- module_ zos_ amop_ layer_ class_ image_ dispatch_ defmethod generic_function namespace_keyword_contract
+```
+
+- `just check` 四门通过，单测 313 通过，默认跳过两项制品重建。
+- `RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test module_surface_contract --test bundle_contract` 模块 18 项、打包 20 项全部通过。
+- `tools/build.sh core --profile debug -o <临时目录>/zos-zio` 后，用临时文件模块按正反两种顺序 `require`，均在首次调用前拒绝第二个重复方法。改为 `:in Preview` 后，层外、层内、退出层后依次返回 `[:first :second :first]`，层内方法来源依次为 `pkg/second`、`pkg/first` 和 `pkg/render`。
+- `zio build main.zio --target native` 显式映射依赖后，在仅含可执行文件的目录中运行。正常包返回 `[:a "pkg/a"]`，冲突包构建成功，启动加载时退出码为 1，诊断包含 `pkg/a` 与 `pkg/b`。检查发生在登记时，构建期不提前执行模块。
+- 未跑全量、自举或发行验证。当前环境没有可用的 paca 接口，本轮未同步。
+
+## 15. 有界 CLI 的模块根与运行预算（2026-12-22）
+
+本地工作树基于 `aaf5493`，对应 [ADR-009](../design/adrs.org#adr-009) 和 [R-PROF-02](../design/spec/14-profiles.org)。修复前，有界入口忽略 `--lib-dir`，`load` 可以执行工作目录中的文件，信封的 `steps` 固定为零。入口返回函数时，信封报告失败但进程退出码为 0。
+
+`--entry` 和 `--emit-framed` 现在只向模块加载器提供显式目录，入口和依赖共享步数、递归深度与截止时间。输出在捕获时限制为 64 KiB，结果无法编码时保留输出和步数并以非零状态退出。墙钟检查无法抢占正在执行的原生调用。
+
+- [CLI 模块合同](../../toolchain/cli/tests/module_surface_contract.rs) 新增 9 项。首批 5 项在修复前均失败。修复后下列 CLI 合同全部通过，模块 27 项、打包 20 项、脚本与测试运行器 6 项。符号链接越界用例仅在 Unix 上启用。
+- `just check` 四门通过，单测 313 通过、2 跳过。
+- `tools/build.sh core --profile debug -o <临时目录>/bounded-zio` 后，在临时目录实跑[手册 §7.3.2](../book/07-vm-artifacts-roadmap.org)。显式指定 `--lib-dir lib` 时返回 42，本次记录 131942 步。去掉该参数并保留指向同一目录的 `ZIO_PATH`，报 `module not found`，退出码 1。相邻自省示例输出 `[true true true]`。
+
+```sh
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test module_surface_contract --test bundle_contract --test test_runner_contract
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --test contracts -- module_ bounded_execution harness_contract observer_contract
+```
+
+核心合同与其他检查并跑时，144 通过、1 失败。`harness_contract::max_duration_retains_output_and_truncation_event` 在 100 毫秒限时内未捕获预期的 `keep`，单独复跑 3 次均通过。保留原限时和断言，在上述核心合同命令末尾追加 `--test-threads=4` 复跑，145 通过、0 失败、1646 项未选。
+
+本轮未跑全量、自举或发行验证。当前环境没有可用的 paca 接口，本轮未同步。
+
+## 16. 核心绑定节与参数表统一（2026-12-22）
+
+本地工作树基于 `aaf5493`。按 [ADR-002](../design/adrs.org#adr-002) 第 2、3 项和 [R-EVAL-05/06/08](../design/spec/04-evaluation.org) 统一 Rust 求值器、元求值器和编译入口。`let`、`let*`、`loop` 的非空绑定节都写成 `((x 1) (y 2))`。迁移旧 `loop` 时可保留多表达式主体，只有最后一项可处在尾位置。`defgeneric`、`defmethod` 和 `restart-case` 子句使用圆括号参数表，重启子句只接受固定数量的普通形参。解构槽中的向量及 `std/io` 的 `with-open`、`with-file` 宏语法保持原样。
+
+[绑定合同](../../langs/core/tests/bindings_semantics_contract.rs) 新增的 3 项在改动前均失败。迁移还发现 `&key` 默认值展开会生成旧式 `loop`，以及 `(defgeneric f (1))`、带 `&optional` 或 `&key` 的重启子句未被拒绝。修复后，三入口绑定合同 11 项通过。同步迁移编译器、Prelude、示例和测试，给 [R-EVAL-08](../../tests/conformance/04-evaluation/) 添加多表达式、绑定节形状、尾位和实参数量 4 个用例。
+
+```sh
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --test contracts -- bindings_semantics_contract condition_restart_contract vm_condition_contract control_transfer_contract core_special_forms_contract try_catch_category_contract lisp2_pure_contract image_contract let_loop_tail_contract module_v1_contract zos_contract lambda_list destructur --test-threads=6 call_surface_contract multi_arity_contract protocol_contract amop_contract docstring_contract
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test conformance_contract
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang --test bundle_contract --test io_stream_contract
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --lib rebuild_stdlib_artifacts -- --ignored --nocapture
+```
+
+- 核心定向合同 335 通过、1459 未选。一致性合同 4 通过，覆盖清单 110 例。`just check` 四门通过，单测 313 通过、2 跳过。`just test-org-syntax` 23 通过。
+- `tools/build.sh core --profile debug -o <临时目录>/syntax-checked` 后实跑 `examples/toolchain/semantics.zio` 和 `examples/toolchain/image-session.zio`，均成功。多表达式 `loop` 依次打印 0 和 1，返回 1。非法泛型参数、向量参数表、两种重启标记及 `let`、`loop` 向量绑定节共 6 个反例均退出 1。
+- 迁移后重建内嵌标准库，更新 `core.wire.json` 与 `core.zbw1.b64`。使用最终编译器再次执行 `rebuild_stdlib_artifacts`，`sha256sum -c` 确认 `core`、`hof` 的两种格式共 4 个文件与本轮首次重建结果一致。
+- 打包合同 20 通过。I/O 流合同首轮 21 通过、2 失败。两段 `with-open` 脚本均报 `symbol not found: eq`。改用 `=` 比较关键字并保留原断言，定向复跑 `with_open_allows_memory_reentry` 和 `with_open_closes_once`，两项通过。未重跑其余 21 项。
+- 新编 CLI 联测外层 `x = 10` 下的 `let`、`let*`，以及累加 0 至 2 的多表达式循环和接收 40、2 的重启子句。循环依次打印 0、1、2、3，最后输出 `[10 1 3 42]`。
+
+本轮未跑全量回归、完整自举或发行验证。当前环境没有可用的 paca 接口，本轮未同步。
+
+
+## 17. 卫生宏的定义模块与局部函数作用域（2026-12-23）
+
+本地工作树基于 `aaf5493`。按 [R-MACR-08](../design/spec/06-macros.org) 修复 `defsyntax` 展开。模板引入的名字遵循 `let`、`let*`、`loop`、`flet` 和 `labels` 的词法范围。模板中的值和函数分别解析，`quote` 中的名字保留为数据。编译器为同名局部函数和值分配独立的槽，嵌套闭包能同时捕获两者并写回原值。
+
+[定义点合同](../../langs/core/tests/macro_defsite_contract.rs) 首批 4 项在修改前均失败。继续补测发现调用方可以补回模块排除或未声明的裸名。现在只在展开选中的子句时检查，保留无模块头脚本对非自有名字的调用点查找。另在 [Lisp-2 合同](../../langs/core/tests/lisp2_pure_contract.rs) 覆盖无宏时的同名槽和闭包写回。扩大回归后修复了宏生成 `defun` 时参数进入函数作用域的问题，并把两条局部语法测试的原始块迁移到 `#!<tag>…<!tag>#`。
+
+```sh
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --test contracts -- macro_ syntax_object_hygiene_contract local_syntax_contract prelude_scope_contract module_v1_contract bindings_semantics_contract lisp2_ namespace_ shape_cl_contract flet labels closure capture resume handler_contract multiple_values_contract control_transfer_contract declaration_contract call_surface_contract multi_arity_contract --test-threads=6
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-core --lib rebuild_stdlib_artifacts -- --ignored --nocapture
+tools/build.sh core --profile debug -o "$tmp/hyg-zio"
+```
+
+- 核心定向合同 448 通过，1356 未选。测试中的 `meta` 入口委托 VM 执行，不作为独立求值引擎的验证。
+- 用新编 CLI 加载临时模块。调用方把 `+` 定义为返回 999 的函数，模块宏的 `(+ 40 2)` 仍返回 42。普通 `defmacro` 按调用方取到 7。模块宏引用未声明的 `unknown-value` 时，原先会借用调用方的 91，修复后在调用位置报告 `symbol not found: unknown-value` 并退出 1。
+- 同名值、函数和绑定到 `nil` 的名字返回 `[40 2 nil]`。闭包写回后返回 `[40 2]`。宏生成的 `&optional` 和 `&rest` 参数表返回 `[[1 5 nil] [1 2 (3)]]`。
+- 在补充未声明裸名检查前重建 `core` 与 `hof`，`sha256sum -c` 核对两种格式共 4 个文件均与本轮重建前一致。
+- `just check` 最终四门通过，单测 313 通过、2 跳过。
+
+本轮未跑全量回归、完整自举或发行验证。当前环境没有可用的 paca 接口，本轮未同步。
+
+## 18. 绑定语义交叉验证（2026-12-23）
+
+[绑定合同](../../langs/core/tests/bindings_semantics_contract.rs) 增加 5 个独立环境下的 AST 与字节码对照场景。定向执行 `bindings_semantics_contract` 共 12 项通过。用 `tools/project-status.sh` 刷新统计后，`just status-check` 通过。本轮环境无 paca 接口，未同步。
+
 ## 历史范围（已归档，保留证据）
+
+
+
 
 以下各节是**旧范围的实跑记录**，按当时的措辞与计数原样保留，不再回改，也不作为当前计划。里面的「下一步」「已知前置」等措辞属于当时；当前的退出条件、工作包状态与风险以本文件 §2、§3、§8 为准。原文在 git 历史（`5f84d33` 及之前）与项目 Notes 冷备份中。
 

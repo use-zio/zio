@@ -510,81 +510,15 @@ pub(crate) fn install_module(
         args.push(crate::macros::value_to_sexp(clause)?);
     }
     let declaration = crate::module::parse_module_declaration(&args)?;
-    let name = declaration.segments;
-    let header = declaration.header;
     let Value::Function(function) = body else {
         return Err(EvalError::type_error("function", body.value_type()));
     };
-    // ADR-098 决定 3: the module sees the prelude tier plus its own header
-    // requires — never the requiring scope's private bindings.
-    let module_env = Gc::new(Env::new(Some(crate::special::module_forms::prelude_env(
-        engine,
-    ))));
-    // The module is marked defining BEFORE its header requires run
-    // (R-MOD-13 循环): a header require of this name — direct, or
-    // through the A→B→A chain — hits the typed circular error instead
-    // of re-entering the loader and recursing to a stack overflow.
-    // A failed install ends the definition so a retry starts clean.
-    engine.begin_module_definition(&name)?;
-    let mut scope = crate::module::ModuleScope {
-        module: Some(name.join(".")),
-        ..Default::default()
-    };
-    let mut reexported: Vec<String> = Vec::new();
-    if let Err(error) = (|| -> Result<(), EvalError> {
-        for spec in &header.requires {
-            crate::special::module_forms::install_require_spec(
-                spec,
-                &mut scope,
-                &module_env,
-                engine,
-            )?;
-        }
-        scope.shadow.extend(header.shadow.iter().cloned());
-        crate::special::module_forms::install_prelude_mask(&header, &mut scope, engine)?;
-        for reexport in &header.reexports {
-            reexported.extend(crate::special::module_forms::install_reexport(
-                &module_env,
-                reexport,
-                engine,
-            )?);
-        }
-        module_env.set_module_scope(scope);
-        Ok(())
-    })() {
-        engine.end_module_definition(&name);
-        return Err(error);
-    }
-
-    let mut function = (*function).clone();
-    function.env = module_env.clone();
-    // The module stays marked as defining (since before the header
-    // requires): a require of this name during the body is a typed
-    // circular error (ADR-024 细则).
-    let result = call_value(Value::Function(Gc::new(function)), Vec::new(), engine);
-    engine.end_module_definition(&name);
-    let result = result?;
-
-    let mut exports = header.exports.clone();
-    for export in reexported {
-        if !exports.contains(&export) {
-            exports.push(export);
-        }
-    }
-    let module = crate::module::Module {
-        name,
-        env: module_env,
-        exports,
-        // The file module's source is the registration the compiling
-        // context made for the unit being executed — the same context,
-        // the same text, no re-read and no fresh registration. A frozen
-        // image then keeps the original source for doc queries.
-        source: crate::vm::types::active_compilation_source_id(engine.source_map()),
-        doc: std::cell::RefCell::new(doc),
-    };
-    module.validate_exports()?;
-    engine.register_module(module);
-    Ok(result)
+    let source = crate::vm::types::active_compilation_source_id(engine.source_map());
+    crate::special::module_forms::evaluate_module(engine, &declaration, doc, source, |env| {
+        let mut function = (*function).clone();
+        function.env = env.clone();
+        call_value(Value::Function(Gc::new(function)), Vec::new(), engine)
+    })
 }
 
 pub(crate) fn install_method(
@@ -593,7 +527,7 @@ pub(crate) fn install_method(
     env: &Gc<Env>,
     doc: Option<crate::doc::Doc>,
 ) -> Result<Value, EvalError> {
-    use crate::zos::gf::{Method, MethodQualifier, Specializer};
+    use crate::zos::gf::{Method, MethodQualifier};
     let forms = metadata_forms(metadata)?;
     let Some(Sexp::Symbol(name, _)) = forms.first() else {
         return Err(EvalError::type_error("symbol", "gf name"));
@@ -611,24 +545,14 @@ pub(crate) fn install_method(
             "defmethod :in follows the specializer list: (defmethod gf qualifier? (specs...) :in Layer body...)",
         ));
     }
-    let Some(Sexp::List(specs, _) | Sexp::Vector(specs, _)) = forms.get(index) else {
-        return Err(EvalError::type_error("list", "specializers"));
-    };
+    let table = forms
+        .get(index)
+        .ok_or_else(|| EvalError::invalid_form("missing method specializers"))?;
+    let specs = crate::special::parameter_table(table)?;
     let mut specializers = Vec::with_capacity(specs.len());
-    for spec in specs {
-        match spec {
-            Sexp::Symbol(_, _) => specializers.push(Specializer::T),
-            Sexp::List(pair, _) if pair.len() == 2 => {
-                if let (Sexp::Symbol(_, _), Sexp::Symbol(kind, _)) = (&pair[0], &pair[1]) {
-                    specializers.push(Specializer::Exact(kind.clone()));
-                }
-            }
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "invalid specializer: {other}"
-                )));
-            }
-        }
+    for spec in &specs {
+        let (_, specializer) = crate::special::zos_forms::method_parameter(spec)?;
+        specializers.push(specializer);
     }
 
     index += 1;
@@ -664,12 +588,7 @@ pub(crate) fn install_method(
         body,
         doc: std::cell::RefCell::new(doc),
     });
-    match layer {
-        // The layer's own table — the base table stays untouched, so a
-        // call outside the layer keeps the base behavior.
-        Some(layer_id) => gf.add_layer_method(layer_id, method),
-        None => gf.add_method(method),
-    }
+    crate::zos::gf::register_method(gf, layer, method)?;
     Ok(Value::Nil)
 }
 

@@ -626,3 +626,236 @@ fn repl_module_does_not_capture_repl_bindings() {
     );
     assert!(stdout.contains("alive"), "{stdout}");
 }
+
+// Bounded mode must keep a single NDJSON frame even when a dependency prints.
+fn bounded(tree: &Sandbox, args: &[&str], source: &str, success: bool) -> String {
+    let script = tree.write("candidate.zio", source);
+    let output = tree
+        .command()
+        .env("ZIO_PATH", &tree.root)
+        .args(["--step-limit", "300000"])
+        .args(args)
+        .arg(script)
+        .output()
+        .expect("run bounded candidate");
+    let stdout = stdout_of(&output);
+    assert_eq!(
+        output.status.success(),
+        success,
+        "{stdout} {}",
+        stderr_of(&output)
+    );
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    stdout
+}
+
+#[test]
+fn bounded_entry_loads_only_explicit_roots_in_order() {
+    let tree = Sandbox::fresh();
+    tree.write(
+        "app/util.zio",
+        "(module app/util (export [helper])) (def helper 0)",
+    );
+    tree.write("first/app/util.zio", UTIL);
+    tree.write(
+        "second/app/util.zio",
+        "(module app/util (export [helper])) (def helper 1)",
+    );
+    tree.write("second/app/server.zio", SERVER);
+    let source = "(require [app/server :as s]) (defun main () s/run)";
+    let text = bounded(
+        &tree,
+        &[
+            "--entry",
+            "main",
+            "--lib-dir",
+            "first",
+            "--lib-dir",
+            "second",
+        ],
+        source,
+        true,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert_eq!(frame["status"], "completed");
+    assert_eq!(frame["result"], "server-util-helper");
+    assert_eq!(frame["output"], "LOAD:util\n");
+    assert!(frame["steps"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn bounded_ignores_ambient_roots_and_rejects_invalid_grants_before_execution() {
+    let tree = Sandbox::fresh();
+    tree.write("app/util.zio", UTIL);
+    let text = bounded(&tree, &["--emit-framed"], "(require [app/util])", false);
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert!(
+        frame["error"]
+            .as_str()
+            .unwrap()
+            .contains("module not found")
+    );
+    assert_eq!(frame["output"], "");
+    for flag in [["--lib-dir", "missing"], ["--timeout-ms", "0"]] {
+        let text = bounded(
+            &tree,
+            &["--emit-framed", flag[0], flag[1]],
+            "(println :unexpected)",
+            false,
+        );
+        let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+        assert_eq!(frame["status"], "refused", "{text}");
+        assert_eq!(frame["steps"], 0);
+        assert_eq!(frame["output"], "");
+    }
+}
+
+#[test]
+fn bounded_module_root_does_not_grant_load() {
+    let tree = Sandbox::fresh();
+    tree.write("lib/extra.zio", "(println :unexpected)");
+    for source in ["(load \"lib/extra.zio\")", "(require [app/run])"] {
+        tree.write(
+            "lib/app/run.zio",
+            "(module app/run) (load \"lib/extra.zio\")",
+        );
+        let text = bounded(&tree, &["--emit-framed", "--lib-dir", "lib"], source, false);
+        let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+        assert!(
+            frame["error"].as_str().unwrap().contains("FileRead"),
+            "{text}"
+        );
+        assert_eq!(frame["output"], "");
+    }
+}
+
+#[test]
+fn bounded_nested_initialization_spends_the_candidate_budget() {
+    let tree = Sandbox::fresh();
+    tree.write("lib/app/run.zio", "(module app/run (require [app/work]))");
+    tree.write(
+        "lib/app/work.zio",
+        "(module app/work) (println :start)
+        (loop ((x 0)) (if (< x 200000) (recur (+ x 1)) x)) (println :end)",
+    );
+    let text = bounded(
+        &tree,
+        &["--emit-framed", "--lib-dir", "lib"],
+        "(require [app/run])",
+        false,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert_eq!(frame["status"], "failed");
+    assert!(
+        frame["error"].as_str().unwrap().contains("step ceiling"),
+        "{text}"
+    );
+    assert_eq!(frame["output"], ":start\n");
+    assert!(frame["steps"].as_u64().unwrap() >= 300000);
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_refuses_module_symlink_outside_explicit_root() {
+    let tree = Sandbox::fresh();
+    let target = tree.write("other/util.zio", UTIL);
+    fs::create_dir_all(tree.root.join("lib/app")).unwrap();
+    std::os::unix::fs::symlink(target, tree.root.join("lib/app/util.zio")).unwrap();
+    let text = bounded(
+        &tree,
+        &["--emit-framed", "--lib-dir", "lib"],
+        "(require [app/util])",
+        false,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert!(
+        frame["error"]
+            .as_str()
+            .unwrap()
+            .contains("outside the granted roots"),
+        "{text}"
+    );
+    assert_eq!(frame["output"], "");
+}
+
+#[test]
+fn bounded_module_depth_is_independent_of_fuel() {
+    let tree = Sandbox::fresh();
+    tree.write(
+        "lib/app/work.zio",
+        "(module app/work) (println :start)
+        (defun nested (x) (if (= x 0) 1 (+ 1 (nested (- x 1)))))
+        (println (nested 200))",
+    );
+    let text = bounded(
+        &tree,
+        &["--emit-framed", "--lib-dir", "lib", "--depth-limit", "60"],
+        "(require [app/work])",
+        false,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert!(
+        frame["error"].as_str().unwrap().contains("depth ceiling"),
+        "{text}"
+    );
+    assert_eq!(frame["output"], ":start\n");
+    assert!(frame["steps"].as_u64().unwrap() < 300000);
+}
+
+#[test]
+fn bounded_deadline_stops_work_without_exhausting_fuel() {
+    let tree = Sandbox::fresh();
+    let text = bounded(
+        &tree,
+        &["--emit-framed", "--timeout-ms", "1"],
+        "(loop ((x 0)) (if (< x 200000) (recur (+ x 1)) x))",
+        false,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert_eq!(frame["status"], "failed");
+    assert!(
+        frame["error"].as_str().unwrap().contains("timeout"),
+        "{text}"
+    );
+    assert!(frame["steps"].as_u64().unwrap() < 300000);
+}
+
+#[test]
+fn bounded_invalid_result_preserves_output_and_fails_process() {
+    let tree = Sandbox::fresh();
+    let text = bounded(
+        &tree,
+        &["--entry", "main"],
+        "(defun main () (println :entered) (fn (x) x))",
+        false,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert_eq!(frame["status"], "failed");
+    assert_eq!(frame["output"], ":entered\n");
+    assert_eq!(frame["error"], "result not representable as JSON");
+    assert!(frame["steps"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn bounded_file_write_is_denied_and_output_is_a_utf8_prefix() {
+    let tree = Sandbox::fresh();
+    let file = tree.write("lib/keep.txt", "original");
+    let source = format!(
+        "(loop ((i 0)) (if (< i 257) (do (print \"{}\") (recur (+ i 1))) nil))
+         (println \"界\") (println :later) (spit {:?} \"changed\")",
+        "x".repeat(255),
+        file.to_string_lossy()
+    );
+    let text = bounded(
+        &tree,
+        &["--emit-framed", "--lib-dir", "lib"],
+        &source,
+        false,
+    );
+    let frame = zio_core::builtins::json::parse_str(&text).unwrap();
+    assert_eq!(frame["status"], "refused");
+    assert!(frame["error"].as_str().unwrap().contains("FileWrite"));
+    assert_eq!(frame["output-truncated"], true);
+    assert_eq!(frame["output"].as_str().unwrap(), "x".repeat(65535));
+    assert_eq!(fs::read_to_string(file).unwrap(), "original");
+}

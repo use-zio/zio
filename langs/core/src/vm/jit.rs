@@ -4127,7 +4127,7 @@ mod tests {
             "(do
                (defun poly (x) (+ (* x 2.5) (- 1.0 (/ x 2.0))))
                (def a (poly 4.0))
-               (def s (loop [i 1 acc 0.0]
+               (def s (loop ((i 1) (acc 0.0))
                         (if (<= i 1000)
                           (recur (+ i 1) (+ acc (/ 1.0 i)))
                           acc)))

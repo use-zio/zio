@@ -511,24 +511,16 @@
 ;; caller subtrees (no stamp) — never renamed, even when their spelling
 ;; collides with a template binder. The binder analysis mints
 ;; generation-unique operational names for template binders and pairs
-;; references through scope, with the renames registry pairing
-;; out-of-scope references (the legacy hygiene-map leniency). Caller
+;; references only inside their lexical scope. Caller
 ;; subtrees keep their call-site spans; template-origin nodes drop
 ;; theirs on the way out, so runtime errors attribute to the call site
-;; exactly like defmacro expansions. Expansion-time failures carry the
-;; definition site: the rules head's span. `defmacro` never enters this
+;; exactly like defmacro expansions. Expansion errors can also carry
+;; the rules head's definition span. `defmacro` never enters this
 ;; path — its contract (shadowing semantics, gensym escape, call-site
 ;; spans) is frozen.
 
-;; Binder-introducing heads the binding analysis understands. Kept in
-;; step with hygiene.rs — the faces must resolve the same binder shapes.
-(def zi--hyg-binding-heads
-  '{"let" true "let*" true "loop" true "fn" true
-    "def" true "defun" true "defmacro" true
-    "defsyntax" true "multiple-value-bind" true})
-
-;; Per-expansion generation: :hyg 0 marks template literals/wildcards
-;; (never renamed); :hyg >= 1 marks generation-stamped template syntax;
+;; :hyg 0 protects literals, wildcards and resolved local names.
+;; :hyg >= 1 marks generation-stamped template syntax;
 ;; caller-substituted subtrees carry no :hyg at all (opaque).
 (def zi--hyg-generation 0)
 
@@ -585,215 +577,171 @@
           :hyg gen))
       (else (put node :hyg gen)))))
 
-;; Scope = vector of maps (layers). Lookup walks innermost-first.
-(defun zi--hyg-scope-lookup (scope text)
+;; Each lexical layer pairs a Lisp-2 slot with its binder table.
+(defun zi--hyg-scope-lookup (scope text slot)
   (loop ((i (- (count scope) 1)))
     (if (< i 0) nil
-      (let ((hit (get (get scope i) text nil)))
+      (let* ((layer (get scope i))
+             (hit (if (= slot (get layer 0)) (get (get layer 1) text nil) nil)))
         (if hit hit (recur (- i 1)))))))
 
-(defun zi--hyg-mint (text renames)
-  (let ((existing (get renames text nil)))
-    (if existing existing
-      (do
-        (set! zi--hygiene-counter (+ zi--hygiene-counter 1))
-        (str text "__hyg_" zi--hygiene-counter)))))
+(defun zi--hyg-local (node text)
+  (put (put node :value text) :hyg 0))
 
-;; A binder position: a generation-stamped symbol mints its operational
-;; name and joins the top scope layer; caller data (a substituted
-;; gensym, the wildcard) stays verbatim and only resolves inside.
-(defun zi--hyg-introduce (node renames scope)
-  (let ((hyg (get node :hyg nil)))
-    (if (and hyg (> hyg 0))
-      (let* ((text (get node :value))
-             (existing (zi--hyg-scope-lookup scope text)))
-        (if existing
-          [(put node :value existing) renames scope]
-          (let ((renamed (zi--hyg-mint text renames)))
-            [(put node :value renamed)
-             (put renames text renamed)
-             (put (get scope (- (count scope) 1)) text renamed)])))
-      ;; Caller data or the wildcard: resolve contents, rename nothing.
-      (let ((r (zi--hyg-resolve node renames scope)))
-        [(get r 0) (get r 1) scope]))))
+;; Return [binder layer]. Preserve duplicate spellings in the same table
+;; so ordinary binding validation can diagnose them.
+(defun zi--hyg-introduce (node layer)
+  (if (and (= (get node :kind) :symbol) (> (get node :hyg 0) 0))
+    (let* ((text (get node :value))
+           (old (get layer text nil))
+           (name (if old old
+                   (do (set! zi--hygiene-counter (+ zi--hygiene-counter 1))
+                       (str text "__hyg_" zi--hygiene-counter)))))
+      [(zi--hyg-local node name) (put layer text name)])
+    [node layer]))
 
-;; Resolve a vector of binder slots. pairs? = binder at even indices
-;; (let-style), else every slot is a binder (fn params, mv-bind names).
-;; The returned scope carries the pushed layer for the form body.
-(defun zi--hyg-resolve-binder-vector (vec-node renames scope pairs?)
-  (let* ((children (get vec-node :children))
-         (inner (vector-conj scope {}))
-         (step (loop ((i 0) (out []) (rens renames))
-               (if (>= i (count children)) [out rens]
-                 (let ((slot (get children i)))
-                   (if (and pairs? (= (mod i 2) 1))
-                     (let ((r (zi--hyg-resolve slot rens inner)))
-                       (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))
-                     (let ((r (zi--hyg-introduce slot rens inner)))
-                       (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))))
-    [(put vec-node :children (get step 0)) (get step 1) inner]))
-;; The paired binding section of a template let/loop: each pair's first
-;; slot is a binder (ADR-096 S5).
-(defun zi--hyg-paired? (node)
-  (and (= (get node :kind) :list)
-       (> (count (get node :children)) 0)
-       (= (get (get (get node :children) 0) :kind) :list)))
-(defun zi--hyg-resolve-pair-binders (pairs-node renames scope)
-  (let* ((children (get pairs-node :children))
-         (inner (vector-conj scope {}))
-         (step (loop ((i 0) (out []) (rens renames))
-                 (if (>= i (count children)) [out rens]
-                   (let* ((pair (get children i))
-                          (xs (get pair :children)))
-                     (if (and (= (get pair :kind) :list) (= (count xs) 2))
-                       (let* ((b (zi--hyg-introduce (get xs 0) rens inner))
-                              (v (zi--hyg-resolve (get xs 1) (get b 1) inner)))
-                         (recur (+ i 1)
-                           (vector-conj out (put pair :children [(get b 0) (get v 0)]))
-                           (get v 1)))
-                       (let ((r (zi--hyg-resolve pair rens inner)))
-                         (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))))
-    [(put pairs-node :children (get step 0)) (get step 1) inner]))
-;; ── parameter tables (ADR-096 S3 / ADR-097 A1) ─────────────────────
-;; A lambda-list marker (`&rest`, `&optional`, `&key`) is a MARKER: it
-;; never renames and never enters a scope. A `(name initform)` pair
-;; binds the name while the initform is code. The Rust hygiene layer
-;; reads the same rule (introduce_param_table) — without it a
-;; hygienic macro that generates a `defun` with a rest parameter
-;; lowers to a table the compiler refuses ("unknown lambda-list
-;; keyword &rest__hyg_1").
-(defun zi--hyg-param-slot (node renames scope)
-  (cond
-    ((zi--expand-marker? node) [node renames scope])
-    ((zi--expand-pair-slot? node)
-      (let* ((xs (get node :children))
-             (b (zi--hyg-introduce (get xs 0) renames scope))
-             (v (zi--hyg-resolve (get xs 1) (get b 1) (get b 2))))
-        [(put node :children [(get b 0) (get v 0)]) (get v 1) (get b 2)]))
-    (else (zi--hyg-introduce node renames scope))))
-(defun zi--hyg-resolve-param-table (table renames scope)
-  (if (or (= (get table :kind) :vector) (= (get table :kind) :list))
-    (let* ((children (get table :children))
-           (inner (vector-conj scope {}))
-           (step (loop ((i 0) (out []) (rens renames))
-                   (if (>= i (count children)) [out rens]
-                     (let ((r (zi--hyg-param-slot (get children i) rens inner)))
-                       (recur (+ i 1) (vector-conj out (get r 0)) (get r 1)))))))
-      [(put table :children (get step 0)) (get step 1) inner])
-    (let ((r (zi--hyg-resolve table renames scope)))
-      [(get r 0) (get r 1) scope])))
-;; One `(params body…)` branch: the table binds inside the branch only.
-(defun zi--hyg-resolve-branch (branch renames scope)
-  (if (= (get branch :kind) :list)
-    (let* ((parts (get branch :children)))
-      (if (> (count parts) 0)
-        (let* ((t (zi--hyg-resolve-param-table (get parts 0) renames scope))
-               (body (zi--hyg-resolve-items (zi--hyg-tail parts 1) (get t 1) (get t 2))))
-          [(put branch :children (reduce #'vector-conj [(get t 0)] (get body 0)))
-           (get body 1)])
-        (let ((r (zi--hyg-resolve branch renames scope)))
-          [(get r 0) (get r 1)])))
-    (let ((r (zi--hyg-resolve branch renames scope)))
-      [(get r 0) (get r 1)])))
-;; The multi-branch form: the params slot and every following sibling
-;; are branches.
-(defun zi--hyg-resolve-branches (items start renames scope)
-  (loop ((i start) (rens renames) (out []))
-    (if (= i (count items)) [out rens]
-      (let ((r (zi--hyg-resolve-branch (get items i) rens scope)))
-        (recur (+ i 1) (get r 1) (vector-conj out (get r 0)))))))
-;; A `fn`/`defun` form: either a single parameter table or the
-;; multi-branch form.
-(defun zi--hyg-resolve-function-form (node index leading renames scope)
-  (let* ((children (get node :children)))
-    (if (zi--expand-branch-list? (get children index))
-      (let ((b (zi--hyg-resolve-branches children index renames scope)))
-        [(put node :children (reduce #'vector-conj leading (get b 0))) (get b 1)])
-      (let* ((t (zi--hyg-resolve-param-table (get children index) renames scope))
-             (body (zi--hyg-resolve-items (zi--hyg-tail children (+ index 1))
-                        (get t 1) (get t 2))))
-        [(put node :children
-           (reduce #'vector-conj (vector-conj leading (get t 0)) (get body 0)))
-         (get body 1)]))))
-
-;; Resolve a sequence of sibling nodes; returns [nodes renames].
-(defun zi--hyg-resolve-items (items renames scope)
-  (loop ((i 0) (out []) (rens renames))
-    (if (>= i (count items)) [out rens]
-      (let ((r (zi--hyg-resolve (get items i) rens scope)))
-        (recur (+ i 1) (vector-conj out (get r 0)) (get r 1))))))
-
-;; Resolve one node: opaque caller subtrees pass untouched; stamped
-;; template syntax resolves. Binder-introducing heads open a scope layer
-;; around their binder positions. Mirrors resolve_form in hygiene.rs.
-(defun zi--hyg-resolve (node renames scope)
-  (if (nil? (get node :hyg nil))
-    ;; Caller subtree — opaque, verbatim.
-    [node renames]
-    (let* ((kind (get node :kind))
-           (children (get node :children)))
-      (cond
-        ((= kind :symbol)
-          (let ((hyg (get node :hyg)))
-            (if (> hyg 0)
-              (let* ((text (get node :value))
-                     (hit (zi--hyg-scope-lookup scope text)))
-                (if hit
-                  [(put node :value hit) renames]
-                  (let ((registered (get renames text nil)))
-                    (if registered
-                      [(put node :value registered) renames]
-                      [node renames]))))
-              [node renames])))
-        ((or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))
-          (let* ((head (if (and (> (count children) 0)
-                               (= (get (get children 0) :kind) :symbol)
-                               (> (get (get children 0) :hyg 0) 0))
-                        (get (get children 0) :value)
-                        nil))
-                 (op (if (get zi--hyg-binding-heads head nil) head nil)))
+;; Resolve a binding section or parameter table. In parallel forms the
+;; entire initializer sees the outer scope. Sequential defaults see only
+;; previously introduced names. A substituted table is opaque caller data.
+(defun zi--hyg-table (table scope mode)
+  (if (nil? (get table :hyg nil)) [table scope]
+    (let ((slots (get table :children)))
+      (loop ((i 0) (out []) (layer {}))
+        (if (>= i (count slots)) [(put table :children out) (vector-conj scope [:value layer])]
+          (let* ((slot (get slots i))
+                 (pair? (and (not (= mode :names)) (zi--expand-pair-slot? slot)))
+                 (xs (get slot :children)))
             (cond
-              ;; (let/let*/loop ((n1 v1) …) body…) — the paired section;
-              ;; each pair's first slot is the binder.
-              ((and op (or (= op "let") (= op "let*") (= op "loop")) (>= (count children) 2))
-                (if (zi--hyg-paired? (get children 1))
-                  (let* ((r1 (zi--hyg-resolve-pair-binders (get children 1) renames scope))
-                         (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
-                         (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
-                    [(put node :children new-children) (get body 1)])
-                  (let* ((r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope true))
-                         (body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2)))
-                         (new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))))
-                    [(put node :children new-children) (get body 1)])))
-              ;; (fn (p1 p2 …) body…) — params bind for the form; a
-              ;; multi-branch slot gives each branch its own table.
-              ((and op (= op "fn") (>= (count children) 2))
-                (zi--hyg-resolve-function-form node 1 [(get children 0)] renames scope))
-              ;; (defun name (params…) body…) — name and params bind for
-              ;; the form.
-              ((and op (= op "defun") (>= (count children) 3))
-                (let* ((r0 (zi--hyg-introduce (get children 1) renames (vector-conj scope {})))
-                       (r1 (zi--hyg-resolve-function-form node 2
-                              [(get children 0) (get r0 0)] (get r0 1) (get r0 2))))
-                  [(get r1 0) (get r1 1)]))
-              ;; (def/defmacro/defsyntax name value...) — the defined
-              ;; name is NOT visible to its own value expression.
-              ((and op (or (= op "def") (= op "defmacro") (= op "defsyntax")) (>= (count children) 2))
-                (let* ((scratch (vector-conj scope {}))
-                       (r0 (zi--hyg-introduce (get children 1) renames scratch))
-                       (rest (zi--hyg-resolve-items (zi--hyg-tail children 2) renames scope))
-                       (new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))))
-                  [(put node :children new-children) (get rest 1)]))
-              ;; (multiple-value-bind (n1 n2 ...) value body...)
-              ((and (= op "multiple-value-bind") (>= (count children) 2))
-                (let* ((r0 (zi--hyg-resolve-binder-vector (get children 1) renames scope false))
-                       (rest (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r0 1) (get r0 2)))
-                       (new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))))
-                  [(put node :children new-children) (get rest 1)]))
+              ((or (nil? (get slot :hyg nil))
+                   (and (= mode :params) (zi--expand-marker? slot)))
+                (recur (+ i 1) (vector-conj out slot) layer))
+              (pair?
+                (let* ((outer (if (= mode :parallel) scope (vector-conj scope [:value layer])))
+                       (init (zi--hyg-resolve (get xs 1) outer))
+                       (binder (zi--hyg-introduce (get xs 0) layer))
+                       (pair (put slot :children [(get binder 0) init])))
+                  (recur (+ i 1) (vector-conj out pair) (get binder 1))))
               (else
-                (let ((r (zi--hyg-resolve-items children renames scope)))
-                  [(put node :children (get r 0)) (get r 1)])))))
-        (else [node renames])))))
+                (let ((binder (zi--hyg-introduce slot layer)))
+                  (recur (+ i 1) (vector-conj out (get binder 0)) (get binder 1)))))))))))
+
+(defun zi--hyg-resolve-items (items scope)
+  (loop ((i 0) (out []))
+    (if (>= i (count items)) out
+      (recur (+ i 1) (vector-conj out (zi--hyg-resolve (get items i) scope))))))
+
+(defun zi--hyg-body (children index leading scope mode)
+  (let* ((table (zi--hyg-table (get children index) scope mode))
+         (body (zi--hyg-resolve-items (zi--hyg-tail children (+ index 1)) (get table 1))))
+    (reduce #'vector-conj (vector-conj leading (get table 0)) body)))
+
+;; Each branch owns a separate parameter scope.
+(defun zi--hyg-function (children index leading scope)
+  (if (zi--expand-branch-list? (get children index))
+    (loop ((i index) (out leading))
+      (if (>= i (count children)) out
+        (let* ((branch (get children i)) (parts (get branch :children)))
+          (recur (+ i 1)
+            (vector-conj out
+              (if (and (get branch :hyg nil) (= (get branch :kind) :list) (> (count parts) 0))
+                (put branch :children (zi--hyg-body parts 0 [] scope :params)) branch))))))
+    (zi--hyg-body children index leading scope :params)))
+
+(defun zi--hyg-reference (node scope slot)
+  (let ((hit (zi--hyg-scope-lookup scope (get node :value) slot)))
+    (if hit (zi--hyg-local node hit) node)))
+
+;; Collect the whole function table before walking any bodies. Only labels
+;; closes over that table. Unstamped caller specs pass through untouched.
+(defun zi--hyg-local-functions (children scope recursive?)
+  (let* ((table (get children 1)) (specs (get table :children)))
+    (loop ((i 0) (out []) (layer {}))
+      (if (< i (count specs))
+        (let* ((spec (get specs i)) (xs (get spec :children)))
+          (if (and (get spec :hyg nil) (= (get spec :kind) :list) (>= (count xs) 2))
+            (let* ((binder (zi--hyg-introduce (get xs 0) layer))
+                   (parts (reduce #'vector-conj [(get binder 0)] (zi--hyg-tail xs 1))))
+              (recur (+ i 1) (vector-conj out (put spec :children parts)) (get binder 1)))
+            (recur (+ i 1) (vector-conj out spec) layer)))
+        (let* ((inner (vector-conj scope [:function layer]))
+               (captured (if recursive? inner scope))
+               (resolved
+                 (loop ((j 0) (acc []))
+                   (if (>= j (count out)) acc
+                     (let* ((spec (get out j)) (xs (get spec :children)))
+                       (recur (+ j 1) (vector-conj acc
+                         (if (and (get spec :hyg nil) (= (get spec :kind) :list) (>= (count xs) 2))
+                           (put spec :children (zi--hyg-function xs 1 [(get xs 0)] captured))
+                           spec))))))))
+          (reduce #'vector-conj [(get children 0) (put table :children resolved)]
+            (zi--hyg-resolve-items (zi--hyg-tail children 2) inner)))))))
+
+(defun zi--hyg-form (children scope)
+  (let* ((n (count children))
+         (head (get children 0 nil))
+         (op (if (and head (= (get head :kind) :symbol) (> (get head :hyg 0) 0))
+               (get head :value) nil)))
+    (cond
+      ((and (or (= op "let") (= op "let*") (= op "loop")) (>= n 2))
+        (zi--hyg-body children 1 [head] scope (if (= op "let*") :sequential :parallel)))
+      ((and (or (= op "labels") (= op "flet")) (>= n 2)
+            (get (get children 1) :hyg nil) (= (get (get children 1) :kind) :list))
+        (zi--hyg-local-functions children scope (= op "labels")))
+      ((and (= op "fn") (>= n 2))
+        (zi--hyg-function children 1 [head] scope))
+      ((and (= op "defun") (>= n 3))
+        (let ((b (zi--hyg-introduce (get children 1) {})))
+          (zi--hyg-function children 2 [head (get b 0)] (vector-conj scope [:function (get b 1)]))))
+      ((and (or (= op "def") (= op "defmacro") (= op "defsyntax")) (>= n 2))
+        (let ((b (zi--hyg-introduce (get children 1) {})))
+          (reduce #'vector-conj [head (get b 0)]
+            (zi--hyg-resolve-items (zi--hyg-tail children 2) scope))))
+      ((and (= op "multiple-value-bind") (>= n 3))
+        (let* ((names (zi--hyg-table (get children 1) scope :names))
+               (value (zi--hyg-resolve (get children 2) scope)))
+          (reduce #'vector-conj [head (get names 0) value]
+            (zi--hyg-resolve-items (zi--hyg-tail children 3) (get names 1)))))
+      (else
+        (loop ((i 0) (out []))
+          (if (>= i n) out
+            (let ((node (get children i)))
+              (recur (+ i 1) (vector-conj out
+                (if (and (or (= i 0) (and (= op "function") (= i 1)))
+                         (= (get node :kind) :symbol) (> (get node :hyg 0) 0))
+                  (zi--hyg-reference node scope :function)
+                  (zi--hyg-resolve node scope)))))))))))
+
+(defun zi--hyg-resolve (node scope)
+  (zi--hyg-resolve-at node scope nil))
+
+(defun zi--hyg-split (node depth)
+  (if (= (get node :kind) :list)
+    (let ((head (get (get node :children) 0 nil)))
+      (if (and head (= (get head :kind) :symbol))
+        (zi--hyg-defsite-split (get head :value) depth) nil)) nil))
+
+(defun zi--hyg-resolve-at (node scope depth)
+  (if (nil? (get node :hyg nil)) node
+    (let ((kind (get node :kind)))
+      (cond
+        ((and (nil? depth) (= kind :symbol) (> (get node :hyg) 0))
+          (zi--hyg-reference node scope :value))
+        ((or (= kind :list) (= kind :vector) (= kind :map) (= kind :set))
+          (let ((children (get node :children)) (split (zi--hyg-split node depth)))
+            (cond
+              ((= split :opaque) node)
+              ((and (nil? split) (nil? depth) (= kind :list))
+                (put node :children (zi--hyg-form children scope)))
+              (else
+                (let ((inner (if split (get split 1) depth)))
+                  (put node :children
+                    (loop ((i (if split 1 0)) (out (if split [(get children 0)] [])))
+                      (if (>= i (count children)) out
+                        (recur (+ i 1) (vector-conj out
+                          (zi--hyg-resolve-at (get children i) scope inner)))))))))))
+        (else node)))))
+
+
 
 ;; Strip the transient stamps, drop template-origin spans, and stamp the
 ;; macro-call origin on template-generated nodes ONLY. Unstamped caller
@@ -914,78 +862,14 @@
                       (let ((bindings (zi--expand-match (get pair 0) adjusted literals [] true false)))
                         (if (nil? bindings) (recur (+ i 1))
                           (let* ((built (zi--hyg-build (get pair 1) bindings literals gen))
-                                 (resolved (zi--hyg-resolve built {} [])))
+                                 (resolved (zi--hyg-resolve built [])))
                             (zi--hyg-strip
-                              (zi--hyg-defsite (get resolved 0) defsite-env (get resolved 1) literals)
+                              (zi--hyg-defsite-at resolved defsite-env nil)
                               origin)))))))))))))))
 
-;; ── definition-site resolution (ADR-087 定义处卫生) ──────────────────
-;; A template identifier the binding analysis left free names a binding
-;; of the macro's definition env: when the definition env owns that
-;; name (function slot, then value slot), the reference lowers to the
-;; defsite operational name and the binding is mirrored into the
-;; definition env under it — the same value, one ABI, no global spill,
-;; no public-symbol path. Free identifiers the definition env does not
-;; own keep the frozen legacy reading: bare name, resolved at the call
-;; site. Caller subtrees are unstamped and never enter here; quoted
-;; template data is not references and stays verbatim. Mirrors
-;; resolve_defsite in hygiene.rs.
-
-;; Function-slot ownership probe: STRICTLY the definition env's own fn
-;; slot (`interpreter/env :fn-owned`, no root fallback) — the same
-;; reading hygiene.rs defsite_slots (get_fn_owned) applies. A
-;; root-fallback probe here made every core binding (count/nth/+ …)
-;; look owned, renaming them to name__ds<root-id> mirrors nothing ever
-;; installed. The mirrored value is the same Gc value the definition
-;; env answers with — one ABI, never a copy.
-(defun zi--hyg-defsite-fn-owned (env text)
-  (let ((here (zio--env :fn-owned env text)))
-    (if (get here 0) (get here 1) nil)))
-
-;; Probe + lane install. Returns the lane key when the definition env
-;; owns the name, nil otherwise. The lane key is `name,ds-<identity>`
-;; where identity is the env's DURABLE identity (the module display
-;; path, `interpreter/env :identity` — the same string the Rust hygiene
-;; layer's defsite_key derives from `Env::defsite_identity`), so the
-;; require install and every face's expansion agree on ONE lane entry
-;; per private binding — never two alias sets, and never a public slot.
-;; The binding lands in the env's PRIVATE lane table (plain symbol
-;; resolution never consults it), never in data/fns.
-(defun zi--hyg-defsite-bind (env text)
-  (let ((key (str text ",ds-" (zio--env :identity env))))
-    (cond
-      ((zi--hyg-defsite-fn-owned env text)
-        (do
-          (zio--env :defsite-set env key
-            (get (interpreter/env :lookup-fn env text) 1) nil)
-          key))
-      ((get (zio--env :owned env text) 0)
-        (do
-          (zio--env :defsite-set env key nil
-            (get (zio--env :owned env text) 1))
-          key))
-      (else nil))))
-
-;; Whether text is an operational spelling this expansion's binding
-;; analysis already produced (scope-paired references carry it).
-(defun zi--hyg-defsite-renamed? (renames text)
-  (loop ((ks (keys renames)) (i 0))
-    (if (>= i (count ks)) false
-      (if (= (get renames (get ks i)) text) true (recur ks (+ i 1))))))
-
-;; Lower the resolved tree's definition-site references. `depth` mirrors
-;; QuasiDepth in hygiene.rs: nil = code position, a number = data position
-;; inside a quasiquote at that depth — the same reading `quasi` in
-;; special/data.rs gives the caller's evaluation of the expansion. A
-;; depth-1 unquote/unquote-splicing form is CODE (its inner form is
-;; evaluated/spliced, so its template identifiers are references); a
-;; deeper one is inactive data rebuilt literally (inner depth-1, so a
-;; further unquote under an inactive one re-activates); a nested
-;; quasiquote bumps depth; quote is opaque at every depth. Caller
-;; subtrees are unstamped and never enter here.
-(defun zi--hyg-defsite (node env renames literals)
-  (zi--hyg-defsite-at node env renames literals nil))
-
+;; Definition-site resolution. The private environment operation shares
+;; the Rust expander's slot lookup, prelude mask and registration. Opaque
+;; caller data and stamp-0 identifiers (locals, literals) never enter it.
 ;; How a form splits under the depth walker: :opaque for `quote` (head
 ;; and contents stay data at every depth); [1 inner-depth] when the head
 ;; is a structural quasiquote/unquote/unquote-splicing marker (the head
@@ -1003,33 +887,21 @@
        (else [1 (- depth 1)])))
     (else nil)))
 
-(defun zi--hyg-defsite-at (node env renames literals depth)
+(defun zi--hyg-defsite-at (node env depth)
   (if (or (nil? env) (nil? (get node :hyg nil))) node
     (let ((kind (get node :kind)))
       (cond
         ((= kind :symbol)
           (let ((hyg (get node :hyg 0)))
             (if (and (nil? depth) (> hyg 0))
-              (let ((text (get node :value)))
-                (if (and (not (= text "_"))
-                         (not (zi--expand-member? literals text))
-                         (not (zi--hyg-defsite-renamed? renames text)))
-                  (let ((key (zi--hyg-defsite-bind env text)))
-                    (if key
-                      ;; The scoped route: the node becomes a dsref — a
-                      ;; distinct kind the evaluator/compiler resolve
-                      ;; through the lane, never a plain symbol read.
-                      (put (put node :value key) :kind :dsref)
-                      node))
-                  node))
+              (let ((key (zio--env :defsite-bind env (get node :value))))
+                (if key (put (put node :value key) :kind :dsref) node))
               node)))
         ((not (or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))) node)
         ((<= (count (get node :children)) 0) node)
         (else
           (let* ((children (get node :children))
-                 (first (get children 0))
-                 (head (if (= (get first :kind) :symbol) (get first :value) nil))
-                 (split (if head (zi--hyg-defsite-split head depth) nil))
+                 (split (zi--hyg-split node depth))
                  (opaque (= split :opaque))
                  (skip (if opaque nil (get split 0 nil)))
                  (inner (if opaque nil (get split 1 nil))))
@@ -1044,7 +916,7 @@
                           ((and skip (= i 0)) (vector-conj out (get children i)))
                           (else
                             (vector-conj out (zi--hyg-defsite-at
-                                               (get children i) env renames literals
+                                               (get children i) env
                                                (if skip inner depth)))))))))))))))))
 
 ;; Expand exactly one macro call using its definition environment. Procedural

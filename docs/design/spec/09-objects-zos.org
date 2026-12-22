@@ -54,9 +54,10 @@
 *** R-ZOS-03 defgeneric / defmethod
 
 - 级别：必须
-- 正文：=(defgeneric name (params…))= 在*函数槽*定义泛型函数（[[../adrs.org::#adr-002][ADR-002]]）；=(defmethod name [qualifier] [:in Layer] ((p Class) …) body…)= 定义方法，方法体支持多表达式隐式 =do=，specializer 按位置与形参对应——合法特化项仅允许裸符号（=T= 特化）或二元列表 =(param-symbol ClassName-symbol)=，*畸形特化项（如 =((x :Integer))=）必须在定义期报类型化错误，不得静默丢弃*。qualifier 支持 =:before=／=:after=／=:around= 与 primary：标准组合顺序 =around → before → primary → after=，=(call-next-method)= 在方法体内调用链上下一方法。
+- 正文：=(defgeneric name (params…))= 在*函数槽*定义泛型函数（[[../adrs.org::#adr-002][ADR-002]]）；=(defmethod name [qualifier] ((p Class) …) [:in Layer] body…)= 定义方法，方法体支持多表达式隐式 =do=，specializer 按位置与形参对应——合法特化项仅允许裸符号（=T= 特化）或二元列表 =(param-symbol ClassName-symbol)=，*畸形特化项（如 =((x :Integer))=）必须在定义期报类型化错误，不得静默丢弃*。qualifier 支持 =:before=／=:after=／=:around= 与 primary：标准组合顺序 =around → before → primary → after=，=(call-next-method)= 在方法体内调用链上下一方法。
   *多分派参数优先规则*（[[../adrs.org::#adr-011][ADR-011]]）：多参数方法按 CLOS 默认从左到右参数优先规则判序——在首个特化具体性不同的参数位上，按实参类 C3 CPL 位置更靠前者优先；仅当所有参数位特化完全相同且同限定符无法区分时，报类型化冲突错误（不按注册先后蒙混）。
   *扩展点权限*（**可见即可扩展**）：=defmethod= 按名字在*函数槽*解析目标泛型函数，解析到即可追加方法；追加不改写既有方法体；新增后派发缓存原子失效，在途调用保持进入时快照。*方法集全局共享*；目标解析失败按 =GenericFunctionNotFound= / =NotAGenericFunction= 类型化拒绝；内建/宿主泛型函数扩展点默认关闭。
+  *登记冲突*：同一泛型的基础表和各个 Layer 表分别校验。限定符相同且逐位特化序列完全一致（包含参数个数，裸形参按通配特化处理）时，第二个 =defmethod= 在写入前报 =invalid-form=，指出泛型、限定符、特化、方法表和双方可得的定义模块。形参改名不改变特化。不同限定符、不同表或不同特化序列可共存。对登记时无法判定的歧义，分派仍须拒绝。
   *动态 Layer*：=deflayer= / =with-layers= / =without-layers= 的 Layer 注册表归运行时会话独占（[[../adrs.org::#adr-009][ADR-009]]），绝不使用进程级全局静态表。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/special/zos_forms.rs；langs/core/src/zos/{gf,apply,layer}.rs；langs/core/src/error.rs
@@ -187,7 +188,7 @@
   快路径、PIC 与 R-ZOS-11 去虚化站点，在途调用保持进入时快照。
   *双轨局部装配（=Assembly=）*：编译期词法装配 =(with-syntax ...)= 负责局部
   =Shape=、局部宏与 ADR-006 =#tag<...>#= 展开器（零运行期开销，不引入全局可
-  变 =*readtable*=）；运行期动态 =Layer=（=deflayer= / =defmethod ... :in L=
+  变 =*readtable*=）；运行期动态 =Layer=（=deflayer= / =defmethod gf (specs...) :in L body...=
   / =with-layers= / =without-layers=）以增量帧挂接在 ADR-007 =Fluid= 动态链上
   （定界切片仅携带 Prompt 内层增量并叠放于恢复点目标外链，=without-layers :all=
   为外层屏蔽屏障帧；活跃层集合全局 intern 为 =u32= ID，空层 =0= 走原快路径，
@@ -195,7 +196,7 @@
   缓存），仅覆写行为不篡改实例物理布局；
   =(defassembly ...)= / =(with-assembly ...)= 统一打包语法、=Layer=、ADR-007
   =handler= 与 tag 展开器；提供 =(active-layers)= 与只读 =(explain-dispatch
-  gf args...)=。
+  gf args...)=。每条方法说明的 =:source= 表示基础表或 Layer，=:specializers= 给出逐位特化。定义来自具名模块时，=:module= 给出定义模块的 =/= 路径。查询不执行方法体。
   *精简槽语法与求值合同*：支持裸符号槽 =x=、=:init=（实例槽仅缺 =:arg= 时严格
   惰性求值，显式传入 =:arg= 则跳过 =:init=；=:scope :class= 类共享槽在类完成时仅
   求值一次，失败原子回滚）、=:arg=（默认自动推断为 =:<槽名>=，=:arg nil= 显式

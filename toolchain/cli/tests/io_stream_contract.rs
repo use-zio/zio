@@ -129,14 +129,14 @@ fn memory_stream_bytes_eof_write_read_close() {
 (println (= 0 (buffer-length (read-chunk s 10))))
 (println (seek s 0 :start))
 (println (buffer->string (read-chunk s 5)))
-(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :arg-error)))) (seek s -1 :start)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :arg-error)))) (seek s -1 :start)) (rc (v) v)))
 (println (seek s -6 :end))
 (println (buffer->string (read-chunk s 6)))
 (println (is-a s IOStream))
 (close s)
-(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (write-all s (bytes "x"))) (rc [v] v)))
-(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (read-chunk s 1)) (rc [v] v)))
-(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (seek s 0 :start)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (write-all s (bytes "x"))) (rc (v) v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (read-chunk s 1)) (rc (v) v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (seek s 0 :start)) (rc (v) v)))
 (println (close s))
 "#,
     );
@@ -222,7 +222,7 @@ fn buffered_stream_hits_buffer_without_inner_io() {
 (close bs)
 (println (slot-value cs :writes))
 (println (buffer->string (read-chunk ms 100)))
-(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (write-all bs (bytes "z"))) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (write-all bs (bytes "z"))) (rc (v) v)))
 (println (close bs))
 "#,
     );
@@ -309,7 +309,7 @@ fn utf8_stream_rejects_invalid_sequences_with_encoding_error() {
 (def bad (make-instance 'MemoryStream))
 (write-all bad {payload})
 (def us (make-instance 'UTF8Stream :inner bad))
-        (println (restart-case (with-handlers ((EncodingError (fn (c) (invoke-restart 'rc (if (condition? c) :encoding-error :untyped))))) (read-line us)) (rc [v] v)))
+        (println (restart-case (with-handlers ((EncodingError (fn (c) (invoke-restart 'rc (if (condition? c) :encoding-error :untyped))))) (read-line us)) (rc (v) v)))
 "#
         );
         let (ok, out, err) = cli.run(&script);
@@ -330,7 +330,7 @@ fn utf8_stream_write_encodes_and_round_trips() {
 (def back (make-instance 'UTF8Stream :inner ms))
 (seek ms 0 :start)
 (println (read-line back))
-(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :arg-error)))) (write-all uw 42)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :arg-error)))) (write-all uw 42)) (rc (v) v)))
 "#,
     );
     assert!(ok, "utf8 write script failed: {out}{err}");
@@ -356,7 +356,7 @@ fn copy_stream_composes_across_stream_kinds() {
 (flush b2)
 (println (= (buffer->string (read-chunk dst2 64)) "alpha\nbeta\n"))
 (close b2)
-(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (read-chunk dst2 1)) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed)))) (read-chunk dst2 1)) (rc (v) v)))
 "#,
     );
     assert!(ok, "copy-stream script failed: {out}{err}");
@@ -423,7 +423,7 @@ fn with_open_closes_once_on_normal_exit_error_and_outer_abort() {
 (def s2 (make-instance 'CountingStream))
 (println (restart-case (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :caught))))
                           (with-open [r s2] (do (close r) (error 'StreamClosed "boom"))))
-           (rc [v] v)))
+           (rc (v) v)))
 (println (slot-value s2 :closes))
 ;; 外层 call-cc 中止：extent 清理仍关闭一次。续体的捕获与调用必须在
 ;; 同一个顶层形式内（ADR-023 L6：run_source 每个顶层形式一个 run，
@@ -433,7 +433,7 @@ fn with_open_closes_once_on_normal_exit_error_and_outer_abort() {
 (def aborted nil)
 (do
   (set! aborted (call-cc (fn (c) (do (set! escape c) :no-escape))))
-  (if (eq aborted :no-escape)
+  (if (= aborted :no-escape)
     (with-open [r s3] (call escape :escaped))
     (println aborted)))
 (println (slot-value s3 :closes))
@@ -483,7 +483,7 @@ fn with_open_allows_memory_reentry_but_closed_stream_refuses_use() {
     (with-open [r (make-instance 'CountingStream) (:options :reentry :allow)]
       (do (set! saved r)
           (call-cc (fn (c) (do (set! esc c) :first))))))
-  (if (eq first-pass :first)
+  (if (= first-pass :first)
     (do (println first-pass) (call esc :second))
     (do (println first-pass)
         ;; 重入放行且 :after 至多执行一次：内存资源关闭计数仍为 1
@@ -492,7 +492,7 @@ fn with_open_allows_memory_reentry_but_closed_stream_refuses_use() {
         (println (restart-case
                     (with-handlers ((StreamClosed (fn (c) (invoke-restart 'rc :stream-closed))))
                       (read-chunk saved 1))
-                    (rc [v] v))))))
+                    (rc (v) v))))))
 "#,
         prelude = counting_stream_prelude()
     ));
@@ -523,7 +523,7 @@ fn with_open_refuses_allow_on_exclusive_resource() {
 (println (restart-case
             (with-handlers ((InvalidResourceOption (fn (c) (invoke-restart 'rc :exclusive-refused))))
               (with-open [r s (:options :reentry :allow)] :opened))
-            (rc [v] v)))
+            (rc (v) v)))
 (println (slot-value s :closes))
 (println (slot-value s :closed))
 (println (exclusive-resource? s))
@@ -535,7 +535,7 @@ fn with_open_refuses_allow_on_exclusive_resource() {
 (println (restart-case
             (with-handlers ((InvalidResourceOption (fn (c) (invoke-restart 'rc :wrapped-refused))))
               (with-open [r wrapped (:options :reentry :allow)] :opened))
-            (rc [v] v)))
+            (rc (v) v)))
 (println (slot-value (slot-value wrapped :inner) :closes))
 ;; 继承包装（判别用例）：不重声明 :inner 的 BufferedStream 子类按类
 ;; 身份仍识别为装饰流，独占性沿继承的 :inner 槽透传——若只查直接槽
@@ -547,7 +547,7 @@ fn with_open_refuses_allow_on_exclusive_resource() {
 (println (restart-case
             (with-handlers ((InvalidResourceOption (fn (c) (invoke-restart 'rc :inherited-refused))))
               (with-open [r fancy (:options :reentry :allow)] :opened))
-            (rc [v] v)))
+            (rc (v) v)))
 (println (slot-value (slot-value fancy :inner) :closes))
 "#,
     );
@@ -616,7 +616,7 @@ fn limit_stream_views_end_at_limit_and_inner_stays_usable() {
 (println (buffer-length (read-chunk z 4)))
 ;; 只读
 (def w (make-instance 'LimitStream :inner (make-instance 'MemoryStream) :limit 4))
-(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :read-only)))) (write-all w (bytes "x"))) (rc [v] v)))
+(println (restart-case (with-handlers ((StreamArgument (fn (c) (invoke-restart 'rc :read-only)))) (write-all w (bytes "x"))) (rc (v) v)))
 ;; 组合：UTF8Stream 只见限额前缀
 (def ms2 (make-instance 'MemoryStream))
 (write-all ms2 (bytes "abcdef\nrest\n"))

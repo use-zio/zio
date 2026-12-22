@@ -430,7 +430,7 @@ fn a_compile_error_inside_the_block_does_not_leak_the_local_lane() {
     let error = run(
         &context,
         "broken",
-        "(with-syntax [(:macro (defmacro m () (list 'quote 2)))] #unknown< x >#)",
+        "(with-syntax [(:macro (defmacro m () (list 'quote 2)))] #!<unknown> x <!unknown>#)",
     )
     .expect_err("the unassembled raw block must fail compilation");
     assert!(
@@ -505,8 +505,8 @@ fn the_assembly_tags_clause_carries_tags_only() {
 fn the_tags_named_macro_and_alias_are_still_tags() {
     let source = r#"
 (defun h (tag params body spans) (list 'quote :ok))
-(list (with-syntax [(:macro h)] #macro< x >#)
-      (with-syntax [(:alias h)] #alias< y >#))
+(list (with-syntax [(:macro h)] #!<macro> x <!macro>#)
+      (with-syntax [(:alias h)] #!<alias> y <!alias>#))
 "#;
     let value = run_ok(source);
     assert_eq!(

@@ -1310,14 +1310,7 @@ pub(super) fn run_loop_inner(
                             .rposition(|pending| pending.decline_token == Some(token))
                     });
                 match decline {
-                    Some(index) => {
-                        let pending = state.pending_resumes.remove(index);
-                        effect_pending_pop();
-                        let Some(continuation) = pending.continuation else {
-                            return Err(s1_handle_exit_refusal());
-                        };
-                        Err(EvalError::continuation_transfer(continuation, value))
-                    }
+                    Some(index) => Err(complete_pending(&mut state, index, value)),
                     None => Ok(Outcome::Return(value)),
                 }
             }

@@ -55,77 +55,98 @@
 
 代数效应把“发出需要处理的请求（=perform=）”与“决定怎样响应以及是否回到请求点继续执行（=handle= + =resume=）”彻底分离。
 
-** 3.2.1 S1/S2 标签化 =handle= 文法与核心语义
+** 3.2.1 从一次请求开始
 
-#+BEGIN_SRC text
-(handle body
-  (:options)?
-  (:on op params k form+)*
-  (:return (v)|[v] form+)?)
-#+END_SRC
-
-必须掌握的六条关键规则：
-1. *主体在前，唯一单一表达式*：首参数恒为 =body=（多式用 =do=），至少写一个 =:on= 或 =:return= 子句。
-2. *配置槽 =(:options)=*：位于 =body= 之后、子句之前；当前 CLI 仅允许省略或空的 =(:options)=（传入预留键如 =:restore-handler= 或 =:resume-limit= 报 =unsupported-handle-option=）。
-3. *关键字与符号效应 ID 严格隔离*：=:ask= 与 ='ask= 是两个完全独立的效应名。
-4. *参数表与独立续体 =k=*：=:on= 的 =params= 支持向量解构表 =[]=、空括号 =()= 与 CL 括号参数表；=k= 独立排在参数表后，不计入用户 arity，也对 =&optional= 的 =initform= 不可见。
-5. *外侧切出执行*：进入 =:on= 或 =:return= 子句前，VM 自动将动态帧切至当前 =handle= *外侧*——在子句内再次 =perform= 同名效应会向上交给外层处理器，绝不自捕获死循环。
-6. *=:return= 触发规则*：=body= 正常结束（包括每次 =resume= 后正常结束）都在当前 =handle= 外侧运行一次 =:return=；若 =:on= 子句不调 =resume= 直接返回（abort），则跳过 =:return=，直接返回该子句值。
-
-** 3.2.2 一等函数原语
-
-- =(perform op arg...)=：普通函数（在函数槽，可取 =#'perform=，可经 =call=/=apply= 调用），=op= 在运行期求值为符号或关键字。
-- =(resume k val)=：恢复效应续体 =k=，等价 =(call k val)=。*效应续体严格单参*（无载荷传 =nil=，多值仅投递主值）；默认支持 *multi-shot*（可多次调用，每次均重新套回当前深处理器并返回该分支的 =handle= 结果）。
-- =(%handles-effect? op)=：私有查询原语，检查外层动态链是否存在处理 =op= 的语言处理器（不含当前子句自身，也不混同调度器内置操作）。
-- =(discard k)=：显式关闭效应续体 =k= 并立即触发其截获栈段中全部存活 =Extent= 的清理钩子（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
+=(handle body clause...)= 先写要运行的表达式，再写处理请求的子句。主体有多步时用 =do=。下面的除法请求带两个实参，子句通过局部函数 =resume= 把商和余数交回 =perform= 所在的位置。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; multi-shot 效应、尾置 :return、外侧 re-perform 与关键字/符号隔离
-;; 1. 非确定性选择（multi-shot + :return 装箱）
+(println
+  (multiple-value-list
+    (handle (perform :divmod 17 5)
+      (:divmod (n d)
+        (resume (quot n d) (rem n d))))))
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(3 2)
+#+END_EXAMPLE
+
+读这段代码时，可以依次看三个位置。
+
+1. 挂起的 =perform= 收到 =resume= 传来的两个值。单独写 =(resume)= 会交付一个 =nil=。希望交付零值时，写 =(resume-with #'resume (fn () (values)))=。
+2. 恢复的主体继续执行，正常完成后，=resume= 的调用者收到整个分支的返回值。深处理器若写了 =&result=，它接收主体的主值，分支返回它产生的全部值。
+3. 操作子句返回的全部值传给 =handle= 外面的接收者。这里 =multiple-value-list= 接收两个值。如果用 =let= 直接绑定 =handle= 的结果，变量只得到主值 =3=。
+
+不需要继续执行主体时，子句可以直接返回。下面的第一个请求跳过了加法。后两个请求分别演示零值与单个 =nil= 的区别。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(println
+  [(multiple-value-list (handle (+ 10 (perform :stop)) (:stop () (values 1 2))))
+   (multiple-value-list (handle (perform :stop) (:stop () (values))))
+   (multiple-value-list (handle (perform :ask) (:ask () (resume))))])
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[(1 2) nil (nil)]
+#+END_EXAMPLE
+
+** 3.2.2 分支恢复与嵌套处理器
+
+同一个请求默认可以恢复多次。下面的 =:choose= 子句分别尝试两个候选值，=&result= 把每条正常完成的分支装进向量，=concat= 再收集结果。若请求只允许恢复一次，使用 =(&once :choose (x y) ...)=。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
 (println
   (handle
     (let ((a (perform :choose 1 2))
           (b (perform :choose 10 20)))
       (+ a b))
-    (:on :choose [x y] k
-      (concat (resume k x) (resume k y)))
-    (:return [v]
-      [v])))
+    (:choose (x y)
+      (concat (resume x) (resume y)))
+    (&result (v) [v])))
 
-;; 2. 关键字 :ask 与符号 'ask 隔离；空括号 () 与 [] 均合法；#'perform 穿透 call
+;; 关键字与符号是不同的操作。取出局部恢复函数后可用 call 调用。
 (println
   (handle [(call #'perform :ask) (perform 'ask)]
-    (:on :ask () k (resume k :from-keyword))
-    (:on ask  [] k (call k :from-symbol))))
+    (:ask () (resume :from-keyword))
+    ('ask () (call #'resume :from-symbol))))
 
-;; 3. 外侧切出：内层 :on 子句 re-perform 给外层，且 %handles-effect? 对自身不可见
+;; 操作子句在处理器外侧运行，同名请求会交给外层。
 (println
   (handle
     (handle (perform :log "hi")
-      (:on :log [msg] k
-        (let ((inner-sees (%handles-effect? :log)))
-          (resume k [inner-sees (perform :log (str "wrapped:" msg))]))))
-    (:on :log [msg] k
-      (resume k (str "outer:" msg)))))
-;; 预期 stdout:
-;; [11 21 12 22]
-;; [:from-keyword :from-symbol]
-;; [true "outer:wrapped:hi"]
+      (:log (msg) (resume (perform :log (str "wrapped:" msg)))))
+    (:log (msg) (resume (str "outer:" msg)))))
 #+END_SRC
 
 #+RESULTS:
 #+BEGIN_EXAMPLE
 [11 21 12 22]
 [:from-keyword :from-symbol]
-[true "outer:wrapped:hi"]
+outer:wrapped:hi
 #+END_EXAMPLE
 
-稳定负例（进 =:on= 子句前即被拒绝或不命中，均为类型化诊断）：
+只有 =:ask= 子句时，符号 ='ask= 仍然没有处理器。
 
 #+ZIO_TEST: stderr
 #+BEGIN_SRC zio
-;; 配置槽只允许省略或空表；预留键在进入主体前即拒绝
+(handle (perform 'ask nil)
+  (:ask (x) (resume :kw-only)))
+#+END_SRC
+
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: unhandled effect: ask
+#+END_EXAMPLE
+
+旧代码中的 =:on= 子句把续体显式命名为 =k=。迁移时把 =(:on :log [msg] k (resume k msg))= 改写为 =(:log (msg) (resume msg))=，把 =(:return [v] ...)= 改为 =(&result (v) ...)=。旧式 =:options= 中的保留键仍会触发诊断。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
 (handle (perform :log nil)
   (:options :restore-handler true)
   (:on :log [msg] k (resume k msg)))
@@ -136,29 +157,13 @@
 Error: unsupported-handle-option: :restore-handler is reserved handler vocabulary
 #+END_EXAMPLE
 
-#+ZIO_TEST: stderr
-#+BEGIN_SRC zio
-;; 关键字与符号效应 ID 严格隔离：只声明 :ask 处理器拦不住符号 'ask
-(handle (perform (quote ask) nil)
-  (:on :ask (x) k (resume k :kw-only)))
-#+END_SRC
+** 3.2.3 回调与动态范围
 
-#+RESULTS:
-#+BEGIN_EXAMPLE
-Error: unhandled effect: ask
-#+END_EXAMPLE
+=call=、=apply= 与 =#'perform= 可以把请求送到外层处理器。传给 =map=、=reduce= 和 =mapcar= 的 Zio 回调也可以使用外层处理器。清理钩子禁止挂起，外语或宿主原生回调有续体边界，不能假定可以跨越这些边界捕获和恢复。
 
-** 3.2.3 续体捕获、回调穿透与 =Extent= / =Fluid= 边界
+** 3.2.4 一等处理器与局部 =resume=
 
-- *当前帧表示*：续体捕获涉及帧段克隆。S1/S2 合同覆盖特定尾链；四级快路径见 ADR-007。
-- *回调穿透边界（2026-12-03 方案 A）*：
-  - =call= / =apply= / =#'perform= 已下沉至 VM 帧内分发，无缝穿透外层 =handle=（*当前基线*）。
-  - =map= / =reduce= / =mapcar= 已迁入 Zio 字节码（S6b，ADR-002 §2.3 补丁 6：源 =assets/std/hof.zio=，bootstrap 安装编译产物），回调经 VM 帧内 Lisp-2 调用原语分发，=perform= / =resume= 无缝穿透外层 =handle=（*当前基线*）。
-  - =Extent= 钩子与外语/宿主 native 回调严守 Continuation Barrier，始终禁止越界逃逸。
-
-** 3.2.4 一等处理器、纯 CL 参数表与局部 =resume=
-
-[[file:../design/adrs.org::#adr-007][ADR-007]] 将代数效应内核重设计为*一等处理器*、*纯 CL 参数表 + 子句局部函数槽 =resume=*、*三态效应身份*与*四级自动低开销执行路径*（一等 =handler= 文法与下述多数切片已在当前 CLI 实测可用，逐块处置见各示例的 =#+ZIO_TEST= 标注；=&state= 集成、跨闭包 =resume= 逃逸与多值／注入面仍随 M1 收口）：
+需要多次安装同一组子句时，用 =handler= 构造处理器，再用 =(with-handler h thunk)= 运行零参函数。内联的 =handle= 遵循相同的返回规则。
 
 #+BEGIN_SRC text
 (handler clause+)
@@ -171,14 +176,13 @@ clause := (&shallow)
         | (&once   op-expr params form+)
         | (&else   params form+)
 
-params := (required* [&optional opt-spec*] [&rest rest-name]
-            [&key key-spec*])
-        | [pattern* [& rest-pattern]]
+params := (required* [&optional opt-spec*] [&rest rest-name])
+        | (required* [&rest rest-name] &key key-spec*)
 
-state-bindings := ((name init) ...) | [name init ...]
+state-bindings := ((name init) ...)
 #+END_SRC
 
-核心语义速览（完整条款见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]] 与 [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-007 全文]]）：
+核心语义速览（完整条款见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]] 与 [[file:../design/adrs.org::#adr-007][ADR-007]]）：
 
 | 子句写法与 =resume= 使用方式 | 语义与恢复能力 | 目标执行路径 |
 |---|---|---|
@@ -189,7 +193,7 @@ state-bindings := ((name init) ...) | [name init ...]
 
 其他关键规则：
 - *一等构造与内联*：=(handler clause...)= 在构造点求值各 =op-expr= 一次并产出不可变值；=(with-handler h thunk)= 每次安装重新求值 =&state= 初值；=(handle body clause...)= 等义且主体恒居首位，编译器可内联省去分配。
-- *纯括号参数表与局部函数槽 =resume=*：参数表不再混入任何续体修饰标记，操作子句、=&result=、=&else= 均支持 =()= 与 =[]=（原始语法对象层区分空表 =()= 与字面 =nil=，传 =nil= 报 =invalid-effect-parameters=）。每个操作子句与 =&else= 体的局部函数槽自动绑定 =resume=（与 ZOS =call-next-method= 同源；参数 =initform= 中不可见）；当场恢复直接写 =(resume ...)=，需要把续体存起或传出时取 =#'resume=，外部按标准 Lisp-2 规矩经 =(call k ...)= / =(apply k ...)= 唤醒。
+- *纯括号参数表与局部函数槽 =resume=*：参数表不再混入任何续体修饰标记，操作子句、=&result=、=&else= 的参数表统一写作圆括号，序列解构写在参数表内部（原始语法对象层区分空表 =()= 与字面 =nil=，传 =nil= 报 =invalid-effect-parameters=）。每个操作子句与 =&else= 体的局部函数槽自动绑定 =resume=（与 ZOS =call-next-method= 同源；参数 =initform= 中不可见）；当场恢复直接写 =(resume ...)=，需要把续体存起或传出时取 =#'resume=，外部按标准 Lisp-2 规矩经 =(call k ...)= / =(apply k ...)= 唤醒。
 - *=&result= 与 =&shallow= 规则*：四种元子句语法上位置自由（各至多一次），推荐按 =(&shallow)= / =(&state ...)= → =(&result ...)= → 操作子句 → =(&else ...)= 书写。深处理器的 =&result= 对原主体及每次恢复的正常完成生效；浅处理器（=&shallow=）作为一次性单步拦截器，命中任意效应子句或 =&else= 后本层分派与 =&result= 一并卸载，=&result= 仅在主体本步未触发效应而正常完成时执行唯一一次。
 - *三态效应身份*：=op-expr= 按普通表达式求值（关键字自求值、符号字面量须写 ='sym=、词法标签由 =(make-effect [name])= 分配）；ZOS 实例作 =(perform inst)= 首参须单参且继承内核根 =Effect=（=Condition= ⊂ =Effect=、=Error= ⊂ =Condition=），按 C3 CPL 判定可匹配且同层按书写正序选择；未命中则交本层 =&else=（接收原 =op= 与普通参数列表两项），再向外层查找。
 - *分支状态隔离 vs 普通可变绑定*：=&state= 声明的词法状态槽用普通 =set!= 更新；子句内更新留在当前激活槽中，每次 =(resume ...)= 从当前激活槽分叉独立分支槽，各分支互不污染（保证自动 Tier 0 与一般路径语义一致）；普通外层 =let= 中经 =set!= 修改的变量始终共享（不随续体回滚）。

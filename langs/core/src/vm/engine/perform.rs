@@ -974,12 +974,29 @@ pub(super) fn tail_elision_sound(state: &RunState<'_>, continuation: &Continuati
     })
 }
 
+/// Complete a resumed body or an operation clause. Both the instruction
+/// delivery site and a call-face decline return through this transfer.
+/// Carry the current delivery across unwind (which can run cleanup code).
+/// A shared prompt exit must stay reusable by other resume branches.
+pub(super) fn complete_pending(state: &mut RunState<'_>, index: usize, value: Value) -> EvalError {
+    let pending = state.pending_resumes.remove(index);
+    effect_pending_pop();
+    let values = crate::mvalues::take();
+    let Some(mut target) = pending.continuation else {
+        return s1_handle_exit_refusal();
+    };
+    if values.is_some() || target.values.is_some() {
+        Rc::make_mut(&mut target).values = values;
+    }
+    EvalError::continuation_transfer(target, value)
+}
+
 /// The ADR-043 S1 call-style resume pending: the caller's rest, captured
 /// at the invocation site with the stack already in the post-call shape,
 /// so the delimited slice's body value flows back there as the call's
 /// result. Shared verbatim by the native call face, the compiled call
-/// face and the S2 in-frame call/apply dispatch (same shape, same
-/// single-value register read, same ownership fields).
+/// face and the S2 in-frame call/apply dispatch. The result sequence
+/// is supplied by `complete_pending` when the resumed body finishes.
 pub(super) fn continuation_pending_target(state: &RunState<'_>) -> Continuation {
     Continuation {
         run_token: state.dyn_frames.run_token.get(),
@@ -1001,7 +1018,7 @@ pub(super) fn continuation_pending_target(state: &RunState<'_>) -> Continuation 
         dyn_frames: state.dyn_frames.frames.borrow().clone(),
         delimited: false,
         effect_resumable: true,
-        values: crate::mvalues::peek(),
+        values: None,
         boundary: None,
         boundary_frame: None,
         resume_dyn_base: None,
