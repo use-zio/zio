@@ -3,6 +3,13 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-rc.2 — 2026-12-22（分发产物命名收口：`@use-zio/zio`、`libzio`、`zio-wasm` 归档与移除 Python wheel）
+
+- **移除 Python wheel 发行接入**：移除 `contribs/python/zio-lang/` PyO3 wheel crate 及其 CI / Release / `bump-version.sh` 同步点（保留语言内部 Python sidecar FFI 桥 `contribs/native/py/`），首版聚焦原生二进制、WASM 与 C SDK 核心产物。
+- **npm 收口为唯一单包 `@use-zio/zio`**：退役旧个人 scope `@lszio/zio` CLI 下载壳与 `@lszio/zio-core` 双包分裂，统一为 `contribs/node/zio/` 下的官方 WebAssembly 引擎包 `@use-zio/zio`；原生 CLI 统一通过 GitHub Release 归档、`.deb`/`.rpm`、Homebrew、pacman 与 Guix 分发。
+- **WASM 发行归档化**：`.github/workflows/release.yml` 将原先散铺的 5 个浏览器 WASM 文件统一打包为 `zio-wasm-<version>.tar.gz` 与 `zio-wasm-<version>.tar.gz.sha256`。
+- **C 嵌入 SDK 统一命名为 `libzio`**：`contribs/native/c-embed` → `contribs/native/libzio`（crate `libzio`）、发行归档 `libzio-<version>-<target>.{tar.gz,zip}`、归档内静态库 `lib/libzio.a`（Windows 为 `lib/zio.lib`）、探针脚本 `tools/libzio-probe.sh` 与 `tools/libzio-archive-probe.sh`；版本化 C ABI 头文件 `include/zio.h` 保持不变。
+
 ## 0.1.0-rc.1 — 2026-12-22（首个 RC 候选版：语法/宏语义收敛、工作区重组、单一 `std`/`zdb` 与 Go 风格 Git 包管理）
 
 - **语法、Reader 与宏系统收敛（TASK-26..29）**：
