@@ -147,7 +147,7 @@ false
 
 符号查找从当前词法作用域向外；闭包保留定义处环境，不使用调用者局部变量替代它。
 
-=(let ((name init) …) body…)=​ 按​*并行*​绑定：所有 initializer 在外层环境求值，随后绑定一起生效——init 引用的名字读外层绑定，没有外层绑定则类型化报未绑定。顺序依赖是 =(let* ((name init) …) body…)=​ 的合同：每个 initializer 能引用此前绑定。绑定节主形状是括号对 =((x 1) (y 2))=​；扁平形状 =[x 1 y 2]=​ 与 =(x 1 y 2)=​ 是永久别名。body 在新局部作用域内顺序执行（隐式 progn）。
+=(let ((name init) …) body…)=​ 按​*并行*​绑定：所有 initializer 在外层环境求值，随后绑定一起生效——init 引用的名字读外层绑定，没有外层绑定则类型化报未绑定。顺序依赖是 =(let* ((name init) …) body…)=​ 的合同：每个 initializer 能引用此前绑定。每个绑定用一对圆括号包住名字与初值，整个绑定表写作 =((x 1) (y 2))=。主体在新作用域中依次执行，最后一个表达式给出结果（隐式 =do=）。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
@@ -278,11 +278,11 @@ Error: cannot set! undefined variable: nope at line 1, col 12
 10
 #+END_SRC
 
-=loop=​ initializer 在外层环境求值，不能将 let 的顺序绑定规则直接套给它；body 要求单个表达式，多表达式使用 =do=​。​=recur=​ 必须位于 loop 的尾位置，参数个数等于 loop 绑定数；参数按旧一轮绑定从左到右求值，再一起替换下一轮值。这里的 recur 不表示函数级 recur。
+=loop= 与 =let= 都使用 =((名字 初值) ...)= 绑定节，所有初值在外层环境中求值。循环体可以有多个表达式，按顺序执行，只有最后一个表达式处于尾位置。=recur=​ 必须位于 loop 的尾位置，参数个数等于 loop 绑定数；参数按旧一轮绑定从左到右求值，再一起替换下一轮值。这里的 recur 不表示函数级 recur。
 
 * 宏、macroexpand 与 eval
 
-过程宏 =(defmacro name [params...] body...)=​ 接收代码数据，在定义环境执行宏 body，返回可转回表达式的数据；展开结果在调用处求值。quasiquote 可构造展开结果。函数、对象、缓冲、future、channel 等值不能冒充源码形式。
+过程宏 =(defmacro name (params...) body...)=​ 接收代码数据，在定义环境执行宏 body，返回可转回表达式的数据；展开结果在调用处求值。quasiquote 可构造展开结果。函数、对象、缓冲、future、channel 等值不能冒充源码形式。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
@@ -433,7 +433,7 @@ nil
 #+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (defclass Counter nil ((value :initarg :value :accessor counter-value)))
-(defgeneric describe [x])
+(defgeneric describe (x))
 (defmethod describe ((x Counter)) (slot-value x :value))
 (println (describe (make-instance Counter :value 7)))   ;; 预期 7
 #+END_SRC
@@ -556,7 +556,7 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
 - =(signal name payload...)=​／​=(error name payload...)=​：触发可继续条件或不可恢复错误；payload 从左到右求值。未恢复时返回结构化 condition 错误，并保留信号来源。
 - =(condition? value)=​：判断是否为 condition 值。
 - =(with-handlers ((name handler-fn) ...) body...)=​：handler 按动态范围查找，最近匹配优先；函数接收一个 condition。正常返回表示拒绝处理，继续查找外层；handler 选择发生在清理和退栈之前。
-- =(restart-case body (name [params...] clause-body...) ...)=​：提供固定参数个数的恢复入口，最近的同名入口优先。​=(invoke-restart 'name args...)=​ 退出至绑定入口，先清理途经的受保护范围，再执行子句；子句结果替代 body 结果。
+- =(restart-case body (name (params...) clause-body...) ...)=​：提供固定参数个数的恢复入口，最近的同名入口优先。​=(invoke-restart 'name args...)=​ 退出至绑定入口，先清理途经的受保护范围，再执行子句；子句结果替代 body 结果。
 - =(find-restart 'name)=​：返回当前动态范围内可调用的恢复入口，找不到为 =nil=​；退出后不能恢复已结束的计算。
 - =(unwind-protect body cleanup...)=​：保留 body 的结果，正常返回、错误、restart 转移和受保护的 loop =recur=​ 均执行 cleanup。顺序由内向外；某个 cleanup 失败仍继续其余 cleanup，原错误在前、首个 cleanup 错误附后。cleanup 使用原词法绑定与定义范围。
 
@@ -568,7 +568,7 @@ try 顺序执行 body，成功时返回最后结果。发生错误时，按书�
       (unwind-protect
         (error 'read-failure "unavailable")
         (println "cleanup")))
-    (use-value [value] value)))
+    (use-value (value) value)))
 ;; 输出 cleanup，结果 42
 #+END_SRC
 #+RESULTS:

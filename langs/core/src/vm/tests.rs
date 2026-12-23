@@ -113,7 +113,7 @@ mod tests {
     fn fuel_is_charged() {
         let c = ctx();
         c.set_step_ceiling(50);
-        let res = run_source(&c, "t", "(loop [n 0] (if (= n 1000) n (recur (+ n 1))))");
+        let res = run_source(&c, "t", "(loop ((n 0)) (if (= n 1000) n (recur (+ n 1))))");
         assert!(res.is_err(), "fuel ceiling should have stopped execution");
     }
 
@@ -314,7 +314,7 @@ mod tests {
         // resume goes through the loader's own continuation entry
         // (`run_loop_resumed`, exactly what `run_forms` calls), so no
         // re-read or re-bootstrap noise rides the comparison.
-        const PROGRAM: &str = "(loop [n 0] (if (< n 100) (recur (+ n 1)) n))";
+        const PROGRAM: &str = "(loop ((n 0)) (if (< n 100) (recur (+ n 1)) n))";
         let c = ctx();
         let plain = run_source(&c, "t", PROGRAM).unwrap();
         let plain_total = c.steps_spent();

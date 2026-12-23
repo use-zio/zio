@@ -127,7 +127,7 @@ fn a_restart_delivers_back_inside_the_extent_and_cleanup_runs_once() {
                       (probe-with (fn ()
                         (note :signaling)
                         (restart-case (error 'boom \"payload\")
-                          (use-default [v] (note :restarted) v))))))
+                          (use-default (v) (note :restarted) v))))))
                     [r (cell-get log)])"
     ));
     let Value::Vector(items) = &value else {
@@ -394,7 +394,7 @@ fn events_name_the_mechanism_for_each_transfer_and_stats_record_the_run() {
              (with-handlers ((boom (fn (c) (transfer-by-restart))))
                (probe7 (fn ()
                  (restart-case (error 'boom \"payload\")
-                   (use-default [v] (note7 :restarted) v)))))
+                   (use-default (v) (note7 :restarted) v)))))
              ;; 3. continuation re-entry (one-shot)
              (def saved nil)
              (def r3 (dynamic-wind

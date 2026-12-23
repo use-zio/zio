@@ -379,7 +379,7 @@ fn condition_q_promoted_to_builtin_agrees_across_faces() {
     // TASK-8 (62 -> 61): condition? is now an ordinary builtin predicate
     // in the function slot, callable directly, via #'condition?, call,
     // and apply across AST and VM faces.
-    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error 'oops))         (ok [v] v))";
+    let direct = "(restart-case         (with-handlers ((oops (fn (c) (invoke-restart 'ok (list (condition? c) (condition? 42) (call #'condition? c) (apply #'condition? (list c)))))))           (error 'oops))         (ok (v) v))";
     for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
         let value = eval("cond-q", direct).unwrap_or_else(|e| panic!("{face}: {e}"));
         assert_eq!(
@@ -427,7 +427,7 @@ fn cut29_retired_legacy_forms_and_body_reexport_refusal() {
     );
 
     let prog = "(with-handlers ((boom (fn (c) (invoke-restart 'ok 99))))
-                  (restart-case (error 'boom 99) (ok [v] v)))";
+                  (restart-case (error 'boom 99) (ok (v) v)))";
     let ast_val = bootstrap_eval("err.zio", prog).expect("AST error symbol condition");
     let vm_val = vm_eval("err.zio", prog).expect("VM error symbol condition");
     assert_eq!(ast_val.to_string(), "99");

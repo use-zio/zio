@@ -215,7 +215,7 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
     // pre-existing engine gap registered separately, not part of this
     // ruling's surface.)
     //
-    // The body is `(fn [] (error ...))` so the extent actually OPENS:
+    // The body is `(fn () (error ...))` so the extent actually OPENS:
     // with the condition as the body's VALUE the extent never opens and
     // the after thunk never runs — the old fixture was green for the
     // wrong reason (it measured the compile, not the after).
@@ -229,7 +229,7 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
            (dynamic-wind (fn () nil) \
              (fn () (error 'boom \"original-failure\")) \
              (fn () (do (println \"after-entered\") (spin 100000))))) \
-         (rec [v] [v :recovered])))"
+         (rec (v) [v :recovered])))"
     );
     let (outcome, spent, output) = run_budgeted(&source, 10_000);
     let error = outcome.expect_err("budget must stop the after thunk");
@@ -258,20 +258,28 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
 
 #[test]
 fn deadline_during_cleanup_supersedes_the_fold_with_timed_out() {
-    // A wall-clock deadline is armed mid-run; when the envelope sees it
-    // exceeded — even though the cleanup also failed on budget — the
-    // typed TimedOut is what the host gets. Termination is the signal.
-    let error = eval_with(
+    // Give compilation time to finish, then force a real unwind. A short
+    // spin can finish before the deadline on optimized builds. Keep a
+    // finite upper bound so a broken deadline still fails the test.
+    let session = Session::new(
+        CapabilitySet::empty(),
         SessionDefaults {
-            max_duration: Some(std::time::Duration::from_millis(40)),
+            max_duration: Some(std::time::Duration::from_millis(500)),
             ..SessionDefaults::default()
         },
-        &format!("{SPIN_DEF}(unwind-protect (spin 3000) (spin 200000))"),
-    )
-    .expect_err("deadline must stop the run");
+    );
+    let result = session.eval(
+        "termination-cleanup",
+        &format!(
+            "{SPIN_DEF}(unwind-protect (error 'boom \"original-failure\") \
+             (do (println \"cleanup-entered\") (spin 100000000)))"
+        ),
+    );
+    assert_eq!(result.output, ["cleanup-entered"]);
     assert!(
-        error.contains("timed out"),
-        "deadline must surface as typed TimedOut: {error}"
+        matches!(result.error, Some(EvalError::TimedOut { .. })),
+        "deadline must supersede the cleanup fold: {:?}",
+        result.error
     );
 }
 

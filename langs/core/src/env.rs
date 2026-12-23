@@ -60,6 +60,14 @@ unsafe impl Trace for SlotValueEntry {
     }
 }
 
+/// Only module scopes need an undo list. Keep it out of ordinary lexical
+/// frames and out of the serializable ModuleScope descriptor.
+#[derive(Default)]
+struct ScopeState {
+    scope: crate::module::ModuleScope,
+    pending_methods: Option<Vec<crate::zos::gf::MethodRegistration>>,
+}
+
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
     /// Names whose definition has begun but whose initializer has not
@@ -107,11 +115,11 @@ pub struct Env {
     required: RefCell<HashSet<String>>,
     /// R-MOD-13: the declarative module scope gating qualified `a/b`
     /// access from this env — the prefix table a v1 module header or a
-    /// v1 `require` installs. Plain data, never language values. Boxed
+    /// v1 `require` installs, plus transient method registrations. Boxed
     /// and lazy like `fns`: a frame env pays one pointer until a scope
     /// is actually attached.
     #[allow(clippy::box_collection)]
-    scope: RefCell<Option<Box<crate::module::ModuleScope>>>,
+    scope: RefCell<Option<Box<ScopeState>>>,
     outer: Option<Gc<Env>>,
     /// TRUE when this env is a lexical binding frame (parameters, let/loop,
     /// flet/labels, catch, multiple-value-bind, or a meta-evaluator frame).
@@ -246,6 +254,9 @@ unsafe impl Trace for Env {
         self.outer.trace(visit);
         self.slot_values.trace(visit);
         self.kernel_roots.trace(visit);
+        if let Some(state) = self.scope.borrow().as_ref() {
+            state.pending_methods.trace(visit);
+        }
     }
 }
 
@@ -324,7 +335,7 @@ impl Env {
         let Some(source) = self.imports.borrow().get(key).cloned() else {
             return Ok(());
         };
-        let gated = self.scope.borrow().as_ref().is_some_and(|scope| {
+        let gated = self.module_scope().is_some_and(|scope| {
             scope.module.is_some() && !scope.shadow.iter().any(|name| name == key)
         });
         if gated {
@@ -697,19 +708,50 @@ impl Env {
 
     /// Attach (or replace) this env's declarative module scope.
     pub fn set_module_scope(&self, scope: crate::module::ModuleScope) {
-        *self.scope.borrow_mut() = Some(Box::new(scope));
+        self.scope
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .scope = scope;
+    }
+
+    pub(crate) fn begin_module_methods(&self) {
+        self.scope
+            .borrow_mut()
+            .as_mut()
+            .expect("open module")
+            .pending_methods = Some(Vec::new());
+    }
+
+    pub(crate) fn record_method(&self, registration: crate::zos::gf::MethodRegistration) {
+        if let Some(pending) = self
+            .scope
+            .borrow_mut()
+            .as_mut()
+            .and_then(|s| s.pending_methods.as_mut())
+        {
+            pending.push(registration);
+        }
+    }
+
+    pub(crate) fn finish_module_methods(&self, success: bool) {
+        let pending = self
+            .scope
+            .borrow_mut()
+            .as_mut()
+            .and_then(|s| s.pending_methods.take());
+        if !success {
+            for method in pending.into_iter().flatten().rev() {
+                method.undo();
+            }
+        }
     }
 
     /// This env's own module scope, if one is attached.
     pub fn module_scope(&self) -> Option<std::cell::Ref<'_, crate::module::ModuleScope>> {
-        let guard = self.scope.borrow();
-        if guard.is_some() {
-            Some(std::cell::Ref::map(guard, |scope| {
-                scope.as_deref().expect("checked above")
-            }))
-        } else {
-            None
-        }
+        std::cell::Ref::filter_map(self.scope.borrow(), |state| {
+            state.as_ref().map(|s| &s.scope)
+        })
+        .ok()
     }
 
     /// Whether a module scope is attached here (cheap probe for chain
@@ -722,9 +764,7 @@ impl Env {
     /// from the prelude tier? Scopes without a mask (script-level
     /// require scopes, frame envs) never hide.
     pub fn scope_hides(&self, key: &str) -> bool {
-        self.scope
-            .borrow()
-            .as_ref()
+        self.module_scope()
             .is_some_and(|scope| scope.prelude_hides(key))
     }
 
@@ -750,9 +790,7 @@ impl Env {
     /// may see.
     pub(crate) fn in_module_scope(&self) -> bool {
         let own = self
-            .scope
-            .borrow()
-            .as_ref()
+            .module_scope()
             .is_some_and(|scope| scope.module.is_some());
         own || self
             .outer
@@ -764,7 +802,7 @@ impl Env {
     /// image encoder's read side (plain data, so a plain clone).
     #[cfg(feature = "json")]
     pub(crate) fn owned_scope(&self) -> Option<crate::module::ModuleScope> {
-        self.scope.borrow().as_deref().cloned()
+        self.module_scope().as_deref().cloned()
     }
 
     /// Mutate this env's module scope, creating an empty one when absent
@@ -774,7 +812,7 @@ impl Env {
         f: impl FnOnce(&mut crate::module::ModuleScope) -> R,
     ) -> R {
         let mut guard = self.scope.borrow_mut();
-        f(guard.get_or_insert_with(Box::default))
+        f(&mut guard.get_or_insert_with(Box::default).scope)
     }
 
     /// Probe an import install WITHOUT writing it (R-MOD-13 冲突预检):

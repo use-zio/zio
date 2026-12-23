@@ -195,8 +195,8 @@ pub fn is_special_form_name(name: &str) -> bool {
 // ── Shared Helpers ─────────────────────────────────────────────────
 
 /// Canonicalize a paired binding section into (name-slot, init) pairs —
-/// `((name init) …)`, the only section shape `let`/`let*` read
-/// (ADR-096 决定 5). Every member must be a two-element list; the flat
+/// `((name init) …)`, the only section shape `let`/`let*`/`loop` read
+/// (ADR-002). Every member must be a two-element list; the flat
 /// vector/list sections are retired.
 pub fn binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalError> {
     let items = match binding_sexp {
@@ -229,55 +229,9 @@ pub fn binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalErr
     Ok(pairs)
 }
 
-/// `loop`'s own binding section: the established flat vector/list shape
-/// (`[i 0 acc 0]`) and the paired shape are both accepted — loop is not
-/// part of the S1–S6 surface switch, so its section shape is unchanged.
+/// `loop` shares the paired section syntax with `let` and `let*`.
 pub fn loop_binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalError> {
-    let items = match binding_sexp {
-        Sexp::Vector(v, _) => v.iter().collect::<Vec<_>>(),
-        Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
-        // `()` reads as Nil, and so does a macro-built empty section.
-        Sexp::Nil => Vec::new(),
-        other => {
-            return Err(EvalError::invalid_form(format!(
-                "bindings must be a vector or list, got {}",
-                other.kind()
-            )));
-        }
-    };
-    let grouped =
-        matches!(binding_sexp, Sexp::List(..)) && matches!(items.first(), Some(Sexp::List(..)));
-    let mut pairs = Vec::new();
-    if grouped {
-        for group in items {
-            let members = match group {
-                Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
-                other => {
-                    return Err(EvalError::invalid_form(format!(
-                        "grouped binding pairs must be lists: ((name init) ...), got {}",
-                        other.kind()
-                    )));
-                }
-            };
-            if members.len() != 2 {
-                return Err(EvalError::invalid_form(
-                    "grouped binding pair must be (name init)",
-                ));
-            }
-            pairs.push((members[0], members[1]));
-        }
-    } else {
-        if items.len() % 2 != 0 {
-            return Err(EvalError::invalid_form(
-                "bindings must have an even number of elements",
-            ));
-        }
-        let mut iter = items.iter();
-        while let (Some(name_sexp), Some(init)) = (iter.next(), iter.next()) {
-            pairs.push((name_sexp, init));
-        }
-    }
-    Ok(pairs)
+    binding_pairs(binding_sexp)
 }
 
 fn symbol_pairs<'a>(
@@ -308,7 +262,7 @@ pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>
     symbol_pairs(binding_pairs(binding_sexp)?)
 }
 
-/// Parse `loop`'s binding section, keeping its established flat shape.
+/// Parse the symbol-only entry bindings of `loop`.
 pub fn parse_loop_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>), EvalError> {
     symbol_pairs(loop_binding_pairs(binding_sexp)?)
 }
@@ -371,32 +325,31 @@ pub fn parse_macro_params(
     Ok((names, rest_param))
 }
 
+/// Source parameter tables use lists. An empty list can arrive as Nil
+/// after a macro or bytecode metadata round-trip.
+pub(crate) fn parameter_table(form: &Sexp) -> Result<Vector<Sexp>, EvalError> {
+    match form {
+        Sexp::List(items, _) => Ok(items.clone()),
+        Sexp::Nil => Ok(Vector::new()),
+        other => Err(EvalError::invalid_form(format!(
+            "a parameter table must be a parenthesized list (...), got {}",
+            other.kind()
+        ))),
+    }
+}
+
 /// Parse the strict symbol-only parameter list of `restart-case`.
 pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>), EvalError> {
-    let items = match param_sexp {
-        Sexp::Vector(v, _) => v.clone(),
-        Sexp::List(l, _) => l.clone(),
-        other => {
-            return Err(EvalError::invalid_form(format!(
-                "params must be a vector or list, got {}",
-                other.kind()
-            )));
-        }
-    };
+    let items = parameter_table(param_sexp)?;
     let mut names = Vector::new();
-    let mut rest_param = None;
-    let mut rest_seen = false;
-    for item in items.iter() {
+    for item in &items {
         match item {
-            Sexp::Symbol(s, _) if s == "&" => {
-                rest_seen = true;
+            Sexp::Symbol(s, _) if s.starts_with('&') => {
+                return Err(EvalError::invalid_form(
+                    "restart parameters must be plain names (fixed arity contract)",
+                ));
             }
-            Sexp::Symbol(s, _) if rest_seen => {
-                rest_param = Some(s.clone());
-            }
-            Sexp::Symbol(s, _) => {
-                names.push_back(s.clone());
-            }
+            Sexp::Symbol(s, _) => names.push_back(s.clone()),
             other => {
                 return Err(EvalError::invalid_form(format!(
                     "param name must be a symbol, got {}",
@@ -405,7 +358,7 @@ pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>
             }
         }
     }
-    Ok((names, rest_param))
+    Ok((names, None))
 }
 
 /// Reserve same-scope definitions before entering a lexical body. The
@@ -567,7 +520,7 @@ mod tests {
 
     #[test]
     fn test_parse_params() {
-        let sexp = Sexp::Vector(
+        let sexp = Sexp::List(
             vector![
                 Sexp::Symbol("a".into(), None),
                 Sexp::Symbol("b".into(), None),
@@ -580,8 +533,8 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_params_variadic() {
-        let sexp = Sexp::Vector(
+    fn test_restart_params_reject_variadic() {
+        let sexp = Sexp::List(
             vector![
                 Sexp::Symbol("a".into(), None),
                 Sexp::Symbol("&".into(), None),
@@ -589,9 +542,7 @@ mod tests {
             ],
             None,
         );
-        let (names, rest) = parse_params(&sexp).unwrap();
-        assert_eq!(names, vector!["a".to_string()]);
-        assert_eq!(rest, Some("rest".to_string()));
+        assert!(parse_params(&sexp).is_err());
     }
 
     #[test]

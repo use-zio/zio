@@ -18,13 +18,18 @@
                         (put (get s :forward) name [:local i]))))
         (zc-emit reserved [:declare i (str name) fallback])))))
 (defun zc-reserve-shadow (s name)
-  ;; flet/labels own a fresh function-storage slot even when the same name
-  ;; is already owned by a value parameter or outer local.
+  ;; flet/labels reserve a fresh function cell. Keep an existing value
+  ;; visible, including in the capture plan. Without a value, the shared
+  ;; marker lets zc-load and zc-set recognize a function-only name.
   (let* ((i (get s :locals))
-         (fallback (get (get s :env) name [:global (str name)]))
-         (reserved (put (put s :locals (+ i 1)) :forward
-                    (put (get s :forward) name [:local i]))))
-    (zc-emit reserved [:declare i (str name) fallback])))
+         (binding [:local i])
+         (old (get (get s :fn-slots {}) name nil))
+         (value (get (get s :env) name nil))
+         (marked (assoc s :locals (+ i 1)
+                     :fn-slots (put (get s :fn-slots {}) name binding)))
+         (reserved (if (and value (not (= value old))) marked
+                     (zc-own marked name binding))))
+    (zc-emit reserved [:declare i (str name) (or value [:global (str name)])])))
 (defun zc-reserve-function (s name)
   (if (get (get s :fn-slots {}) name nil) s
     (let* ((i (get s :locals))
@@ -108,9 +113,8 @@
               (zc-emit s [:global (str name)]))))))))
 
 (defun zc-scope (s outer)
-  ;; ADR-044 L1 增补注: function-slot markers thread through nested
-  ;; scopes (a flet/labels binding stays the head-position binding under
-  ;; a value shadow); closures drop them (zc-register-function).
+  ;; A lexical exit restores the outer function slots. Nested closures
+  ;; capture these independently from same-named value slots.
   ;; ADR-093 §3: the declaration pass state is lexical too — declared
   ;; types, the closed effect set, the declared return type, the safety
   ;; override and the signature table restore with the scope. Every key

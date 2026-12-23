@@ -778,7 +778,7 @@ fn class_dispatch_works_after_restore() {
         "class.zio",
         "(do
             (defclass Widget () ((label :initarg :label)))
-            (defgeneric describe-widget [w])
+            (defgeneric describe-widget (w))
             (defmethod describe-widget ((w Widget)) (slot-value w :label))
             (def box (make-instance Widget :label \"kept\"))
             {:box box :describe #'describe-widget})",

@@ -86,12 +86,31 @@ app.zioge (ZIP)
 |------------------+----------------------------------------------------------------------------------+------------------------------------------------------------|
 | 交互式 REPL      | =zio=                                                                              | 支持 =*1= / =*2= / =*3= / =*e= 与 =(help 'sym)= / =(apropos "str")=    |
 | 执行脚本或 stdin | =zio script.zio= / =zio -=                                                           | 可附 =--lib-dir DIR=、=--grant argv,exit=、=--depth-limit N= |
-| 零权限有界评估   | =zio --entry main --step-limit 50000 --timeout-ms 5000 script.zio=                 | 适用于沙箱候选运行，可加 =--emit-framed= 输出 NDJSON 信封    |
+| 有界评估         | =zio --entry main --step-limit 50000 --timeout-ms 5000 script.zio=                 | 输出一行 JSON。只执行顶层代码时用 =--emit-framed= 代替 =--entry main= |
 | 编译与打包       | =zio compile app.zio -o app.zioc= / =zio build app.zio --target browser -o app.html= | 支持 =native= / =browser= / =wasm-wasi=                          |
 | 镜像生命周期     | =zio image save/inspect/check/prepare/run ...=                                     | 严格分离检查、准备与运行阶段                               |
 | 包管理           | =zio pkg init/check/add/install/verify/pack=                                       | 亦支持顶层简写 =zio check= / =zio install --frozen=            |
 | 静态检查与测试   | =zio check [--json] FILE...= / =zio test [PATHS...] [--json]=                       | 默认对已标注单元启用 =:warn=（走 stderr/JSON 诊断，不污染 stdout） |
 | 格式化与 LSP     | =zio fmt --check= / =zio lsp= / =zio version --json=                                   | 携带真实构建身份信息 |
+
+=--entry= 和 =--emit-framed= 都要求正数 =--step-limit= 。有界程序默认没有文件模块根。
+例如，要让入口调用 =lib/app/math.zio= 中的函数，可以把 =lib= 单独交给模块加载器。
+
+#+BEGIN_SRC sh
+mkdir -p lib/app
+printf '%s\n' '(module app/math (export [twice])) (defun twice (x) (* 2 x))' > lib/app/math.zio
+printf '%s\n' '(require [app/math :as m]) (defun main () (m/twice 21))' > main.zio
+zio --lib-dir lib --entry main --step-limit 300000 main.zio
+#+END_SRC
+
+结果中 =status= 为 =completed= ， =result= 为 =42= 。去掉 =--lib-dir lib= 后，加载器找不到 =app/math= 。
+多个 =--lib-dir= 按参数顺序查找，不自动搜索脚本目录、工作目录、 =ZIO_PATH= 或项目依赖。
+模块根只供 =require= 使用，程序和模块都不能据此用 =load= 或读写普通文件。
+
+入口和依赖初始化共用步数、递归深度和墙钟限额。 =steps= 记录实际步数，VM 批量检查时可能略超上限。
+=--timeout-ms= 默认 30000 毫秒，不能抢占正在执行的原生调用。需硬性限时时，由外部监督进程终止子进程。
+程序打印的内容进入 =output= ，最多保留 64 KiB 的完整 UTF-8 前缀，截断时 =output-truncated= 为真。
+入口返回值无法编码为 JSON 时，进程以非零状态退出，失败记录仍保留输出和步数。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio

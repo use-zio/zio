@@ -199,7 +199,7 @@ Zio 内置四种持久化、结构共享的不可变集合：
 
 核心操作细则与易错点：
 - *保型操作*：=conj= 严格保持目标集合类型（Vector/List 尾追加、Set 加元素、Map 合并 =[k v]= 或子 Map）；=into= 以*目标集合类型*决定累加结果；=filter=、=take=、=drop=、=slice= 均对 List/Vector 保持原集合类型。
-- *返回类型注意*：当前基线中 =map= 返回 *List*（多集合按最短截断），=sort= / =reverse= / =concat= / =range= / =keys= / =vals= 返回 *Vector*。
+- *返回类型注意*：=map= 保持首个输入集合的类型，向量返回向量，列表返回列表，=nil= 返回 =nil=（多集合按最短截断），=sort= / =reverse= / =concat= / =range= / =keys= / =vals= 返回 *Vector*。
 - *=get= 越界／缺键行为*：二参形式一律类型化拒绝——对 Vector 越界报 =index out of bounds=，对 Map 缺键报 =key not found in map=（不是返回 =nil=）；三参 =(get m k default)= 才提供默认值。
 - *唯一原生可变字节面*：所有持久化集合不可原地修改；需要低层字节可变缓冲时使用 =buffer= / =buffer-set!=，需要单线程可变盒时使用 =make-cell= / =cell-get= / =cell-set!=。
 

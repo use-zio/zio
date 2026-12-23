@@ -189,12 +189,7 @@ pub fn do_restart_case(
                 )));
             }
         };
-        let (params, rest) = parse_params(&parts[1])?;
-        if rest.is_some() {
-            return Err(EvalError::invalid_form(
-                "restart params cannot use &rest (fixed arity contract)",
-            ));
-        }
+        let (params, _) = parse_params(&parts[1])?;
         let body: Vec<Sexp> = parts.iter().skip(2).cloned().collect();
         frames.push(RestartFrame {
             name,

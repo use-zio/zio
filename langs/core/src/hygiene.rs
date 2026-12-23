@@ -1,4 +1,4 @@
-//! ADR-061 phase 2: the syntax object hygiene layer.
+//! R-MACR-08. Lexical scope and definition-site resolution for `defsyntax`.
 //!
 //! A pattern macro defined with `defsyntax` expands through this module.
 //! Its identifiers are syntax objects: an identifier carries a binding
@@ -26,9 +26,8 @@
 //! Template-origin spans are dropped on lowering, exactly like the
 //! procedural `defmacro` path whose expansions are fabricated data: a
 //! runtime error inside expanded code therefore attributes to the call
-//! site (L0 contract, frozen). Only expansion-time failures — a call
-//! that matches no clause, a malformed clause — carry the macro
-//! *definition* span that rides the rules form's head symbol.
+//! site. Expansion diagnostics can also carry the definition span
+//! from the rules form's head symbol.
 //!
 //! `defmacro` never enters this module: its expansion contract
 //! (shadowing semantics, `gensym` escape, call-site spans) is frozen as
@@ -211,15 +210,11 @@ enum HNode {
     Lit(Sexp),
 }
 
-/// The per-expansion state: generation, definition site, macro name,
-/// operational names minted so far, and the binder registry used to
-/// pair out-of-scope references with their binder (same leniency the
-/// legacy renamer had through its hygiene map).
+/// Metadata shared by every identifier stamped in this expansion.
 struct Session {
     generation: u64,
     def_site: Option<Span>,
     macro_name: Option<String>,
-    renames: std::collections::HashMap<String, String>,
 }
 
 impl Session {
@@ -331,7 +326,6 @@ pub fn expand_hygienic_rules_at(
         generation: EXPANSION_GEN.fetch_add(1, Ordering::Relaxed),
         def_site,
         macro_name: None,
-        renames: std::collections::HashMap::new(),
     };
 
     // Patterns expect the macro-name head position consumed — prepend
@@ -370,9 +364,10 @@ pub fn expand_hygienic_rules_at(
         let mut bindings = Vec::new();
         if crate::macros::match_pattern(pattern, &adjusted, &literals, &mut bindings) {
             let mut tree = build_tree(template, &bindings, &literals, &mut session);
-            resolve_tree(&mut tree, &mut session);
+            resolve_scoped(&mut tree, &mut Scope::default());
             if let Some(def_env) = def_env {
-                resolve_defsite(&mut tree, def_env);
+                resolve_defsite_at(&mut tree, def_env, QuasiDepth::Code)
+                    .map_err(|e| e.with_opt_span(call_span.or(def_site)))?;
             }
             return lower(&tree);
         }
@@ -555,68 +550,80 @@ fn build_items(
 
 // ── 2. binding analysis: introduce binders, pair references ─────────
 
-/// Resolve the tree: template-introduced binders get operational names,
-/// references paired through scope (with the binder registry as the
-/// out-of-scope fallback, matching the legacy hygiene-map leniency).
-/// Caller subtrees are opaque.
-fn resolve_tree(tree: &mut HNode, session: &mut Session) {
-    resolve_scoped(tree, session, &mut Scope::default());
+// A binding table introduces either parameters/values or function names.
+// Looking through a layer of the other kind preserves Lisp-2 shadowing.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Value,
+    Function,
 }
 
-/// One scope layer: names introduced here, paired to operational names.
 #[derive(Default)]
 struct Scope {
-    layers: Vec<std::collections::HashMap<String, String>>,
+    layers: Vec<(Slot, std::collections::HashMap<String, String>)>,
 }
 
 impl Scope {
-    fn lookup(&self, name: &str) -> Option<&String> {
-        for layer in self.layers.iter().rev() {
-            if let Some(operational) = layer.get(name) {
-                return Some(operational);
-            }
-        }
-        None
+    fn lookup(&self, name: &str, slot: Slot) -> Option<&String> {
+        self.layers
+            .iter()
+            .rev()
+            .filter(|(kind, _)| *kind == slot)
+            .find_map(|(_, names)| names.get(name))
     }
-    fn push(&mut self) {
-        self.layers.push(std::collections::HashMap::new());
+    fn push(&mut self, slot: Slot) {
+        self.layers.push((slot, std::collections::HashMap::new()));
     }
     fn pop(&mut self) {
         self.layers.pop();
     }
-    fn introduce(&mut self, name: &str, operational: &str) {
-        if let Some(layer) = self.layers.last_mut() {
-            layer.insert(name.to_string(), operational.to_string());
+}
+
+fn resolve_reference(node: &mut HNode, scope: &Scope, slot: Slot) {
+    if let HNode::Ident { name, ctx } = node {
+        if ctx.role == IdentRole::Template && name != "_" {
+            if let Some(operational) = scope.lookup(name, slot) {
+                *name = operational.clone();
+                ctx.role = IdentRole::Use;
+            }
         }
     }
 }
 
-fn resolve_scoped(tree: &mut HNode, session: &mut Session, scope: &mut Scope) {
+fn resolve_scoped(tree: &mut HNode, scope: &mut Scope) {
+    resolve_scoped_at(tree, scope, QuasiDepth::Code);
+}
+
+fn resolve_scoped_at(tree: &mut HNode, scope: &mut Scope, depth: QuasiDepth) {
     match tree {
-        HNode::Ident { name, ctx } => {
-            if ctx.role == IdentRole::Read || name == "_" {
-                return;
-            }
-            if let Some(operational) = scope.lookup(name) {
-                *name = operational.clone();
-                ctx.role = IdentRole::Use;
-            } else if session.renames.contains_key(name) {
-                // Out-of-scope reference to a binder this template
-                // introduced — pair it with the same operational name
-                // (the legacy hygiene-map leniency).
-                *name = session.renames[name].clone();
-                ctx.role = IdentRole::Use;
-            }
+        HNode::Ident { .. } if depth == QuasiDepth::Code => {
+            resolve_reference(tree, scope, Slot::Value)
         }
+        HNode::Ident { .. } => {}
         HNode::Caller(_) => {}
         HNode::Lit(_) => {}
-        HNode::List(items) | HNode::Vector(items) | HNode::Set(items) => {
-            resolve_form(items, session, scope)
+        HNode::List(items) => {
+            if let Some((skip, inner)) = split_list(items, depth) {
+                for item in items.iter_mut().skip(skip) {
+                    resolve_scoped_at(item, scope, inner);
+                }
+            } else if depth == QuasiDepth::Code {
+                resolve_form(items, scope);
+            } else {
+                for item in items {
+                    resolve_scoped_at(item, scope, depth);
+                }
+            }
+        }
+        HNode::Vector(items) | HNode::Set(items) => {
+            for item in items {
+                resolve_scoped_at(item, scope, depth);
+            }
         }
         HNode::Map(pairs) => {
             for (k, v) in pairs {
-                resolve_scoped(k, session, scope);
-                resolve_scoped(v, session, scope);
+                resolve_scoped_at(k, scope, depth);
+                resolve_scoped_at(v, scope, depth);
             }
         }
     }
@@ -630,7 +637,7 @@ fn resolve_scoped(tree: &mut HNode, session: &mut Session, scope: &mut Scope) {
 /// take a paren parameter table `(x &rest r)` or the multi-branch list
 /// `((x) body…) ((x y) body…)` (ADR-097 A1). `defn`/`lambda`/`letfn`
 /// are retired and no longer have a binder shape.
-fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
+fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
     let head = match items.first() {
         Some(HNode::Ident { name, ctx, .. }) if ctx.role != IdentRole::Read => Some(name.clone()),
         _ => None,
@@ -638,75 +645,54 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
     match head.as_deref() {
         Some(h) if h == "let" || h == "let*" || h == "loop" => {
             if items.len() >= 2 {
-                // ADR-096 S5: paired bindings — each member is
-                // (name init): the name is a binder, the init is code.
-                scope.push();
+                scope.push(Slot::Value);
                 if let HNode::List(pairs) = &mut items[1] {
+                    // Parallel initializers cannot see any of the new names.
+                    // For let*, introduce each name just after its initializer.
                     for pair in pairs.iter_mut() {
                         if let HNode::List(members) = pair {
                             if members.len() == 2 {
-                                introduce_binder(&mut members[0], session, scope);
-                                resolve_scoped(&mut members[1], session, scope);
-                            } else {
-                                resolve_scoped(pair, session, scope);
+                                resolve_scoped(&mut members[1], scope);
+                                if h == "let*" {
+                                    introduce_binder(&mut members[0], scope);
+                                }
+                                continue;
                             }
-                        } else {
-                            resolve_scoped(pair, session, scope);
+                        }
+                        resolve_scoped(pair, scope);
+                    }
+                    if h != "let*" {
+                        for pair in pairs {
+                            if let HNode::List(members) = pair {
+                                if members.len() == 2 {
+                                    introduce_binder(&mut members[0], scope);
+                                }
+                            }
                         }
                     }
                 } else {
-                    resolve_scoped(&mut items[1], session, scope);
+                    resolve_scoped(&mut items[1], scope);
                 }
                 for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
                 scope.pop();
             } else {
                 for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
             }
         }
-        Some("fn") => {
-            if items.len() >= 2 {
-                scope.push();
-                resolve_param_slot(&mut items[1], session, scope);
-                for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, session, scope);
-                }
-                scope.pop();
-            } else {
-                for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
-                }
-            }
-        }
-        Some("defun") => {
-            if items.len() >= 3 {
-                scope.push();
-                introduce_binder(&mut items[1], session, scope);
-                if is_branch_list(&items[2]) {
-                    // ADR-097 A1: the first branch rides the params slot;
-                    // every sibling is another branch.
-                    for branch in items.iter_mut().skip(2) {
-                        resolve_branch(branch, session, scope);
-                    }
-                } else {
-                    resolve_param_slot(&mut items[2], session, scope);
-                    for item in items.iter_mut().skip(3) {
-                        resolve_scoped(item, session, scope);
-                    }
-                }
-                scope.pop();
-            } else {
-                for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
-                }
-            }
+        Some("fn") => resolve_function(&mut items[1..], scope),
+        Some("defun") if items.len() >= 3 => {
+            scope.push(Slot::Function);
+            introduce_binder(&mut items[1], scope);
+            resolve_function(&mut items[2..], scope);
+            scope.pop();
         }
         Some(h) if h == "flet" || h == "labels" => {
             if items.len() >= 2 {
-                scope.push();
+                scope.push(Slot::Function);
                 if let HNode::List(specs) = &mut items[1] {
                     // ADR-097 A3: labels binders are visible in every
                     // spec body; flet binders are not (CL isolation).
@@ -714,33 +700,33 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
                         for spec in specs.iter_mut() {
                             if let HNode::List(parts) = spec {
                                 if !parts.is_empty() {
-                                    introduce_binder(&mut parts[0], session, scope);
+                                    introduce_binder(&mut parts[0], scope);
                                 }
                             }
                         }
                     }
                     for spec in specs.iter_mut() {
-                        resolve_local_fn_spec(spec, session, scope);
+                        resolve_local_fn_spec(spec, scope);
                     }
                     if h == "flet" {
                         for spec in specs.iter_mut() {
                             if let HNode::List(parts) = spec {
                                 if !parts.is_empty() {
-                                    introduce_binder(&mut parts[0], session, scope);
+                                    introduce_binder(&mut parts[0], scope);
                                 }
                             }
                         }
                     }
                 } else {
-                    resolve_scoped(&mut items[1], session, scope);
+                    resolve_scoped(&mut items[1], scope);
                 }
                 for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
                 scope.pop();
             } else {
                 for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
             }
         }
@@ -748,78 +734,77 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
         Some(h) if h == "def" || h == "defmacro" || h == "defsyntax" => {
             if items.len() >= 2 {
                 let mut scratch = Scope::default();
-                scratch.layers.push(std::collections::HashMap::new());
-                introduce_binder(&mut items[1], session, &mut scratch);
+                scratch.push(Slot::Value);
+                introduce_binder(&mut items[1], &mut scratch);
                 for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
             } else {
                 for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
             }
         }
         // (multiple-value-bind (n1 n2 ...) value-form body...)
         Some("multiple-value-bind") => {
-            if items.len() >= 2 {
-                scope.push();
+            if items.len() >= 3 {
+                resolve_scoped(&mut items[2], scope);
+                scope.push(Slot::Value);
                 if let HNode::List(names) | HNode::Vector(names) = &mut items[1] {
                     for name in names.iter_mut() {
-                        introduce_binder(name, session, scope);
+                        introduce_binder(name, scope);
                     }
                 } else {
-                    resolve_scoped(&mut items[1], session, scope);
+                    resolve_scoped(&mut items[1], scope);
                 }
-                for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, session, scope);
+                for item in items.iter_mut().skip(3) {
+                    resolve_scoped(item, scope);
                 }
                 scope.pop();
             } else {
                 for item in items.iter_mut() {
-                    resolve_scoped(item, session, scope);
+                    resolve_scoped(item, scope);
                 }
             }
         }
         _ => {
-            for item in items.iter_mut() {
-                resolve_scoped(item, session, scope);
+            for (i, item) in items.iter_mut().enumerate() {
+                if (i == 0 || (i == 1 && head.as_deref() == Some("function")))
+                    && matches!(item, HNode::Ident { .. })
+                {
+                    resolve_reference(item, scope, Slot::Function);
+                } else {
+                    resolve_scoped(item, scope);
+                }
             }
         }
     }
 }
 
-/// ADR-097 A1: a multi-branch parameter slot is a list whose first member
-/// is itself a paren list (the empty table `()` included).
-fn is_branch_list(slot: &HNode) -> bool {
-    matches!(slot, HNode::List(items) if matches!(items.first(), Some(HNode::List(_))))
-}
-
-/// Introduce the binders of one parameter slot: a single paren table, or
-/// the multi-branch list (each branch scopes its own table over its body).
-fn resolve_param_slot(slot: &mut HNode, session: &mut Session, scope: &mut Scope) {
-    if is_branch_list(slot) {
-        if let HNode::List(branches) = slot {
-            for branch in branches.iter_mut() {
-                resolve_branch(branch, session, scope);
+/// A function name lives in the enclosing function layer. Every
+/// parameter table opens a value layer, including single-table defuns.
+fn resolve_function(forms: &mut [HNode], scope: &mut Scope) {
+    if matches!(forms.first(), Some(HNode::List(parts)) if matches!(parts.first(), Some(HNode::List(_))))
+    {
+        for branch in forms {
+            match branch {
+                HNode::List(parts) => resolve_function_body(parts, scope),
+                other => resolve_scoped(other, scope),
             }
         }
-        return;
+    } else {
+        resolve_function_body(forms, scope);
     }
-    introduce_param_table(slot, session, scope);
 }
 
-/// One `(params body…)` branch: the table binds inside the branch only.
-fn resolve_branch(branch: &mut HNode, session: &mut Session, scope: &mut Scope) {
-    match branch {
-        HNode::List(parts) if !parts.is_empty() => {
-            scope.push();
-            introduce_param_table(&mut parts[0], session, scope);
-            for item in parts.iter_mut().skip(1) {
-                resolve_scoped(item, session, scope);
-            }
-            scope.pop();
+fn resolve_function_body(forms: &mut [HNode], scope: &mut Scope) {
+    if let Some((params, body)) = forms.split_first_mut() {
+        scope.push(Slot::Value);
+        introduce_param_table(params, scope);
+        for item in body {
+            resolve_scoped(item, scope);
         }
-        other => resolve_scoped(other, session, scope),
+        scope.pop();
     }
 }
 
@@ -827,7 +812,7 @@ fn resolve_branch(branch: &mut HNode, session: &mut Session, scope: &mut Scope) 
 /// patterns, and `&rest`/`&optional`/`&key` markers with their
 /// `(name initform)` pairs. Marker symbols starting with `&` are never
 /// binders; an initform is code.
-fn introduce_param_table(table: &mut HNode, session: &mut Session, scope: &mut Scope) {
+fn introduce_param_table(table: &mut HNode, scope: &mut Scope) {
     match table {
         HNode::List(params) | HNode::Vector(params) => {
             for param in params.iter_mut() {
@@ -835,74 +820,68 @@ fn introduce_param_table(table: &mut HNode, session: &mut Session, scope: &mut S
                     HNode::Ident { name, .. } if name.starts_with('&') => {}
                     HNode::List(pair) if pair.len() == 2 => {
                         // (name initform) under &optional / &key.
-                        introduce_binder(&mut pair[0], session, scope);
-                        resolve_scoped(&mut pair[1], session, scope);
+                        resolve_scoped(&mut pair[1], scope);
+                        introduce_binder(&mut pair[0], scope);
                     }
-                    other => introduce_binder(other, session, scope),
+                    other => introduce_binder(other, scope),
                 }
             }
         }
-        other => resolve_scoped(other, session, scope),
+        other => resolve_scoped(other, scope),
     }
 }
 
 /// One `(name params-or-branches body…)` flet/labels spec: the body sees
 /// its own parameters; the spec name itself was introduced by the caller
 /// (before the bodies for labels, after them for flet).
-fn resolve_local_fn_spec(spec: &mut HNode, session: &mut Session, scope: &mut Scope) {
+fn resolve_local_fn_spec(spec: &mut HNode, scope: &mut Scope) {
     match spec {
-        HNode::List(parts) if parts.len() >= 2 => {
-            scope.push();
-            resolve_param_slot(&mut parts[1], session, scope);
-            for item in parts.iter_mut().skip(2) {
-                resolve_scoped(item, session, scope);
-            }
-            scope.pop();
-        }
-        other => resolve_scoped(other, session, scope),
+        HNode::List(parts) if parts.len() >= 2 => resolve_function(&mut parts[1..], scope),
+        other => resolve_scoped(other, scope),
     }
 }
 
 /// Mint the operational name for a template-introduced binder.
-fn introduce_binder(binder: &mut HNode, session: &mut Session, scope: &mut Scope) {
+fn introduce_binder(binder: &mut HNode, scope: &mut Scope) {
     match binder {
         HNode::Ident { name, ctx } => {
             if ctx.role == IdentRole::Read || name == "_" {
                 // Caller data (gensym etc.) or the wildcard: verbatim.
                 return;
             }
-            if let Some(existing) = scope.lookup(name) {
+            // Repeated names within one table keep their spelling so the
+            // ordinary duplicate-binder check still sees the collision.
+            let (_, layer) = scope.layers.last_mut().expect("binder needs a scope");
+            if let Some(existing) = layer.get(name) {
                 *name = existing.clone();
                 ctx.role = IdentRole::Use;
                 return;
             }
             let serial = next_rename_serial();
             let operational = format!("{name}__hyg_{serial}");
-            session.renames.insert(name.clone(), operational.clone());
-            *name = operational.clone();
+            layer.insert(name.clone(), operational.clone());
+            *name = operational;
             ctx.role = IdentRole::Binder;
-            scope.introduce(name, &operational);
         }
         // Destructuring or caller data in binder position: resolve in
         // place; only template identifiers inside patterns rename.
-        other => resolve_scoped(other, session, scope),
+        other => resolve_scoped(other, scope),
     }
 }
 
 // ── 2b. definition-site resolution (ADR-087 定义处卫生) ────────────
 
 /// One definition-site dependency a caller env must install when it
-/// imports the macro (the Loader 前置 of the require path): a free
-/// template identifier the definition env owns, its operational
-/// spelling, and the owned slots it occupies.
+/// imports the macro. Both slots come from the same definition-site
+/// lookup used when expanding the selected clause.
 pub struct DefsiteDep {
     /// The template spelling the macro's free reference uses.
     pub ident: String,
     /// The opaque lane key the expander lowers the reference to.
     pub operational: String,
-    /// Function-slot binding, when the definition env owns one.
+    /// Function binding visible at the definition site, if any.
     pub fn_value: Option<Value>,
-    /// Value-slot binding, when the definition env owns one.
+    /// Value binding visible at the definition site, if any.
     pub value: Option<Value>,
 }
 
@@ -919,16 +898,16 @@ fn defsite_key(name: &str, def_env: &Gc<Env>) -> String {
     format!("{name}{DEFSITE_MARK}ds-{}", def_env.defsite_identity())
 }
 
-/// The definition env's OWNED slots for `name` (function slot first,
-/// then value slot — dual-slot fidelity). `None` when the definition
-/// env owns nothing under this spelling: the reference is not a
-/// definition-site reference and keeps the frozen legacy reading (bare
-/// name, resolved at the call site). Only owned slots qualify — names
-/// inherited from outer scopes or the global root (builtins, core
-/// forms) stay call-site-resolved on every face.
+/// A named module sees its own definitions, explicit imports and the
+/// prelude allowed by its header. Scripts retain their owned-only rule.
+/// Use the same two slots for eager imports and expansion, including nil.
 fn defsite_slots(name: &str, def_env: &Gc<Env>) -> Option<(Option<Value>, Option<Value>)> {
-    let fn_value = def_env.get_fn_owned(name);
-    let value = def_env.get_owned(name);
+    let module = def_env.module_scope().is_some_and(|s| s.module.is_some());
+    let (fn_value, value) = if module && !crate::module::ModuleScope::is_mechanism_name(name) {
+        (def_env.get_fn(name), def_env.get(name))
+    } else {
+        (def_env.get_fn_owned(name), def_env.get_owned(name))
+    };
     if fn_value.is_none() && value.is_none() {
         None
     } else {
@@ -937,73 +916,81 @@ fn defsite_slots(name: &str, def_env: &Gc<Env>) -> Option<(Option<Value>, Option
 }
 
 /// Bind a free template identifier to its definition-site binding:
-/// probe the owned slots and register them in the DEFINITION env's
+/// probe the visible slots and register them in the definition env's
 /// private lane under the opaque lane key — the same Gc values, so one
 /// ABI, no recompilation, and NO binding ever lands in any public
 /// namespace (`data`/`fns` stay untouched; the caller-side lane entries
 /// come from the require install). Plain symbol resolution never
 /// consults the lane, so the key is not a name anything user-reachable
 /// can resolve. Idempotent: an unchanged entry is not rewritten.
-/// Returns the lane key, or `None` when the definition env does not own
-/// the name.
-fn defsite_bind(name: &str, def_env: &Gc<Env>) -> Option<String> {
-    let (fn_value, value) = defsite_slots(name, def_env)?;
-    let key = defsite_key(name, def_env);
-    def_env.set_defsite(&key, fn_value, value);
-    Some(key)
+/// Check missing bare names only after lexical resolution and clause
+/// selection. Eager imports also scan binders and unused clauses.
+pub(crate) fn defsite_bind(name: &str, def_env: &Gc<Env>) -> Result<Option<String>, EvalError> {
+    if let Some((fn_value, value)) = defsite_slots(name, def_env) {
+        let key = defsite_key(name, def_env);
+        def_env.set_defsite(&key, fn_value, value);
+        return Ok(Some(key));
+    }
+    // A named module fixes the vocabulary of a template. A missing bare
+    // binding (including a masked prelude name) must not become a caller
+    // reference. Leave syntax and qualified references to their own readers.
+    if def_env.module_scope().is_some_and(|s| s.module.is_some())
+        && !crate::special::is_special_form_name(name)
+        && !crate::module::ModuleScope::is_mechanism_name(name)
+        && !name.starts_with('&')
+        && crate::special::internal_primitive_handler(name).is_none()
+        && crate::module::qualified_parts(name).is_none()
+        && crate::macros::dot_head_member(name).is_none()
+    {
+        return Err(EvalError::symbol_not_found(name));
+    }
+    Ok(None)
 }
 
 /// Lower the tree's definition-site references: a template identifier
 /// the binding analysis left free (no introduced binder pairs it) whose
-/// name the definition env OWNS is a reference into the macro's
+/// name is visible at the definition site is a reference into the macro's
 /// definition world — lowered to a scoped route (`Sexp::DsRef` carrying
 /// the opaque lane key) so a consumer's same-name binding can never
 /// capture it and no published spelling can address the binding.
-/// depth rule the evaluator's own `quasi` applies (see [`QuasiDepth`]):
+/// Follow the same depth rule as the evaluator's `quasi` (see [`QuasiDepth`]):
 /// a depth-1 `unquote`/`unquote-splicing` form is CODE the caller's
 /// evaluation runs, so its free identifiers ARE references.
-fn resolve_defsite(tree: &mut HNode, def_env: &Gc<Env>) {
-    resolve_defsite_at(tree, def_env, QuasiDepth::Code);
-}
-
-fn resolve_defsite_at(tree: &mut HNode, def_env: &Gc<Env>, depth: QuasiDepth) {
+fn resolve_defsite_at(
+    tree: &mut HNode,
+    def_env: &Gc<Env>,
+    depth: QuasiDepth,
+) -> Result<(), EvalError> {
+    let split = match tree {
+        HNode::List(items) => split_list(items, depth),
+        _ => None,
+    };
     match tree {
         HNode::Ident { name, ctx } => {
             // Data positions (inside a quasiquote, outside an active
             // unquote) hold literal symbols, never references.
             if depth == QuasiDepth::Code && ctx.role == IdentRole::Template && name != "_" {
-                if let Some(key) = defsite_bind(name, def_env) {
+                if let Some(key) = defsite_bind(name, def_env)? {
                     *name = key;
                     ctx.role = IdentRole::Defsite;
                 }
             }
         }
         HNode::List(items) | HNode::Vector(items) | HNode::Set(items) => {
-            let head = match items.first() {
-                Some(HNode::Ident { name, .. }) => Some(name.as_str()),
-                _ => None,
-            };
-            match head.and_then(|h| quasi_split(h, items.len(), depth)) {
-                Some((skip, inner)) => {
-                    for item in items.iter_mut().skip(skip) {
-                        resolve_defsite_at(item, def_env, inner);
-                    }
-                }
-                None => {
-                    for item in items {
-                        resolve_defsite_at(item, def_env, depth);
-                    }
-                }
+            let (skip, inner) = split.unwrap_or((0, depth));
+            for item in items.iter_mut().skip(skip) {
+                resolve_defsite_at(item, def_env, inner)?;
             }
         }
         HNode::Map(pairs) => {
             for (k, v) in pairs {
-                resolve_defsite_at(k, def_env, depth);
-                resolve_defsite_at(v, def_env, depth);
+                resolve_defsite_at(k, def_env, depth)?;
+                resolve_defsite_at(v, def_env, depth)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// The quote/quasiquote state a template position walks under — the
@@ -1026,6 +1013,13 @@ enum QuasiDepth {
     Code,
     /// Data position inside a quasiquote at this depth.
     Data(u32),
+}
+
+fn split_list(items: &[HNode], depth: QuasiDepth) -> Option<(usize, QuasiDepth)> {
+    match items.first() {
+        Some(HNode::Ident { name, .. }) => quasi_split(name, items.len(), depth),
+        _ => None,
+    }
 }
 
 /// How one form splits under the depth walker: `None` for an ordinary
@@ -1117,7 +1111,7 @@ fn template_free_idents_at(
         }
         Sexp::List(items, _) | Sexp::Vector(items, _) | Sexp::Set(items, _) => {
             let head = match items.front() {
-                Some(Sexp::Symbol(h, _)) => Some(h.as_str()),
+                Some(Sexp::Symbol(h, _)) if matches!(template, Sexp::List(..)) => Some(h.as_str()),
                 _ => None,
             };
             match head.and_then(|h| quasi_split(h, items.len(), depth)) {

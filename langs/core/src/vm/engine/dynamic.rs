@@ -559,13 +559,8 @@ pub(super) fn exec_dynamic<'a>(
                         })
                 };
                 if let Some(index) = selected {
-                    effect_pending_pop();
-                    let pending = state.pending_resumes.remove(index);
                     let value = pop_stack(&mut state.stack)?;
-                    let Some(continuation) = pending.continuation else {
-                        return Err(s1_handle_exit_refusal());
-                    };
-                    return Err(EvalError::continuation_transfer(continuation, value));
+                    return Err(complete_pending(state, index, value));
                 }
             }
         }

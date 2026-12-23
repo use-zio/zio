@@ -783,7 +783,7 @@ fn compiled_recovery_app_runs_without_a_checkout() {
     let app = work.join("app");
     std::fs::write(
         &source,
-        "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (unwind-protect (error 'oops) (println \"cleanup\"))) (fallback [v] v))",
+        "(restart-case (with-handlers ((oops (fn (c) (invoke-restart 'fallback 42)))) (unwind-protect (error 'oops) (println \"cleanup\"))) (fallback (v) v))",
     )
     .expect("write source");
     let compile = Command::new(env!("CARGO_BIN_EXE_zio"))

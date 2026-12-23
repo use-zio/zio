@@ -179,7 +179,7 @@ fn mixed_catch_restart_extent_boundaries_unwind_in_push_order() {
         //    restart case (0 args offered, 1 declared), then the extent,
         //    then the catch.
         (
-            "(try (dynamic-wind (fn () nil) (fn () (restart-case (error 'boom \"x\") (r [x] :restart))) (fn () (println \"after\"))) (catch any :caught))",
+            "(try (dynamic-wind (fn () nil) (fn () (restart-case (error 'boom \"x\") (r (x) :restart))) (fn () (println \"after\"))) (catch any :caught))",
             Value::Keyword("caught".into()),
             "after\n",
         ),

@@ -488,7 +488,7 @@ fn lazy_gate_refuses_unrelated_ops_without_touching_the_library() {
     assert!(
         ctx.modules
             .borrow()
-            .find(&["zio".into(), "io".into()])
+            .find(&["std".into(), "io".into()])
             .is_none(),
         "an unmatched non-IO op must not load the IO library"
     );

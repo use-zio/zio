@@ -510,9 +510,10 @@ pub fn register(ctx: &EvalContext) {
 /// (procedural macro callbacks run inside expansion, so no such flag
 /// can distinguish a user caller).
 fn gated_lane_op(arg: Option<&Value>) -> Option<&'static str> {
-    const LANE_OPS: [&str; 7] = [
+    const LANE_OPS: [&str; 8] = [
         "defsite",
         "defsite-fn",
+        "defsite-bind",
         "defsite-set",
         "fn-owned",
         "owned",
@@ -1113,38 +1114,13 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 fn_value.unwrap_or(Value::Nil)
             ])))
         }
-        // Register one private binding in this env's lane. The portable
-        // defsite pass calls it on the DEFINITION env (same-file
-        // resolution); the require install calls it on the IMPORTING env
-        // (cross-module resolution). Idempotent per key.
-        "defsite-set" => {
-            arity(args, 5)?;
-            let key = string(&args[2])?;
-            let fn_value = match &args[3] {
-                Value::Nil => None,
-                other => Some(other.clone()),
-            };
-            let value = match &args[4] {
-                Value::Nil => None,
-                other => Some(other.clone()),
-            };
-            env.set_defsite(&key, fn_value, value);
-            Ok(Value::Nil)
-        }
-        // Strictly-owned function-slot probe ([exists, value]) — NO
-        // root fallback. The defsite ownership test (expand.zio
-        // zi--hyg-defsite-fn-owned) must mistake neither a root/core
-        // binding nor another module's export for a definition-site
-        // dependency: only bindings the DEFINITION env owns are
-        // mirrored, matching hygiene.rs defsite_slots (get_fn_owned).
-        "fn-owned" => {
+        // Keep lookup and registration together. A nil value is a present
+        // slot and both Lisp-2 slots can be occupied simultaneously.
+        "defsite-bind" => {
             arity(args, 3)?;
-            let name = string(&args[2])?;
-            let value = env.get_fn_owned(name);
-            Ok(Value::Vector(Arc::new(vector![
-                Value::Boolean(value.is_some()),
-                value.unwrap_or(Value::Nil)
-            ])))
+            Ok(crate::hygiene::defsite_bind(&string(&args[2])?, &env)?
+                .map(|key| Value::String(key.into()))
+                .unwrap_or(Value::Nil))
         }
         "reserve-definitions" => {
             arity(args, 3)?;
@@ -2216,7 +2192,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             // ADR-081 决定 7: the same typed target failures as the AST
             // and instruction faces.
             let generic = crate::zos::gf::resolve_method_target(&env, name)?;
-            generic.add_method(method);
+            crate::zos::gf::register_method(generic, None, method)?;
             Ok(Value::Nil)
         }
         "next" => {

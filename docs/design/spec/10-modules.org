@@ -268,7 +268,9 @@ git 历史，不在本章恢复别名或双解析器。
   在执行体之前拒绝（嵌套重定义同样拒绝），不同锁定主版本可以同名；重复
   =require= 幂等；开发模式（REPL、=--watch=）的重载*成功后才替换*原注册，
   失败保留原注册，不回滚已发生的外部副作用，已取得的引用不自动跟随更新，
-  且不扩大任何授权。*循环与授权*：R-MOD-07 的循环拒绝保留；授权根与锁定
+  且不扩大任何授权。*方法登记*：模块体求值或导出校验失败，撤销本次在该模块词法作用域中
+  成功登记的 =defmethod=（含 Layer），并使相关分派缓存失效。已成功加载的依赖
+  保留其方法。登记冲突规则见 [[09-objects-zos.org][R-ZOS-03]]。*循环与授权*：R-MOD-07 的循环拒绝保留；授权根与锁定
   身份不得被进程 CWD 绕过。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/module.rs:1905,2103,2117,2128；langs/core/src/special/module_forms.rs:23；langs/core/src/bootstrap.rs（loader）；langs/core/assets/compiler/compiler.zio:3531,4889

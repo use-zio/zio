@@ -582,11 +582,8 @@ pub struct Continuation {
     pub(super) delimited: bool,
     /// Whether a user effect continuation may be resumed. `zio/error` is abortive.
     pub(super) effect_resumable: bool,
-    /// ADR-073: the multiple-values register state at capture. Re-entry
-    /// restores it (mv forms take the full delivery; single-value
-    /// positions take the primary — ADR-066). Effect-handler resumes and
-    /// pause/restore deliveries stay single-value (mirror boundary,
-    /// ADR-050 §6/§7 unchanged).
+    /// Register restored on re-entry. A parked effect target receives the
+    /// completing branch's delivery just before transfer (ADR-005).
     pub(super) values: Option<Arc<im::Vector<Value>>>,
     /// ADR-065 / ADR-079 §9.1 (gate 1): the barrier domain that captured
     /// this continuation, when the capture happened inside a host call

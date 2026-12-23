@@ -674,7 +674,11 @@ pub(crate) const COMPOUND_HEAD_MSG: &str = "compound call head: a call head must
 /// ADR-087 strict Lisp-2 head resolution: function slots across the entire
 /// lexical chain, followed by qualified module functions. Value slots never
 /// supply a call head; function-valued variables must use `call`.
-fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub(crate) fn eval_head(
+    first: &Sexp,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
     // ADR-087 定义处卫生 scoped route: the head position reads the lane's
     // FUNCTION slot only — strict Lisp-2, like a symbol head.
     if let Sexp::DsRef(key, span) = first {
@@ -1449,7 +1453,7 @@ mod tests {
     #[test]
     fn test_loop_recur() {
         assert_eq!(
-            run("(loop [i 0 acc 0] (if (< i 5) (recur (+ i 1) (+ acc i)) acc))").unwrap(),
+            run("(loop ((i 0) (acc 0)) (if (< i 5) (recur (+ i 1) (+ acc i)) acc))").unwrap(),
             Value::Integer(10)
         );
     }

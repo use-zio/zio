@@ -1367,16 +1367,19 @@ fn archive_file(path: &Path, wanted: &str) -> String {
 fn package_zio_authors_a_pack_that_installs_under_its_full_name() {
     let sandbox = Sandbox::fresh();
     let source = sandbox.project.join("libs/rill");
-    fs::create_dir_all(&source).expect("create package source");
+    fs::create_dir_all(source.join("src")).expect("create package source");
+    // A domain-qualified ID selects Git resolution (see git_pkg_contract).
+    // Exercise the registry pack format here with its own namespaced ID.
     fs::write(
         source.join("package.zio"),
-        fs::read_to_string(workspace_root().join("libs/rill/package.zio"))
-            .expect("read the real rill manifest"),
+        r#"(package zio/rill
+             (version "0.5.0")
+             (module rill.cli (source "src/cli.zio")))"#,
     )
     .expect("write package.zio");
     fs::copy(
         workspace_root().join("libs/rill/src/cli.zio"),
-        source.join("cli.zio"),
+        source.join("src/cli.zio"),
     )
     .expect("copy the real rill library");
 

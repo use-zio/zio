@@ -38,7 +38,7 @@ unsafe impl Trace for Method {
 }
 
 /// Type specializer — specifies which argument types match.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Specializer {
     /// Accept any type
     T,
@@ -177,6 +177,109 @@ impl Source {
                 Some(name) => format!("layer {name}"),
                 None => format!("layer #{id}"),
             },
+        }
+    }
+}
+
+impl Method {
+    fn defining_module(&self) -> Option<String> {
+        let owner = crate::special::module_forms::scope_owner(&self.body.env)?;
+        let scope = owner.module_scope()?;
+        scope.module.as_ref().map(|name| name.replace('.', "/"))
+    }
+
+    fn signature(&self) -> Vec<String> {
+        self.specializers
+            .iter()
+            .map(|s| match s {
+                Specializer::T => String::from("t"),
+                Specializer::Exact(name) => name.clone(),
+            })
+            .collect()
+    }
+}
+
+/// A module may use its own methods while it loads. If it fails, remove
+/// only those exact entries, never another module's successful additions.
+pub(crate) struct MethodRegistration {
+    gf: Gc<GenericFunction>,
+    layer: Option<u32>,
+    method: Gc<Method>,
+}
+
+unsafe impl Trace for MethodRegistration {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.gf.trace(visit);
+        self.method.trace(visit);
+    }
+}
+
+impl MethodRegistration {
+    pub(crate) fn undo(self) {
+        let keep = |m: &Gc<Method>| !crate::gc::ptr_eq(m, &self.method);
+        if let Some(id) = self.layer {
+            let mut tables = self.gf.layer_methods.borrow_mut();
+            if let Some(table) = tables.get_mut(&id) {
+                table.retain(keep);
+                if table.is_empty() {
+                    tables.remove(&id);
+                }
+            }
+        } else {
+            self.gf.methods.borrow_mut().retain(keep);
+        }
+        self.gf.invalidate();
+    }
+}
+
+/// All language-level defmethod paths check the same table before
+/// modifying either the method set or its dispatch epoch.
+pub(crate) fn register_method(
+    gf: Gc<GenericFunction>,
+    layer: Option<u32>,
+    method: Gc<Method>,
+) -> Result<(), EvalError> {
+    let check = |table: &[Gc<Method>]| {
+        if let Some(existing) = table
+            .iter()
+            .find(|m| m.qualifier == method.qualifier && m.specializers == method.specializers)
+        {
+            let source = layer.map_or(Source::Base, Source::Layer);
+            let origin = |m: &Method| m.defining_module().unwrap_or_else(|| "<script>".into());
+            return Err(EvalError::invalid_form(format!(
+                "ambiguous applicable methods for {}: {} ({}) in {} already defined by {}; duplicate from {}",
+                gf.name,
+                method.qualifier.label(),
+                method.signature().join(", "),
+                source.display(),
+                origin(existing),
+                origin(&method),
+            )));
+        }
+        Ok(())
+    };
+    if let Some(id) = layer {
+        if let Some(table) = gf.layer_methods.borrow().get(&id) {
+            check(table)?;
+        }
+        gf.add_layer_method(id, method.clone());
+    } else {
+        check(&gf.methods.borrow())?;
+        gf.add_method(method.clone());
+    }
+    if let Some(owner) = crate::special::module_forms::scope_owner(&method.body.env) {
+        owner.record_method(MethodRegistration { gf, layer, method });
+    }
+    Ok(())
+}
+
+impl MethodQualifier {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Before => "before",
+            Self::After => "after",
+            Self::Around => "around",
         }
     }
 }
@@ -381,17 +484,16 @@ impl GenericFunction {
     /// override, and the overridden source stays reachable behind it
     /// through `call-next-method` (向后优先).
     ///
-    /// Returns the selected methods plus the read-only explanation trail
-    /// `(source display, specializer names)` per selected method.
-    fn plan_group(
+    /// Project each selected method into either the executable plan or a
+    /// read-only explanation. Normal dispatch never formats diagnostics.
+    fn plan_group<T>(
         &self,
         sources: &[(Source, Vec<Gc<Method>>)],
         arg_classes: &[ClassRef],
         qualifier: MethodQualifier,
-        label: &str,
-    ) -> Result<(Vec<Gc<Method>>, Vec<(String, Vec<String>)>), EvalError> {
+        select: impl Fn(&Source, Gc<Method>) -> T,
+    ) -> Result<Vec<T>, EvalError> {
         let mut group = Vec::new();
-        let mut trail = Vec::new();
         for (source, methods) in sources {
             let mut applicable: Vec<Gc<Method>> = methods
                 .iter()
@@ -404,27 +506,16 @@ impl GenericFunction {
                     return Err(EvalError::custom(format!(
                         "ambiguous applicable methods for {}: two {} methods have identical specializers and cannot be ordered without registration sequence (in {})",
                         self.name,
-                        label,
+                        qualifier.label(),
                         source.display()
                     )));
                 }
             }
             for method in applicable {
-                trail.push((
-                    source.display(),
-                    method
-                        .specializers
-                        .iter()
-                        .map(|s| match s {
-                            Specializer::T => String::from("t"),
-                            Specializer::Exact(name) => name.clone(),
-                        })
-                        .collect(),
-                ));
-                group.push(method);
+                group.push(select(source, method));
             }
         }
-        Ok((group, trail))
+        Ok(group)
     }
 
     fn plan_groups(
@@ -432,13 +523,11 @@ impl GenericFunction {
         sources: &[(Source, Vec<Gc<Method>>)],
         arg_classes: &[ClassRef],
     ) -> Result<DispatchResult, EvalError> {
-        let (around, _) =
-            self.plan_group(sources, arg_classes, MethodQualifier::Around, "around")?;
-        let (before, _) =
-            self.plan_group(sources, arg_classes, MethodQualifier::Before, "before")?;
-        let (primary, _) =
-            self.plan_group(sources, arg_classes, MethodQualifier::Primary, "primary")?;
-        let (after, _) = self.plan_group(sources, arg_classes, MethodQualifier::After, "after")?;
+        let methods = |qualifier| self.plan_group(sources, arg_classes, qualifier, |_, m| m);
+        let around = methods(MethodQualifier::Around)?;
+        let before = methods(MethodQualifier::Before)?;
+        let primary = methods(MethodQualifier::Primary)?;
+        let after = methods(MethodQualifier::After)?;
         let primary_uses_next = primary.first().is_none_or(|m| match &m.body.compiled {
             Some(closure) => closure
                 .module
@@ -564,36 +653,34 @@ impl GenericFunction {
             Value::Keyword("layers".into()),
             Value::Vector(std::sync::Arc::new(layer_names.into())),
         );
-        for (keyword, qualifier, label) in [
-            ("around", MethodQualifier::Around, "around"),
-            ("before", MethodQualifier::Before, "before"),
-            ("primary", MethodQualifier::Primary, "primary"),
-            ("after", MethodQualifier::After, "after"),
+        for qualifier in [
+            MethodQualifier::Around,
+            MethodQualifier::Before,
+            MethodQualifier::Primary,
+            MethodQualifier::After,
         ] {
-            let (_, trail) = self.plan_group(&sources, arg_classes, qualifier, label)?;
-            let entries: Vec<Value> = trail
-                .into_iter()
-                .map(|(source, specializers)| {
-                    let mut entry = im::HashMap::new();
-                    entry.insert(
-                        Value::Keyword("source".into()),
-                        Value::String((source).into()),
-                    );
-                    entry.insert(
-                        Value::Keyword("specializers".into()),
-                        Value::Vector(std::sync::Arc::new(
-                            specializers
-                                .into_iter()
-                                .map(|s| Value::String(s.into()))
-                                .collect::<Vec<_>>()
-                                .into(),
-                        )),
-                    );
-                    Value::Map(std::sync::Arc::new(entry))
-                })
-                .collect();
+            let entries = self.plan_group(&sources, arg_classes, qualifier, |source, method| {
+                let mut entry = im::HashMap::new();
+                entry.insert(
+                    Value::Keyword("source".into()),
+                    Value::String(source.display().into()),
+                );
+                if let Some(name) = method.defining_module() {
+                    entry.insert(Value::Keyword("module".into()), Value::String(name.into()));
+                }
+                let specs = method
+                    .signature()
+                    .into_iter()
+                    .map(|s| Value::String(s.into()))
+                    .collect();
+                entry.insert(
+                    Value::Keyword("specializers".into()),
+                    Value::Vector(std::sync::Arc::new(specs)),
+                );
+                Value::Map(std::sync::Arc::new(entry))
+            })?;
             map.insert(
-                Value::Keyword(keyword.into()),
+                Value::Keyword(qualifier.label().into()),
                 Value::Vector(std::sync::Arc::new(entries.into())),
             );
         }

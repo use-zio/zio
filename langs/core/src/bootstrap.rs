@@ -163,7 +163,8 @@ pub struct LoadProfile {
     roots: ModuleRoots,
     source_map: Arc<SourceMap>,
     io: Arc<dyn IoHost>,
-    // Bundles resolve source only in their sealed tree, even with host file grants.
+    run_observation: Option<std::rc::Rc<crate::observer::Observation>>,
+    // Module source authority is independent of the program's file grants.
     module_io: Arc<dyn IoHost>,
     modules: std::rc::Rc<std::cell::RefCell<crate::module::ModuleTable>>,
     meta_scope: std::rc::Rc<std::cell::Cell<usize>>,
@@ -193,6 +194,7 @@ impl LoadProfile {
             roots,
             source_map,
             module_io: Arc::clone(&io),
+            run_observation: None,
             io,
             modules: std::rc::Rc::new(std::cell::RefCell::new(crate::module::ModuleTable::new())),
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
@@ -277,6 +279,9 @@ impl LoadProfile {
         // require resolvable, and the load must not lose it.
         ctx.foreign_loader = self.foreign_loader.clone();
         ctx.layer_registry = self.layer_registry.clone();
+        if let Some(run) = &self.run_observation {
+            ctx.observation = run.as_ref().clone();
+        }
         *ctx.source_dir.borrow_mut() = path.parent().map(|dir| dir.to_path_buf());
         ctx.module_file.set(true);
         ctx
@@ -652,7 +657,7 @@ pub fn language_context_with_io(
     roots: ModuleRoots,
     io: Arc<dyn IoHost>,
 ) -> Result<EvalContext, EvalError> {
-    language_context_full(roots, io, None)
+    language_context_full(roots, io, None, None)
 }
 
 /// [`language_context_with_io`] with a package resolution graph
@@ -665,7 +670,7 @@ pub fn language_context_with_io_and_graph(
     io: Arc<dyn IoHost>,
     graph: Option<std::rc::Rc<crate::module::PackageGraph>>,
 ) -> Result<EvalContext, EvalError> {
-    language_context_full(roots, io, graph)
+    language_context_full(roots, io, graph, None)
 }
 
 /// [`language_context`] with a package resolution graph (ADR-087
@@ -677,13 +682,26 @@ pub fn language_context_with_graph(
     roots: ModuleRoots,
     graph: Option<std::rc::Rc<crate::module::PackageGraph>>,
 ) -> Result<EvalContext, EvalError> {
-    language_context_full(roots, Arc::new(crate::io::StdIoHost), graph)
+    language_context_full(roots, Arc::new(crate::io::StdIoHost), graph, None)
+}
+
+/// Assemble a bounded run. Only the loader can use `module_io`. Arm the
+/// observation before assembly: clones share step and depth counters and
+/// copy the original deadline. Bootstrap runs outside candidate fuel.
+pub fn bounded_language_context(
+    roots: ModuleRoots,
+    io: Arc<dyn IoHost>,
+    module_io: Arc<dyn IoHost>,
+    run: &crate::observer::Observation,
+) -> Result<EvalContext, EvalError> {
+    language_context_full(roots, io, None, Some((module_io, run)))
 }
 
 fn language_context_full(
     roots: ModuleRoots,
     io: Arc<dyn IoHost>,
     graph: Option<std::rc::Rc<crate::module::PackageGraph>>,
+    bounded: Option<(Arc<dyn IoHost>, &crate::observer::Observation)>,
 ) -> Result<EvalContext, EvalError> {
     // Natives live in the shared base; the user root (`ctx.env`) is a
     // child of it, and the compiler env (built by `EvalContext`) is a
@@ -692,7 +710,7 @@ fn language_context_full(
     let base = Gc::new(Env::new(None));
     builtins::setup_env(&base);
     let env = Gc::new(Env::new(Some(base)));
-    let ctx = EvalContext::with_io(env, Arc::clone(&io));
+    let mut ctx = EvalContext::with_io(env, Arc::clone(&io));
     let mut profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
         .with_compiler_env(ctx.compiler_env.clone())
@@ -705,6 +723,10 @@ fn language_context_full(
         .with_layer_registry(ctx.layer_registry.clone());
     if let Some(graph) = graph {
         profile = profile.with_package_graph(graph);
+    }
+    if let Some((module_io, run)) = bounded {
+        profile = profile.with_module_io(module_io);
+        profile.run_observation = Some(std::rc::Rc::new(run.clone()));
     }
     *ctx.loader.borrow_mut() = Some(profile.loader());
     // The root-IO installer's fallback gate reads the SAME granted
@@ -726,6 +748,9 @@ fn language_context_full(
     // opt-in via `interpreter::register` for hosts and reference tests
     // that document the metacircular surface.
     bootstrap_with_scope(&ctx, profile.meta_scope.clone())?;
+    if let Some(run) = profile.run_observation {
+        ctx.observation = run.as_ref().clone();
+    }
     Ok(ctx)
 }
 

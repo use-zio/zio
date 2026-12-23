@@ -40,6 +40,10 @@
 04-evaluation/002-let-parallel-bindings.zio|error|symbol not found: x
 04-evaluation/003-zero-is-truthy.zio|output|1
 04-evaluation/004-loop-in-let-initializer.zio|output|[6 9]
+04-evaluation/005-loop-sequence.zio|output|3
+04-evaluation/006-loop-vector-section.zio|error|bindings must be a list
+04-evaluation/007-recur-not-tail.zio|error|recur not in tail position
+04-evaluation/008-recur-arity.zio|error|recur argument count mismatch
 05-callables/001-apply-expands-tail.zio|output|6
 05-callables/002-mvb-list-shape.zio|output|3
 05-callables/003-single-primary-value.zio|output|11

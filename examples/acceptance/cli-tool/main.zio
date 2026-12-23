@@ -34,7 +34,7 @@
   (println (restart-case
              (with-handlers ((StreamClosed (fn (c) (invoke-restart 'closed))))
                (count-stream s 4))
-             (closed [] :stream-closed))))
+             (closed () :stream-closed))))
 
 ;; Stop the writer immediately before or after the host rename. A sibling
 ;; cancels the scope only once the writer has reached that boundary.

@@ -642,22 +642,17 @@ pub fn do_defgeneric(
     // the function-space binding installs.
     env.check_definition_shadow(&name)?;
 
-    // Parse lambda list: (shape) or (a b c)
-    let lambda_list = match &args[1] {
-        Sexp::List(l, _) | Sexp::Vector(l, _) => l
-            .iter()
-            .map(|item| match item {
-                Sexp::Symbol(s, _) => s.clone(),
-                _ => "<param>".into(),
-            })
-            .collect(),
-        other => {
-            return Err(EvalError::type_error(
-                "list",
-                format!("lambda list: {}", other.kind()),
-            ));
-        }
-    };
+    // Validate before publishing the generic. Introspection keeps source
+    // names, never the fresh temporaries introduced by destructuring.
+    let items = super::parameter_table(&args[1])?;
+    super::patterns::parse_param_items(&items, false)?;
+    let lambda_list = items
+        .iter()
+        .map(|item| match item {
+            Sexp::Symbol(s, _) => s.clone(),
+            _ => "<param>".into(),
+        })
+        .collect();
 
     let gf = GenericFunction::new(name.clone(), lambda_list);
     // ADR-080: the attached doc is the generic function's *general
@@ -666,6 +661,23 @@ pub fn do_defgeneric(
     // A generic function is a callable function-space binding.
     env.set_fn(name, Value::object(Box::new(GFObject::new(gf))));
     Ok(TailResult::Value(Value::Nil))
+}
+
+/// The AST needs both the binding name and the dispatch specializer. The
+/// VM already has compiled parameters but must validate the same shape.
+pub(crate) fn method_parameter(spec: &Sexp) -> Result<(&str, Specializer), EvalError> {
+    match spec {
+        Sexp::Symbol(name, _) => return Ok((name, Specializer::T)),
+        Sexp::List(pair, _) if pair.len() == 2 => {
+            if let (Sexp::Symbol(name, _), Sexp::Symbol(class, _)) = (&pair[0], &pair[1]) {
+                return Ok((name, Specializer::Exact(class.clone())));
+            }
+        }
+        _ => {}
+    }
+    Err(EvalError::invalid_form(format!(
+        "invalid specializer: {spec}"
+    )))
 }
 
 /// (defmethod name (specializer ...) body)
@@ -724,15 +736,7 @@ pub fn do_defmethod(
     // Parse specializers: (shape) or ((name type) ...)
     let specializers_sexp = &args[arg_idx];
     arg_idx += 1;
-    let specializer_list = match specializers_sexp {
-        Sexp::List(l, _) | Sexp::Vector(l, _) => l,
-        other => {
-            return Err(EvalError::type_error(
-                "list",
-                format!("specializers: {}", other.kind()),
-            ));
-        }
-    };
+    let specializer_list = super::parameter_table(specializers_sexp)?;
 
     // ADR-089 决定 2: the optional `:in Layer` marker AFTER the
     // specializer list (the official source shape). The layer is named
@@ -747,35 +751,12 @@ pub fn do_defmethod(
         arg_idx += 2;
     }
 
-    let mut specializers = Vec::new();
-    let mut param_names = Vec::new();
-    for item in specializer_list {
-        match item {
-            Sexp::Symbol(s, _) => {
-                // Bare symbol: (name) — accepts any type (T specializer)
-                specializers.push(Specializer::T);
-                param_names.push(s.clone());
-            }
-            Sexp::List(inner, _) if inner.len() == 2 => {
-                // ((name TypeName)): both positions must be symbols. A
-                // keyword or nested form in either slot is a malformed
-                // specializer — never a silently dropped parameter that
-                // shifts every later specializer one position.
-                let pair = (&inner[0], &inner[1]);
-                let (Sexp::Symbol(name_s, _), Sexp::Symbol(type_s, _)) = pair else {
-                    return Err(EvalError::invalid_form(format!(
-                        "invalid specializer: {item}"
-                    )));
-                };
-                specializers.push(Specializer::Exact(type_s.clone()));
-                param_names.push(name_s.clone());
-            }
-            _ => {
-                return Err(EvalError::invalid_form(format!(
-                    "invalid specializer: {item}"
-                )));
-            }
-        }
+    let mut specializers = Vec::with_capacity(specializer_list.len());
+    let mut param_names = Vec::with_capacity(specializer_list.len());
+    for item in &specializer_list {
+        let (name, specializer) = method_parameter(item)?;
+        param_names.push(name.to_owned());
+        specializers.push(specializer);
     }
 
     // Parse body. A method body with several forms is a SEQUENCE, not a
@@ -809,12 +790,7 @@ pub fn do_defmethod(
     // the name is not bound at all, or it is bound to something that is
     // not a generic function (the message then points at `defgeneric`).
     let gf = crate::zos::gf::resolve_method_target(env, &gf_name)?;
-    match layer {
-        // The layer's own table — the base table stays untouched, so a
-        // call outside the layer keeps the base behavior.
-        Some(layer_id) => gf.add_layer_method(layer_id, method),
-        None => gf.add_method(method),
-    }
+    crate::zos::gf::register_method(gf, layer, method)?;
     Ok(TailResult::Value(Value::Nil))
 }
 /// (call-next-method) → value

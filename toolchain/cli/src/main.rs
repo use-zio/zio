@@ -18,15 +18,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use zio_core::bootstrap::{
-    ModuleRoots, base_env, language_context, language_context_with_graph, language_context_with_io,
+    ModuleRoots, base_env, bounded_language_context, language_context, language_context_with_graph,
 };
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::harness::{Capability, CapabilitySet};
-use zio_core::io::CapturingIoHost;
+use zio_core::io::StdIoHost;
 use zio_core::module::{ForeignPin, PackageGraph, PackageNode};
+use zio_core::observer::Observation;
 use zio_core::value::{NativeFn, Value};
 
+mod bounded_io;
 mod build_info;
 mod bundle;
 mod commands;
@@ -473,25 +475,31 @@ fn call_entry(ctx: &EvalContext, entry: &str, argument: Option<Value>) -> Result
 /// The status is computed here from the real outcome — a refusal and a
 /// failure are different facts, and letting the program name its own
 /// status would let a failed run report itself as a clean one.
-fn run_bounded(run: &BoundedRun, source: &str) -> Value {
+fn run_bounded(run: &BoundedRun, source: &str, extra_roots: &[PathBuf]) -> BoundedFrame {
     let limit = match run.step_limit() {
         Ok(limit) => limit,
         Err(error) => return envelope("refused", Value::Nil, "", false, &error.to_string(), 0),
     };
-    let started = std::time::Instant::now();
     // The candidate prints into this host, not onto the real stdout: the
     // envelope carries the output, and the framed stream stays one
     // NDJSON frame a worker can parse.
-    let printed = Arc::new(CapturingIoHost::new());
+    let printed = Arc::new(bounded_io::BoundedOutput::default());
+    let budget = Observation::default();
     let outcome = (|| -> Result<Value, EvalError> {
         let depth_limit = run.depth_limit()?;
-        let io: Arc<dyn zio_core::io::IoHost> = printed.clone();
-        let ctx = language_context_with_io(ModuleRoots::empty(), io)?;
-        ctx.set_step_ceiling(limit);
-        ctx.set_depth_ceiling(depth_limit);
-        if run.timeout_ms > 0 {
-            ctx.set_deadline(std::time::Duration::from_millis(run.timeout_ms));
+        if run.timeout_ms == 0 {
+            return Err(EvalError::custom(
+                "invalid-input: --timeout-ms must be greater than zero",
+            ));
         }
+        budget.set_fuel_ceiling(limit);
+        budget.set_depth_ceiling(depth_limit);
+        budget.set_deadline(std::time::Duration::from_millis(run.timeout_ms));
+        // Only the launcher supplies module roots. No project graph, script
+        // directory or ambient search path, and no runtime file access.
+        let roots = ModuleRoots::new(extra_roots.to_vec())
+            .map_err(|error| EvalError::custom(format!("invalid-input: {error}")))?;
+        let ctx = bounded_language_context(roots, printed.clone(), Arc::new(StdIoHost), &budget)?;
         zio_core::bytecode::run_source(&ctx, &run.source_name, source)?;
         let value = match &run.entry {
             Some(entry) => call_entry(&ctx, entry, None)?,
@@ -502,44 +510,38 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         if ctx.steps_spent() >= limit {
             return Err(EvalError::custom("execution stopped: step ceiling reached"));
         }
-        if started.elapsed() >= std::time::Duration::from_millis(run.timeout_ms) {
+        if budget.is_deadline_expired() {
             return Err(EvalError::custom(
                 "timeout: candidate exceeded its deadline",
             ));
         }
         Ok(value)
     })();
-    const OUTPUT_CAP: usize = 64 * 1024;
-    let text = printed.text();
-    let (output, truncated) = if text.len() > OUTPUT_CAP {
-        let mut cut = OUTPUT_CAP;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        (text[..cut].to_string(), true)
-    } else {
-        (text, false)
-    };
+    let steps = budget.fuel_spent();
+    let (output, truncated) = printed.take();
     match outcome {
-        Ok(value) => envelope("completed", value, &output, truncated, "", 0),
+        Ok(value) => envelope("completed", value, &output, truncated, "", steps),
         Err(error) => {
             let message = error.to_string();
-            let status = if message.contains("step ceiling") || message.contains("timeout") {
-                "failed"
-            } else if message.starts_with("invalid-input:")
+            let status = if message.starts_with("invalid-input:")
                 || message.starts_with("capability-denied:")
             {
                 "refused"
             } else {
                 "failed"
             };
-            envelope(status, Value::Nil, &output, truncated, &message, 0)
+            envelope(status, Value::Nil, &output, truncated, &message, steps)
         }
     }
 }
 
-/// The machine-readable result envelope. Keyed maps, so a consumer does
-/// not have to know a positional order to read a failure.
+/// Encode before choosing the exit status. A successful call can still
+/// return a function or another value outside the JSON profile.
+struct BoundedFrame {
+    json: String,
+    success: bool,
+}
+
 fn envelope(
     status: &str,
     result: Value,
@@ -547,35 +549,33 @@ fn envelope(
     truncated: bool,
     error: &str,
     steps: u64,
-) -> Value {
-    let mut entries: Vec<(&str, Value)> = vec![
-        ("status", Value::String(status.into())),
-        ("result", result),
-        ("output", Value::String(output.into())),
-        ("output-truncated", Value::Boolean(truncated)),
-        ("error", Value::String(error.into())),
-        ("steps", Value::Integer(steps as i64)),
-    ];
-    let mut map = zio_core::im::HashMap::new();
-    for (key, value) in entries.drain(..) {
-        map.insert(Value::Keyword(key.into()), value);
-    }
-    Value::Map(Arc::new(map))
-}
-
-/// Print one envelope as a single NDJSON line, so a supervisor reading
-/// the child's stdout never has to guess where a record ends.
-fn emit_framed(value: &Value) {
-    // A frame consumer parses NDJSON with a strict JSON parser, so the
-    // envelope ships as real JSON — the Zio map printer's `:keyword`
-    // spelling is not a frame. The envelope is strings, integers and nil
-    // by construction; the fallback turns a serialization surprise into
-    // a failed frame rather than a line no consumer can read.
-    match zio_core::builtins::json::to_json(value) {
-        Ok(json) => println!("{json}"),
-        Err(_) => println!(
-            r#"{{"status":"failed","result":null,"output":"","output-truncated":false,"error":"result not representable as JSON","steps":0}}"#
-        ),
+) -> BoundedFrame {
+    let encode = |status: &str, result, error: &str| {
+        let entries = [
+            ("status", Value::String(status.into())),
+            ("result", result),
+            ("output", Value::String(output.into())),
+            ("output-truncated", Value::Boolean(truncated)),
+            ("error", Value::String(error.into())),
+            ("steps", Value::Integer(steps as i64)),
+        ];
+        let map = entries
+            .into_iter()
+            .map(|(key, value)| (Value::Keyword(key.into()), value))
+            .collect();
+        zio_core::builtins::json::to_json(&Value::Map(Arc::new(map)))
+    };
+    match encode(status, result, error) {
+        Ok(json) => BoundedFrame {
+            json: json.to_string(),
+            success: status == "completed",
+        },
+        Err(_) => BoundedFrame {
+            json: encode("failed", Value::Nil, "result not representable as JSON")
+                .expect("a scalar-only failure frame is JSON")
+                .to_string(),
+            success: false,
+        },
     }
 }
 
@@ -1197,6 +1197,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        zio compile PROGRAM.zio -o OUT\n\
        zio build INPUT --target native|browser|wasm-wasi -o APP [--entry NAME] [--module PATH=PATH]...\n\
        \n\
+       --lib-dir DIR    module root (repeatable, the only roots in bounded mode)\n\
        --entry NAME     call NAME after the source loads, with no arguments (bounded mode)\n\
        --step-limit N   stop after N evaluator steps (opt-in on plain scripts; required with --entry/--emit-framed)\n\
        --timeout-ms N   wall-clock ceiling in ms (opt-in on plain scripts; default 30000 in bounded mode)\n\
@@ -1646,14 +1647,9 @@ fn run_main() {
             }
         };
         bounded.source_name = name;
-        let result = run_bounded(&bounded, &source);
-        emit_framed(&result);
-        // A refused or failed run exits nonzero so a supervisor that
-        // only checks the status code still notices.
-        let failed = matches!(&result, Value::Map(map) if matches!(
-            map.get(&Value::Keyword("status".into())),
-            Some(Value::String(text)) if text == "failed" || text == "refused"));
-        std::process::exit(i32::from(failed));
+        let result = run_bounded(&bounded, &source, &extra_roots);
+        println!("{}", result.json);
+        std::process::exit(i32::from(!result.success));
     }
 
     let Some(path) = script else {

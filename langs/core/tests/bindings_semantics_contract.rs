@@ -1,6 +1,7 @@
-//! Binding semantics contract (ADR-051): grouped-pair sections and the
-//! parallel `let` split, on all three semantic faces (Rust special forms,
-//! the self-hosted meta evaluator, the compiled frontend + VM).
+//! Binding semantics contract (ADR-002): grouped-pair sections and the
+//! parallel `let` split, through three public entry points. The interpreter
+//! API delegates to the VM. Compare AST and bytecode in independent contexts
+//! for tests that mutate global or captured state.
 //!
 //! Pinned semantics:
 //! - `let` binds in parallel: every initializer is evaluated in the OUTER
@@ -10,7 +11,7 @@
 //! - `let*` binds sequentially: each initializer sees the bindings
 //!   before it;
 //! - paired sections `(let ((x 1) (y 2)) …)` are the ONLY `let`/`let*`
-//!   shape (ADR-096 S5); the flat `[x 1 y 2]` vector and `(x 1 y 2)`
+//!   shape (ADR-002); the flat `[x 1 y 2]` vector and `(x 1 y 2)`
 //!   list sections are retired and refused, never re-interpreted;
 //! - destructuring patterns ride the paired name slot; pattern groups stay
 //!   independent (a pattern's extraction cannot see another group's
@@ -19,7 +20,7 @@
 //!   a `fn` body that references a sibling binding is equally unbound —
 //!   sequential dependency belongs to `let*`;
 //! - `loop` keeps parallel entry bindings (grouped shape accepted, strict
-//!   symbol contract and single-expression body unchanged);
+//!   symbol contract and an implicit sequence);
 //! - a `let` body is an implicit progn; an empty section binds nothing;
 //! - form errors precede evaluation: a non-symbol, non-pattern name slot
 //!   is a typed rejection even when an initializer itself would fail.
@@ -70,6 +71,41 @@ fn assert_faces_error(ctx: &EvalContext, src: &str, needle: &str) {
 }
 
 #[test]
+fn ast_and_bytecode_agree_on_captured_bindings_in_fresh_environments() {
+    for (src, expected) in [
+        (
+            "(def x 40) (let ((x 1) (f (fn () x))) [x (call f)])",
+            "[1 40]",
+        ),
+        (
+            "(def x 40) (let* ((x 1) (f (fn () x))) [x (call f)])",
+            "[1 1]",
+        ),
+        (
+            "(def x 40) (loop ((x 2) (f (fn () x))) [x (call f)])",
+            "[2 40]",
+        ),
+        (
+            "(let ((x 1)) (flet ((x () 2)) (let ((bump (fn () (set! x (+ x (x)))))) (call bump) (call bump) [x (call #'x)])))",
+            "[5 2]",
+        ),
+        (
+            "(def x 40) (defsyntax pair () ((_ a) (let ((x 1) (f (fn () x))) [x (call f) a]))) (let ((x 7)) (pair x))",
+            "[1 40 7]",
+        ),
+    ] {
+        let (ast, _) = context();
+        let (vm, _) = context();
+        let left = bootstrap::eval_source(&ast, "capture", src)
+            .unwrap_or_else(|e| panic!("AST: {src}: {e}"));
+        let right =
+            bytecode::run_source(&vm, "capture", src).unwrap_or_else(|e| panic!("VM: {src}: {e}"));
+        crate::face_support::assert_same_observation(&left, &right, src);
+        assert_eq!(left.to_string(), expected, "{src}");
+    }
+}
+
+#[test]
 fn let_binds_in_parallel_seeing_the_outer_binding() {
     let (ctx, _io) = context();
     bootstrap::eval_source(&ctx, "probe", "(def x 99)").unwrap();
@@ -96,8 +132,57 @@ fn let_star_binds_sequentially() {
     let (ctx, _io) = context();
     bootstrap::eval_source(&ctx, "probe", "(def x 99)").unwrap();
     assert_faces_value(&ctx, "(let* ((x 1) (y x)) y)", "1");
-    assert_faces_value(&ctx, "(let* ((x 1) (y x)) y)", "1");
+    assert_faces_value(&ctx, "(let* ((x 1) (y (+ x 1)) (z (+ y 1))) z)", "3");
     assert_faces_value(&ctx, "(let* ((y x)) y)", "99");
+}
+
+#[test]
+fn only_paired_lists_open_binding_sections() {
+    let (ctx, _io) = context();
+    for head in ["let", "let*", "loop"] {
+        for section in ["[]", "[x 1]", "[(x 1)]", "(x 1)", "([x 1])"] {
+            let src = format!("({head} {section} 42)");
+            assert_faces_error(&ctx, &src, "binding");
+        }
+        assert_faces_value(&ctx, &format!("({head} () 42)"), "42");
+    }
+}
+
+#[test]
+fn restart_tables_are_parenthesized_and_fixed_arity() {
+    let (ctx, _io) = context();
+    for table in ["[]", "[v]"] {
+        let src = format!("(restart-case (/ 1 0) (ok {table} 42))");
+        assert_faces_error(&ctx, &src, "parenthesized");
+    }
+    for table in ["(&rest xs)", "(& xs)", "(&optional x)", "(&key x)"] {
+        let src = format!("(restart-case (/ 1 0) (ok {table} 42))");
+        assert_faces_error(&ctx, &src, "fixed arity");
+    }
+    assert_faces_value(&ctx, "(restart-case (invoke-restart 'ok) (ok () 42))", "42");
+    assert_faces_value(
+        &ctx,
+        "(restart-case (invoke-restart 'ok 40) (ok (x) (+ x 2)))",
+        "42",
+    );
+}
+
+#[test]
+fn generic_and_method_tables_require_parentheses() {
+    let (ctx, _io) = context();
+    assert_faces_error(&ctx, "(defgeneric bad [x])", "parenthesized");
+    assert_faces_error(&ctx, "(defgeneric bad (1))", "param name must be a symbol");
+    assert_faces_error(&ctx, "(defgeneric bad (x &rest))", "&rest requires");
+    assert_faces_value(&ctx, "(defgeneric pair ([x y]))", "nil");
+
+    bootstrap::eval_source(&ctx, "probe", "(defgeneric f (x))").unwrap();
+    for src in [
+        "(defmethod f [x] x)",
+        "(defmethod f :before [(x Integer)] x)",
+    ] {
+        assert_faces_error(&ctx, src, "parenthesized");
+    }
+    assert_faces_value(&ctx, "((fn ([x y]) (+ x y)) [40 2])", "42");
 }
 
 #[test]
@@ -196,17 +281,16 @@ fn loop_keeps_parallel_entry_and_the_strict_symbol_contract() {
     bootstrap::eval_source(&ctx, "probe", "(def x 99)").unwrap();
     // Grouped shape accepted; entry bindings are parallel (y sees outer x).
     assert_faces_value(&ctx, "(loop ((x 1) (y x)) (if (= y 99) y x))", "99");
-    // Recur still rebinds positionally and the single-expression body
-    // contract stays.
+    // Recur still rebinds positionally, including after a non-tail form.
     assert_faces_value(
         &ctx,
         "(loop ((i 0) (acc 0)) (if (= i 10) acc (recur (+ i 1) (+ acc i))))",
         "45",
     );
-    assert_faces_error(
+    assert_faces_value(
         &ctx,
-        "(loop ((i 0)) 1 (recur 1))",
-        "loop body must be a single expression",
+        "(let ((n 0)) (loop ((i 0)) (set! n (+ n 1)) (if (< i 2) (recur (+ i 1)) n)))",
+        "3",
     );
     assert_faces_error(
         &ctx,
@@ -219,12 +303,12 @@ fn loop_keeps_parallel_entry_and_the_strict_symbol_contract() {
 fn sibling_dependency_requires_let_star_in_the_generated_wraps() {
     let (ctx, _io) = context();
     // Lambda-list wraps chain extraction pairs (`r <- %tail`): compiled
-    // under ADR-051 they must stay sequential.
+    // under ADR-002 they must stay sequential.
     assert_faces_value(&ctx, "((fn (a &rest r) (list a r)) 1 2 3)", "(1 (2 3))");
     assert_faces_value(
         &ctx,
-        "(defun f (a &optional (b 10)) (list a b)) (defun g (a &key (k 42)) (list a k)) [(f 1) (g 1)]",
-        "[(1 10) (1 42)]",
+        "(defun f (a &optional (b 10)) (list a b)) (defun g (a &key (k 42)) (list a k)) [(f 1) (g 1) (g 1 :k 7)]",
+        "[(1 10) (1 42) (1 7)]",
     );
     // flet/labels wrap the same way.
     assert_faces_value(

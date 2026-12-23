@@ -8,8 +8,8 @@
 //! the primary on the stack. Non-local exits clear the register first;
 //! continuation resume then re-delivers the full value vector from the
 //! continuation snapshot — multiple values DO survive a call-cc round
-//! trip via the reentry channel (ADR-073). Pause/restore and
-//! effect-resume mirror boundaries keep single values (ADR-073 decision).
+//! trip via the reentry channel. Effect completions transfer the live
+//! delivery into their pending target before running unwind cleanups.
 //!
 //! Thread-local because the VM run loop, the AST evaluator and the
 //! bootstrap meta evaluator all live on the evaluating thread (the same

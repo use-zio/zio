@@ -99,7 +99,7 @@ fn error_escape_runs_exit_hooks_innermost_first() {
                             (fn () (error 'boom))
                             (fn () (call note :out2))))
                         (fn () (call note :out1))))
-                    (recover [v] [v :recovered])))
+                    (recover (v) [v :recovered])))
            [trace r]"#,
     );
     let v = items(&out);
@@ -391,7 +391,7 @@ fn before_hook_error_opens_no_extent() {
                         (fn () (error 'early))
                         (fn () (call note :body) :value)
                         (fn () (call note :after-ran))))
-                    (skip [] :skipped)))
+                    (skip () :skipped)))
            [trace r]"#,
     );
     let v = items(&out);
@@ -658,7 +658,7 @@ fn restart_shape_double_report_matches_unwind_protect() {
                      (fn () nil)
                      (fn () (error 'boom "original-failure"))
                      (fn () {ESCAPE_SPIN})))
-                 (rec [v] [v :recovered]))"#
+                 (rec (v) [v :recovered]))"#
         ),
         RUN_BUDGET,
     );

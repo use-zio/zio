@@ -28,9 +28,10 @@ profile 差异必须可探查。profile 定义见 [[../glossary.org]]；嵌入�
 
 - 级别：必须
 - 正文：CLI 常规脚本默认仅启用递归深度上限（=--depth-limit=，默认 100000，传 0 拒绝）；不设默认的步数或墙钟上限，以免误伤正常长跑脚本。=--step-limit=（燃料步数）与 =--timeout-ms=（墙钟超时，单位毫秒）由调用方显式指定后*各自独立生效*（传 =--timeout-ms= 不依赖 =--step-limit= 亦必须生效，不得静默忽略）；有界入口（=--entry= / =--emit-framed=）仍要求显式给出 =--step-limit=。超限报 =execution stopped: …= 并以非零退出。这些是宿主兜底不是语言语义：嵌入方须通过自身 IoHost/预算配置实现等价边界（[[13-ffi-embed.org][R-FFI-05]]）。
+- 有界入口要求正数步数上限，墙钟默认 30000 毫秒，显式传入零值的限额在执行前拒绝。只按启动器显式传入的 =--lib-dir= 顺序解析文件模块，默认无模块根。不得隐式搜索脚本目录、工作目录、环境路径或项目依赖。模块读取权仅用于 =require= 解析，不授予 =load= 或一般文件读写权。入口和传递依赖的初始化共享本次运行的步数、深度和截止时间。单行 JSON 信封的 =steps= 报告实际记账步数，允许在 VM 批量检查点超过上限。
 - 适用：CLI（native）
-- 实现锚点：langs/cli/src/main.rs
-- 合同测试：待补合同（覆盖 plain 路径独立 =--timeout-ms= 与 =--step-limit=）
+- 实现锚点：toolchain/cli/src/main.rs
+- 合同测试：toolchain/cli/tests/test_runner_contract.rs、toolchain/cli/tests/module_surface_contract.rs
 - 验证用例：—
 - 相关决定：[[../adrs.org::#adr-009][ADR-009]]
 

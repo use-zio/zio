@@ -325,6 +325,16 @@ pub fn module_path_segments(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// R-MOD-13. The last slash separates the member except in `m//`,
+/// which denotes the division operator. `/` on its own is a bare name.
+pub(crate) fn qualified_parts(symbol: &str) -> Option<(&str, &str)> {
+    let (prefix, member) = match symbol.strip_suffix("//") {
+        Some(prefix) => (prefix, "/"),
+        None => symbol.rsplit_once('/')?,
+    };
+    (!prefix.is_empty() && !member.is_empty()).then_some((prefix, member))
+}
+
 /// The import scope of a declarative module or a script that required
 /// with v1 specs (R-MOD-13): the prefix table that gates qualified
 /// `a/b` access. Plain data, never language values.

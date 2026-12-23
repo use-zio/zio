@@ -30,6 +30,21 @@ jobs:
         with:
           tool: just
 
+      # The process contracts run real jails. Ubuntu restricts unprivileged
+      # user namespaces, so grant userns only to the launcher on this runner.
+      - name: Check namespace support for isolated process tests
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/unshare -Urnm --pid --fork -- true; then
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile zio-ci-unshare /usr/bin/unshare flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            /usr/bin/unshare -Urnm --pid --fork -- true
+          fi
+
       # fast 门禁（fmt + clippy + 单测）+ 全量合同 + LSP + contribs 独立门禁，
       # 全部经 just 档位运行并产出整合报告（target/reports/latest.{md,json}）。
       # 2h 自举固定点剥离到独立档位（just test-self-host），不进 CI。

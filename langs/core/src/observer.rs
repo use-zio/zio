@@ -164,7 +164,7 @@ pub struct Observation {
     /// Evaluation steps spent, against a ceiling. `0` means unbounded:
     /// a normal script is not a suspect, and a budget nobody asked for
     /// would refuse work that is legitimate. A host that executes code
-    /// it did not write sets the ceiling; `(loop [] ...)` then stops
+    /// it did not write sets the ceiling; `(loop () ...)` then stops
     /// instead of running until the machine does.
     fuel: Arc<AtomicU64>,
     /// Ceiling on `fuel`. `0` = unbounded.

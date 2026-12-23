@@ -157,7 +157,7 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     .unwrap_or_else(|e| panic!("compilation after shadowing broke: {e:?}"));
     assert_eq!(
         later,
-        Value::from_spine(Arc::new(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(2),
             Value::Integer(4),
             Value::Integer(6)

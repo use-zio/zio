@@ -590,14 +590,25 @@
                            (put markers key [(get child 0) (get child 1)])
                            (get child 2)))))))
          (child-clause-resume (get cr 0))
-         (cr-extras (get cr 1))
-         ;; ADR-072: a parent fn-slot marker whose binding this closure
-         ;; captures rebinds to the child's own capture load — the parent's
-         ;; frame-slot instruction would go stale inside the child. Labels
-         ;; siblings (self / mutual / forward recursion) need this to keep
-         ;; resolving head calls through the FUNCTION slot under the strict
-         ;; head clause; names the closure does not capture stay absent
-         ;; (the child cannot see them), matching the capture plan.
+         ;; Value and function slots can have the same name. Reuse the
+         ;; ordinary capture only when it denotes the same parent cell.
+         ;; Resume markers already have their own translated captures.
+         (fn-plan (loop ((names (zc-order (get s :fn-slots {})))
+                         (slots {}) (extras (get cr 1)))
+                    (if (= (count names) 0) [slots extras]
+                      (let* ((key (nth names 0))
+                             (parent (get (get s :fn-slots) key))
+                             (marker (get child-clause-resume key nil))
+                             (same (= (get visible key nil) parent))
+                             (extra (and (not marker) (not same) (zc-slot-binding? parent)))
+                             (slot (cond
+                                     (marker (get marker 0))
+                                     (same (get bindings key))
+                                     (extra [:capture (+ (count captured) (count extras))])
+                                     (true parent))))
+                        (recur (zc-tail names 1) (put slots key slot)
+                          (if extra (conj extras parent) extras))))))
+         (capture-extras (get fn-plan 1))
          (child-fn-slots (reduce (fn (slots key)
                               (let* ((entry (get (get s :local-aliases {}) key nil))
                                     (fnb (if entry (get entry :fn nil) nil)))
@@ -608,21 +619,7 @@
                                   ;; (the lane rides the child state).
                                   (put slots key (or (get bindings key nil) fnb))
                                   slots)))
-                            (reduce (fn (slots key)
-                                  ;; ADR-088 §1.1: a surviving
-                                  ;; clause-resume marker rebinds the
-                                  ;; fn-slot onto the child's own capture
-                                  ;; of the marker's slot — a value
-                                  ;; shadow must not reroute the fn-slot
-                                  ;; to the shadow's capture.
-                                  (put slots key
-                                    (get (get child-clause-resume key) 0)))
-                                (reduce (fn (slots key)
-                                      (if (get bindings key nil)
-                                        (put slots key (get bindings key))
-                                        slots))
-                                    {} (keys (get s :fn-slots {})))
-                                (keys child-clause-resume))
+                            (get fn-plan 0)
                             (keys (get s :local-aliases {}))))
          (child (assoc s :code [] :debug [] :locals 0 :env bindings
                    :owned shared-owned :forward {} :loop nil :depth depth
@@ -645,14 +642,14 @@
                    :params params :rest rest :name name
                    :doc nil :doc-format nil
                    :captures (into (map (fn (k) (get visible k)) captured)
-                             cr-extras)
+                             capture-extras)
                    :functions (vector-conj (get s :functions) nil)))
          ;; Parameters live AFTER this function's own captures, so the
          ;; first parameter starts at the capture count. Allocating from
          ;; zero would put the first parameter on top of the first
          ;; capture, and the body would read the captured value in place
          ;; of its own argument.
-         (capture-base (+ (count captured) (count cr-extras)))
+         (capture-base (+ (count captured) (count capture-extras)))
          (with-params (reduce (fn (state pname) (zc-alloc state (symbol pname)))
                          (put child :locals capture-base) params))
          (with-rest (if rest (zc-alloc with-params (symbol rest)) with-params))
@@ -829,38 +826,14 @@
         (if (= i (count x)) false
           (if (zc-pattern-datum? (get x i)) true (recur (+ i 2)))))
       false)))
-;; (zc-canonical-bindings s mode raw) → the compiler's internal
-;; name/init vector. let/let* accept only paired bindings (ADR-096 S5);
-;; loop keeps its flat section semantics, accepting flat vector/list or
-;; paired lists. Members stay NODES: an init that is a special form reads
-;; its own syntax (spans, :children) — a datum here loses %with-extent's
-;; options node.
-(defun zc-canonical-bindings (s mode raw)
-  (let* ((form (compiler/form raw))
-         (kind (cond
-                 ((map? form) (get form :kind nil))
-                 ((list? form) :list)
-                 ((vector? form) :vector)
-                 (else nil)))
-         (members (cond
-                    ((map? form) (get form :children nil))
-                    ((or (list? form) (vector? form)) form)
-                    (else nil))))
-    (if (= mode 'loop)
-      (cond
-        ((= kind :vector) members)
-        ((if (nil? form) true (= kind :list))
-          (if (if (> (count members) 0)
-                (let ((first (get members 0)))
-                  (if (map? first) (= (get first :kind nil) :list) (list? first)))
-                false)
-            (zc-grouped-bindings s members)
-            members))
-        (else (zc-fail s "loop bindings must be a vector or a list")))
-      (do
-        (zc-check s (if (nil? form) true (= kind :list))
-          "bindings must be a list of (name init) pairs")
-        (zc-grouped-bindings s members)))))
+;; Keep the original nodes, including the spans and children of initializers.
+;; Only the internal binding representation is a flat vector.
+(defun zc-canonical-bindings (s raw)
+  (let ((form (compiler/form raw)))
+    (zc-check s (if (map? form) (= (get form :kind nil) :list)
+                  (or (nil? form) (list? form)))
+      "bindings must be a list of (name init) pairs")
+    (zc-grouped-bindings s (if (map? form) (get form :children nil) form))))
 (defun zc-grouped-bindings (s x)
   (loop ((i 0) (out []))
     (if (= i (count x)) out
@@ -1140,10 +1113,7 @@
 (defun zc-let (s args tail mode) (zc-zlet s args tail tail mode))
 (defun zc-zlet (s args tail call-tail mode)
   (zc-check s (> (count args) 1) "let/loop requires bindings and body")
-  ;; ADR-093 §3.3: the body's leading declare run is lifted before the
-  ;; loop-body contract is applied — declares are not executable
-  ;; expressions, so a loop keeps exactly ONE executable body form.
-  ;; Multi-form bodies still go through `do` explicitly.
+  ;; Lift head declarations before compiling the implicit sequence.
   (let* ((stripped (zd-strip s (zc-tail args 1)))
          (declares (get stripped 0))
          (body-forms (get stripped 1))
@@ -1155,7 +1125,7 @@
                  :depth (+ (get s :depth) 1)))
          (scope (zd-apply scope dc :let))
          (prepared (if (= mode 'loop) scope (zc-reserve-forms scope (zc-tail args 1))))
-         (canon (zc-canonical-bindings s mode (get args 0)))
+         (canon (zc-canonical-bindings s (get args 0)))
          ;; loop keeps the strict symbol contract (recur cannot re-bind a
          ;; pattern). `let` stages patterns through %t temps (parallel
          ;; stage 1, sequential extractions); `let*` keeps the interleaved
@@ -1669,13 +1639,18 @@
               nil))
           nil)))))
 
-(defun zc-call-site* (s args tail call-tail single-val?)
+;; Calls with a literal handler check their thunk under a different effect
+;; scope, but obey the same tail-call gates and value protocol as other calls.
+(defun zc-emit-call (s argc tail call-tail single-val?)
   (let* ((call-op (zc-call-op s tail call-tail))
-         (emitted (zc-emit (put (zc-many s args) :position (get s :position))
-                   [call-op (count args)])))
+         (emitted (zc-emit s [call-op argc])))
     (if (or (= call-op :tail-call) single-val?)
       emitted
       (put emitted :mv-just-values true))))
+
+(defun zc-call-site* (s args tail call-tail single-val?)
+  (zc-emit-call (put (zc-many s args) :position (get s :position))
+    (count args) tail call-tail single-val?))
 
 (defun zc-call-site (s args tail call-tail)
   (zc-call-site* s args tail call-tail false))
@@ -3116,12 +3091,12 @@
                     (get op-datum 1)
                     nil))
          (checked (zd-check-perform s static-op))
-         (with-op (zc-expr checked op-node false))
-         (with-args (reduce (fn (state form) (zc-expr state form false)) with-op payload))
+         (with-op (zc-consume (zc-expr checked op-node false)))
+         (with-args (zc-many with-op payload))
          (performed (zc-emit with-args [:perform (count payload)])))
     ;; DeliverPending is reached only by a resumed slice; dispatch and
     ;; unhandled-effect paths transfer out before this instruction.
-    (zc-emit performed [:deliver-pending])))
+    (put (zc-emit performed [:deliver-pending]) :mv-just-values true)))
 ;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
 ;; with it; the delivered value of a later (k v) becomes the value of this
 ;; call-cc expression. The compiler emits callee-first, so f's closure is
@@ -3145,21 +3120,32 @@
          (resume (count (get called :code))))
     (zc-patch called index [:call-cc resume])))
 
+;; Check source tables before lowering them to internal parameter vectors.
+(defun zc-parameter-table (s raw)
+  (let ((table (compiler/datum raw)))
+    (zc-check s (or (nil? table) (list? table))
+      "a parameter table must be a parenthesized list (...)")
+    table))
 (defun zc-restart-case (s args tail)
   (zc-check s (> (count args) 0) "restart-case requires a body")
-  (let* ((validated (loop ((i 1) (state s))
-                     (if (>= i (count args)) state
-                       (let ((clause (compiler/form (get args i))))
-                         (zc-check state (if (list? clause) (> (count clause) 1) false)
-                           "restart clause must be (name (params...) body...)")
-                         (let ((name (compiler/datum (get clause 0))))
-                           (zc-check state (symbol? name) "restart name must be a symbol")
-                           (let* ((parsed (zc-params state (get clause 1)))
-                                 (checked (zc-check state (= (get parsed 1) nil)
-                                   "restart params cannot use &rest (fixed arity contract)")))
-                             (recur (+ i 1) checked)))))))
-         (table-index (count (get validated :code)))
-         (opened (zc-emit (zc-dyn-open validated :restart-case) [:restart-case []]))
+  ;; Validate all clauses before compiling the protected body. Keep the
+  ;; symbols for slot allocation instead of parsing a second time.
+  (let* ((tables (loop ((i 1) (out []))
+                   (if (>= i (count args)) out
+                     (let ((clause (compiler/form (get args i))))
+                       (zc-check s (and (list? clause) (> (count clause) 1))
+                         "restart clause must be (name (params...) body...)")
+                       (zc-check s (symbol? (compiler/datum (get clause 0)))
+                         "restart name must be a symbol")
+                       (let ((params (zc-parameter-table s (get clause 1))))
+                         (reduce (fn (state p)
+                                   (zc-check state (symbol? p) "parameter must be a symbol")
+                                   (zc-check state (not (str-starts-with? (str p) "&"))
+                                     "restart parameters must be plain names (fixed arity contract)"))
+                           s params)
+                         (recur (+ i 1) (vector-conj out params)))))))
+         (table-index (count (get s :code)))
+         (opened (zc-emit (zc-dyn-open s :restart-case) [:restart-case []]))
          (body-state (zc-expr opened (get args 0) tail))
          (closed (zc-emit body-state [:end-restart-case]))
          (jump-index (count (get closed :code)))
@@ -3171,7 +3157,7 @@
                    (if (>= i (count args)) [state entries exits]
                      (let* ((clause (compiler/form (get args i)))
                            (name (compiler/datum (get clause 0)))
-                           (params (get (zc-params state (get clause 1)) 0))
+                           (params (get tables (- i 1)))
                            (target (count (get state :code)))
                            ;; Fresh lexical scope at the restart-case site
                            ;; (contract §4: the clause body sees the
@@ -3181,15 +3167,15 @@
                            ;; restored afterwards so one clause's bindings
                            ;; never leak into the next clause or the code
                            ;; following the restart-case.
-                           (frame (put (put (put state :env (zc-visible validated))
+                           (frame (put (put (put state :env (zc-visible s))
                                        :owned {}) :forward {}))
-                           (scope (reduce (fn (st pname) (zc-alloc st (symbol pname)))
-                                    (put frame :depth (+ (get validated :depth) 1)) params))
+                           (scope (reduce (fn (st pname) (zc-alloc st pname))
+                                    (put frame :depth (+ (get s :depth) 1)) params))
                            (bound (loop ((j (- (count params) 1)) (bstate scope))
                                    (if (< j 0) bstate
                                      (recur (- j 1)
                                        (zc-emit bstate
-                                         [:bind (get (get (get bstate :owned) (symbol (get params j))) 1)])))))
+                                         [:bind (get (get (get bstate :owned) (get params j)) 1)])))))
                            (compiled-body (zc-sequence bound (zc-tail clause 2) tail))
                            (exit-idx (count (get compiled-body :code)))
                            (compiled (zc-emit compiled-body [:jump 0]))
@@ -3503,7 +3489,7 @@
              "defmethod :in follows the specializer list: (defmethod gf qualifier? (specs...) :in Layer body...)"))
          (qualified (keyword? first-datum))
          (index (if qualified 2 1))
-         (specs (compiler/datum (get args index)))
+         (specs (zc-parameter-table s (get args index)))
          (params (map (fn (spec) (if (symbol? spec) spec (get spec 0))) specs))
          (in-idx (+ index 1))
          (in? (and (< in-idx (count args))
@@ -3566,6 +3552,8 @@
          (emitted (zc-emit constant [:class (if (= k 0) 1 3)])))
     (zc-emit-class-docs emitted nil (get args 2))))
 (defun zc-defgeneric (s doc-node args)
+  (zc-check s (>= (count args) 2) "defgeneric requires name and parameters")
+  (zc-parameter-table s (get args 1))
   (let* ((emitted (zc-metadata s :generic args))
          (doc (compiler/attached-doc doc-node false)))
     (if (nil? doc) emitted
@@ -3928,7 +3916,18 @@
               (zc-fail s "a parameter table must be a parenthesized list (…), got vector"))))))))
 ;; flet/labels specs take the same branch/single-table dispatch as fn and
 ;; defun (ADR-097 A3).
+;; Keep body nodes intact. Recursive compiler/datum conversion here would
+;; erase the :dsref kind of a free function used inside a local closure.
+(defun zc-local-specs (s raw label)
+  (let ((table (compiler/form raw)))
+    (zc-check s (zc-seq-datum? table) (str label " specs must be sequential"))
+    (loop ((i 0) (out []))
+      (if (= i (count table)) out
+        (let ((spec (compiler/form (get table i))))
+          (zc-check s (zc-seq-datum? spec) (str label " spec must be sequential"))
+          (recur (+ i 1) (vector-conj out spec)))))))
 (defun zc-flet-spec (s spec)
+
   (zc-function s (get spec 1) (zc-tail spec 2)))
 ;; ADR-044 L1 增补注: flet isolation is compile-time — a flet closure is
 ;; compiled against the OUTER state, so its capture plan cannot see the
@@ -3950,74 +3949,19 @@
                    (let ((name (compiler/datum (get (get specs i) 0))))
                      (zc-check s (symbol? name) "flet/labels spec requires a symbol name")
                      (recur (+ i 1) (conj out name)))))) )
-    (if recursive
-      (do
-        (loop ((st (loop ((s0 s) (i 0))
-                    (if (= i (count names)) s0
-                      ;; ADR-072: mark the reserved slot as a FUNCTION slot
-                      ;; while reserving — labels bodies (self, mutual and
-                      ;; forward recursion) resolve sibling head calls
-                      ;; through these fn-slots, and the strict head clause
-                      ;; would otherwise reject the frame-slot value read.
-                      ;; The flet path marks the same way after its stores.
-                      (let ((r (zc-reserve-shadow s0 (get names i))))
-                        (recur (put r :fn-slots
-                                 (put (get r :fn-slots {}) (get names i)
-                                   (get (get r :forward) (get names i) nil)))
-                               (+ i 1))))))
-               (i 0))
-          (if (= i (count specs))
-            ;; The FULL lexical exit (zc-scope, not just the
-            ;; declaration-state zd-restore): a flet's reserved
-            ;; forward/env/owned slots and its fn-slot markers are
-            ;; lexical to the form — none of them may survive into the
-            ;; rest of the enclosing body.
-            (zc-scope (zc-sequence (zd-apply st dc :localfns) body-forms tail) s)
-            (let* ((spec (get specs i))
-                   (name (get names i))
-                   (binding (get (get st :forward) name nil))
-                   (st2 (zc-own (zc-flet-spec st spec) name binding)))
-              ;; [:store] peeks without popping — the leaked closure would
-              ;; corrupt the next call's callee selection (the value sits
-              ;; below the args), so each store is followed by [:pop].
-              (recur (zc-emit (zc-emit st2 [:store (get binding 1)]) [:pop])
-                (+ i 1))))))
-      (let* ((compiled (loop ((st s) (i 0))
-                        (if (= i (count specs)) st
-                          (recur (zc-flet-spec st (get specs i)) (+ i 1)))))
-             (reserved (loop ((st compiled) (i 0))
-                        (if (= i (count names)) st
-                          (recur (zc-reserve-shadow st (get names i)) (+ i 1)))))
-             (stored (loop ((st reserved) (i (- (count specs) 1)))
-                      (if (< i 0) st
-                        (let* ((name (get names i))
-                              (binding (get (get st :forward) name nil))
-                              ;; [:store] peeks without popping, so each
-                              ;; stored closure is popped explicitly — the
-                              ;; next (lower) store must see the closure
-                              ;; pushed for its own name.
-                              (st2 (zc-emit (zc-emit (zc-own st name binding)
-                                                [:store (get binding 1)])
-                                       [:pop])))
-                          (recur st2 (- i 1))))))
-             ;; Mark the slots as FUNCTION slots: head calls and #'x in
-             ;; the body resolve here even when a value binding shadows
-             ;; the name (Lisp-2 for local bindings; ADR-044 L1 增补注).
-             (marked (reduce (fn (st i)
-                          (let ((name (get names i)))
-                            (put st :fn-slots
-                              (put (get st :fn-slots {}) name
-                                (get (get st :forward) name
-                                  (get (get st :owned) name nil))))))
-                        stored
-                        (loop ((i 0) (out []))
-                          (if (= i (count specs)) out
-                            (recur (+ i 1) (conj out i)))))))
-        ;; Same full lexical exit for the flet path — the marked
-        ;; fn-slots die with the form, so a head call after the flet
-        ;; resolves the outer scope (or fails as unbound), never the
-        ;; flet's slot.
-        (zc-scope (zc-sequence (zd-apply marked dc :localfns) body-forms tail) s)))))
+    ;; Compile flet closures outside the new scope. Labels closures
+    ;; need all sibling slots reserved before compiling any body.
+    (let* ((compiled (if recursive s (reduce #'zc-flet-spec s specs)))
+           (reserved (reduce #'zc-reserve-shadow compiled names))
+           (stored (loop ((st reserved) (i 0))
+                     (if (= i (count specs)) st
+                       ;; flet closures are already stacked in source order.
+                       (let* ((j (if recursive i (- (- (count specs) 1) i)))
+                              (binding (get (get st :fn-slots) (get names j)))
+                              (ready (if recursive (zc-flet-spec st (get specs j)) st)))
+                         (recur (zc-emit (zc-emit ready [:store (get binding 1)]) [:pop])
+                                (+ i 1)))))))
+      (zc-scope (zc-sequence (zd-apply stored dc :localfns) body-forms tail) s))))
 ;; ADR-087: (function x) and #'x resolve only through function slots.
 ;; (fn …) evaluates to an anonymous function value.
 (defun zc-function-form (s raw args)
@@ -4477,16 +4421,12 @@
       ((and (map? expanded) (= (get expanded :kind nil) :map))
         (let ((children (get expanded :children)))
           (zc-emit
-            (loop ((i 0) (state located))
-              (if (>= i (count children)) state
-                (recur (+ i 2)
-                  (zc-expr (zc-expr state (get children i) false)
-                    (get children (+ i 1)) false))))
+            (zc-many located children)
             [:map (/ (count children) 2)])))
       ((vector? x) (zc-emit (zc-many located x) [:vector (count x)]))
       ((set? x) (let ((items (into [] x))) (zc-emit (zc-many located items) [:set (count items)])))
       ((map? x) (let ((ks (zc-order x)))
-                   (zc-emit (reduce (fn (state k) (zc-expr (zc-expr state k false) (get x k) false)) located ks)
+                   (zc-emit (reduce (fn (state k) (zc-many state [k (get x k)])) located ks)
                      [:map (count ks)])))
       ((list? x)
         (if (= (count x) 0) (zc-constant located nil)
@@ -4589,14 +4529,12 @@
               ((= op 'flet)
                 (do
                   (zc-check located (>= (count args) 1) "flet requires specs")
-                  (let ((specs (compiler/datum (get args 0))))
-                    (zc-check located (zc-seq-datum? specs) "flet specs must be sequential")
+                  (let ((specs (zc-local-specs located (get args 0) "flet")))
                     (put (zc-flet-labels located specs (zc-tail args 1) false tail) :position (get located :position)))))
               ((= op 'labels)
                 (do
                   (zc-check located (>= (count args) 1) "labels requires specs")
-                  (let ((specs (compiler/datum (get args 0))))
-                    (zc-check located (zc-seq-datum? specs) "labels specs must be sequential")
+                  (let ((specs (zc-local-specs located (get args 0) "labels")))
                     (put (zc-flet-labels located specs (zc-tail args 1) true tail) :position (get located :position)))))
               ((= op 'function) (zc-function-form located raw args))
               ((= op 'set!) (zc-set located args))
@@ -4869,7 +4807,7 @@
                              (s2 (zc-consume (zc-expr s1 (get args 0) false)))
                              (s3 (zc-consume (zc-expr (put s2 :handled-effects merged-handled) (get args 1) false)))
                              (s4 (put s3 :handled-effects outer-handled)))
-                        (zc-emit s4 [(if (if tail call-tail false) :tail-call :call) 2]))
+                        (zc-emit-call s4 2 tail call-tail false))
                       (do (zd-check-call-effect located op x)
                         (let ((folded (zc-try-fold located op args)))
                           (if (not (nil? folded))

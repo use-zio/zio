@@ -637,7 +637,7 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
     // ADR-090 §2.1 模块默认装配: the host's default `js` tag handler,
     // installed into the context's host-only typed registry — no
     // `js/*` binding and no env name reaches it, so a program cannot
-    // forge it. A bare `#js(params)< body >#` then assembles through
+    // forge it. A bare `#!<js (params)> body <!js>#` then assembles through
     // the same managed realm and compile bridge `js/block-compile`
     // uses, while a lexical `with-syntax` / `with-assembly` frame
     // still outranks the default.
