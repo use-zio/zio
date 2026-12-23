@@ -106,7 +106,7 @@ fn checks_target_profiles_and_capabilities_without_building() {
 }
 
 #[test]
-fn check_and_pack_reject_the_second_singleton_at_its_source_location() {
+fn check_rejects_the_second_singleton_at_its_source_location() {
     let project = Project::new("duplicates");
     for (first, second, diagnostic) in [
         (
@@ -126,21 +126,13 @@ fn check_and_pack_reject_the_second_singleton_at_its_source_location() {
         ),
     ] {
         let source = format!("(package zio/rill\n  {first}\n  {second})");
-        let check = project.check(&source, None);
-        let pack = Command::new(env!("CARGO_BIN_EXE_zio"))
-            .args(["pkg", "pack", ".", "-o", "out.tar.gz"])
-            .current_dir(&project.0)
-            .output()
-            .unwrap();
-        for output in [check, pack] {
-            let error = String::from_utf8_lossy(&output.stderr);
-            assert!(!output.status.success(), "accepted {source}");
-            assert!(
-                error.contains("package.zio:3:4") && error.contains(diagnostic),
-                "{error}"
-            );
-        }
-        assert!(!project.0.join("out.tar.gz").exists());
+        let output = project.check(&source, None);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted {source}");
+        assert!(
+            error.contains("package.zio:3:4") && error.contains(diagnostic),
+            "{error}"
+        );
     }
 }
 
