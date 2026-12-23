@@ -46,7 +46,7 @@ use zio_core::gc::Gc;
 use zio_core::module::{ForeignPin, Module, PackageGraph};
 use zio_core::value::Value;
 
-use crate::pkg;
+use crate::pkg_git;
 
 /// Arm the foreign-module require loader over the package graph the run
 /// assembled. Without a graph (a bare script, an app container) nothing
@@ -124,7 +124,7 @@ fn foreign_require(
              dependency cannot be checked"
         ))
     })?;
-    let declared = pkg::declared_foreign(root)
+    let declared = pkg_git::declared_foreign(root)
         .map_err(|error| EvalError::custom(format!("require {reference}: {error}")))?;
     if !declared
         .iter()
@@ -177,7 +177,7 @@ fn load_verified(
     reference: &str,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>, EvalError> {
     let retained =
-        pkg::foreign_artifact_path(&pin.ecosystem, &pin.package, &pin.version, &pin.integrity);
+        pkg_git::foreign_artifact_path(&pin.ecosystem, &pin.package, &pin.version, &pin.integrity);
     if !retained.exists() {
         return Err(EvalError::custom(format!(
             "require {reference}: the retained vendor artifact {} is missing; run \
@@ -284,7 +284,7 @@ fn load_vendored(
 /// never share a tree.
 #[cfg(feature = "js-engine")]
 fn foreign_cache_dir(pin: &ForeignPin) -> PathBuf {
-    pkg::zio_home()
+    pkg_git::zio_home_dir()
         .join("foreign")
         .join(&pin.ecosystem)
         .join(&pin.package)
@@ -728,7 +728,7 @@ fn stage_package(
     package_root: &Path,
     pin: &ForeignPin,
 ) -> Result<StagedTree, EvalError> {
-    let base = pkg::zio_home().join("foreign").join("py");
+    let base = pkg_git::zio_home_dir().join("foreign").join("py");
     std::fs::create_dir_all(&base).map_err(|error| {
         EvalError::custom(format!(
             "cannot create the Python staging root {}: {error}",
