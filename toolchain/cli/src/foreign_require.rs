@@ -40,10 +40,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use zio_core::context::{EvalContext, ForeignRequireQuery};
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
 use zio_core::env::Env;
 use zio_core::error::EvalError;
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
 use zio_core::gc::Gc;
 use zio_core::module::{ForeignPin, Module, PackageGraph};
+#[cfg(any(feature = "js-engine", feature = "py-bridge"))]
 use zio_core::value::Value;
 
 use crate::pkg_git;
