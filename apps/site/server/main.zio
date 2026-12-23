@@ -37,7 +37,7 @@
 ;;   3. <web-root>/data/concepts-graph.json（站点构建产物自带内容源）
 ;;   4. <app-root>/data/concepts-graph.json
 ;; registry（只读第一版，registry.zio）：索引文件按同一候选序从容器
-;; 资源区（registry/index/packs.zio）或 <app-root>/registry/index/packs.zio
+;; 资源区（registry 索引）或 <app-root>/registry/index/
 ;; 惰性直读——每请求读取，不进启动期挂载，不加新的授权根。
 (defun main--content-candidates (argv config web-root)
   (let* ((from-image (try
