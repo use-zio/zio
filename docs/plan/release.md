@@ -2,40 +2,40 @@
 
 The [Release workflow](../../.github/workflows/release.yml) selects one component per tag family. `v*` builds the language distribution `zio`, `lsp-v*` builds the language server `zio-lsp`, and `mcp-v*` builds the execution service `zio-mcp`. The language archive contains neither tool binary.
 
-The workspace and both npm packages are at the `0.0.1` development baseline. `v0.1.0` is the first public release target (M1), pending acceptance and an explicit version decision. The full-stack ecosystem milestone `v1.0` (M2) depends on M1 passing its exit gates. [Roadmap §3](roadmap.md#3-阶段依赖与退出) defines the goals and exit criteria for both milestones.
+The workspace and `@use-zio/zio` npm package are currently on the `0.1.0-rc.3` pre-release line toward `v0.1.0` (M1), pending acceptance and an explicit stable release decision. The full-stack ecosystem milestone `v1.0` (M2) depends on M1 passing its exit gates. [Roadmap §3](roadmap.md#3-阶段依赖与退出) defines the goals and exit criteria for both milestones.
 
-**Version and edition are two axes.** A release version identifies an artifact batch. The package-level `edition` (`(edition 1)`, `zio.lock` schema 2 `:edition`) governs language semantics. A breaking change to stable semantics requires an explicit new edition, as described in [roadmap §1](roadmap.md#1-版本轴与-edition-轴). The one-time syntax switch approved by ADR-096 and ADR-097 belongs in ordinary MRs before the release and keeps `edition 1`.
+**Version and edition are two axes.** A release version identifies an artifact batch. The package-level `edition` (`(edition 1)`, `zio.lock` schema 2 `:edition`) governs language semantics. A breaking change to stable semantics requires an explicit new edition, as described in [roadmap §1](roadmap.md#1-版本轴与-edition-轴).
 
-**C SDK delivery is a first-release blocker (R3).** The core release workflow stages a per-target SDK archive beside the language archive: [`tools/package.sh c-embed`](../../tools/package.sh) produces `include/zio.h`, the target's static library, the example host program and the module it loads, and `manifest.json`; the workflow verifies that exact file set, packs `zio-c-embed-<version>-<target>` with its own checksum sidecar, and runs an external C host against the **packed** archive ([`tools/c-embed-archive-probe.sh`](../../tools/c-embed-archive-probe.sh)). That is workflow source in the working tree, not a published artifact, and a local build is no release evidence. [R3](current.md#8-已知风险登记) stays open until a candidate archive downloaded from the rehearsal artifact compiles, links and runs an external host, and the first published header is preserved for later compatibility runs. Do not advertise a downloadable SDK before the core release publishes it.
+**C SDK delivery (`libzio`, R3).** The core release workflow stages a per-target SDK archive beside the language archive: [`tools/package.sh c-embed`](../../tools/package.sh) produces `include/zio.h`, the target's static library, the example host program and the module it loads, and `manifest.json`; the workflow verifies that exact file set, packs `libzio-<version>-<target>` with its own checksum sidecar, and runs an external C host against the **packed** archive ([`tools/c-embed-archive-probe.sh`](../../tools/c-embed-archive-probe.sh)). [R3](current.md#8-已知风险登记) tracks end-to-end verification against downloaded release archives and preservation of the first published header for later ABI compatibility runs.
 
 ## Version policy (strict)
 
 - The only source of truth is `[workspace.package] version` in `Cargo.toml`. Every other copy is rewritten by `tools/bump-version.sh`; no hand-edited version appears anywhere else.
-- `0.0.1` is the current development baseline. Ordinary feature, fix, docs and CI MRs MUST NOT change it, any npm package version, or an internal crate requirement.
-- A dedicated release MR must state the old and new versions, the reason for the change and the `.zioge` compatibility impact. `runtime_compatible` requires matching major and minor versions. The `0.0.1` → `0.1.0` transition makes old `0.0.x` containers incompatible with the `0.1.0` runtime even within `edition 1`. Confirm this break explicitly and rebuild the containers from source with the new toolchain.
-- A patch bump preserves that version check. Each `0.0.x` release requires separate, explicit maintainer approval. The `0.1.0` and `1.0.0` milestones each require their own roadmap or ADR decision.
+- Ordinary feature, fix, docs and CI PRs MUST NOT change the workspace version, the `@use-zio/zio` npm package version, or an internal crate requirement.
+- A dedicated release PR must state the old and new versions, the reason for the change and the `.zioge` compatibility impact. `runtime_compatible` requires matching major and minor versions; any minor bump (`0.x` → `0.y`) makes older containers incompatible with the newer runtime even within `edition 1`. Confirm this break explicitly and rebuild containers from source with the new toolchain.
+- A patch bump preserves that version check. The `0.1.0` and `1.0.0` milestones each require their own roadmap or ADR decision.
 - Every bump MUST use `tools/bump-version.sh <version>`, update `CHANGELOG.md`, rebuild WASM with `apps/site/scripts/build-wasm.sh` and pass `just version-check` and `just verify release`. `just version-check` runs `bash tools/bump-version.sh --check`. Version drift blocks release. Tag the verified release commit exactly `v<workspace version>`.
 - The workflow rejects a core tag that differs from the workspace version. Rebuild any asset that disagrees with its release tag. Tool tags follow their own version rules below.
 
 ## Release branch and squash flow
 
-The release workflow accepts a pushed stable tag only when its commit appears on the first-parent history of `origin/release`; a pre-release tag (`v0.0.2-rc.1`, `v0.1.0-alpha.1`) is accepted from the first-parent history of `origin/main` instead, as described under [Pre-release procedure](#pre-release-procedure). Develop on `main` and merge implementation and workflow changes there through ordinary MRs at the development version. For a release, create a short-lived branch from `main` at the selected commit, synchronize release versions and add the changelog there, then open one release MR targeting `release`. Squash after CI passes and tag the resulting `release` commit after rehearsal.
+The release workflow accepts a pushed stable tag only when its commit appears on the first-parent history of `origin/release`; a pre-release tag (`v0.1.0-rc.3`, `v0.1.0-rc.4`) is accepted from the first-parent history of `origin/main` instead, as described under [Pre-release procedure](#pre-release-procedure). Develop on `main` and merge implementation and workflow changes there through ordinary PRs. For a stable release, create a short-lived branch from `main` at the selected commit, synchronize release versions and add the changelog there, then open one release PR targeting `release`. Squash after CI passes and tag the resulting `release` commit after rehearsal.
 
 The old `release/0.3` branch is available as `archive/release-0.3`. The new `release` branch starts at `v0.5.0`. Existing tags are historical references.
 
 ## Checks and tag
 
-The complete CI gate runs on `pull_request`. The Rust/Python/LSP/MCP job runs `just verify ci` (fmt, lint, build, contracts, LSP, MCP, contribs); the self-hosting fixed point stays a separate `selfhost` profile. The Web/WASM/npm job checks the committed browser engine version, builds the engine, and verifies the site and npm package contracts. Tag builds run asset checks and startup probes.
+By design (to stay within GitHub Actions quota), the complete CI gate runs on `pull_request` and release verification runs on release tags / dispatches. The Rust/Python/LSP/MCP job runs `just verify ci` (fmt, lint, build, contracts, LSP, MCP, contribs); the self-hosting fixed point stays a separate `selfhost` profile. The Web/WASM/npm job checks the committed browser engine version, builds the engine, and verifies the site and npm package contracts. Tag builds run asset checks and startup probes.
 
 For `v*`, the tag must equal `v<workspace version>`. For `lsp-v*` and `mcp-v*`, the workflow validates the version after the prefix independently. Each tool manifest records the tag version in `version` and the workspace version in `source_version`. A manual rehearsal checks the component and tag against the selected ref. Only a tag push enforces first-parent ancestry: `origin/release` for a stable version, `origin/main` for a pre-release.
 
-`zio-lsp` is built by `zio` itself from [`apps/lsp/main.zio`](../../apps/lsp/main.zio): the release stages a bootstrap `zio`, compiles the source to `.zioc`, and appends the payload as `bin/zio-lsp`; the full LSP probe runs on that artifact. `zio-mcp` remains a Rust bootstrap implementation until the harness seam recorded in [tooling self-hosting](tooling-selfhost.md) lands. Both keep their own release cadence; an implementation replaces its bootstrap only when it passes the same live probes the release runs.
+`zio-lsp` is built by `zio` itself from [`toolchain/lsp/zio/main.zio`](../../toolchain/lsp/zio/main.zio): the release stages a bootstrap `zio`, compiles the source to `.zioc`, and appends the payload as `bin/zio-lsp`; the full LSP probe runs on that artifact. `zio-mcp` remains a Rust bootstrap implementation until the harness seam recorded in [tooling self-hosting](tooling-selfhost.md) lands. Both keep their own release cadence; an implementation replaces its bootstrap only when it passes the same live probes the release runs.
 
 ### First-release prerequisites
 
 Before tagging `v0.1.0`, satisfy the [M0 and M1 gates](roadmap.md#3-阶段依赖与退出). On one named native target (Linux x86_64 by default), use the release build to demonstrate clean installation, multi-module development and diagnostics, a frozen offline build, reliable file I/O and execution on another machine without source, the original cache or a checkout. Exercise missing locks, missing dependencies and tampered digests on that same project. Record the VM semantics, three-stage self-hosting fixed point and first-release contract results. Additional platform and capability claims require their own evidence.
 
-For [ADR-094](../design/adrs.org#adr-094), the core workflow assembles a separate `zio-c-embed` archive and checksum per target alongside the language archives under the same `v<version>` tag. There is no SDK tag family. Each archive carries the published header, the target's static library, an external host program and the module that host loads — enough to compile, link and run without the checkout. Before tagging, take the downloaded rehearsal archive on the named target and compile and link an external C host using only the packaged header and library. Verify that it can call an exported Zio function and rejects an incompatible ABI without relying on the checkout. Preserve the first published header for compatibility runs against later libraries.
+For the C embedding SDK, the core workflow assembles a separate `libzio` archive and checksum per target alongside the language archives under the same `v<version>` tag. There is no SDK tag family. Each archive carries the published header, the target's static library, an external host program and the module that host loads — enough to compile, link and run without the checkout. Before tagging, take the downloaded rehearsal archive on the named target and compile and link an external C host using only the packaged header and library. Verify that it can call an exported Zio function and rejects an incompatible ABI without relying on the checkout. Preserve the first published header for compatibility runs against later libraries.
 
 The Linux x86_64 GNU job unpacks the checksummed core archive and runs its `share/zio/examples/acceptance/cli-tool/run.sh` with the installed tree and a new delivery directory. The project builds a multi-module CLI application against a real lock, refuses the missing lock, the missing cache and the tampered digest before the application runs, installs offline and frozen under a network namespace, and compares the lock bytes before and after. The build needs Linux user and network namespaces. A separate runner downloads only `count` and `expected`, restores the executable bit, runs `env -i ./count > actual` and compares `cmp expected actual`. The `cli-delivery` test artifact stays out of the release assets. Record the run URL and both runner results for the candidate. A local container run alone does not establish execution on another machine.
 
@@ -43,8 +43,8 @@ The same release-archive discipline governs the acceptance projects: the local g
 
 ### Candidate procedure for v0.1.0, pending approval
 
-1. Confirm explicit approval for `0.0.1` → `0.1.0` and its `.zioge` impact. Merge the required implementation and workflow changes, including SDK assembly, into `main` at the development version. The default branch must have `workflow_dispatch` enabled before rehearsal.
-2. Create a short-lived release branch from `main` at the selected commit. Record the compatibility break and rebuild instructions in `CHANGELOG.md`. Synchronize the release versions and rebuild WASM for the MR targeting `release`.
+1. Confirm explicit approval for `v0.1.0` and any `.zioge` compatibility impact. Merge the required implementation and workflow changes, including SDK assembly, into `main`. The default branch must have `workflow_dispatch` enabled before rehearsal.
+2. Create a short-lived release branch from `main` at the selected commit. Record any compatibility notes and rebuild instructions in `CHANGELOG.md`. Synchronize the release versions and rebuild WASM for the PR targeting `release`.
 
    ```bash
    bash tools/bump-version.sh 0.1.0
@@ -54,7 +54,7 @@ The same release-archive discipline governs the acceptance projects: the local g
    ```
 
    Commit the generated WASM artifact with the version and changelog updates. Do not merge these release-only changes into `main`.
-3. Squash the release MR into `release` after CI passes. Confirm the resulting commit is on `origin/release` first-parent history, all release versions agree, and the rebuilt WASM artifact is committed.
+3. Squash the release PR into `release` after CI passes. Confirm the resulting commit is on `origin/release` first-parent history, all release versions agree, and the rebuilt WASM artifact is committed.
 4. Rehearse with the Release workflow's `workflow_dispatch`. Select `release` as the workflow run branch so it uses the candidate workflow. Set `component` to `core`, set the independent `ref` input to the SHA of the release commit (`release_commit`) to validate, and set `tag` to `v0.1.0`. For example:
 
    ```bash
@@ -72,7 +72,7 @@ The same release-archive discipline governs the acceptance projects: the local g
    git push origin refs/tags/v0.1.0
    ```
 
-The tag workflow checks `v<workspace version>`, the internal Cargo requirements, both npm versions, Python's workspace version inheritance, and first-parent ancestry on `origin/release`. The tag run publishes the GitHub Release after every asset uploads successfully.
+The tag workflow checks `v<workspace version>`, the internal Cargo requirements, the `@use-zio/zio` npm version, Python's workspace version inheritance, and first-parent ancestry on `origin/release`. The tag run publishes the GitHub Release after every asset uploads successfully.
 
 ### Rehearsing a tool release
 
@@ -87,43 +87,43 @@ The run builds only that component for all seven native targets, runs the compon
 
 ### Pre-release procedure
 
-A pre-release is any tag whose version carries a semver pre-release suffix (`v0.0.2-rc.1`, `v0.1.0-alpha.1`). The same workflow builds it and publishes it as a GitHub pre-release, which never takes the `latest` badge. Its commit is verified against `origin/main` instead of `origin/release`, so it is cut from `main` without a release MR.
+A pre-release is any tag whose version carries a semver pre-release suffix (`v0.1.0-rc.3`, `v0.1.0-rc.4`). The same workflow builds it and publishes it as a GitHub pre-release, which never takes the `latest` badge. Its commit is verified against `origin/main` instead of `origin/release`, so it is cut from `main` without a release PR.
 
-1. Choose the version deliberately. `0.0.2-rc.1` stays on the `0.0` minor and keeps `.zioge` `runtime_compatible` with the existing `0.0.x` containers. `0.1.0-alpha.1` is already a `0.1` version, so the `0.0.x` → `0.1.0` minor break under [Version policy](#version-policy-strict) applies to it; confirm it first. Do not tag `0.0.1-rc.1`: it sorts below the current `0.0.1` baseline.
-2. On a short-lived branch off `main`, bump, rebuild WASM and verify, commit the WASM artifact with the version and changelog updates, and merge it to `main` as one version MR that states the version and its `.zioge` impact. `main` carries the pre-release version until the next bump, and the `plan` job rejects a tag that differs from the workspace version on the merged commit.
+1. Choose the version deliberately so it sorts strictly above the latest published pre-release tag on the `0.1.0-rc.*` line.
+2. On a short-lived branch off `main`, bump, rebuild WASM and verify, commit the WASM artifact with the version and changelog updates, and merge it to `main` as one version PR that states the version and its `.zioge` impact. `main` carries the pre-release version until the next bump, and the `plan` job rejects a tag that differs from the workspace version on the merged commit.
 
    ```bash
-   bash tools/bump-version.sh 0.0.2-rc.1
+   bash tools/bump-version.sh 0.1.0-rc.4
    bash apps/site/scripts/build-wasm.sh
    just version-check
    just verify release
    ```
 
-3. Dispatch the Release workflow from `main` with the merged commit and the tag. The first run is the dry rehearsal that validates provenance and assembles every asset as `release-rehearsal-v0.0.2-rc.1`; the second publishes the pre-release and creates the tag at that commit. A publish run is refused when the tag already exists at another commit.
+3. Dispatch the Release workflow from `main` with the merged commit and the tag. The first run is the dry rehearsal that validates provenance and assembles every asset as `release-rehearsal-v0.1.0-rc.4`; the second publishes the pre-release and creates the tag at that commit. A publish run is refused when the tag already exists at another commit.
 
    ```bash
    release_commit="REPLACE_WITH_VERIFIED_PRE_RELEASE_COMMIT_SHA"
-   gh workflow run release.yml --ref main -f component=core -f "ref=$release_commit" -f tag=v0.0.2-rc.1
-   gh workflow run release.yml --ref main -f component=core -f "ref=$release_commit" -f tag=v0.0.2-rc.1 -f publish_prerelease=true
+   gh workflow run release.yml --ref main -f component=core -f "ref=$release_commit" -f tag=v0.1.0-rc.4
+   gh workflow run release.yml --ref main -f component=core -f "ref=$release_commit" -f tag=v0.1.0-rc.4 -f publish_prerelease=true
    ```
 
    Alternatively push an annotated tag on the merged commit; the tag run publishes after every asset uploads.
 
    ```bash
-   git tag -a v0.0.2-rc.1 -m "Zio v0.0.2-rc.1" "$release_commit"
-   git push origin refs/tags/v0.0.2-rc.1
+   git tag -a v0.1.0-rc.4 -m "Zio v0.1.0-rc.4" "$release_commit"
+   git push origin refs/tags/v0.1.0-rc.4
    ```
 
-A tool pre-release uses the same two dispatches with its own component and tag (`component=lsp`, `tag=lsp-v0.7.5-rc.1`). The Linux packages spell the pre-release for their own tools — `.deb` and `.rpm` `0.0.2~rc.1` (nfpm does this itself from the semver version), pacman `0.0.2.rc.1` — while archive names, download URLs and `release-info.json` keep the tag version.
+A tool pre-release uses the same two dispatches with its own component and tag (`component=lsp`, `tag=lsp-v0.1.0-rc.1`). The Linux packages spell the pre-release for their own tools — `.deb` and `.rpm` `0.1.0~rc.4` (nfpm does this itself from the semver version), pacman `0.1.0.rc.4` — while archive names, download URLs and `release-info.json` keep the tag version.
 
 ## Release artifacts
 
-The current workflow produces native archives for `zio`, `zio-lsp` and `zio-mcp`, and the core release adds one `zio-c-embed` archive per target. The core release also supplies Homebrew, Guix and pacman metadata and uses nfpm for `.deb` and `.rpm` packages.
+The current workflow produces native archives for `zio`, `zio-lsp` and `zio-mcp`, and the core release adds one `libzio` archive per target. The core release also supplies Homebrew, Guix and pacman metadata and uses nfpm for `.deb` and `.rpm` packages.
 
 Every archive is named `<component>-<version>-<target>.<ext>`:
 
 - the component is `zio` for the language distribution, `zio-lsp` or `zio-mcp` for the tools, and `libzio` for the C embedding SDK archive,
-- the version is the part after the tag prefix (`v0.1.0-rc.2` or `lsp-v0.1.0` → `0.1.0-rc.2` / `0.1.0`);
+- the version is the part after the tag prefix (`v0.1.0-rc.3` or `lsp-v0.1.0` → `0.1.0-rc.3` / `0.1.0`);
 - the target is the Rust triple, the single platform identity: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`;
 - the extension is `.tar.gz` on Unix and `.zip` on Windows.
 
