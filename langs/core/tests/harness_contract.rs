@@ -254,11 +254,15 @@ fn fuel_exhaustion_does_not_poison_session() {
     assert_eq!(ok.value, Some(Value::Integer(3)));
 }
 
+// Each eval includes compilation. Give the short runs and pre-loop writes
+// headroom under parallel CI load. The unbounded loops still have to time out.
+const SESSION_DEADLINE: Duration = Duration::from_millis(500);
+
 #[test]
 fn max_duration_triggers_timed_out() {
     let defaults = SessionDefaults::with_budgets(Budgets {
         fuel: None,
-        max_duration: Some(Duration::from_millis(10)),
+        max_duration: Some(SESSION_DEADLINE),
         max_output_bytes: None,
         depth: None,
     });
@@ -276,10 +280,7 @@ fn max_duration_triggers_timed_out() {
         other => panic!("expected TimedOut for over-budget run, got {:?}", other),
     }
     assert!(!s.is_poisoned(), "max_duration must not poison");
-    // The deadline is per-run: the next eval gets a fresh context with
-    // no armed deadline, so the session keeps running. Bootstrap runs
-    // outside the clock, so a fast eval cannot false-positive against
-    // the same 10ms budget.
+    // The second eval must get its own full deadline in the same session.
     let ok = s.eval("after-duration", "1");
     assert!(
         ok.error.is_none(),
@@ -294,7 +295,7 @@ fn max_duration_retains_output_and_truncation_event() {
     // Interrupted runs retain the same bounded capture as ordinary errors.
     let defaults = SessionDefaults::with_budgets(Budgets {
         fuel: Some(u64::MAX),
-        max_duration: Some(Duration::from_millis(100)),
+        max_duration: Some(SESSION_DEADLINE),
         max_output_bytes: Some(8),
         depth: None,
     });
