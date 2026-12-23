@@ -526,7 +526,10 @@ fn a_low_configured_nproc_still_spawns_under_live_load() {
     let root = temp_root("nproc");
     let net = net(&root, true);
     let script = "printf 'nproc:%s\\n' \"$(ulimit -u)\"; printf ran";
-    let (process, _pid) = spawn(&net, 1, 1, config_nproc(&root, script, 60_000, 2));
+    // Ubuntu's /usr/bin/sh is dash, which does not implement ulimit -u.
+    let mut child = config_nproc(&root, script, 60_000, 2);
+    child["executable"] = json!("/usr/bin/bash");
+    let (process, _pid) = spawn(&net, 1, 1, child);
     let out = String::from_utf8(read_all(&net, process, 64)).expect("UTF-8 child output");
     assert!(out.contains("ran"), "the child executed: {out:?}");
     let bound: u64 = out
