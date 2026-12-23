@@ -215,7 +215,7 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
     // pre-existing engine gap registered separately, not part of this
     // ruling's surface.)
     //
-    // The body is `(fn [] (error ...))` so the extent actually OPENS:
+    // The body is `(fn () (error ...))` so the extent actually OPENS:
     // with the condition as the body's VALUE the extent never opens and
     // the after thunk never runs — the old fixture was green for the
     // wrong reason (it measured the compile, not the after).
@@ -229,7 +229,7 @@ fn dynamic_wind_after_consumes_only_the_remaining_budget() {
            (dynamic-wind (fn () nil) \
              (fn () (error 'boom \"original-failure\")) \
              (fn () (do (println \"after-entered\") (spin 100000))))) \
-         (rec [v] [v :recovered])))"
+         (rec (v) [v :recovered])))"
     );
     let (outcome, spent, output) = run_budgeted(&source, 10_000);
     let error = outcome.expect_err("budget must stop the after thunk");

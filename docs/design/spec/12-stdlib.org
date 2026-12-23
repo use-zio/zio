@@ -105,7 +105,7 @@
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/collections.rs:630-663（map_fn）、:665-693（filter_fn）、:695-721（reduce_fn）；langs/core/assets/std/core.zio:295-338（take/drop/filter）
 - 合同测试：cl_pair_contract.rs::mapcar_maps_corresponding_elements
-- 验证用例：待补用例（map 返回 list；filter 类型保持）
+- 验证用例：map 与 filter 保持集合类型，map 多集合按最短截断并保持首个集合类型
 - 相关决定：[[../adrs.org][ADR-003]]（mapcar 别名）
 
 *** R-LIB-07 排序与比较
