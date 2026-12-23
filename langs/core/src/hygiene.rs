@@ -767,6 +767,33 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                 }
             }
         }
+        // (handler (tag (params...) body...) ...)
+        Some("handler") if items.len() >= 2 => {
+            for clause in items.iter_mut().skip(1) {
+                match clause {
+                    HNode::List(parts) if parts.len() >= 2 => {
+                        resolve_scoped(&mut parts[0], scope);
+                        resolve_function_body(&mut parts[1..], scope);
+                    }
+                    other => resolve_scoped(other, scope),
+                }
+            }
+        }
+        // (restart-case expr (restart-name (params...) body...) ...)
+        Some("restart-case") if items.len() >= 2 => {
+            resolve_scoped(&mut items[1], scope);
+            for clause in items.iter_mut().skip(2) {
+                match clause {
+                    HNode::List(parts) if parts.len() >= 2 => {
+                        if let HNode::Ident { ctx, .. } = &mut parts[0] {
+                            ctx.role = IdentRole::Read;
+                        }
+                        resolve_function_body(&mut parts[1..], scope);
+                    }
+                    other => resolve_scoped(other, scope),
+                }
+            }
+        }
         _ => {
             for (i, item) in items.iter_mut().enumerate() {
                 if (i == 0 || (i == 1 && head.as_deref() == Some("function")))
