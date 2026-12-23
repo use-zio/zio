@@ -3,6 +3,15 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.1.0-rc.3 — 2026-12-23
+
+从 `0.1.0-rc.2` 升至 `0.1.0-rc.3`，供多模块项目验证语法、宏作用域、效应返回和有界执行的修复。两个版本的 major.minor 均为 `0.1`，`.zioge` 的 `runtime_compatible` 检查保持兼容。要让旧源码使用新的编译语义，请按下列规则迁移并重新构建。
+
+- **绑定与形参**　`let`、`let*`、`loop` 使用 `((x 1) (y 2))` 形式的绑定表。`loop` 允许多条表达式，`recur` 仍须在尾位。`defgeneric`、`defmethod` 和 `restart-case` 的参数表用圆括号，重启子句只接受固定数量的参数。
+- **宏与闭包**　模块内 `defsyntax` 模板的自由名字按定义点解析，未声明的裸名会报错。需要调用方提供的值应通过宏参数传入。修正同名值和局部函数的独立捕获，保留 `defmacro` 的非卫生语义。
+- **效应和泛型**　处理器返回完整多值序列，单值上下文不再残留附加值。同表、同限定符、同特化签名的重复方法在登记时报告双方来源。模块装载失败时撤回本次登记的方法。
+- **有界执行**　通过 `--lib-dir` 显式提供模块根，模块装载与入口共享执行预算。输出保持 UTF-8 边界，报告实际步数，返回值编码失败时进程以非零状态退出。
+
 ## 0.1.0-rc.2 — 2026-12-22（分发产物命名收口：`@use-zio/zio`、`libzio`、`zio-wasm` 归档与移除 Python wheel）
 
 - **移除 Python wheel 发行接入**：移除 `contribs/python/zio-lang/` PyO3 wheel crate 及其 CI / Release / `bump-version.sh` 同步点（保留语言内部 Python sidecar FFI 桥 `contribs/native/py/`），首版聚焦原生二进制、WASM 与 C SDK 核心产物。
