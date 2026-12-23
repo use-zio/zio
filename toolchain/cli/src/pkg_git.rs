@@ -337,6 +337,7 @@ pub(crate) fn has_package_zio(project: &Path) -> bool {
 }
 
 /// Detect whether `project/zio.lock` exists and is schema 3.
+#[allow(dead_code)]
 pub(crate) fn is_lock_v3(project: &Path) -> Result<bool, String> {
     let path = project.join(LOCK_FILE);
     if !path.is_file() {
@@ -356,6 +357,7 @@ pub(crate) fn is_lock_v3(project: &Path) -> Result<bool, String> {
 }
 
 /// Detect whether `arg` (optionally with `@ref`) is a full-domain Git package source.
+#[allow(dead_code)]
 pub(crate) fn looks_like_git_source(arg: &str) -> bool {
     let raw = arg.split_once('@').map(|(s, _)| s).unwrap_or(arg);
     GitSource::parse(raw).is_ok()
@@ -553,17 +555,12 @@ pub(crate) fn read_package_zio_foreign(project: &Path) -> Result<Vec<DeclaredFor
     Ok(out)
 }
 
-/// Declared `(ecosystem, package)` foreign dependencies for a project root.
-/// Reads `package.zio` for v3 projects and falls back to legacy `zio.pkg` only
-/// when a project still carries `zio.pkg` without `package.zio`.
+/// Declared `(ecosystem, package)` foreign dependencies from `project/package.zio`.
 pub(crate) fn declared_foreign(project: &Path) -> Result<Vec<(String, String)>, String> {
-    if has_package_zio(project) && !project.join("zio.pkg").is_file() {
-        return Ok(read_package_zio_foreign(project)?
-            .into_iter()
-            .map(|f| (f.ecosystem, f.package))
-            .collect());
-    }
-    crate::pkg::declared_foreign(project)
+    Ok(read_package_zio_foreign(project)?
+        .into_iter()
+        .map(|f| (f.ecosystem, f.package))
+        .collect())
 }
 
 /// Extract major version number from a version/tag string (e.g. "v0.5.0" -> 0, "1.2.3" -> 1).
@@ -1127,7 +1124,11 @@ pub(crate) fn read_lock_v3(project: &Path) -> Result<LockV3, String> {
 /// Audit a schema-3 `zio.lock` and return a `LockedGraph` for `PackageGraph` module resolution.
 pub(crate) fn locked_graph_v3(project: &Path) -> Result<LockedGraph, String> {
     let lock_exists = project.join(LOCK_FILE).is_file();
-    let (_, _, declared) = read_package_zio_deps(project)?;
+    let declared = if has_package_zio(project) {
+        read_package_zio_deps(project)?.2
+    } else {
+        Vec::new()
+    };
     let declared_foreign = read_package_zio_foreign(project)?;
     let canonical_project = project
         .canonicalize()
@@ -1886,42 +1887,24 @@ pub(crate) fn cmd_list_v3(project: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Intercept `zio pkg update/list` and top-level `zio update/upgrade/list` for `package.zio` /
-/// `zio.lock` schema-3 projects so they dispatch cleanly to the v3 package manager.
-pub(crate) fn try_dispatch_v3(args: &[String]) -> Result<bool, String> {
-    let Some((first, rest)) = args.split_first() else {
-        return Ok(false);
-    };
-    let (cmd, cmd_args) = if first == "pkg" {
-        match rest.split_first() {
-            Some((sub, sub_rest)) => (sub.as_str(), sub_rest),
-            None => return Ok(false),
-        }
-    } else {
-        if rest.iter().any(|a| a == "-g" || a == "--global") {
-            return Ok(false);
-        }
-        match first.as_str() {
-            "upgrade" => ("update", rest),
-            "update" | "list" => (first.as_str(), rest),
-            _ => return Ok(false),
-        }
-    };
-    if cmd != "update" && cmd != "list" {
-        return Ok(false);
+/// `zio pkg search <keyword>` / `zio search <keyword>` against a v1 `packages.zio`
+/// registry file or HTTP registry (`ZIO_REGISTRY=https://...`).
+pub(crate) fn cmd_search_v3(args: &[String]) -> Result<(), String> {
+    let keyword = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .ok_or_else(|| "usage: zio search <keyword>".to_string())?;
+    if args.iter().any(|a| a.starts_with("--")) {
+        return Err("usage: zio search <keyword>".to_string());
     }
-    let project = std::env::current_dir().map_err(|e| e.to_string())?;
-    let is_v3 = is_lock_v3(&project)?
-        || (has_package_zio(&project) && !project.join("zio.pkg").exists());
-    if !is_v3 {
-        return Ok(false);
+    match try_search_registry_v1(keyword)? {
+        Some(0) => Err(format!("no package matching \"{keyword}\" in the registry")),
+        Some(_) => Ok(()),
+        None => Err(
+            "cannot search: no registry configured (set ZIO_REGISTRY to a packages.zio path or HTTP registry URL)"
+                .to_string(),
+        ),
     }
-    match cmd {
-        "update" => cmd_update_v3(&project, cmd_args)?,
-        "list" => cmd_list_v3(&project)?,
-        _ => return Ok(false),
-    }
-    Ok(true)
 }
 
 /// `zio pkg verify [--offline]` on `package.zio` + `zio.lock` schema 3.
