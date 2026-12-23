@@ -701,6 +701,31 @@
                (value (zi--hyg-resolve (get children 2) scope)))
           (reduce #'vector-conj [head (get names 0) value]
             (zi--hyg-resolve-items (zi--hyg-tail children 3) (get names 1)))))
+      ((and (= op "handler") (>= n 2))
+        (reduce #'vector-conj [head]
+          (loop ((i 1) (out []))
+            (if (>= i n) out
+              (let ((clause (get children i)))
+                (recur (+ i 1) (vector-conj out
+                  (if (and (get clause :hyg nil) (= (get clause :kind) :list) (>= (count (get clause :children)) 2))
+                    (let* ((parts (get clause :children))
+                           (tag (zi--hyg-resolve (get parts 0) scope)))
+                      (put clause :children (zi--hyg-function parts 1 [tag] scope)))
+                    (zi--hyg-resolve clause scope)))))))))
+      ((and (= op "restart-case") (>= n 2))
+        (let ((expr (zi--hyg-resolve (get children 1) scope)))
+          (reduce #'vector-conj [head expr]
+            (loop ((i 2) (out []))
+              (if (>= i n) out
+                (let ((clause (get children i)))
+                  (recur (+ i 1) (vector-conj out
+                    (if (and (get clause :hyg nil) (= (get clause :kind) :list) (>= (count (get clause :children)) 2))
+                      (let* ((parts (get clause :children))
+                             (rname (get parts 0))
+                             (lit-name (if (and (= (get rname :kind) :symbol) (> (get rname :hyg 0) 0))
+                                         (put rname :hyg 0) rname)))
+                        (put clause :children (zi--hyg-function parts 1 [lit-name] scope)))
+                      (zi--hyg-resolve clause scope))))))))))
       (else
         (loop ((i 0) (out []))
           (if (>= i n) out
@@ -892,9 +917,10 @@
     (let ((kind (get node :kind)))
       (cond
         ((= kind :symbol)
-          (let ((hyg (get node :hyg 0)))
-            (if (and (nil? depth) (> hyg 0))
-              (let ((key (zio--env :defsite-bind env (get node :value))))
+          (let ((hyg (get node :hyg 0))
+                (name (get node :value)))
+            (if (and (nil? depth) (> hyg 0) (not (= name "_")))
+              (let ((key (zio--env :defsite-bind env name)))
                 (if key (put (put node :value key) :kind :dsref) node))
               node)))
         ((not (or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))) node)
