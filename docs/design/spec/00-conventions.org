@@ -168,10 +168,10 @@ Edition 是语言语义面的版本，与发行版本号、=zioge= 兼容门、C
 [[../packages.org][包管理]] 与 [[10-modules.org][R-MOD-13]] 为准；本节只写规范读者
 需要知道的边界。
 
-- *载体*：包声明 =package.zio= 的 =(edition N)= 随 =PACK.zio= 进归档，
-  =zio.lock= schema 2 以 =:edition= 钉住每个节点，=pkg verify= 用归档反查锁；
-  模块头的 =(edition N)= 是 R-MOD-13 的字面子句；项目清单 =zio.pkg= 的
-  =:edition= 是项目接受的上限，依赖声明更高 Edition 时在解析／安装期拒绝。
+- *载体*：包声明 =package.zio= 的 =(edition N)= 随包一起分发，
+  =zio.lock= schema 3 记录每个已锁定节点的源坐标、版本与内容摘要；
+  模块头的 =(edition N)= 是 R-MOD-13 的字面子句；项目清单 =package.zio= 的
+  =(edition N)= 声明包自身与项目接受的语义面。
   包与项目清单的缺省 Edition 为 1；模块头未声明时不记录值。
 - *选择*：包按其声明的 Edition 解释；旧 Edition 的包不因新 Edition 存在而改变
   行为。模块头 =(edition N)= 是 R-MOD-13 的字面子句，声明模块所依赖的语义面；
