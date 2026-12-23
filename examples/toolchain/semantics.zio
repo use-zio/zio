@@ -6,8 +6,8 @@
 
 (defun make-adder (k) (fn (x) (+ x k)))
 (println (call (make-adder 10) 5))
-;; Parallel let initializers see the outer x.
-(println (let ((x 5)) (let ((x 2) (y x)) (* x y))))
+;; Both parallel let initializers read the outer n independently.
+(println (let ((n 3)) (let ((x (- n 1)) (y (+ n 2))) (* x y))))
 (println (let ((x 3)) `(+ ,x 1)))
 (println (< 9007199254740993 9007199254740994))
 
