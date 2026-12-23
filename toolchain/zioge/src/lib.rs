@@ -7,7 +7,7 @@
 //! digests and the deterministic build contract.
 //!
 //! Parsing never evaluates: the manifest goes through the same reader
-//! rules as zio.pkg and only the restricted data shapes survive.
+//! rules as `package.zio` / `zio.lock` and only the restricted data shapes survive.
 
 pub mod bindings;
 
@@ -60,7 +60,7 @@ impl ImageKind {
 }
 
 /// The restricted data shapes a zioge manifest may contain — the same
-/// strictness zio.pkg keeps (no lists, symbols, floats or nil).
+/// strictness `zio.lock` keeps (no lists, symbols, floats or nil).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZData {
     Bool(bool),
@@ -108,7 +108,7 @@ impl ZData {
 }
 
 /// Parse restricted Zio data from text: exactly one literal, the same
-/// reader rules zio.pkg keeps. This is the entry point for deployment
+/// reader rules `zio.lock` keeps. This is the entry point for deployment
 /// bindings files and any other restricted-data document built on the
 /// manifest's data model.
 pub fn parse_zdata(text: &str, what: &str) -> Result<ZData, EvalError> {
