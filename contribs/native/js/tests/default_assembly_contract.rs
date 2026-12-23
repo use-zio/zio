@@ -1,5 +1,5 @@
 //! ADR-090 §2.1 模块默认装配: the host's default `js` tag handler. A
-//! bare `#js(params)< body >#` assembles through the same managed realm
+//! bare `#!<js (params)> body <!js>#` assembles through the same managed realm
 //! and content-addressed compile bridge `js/block-compile` uses —
 //! compile-time warm and diagnostics under the grant, typed refusal
 //! without or after revoking it, and body-span anchoring back into the
@@ -37,27 +37,25 @@ fn a_bare_js_block_assembles_through_the_host_default_and_calls() {
     let value = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(do (def add-len #js(s n)< return s.length + n; >#) \
+        "(do (def add-len #!<js (s n)> return s.length + n; <!js>#) \
          (call add-len \"zio\" 4))",
     )
     .expect("the default assembly compiles and runs");
     assert_eq!(value, Value::Integer(7));
 
     // No parameter head at all.
-    let value = run_source(ctx.as_ref(), "test.zio", "(call #js< return 42; >#)")
+    let value = run_source(ctx.as_ref(), "test.zio", "(call #!<js> return 42; <!js>#)")
         .expect("the parameterless shape assembles too");
     assert_eq!(value, Value::Integer(42));
 
-    // The upgraded delimiter shape: the body itself contains `>#`, so
-    // the author opens with `<<` and the reader closes at the matching
-    // `>>#` — never at the embedded `>#`.
+    // The :end suffix lets the body contain the ordinary closing marker `<!js>#`.
     let value = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(call #js(a b)<< return `${a}>#${b}`; >># \"x\" \"y\")",
+        "(call #!<js:end (a b)> return `${a}<!js>#${b}`; <!js:end># \"x\" \"y\")",
     )
     .expect("the upgraded-delimiter shape assembles");
-    assert_eq!(value, Value::String("x>#y".into()));
+    assert_eq!(value, Value::String("x<!js>#y".into()));
 }
 
 #[test]
@@ -65,7 +63,7 @@ fn an_unauthorized_block_refuses_at_compile_time_and_warms_nothing() {
     let (ctx, _) = registered_context();
     // No grant: the default handler refuses before anything compiles —
     // typed, at the block's own compile time.
-    let source = "(def add-len #js(s n)< return s.length + n; >#)";
+    let source = "(def add-len #!<js (s n)> return s.length + n; <!js>#)";
     let error = run_source(ctx.as_ref(), "test.zio", source)
         .err()
         .expect("denied");
@@ -79,7 +77,7 @@ fn an_unauthorized_block_refuses_at_compile_time_and_warms_nothing() {
     let value = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(do (def add-len #js(s n)< return s.length + n; >#) \
+        "(do (def add-len #!<js (s n)> return s.length + n; <!js>#) \
          (call add-len \"zio\" 4))",
     )
     .expect("authorized after the grant");
@@ -92,7 +90,7 @@ fn revoking_the_grant_refuses_the_warmed_default_block_at_the_call_path() {
     run_source(
         ctx.as_ref(),
         "test.zio",
-        "(def f #js(s)< return s.length; >#)",
+        "(def f #!<js (s)> return s.length; <!js>#)",
     )
     .expect("the callable binds");
     let block = run_source(ctx.as_ref(), "test.zio", "f").expect("the binding reads back");
@@ -117,9 +115,9 @@ fn revoking_the_grant_refuses_the_warmed_default_block_at_the_call_path() {
 #[test]
 fn a_bad_body_is_a_compile_time_diagnostic_anchored_to_the_source() {
     let (ctx, _) = granted_host();
-    let prefix = "(def bad #js(x)<";
+    let prefix = "(def bad #!<js (x)>";
     let body = " let bad = ; ";
-    let source = format!("{prefix}{body}>#)");
+    let source = format!("{prefix}{body}<!js>#)");
     let error = run_source(ctx.as_ref(), "test.zio", &source)
         .err()
         .expect("does not compile");
@@ -130,7 +128,7 @@ fn a_bad_body_is_a_compile_time_diagnostic_anchored_to_the_source() {
         "{text}"
     );
     // …and the diagnostic anchors to the body's own span in the Zio
-    // source: the body starts right after the `#js(x)<` opener.
+    // source: the body starts right after the `#!<js (x)>` opener.
     let EvalError::Custom(_, span) = &error else {
         panic!("expected a custom error, got {error:?}");
     };
@@ -146,9 +144,9 @@ fn a_bad_body_is_a_compile_time_diagnostic_anchored_to_the_source() {
 #[test]
 fn a_runtime_failure_anchors_to_the_original_body_span() {
     let (ctx, _) = granted_host();
-    let prefix = "(def f #js(n)<";
+    let prefix = "(def f #!<js (n)>";
     let body = "  if (n === 0) {\n    throw new Error('boom');\n  }\n  return n;";
-    let source = format!("{prefix}{body}>#)");
+    let source = format!("{prefix}{body}<!js>#)");
     run_source(ctx.as_ref(), "test.zio", &source).expect("compiles and defines");
     let error = run_source(ctx.as_ref(), "test.zio", "(call f 0)")
         .err()
@@ -183,8 +181,8 @@ fn the_lexical_lane_outranks_the_host_default_and_restores() {
         ctx.as_ref(),
         "test.zio",
         "(defun mock (tag params body spans) (list 'quote 41)) \
-         (list (with-syntax [(js mock)] #js(s)< return s.length; >#) \
-         (call #js(s)< return s.length; ># \"abcd\"))",
+         (list (with-syntax [(js mock)] #!<js (s)> return s.length; <!js>#) \
+         (call #!<js (s)> return s.length; <!js># \"abcd\"))",
     )
     .expect("both lanes assemble");
     let Some(items) = value.as_proper_list() else {
@@ -200,7 +198,7 @@ fn a_tag_without_a_registered_backend_stays_typed_refused() {
     let (ctx, _) = granted_host();
     // Only the `js` backend is assembled here: `py` has no default, and
     // an unassembled tag never falls through to an ordinary call.
-    let error = run_source(ctx.as_ref(), "test.zio", "(call #py< 1 >#)")
+    let error = run_source(ctx.as_ref(), "test.zio", "(call #!<py> 1 <!py>#)")
         .err()
         .expect("py is not assembled");
     assert!(
@@ -221,7 +219,7 @@ fn the_default_assembly_relocates_through_the_host_vouched_digest() {
     let value = run_source(
         ctx_a.as_ref(),
         "a.zio",
-        "(do (def b #js(s n)< return s.length + n; >#) (call b \"zio\" 4))",
+        "(do (def b #!<js (s n)> return s.length + n; <!js>#) (call b \"zio\" 4))",
     )
     .expect("session A assembles and runs");
     assert_eq!(value, Value::Integer(7));
@@ -266,7 +264,7 @@ fn a_rebound_js_block_compile_never_rewires_the_default_lane() {
         ctx.as_ref(),
         "test.zio",
         "(defun js/block-compile (a b c) :drifted) \
-         (call #js(s n)< return s.length + n; ># \"zio\" 4)",
+         (call #!<js (s n)> return s.length + n; <!js># \"zio\" 4)",
     )
     .expect("the lane answers regardless of the public rebind");
     assert_eq!(value, Value::Integer(7));
@@ -284,7 +282,7 @@ fn a_rebound_js_block_compile_never_rewires_the_default_lane() {
     let value = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(do (defun later () (call #js(s)< return s.length; ># \"abcd\")) \
+        "(do (defun later () (call #!<js (s)> return s.length; <!js># \"abcd\")) \
          (defun js/block-compile (a b c) :drifted-2) (later))",
     )
     .expect("a compiled-then-rebound session still runs the lane");
@@ -295,7 +293,7 @@ fn a_rebound_js_block_compile_never_rewires_the_default_lane() {
         ctx.as_ref(),
         "test.zio",
         "(flet ((js/block-compile (a b c) :shadowed)) \
-         (call #js(s)< return s.length; ># \"zio\"))",
+         (call #!<js (s)> return s.length; <!js># \"zio\"))",
     )
     .expect("a flet shadow never hijacks the default lane");
     assert_eq!(value, Value::Integer(3));
@@ -321,7 +319,7 @@ fn a_bare_block_assembles_inside_a_module_body_even_under_a_root_rebind() {
         ctx.as_ref(),
         "module-m",
         "(module m (export [len]))\n\
-         (def len #js(s)< return s.length; >#)\n\
+         (def len #!<js (s)> return s.length; <!js>#)\n\
          (call len \"abcd\")",
     )
     .expect("a module body assembles through the lane");
@@ -340,7 +338,7 @@ fn a_macro_data_block_assembles_with_nil_provenance() {
     let value = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(defmacro mk-block () (quote (def g #js(s)< return s.length; >#))) \
+        "(defmacro mk-block () (quote (def g #!<js (s)> return s.length; <!js>#))) \
          (do (mk-block) (call g \"zio\"))",
     )
     .expect("macro-generated block data assembles");
@@ -353,7 +351,7 @@ fn a_macro_data_block_assembles_with_nil_provenance() {
     let error = run_source(
         ctx.as_ref(),
         "test.zio",
-        "(defmacro mk-throws () (quote (def h #js(s)< throw new Error('late'); >#))) \
+        "(defmacro mk-throws () (quote (def h #!<js (s)> throw new Error('late'); <!js>#))) \
          (do (mk-throws) (call h \"zio\"))",
     )
     .err()
@@ -372,7 +370,7 @@ fn the_default_lane_survives_a_module_wire_into_a_fresh_registered_context() {
     let module = zio_core::bytecode::compile_source(
         ctx_a.as_ref(),
         "block-wire",
-        "(call #js(x)< return x + 1; ># 6)",
+        "(call #!<js (x)> return x + 1; <!js># 6)",
     )
     .expect("the bare block compiles through the default lane");
     let value = zio_core::bytecode::execute_module(ctx_a.as_ref(), &module)
