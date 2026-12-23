@@ -17,7 +17,7 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 
 use crate::package_manifest;
-use crate::pkg::{LockedGraph, LockedPack, zio_home};
+use crate::pkg::{ForeignLock, LockedGraph, LockedPack, zio_home};
 use zio_core::reader::reader::read_program;
 use zio_core::sexp::Sexp;
 use zio_core::value::Value;
@@ -116,11 +116,101 @@ pub(crate) struct LockV3Package {
     pub deps: BTreeMap<String, String>,
 }
 
+/// One declared foreign dependency from `package.zio`:
+/// `(dependency #js/lodash-es "^4.17.0")` or `(package/js lodash-es "^4.17.0")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeclaredForeign {
+    pub ecosystem: String,
+    pub package: String,
+    pub constraint: String,
+}
+
 /// Parsed `zio.lock` schema 3.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LockV3 {
     pub packages: BTreeMap<String, LockV3Package>,
     pub root_aliases: BTreeMap<String, String>,
+    /// ecosystem -> package -> (version, sha256 integrity).
+    pub foreign: BTreeMap<String, BTreeMap<String, (String, String)>>,
+}
+
+#[allow(dead_code)]
+pub(crate) fn zio_home_dir() -> PathBuf {
+    zio_home()
+}
+
+/// Retained vendor archive path for a pinned foreign dependency:
+/// `$ZIO_HOME/archives/foreign/<ecosystem>/<package>/<version>/<integrity>.tar.gz`.
+pub(crate) fn foreign_artifact_path(
+    ecosystem: &str,
+    package: &str,
+    version: &str,
+    integrity: &str,
+) -> PathBuf {
+    zio_home()
+        .join("archives")
+        .join("foreign")
+        .join(ecosystem)
+        .join(package)
+        .join(version)
+        .join(format!("{integrity}.tar.gz"))
+}
+
+/// Parse a foreign dependency reference (`#js/lodash-es`, `#js@scope/pkg`, `#py/demo`).
+pub(crate) fn parse_foreign_ref(reference: &str) -> Result<Option<(String, String)>, String> {
+    let Some(rest) = reference.strip_prefix('#') else {
+        return Ok(None);
+    };
+    let Some(sep) = rest.find(['/', '@']) else {
+        return Err(format!(
+            "foreign dependency `{reference}` is not #<ecosystem>/<name>"
+        ));
+    };
+    let ecosystem = &rest[..sep];
+    let package = match rest.as_bytes()[sep] {
+        b'@' => &rest[sep..],
+        _ => &rest[sep + 1..],
+    };
+    if ecosystem.is_empty()
+        || package.is_empty()
+        || package == "@"
+        || !ecosystem.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(format!(
+            "foreign dependency `{reference}` is not #<ecosystem>/<name>"
+        ));
+    }
+    if package.split('/').any(|part| part == "..") || package.starts_with('.') {
+        return Err(format!(
+            "foreign dependency `{reference}`: invalid package name"
+        ));
+    }
+    Ok(Some((ecosystem.to_string(), package.to_string())))
+}
+
+/// Verify that a pinned foreign vendor archive exists and hashes to its locked SHA-256.
+pub(crate) fn verify_foreign_artifact(
+    ecosystem: &str,
+    package: &str,
+    version: &str,
+    integrity: &str,
+) -> Result<(), String> {
+    let retained = foreign_artifact_path(ecosystem, package, version, integrity);
+    if !retained.is_file() {
+        return Err(format!(
+            "foreign {ecosystem}/{package} {version}: retained archive {} is missing; run `zio pkg install`",
+            retained.display()
+        ));
+    }
+    let bytes = fs::read(&retained)
+        .map_err(|e| format!("foreign {ecosystem}/{package} {version}: cannot read {}: {e}", retained.display()))?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if actual != integrity {
+        return Err(format!(
+            "foreign {ecosystem}/{package} {version}: integrity mismatch: retained archive hashes to {actual}, lock pins {integrity}"
+        ));
+    }
+    Ok(())
 }
 
 /// Immutable content-addressed package cache root: `$ZIO_HOME/cache/pkg/`.
@@ -354,6 +444,9 @@ pub(crate) fn read_package_zio_deps(
                         workspace = true;
                     }
                 }
+                if source.starts_with('#') {
+                    continue;
+                }
                 deps.push(DeclaredDep {
                     alias,
                     source,
@@ -365,6 +458,112 @@ pub(crate) fn read_package_zio_deps(
         }
     }
     Ok((pkg_name, edition, deps))
+}
+
+/// Fast Rust-side reader for foreign dependencies in `project/package.zio`:
+/// `(dependency #js/lodash-es "^4.17.0")`, `(dependency #py/demo "^1.0.0")`,
+/// and `(package/js lodash-es "^4.17.0")`.
+pub(crate) fn read_package_zio_foreign(project: &Path) -> Result<Vec<DeclaredForeign>, String> {
+    let path = project.join(PACKAGE_MANIFEST);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let forms = read_program(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(Sexp::List(items, _)) = forms.first() else {
+        return Ok(Vec::new());
+    };
+    let head = match items.front() {
+        Some(Sexp::Symbol(s, _)) => s.as_str(),
+        _ => return Ok(Vec::new()),
+    };
+    if head != "package" {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for child in items.iter().skip(2) {
+        let Sexp::List(citems, _) = child else {
+            continue;
+        };
+        let Some(Sexp::Symbol(decl, _)) = citems.front() else {
+            continue;
+        };
+        match decl.as_str() {
+            "dep" if citems.len() >= 4 => {
+                let reference = match &citems[2] {
+                    Sexp::String(s, _) | Sexp::Symbol(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let constraint = match &citems[3] {
+                    Sexp::String(s, _) | Sexp::Symbol(s, _) => s.clone(),
+                    _ => continue,
+                };
+                if let Some((ecosystem, package)) = parse_foreign_ref(reference)? {
+                    out.push(DeclaredForeign {
+                        ecosystem,
+                        package,
+                        constraint,
+                    });
+                }
+            }
+            "dependency" if citems.len() >= 3 => {
+                let reference = match &citems[1] {
+                    Sexp::String(s, _) | Sexp::Symbol(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let constraint = match &citems[2] {
+                    Sexp::String(s, _) => s.clone(),
+                    _ => continue,
+                };
+                if let Some((ecosystem, package)) = parse_foreign_ref(reference)? {
+                    out.push(DeclaredForeign {
+                        ecosystem,
+                        package,
+                        constraint,
+                    });
+                }
+            }
+            "package/js" | "package/py" if citems.len() >= 3 => {
+                let eco = decl.strip_prefix("package/").unwrap();
+                let raw = match &citems[1] {
+                    Sexp::Symbol(s, _) | Sexp::String(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let constraint = match &citems[2] {
+                    Sexp::String(s, _) => s.clone(),
+                    _ => continue,
+                };
+                let reference = if eco == "js" && raw.starts_with('@') {
+                    format!("#js{raw}")
+                } else {
+                    format!("#{eco}/{raw}")
+                };
+                if let Some((ecosystem, package)) = parse_foreign_ref(&reference)? {
+                    out.push(DeclaredForeign {
+                        ecosystem,
+                        package,
+                        constraint,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Declared `(ecosystem, package)` foreign dependencies for a project root.
+/// Reads `package.zio` for v3 projects and falls back to legacy `zio.pkg` only
+/// when a project still carries `zio.pkg` without `package.zio`.
+pub(crate) fn declared_foreign(project: &Path) -> Result<Vec<(String, String)>, String> {
+    if has_package_zio(project) && !project.join("zio.pkg").is_file() {
+        return Ok(read_package_zio_foreign(project)?
+            .into_iter()
+            .map(|f| (f.ecosystem, f.package))
+            .collect());
+    }
+    crate::pkg::declared_foreign(project)
 }
 
 /// Extract major version number from a version/tag string (e.g. "v0.5.0" -> 0, "1.2.3" -> 1).
@@ -744,7 +943,32 @@ pub(crate) fn write_lock_v3(project: &Path, lock: &LockV3) -> Result<(), String>
         out.push_str(&format!("{:?} {:?}", alias, key));
     }
     out.push_str("}}\n");
-    out.push_str(" :foreign {}}\n");
+    if lock.foreign.is_empty() {
+        out.push_str(" :foreign {}}\n");
+    } else {
+        out.push_str(" :foreign\n {");
+        for (ei, (eco, pkgs)) in lock.foreign.iter().enumerate() {
+            if ei > 0 {
+                out.push_str("\n  ");
+            }
+            let eco_key = if !eco.is_empty() && eco.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                format!(":{eco}")
+            } else {
+                format!("{eco:?}")
+            };
+            out.push_str(&format!("{eco_key} {{"));
+            for (pi, (pkg_name, (ver, integrity))) in pkgs.iter().enumerate() {
+                if pi > 0 {
+                    out.push_str("\n       ");
+                }
+                out.push_str(&format!(
+                    "{pkg_name:?} {{:version {ver:?} :integrity {integrity:?}}}"
+                ));
+            }
+            out.push('}');
+        }
+        out.push_str("}}\n");
+    }
 
     let path = project.join(LOCK_FILE);
     fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -831,6 +1055,63 @@ pub(crate) fn read_lock_v3(project: &Path) -> Result<LockV3, String> {
                     }
                 }
             }
+            "foreign" => {
+                let Sexp::Map(sections, _) = v else {
+                    return Err(format!("{}: :foreign must be a map", path.display()));
+                };
+                for (ek, ev) in sections {
+                    let eco = match ek {
+                        Sexp::Keyword(s, _) | Sexp::String(s, _) => s.clone(),
+                        _ => continue,
+                    };
+                    let Sexp::Map(pkgs, _) = ev else {
+                        return Err(format!("{}: :foreign :{eco} must be a map", path.display()));
+                    };
+                    let mut eco_map = BTreeMap::new();
+                    for (pk, pv) in pkgs {
+                        let pkg_name = match pk {
+                            Sexp::String(s, _) | Sexp::Keyword(s, _) => s.clone(),
+                            _ => continue,
+                        };
+                        let Sexp::Map(fields, _) = pv else {
+                            return Err(format!(
+                                "{}: :foreign {eco}/{pkg_name} must be a map",
+                                path.display()
+                            ));
+                        };
+                        let mut version = String::new();
+                        let mut integrity = String::new();
+                        for (fk, fv) in fields {
+                            let Sexp::Keyword(fname, _) = fk else {
+                                continue;
+                            };
+                            match (fname.as_str(), fv) {
+                                ("version", Sexp::String(s, _)) => version = s.clone(),
+                                ("integrity", Sexp::String(s, _)) => integrity = s.clone(),
+                                _ => {}
+                            }
+                        }
+                        if version.is_empty() {
+                            return Err(format!(
+                                "{}: foreign {eco}/{pkg_name} has no :version",
+                                path.display()
+                            ));
+                        }
+                        if integrity.len() != 64
+                            || !integrity.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Err(format!(
+                                "{}: foreign {eco}/{pkg_name} has invalid :integrity (expected 64-char sha256 hex)",
+                                path.display()
+                            ));
+                        }
+                        eco_map.insert(pkg_name, (version, integrity));
+                    }
+                    if !eco_map.is_empty() {
+                        lock.foreign.insert(eco, eco_map);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -847,12 +1128,13 @@ pub(crate) fn read_lock_v3(project: &Path) -> Result<LockV3, String> {
 pub(crate) fn locked_graph_v3(project: &Path) -> Result<LockedGraph, String> {
     let lock_exists = project.join(LOCK_FILE).is_file();
     let (_, _, declared) = read_package_zio_deps(project)?;
+    let declared_foreign = read_package_zio_foreign(project)?;
     let canonical_project = project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", project.display()))?;
 
     if !lock_exists {
-        if declared.iter().any(|d| !d.workspace) {
+        if declared.iter().any(|d| !d.workspace) || !declared_foreign.is_empty() {
             return Err(format!(
                 "{PACKAGE_MANIFEST} declares dependencies but {LOCK_FILE} is missing; run `zio pkg install`"
             ));
@@ -915,10 +1197,36 @@ pub(crate) fn locked_graph_v3(project: &Path) -> Result<LockedGraph, String> {
         );
     }
 
+    for fdep in &declared_foreign {
+        let pinned = lock
+            .foreign
+            .get(&fdep.ecosystem)
+            .and_then(|m| m.get(&fdep.package))
+            .is_some();
+        if !pinned {
+            return Err(format!(
+                "{PACKAGE_MANIFEST} declares foreign dependency #{}/{} which is missing from {LOCK_FILE}; run `zio pkg install`",
+                fdep.ecosystem, fdep.package
+            ));
+        }
+    }
+
+    let mut foreign = Vec::new();
+    for (ecosystem, pkgs) in lock.foreign {
+        for (name, (version, integrity)) in pkgs {
+            foreign.push(ForeignLock {
+                ecosystem: ecosystem.clone(),
+                name,
+                version,
+                integrity,
+            });
+        }
+    }
+
     Ok(LockedGraph {
         packs,
         roots: lock.root_aliases,
-        foreign: Vec::new(),
+        foreign,
         project_root: Some(canonical_project),
     })
 }
@@ -1154,6 +1462,20 @@ fn resolve_all_v3(
             &mut visiting,
         )?;
     }
+    // Preserve pinned :foreign entries that remain declared in package.zio.
+    for fdep in read_package_zio_foreign(project)? {
+        if let Some((ver, integrity)) = existing_lock
+            .foreign
+            .get(&fdep.ecosystem)
+            .and_then(|m| m.get(&fdep.package))
+        {
+            next_lock
+                .foreign
+                .entry(fdep.ecosystem)
+                .or_default()
+                .insert(fdep.package, (ver.clone(), integrity.clone()));
+        }
+    }
     Ok(next_lock)
 }
 
@@ -1349,7 +1671,34 @@ pub(crate) fn cmd_install_v3(project: &Path, args: &[String]) -> Result<(), Stri
                 }
             }
         }
-        println!("frozen install verified ({} packages)", lock.packages.len());
+        for fdep in read_package_zio_foreign(project)? {
+            let Some((ver, integrity)) = lock
+                .foreign
+                .get(&fdep.ecosystem)
+                .and_then(|m| m.get(&fdep.package))
+            else {
+                return Err(format!(
+                    "--frozen: foreign dependency #{}/{} is missing from {LOCK_FILE}",
+                    fdep.ecosystem, fdep.package
+                ));
+            };
+            verify_foreign_artifact(&fdep.ecosystem, &fdep.package, ver, integrity)?;
+        }
+        for (eco, pkgs) in &lock.foreign {
+            for (pkg_name, (ver, integrity)) in pkgs {
+                verify_foreign_artifact(eco, pkg_name, ver, integrity)?;
+            }
+        }
+        let foreign_count: usize = lock.foreign.values().map(BTreeMap::len).sum();
+        if foreign_count > 0 {
+            println!(
+                "frozen install verified ({} packages, {} foreign)",
+                lock.packages.len(),
+                foreign_count
+            );
+        } else {
+            println!("frozen install verified ({} packages)", lock.packages.len());
+        }
         return Ok(());
     }
 
@@ -1469,6 +1818,54 @@ pub(crate) fn cmd_list_v3(project: &Path) -> Result<(), String> {
             cache_state(pkg)
         );
     }
+    let declared_foreign = if has_package_zio(project) {
+        read_package_zio_foreign(project)?
+    } else {
+        Vec::new()
+    };
+    let mut covered_foreign = BTreeSet::new();
+    for fdep in &declared_foreign {
+        let label = format!("#{}/{}", fdep.ecosystem, fdep.package);
+        let pinned = lock
+            .foreign
+            .get(&fdep.ecosystem)
+            .and_then(|m| m.get(&fdep.package));
+        covered_foreign.insert((fdep.ecosystem.clone(), fdep.package.clone()));
+        let (ver, digest_short, cached) = match pinned {
+            Some((v, d)) => (
+                v.as_str(),
+                d.chars().take(12).collect::<String>(),
+                if foreign_artifact_path(&fdep.ecosystem, &fdep.package, v, d).is_file() {
+                    "yes"
+                } else {
+                    "no"
+                },
+            ),
+            None => ("-", "-".to_string(), "-"),
+        };
+        println!(
+            "{:<24} {:<12} {:<10} {:<12} {}",
+            label, fdep.constraint, ver, digest_short, cached
+        );
+    }
+    for (eco, pkgs) in &lock.foreign {
+        for (pkg_name, (ver, digest)) in pkgs {
+            if covered_foreign.contains(&(eco.clone(), pkg_name.clone())) {
+                continue;
+            }
+            let label = format!("#{eco}/{pkg_name}");
+            let digest_short: String = digest.chars().take(12).collect();
+            let cached = if foreign_artifact_path(eco, pkg_name, ver, digest).is_file() {
+                "yes"
+            } else {
+                "no"
+            };
+            println!(
+                "{:<24} {:<12} {:<10} {:<12} {}",
+                label, "(orphan)", ver, digest_short, cached
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1518,12 +1915,22 @@ pub(crate) fn cmd_verify_v3(project: &Path, args: &[String]) -> Result<(), Strin
         ));
     }
     let graph = locked_graph_v3(project)?;
-    if graph.packs.is_empty() {
+    if graph.packs.is_empty() && graph.foreign.is_empty() {
         println!("nothing locked");
         return Ok(());
     }
     for (key, pack) in &graph.packs {
         println!("{key}: ok (tree {})", &pack.sha256[..12]);
+    }
+    for f in &graph.foreign {
+        verify_foreign_artifact(&f.ecosystem, &f.name, &f.version, &f.integrity)?;
+        println!(
+            "foreign {}/{} {}: ok (sha256 {})",
+            f.ecosystem,
+            f.name,
+            f.version,
+            &f.integrity[..12.min(f.integrity.len())]
+        );
     }
     Ok(())
 }
@@ -1762,5 +2169,72 @@ mod tests {
     #[test]
     fn url_encode_query_escapes_special_chars() {
         assert_eq!(url_encode_query("hello world&q=1"), "hello%20world%26q%3D1");
+    }
+
+    #[test]
+    fn lock_v3_roundtrips_foreign_section() {
+        let tmp = std::env::temp_dir().join(format!("zio-lock-v3-foreign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let digest_js = "a".repeat(64);
+        let digest_py = "b".repeat(64);
+        let mut lock = LockV3::default();
+        lock.foreign
+            .entry("js".into())
+            .or_default()
+            .insert("lodash-es".into(), ("4.17.21".into(), digest_js.clone()));
+        lock.foreign
+            .entry("py".into())
+            .or_default()
+            .insert("demo".into(), ("1.0.0".into(), digest_py.clone()));
+
+        write_lock_v3(&tmp, &lock).unwrap();
+        let parsed = read_lock_v3(&tmp).unwrap();
+        assert_eq!(parsed, lock);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn read_package_zio_foreign_parses_dependency_and_package_js() {
+        let tmp = std::env::temp_dir().join(format!("zio-pkg-zio-foreign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        fs::write(
+            tmp.join(PACKAGE_MANIFEST),
+            r##"(package github.com/acme/demo
+  (version "0.1.0")
+  (edition 1)
+  (dep demo "#py/demo" "^1.0.0")
+  (package/js lodash-es "^4.17.0")
+  (package/js @scope/pkg "^2.0.0"))
+"##,
+        )
+        .unwrap();
+
+        let foreign = read_package_zio_foreign(&tmp).unwrap();
+        assert_eq!(
+            foreign,
+            vec![
+                DeclaredForeign {
+                    ecosystem: "py".into(),
+                    package: "demo".into(),
+                    constraint: "^1.0.0".into(),
+                },
+                DeclaredForeign {
+                    ecosystem: "js".into(),
+                    package: "lodash-es".into(),
+                    constraint: "^4.17.0".into(),
+                },
+                DeclaredForeign {
+                    ecosystem: "js".into(),
+                    package: "@scope/pkg".into(),
+                    constraint: "^2.0.0".into(),
+                },
+            ]
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
