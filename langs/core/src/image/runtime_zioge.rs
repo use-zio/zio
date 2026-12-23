@@ -33,12 +33,67 @@ pub fn runtime_compatible(image_runtime: &str) -> bool {
     matches!((prefix(image_runtime), prefix(current)), (Some(a), Some(b)) if a == b)
 }
 
-/// Extract the minimal fields needed to verify and load a `.zioge` snapshot:
-/// `(runtime, snapshot_path, snapshot_sha256, contents[(path, size, sha256)])`.
+struct MinimalManifest {
+    runtime: String,
+    target: Option<String>,
+    features: Vec<String>,
+    snapshot_path: String,
+    snapshot_sha: String,
+    contents: Vec<(String, u64, String)>,
+}
+
+fn current_target_triple() -> String {
+    let arch = std::env::consts::ARCH;
+    match std::env::consts::OS {
+        "macos" => format!("{arch}-apple-darwin"),
+        "linux" => format!("{arch}-unknown-linux-gnu"),
+        other => format!("{arch}-unknown-{other}"),
+    }
+}
+
+fn current_runner_features() -> Vec<&'static str> {
+    let mut features = vec!["core", "archive"];
+    #[cfg(feature = "jit")]
+    features.push("jit");
+    #[cfg(feature = "json")]
+    features.push("json");
+    features
+}
+
+fn check_runner_target(
+    target: Option<&str>,
+    runner_target: &str,
+    what: &str,
+) -> Result<(), EvalError> {
+    match target {
+        Some(required) if required != runner_target => Err(EvalError::invalid_form(format!(
+            "{what}: target mismatch: image requires {required:?}, this runner is {runner_target:?}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn check_runner_features(
+    required: &[String],
+    runner_features: &[&str],
+    what: &str,
+) -> Result<(), EvalError> {
+    for feature in required {
+        if !runner_features.contains(&feature.as_str()) {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: missing runner feature: image requires {feature:?}, this runner has [{}]",
+                runner_features.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Extract the minimal fields needed to verify and load a `.zioge` snapshot.
 fn parse_minimal_manifest(
     text: &str,
     what: &str,
-) -> Result<(String, String, String, Vec<(String, u64, String)>), EvalError> {
+) -> Result<MinimalManifest, EvalError> {
     let forms = reader::read_program(text)
         .map_err(|e| EvalError::invalid_form(format!("{what}: malformed manifest: {e}")))?;
     if forms.len() != 1 {
@@ -59,6 +114,8 @@ fn parse_minimal_manifest(
         }
     };
     let mut runtime: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut features: Vec<String> = Vec::new();
     let mut snapshot_path: Option<String> = None;
     let mut snapshot_sha: Option<String> = None;
     let mut contents: Vec<(String, u64, String)> = Vec::new();
@@ -75,6 +132,32 @@ fn parse_minimal_manifest(
                     runtime = Some(s.clone());
                 }
             }
+            "target" => match pair.1 {
+                Sexp::String(s, _) => target = Some(s.clone()),
+                _ => {
+                    return Err(EvalError::invalid_form(format!(
+                        "{what}: :target must be a string"
+                    )));
+                }
+            },
+            "features" => match pair.1 {
+                Sexp::Vector(items, _) => {
+                    for item in items {
+                        if let Sexp::String(s, _) = item {
+                            features.push(s.clone());
+                        } else {
+                            return Err(EvalError::invalid_form(format!(
+                                "{what}: :features entries must be strings"
+                            )));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(EvalError::invalid_form(format!(
+                        "{what}: :features must be a vector"
+                    )));
+                }
+            },
             "snapshot" => {
                 if let Sexp::Map(entries, _) = pair.1 {
                     for (k, v) in entries {
@@ -128,7 +211,14 @@ fn parse_minimal_manifest(
         .ok_or_else(|| EvalError::invalid_form(format!("{what}: missing :snapshot :path")))?;
     let snapshot_sha = snapshot_sha
         .ok_or_else(|| EvalError::invalid_form(format!("{what}: missing :snapshot :sha256")))?;
-    Ok((runtime, snapshot_path, snapshot_sha, contents))
+    Ok(MinimalManifest {
+        runtime,
+        target,
+        features,
+        snapshot_path,
+        snapshot_sha,
+        contents,
+    })
 }
 
 /// Open and verify a `.zioge` container at runtime, returning its validated
@@ -149,14 +239,22 @@ pub fn open_zioge_graph(
     let manifest_bytes = reader.read(MANIFEST_NAME, what)?;
     let manifest_text = String::from_utf8(manifest_bytes)
         .map_err(|_| EvalError::invalid_form(format!("{what}: manifest is not valid UTF-8")))?;
-    let (runtime, snapshot_path, snapshot_sha, contents) =
-        parse_minimal_manifest(&manifest_text, what)?;
+    let MinimalManifest {
+        runtime,
+        target,
+        features,
+        snapshot_path,
+        snapshot_sha,
+        contents,
+    } = parse_minimal_manifest(&manifest_text, what)?;
     if !runtime_compatible(&runtime) {
         return Err(EvalError::invalid_form(format!(
             "{what}: runtime compatibility mismatch: image requires {runtime}, this is {}",
             env!("CARGO_PKG_VERSION")
         )));
     }
+    check_runner_target(target.as_deref(), &current_target_triple(), what)?;
+    check_runner_features(&features, &current_runner_features(), what)?;
     let mut found_snapshot = false;
     for (path, size, sha256) in &contents {
         let entry_bytes = reader.read(path, what)?;

@@ -75,13 +75,7 @@ pub fn take() -> Option<Arc<Vector<Value>>> {
 /// top-level exit). Reading does not clear: the exit display observes the
 /// protocol without consuming it.
 pub fn peek_len() -> Option<usize> {
-    if !HAS_PENDING.with(Cell::get) {
-        return None;
-    }
-    HAS_PENDING.with(|flag| flag.set(false));
-    VALUES_PENDING
-        .with(|cell| cell.take())
-        .map(|values| values.len())
+    peek().map(|values| values.len())
 }
 
 /// Format the top-level exit display from the live register (ADR-050 §7):
@@ -94,5 +88,25 @@ pub fn exit_display(primary: &Value) -> String {
             parts.join("; ")
         }
         _ => primary.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peek_len_does_not_clear_pending_values() {
+        clear();
+        assert_eq!(peek_len(), None);
+        let mut vals = Vector::new();
+        vals.push_back(Value::Integer(1));
+        vals.push_back(Value::Integer(2));
+        set(vals);
+        assert_eq!(peek_len(), Some(2));
+        assert_eq!(peek_len(), Some(2));
+        let taken = take().expect("pending values must remain after peek_len");
+        assert_eq!(taken.len(), 2);
+        assert_eq!(peek_len(), None);
     }
 }

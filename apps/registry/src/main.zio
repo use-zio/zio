@@ -24,6 +24,16 @@
               (subs part (count prefix) (count part))
               (recur (+ i 1)))))))))
 
+(defun zio-escape-str (s)
+  (if (nil? s)
+    ""
+    (-> (str s)
+        (str-replace "\\" "\\\\")
+        (str-replace "\"" "\\\"")
+        (str-replace "\n" "\\n")
+        (str-replace "\r" "\\r")
+        (str-replace "\t" "\\t"))))
+
 (defun resp (status content-type body method)
   {:status status
    :headers {"content-type" content-type
@@ -49,8 +59,8 @@
           ((= path "/api/search")
            (let* ((q (query-param qs "q"))
                   (matches (search-packages index q))
-                  (items (str-join " " (map (fn (p) (str "{:source \"" (get p :source "") "\" :version \"" (get p :version "") "\" :summary \"" (get p :summary "") "\"}")) matches)))
-                  (payload (str "{:schema 1 :query \"" q "\" :packages [" items "]}\n")))
+                  (items (str-join " " (map (fn (p) (str "{:source \"" (zio-escape-str (get p :source "")) "\" :version \"" (zio-escape-str (get p :version "")) "\" :summary \"" (zio-escape-str (get p :summary "")) "\"}")) matches)))
+                  (payload (str "{:schema 1 :query \"" (zio-escape-str q) "\" :packages [" items "]}\n")))
              (resp 200 "application/zio; charset=utf-8" payload method)))
           ((str-starts-with? path "/pkg/")
            (let* ((source (subs path 5 (count path)))

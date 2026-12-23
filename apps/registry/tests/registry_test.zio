@@ -38,3 +38,9 @@
     (expect (get post :status) 405))
   (let ((missing (handle-request sample-index {:method "GET" :path "/pkg/github.com/none/missing"})))
     (expect (get missing :status) 404)))
+
+(deftest registry-search-escapes-zio-strings
+  (let* ((resp (handle-request sample-index {:method "GET" :path "/api/search?q=a\"b\\c"}))
+         (body (get resp :body)))
+    (expect (get resp :status) 200)
+    (expect-true (str-contains? body ":query \"a\\\"b\\\\c\""))))
