@@ -327,3 +327,116 @@ fn registry_v1_search_queries_packages_zio_index() {
         "expected zdb in search output:\n{stdout}"
     );
 }
+
+#[test]
+fn git_source_transitive_deps_list_update_and_remove() {
+    let sb = GitSandbox::fresh();
+
+    // Seed a local mirror repo containing two packages: `libs/pkgb` (leaf) and `libs/pkga` -> `libs/pkgb`.
+    let pkgb_src = sb.mirror_repo.join("libs/pkgb/src");
+    let pkga_src = sb.mirror_repo.join("libs/pkga/src");
+    fs::create_dir_all(&pkgb_src).expect("create pkgb src");
+    fs::create_dir_all(&pkga_src).expect("create pkga src");
+
+    fs::write(
+        sb.mirror_repo.join("libs/pkgb/package.zio"),
+        "(package github.com/use-zio/zio/libs/pkgb\n  (version \"1.0.0\")\n  (edition 1)\n  (kind :lib)\n  (runtime \">=0.1 <1.0\"))\n",
+    )
+    .expect("write pkgb package.zio");
+    fs::write(
+        pkgb_src.join("core.zio"),
+        "(module pkgb/core (export [answer]))\n(defun answer () 42)\n",
+    )
+    .expect("write pkgb core.zio");
+
+    fs::write(
+        sb.mirror_repo.join("libs/pkga/package.zio"),
+        "(package github.com/use-zio/zio/libs/pkga\n  (version \"1.0.0\")\n  (edition 1)\n  (kind :lib)\n  (runtime \">=0.1 <1.0\")\n  (dep pkgb \"github.com/use-zio/zio/libs/pkgb\" \"v1.0.0\"))\n",
+    )
+    .expect("write pkga package.zio");
+    fs::write(
+        pkga_src.join("core.zio"),
+        "(module pkga/core (export [hello]))\n(defun hello () \"v1\")\n",
+    )
+    .expect("write pkga core.zio");
+
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@zio.invalid"][..],
+        &["config", "user.name", "Zio Test"][..],
+        &["add", "."][..],
+        &["commit", "-m", "initial pkga and pkgb"][..],
+        &["tag", "libs/pkgb/v1.0.0"][..],
+        &["tag", "libs/pkga/v1.0.0"][..],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&sb.mirror_repo)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {:?} failed", args);
+    }
+
+    sb.run_ok(&["pkg", "init", "--name", "github.com/acme/app"], &sb.project);
+
+    // Add pkga tracking `main`; pkgb must be resolved transitively.
+    sb.run_ok(
+        &["pkg", "add", "pkga", "github.com/use-zio/zio/libs/pkga@main"],
+        &sb.project,
+    );
+    let lock_v1 = fs::read_to_string(sb.project.join("zio.lock")).expect("read zio.lock");
+    assert!(
+        lock_v1.contains("github.com/use-zio/zio/libs/pkga@1"),
+        "lock missing pkga:\n{lock_v1}"
+    );
+    assert!(
+        lock_v1.contains("github.com/use-zio/zio/libs/pkgb@1"),
+        "lock missing transitive pkgb:\n{lock_v1}"
+    );
+    assert!(
+        lock_v1.contains(":deps {\"pkgb\" \"github.com/use-zio/zio/libs/pkgb@1\"}"),
+        "lock missing :deps edge:\n{lock_v1}"
+    );
+
+    // `zio pkg list` shows direct and transitive deps.
+    let list_out = sb.run_ok(&["pkg", "list"], &sb.project);
+    assert!(list_out.contains("pkga"), "list missing pkga:\n{list_out}");
+    assert!(
+        list_out.contains("(transitive)"),
+        "list missing transitive marker:\n{list_out}"
+    );
+
+    // Commit a change to pkga on `main` and run `zio pkg update`.
+    fs::write(
+        pkga_src.join("core.zio"),
+        "(module pkga/core (export [hello]))\n(defun hello () \"v2\")\n",
+    )
+    .expect("update pkga core.zio");
+    for args in [
+        &["add", "."][..],
+        &["commit", "-m", "update pkga to v2"][..],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&sb.mirror_repo)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {:?} failed", args);
+    }
+
+    let update_out = sb.run_ok(&["pkg", "update"], &sb.project);
+    assert!(
+        update_out.contains("updated github.com/use-zio/zio/libs/pkga@1"),
+        "expected pkga update:\n{update_out}"
+    );
+    let lock_v2 = fs::read_to_string(sb.project.join("zio.lock")).expect("read updated zio.lock");
+    assert_ne!(lock_v1, lock_v2, "zio.lock should record new commit/tree-sha256");
+
+    // Removing pkga must also prune the now-unreachable transitive pkgb.
+    sb.run_ok(&["pkg", "remove", "pkga"], &sb.project);
+    let lock_after_rm = fs::read_to_string(sb.project.join("zio.lock")).expect("read zio.lock");
+    assert!(
+        !lock_after_rm.contains("libs/pkgb"),
+        "unreachable transitive dep was not pruned:\n{lock_after_rm}"
+    );
+}

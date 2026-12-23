@@ -49,7 +49,7 @@ fn static_library() -> PathBuf {
         "libzio_embed.a"
     };
     let mut candidates: Vec<PathBuf> = Vec::new();
-    // <target>/<profile>/build/zio-c-embed/<hash>/out
+    // <target>/<profile>/build/libzio/<hash>/out
     if let Some(units) = exe.parent().and_then(Path::parent).and_then(Path::parent) {
         if let Ok(entries) = std::fs::read_dir(units) {
             for entry in entries.flatten() {
