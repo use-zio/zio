@@ -1197,6 +1197,23 @@ pub(crate) fn locked_graph_v3(project: &Path) -> Result<LockedGraph, String> {
         );
     }
 
+    for (key, pkg) in &lock.packages {
+        for (alias, dep_key) in &pkg.deps {
+            if !lock.packages.contains_key(dep_key) {
+                return Err(format!(
+                    "{LOCK_FILE}: package {key} has dangling edge {alias:?} -> {dep_key} (not in :packages)"
+                ));
+            }
+        }
+    }
+    for (alias, root_key) in &lock.root_aliases {
+        if !lock.packages.contains_key(root_key) {
+            return Err(format!(
+                "{LOCK_FILE}: root alias {alias:?} has dangling edge -> {root_key} (not in :packages)"
+            ));
+        }
+    }
+
     for fdep in &declared_foreign {
         let pinned = lock
             .foreign
