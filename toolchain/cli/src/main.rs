@@ -1349,6 +1349,14 @@ fn run_main() {
         println!("{}", build_info::current());
         return;
     }
+    match pkg_git::try_dispatch_v3(&args) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+    }
     if args.first().is_some_and(|arg| arg == "pkg") {
         if let Err(error) = pkg::run(&args[1..]) {
             eprintln!("Error: {error}");
