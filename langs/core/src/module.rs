@@ -992,7 +992,14 @@ impl PackageGraph {
                 let locked: Vec<&PackageNode> = self
                     .packs
                     .values()
-                    .filter(|pack| matches_prefix(&pack.package))
+                    .filter(|pack| {
+                        matches_prefix(&pack.package)
+                            || pack
+                                .package
+                                .rsplit('/')
+                                .next()
+                                .is_some_and(&matches_prefix)
+                    })
                     .collect();
                 if let Some(first) = locked.first() {
                     if let Some(major) = major {
@@ -1040,7 +1047,15 @@ impl PackageGraph {
                         }
                     };
                     let (file, _) = Self::contained_file(&pack.root, &src_stem, io, path)?;
-                    (file, base.clone())
+                    let pkg_short = pack.package.rsplit('/').next().unwrap_or(alias.as_str());
+                    let canonical_mod = if let Some(rest) = base.strip_prefix(&format!("{alias}/")) {
+                        format!("{pkg_short}/{rest}")
+                    } else if base == *alias {
+                        pkg_short.to_string()
+                    } else {
+                        base.clone()
+                    };
+                    (file, canonical_mod)
                 } else {
                     Self::contained_file(&pack.root, &direct_stem, io, path)?
                 };
