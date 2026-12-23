@@ -22,7 +22,7 @@
 (require [self/acc/count :refer [count-file count-stream]])
 (require [self/acc/echo :refer [echo-through]])
 (require [std/io :refer [MemoryStream close write-all write-bytes FSRename]])
-(require [zio/accept/util :refer [report]])
+(require [accept/util :refer [report]])
 
 ;; Both entry paths count the same UTF-8 bytes and observe the closed
 ;; stream: the pure path runs first, so the sealed artifact prints the
