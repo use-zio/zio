@@ -712,7 +712,30 @@
                            (tag (zi--hyg-resolve (get parts 0) scope)))
                       (put clause :children (zi--hyg-function parts 1 [tag] scope)))
                     (zi--hyg-resolve clause scope)))))))))
-      ((and (= op "restart-case") (>= n 2))
+      ((and (or (= op "with-handlers") (= op "%with-handlers")) (>= n 2))
+        (let* ((bindings (get children 1))
+               (resolved-b
+                 (if (and (or (= (get bindings :kind) :list) (= (get bindings :kind) :vector))
+                          (get bindings :hyg nil))
+                   (put bindings :children
+                     (loop ((i 0) (out []))
+                       (if (>= i (count (get bindings :children))) out
+                         (let ((b (get (get bindings :children) i)))
+                           (recur (+ i 1) (vector-conj out
+                             (if (and (or (= (get b :kind) :list) (= (get b :kind) :vector))
+                                      (>= (count (get b :children)) 2))
+                               (let* ((parts (get b :children))
+                                      (tag (get parts 0))
+                                      (lit-tag (if (and (= (get tag :kind) :symbol) (> (get tag :hyg 0) 0))
+                                                 (put tag :hyg 0) tag)))
+                                 (put b :children
+                                   (reduce #'vector-conj [lit-tag]
+                                     (zi--hyg-resolve-items (zi--hyg-tail parts 1) scope))))
+                               (zi--hyg-resolve b scope))))))))
+                   (zi--hyg-resolve bindings scope))))
+          (reduce #'vector-conj [head resolved-b]
+            (zi--hyg-resolve-items (zi--hyg-tail children 2) scope))))
+      ((and (or (= op "restart-case") (= op "%restart-case")) (>= n 2))
         (let ((expr (zi--hyg-resolve (get children 1) scope)))
           (reduce #'vector-conj [head expr]
             (loop ((i 2) (out []))
@@ -726,6 +749,17 @@
                                          (put rname :hyg 0) rname)))
                         (put clause :children (zi--hyg-function parts 1 [lit-name] scope)))
                       (zi--hyg-resolve clause scope))))))))))
+      ((and (or (= op "defclass") (= op "%defclass") (= op "defgeneric") (= op "%defgeneric")) (>= n 2))
+        (let ((b (zi--hyg-introduce (get children 1) {})))
+          (reduce #'vector-conj [head (get b 0)]
+            (zi--hyg-resolve-items (zi--hyg-tail children 2) scope))))
+      ((and (or (= op "defmethod") (= op "%defmethod")) (>= n 3))
+        (let* ((b (zi--hyg-introduce (get children 1) {}))
+               (third (get children 2))
+               (has-qual (and (>= n 4) (or (= (get third :kind) :keyword) (= (get third :kind) :symbol))))
+               (prefix (if has-qual [head (get b 0) third] [head (get b 0)]))
+               (start (if has-qual 3 2)))
+          (zi--hyg-function children start prefix scope)))
       (else
         (loop ((i 0) (out []))
           (if (>= i n) out
