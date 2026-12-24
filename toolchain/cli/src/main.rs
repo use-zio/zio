@@ -1317,6 +1317,7 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
 
 /// `zio [--flags] [script]` — flags may precede the script path.
 fn main() {
+    zio_core::image::runtime_zioge::register_runner_features(commands::current_runner_features());
     // Run the CLI (including bundled apps such as `zio-lsp`, `zio compile`,
     // and self-hosted compiler stages) on a 64 MiB stack so unoptimized debug
     // builds never hit the OS 8 MiB main-thread limit.

@@ -51,13 +51,31 @@ fn current_target_triple() -> String {
     }
 }
 
-fn current_runner_features() -> Vec<&'static str> {
+static HOST_RUNNER_FEATURES: std::sync::OnceLock<Vec<&'static str>> =
+    std::sync::OnceLock::new();
+
+/// Register the full host runner feature list (e.g. `host-platform`,
+/// `js-engine`, `py-bridge`) so the minimal runtime `.zioge` opener checks
+/// against the host's real capabilities instead of only `zio-core` defaults.
+pub fn register_runner_features(features: Vec<&'static str>) {
+    let _ = HOST_RUNNER_FEATURES.set(features);
+}
+
+fn default_runner_features() -> Vec<&'static str> {
     let mut features = vec!["core", "archive"];
-    #[cfg(feature = "jit")]
-    features.push("jit");
+    if cfg!(all(feature = "jit", target_arch = "x86_64", unix)) {
+        features.push("jit");
+    }
     #[cfg(feature = "json")]
     features.push("json");
     features
+}
+
+fn current_runner_features() -> Vec<&'static str> {
+    HOST_RUNNER_FEATURES
+        .get()
+        .cloned()
+        .unwrap_or_else(default_runner_features)
 }
 
 fn check_runner_target(
@@ -228,6 +246,17 @@ pub fn open_zioge_graph(
     limits: &ImageLimits,
     what: &str,
 ) -> Result<wire::Image, EvalError> {
+    let runner_features = current_runner_features();
+    open_zioge_graph_with_features(bytes, limits, what, &runner_features)
+}
+
+/// Open and verify a `.zioge` container against an explicit runner feature set.
+pub fn open_zioge_graph_with_features(
+    bytes: Vec<u8>,
+    limits: &ImageLimits,
+    what: &str,
+    runner_features: &[&str],
+) -> Result<wire::Image, EvalError> {
     let mut reader = ArchiveReader::open_with_limits(
         bytes,
         ArchiveLimits {
@@ -254,7 +283,7 @@ pub fn open_zioge_graph(
         )));
     }
     check_runner_target(target.as_deref(), &current_target_triple(), what)?;
-    check_runner_features(&features, &current_runner_features(), what)?;
+    check_runner_features(&features, runner_features, what)?;
     let mut found_snapshot = false;
     for (path, size, sha256) in &contents {
         let entry_bytes = reader.read(path, what)?;
@@ -295,4 +324,31 @@ pub fn open_zioge_graph(
         )));
     }
     Ok(graph)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_runner_features_accepts_host_features_and_rejects_missing() {
+        let host = ["core", "archive", "host-platform", "js-engine"];
+        assert!(check_runner_features(
+            &["core".into(), "host-platform".into()],
+            &host,
+            "test"
+        )
+        .is_ok());
+        let err = check_runner_features(&["py-bridge".into()], &host, "test").unwrap_err();
+        assert!(err.to_string().contains("missing runner feature"));
+    }
+
+    #[test]
+    fn check_runner_target_enforces_exact_match() {
+        let cur = current_target_triple();
+        assert!(check_runner_target(None, &cur, "test").is_ok());
+        assert!(check_runner_target(Some(&cur), &cur, "test").is_ok());
+        let err = check_runner_target(Some("riscv32imc-unknown-none"), &cur, "test").unwrap_err();
+        assert!(err.to_string().contains("target mismatch"));
+    }
 }
