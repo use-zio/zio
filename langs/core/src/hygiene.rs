@@ -828,11 +828,14 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                 resolve_scoped(item, scope);
             }
         }
-        // (defmethod name [qualifier] (params...) body...)
+        // (defmethod name [qualifier] (params...) [:in Layer] body...)
         Some("defmethod") | Some("%defmethod") if items.len() >= 3 => {
-            let mut scratch = Scope::default();
-            scratch.push(Slot::Function);
-            introduce_binder(&mut items[1], &mut scratch);
+            resolve_reference(&mut items[1], scope, Slot::Function);
+            if let HNode::Ident { ctx, .. } = &mut items[1] {
+                if ctx.role == IdentRole::Template {
+                    ctx.role = IdentRole::Read;
+                }
+            }
             let params_idx = if matches!(items[2], HNode::Lit(_) | HNode::Ident { .. })
                 && items.len() >= 4
             {
@@ -840,7 +843,23 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
             } else {
                 2
             };
-            resolve_function_body(&mut items[params_idx..], scope);
+            let has_in_layer = params_idx + 2 < items.len()
+                && matches!(
+                    &items[params_idx + 1],
+                    HNode::Lit(Sexp::Keyword(k, _)) if k == "in"
+                );
+            if has_in_layer {
+                resolve_scoped(&mut items[params_idx + 2], scope);
+                let (head_slice, tail_slice) = items.split_at_mut(params_idx + 3);
+                scope.push(Slot::Value);
+                introduce_param_table(&mut head_slice[params_idx], scope);
+                for item in tail_slice {
+                    resolve_scoped(item, scope);
+                }
+                scope.pop();
+            } else {
+                resolve_function_body(&mut items[params_idx..], scope);
+            }
         }
         _ => {
             for (i, item) in items.iter_mut().enumerate() {
@@ -1713,5 +1732,35 @@ mod tests {
             "got {out_wh}"
         );
         assert!(out_wh.contains(&ds_key(&env, "helper")), "got {out_wh}");
+    }
+
+    #[test]
+    fn defmethod_preserves_target_name_specializes_params_and_resolves_in_layer() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m) (defmethod draw ((x shape)) (helper x))))",
+            &[],
+        );
+        assert!(
+            out.starts_with("(defmethod draw ((x__hyg_"),
+            "defmethod target name must not be renamed as a fresh binder: {out}"
+        );
+        assert!(out.contains(" shape)"), "got {out}");
+        assert!(out.contains(&ds_key(&env, "helper")), "got {out}");
+
+        let out_layer = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m) (defmethod draw :around ((x shape)) :in x (helper x))))",
+            &[],
+        );
+        assert!(
+            out_layer.starts_with("(defmethod draw :around ((x__hyg_"),
+            "got {out_layer}"
+        );
+        assert!(
+            out_layer.contains(":in x ("),
+            ":in Layer must resolve in outer scope, not be captured by param x: {out_layer}"
+        );
     }
 }
