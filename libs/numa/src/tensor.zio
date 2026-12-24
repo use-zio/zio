@@ -1,4 +1,4 @@
-;; ── zio.numa.tensor — generic CPU tensor client ────────────────
+;; ── numa/tensor — generic CPU tensor client ────────────────────
 ;; Generic CPU tensor client. Explicit caller-owned reference names identify
 ;; tensors only inside an opaque backend handle; they confer no host authority.
 ;; Operations use the zio.tensor.state/1 and RPC v1 backend contract.

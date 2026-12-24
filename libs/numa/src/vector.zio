@@ -1,4 +1,4 @@
-;; ── zio.vector — semantic index over the same experience records ──
+;; ── numa/vector — semantic index over the same experience records ──
 ;;
 ;; Optional third index. A vector record is:
 ;;   {:memory/id "s-1" :memory/encoder "bge-small"
@@ -198,4 +198,3 @@
   ;; records go, the space id stays, and nothing pretends the old
   ;; coordinates are still meaningful.
   '[])
-
