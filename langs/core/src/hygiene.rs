@@ -779,8 +779,31 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                 }
             }
         }
+        // (with-handlers ((tag fn) ...) body...) / (%with-handlers ...)
+        Some("with-handlers") | Some("%with-handlers") if items.len() >= 2 => {
+            if let HNode::List(bindings) | HNode::Vector(bindings) = &mut items[1] {
+                for b in bindings.iter_mut() {
+                    match b {
+                        HNode::List(parts) | HNode::Vector(parts) if parts.len() >= 2 => {
+                            if let HNode::Ident { ctx, .. } = &mut parts[0] {
+                                ctx.role = IdentRole::Read;
+                            }
+                            for part in parts.iter_mut().skip(1) {
+                                resolve_scoped(part, scope);
+                            }
+                        }
+                        other => resolve_scoped(other, scope),
+                    }
+                }
+            } else {
+                resolve_scoped(&mut items[1], scope);
+            }
+            for item in items.iter_mut().skip(2) {
+                resolve_scoped(item, scope);
+            }
+        }
         // (restart-case expr (restart-name (params...) body...) ...)
-        Some("restart-case") if items.len() >= 2 => {
+        Some("restart-case") | Some("%restart-case") if items.len() >= 2 => {
             resolve_scoped(&mut items[1], scope);
             for clause in items.iter_mut().skip(2) {
                 match clause {
@@ -793,6 +816,31 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                     other => resolve_scoped(other, scope),
                 }
             }
+        }
+        // (defclass name (supers...) ...) / (defgeneric name (params...) ...)
+        Some("defclass") | Some("%defclass") | Some("defgeneric") | Some("%defgeneric")
+            if items.len() >= 2 =>
+        {
+            let mut scratch = Scope::default();
+            scratch.push(Slot::Value);
+            introduce_binder(&mut items[1], &mut scratch);
+            for item in items.iter_mut().skip(2) {
+                resolve_scoped(item, scope);
+            }
+        }
+        // (defmethod name [qualifier] (params...) body...)
+        Some("defmethod") | Some("%defmethod") if items.len() >= 3 => {
+            let mut scratch = Scope::default();
+            scratch.push(Slot::Function);
+            introduce_binder(&mut items[1], &mut scratch);
+            let params_idx = if matches!(items[2], HNode::Lit(_) | HNode::Ident { .. })
+                && items.len() >= 4
+            {
+                3
+            } else {
+                2
+            };
+            resolve_function_body(&mut items[params_idx..], scope);
         }
         _ => {
             for (i, item) in items.iter_mut().enumerate() {
@@ -1639,5 +1687,31 @@ mod tests {
             "(defsyntax-rules () ((m x) (list (quasiquote (outer (quasiquote (inner (unquote (helper x)))))))))",
         );
         assert!(defsite_deps(&inactive, &env).is_empty());
+    }
+
+    #[test]
+    fn restart_case_and_with_handlers_preserve_clause_tags_and_params() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out_rc = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m e) (%restart-case e (retry (x) (helper x)))))",
+            &["v"],
+        );
+        assert!(
+            out_rc.starts_with("(%restart-case v (retry (x__hyg_"),
+            "got {out_rc}"
+        );
+        assert!(out_rc.contains(&ds_key(&env, "helper")), "got {out_rc}");
+
+        let out_wh = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m e) (%with-handlers ((my-err (fn (c) (helper c)))) e)))",
+            &["v"],
+        );
+        assert!(
+            out_wh.starts_with("(%with-handlers ((my-err (fn (c__hyg_"),
+            "got {out_wh}"
+        );
+        assert!(out_wh.contains(&ds_key(&env, "helper")), "got {out_wh}");
     }
 }
