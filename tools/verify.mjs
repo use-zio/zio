@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Zio 统一测试运行器与整合报告（M0）。
 //
-//   node tools/verify.mjs --profile <check|ci|wasm|release|selfhost>
+//   node tools/verify.mjs --profile <check|ci|ci-heavy|wasm|release|selfhost>
 //   just verify <profile>        # 等价入口
 //
 // 每次运行产出单份整合报告：target/reports/latest.md（人读）与
@@ -10,7 +10,7 @@
 // 失败精简诊断与日志路径。退出码 0 = 无失败门（跳过允许，但如实上报）。
 
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,12 +24,15 @@ const LOG_DIR = join(REPORT_DIR, 'logs');
 
 function parseArgs(argv) {
   let profile = null;
+  let failFast = process.env.CI === 'true';
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--profile') profile = argv[++i];
     else if (a.startsWith('--profile=')) profile = a.slice('--profile='.length);
+    else if (a === '--fail-fast') failFast = true;
+    else if (a === '--no-fail-fast') failFast = false;
     else if (a === '-h' || a === '--help') {
-      console.log('usage: node tools/verify.mjs --profile <check|ci|wasm|release|selfhost>');
+      console.log('usage: node tools/verify.mjs --profile <check|ci|ci-heavy|wasm|release|selfhost> [--fail-fast|--no-fail-fast]');
       process.exit(0);
     } else {
       console.error(`未知参数：${a}`);
@@ -40,7 +43,7 @@ function parseArgs(argv) {
     console.error(`--profile 必须是 ${Object.keys(PROFILES).join('|')} 之一`);
     process.exit(2);
   }
-  return { profile };
+  return { profile, failFast };
 }
 
 // ── 门定义 ───────────────────────────────────────────────────────────
@@ -91,6 +94,8 @@ const PROFILES = {
   check: ['fmt-check', 'version', 'lint', 'unit'],
   // CI rust 侧（WASM 在 web job 跑）：全量回归剥离 WASM 与自举
   ci: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-tensor'],
+  // CI 重型回归（前置 fast-gate 已拦截 fmt/version/lint/unit，此处直跑合同 + LSP + MCP + contribs）
+  'ci-heavy': ['contract', 'lsp', 'mcp', 'contribs-tensor'],
   // CI web 侧
   wasm: ['wasm'],
   // 发布前：ci + WASM + 发布产物与一致性断言
@@ -273,11 +278,11 @@ function renderMarkdown(profile, env, gates, totals, artifacts) {
 // ── 主流程 ───────────────────────────────────────────────────────────
 
 async function main() {
-  const { profile } = parseArgs(process.argv.slice(2));
+  const { profile, failFast } = parseArgs(process.argv.slice(2));
   mkdirSync(LOG_DIR, { recursive: true });
   const env = envInfo();
   const gateNames = PROFILES[profile];
-  console.log(`Zio verify — profile ${profile} @ ${env.git.sha?.slice(0, 12)} (${env.git.branch})`);
+  console.log(`Zio verify — profile ${profile} @ ${env.git.sha?.slice(0, 12)} (${env.git.branch})${failFast ? ' [fail-fast]' : ''}`);
   console.log(`门：${gateNames.join(' → ')}\n`);
 
   const t0 = Date.now();
@@ -294,6 +299,14 @@ async function main() {
     const mark = result.status === 'pass' ? '✅ PASS' : result.status === 'skip' ? '⏭️  SKIP' : '❌ FAIL';
     const counts = result.passed === null ? '' : `（${result.passed} 通过 / ${result.failed} 失败 / ${result.skipped} 跳过）`;
     console.log(`${mark} ${fmtDur(result.durationMs)} ${counts}${result.reason ? ` — ${result.reason}` : ''}`);
+    if (result.status === 'fail' && result.logPath) {
+      const tail = readFileSync(result.logPath, 'utf8').split('\n').filter(Boolean).slice(-80).join('\n');
+      console.error(`\n── 失败日志尾部（${name}, exit ${result.exitCode}）──\n${tail}\n────────────────────────────────────────────\n`);
+      if (failFast) {
+        console.error(`fail-fast 已启用：${name} 失败，中止后续门禁。`);
+        break;
+      }
+    }
   }
   const totals = {
     durationMs: Date.now() - t0,
@@ -316,8 +329,12 @@ async function main() {
     })),
     artifacts,
   };
+  const md = renderMarkdown(profile, env, gates, totals, artifacts);
   writeFileSync(join(REPORT_DIR, 'latest.json'), JSON.stringify(json, null, 2) + '\n');
-  writeFileSync(join(REPORT_DIR, 'latest.md'), renderMarkdown(profile, env, gates, totals, artifacts));
+  writeFileSync(join(REPORT_DIR, 'latest.md'), md);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+  }
   console.log(`\n报告：${join(REPORT_DIR, 'latest.md')} + latest.json`);
   console.log(`汇总：${totals.pass} pass / ${totals.fail} fail / ${totals.skip} skip · 总耗时 ${fmtDur(totals.durationMs)} · 测试 ${totals.passed} 通过 / ${totals.failed} 失败 / ${totals.skipped} 跳过`);
   process.exit(totals.fail > 0 ? 1 : 0);

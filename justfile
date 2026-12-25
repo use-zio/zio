@@ -93,9 +93,14 @@ build:
 test-unit:
     env RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features --lib
 
-# 统一门禁入口：check | ci | wasm | release | selfhost
-verify profile:
-    node tools/verify.mjs --profile "{{profile}}"
+# 启用仓库内置 Git Hooks（pre-commit 秒级格式检查 + pre-push 快速门禁）
+setup-hooks:
+    git config core.hooksPath .githooks
+    chmod +x .githooks/pre-commit .githooks/pre-push
+
+# 统一门禁入口：check | ci | wasm | release | selfhost（透传 --fail-fast / --no-fail-fast）
+verify profile *args:
+    node tools/verify.mjs --profile "{{profile}}" {{args}}
 
 # 日常开发默认门禁：fmt + lint + 快速单测
 check: (verify "check")
