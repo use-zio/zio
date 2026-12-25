@@ -2394,6 +2394,7 @@ dependencies = [
  "unicode-normalization",
  "wasm-bindgen",
  "web-sys",
+ "zio-zbw",
  "zio-zioge",
  "zip",
 ]
@@ -2491,6 +2492,10 @@ version = "0.1.0-rc.3"
 dependencies = [
  "zio-core",
 ]
+
+[[package]]
+name = "zio-zbw"
+version = "0.1.0-rc.3"
 
 [[package]]
 name = "zio-zioge"
