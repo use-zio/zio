@@ -1009,7 +1009,7 @@ fn scope_payload(scope: &crate::module::ModuleScope) -> serde_json::Value {
     if !scope.prelude_hidden.is_empty() {
         let mut hidden = scope.prelude_hidden.clone();
         hidden.sort();
-        map.insert("prelude-hidden".into(), serde_json::Value::Bool(false));
+        map.insert("prelude-hidden".into(), serde_json::json!(hidden));
     }
     serde_json::Value::Object(map)
 }
