@@ -1,0 +1,14 @@
+[package]
+name = "zio-zbw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-dependency no_std + alloc ZBW2 binary wire container, value bus, and streaming RPC frame codec for Zio"
+keywords = ["zio", "binary", "wire", "no_std", "bytecode"]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
