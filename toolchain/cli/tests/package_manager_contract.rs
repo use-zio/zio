@@ -90,12 +90,7 @@ impl Sandbox {
         env.push_str(&format!("{repo_id}={}", repo_dir.display()));
     }
 
-    fn publish_repo(
-        &self,
-        repo_id: &str,
-        version: &str,
-        files: &[(&str, &str, bool)],
-    ) -> PathBuf {
+    fn publish_repo(&self, repo_id: &str, version: &str, files: &[(&str, &str, bool)]) -> PathBuf {
         let dir = self.mirrors.join(repo_id.replace('/', "_"));
         fs::create_dir_all(&dir).expect("create repo dir");
         for args in [
@@ -182,7 +177,10 @@ fn pkg_usage_lists_v3_commands_without_legacy_pack() {
         assert!(usage.contains(cmd), "usage missing {cmd}:\n{usage}");
     }
     assert!(!usage.contains("pkg pack"), "legacy pack leaked:\n{usage}");
-    assert!(!usage.contains("zio.pkg"), "legacy zio.pkg leaked:\n{usage}");
+    assert!(
+        !usage.contains("zio.pkg"),
+        "legacy zio.pkg leaked:\n{usage}"
+    );
 }
 
 #[test]
@@ -211,12 +209,18 @@ fn top_level_verbs_match_pkg_family() {
     let list_top = sb.run_ok(&["list"], &sb.project);
     let list_pkg = sb.run_ok(&["pkg", "list"], &sb.project);
     assert_eq!(list_top, list_pkg);
-    assert!(list_top.contains("rill") && list_top.contains("0.5.0"), "{list_top}");
+    assert!(
+        list_top.contains("rill") && list_top.contains("0.5.0"),
+        "{list_top}"
+    );
 
     let verify_top = sb.run_ok(&["verify", "--offline"], &sb.project);
     let verify_pkg = sb.run_ok(&["pkg", "verify", "--offline"], &sb.project);
     assert_eq!(verify_top, verify_pkg);
-    assert!(verify_top.contains("github.com/acme/rill@0: ok"), "{verify_top}");
+    assert!(
+        verify_top.contains("github.com/acme/rill@0: ok"),
+        "{verify_top}"
+    );
 
     let upgrade_out = sb.run_ok(&["upgrade"], &sb.project);
     assert!(upgrade_out.contains("already up to date"), "{upgrade_out}");
@@ -249,7 +253,10 @@ fn reinstall_from_lockfile_is_byte_identical_and_offline_refuses_cold_cache() {
         )],
     );
 
-    sb.run_ok(&["pkg", "init", "--name", "github.com/demo/one"], &sb.project);
+    sb.run_ok(
+        &["pkg", "init", "--name", "github.com/demo/one"],
+        &sb.project,
+    );
     sb.run_ok(
         &["pkg", "add", "math", "github.com/acme/math@v1.2.0"],
         &sb.project,
@@ -267,29 +274,45 @@ fn reinstall_from_lockfile_is_byte_identical_and_offline_refuses_cold_cache() {
     fs::copy(sb.project.join("zio.lock"), second.project.join("zio.lock")).expect("copy zio.lock");
 
     // Offline frozen install refuses a cold cache.
-    let err = second.run_err(&["pkg", "install", "--offline", "--frozen"], &second.project);
+    let err = second.run_err(
+        &["pkg", "install", "--offline", "--frozen"],
+        &second.project,
+    );
     assert!(err.contains("missing"), "expected cold cache error: {err}");
 
     // Online frozen install populates the cache and keeps zio.lock byte-identical.
     let out = second.run_ok(&["pkg", "install", "--frozen"], &second.project);
-    assert!(out.contains("frozen install verified (1 packages)"), "{out}");
+    assert!(
+        out.contains("frozen install verified (1 packages)"),
+        "{out}"
+    );
     let second_lock = fs::read_to_string(second.project.join("zio.lock")).expect("read lock 2");
     assert_eq!(first_lock, second_lock);
 
     // Offline frozen install now succeeds against the warm cache.
-    let out = second.run_ok(&["pkg", "install", "--offline", "--frozen"], &second.project);
+    let out = second.run_ok(
+        &["pkg", "install", "--offline", "--frozen"],
+        &second.project,
+    );
     assert!(out.contains("frozen install verified"), "{out}");
 
     // Tampering with the cache is refused by both verify and frozen install.
     let sha = second.locked_tree_sha("github.com/acme/math@1");
     fs::write(
-        second.home.join("cache/pkg").join(&sha).join("src/calc.zio"),
+        second
+            .home
+            .join("cache/pkg")
+            .join(&sha)
+            .join("src/calc.zio"),
         "(module math/calc (export [add1]))\n(defun add1 (x) (+ x 999))\n",
     )
     .expect("tamper cache");
     let v_err = second.run_err(&["pkg", "verify", "--offline"], &second.project);
     assert!(v_err.contains("integrity mismatch"), "{v_err}");
-    let f_err = second.run_err(&["pkg", "install", "--offline", "--frozen"], &second.project);
+    let f_err = second.run_err(
+        &["pkg", "install", "--offline", "--frozen"],
+        &second.project,
+    );
     assert!(f_err.contains("integrity mismatch"), "{f_err}");
 }
 
@@ -307,7 +330,10 @@ fn mcp_launcher_roundtrips_the_locked_binary() {
         )],
     );
 
-    sb.run_ok(&["pkg", "init", "--name", "github.com/demo/mcp-user"], &sb.project);
+    sb.run_ok(
+        &["pkg", "init", "--name", "github.com/demo/mcp-user"],
+        &sb.project,
+    );
     sb.run_ok(
         &["pkg", "add", "mcp", "github.com/use-zio/mcp@v1.0.0"],
         &sb.project,
@@ -330,7 +356,10 @@ fn bundle_seals_locked_schema3_dependencies_into_standalone_binary() {
         )],
     );
 
-    sb.run_ok(&["pkg", "init", "--name", "github.com/demo/bundle"], &sb.project);
+    sb.run_ok(
+        &["pkg", "init", "--name", "github.com/demo/bundle"],
+        &sb.project,
+    );
     sb.run_ok(
         &["pkg", "add", "fmt", "github.com/acme/fmt@v1.0.0"],
         &sb.project,

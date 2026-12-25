@@ -202,8 +202,12 @@ pub(crate) fn verify_foreign_artifact(
             retained.display()
         ));
     }
-    let bytes = fs::read(&retained)
-        .map_err(|e| format!("foreign {ecosystem}/{package} {version}: cannot read {}: {e}", retained.display()))?;
+    let bytes = fs::read(&retained).map_err(|e| {
+        format!(
+            "foreign {ecosystem}/{package} {version}: cannot read {}: {e}",
+            retained.display()
+        )
+    })?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
     if actual != integrity {
         return Err(format!(
@@ -948,11 +952,12 @@ pub(crate) fn write_lock_v3(project: &Path, lock: &LockV3) -> Result<(), String>
             if ei > 0 {
                 out.push_str("\n  ");
             }
-            let eco_key = if !eco.is_empty() && eco.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-                format!(":{eco}")
-            } else {
-                format!("{eco:?}")
-            };
+            let eco_key =
+                if !eco.is_empty() && eco.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    format!(":{eco}")
+                } else {
+                    format!("{eco:?}")
+                };
             out.push_str(&format!("{eco_key} {{"));
             for (pi, (pkg_name, (ver, integrity))) in pkgs.iter().enumerate() {
                 if pi > 0 {
@@ -1365,7 +1370,9 @@ fn resolve_package_graph_v3(
 ) -> Result<(), String> {
     let canonical = lock_pkg_canonical_id(&pkg);
     if !visiting.insert(canonical.clone()) {
-        return Err(format!("circular dependency detected involving {canonical}"));
+        return Err(format!(
+            "circular dependency detected involving {canonical}"
+        ));
     }
 
     let pkg_cache = cache_dir_for(&pkg.tree_sha256);
@@ -1456,7 +1463,8 @@ fn resolve_all_v3(
                 .filter(|p| lock_pkg_canonical_id(p) == canonical && p.git_ref == dep.version_ref)
                 .filter(|p| {
                     let dir = cache_dir_for(&p.tree_sha256);
-                    dir.is_dir() && tree_sha256(&dir).ok().as_deref() == Some(p.tree_sha256.as_str())
+                    dir.is_dir()
+                        && tree_sha256(&dir).ok().as_deref() == Some(p.tree_sha256.as_str())
                 })
                 .cloned();
             match reused {
@@ -1796,7 +1804,10 @@ pub(crate) fn cmd_list_v3(project: &Path) -> Result<(), String> {
     let mut covered = BTreeSet::new();
     for dep in &declared {
         if dep.workspace {
-            println!("{:<24} {:<12} {:<10} {:<12} workspace", dep.alias, "-", "-", "-");
+            println!(
+                "{:<24} {:<12} {:<10} {:<12} workspace",
+                dep.alias, "-", "-", "-"
+            );
             continue;
         }
         let key = lock.root_aliases.get(&dep.alias);

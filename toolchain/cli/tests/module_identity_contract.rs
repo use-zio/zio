@@ -58,11 +58,8 @@ impl GitPack {
     }
 
     fn dep(mut self, alias: &str, source: &str, git_ref: &str) -> GitPack {
-        self.deps.push((
-            alias.to_string(),
-            source.to_string(),
-            git_ref.to_string(),
-        ));
+        self.deps
+            .push((alias.to_string(), source.to_string(), git_ref.to_string()));
         self
     }
 }
@@ -764,8 +761,7 @@ fn a_missing_pack_is_refused_before_the_app_runs() {
     let sandbox = Sandbox::fresh();
     seed_app_project(&sandbox);
     let sha = sandbox.locked_tree_sha(&format!("{HTTP_PKG}@2"));
-    fs::remove_dir_all(sandbox.home.join("cache/pkg").join(&sha))
-        .expect("remove the cached pack");
+    fs::remove_dir_all(sandbox.home.join("cache/pkg").join(&sha)).expect("remove the cached pack");
     println!("# command: zio --app app.zio  (the locked pack is not in the cache)");
     let error = sandbox.app_refused(&sandbox.root);
     assert!(
@@ -797,7 +793,11 @@ fn a_polluted_cache_is_refused() {
     // locked bytes.
     let sha = sandbox.locked_tree_sha(&format!("{HTTP_PKG}@2"));
     fs::write(
-        sandbox.home.join("cache/pkg").join(&sha).join("src/extra.zio"),
+        sandbox
+            .home
+            .join("cache/pkg")
+            .join(&sha)
+            .join("src/extra.zio"),
         "(def smuggled 1)\n",
     )
     .expect("pollute the cache");
@@ -865,8 +865,7 @@ fn a_wrong_identity_is_refused_before_the_app_runs() {
     println!("# command: zio --app app.zio  (the app asks for a major the lock does not pin)");
     let error = sandbox.app_refused(&sandbox.root);
     assert!(
-        error.contains("http/client@7")
-            && error.contains("no declared dependency"),
+        error.contains("http/client@7") && error.contains("no declared dependency"),
         "unexpected error: {error}"
     );
 }

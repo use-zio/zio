@@ -836,13 +836,12 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                     ctx.role = IdentRole::Read;
                 }
             }
-            let params_idx = if matches!(items[2], HNode::Lit(_) | HNode::Ident { .. })
-                && items.len() >= 4
-            {
-                3
-            } else {
-                2
-            };
+            let params_idx =
+                if matches!(items[2], HNode::Lit(_) | HNode::Ident { .. }) && items.len() >= 4 {
+                    3
+                } else {
+                    2
+                };
             let has_in_layer = params_idx + 2 < items.len()
                 && matches!(
                     &items[params_idx + 1],

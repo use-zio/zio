@@ -51,8 +51,7 @@ fn current_target_triple() -> String {
     }
 }
 
-static HOST_RUNNER_FEATURES: std::sync::OnceLock<Vec<&'static str>> =
-    std::sync::OnceLock::new();
+static HOST_RUNNER_FEATURES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
 
 /// Register the full host runner feature list (e.g. `host-platform`,
 /// `js-engine`, `py-bridge`) so the minimal runtime `.zioge` opener checks
@@ -108,10 +107,7 @@ fn check_runner_features(
 }
 
 /// Extract the minimal fields needed to verify and load a `.zioge` snapshot.
-fn parse_minimal_manifest(
-    text: &str,
-    what: &str,
-) -> Result<MinimalManifest, EvalError> {
+fn parse_minimal_manifest(text: &str, what: &str) -> Result<MinimalManifest, EvalError> {
     let forms = reader::read_program(text)
         .map_err(|e| EvalError::invalid_form(format!("{what}: malformed manifest: {e}")))?;
     if forms.len() != 1 {
@@ -333,12 +329,9 @@ mod tests {
     #[test]
     fn check_runner_features_accepts_host_features_and_rejects_missing() {
         let host = ["core", "archive", "host-platform", "js-engine"];
-        assert!(check_runner_features(
-            &["core".into(), "host-platform".into()],
-            &host,
-            "test"
-        )
-        .is_ok());
+        assert!(
+            check_runner_features(&["core".into(), "host-platform".into()], &host, "test").is_ok()
+        );
         let err = check_runner_features(&["py-bridge".into()], &host, "test").unwrap_err();
         assert!(err.to_string().contains("missing runner feature"));
     }

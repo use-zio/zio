@@ -377,11 +377,19 @@ fn git_source_transitive_deps_list_update_and_remove() {
         assert!(status.success(), "git {:?} failed", args);
     }
 
-    sb.run_ok(&["pkg", "init", "--name", "github.com/acme/app"], &sb.project);
+    sb.run_ok(
+        &["pkg", "init", "--name", "github.com/acme/app"],
+        &sb.project,
+    );
 
     // Add pkga tracking `main`; pkgb must be resolved transitively.
     sb.run_ok(
-        &["pkg", "add", "pkga", "github.com/use-zio/zio/libs/pkga@main"],
+        &[
+            "pkg",
+            "add",
+            "pkga",
+            "github.com/use-zio/zio/libs/pkga@main",
+        ],
         &sb.project,
     );
     let lock_v1 = fs::read_to_string(sb.project.join("zio.lock")).expect("read zio.lock");
@@ -430,7 +438,10 @@ fn git_source_transitive_deps_list_update_and_remove() {
         "expected pkga update:\n{update_out}"
     );
     let lock_v2 = fs::read_to_string(sb.project.join("zio.lock")).expect("read updated zio.lock");
-    assert_ne!(lock_v1, lock_v2, "zio.lock should record new commit/tree-sha256");
+    assert_ne!(
+        lock_v1, lock_v2,
+        "zio.lock should record new commit/tree-sha256"
+    );
 
     // Removing pkga must also prune the now-unreachable transitive pkgb.
     sb.run_ok(&["pkg", "remove", "pkga"], &sb.project);
@@ -514,8 +525,11 @@ fn git_source_schema3_foreign_deps_verify_list_tamper_and_require_gate() {
     // Runtime `(require [#!py"demo" :as demo])` passes `package.zio` + schema-3 `zio.lock`
     // verification and reaches the Python launcher grant gate (`--py-python` / `--py-bridge`).
     let main_zio = sb.project.join("main.zio");
-    fs::write(&main_zio, "(require [#!py\"demo\" :as demo])\n(println :ok)\n")
-        .expect("write main.zio");
+    fs::write(
+        &main_zio,
+        "(require [#!py\"demo\" :as demo])\n(println :ok)\n",
+    )
+    .expect("write main.zio");
     let run_err = sb.run_err(&[main_zio.to_str().unwrap()], &sb.project);
     assert!(
         run_err.contains("--py-python") || run_err.contains("--py-bridge"),
@@ -550,7 +564,16 @@ fn git_source_schema3_foreign_deps_verify_list_tamper_and_require_gate() {
 "##,
     )
     .expect("remove #py/demo from package.zio");
-    let drift_err = sb.run_err(&["--py-python", "/bin/true", "--py-bridge", "/bin/true", main_zio.to_str().unwrap()], &sb.project);
+    let drift_err = sb.run_err(
+        &[
+            "--py-python",
+            "/bin/true",
+            "--py-bridge",
+            "/bin/true",
+            main_zio.to_str().unwrap(),
+        ],
+        &sb.project,
+    );
     assert!(
         drift_err.contains("no longer declares demo"),
         "expected manifest drift refusal when #py/demo is undeclared, got:\n{drift_err}"

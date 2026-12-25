@@ -55,7 +55,7 @@
 
 ## 验证与交付
 
-- 快速门：`just check`（fmt + lint + 快速单测，目标 < 2 min）；全量回归：`just test`；分档复跑：`just verify <profile>`（`check` / `ci` / `wasm` / `release` / `selfhost`，产出 `target/reports/latest.{md,json}`）。全量门由 `just` recipe 统一设置 `RUST_MIN_STACK=134217728`。
+- 快速门：`just check`（fmt + lint + 快速单测，目标 < 2 min）；全量回归：`just test`；分档复跑：`just verify <profile>`（`check` / `ci` / `ci-heavy` / `wasm` / `release` / `selfhost`，产出 `target/reports/latest.{md,json}`）。全量门由 `just` recipe 统一设置 `RUST_MIN_STACK=134217728`。
 - 组件构建走 `tools/build.sh core|lsp|mcp`（只编译，`-o` 可选）；装配发行树走 `tools/package.sh <component> -o DIR`（恰好一个二进制 + `manifest.json`）。性能测量用 `--profile release`，不用 debug 耗时下结论。
 - 定向合同与 smoke 先按工作包选择（`just test-contract`、`just test-org-syntax` 等）。
 - 文档路径迁移后运行链接检查、`tools/project-status.sh --check` 和站点构建；语法示例逐块使用 fresh CLI 验 stdout/错误。

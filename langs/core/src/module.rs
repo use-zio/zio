@@ -994,11 +994,7 @@ impl PackageGraph {
                     .values()
                     .filter(|pack| {
                         matches_prefix(&pack.package)
-                            || pack
-                                .package
-                                .rsplit('/')
-                                .next()
-                                .is_some_and(&matches_prefix)
+                            || pack.package.rsplit('/').next().is_some_and(matches_prefix)
                     })
                     .collect();
                 if let Some(first) = locked.first() {
@@ -1048,7 +1044,8 @@ impl PackageGraph {
                     };
                     let (file, _) = Self::contained_file(&pack.root, &src_stem, io, path)?;
                     let pkg_short = pack.package.rsplit('/').next().unwrap_or(alias.as_str());
-                    let canonical_mod = if let Some(rest) = base.strip_prefix(&format!("{alias}/")) {
+                    let canonical_mod = if let Some(rest) = base.strip_prefix(&format!("{alias}/"))
+                    {
                         format!("{pkg_short}/{rest}")
                     } else if base == *alias {
                         pkg_short.to_string()
