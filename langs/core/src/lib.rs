@@ -29,6 +29,7 @@ pub mod bootstrap;
 pub mod build;
 pub mod builtins;
 pub mod bundle;
+pub mod bundle_zbw2;
 pub mod context;
 pub mod doc;
 pub mod env;
@@ -118,4 +119,12 @@ pub fn core_artifact_zbw1() -> &'static [u8] {
 #[cfg(has_compiler_zbw1)]
 pub fn compiler_artifact_zbw1() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/compiler.zbw1"))
+}
+
+/// Return the optional embedded precompiled self-hosted compiler artifact in
+/// `ZBW2` binary container format (materialized from
+/// `assets/compiler/compiler.zbw2.b64` at build time when present).
+#[cfg(has_compiler_zbw2)]
+pub fn compiler_artifact_zbw2() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/compiler.zbw2"))
 }
