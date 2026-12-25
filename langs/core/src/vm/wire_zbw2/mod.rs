@@ -15,11 +15,8 @@ mod value;
 use std::sync::Arc;
 
 use im::Vector;
-use num_rational::Ratio;
+
 use zio_zbw::container::{ContainerBuilder, ContainerView, PayloadKind, header_flags, section_id};
-use zio_zbw::value::{
-    DottedPayload, MapPayload, ValueContext, ZbwValue, decode_value, encode_value,
-};
 use zio_zbw::varint::{Cursor, write_uleb128};
 use zio_zbw::{DecodeLimits, DecodeOptions};
 
@@ -29,10 +26,9 @@ use crate::error::EvalError;
 use super::*;
 use ops::{decode_instruction, encode_instruction};
 use value::{
-    StringInterner, combine_ns_name, constant_to_zbw, constants_numeric_eq, dag_refs_to_vec,
-    decode_capture, doc_format_from_code, doc_format_to_code, encode_capture,
-    numeric_zbw_to_constant, payload_to_bigint, pool_opt_str, pool_str, read_u32, read_usize,
-    zbw_err,
+    StringInterner, constants_numeric_eq, decode_capture, decode_constant_zbw,
+    doc_format_from_code, doc_format_to_code, encode_capture, encode_constant_zbw, pool_opt_str,
+    pool_str, read_u32, read_usize, zbw_err,
 };
 
 /// Returns `true` if `bytes` begins with the 4-byte `ZBW2` container magic.
@@ -46,7 +42,9 @@ pub fn is_zbw2(bytes: &[u8]) -> bool {
 /// Encode a `ModuleArtifact` directly into a deterministic `ZBW2` container
 /// (zero intermediate `WireModule` and zero JSON).
 pub fn encode_module_zbw2(artifact: &ModuleArtifact) -> Result<Vec<u8>, EvalError> {
-    let mut interner = StringInterner::new();
+    let mut interner = StringInterner::with_capacity(
+        artifact.constants.len() / 2 + artifact.functions.len() * 2 + 16,
+    );
 
     // 1. MODULE_META (0x0005)
     let mut meta_buf = Vec::new();
@@ -64,16 +62,15 @@ pub fn encode_module_zbw2(artifact: &ModuleArtifact) -> Result<Vec<u8>, EvalErro
     );
 
     // 2. CONST_POOL (0x0002)
-    let mut const_buf = Vec::new();
+    let mut const_buf = Vec::with_capacity(artifact.constants.len() * 4 + 8);
     write_uleb128(&mut const_buf, artifact.constants.len() as u64);
     for c in artifact.constants.iter() {
-        let zv = constant_to_zbw(c, &artifact.constants, &mut interner)?;
-        encode_value(&mut const_buf, &zv).map_err(zbw_err)?;
+        encode_constant_zbw(&mut const_buf, c, &artifact.constants, &mut interner)?;
     }
 
     // 3. PROTO_TABLE (0x0003) + BYTECODE (0x0004)
-    let mut proto_buf = Vec::new();
-    let mut bytecode_buf = Vec::new();
+    let mut proto_buf = Vec::with_capacity(artifact.functions.len() * 24 + 8);
+    let mut bytecode_buf = Vec::with_capacity(artifact.functions.len() * 64 + 64);
     write_uleb128(&mut proto_buf, artifact.functions.len() as u64);
 
     let mut has_spans = false;
@@ -255,81 +252,14 @@ pub fn decode_module_zbw2(
     let mut deferred_complex: Vec<(usize, Constant, Constant)> = Vec::new();
 
     for i in 0..const_count {
-        let zv = decode_value(
+        let c = decode_constant_zbw(
             &mut ccur,
-            ValueContext::ContainerModule,
+            &pool,
             limits,
-            Some(i as u64),
-        )
-        .map_err(zbw_err)?;
-        let c = match zv {
-            ZbwValue::Nil => Constant::Nil,
-            ZbwValue::Bool(b) => Constant::Boolean(b),
-            ZbwValue::Int64(n) => Constant::Integer(n),
-            ZbwValue::BigInt(bi) => Constant::BigInt(payload_to_bigint(&bi)),
-            ZbwValue::Float64(f) => Constant::FloatBits(f.to_bits()),
-            ZbwValue::Rational { num, den } => {
-                let n = payload_to_bigint(&num);
-                let d = payload_to_bigint(&den);
-                Constant::Rational(Ratio::new(n, d))
-            }
-            ZbwValue::StringRef(idx) => Constant::String(pool_str(&pool, idx)?.to_owned()),
-            ZbwValue::StringInline(s) => Constant::String(s),
-            ZbwValue::Symbol { ns, name } => Constant::Symbol(combine_ns_name(&ns, &name, &pool)?),
-            ZbwValue::Keyword { ns, name } => {
-                Constant::Keyword(combine_ns_name(&ns, &name, &pool)?)
-            }
-            ZbwValue::Char(ch) => Constant::Char(ch),
-            ZbwValue::List(seq) => Constant::List(dag_refs_to_vec(&seq, "list")?),
-            ZbwValue::Vector(seq) => Constant::Vector(dag_refs_to_vec(&seq, "vector")?),
-            ZbwValue::Set(seq) => Constant::Set(dag_refs_to_vec(&seq, "set")?),
-            ZbwValue::Map(MapPayload::DagRefs(pairs)) => {
-                let mut out = Vector::new();
-                for (k, v) in pairs {
-                    let ki = usize::try_from(k)
-                        .map_err(|_| EvalError::custom("zbw2: map key ref overflow"))?;
-                    let vi = usize::try_from(v)
-                        .map_err(|_| EvalError::custom("zbw2: map val ref overflow"))?;
-                    out.push_back((ki, vi));
-                }
-                Constant::Map(out)
-            }
-            ZbwValue::DottedList(DottedPayload::DagRefs { head, tail }) => {
-                let mut out = Vector::new();
-                for h in head {
-                    out.push_back(
-                        usize::try_from(h)
-                            .map_err(|_| EvalError::custom("zbw2: dotted head ref overflow"))?,
-                    );
-                }
-                out.push_back(
-                    usize::try_from(tail)
-                        .map_err(|_| EvalError::custom("zbw2: dotted tail ref overflow"))?,
-                );
-                Constant::Dotted(out)
-            }
-            ZbwValue::Complex { re, im } => {
-                let re_c = numeric_zbw_to_constant(&re)?;
-                let im_c = numeric_zbw_to_constant(&im)?;
-                let existing_re = constants
-                    .iter()
-                    .position(|c| constants_numeric_eq(c, &re_c));
-                let existing_im = constants
-                    .iter()
-                    .position(|c| constants_numeric_eq(c, &im_c));
-                if let (Some(ri), Some(ii)) = (existing_re, existing_im) {
-                    Constant::Complex(ri, ii)
-                } else {
-                    deferred_complex.push((i, re_c, im_c));
-                    Constant::Nil // patched immediately after the loop
-                }
-            }
-            other => {
-                return Err(EvalError::custom(format!(
-                    "zbw2: unsupported constant value variant {other:?}"
-                )));
-            }
-        };
+            i,
+            &constants,
+            &mut deferred_complex,
+        )?;
         constants.push(c);
     }
     ccur.finish("CONST_POOL").map_err(zbw_err)?;
