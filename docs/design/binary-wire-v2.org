@@ -1,0 +1,216 @@
+#+TITLE: Zio Binary Wire v2 (ZBW2) 规范：通用二进制容器、零拷贝 XIP 与跨进程协议
+#+DESCRIPTION: 定义无外部依赖、支持 no_std + alloc 的三层通用二进制线协议：ZBW-Value（双态 DAG/内联值）、ZBW-Container（8 字节对齐通用段式容器，含 payload_kind、高位分治段 ID、O(1) 字符串偏移表、INTERFACE_TABLE、FFI_MANIFEST 与 EXEC_WORDS）与 ZBW-Frame（:process 流式 RPC 帧及 Arrow/DLPack 共享内存描述符）。
+#+DATE: 2026-12-25
+#+STATUS: Draft (Supersedes binary-wire-v1.org)
+
+本文档定义 Zio 语言的下一代统一二进制线协议 *ZBW2（Zio Binary Wire v2）*。遵循零历史包袱原则，ZBW2 直接以新魔数 =ZBW2= 立项，彻底移除 =serde_json= 与 =encode_json_val=/=decode_json_val= 过渡辅助，抽象为*通用多用途二进制容器与值总线*（=#![no_std]= + =alloc=），以一套极简可审计解码器同时承载四类核心场景：
+
+1. =.zioc= 编译模块与内嵌标准库（仓库保留 =build.rs= 编译期 =.zbw2.b64 -> .zbw2= 物化以兼顾 Git 文本审阅友好，运行期始终经 =include_bytes!= 零拷贝嵌入），支持 *O(1) 字符串借用*、*单遍直通解码* 与 *MCU Flash XIP 原地执行*；
+2. =.ziob= 原生模块包（Bundle）与 =.zioge= 通用环境镜像的堆图快照（=HeapRef=），并从解码层硬性禁止外部句柄落盘；
+3. =.zioi= 模块接口摘要（=INTERFACE_TABLE=）与 =FFI_MANIFEST=，支撑自举增量编译、LSP 秒级符号索引以及执行第一条指令前的 fail-closed 能力鉴权；
+4. =:process= 隔离进程后端的流式二进制 RPC 控制面（全面取代 NDJSON），支持多路复用、Async-First 取消与 *Apache Arrow / DLPack 共享内存零拷贝描述符*（=ShmView=）。
+
+* 第一部分：三层架构、自举分工与基础编码原语
+
+** 1.1 独立 Crate 边界（=zio-zbw=）与自举读/写分离
+
+=ZBW2= 从 =langs/core/src/vm/wire_bin.rs= 抽离为独立无依赖 crate =zio-zbw=（=#![no_std]= + =extern crate alloc=），内部严格拆为三个正交层：
+
+| 层级 | 职责 | 典型消费者 |
+| --- | --- | --- |
+| =ZBW-Value= | 双态确定性 Tagged Value 编解码（容器内扁平 DAG 池引用 + 流式内联/句柄/共享内存） | 常量池、=.zioge= 堆快照、=ZBW-Frame= 载荷 |
+| =ZBW-Container= | 24B 通用头（=payload_kind=）+ 16B 对齐段目录（=<0x8000= 关键段 / =>=0x8000= 辅助段） | =.zioc= 模块、=.ziob= Bundle、=.zioge= 镜像、=.zioi= 接口 |
+| =ZBW-Frame= | 16 字节定长多路复用流式帧头、错误映射与取消/回调控制帧 | =:process= 隔离进程（Python =pandas=/=PyTorch=、Node、插件） |
+
+*自举读/写信任边界*：
+- *编码器（Emitter）、=strip-doc=、=inspect=、Bundle 合并* 全部上移至纯 Zio 实现（自举编译器直接产出 =.zbw2= 字节流）；
+- 底层 =zio-zbw= 保持极简、只读、零依赖、可形式化审计的解码与校验器，作为 Desktop / WASM / ESP32 共同的最小可信基（TCB）。
+
+** 1.2 基础原语与确定性约束
+
+- *字节序*：所有定长整数与 IEEE-754 浮点数统一采用 *Little-Endian（LE）*。
+- *无符号变长整数（=uleb128=）*：标准 7-bit 分组小端变长编码，最多 10 字节；*拒绝非规范冗余编码*（如 2 字节编码 =0x00=）与超过 64 位溢出。
+- *有符号变长整数（=sleb128=）*：*ZigZag + ULEB128*，=zz(v) = ((v << 1) ^ (v >> 63)) as u64=。
+- *对齐与零填充*：段与表对齐采用 =align(x, a) = (x + a - 1) & !(a - 1)=。所有对齐填充字节与保留字段*必须为 =0x00=*；解码器遇非零填充即 fail-closed 拒绝，确保跨平台 SHA-256 确定性。
+- *分配前预算（=DecodeLimits=）*：任何 =Vec::with_capacity= 之前必须同时调用 =checked_count= 校验上限与剩余输入字节数（彻底闭合单函数 =code_len= 预分配 OOM 缺口）：
+  - =max_bytes=（默认 32 MiB）、=max_sections=（32）、=max_strings=（1,000,000）、=max_constants=（1,000,000）、=max_functions=（250,000）、=max_instructions=（4,000,000）、=max_depth=（128）、=max_frame_bytes=（16 MiB）。
+- *单遍直通解码与惰性跳段（=DecodeOptions=）*：运行时装载器通过 =DecodeOptions { load_spans: bool, load_docs: bool, load_interfaces: bool }= 直接按段目录跳过不需要的辅助段，并从 =&[u8]= 零拷贝借用 =StringPoolView= 单遍直通构造 =ModuleArtifact=（消除中间 =WireModule= 二次堆分配）。
+
+* 第二部分：=ZBW-Value= 逐字节规范（双态 DAG / 内联）
+
+=ZBW-Value= 由 1 字节 =tag (u8)= 紧跟载荷构成。未列出 Tag（=0x17..=0xFF=）保留，解码器遇未知 Tag 一律类型化拒绝。
+
+** 2.1 Tag 总表
+
+| Tag (=u8=) | 名称 | 允许上下文 | 载荷逐字节布局 |
+| --- | --- | --- | --- |
+| =0x00= | =Nil= | 全部 | 无 |
+| =0x01= | =False= | 全部 | 无 |
+| =0x02= | =True= | 全部 | 无 |
+| =0x03= | =Int64= | 全部 | =val: sleb128=（ZigZag + ULEB128） |
+| =0x04= | =BigInt= | 全部 | =sign: u8=（=0x00= 非负 / =0x01= 负）+ =len: uleb128= + =mag: [u8; len]=（大端无符号幅度，禁前导 =0x00=） |
+| =0x05= | =Rational= | 全部 | =num: BigInt载荷= + =den: BigInt载荷=（必须已约分且 =den > 0=） |
+| =0x06= | =Float64= | 全部 | =bits: u64 LE=（IEEE-754；所有 NaN 规范化为 =0x7FF8_0000_0000_0000=） |
+| =0x07= | =Complex= | 全部 | =re: ZBW-Value= + =im: ZBW-Value=（仅允许数值 Tag） |
+| =0x08= | =Char= | 全部 | =scalar: uleb128=（校验有效 Unicode Scalar Value） |
+| =0x09= | =StringRef= | =Container= | =str_idx: uleb128=（索引 =STRING_POOL=；无池上下文拒绝） |
+| =0x0A= | =StringInline= | 全部（主力 =Frame=） | =len: uleb128= + =utf8: [u8; len]=（严格 UTF-8 校验） |
+| =0x0B= | =Symbol= | 全部 | 见 §2.2 符号/关键字紧凑布局 |
+| =0x0C= | =Keyword= | 全部 | 见 §2.2 符号/关键字紧凑布局 |
+| =0x0D= | =Bytes= | 全部 | =len: uleb128= + =raw: [u8; len]= |
+| =0x0E= | =List= | 全部 | =mode: u8=（=0x00= 内联元素序列 / =0x01= 扁平 DAG 常量索引 =[const_idx: uleb128]=）+ =count: uleb128= + 元素 |
+| =0x0F= | =Vector= | 全部 | 同 =0x0E=（支持内联与扁平 DAG 拓扑索引双态） |
+| =0x10= | =Map= | 全部 | =mode: u8= + =pair_count: uleb128= + 按键编码字节序严格升序的 =(k, v)= 对 |
+| =0x11= | =Set= | 全部 | =mode: u8= + =count: uleb128= + 按编码字节序严格升序的成员 |
+| =0x12= | =DottedList= | 全部 | =mode: u8= + =head_count: uleb128= + =head_count= 个元素 + =tail= |
+| =0x13= | =ProtoRef= | 仅 =Module= | =proto_idx: uleb128=（索引 =PROTO_TABLE=） |
+| =0x14= | =HeapRef= | 仅 =Image= | =node_id: uleb128=（索引 =.zioge= 堆图节点表） |
+| =0x15= | =ForeignHandle= | *仅 =Frame=* | 见 §2.3（严禁出现在任何 =ZBW-Container= 持久化文件中） |
+| =0x16= | =ShmView= | *仅 =Frame=* | 见 §2.4（Arrow / DLPack 零拷贝共享内存描述符） |
+
+*DAG 拓扑序硬规则*：在 =CONST_POOL= 中使用扁平 DAG 索引（=mode == 0x01=）时，索引为 =i= 的复合常量*只能引用严格小于 =i= 的常量索引*，解码层单遍即可杜绝循环引用与栈溢出，同时允许重复子常量零冗余共享。
+
+** 2.2 =Symbol=（=0x0B=）与 =Keyword=（=0x0C=）布局
+
+首字节 =flags: u8=：
+- =bit 0=（=0x01=）：=0= 为 =STRING_POOL= 索引（=uleb128=）；=1= 为内联 UTF-8（=len: uleb128 + bytes=）。
+- =bit 1=（=0x02=）：=0= 无命名空间；=1= 紧跟命名空间字段，再跟名称字段。
+- =bit 2..7=：必须为 =0=。
+
+** 2.3 =0x15 ForeignHandle= 逐字节定义（会话级不透明句柄）
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 4 | =session_id= | =u32 LE=，归属会话身份；跨会话使用立即按名拒绝 |
+| 4 | 4 | =slot_id= | =u32 LE=，远端对象槽位索引 |
+| 8 | 4 | =generation= | =u32 LE=，代际号，彻底杜绝释放后复用（ABA / UAF） |
+| 12 | 2 | =handle_flags= | =u16 LE=：bit 0 = =callable=，bit 1 = =iterable=，bit 2 = =arrow_exportable=，bit 3 = =dlpack_exportable= |
+| 14 | 2 | =type_hint_len= | =u16 LE=，可选远端类型名 UTF-8 字节长度（上限 256） |
+| 16 | =type_hint_len= | =type_hint= | UTF-8 字节（如 =pandas.core.frame.DataFrame=） |
+
+*硬性安全约束*：任何 =ZBW-Container=（=.zioc= / =.ziob= / =.zioge= / =.zioi=）解码器遇 =0x15= 或 =0x16= 一律直接返回 =ForbiddenHandleInContainer=。
+
+** 2.4 =0x16 ShmView= 逐字节定义（Arrow / DLPack 零拷贝共享内存描述符）
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 1 | =format_kind= | =0x01= RawBytes、=0x02= Arrow C Data / IPC、=0x03= DLPack Tensor、=0x04= Zio Numa Contiguous |
+| 1 | 1 | =ownership= | =0x01= Borrowed（只读借用，消费后发 =SHM_RELEASE=）、=0x02= Transferred、=0x03= RefCounted |
+| 2 | 2 | =shm_flags= | =u16 LE=：bit 0 = =read_only=，bit 1 = =device_gpu=（CUDA/ROCm IPC），bit 2 = =c_contiguous= |
+| 4 | 4 | =meta_len= | =u32 LE=，紧随 32B 定长头之后的紧凑元数据长度（Arrow Schema / DLPack dtype+shape+strides） |
+| 8 | 8 | =shm_id= | =u64 LE=，共享内存段逻辑 ID（在 =HELLO= 阶段经 POSIX =shm_open=/=memfd= 或 SCM_RIGHTS 建立映射） |
+| 16 | 8 | =byte_offset= | =u64 LE=，段内起始偏移；*必须 64 字节对齐*（=byte_offset % 64 == 0=），直通 Arrow 与 AVX-512/NEON |
+| 24 | 8 | =byte_len= | =u64 LE=，有效数据长度（严格校验 =byte_offset + byte_len <= mapped_segment_size=） |
+| 32 | =meta_len= | =meta_bytes= | 格式专属紧凑元数据 |
+
+* 第三部分：=ZBW-Container= 逐字节规范（通用 8 字节对齐容器）
+
+** 3.1 定长 24 字节通用文件头（天然 8 字节对齐）
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 4 | =magic= | 固定 ASCII =b"ZBW2"=（=0x5A 0x42 0x57 0x32=） |
+| 4 | 2 | =format_version= | =u16 LE=，固定 =2=；不匹配即类型化拒绝 |
+| 6 | 2 | =payload_kind= | =u16 LE=：=0x0001= Module (=.zioc=)、=0x0002= Bundle (=.ziob=)、=0x0003= ImageSnapshot (=.zioge=)、=0x0004= InterfaceOnly (=.zioi=) |
+| 8 | 2 | =flags= | =u16 LE=：bit 0 = =HAS_SPANS=，bit 1 = =HAS_DOCS=，bit 2 = =DOCS_STRIPPED=，bit 3 = =HAS_CHECKSUM=，bit 4 = =HAS_EXEC_WORDS=，bit 5 = =HAS_STR_HASHES= |
+| 10 | 2 | =reserved= | =u16 LE=，必须为 =0= |
+| 12 | 4 | =abi_epoch= | =u32 LE=，VM 语义指令集与容器架构版本（仅承载稳定语义指令，不随 VM 超级指令融合漂移） |
+| 16 | 4 | =section_count= | =u32 LE=，紧随其后的段目录条目数（须 <= =DecodeLimits.max_sections=） |
+| 20 | 4 | =payload_checksum= | =u32 LE=，覆盖偏移 =24..EOF= 的 CRC32C 校验和；=HAS_CHECKSUM=0= 时必须为 =0= |
+
+** 3.2 段目录表（每项 16 字节，天然 8 字节对齐）与高位分治规则
+
+紧接偏移 24，共 =section_count= 项，*按 =section_id= 严格升序排列*，各段区间互不重叠（=offset >= prev_end=）且尾端无多余未归属字节：
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 2 | =section_id= | =u16 LE=。*高位分治*：=< 0x8000= 为必须理解的关键段（未知即 Fail-Closed 拒绝）；=>= 0x8000= 为可安全跳过的辅助段（前向兼容，无需 bump =format_version=） |
+| 2 | 2 | =section_flags= | =u16 LE=：bit 0 = =xip_ready=（支持原地零拷贝借用），bit 1..15 保留为 =0= |
+| 4 | 1 | =align_pow2= | =u8=，起始对齐幂次，最小为 =3=（8 字节对齐）；SIMD/Arrow 常量段可设为 =6=（64 字节） |
+| 5 | 3 | =reserved= | =[u8; 3]=，必须全为 =0x00= |
+| 8 | 4 | =offset= | =u32 LE=，相对文件起始偏移，满足 =offset % (1 << align_pow2) == 0= |
+| 12 | 4 | =length= | =u32 LE=，段有效字节长度（不含尾部对齐零填充） |
+
+** 3.3 标准段 ID 清单（关键段 =< 0x8000= 与辅助段 =>= 0x8000=）
+
+| =section_id= | 段名 | 分类 | 对齐 | 说明 |
+| --- | --- | --- | --- | --- |
+| =0x0001= | =STRING_POOL= | 关键段 | 8B | O(1) 零拷贝偏移索引字符串池（见 §3.4） |
+| =0x0002= | =CONST_POOL= | 关键段 | 8B | 带 =u32= 偏移表的扁平 DAG 懒解码常量池 |
+| =0x0003= | =PROTO_TABLE= | 关键段 | 8B | 函数原型表（含强类型扁平 =CaptureDesc= 与代码段切片偏移） |
+| =0x0004= | =BYTECODE= | 关键段 | 8B | 稳定语义变长指令流（与 =0x0008= 至少存在其一） |
+| =0x0005= | =MODULE_META= | 关键段 | 8B | 模块身份、Edition、入口原型与依赖哈希 |
+| =0x0006= | =INTERFACE_TABLE= | 关键段 | 8B | 模块导出函数/宏签名、arity 与宏展开入口，供增量编译与 LSP 免解字节码秒读 |
+| =0x0007= | =FFI_MANIFEST= | 关键段 | 8B | 对齐 ADR-020 四后端（=:host=/=:native=/=:component=/=:process=）的外语依赖、能力与目标声明，供装载期执行前前置鉴权与固定调用槽预绑定 |
+| =0x0008= | =EXEC_WORDS= | 关键段 | 8B | 面向 MCU / Flash XIP 的定宽 32-bit 指令字流（见 §3.5） |
+| =0x0009= | =HEAP_GRAPH= | 关键段 | 8B | =.zioge= 镜像堆图节点表（使用 =0x14 HeapRef=，彻底替代 =graph.json=） |
+| =0x000A= | =BUNDLE_INDEX= | 关键段 | 8B | =.ziob= 多模块包索引表（直接内联各子模块段，零 JSON 包装） |
+| =0x8001= | =SPAN_TABLE= | 辅助段 | 8B | 源位置增量编码表（运行期可通过 =DecodeOptions= 跳过） |
+| =0x8002= | =DOC_TABLE= | 辅助段 | 8B | 文档字符串表，支持 =--strip-doc= O(1) 段级裁剪 |
+| =0x8003= | =PROFILE_HINTS= | 辅助段 | 8B | 预留：JIT 热点与类型反馈提示（旧 VM 安全跳过） |
+| =0x8004= | =LSP_INDEX= | 辅助段 | 8B | 预留：符号定义/引用位置索引（旧 VM 安全跳过） |
+
+** 3.4 =0x0001 STRING_POOL= 逐字节定义（O(1) 零拷贝借用）
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 4 | =count= | =u32 LE=，去重字符串总数 |
+| 4 | 4 | =pool_flags= | =u32 LE=：bit 0 = 包含预计算哈希表 =hashes= |
+| 8 | =4 * (count + 1)= | =offsets= | =[u32 LE; count + 1]=；=offsets[0] == 0= 且单调非递减；第 =i= 项为 =data[offsets[i] .. offsets[i+1]]=，*O(1) 直接返回 =&str=，零堆分配* |
+| =align8(8 + 4*(count+1))= | =8 * count=（可选） | =hashes= | =[u64 LE; count]=（XXH3-64 确定性哈希，符号驻留免重复哈希） |
+| 紧接其后 | =offsets[count]= | =data= | 连续紧凑 UTF-8 字节块 |
+
+** 3.5 =0x0008 EXEC_WORDS=（MCU / Flash XIP 原地执行段）
+
+面向 ESP32 等 SRAM 极度受限平台，允许 VM 直接从 Flash =.rodata= 原地取指，零 =Vec<WireInstruction>= 堆分配：
+- 偏移 =0..4=：=word_count: u32 LE=
+- 偏移 =4..8=：=isa_profile: u32 LE=（=1= = Zio-32 定宽指令集）
+- 偏移 =8 .. 8 + 4*word_count=：=words: [u32 LE; word_count]=（固定 32-bit 格式 =[opcode: 8b | a: 8b | b/imm: 16b]=）
+
+* 第四部分：=ZBW-Frame= 逐字节规范（=:process= 流式 RPC）
+
+** 4.1 定长 16 字节帧头
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | 4 | =frame_len= | =u32 LE=，紧随帧头后的载荷长度（须 <= =DecodeLimits.max_frame_bytes=） |
+| 4 | 2 | =kind= | =u16 LE=，帧类型码（见 §4.2） |
+| 6 | 2 | =flags= | =u16 LE=：bit 0 = =HAS_CHECKSUM=，bit 1 = =END_OF_STREAM=，bit 2 = =URGENT_CANCEL= |
+| 8 | 4 | =req_id= | =u32 LE=，多路复用请求关联 ID（支持单连接并发多 Fiber，=0= 为会话控制帧） |
+| 12 | 4 | =crc32c= | =u32 LE=，载荷 CRC32C 校验和；=HAS_CHECKSUM=0= 时必须为 =0= |
+
+** 4.2 标准帧类型码（=kind=）
+
+| =kind= | 名称 | 方向 | 载荷（=ZBW-Value= 编码） |
+| --- | --- | --- | --- |
+| =0x0001= | =HELLO= | Zio → Worker | Map：={:proto 2 :session-id u32 :shm-segments [...] :caps [...]}= |
+| =0x0002= | =HELLO_ACK= | Worker → Zio | Map：={:proto 2 :worker-pid i64 :features [:handles :arrow-shm :dlpack]}= |
+| =0x0010= | =CALL_REQ= | Zio → Worker | Vector：=[target_nil_or_handle, method_str_inline, args_vec, kwargs_map]= |
+| =0x0011= | =CALL_OK= | Worker → Zio | 单个 =ZBW-Value=（纯值、=0x15 ForeignHandle= 或 =0x16 ShmView=） |
+| =0x0012= | =CALL_ERR= | Worker → Zio | Map：={:class str :message str :traceback str :retryable? bool}=（映射为 ZOS Condition） |
+| =0x0020= | =HANDLE_RELEASE= | Zio → Worker | Vector：批量释放 =[slot_id_1, slot_id_2, ...]= |
+| =0x0021= | =SHM_RELEASE= | 双向 | Map：={:shm-id u64 :byte-offset u64}= |
+| =0x0030= | =CANCEL_REQ= | Zio → Worker | Nil（按 =req_id= 取消挂起的 Async-First Fiber 请求） |
+| =0x0040= | =EVENT_PUSH= | Worker → Zio | Vector：=[callback_handle, args_vec]=（投递至 Zio 无锁事件环，绝不直接重入 VM） |
+| =0x00FF= | =CLOSE= | 双向 | Nil（幂等终止会话并清理全部句柄与共享内存映射） |
+
+* 第五部分：Fail-Closed 验证清单与清理项
+
+** 5.1 解码器十条硬性验证规则
+
+1. 魔数（=ZBW2=）、=format_version=、=payload_kind=、=abi_epoch= 任一不匹配立即拒绝；
+2. 所有 =reserved= 字段、未定义 flag bit 与对齐填充字节出现非 =0x00= 立即拒绝；
+3. 若 =FLAG_HAS_CHECKSUM= 置位，先校验 CRC32C 再进入结构解码；
+4. 段目录未按 =section_id= 严格升序、对齐不满足 =1 << align_pow2=、段区间重叠（=offset < prev_end=）或越界立即拒绝；
+5. 关键段（=< 0x8000=）出现未知 =section_id= 立即拒绝；辅助段（=>= 0x8000=）未知时安全跳过；
+6. 每个已解码段结束时必须满足 =cur.remaining() == 0=（严格规范性，杜绝尾部夹带）；
+7. 所有分配点（含单函数指令数 =code_len=）在 =Vec::with_capacity= 前必须通过 =checked_count= 预算与剩余字节校验；
+8. =STRING_POOL= 与 =CONST_POOL= 偏移表必须单调非递减、首项为 =0=、末项不越界；扁平 DAG 常量引用必须严格满足 =ref_idx < self_idx=；
+9. =0x15 ForeignHandle= 与 =0x16 ShmView= 出现在任何 =ZBW-Container= 中立即报 =ForbiddenHandleInContainer=；
+10. =ShmView= 必须验证 =byte_offset % 64 == 0= 且 =byte_offset + byte_len <= mapped_segment_size=。
+
+** 5.2 彻底清理的旧过渡实现
+
+- 移除 =langs/core/src/vm/wire_bin.rs= 中的 =encode_json_val= / =decode_json_val=，将 =captures= 切换为强类型扁平 =CaptureDesc=；
+- 移除 =toolchain/cli/src/bundle.rs= 读取 =.zbw= 后再 =to_wire_json()= 的过渡逻辑，直接产出 =payload_kind = 0x0002 (Bundle)= 的原生 =.zbw2=；
+- 将 =image/runtime_zioge.rs= 的堆快照切入 =0x0009 HEAP_GRAPH=（=0x14 HeapRef=），从 =langs/core/Cargo.toml= 默认依赖彻底移除 =serde_json=。

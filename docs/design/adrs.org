@@ -30,7 +30,7 @@
 | [[#adr-017][ADR-017]] | VM 唯一权威执行面、16B Value 表示与分层 JIT 性能架构 | 已采纳 | 运行时与平台 |
 | [[#adr-018][ADR-018]] | 运行时自有堆、非移动 GC 基线与写屏障面登记 | 已采纳 | 运行时与平台 |
 | [[#adr-019][ADR-019]] | 栈架构、续体捕获边界与会话内暂停／恢复协议 | 已采纳 | 运行时与平台 |
-| [[#adr-020][ADR-020]] | 双向 FFI、出站 C ABI 与版本化 C 宿主嵌入接口 | 已采纳 | 运行时与平台 |
+| [[#adr-020][ADR-020]] | 四模式跨语言互操作架构、双标准总线与自举双向闭环 | 已采纳 | 运行时与平台 |
 | [[#adr-021][ADR-021]] | 跨平台目标合同、WASI 预构建模板注入与 ESP32 双轨路线 | 已采纳 | 运行时与平台 |
 | [[#adr-022][ADR-022]] | Zioge 通用环境镜像、外部契约与构建产物身份 | 已采纳 | 运行时与平台 |
 | [[#adr-023][ADR-023]] | 源码文档归附制、统一内省协议与非自证 Trace 通道 | 已采纳 | 自描述与治理 |
@@ -138,7 +138,7 @@
 *状态*：已采纳。
 
 *决定*：
-1. *固定词法外壳与自定义分隔符*：原始块写作 =#!<tag[:delim] (params)?>...<!tag[:delim]>#=（如 =#!<c> int x = 1; <!c>#=、=#!<js (a b)> return a + b; <!js>#=，正文含结束符时通过纯词法后缀 =:delim= 避让，如 =#!<js:end (a b)> ... <!js:end>#=）；外语模块说明符统一为 =#!<tag>"<name>"=（取消 Reader 侧 =js|py|c= 硬编码白名单，第 1 行第 1 列 =#!/...= 保留为 shebang）。Reader 严格单趟扫描、零执行、零外语词法依赖，将原始块统一切分为带 =block-span= 与 =body-span= 的 =(%raw-block tag params raw-text)=（=:delim= 仅作词法边界不进入语义 =tag=），将外语模块切分为 =(%foreign-module tag name)=。
+1. *固定词法外壳与自定义分隔符*：原始块写作 =#!<tag[:delim] (params)?>...<!tag[:delim]>#=（如 =#!<c> int x = 1; <!c>#=、=#!<js (a b)> return a + b; <!js>#=，正文含结束符时通过纯词法后缀 =:delim= 避让，如 =#!<js:end (a b)> ... <!js:end>#=）；外语模块说明符统一为 =#!<tag>"<name>"=（取消 Reader 侧 =js|py|c= 硬编码白名单，第 1 行第 1 列的 =#!/...= 保留为 shebang）。Reader 严格单趟扫描、零执行、零外语词法依赖，将原始块统一切分为带 =block-span= 与 =body-span= 的 =(%raw-block tag params raw-text)=（=:delim= 仅作词法边界不进入语义 =tag=），将外语模块切分为 =(%foreign-module tag name)=。
 2. *词法装配与参数化桥接*：=%raw-block= 按当前词法作用域绑定的 Tag Handler 展开（支持 =with-syntax= / =with-assembly= 局部替换，不设全局可变 =*readtable*=）；外部代码参数化传值，严禁字符串拼接 =eval=。
 3. *受控编译期工具链*：托管脚本（JS/Python）预编译并受能力位门控；AOT 外部编译器（TS/C/Rust/Zig）收敛于 =package.zio= 与启动器授权的 Toolchain Profile，按完整编译输入计算内容寻址缓存并锁定入 =zio.lock=，运行期与制品（=.zioge=/WASI）离线执行。
 
@@ -334,17 +334,33 @@
 2. *会话内暂停／恢复协议*：跨请求暂停（如调试、交互式 restart 或 MCP 远程挂起）使用绑定会话、运行 ID、代际与有效期的句柄令牌，严格限原 VM 线程恢复，延续同一 SourceMap、观察器与 fuel 计数（不回拨预算），仅重装 deadline 与 cancel。
 3. *不可序列化活动栈*：活动栈、续体与暂停快照均不可序列化进静止镜像，跨进程重启后旧令牌失效。
 
-** ADR-020：双向 FFI、出站 C ABI 与版本化 C 宿主嵌入接口
+** ADR-020：四模式跨语言互操作架构、双标准总线与自举双向闭环
 :PROPERTIES:
 :CUSTOM_ID: adr-020
 :END:
 
-*状态*：已采纳。
+*状态*：已采纳（关联 Issue #109，与 [[file:binary-wire-v2.org][ZBW2 规范]] 协同）。
 
 *决定*：
-1. *双向高层值协议*：外部值保留真实类型与句柄身份，不降级为调试字符串；出站外语模块（=#!<tag>"..."=，如 =#!js"..."= / =#!py"..."= / =#!c"..."= / =#!zig"..."=）支持两阶段绑定（静态期校验声明/锁/目标，运行期在当前上下文装配提供者或模拟 Handler），跨界调用统一经 =ForeignEffect= 与能力位门控。
-2. *出站 C ABI（Tier 1）*：构建期由宿主编译器校验 C/Rust/Zig 包装签名、布局与所有权，生成确定性桥接代码并锁定输入摘要；运行期动态装载未经验证任意路径原生库默认禁用。
-3. *版本化 C 宿主嵌入接口（=include/zio.h=）*：独立 major/minor 与 =struct_size= 协商、固定宽度标量与指针+长度、不透明会话与值代际句柄、默认零授权、线程亲和校验与每调用独立预算；调用同步返回且绝不跨 C ABI unwind。
+1. *废除语言全局前缀，确立四类正交物理后端*：跨语言互操作不再按目标语言名（=rs/=、=js/=、=py/=）切分全局原语，而是按执行边界、内存隔离与延迟量级收敛为四类物理后端，在 =package.zio= 的 =:foreign= 段显式声明：
+   - =:host=（宿主直通）：零额外运行时，直接绑定宿主注入能力（Browser DOM、嵌入宿主 API、ESP32 =embedded-hal=），反向 C 宿主嵌入继续遵循版本化 =include/zio.h=（独立 major/minor 与 =struct_size= 协商、默认零授权、线程亲和校验与每调用独立预算）。
+   - =:native=（原生直连）：对接稳定 C ABI（=:static= 静态链接与 =:dynamic= 动态加载），由构建期绑定生成与 JIT 内联快速路径驱动；因共享进程地址空间，强制隔离于 =:unsafe-native= 特权能力域，运行期未经验证的任意路径动态装载默认禁用。
+   - =:component=（WIT 沙箱组件）：以 WASI Component Model（WIT）为跨语言安全插件的一等标准，桌面由 Wasmtime AOT 执行、Web/WASI 原生执行，具备线性内存隔离与 =resource= 生命周期语义。
+   - =:process=（零拷贝隔离进程）：面向携带独立运行时或重型 C 扩展的生态（如 Python =pandas=/=PyTorch=、独立 Agent 工具），支持锁定虚拟环境制品源（如 =uv.lock= / =requirements.lock.txt=）。
+2. *双标准外部总线*：
+   - 控制与结构化类型面锚定 *WASI WIT*、*标准 C ABI* 与 Zio 通用二进制协议 *ZBW2*（彻底弃用 NDJSON 与 =serde_json= 跨界）；
+   - 列式表格与多维张量数据面锚定 *Apache Arrow C Data Interface* 与 *DLPack*，经进程内 Pinned 视图或跨进程共享内存（POSIX =shm=/=memfd=）实现 O(1) 零拷贝交换。
+3. *统一语言表面与 ZOS 代理*：业务代码统一通过声明式 =#!<eco>"<pkg>"= 导入外语模块；外部函数直接绑定至 Lisp-2 函数槽（支持 =#'= 传递），外部有状态对象以 ZOS 代理实例呈现，统一接入 =.= / =.!= 链式宏、Protocol 分派与 =with-foreign-session= 确定性回收。
+4. *五平台静态裁决*：工具链在编译期依据 =:backend= 与目标三元组静态校验兼容性（Browser/WASI 拒绝 =:native=；iOS 与 MCU 仅允许 =:native :static= 与 =:host=；MCU 自动树摇剔除 =:component= 与 =:process=），并在 =ZBW2= 的 =FFI_MANIFEST= 段落地装载期执行前前置鉴权。
+5. *四条跨边界不变量*：
+   - *能力单调性*：=:host=/=:component=/=:process= 严守启动器 =CapabilitySet=；=:native= 必须显式授予 =:unsafe-native=。
+   - *续体屏障与 Async-First*：所有外语帧对代数效应与定界续体严格不透明；慢速外语调用挂起当前 Fiber 而非阻塞 OS 线程；外部后台线程回调严禁直接重入 VM，必须经无锁事件环投递。
+   - *三态所有权与镜像纯净*：严格区分纯值（ZBW2 深拷贝）、Pinned 零拷贝缓冲（受 GC Pinning 保护且慢调用前释放 Safepoint）与会话级不透明句柄；*任何外部句柄与共享内存描述符严禁序列化进入 =.zioc= / =.zioge= 持久化容器*。
+   - *确定性失败截断*：外部异常、Rust panic、WASM trap 与子进程崩溃必须在边界截断并统一映射为标准 ZOS Condition，绝不跨 C ABI unwind。
+6. *面向完全自举的前置约束*：
+   - 跨边界契约严禁泄漏任何 Rust 专属类型布局；
+   - 编译器 IR 预留系统级非装箱子集（=u8=/=i64=/=f64=、定长布局、Pinned Buffer、GC Safepoint），以便完全自举后由 Zio 编译器直接产出原生 C ABI 调用并移除胶水层；
+   - WIT / C-ABI 绑定生成器与 ZBW2 编码器均以纯 Zio 实现；预留 =export-abi= 与 =export-component= 对称反向导出原语，实现完全自举后向外部生态输出 =.so=/=.a= 与 =.wasm=/=.wit= 的双向闭环。
 
 ** ADR-021：跨平台目标合同、WASI 预构建模板注入与 ESP32 双轨路线
 :PROPERTIES:
