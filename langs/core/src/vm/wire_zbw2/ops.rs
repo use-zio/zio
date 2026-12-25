@@ -132,11 +132,11 @@ fn read_opt_usize(cur: &mut Cursor<'_>, what: &'static str) -> Result<Option<usi
     }
 }
 
-pub(super) fn encode_instruction(
+pub(super) fn encode_instruction<'a>(
     out: &mut Vec<u8>,
-    instr: &Instruction,
-    slots: &[GlobalSlot],
-    interner: &mut StringInterner,
+    instr: &'a Instruction,
+    slots: &'a [GlobalSlot],
+    interner: &mut StringInterner<'a>,
 ) -> Result<(), EvalError> {
     let slot_name = |slot_idx: u32| -> Result<&str, EvalError> {
         slots

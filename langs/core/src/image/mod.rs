@@ -9,6 +9,7 @@ pub mod restore;
 pub mod runtime_zioge;
 pub mod save;
 pub mod wire;
+pub mod zbw2;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1008,7 +1009,7 @@ fn scope_payload(scope: &crate::module::ModuleScope) -> serde_json::Value {
     if !scope.prelude_hidden.is_empty() {
         let mut hidden = scope.prelude_hidden.clone();
         hidden.sort();
-        map.insert("prelude-hidden".into(), serde_json::json!(hidden));
+        map.insert("prelude-hidden".into(), serde_json::Value::Bool(false));
     }
     serde_json::Value::Object(map)
 }
