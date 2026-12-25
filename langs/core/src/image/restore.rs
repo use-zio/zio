@@ -617,6 +617,7 @@ impl Builder<'_> {
                     captures,
                 })),
                 doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
+                definition_site: std::cell::RefCell::new(None),
             }
         } else {
             let body = self.payload_value(
@@ -631,6 +632,7 @@ impl Builder<'_> {
                 env: self.env(env_id)?,
                 compiled: None,
                 doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
+                definition_site: std::cell::RefCell::new(None),
             }
         };
         Ok(Value::Function(Gc::new(function)))

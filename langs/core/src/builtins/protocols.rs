@@ -1,14 +1,21 @@
-//! ADR-093 Stage 1 (L1): the independent protocol entry —
-//! `defprotocol` / `extend-protocol` / `satisfies?`.
+//! ADR-093 / Issue #103: behavior protocols unified onto the ZOS
+//! `GenericFunction` (`GFObject`) dispatch engine —
+//! `defprotocol` / `extend-protocol` / `protocol-dispatch` /
+//! `protocol-generic` / `satisfies?`.
 //!
 //! A protocol is a first-class ZOS object: an instance of the canonical
-//! kernel `Protocol` class stamped with the `PROTOCOL_OBJECT` flag. Its
-//! private slot map carries the declared method set and the implementation
-//! table (`class name → { identity, method → callable }`). Extensions are
-//! keyed by class NAME but pinned to the class IDENTITY that the name
-//! resolved to at extension time, so a later, unrelated class reusing the
-//! name cannot inherit the implementation (stable class identity, not a
-//! name guess). Builtin leaf classes (no class object, no revision) keep
+//! kernel `Protocol` class stamped with the `PROTOCOL_OBJECT` flag. Each
+//! declared method is backed by a real private `GFObject` stored inside
+//! the protocol's `"gfs"` slot — method names never pollute the global
+//! function namespace, while dispatch, CPL ordering, monomorphic /
+//! epoch-invalidated caching, `:before`/`:after`/`:around` method
+//! combination, `Layer` scoping, and `explain-dispatch` all run on the
+//! single ZOS generic-function engine.
+//!
+//! Extensions pin the class IDENTITY resolved at extension time in the
+//! `"identities"` slot, so revisions of the same class keep the
+//! implementation (ADR-068) while an unrelated same-name class cannot
+//! inherit it. Builtin leaf classes (no class object, no revision) keep
 //! name-only identity, matching `class_identity_matches`.
 //!
 //! `satisfies?` judges protocol membership only; `is-a` keeps judging
@@ -21,8 +28,10 @@ use std::sync::Arc;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
+use crate::sexp::Sexp;
 use crate::special::TailResult;
-use crate::value::{NativeFn, NativeMetadata, Value, ZosInstance};
+use crate::value::{Function, NativeFn, NativeMetadata, Value, ZosInstance};
+use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
 use crate::zos::object::{ClassRef, ObjectFlags};
 
 // ── Protocol objects ─────────────────────────────────────────────
@@ -98,20 +107,46 @@ fn protocol_methods(instance: &ZosInstance) -> Result<Vec<String>, EvalError> {
     }
 }
 
-fn protocol_impls(instance: &ZosInstance) -> Result<im::HashMap<Value, Value>, EvalError> {
-    match private_slot(instance, "impls") {
+fn protocol_gfs(instance: &ZosInstance) -> Result<im::HashMap<Value, Value>, EvalError> {
+    match private_slot(instance, "gfs") {
         Some(Value::Map(entries)) => Ok((*entries).clone()),
         _ => Err(EvalError::custom(
-            "malformed protocol: missing implementation table",
+            "malformed protocol: missing generic function table",
         )),
     }
 }
 
-fn set_protocol_impls(instance: &ZosInstance, impls: im::HashMap<Value, Value>) {
+fn protocol_gf_value(instance: &ZosInstance, method: &str) -> Result<Option<Value>, EvalError> {
+    let gfs = protocol_gfs(instance)?;
+    Ok(gfs.get(&Value::Symbol(method.into())).cloned())
+}
+
+fn protocol_identities(instance: &ZosInstance) -> im::HashMap<Value, Value> {
+    match private_slot(instance, "identities") {
+        Some(Value::Map(entries)) => (*entries).clone(),
+        _ => im::HashMap::new(),
+    }
+}
+
+fn set_protocol_identities(instance: &ZosInstance, identities: im::HashMap<Value, Value>) {
     instance
         .slots
         .borrow_mut()
-        .insert("impls".into(), Value::Map(std::sync::Arc::new(impls)));
+        .insert("identities".into(), Value::Map(Arc::new(identities)));
+}
+
+fn downcast_gf(value: &Value) -> Result<&GFObject, EvalError> {
+    let Value::Object(cell) = value else {
+        return Err(EvalError::custom(
+            "malformed protocol: generic function entry is not an object",
+        ));
+    };
+    cell.inner()
+        .as_any()
+        .downcast_ref::<GFObject>()
+        .ok_or_else(|| {
+            EvalError::custom("malformed protocol: generic function entry is not a GFObject")
+        })
 }
 
 // ── Identity pinning ─────────────────────────────────────────────
@@ -147,6 +182,62 @@ fn identity_matches(recorded: &Value, value_class: &ClassRef) -> bool {
     crate::zos::class::is_subclass_of(value_class, &recorded_class)
 }
 
+/// Check that the selected primary method's receiver specializer matches
+/// the class identity pinned when that class was extended on `protocol`.
+fn primary_identity_ok(
+    identities: &im::HashMap<Value, Value>,
+    primary: &Gc<Method>,
+    value_class: &ClassRef,
+) -> bool {
+    match primary.specializers.first() {
+        Some(Specializer::Exact(class_name)) => {
+            match identities.get(&Value::String(class_name.as_str().into())) {
+                Some(recorded) => identity_matches(recorded, value_class),
+                // Methods added directly onto the underlying GF (e.g. via
+                // add-method! or a layer) have no protocol identity pin and
+                // follow standard ZOS dispatch rules.
+                None => true,
+            }
+        }
+        _ => true,
+    }
+}
+
+/// Wrap a callable `Value` into a `Gc<Function>` suitable for a ZOS `Method`.
+fn callable_to_method_body(
+    callable: &Value,
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Gc<Function>, EvalError> {
+    match callable {
+        Value::Function(f) => Ok(f.clone()),
+        Value::NativeFunction(_) => {
+            let wrapper_env = Gc::new(Env::new(Some(engine.env().clone())));
+            wrapper_env.set("__proto_native".into(), callable.clone());
+            let body = Sexp::List(
+                im::Vector::from_iter([
+                    Sexp::Symbol("apply".into(), None),
+                    Sexp::Symbol("__proto_native".into(), None),
+                    Sexp::Symbol("__proto_args".into(), None),
+                ]),
+                None,
+            );
+            Ok(Gc::new(Function {
+                params: im::Vector::new(),
+                rest_param: Some("__proto_args".into()),
+                body,
+                env: wrapper_env,
+                compiled: None,
+                doc: Default::default(),
+                definition_site: std::cell::RefCell::new(None),
+            }))
+        }
+        other => Err(EvalError::type_check_error(
+            "a callable implementation",
+            crate::zos::class::value_class_name(other),
+        )),
+    }
+}
+
 // ── Class resolution ─────────────────────────────────────────────
 
 /// The class of a dispatch value with its CPL names, most specific first.
@@ -161,6 +252,9 @@ fn class_of(value: &Value, engine: &dyn crate::context::EvalEngine) -> Result<Cl
 /// typed refusal, and so is a duplicate method name: the declared method
 /// set is the capability contract (ADR-093 §2.2), `extend-protocol`
 /// refuses to install anything outside it.
+///
+/// Each declared method is backed by its own private ZOS `GFObject` stored
+/// inside the protocol's `"gfs"` slot.
 pub fn protocol_make_fn(
     args: &[Value],
     _engine: &dyn crate::context::EvalEngine,
@@ -187,6 +281,7 @@ pub fn protocol_make_fn(
         }
     };
     let mut methods: Vec<Value> = Vec::with_capacity(specs.len());
+    let mut gfs: im::HashMap<Value, Value> = im::HashMap::new();
     for spec in &specs {
         let method = protocol_method_name(spec)?;
         if methods
@@ -198,7 +293,13 @@ pub fn protocol_make_fn(
                 format!("duplicate method {method}"),
             ));
         }
-        methods.push(Value::Symbol((method).into()));
+        let gf = GenericFunction::new(format!("{name}/{method}"), vec!["this".into()]);
+        let method_sym = Value::Symbol(method.into());
+        gfs.insert(
+            method_sym.clone(),
+            Value::object(Box::new(GFObject::new(gf))),
+        );
+        methods.push(method_sym);
     }
     let mut instance = ZosInstance::new(protocol_class());
     instance
@@ -209,9 +310,13 @@ pub fn protocol_make_fn(
         "methods".into(),
         Value::Vector(Arc::new(methods.into_iter().collect())),
     );
+    instance
+        .slots
+        .borrow_mut()
+        .insert("gfs".into(), Value::Map(Arc::new(gfs)));
     instance.slots.borrow_mut().insert(
-        "impls".into(),
-        Value::Map(std::sync::Arc::new(im::HashMap::new())),
+        "identities".into(),
+        Value::Map(Arc::new(im::HashMap::new())),
     );
     instance
         .slots
@@ -242,9 +347,9 @@ fn protocol_method_name(spec: &Value) -> Result<String, EvalError> {
 
 /// `(protocol-extend! protocol 'Class 'method fn)` → protocol. Pins the
 /// class identity the name resolves to (a class object or a builtin leaf)
-/// and records the implementation; bumps the protocol epoch so caches can
-/// invalidate. Extension order: each call overwrites the method entry for
-/// that class — last extension wins, deterministically.
+/// and installs a real ZOS `Method` on the method's backing `GFObject`;
+/// bumps both the GF's `gf_dispatch_epoch` and the protocol epoch so caches
+/// invalidate. Extension order: last extension wins deterministically.
 pub fn protocol_extend_fn(
     args: &[Value],
     engine: &dyn crate::context::EvalEngine,
@@ -263,13 +368,7 @@ pub fn protocol_extend_fn(
             ));
         }
     };
-    let callable = &args[3];
-    if !matches!(callable, Value::Function(_) | Value::NativeFunction(_)) {
-        return Err(EvalError::type_check_error(
-            "a callable implementation",
-            crate::zos::class::value_class_name(callable),
-        ));
-    }
+    let body = callable_to_method_body(&args[3], engine)?;
     let declared = protocol_methods(protocol)?;
     if !declared.iter().any(|m| m == method.as_str()) {
         return Err(EvalError::type_check_error(
@@ -313,18 +412,25 @@ pub fn protocol_extend_fn(
             }
         },
     };
-    let mut impls = protocol_impls(protocol)?;
-    let mut entry = match impls.get(&Value::String(class_name.as_str().into())) {
-        Some(Value::Map(entry)) => (**entry).clone(),
-        _ => im::HashMap::new(),
-    };
-    entry.insert(Value::Symbol(method), callable.clone());
-    entry.insert(Value::String("identity".into()), identity);
-    impls.insert(
-        Value::String(class_name.into()),
-        Value::Map(std::sync::Arc::new(entry)),
-    );
-    set_protocol_impls(protocol, impls);
+    let gf_val = protocol_gf_value(protocol, &method)?.ok_or_else(|| {
+        EvalError::custom(format!(
+            "malformed protocol {}: missing generic function for {method}",
+            protocol_name(protocol)
+        ))
+    })?;
+    let gf_obj = downcast_gf(&gf_val)?;
+    let zos_method = Gc::new(Method {
+        specializers: vec![Specializer::Exact(class_name.clone())],
+        qualifier: MethodQualifier::Primary,
+        body,
+        doc: Default::default(),
+    });
+    gf_obj.gf.upsert_method(zos_method);
+
+    let mut identities = protocol_identities(protocol);
+    identities.insert(Value::String(class_name.into()), identity);
+    set_protocol_identities(protocol, identities);
+
     // Epoch bump: redefinition/extension invalidation hook (ADR-093 §2).
     let epoch = match private_slot(protocol, "epoch") {
         Some(Value::Integer(n)) => n,
@@ -337,40 +443,40 @@ pub fn protocol_extend_fn(
     Ok(args[0].clone())
 }
 
-/// The implementation of `method` for `value`'s class: walk the class
-/// precedence list, most specific first; an entry matches when its pinned
-/// identity matches the value's committed class.
-fn find_impl(
-    protocol: &ZosInstance,
-    method: &str,
-    value: &Value,
-    engine: &dyn crate::context::EvalEngine,
-) -> Result<Option<Value>, EvalError> {
-    let impls = protocol_impls(protocol)?;
-    let value_class = class_of(value, engine)?;
-    for name in &value_class.cpl {
-        if let Some(Value::Map(entry)) = impls.get(&Value::String((name.clone()).into())) {
-            let identity = entry.get(&Value::String("identity".into()));
-            let identity_ok = match identity {
-                Some(recorded) => identity_matches(recorded, &value_class),
-                // Entries without an identity record predate the pinning
-                // and match by name only.
-                None => true,
-            };
-            if identity_ok {
-                if let Some(impl_fn) = entry.get(&Value::Symbol(method.into())) {
-                    return Ok(Some(impl_fn.clone()));
-                }
-            }
-        }
+/// `(protocol-generic protocol 'method)` → the backing ZOS `GFObject`
+/// for `method` on `protocol`. Enables `explain-dispatch`, `add-method!`,
+/// `:around`/`:before`/`:after` combination, and `Layer` extensions
+/// without polluting the global function namespace.
+pub fn protocol_generic_fn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    Ok(None)
+    let protocol = as_protocol(&args[0])?;
+    let method = match &args[1] {
+        Value::Symbol(s) => *s,
+        other => {
+            return Err(EvalError::type_check_error(
+                "a method name symbol",
+                crate::zos::class::value_class_name(other),
+            ));
+        }
+    };
+    protocol_gf_value(protocol, &method)?.ok_or_else(|| {
+        EvalError::type_check_error(
+            format!("a method declared by protocol {}", protocol_name(protocol)),
+            format!("undeclared method {method}"),
+        )
+    })
 }
 
 /// `(protocol-dispatch protocol 'method args…)` → the implementation's
-/// result. The first argument's class selects the implementation; a class
-/// with no applicable implementation is a typed refusal (`type-error`),
-/// never a silent fallback.
+/// result. Dispatches through the method's backing ZOS `GFObject` (CPL
+/// precedence, monomorphic cache, `ActiveLayers`, method combination);
+/// no applicable implementation or mismatched pinned class identity is a
+/// catchable `type-error`, never a silent fallback.
 pub fn protocol_dispatch_fn(
     args: &[Value],
     engine: &dyn crate::context::EvalEngine,
@@ -389,7 +495,7 @@ pub fn protocol_dispatch_fn(
         }
     };
     let receiver = &args[2];
-    let impl_fn = find_impl(protocol, &method, receiver, engine)?.ok_or_else(|| {
+    let gf_val = protocol_gf_value(protocol, &method)?.ok_or_else(|| {
         EvalError::type_check_error(
             format!(
                 "a class implementing protocol {} (method {method})",
@@ -398,15 +504,41 @@ pub fn protocol_dispatch_fn(
             crate::zos::class::value_class_name(receiver),
         )
     })?;
+    let gf_obj = downcast_gf(&gf_val)?;
+    let value_class = class_of(receiver, engine)?;
+    let layers = engine.active_layers();
+    let plan = gf_obj
+        .gf
+        .dispatch(std::slice::from_ref(&value_class), layers.as_deref())?;
+    let identities = protocol_identities(protocol);
+    let applicable = plan
+        .primary
+        .first()
+        .is_some_and(|primary| primary_identity_ok(&identities, primary, &value_class));
+    if !applicable {
+        return Err(EvalError::type_check_error(
+            format!(
+                "a class implementing protocol {} (method {method})",
+                protocol_name(protocol)
+            ),
+            crate::zos::class::value_class_name(receiver),
+        ));
+    }
     let rest: Vec<Value> = args[2..].to_vec();
-    drive(crate::eval::apply(impl_fn, rest, engine)?, engine)
+    let Value::Object(cell) = &gf_val else {
+        unreachable!("downcast_gf checked Value::Object");
+    };
+    let tail = crate::zos::apply::try_apply(cell.inner(), rest, engine)
+        .expect("GFObject is always callable")?;
+    drive(tail, engine)
 }
 
 /// `(satisfies? value protocol)` → boolean. TRUE only when the value's
-/// class (via its precedence list) implements EVERY method the protocol
-/// declares. A non-protocol second argument is a typed refusal —
-/// `satisfies?` never doubles as a class predicate (`is-a` keeps that
-/// role), and vice versa.
+/// class (via ZOS GF dispatch over its CPL and active layers) has an
+/// applicable primary method for EVERY method the protocol declares, with
+/// matching pinned class identity. A non-protocol second argument is a
+/// typed refusal — `satisfies?` never doubles as a class predicate (`is-a`
+/// keeps that role), and vice versa.
 pub fn satisfies_q_fn(
     args: &[Value],
     engine: &dyn crate::context::EvalEngine,
@@ -416,23 +548,23 @@ pub fn satisfies_q_fn(
     }
     let (value, protocol_value) = (&args[0], &args[1]);
     let protocol = as_protocol(protocol_value)?;
-    let impls = protocol_impls(protocol)?;
+    let gfs = protocol_gfs(protocol)?;
+    let identities = protocol_identities(protocol);
     let value_class = class_of(value, engine)?;
+    let layers = engine.active_layers();
     for method in protocol_methods(protocol)? {
-        let mut found = false;
-        for name in &value_class.cpl {
-            if let Some(Value::Map(entry)) = impls.get(&Value::String((name.clone()).into())) {
-                let identity_ok = match entry.get(&Value::String("identity".into())) {
-                    Some(recorded) => identity_matches(recorded, &value_class),
-                    None => true,
-                };
-                if identity_ok && entry.get(&Value::Symbol(method.clone().into())).is_some() {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if !found {
+        let Some(gf_val) = gfs.get(&Value::Symbol(method.into())) else {
+            return Ok(Value::Boolean(false));
+        };
+        let gf_obj = downcast_gf(gf_val)?;
+        let plan = gf_obj
+            .gf
+            .dispatch(std::slice::from_ref(&value_class), layers.as_deref())?;
+        let applicable = plan
+            .primary
+            .first()
+            .is_some_and(|primary| primary_identity_ok(&identities, primary, &value_class));
+        if !applicable {
             return Ok(Value::Boolean(false));
         }
     }
@@ -462,7 +594,7 @@ const PROTOCOL_MAKE_META: NativeMetadata = NativeMetadata {
     category: "protocols",
     doc: "(protocol-make 'Name ['m1 …]) — 构造一等协议对象（defprotocol 的引擎）。
 每个条目是方法名符号或 (name …) 声明；非方法声明与重复方法名均报 type-error。
-协议是能力契约，extend-protocol 只接受声明过的方法。
+每个声明的方法由独立的私有 ZOS 泛型函数对象承载，不污染全局函数槽。
   (protocol-make 'Printable (vector 'print))",
 };
 
@@ -471,16 +603,25 @@ const PROTOCOL_EXTEND_META: NativeMetadata = NativeMetadata {
     rest: None,
     category: "protocols",
     doc: "(protocol-extend! protocol 'Class 'method fn) — 为类安装协议实现（extend-protocol 的引擎）。
-类身份在扩展时钉住：同名的新类不会继承该实现；内置叶类按名匹配。
+底层注册到对应方法的 ZOS 泛型函数并钉住类身份：同名的新类不会继承该实现；内置叶类按名匹配。
   (protocol-extend! Printable 'Integer 'print (fn (n) (str n)))",
+};
+
+const PROTOCOL_GENERIC_META: NativeMetadata = NativeMetadata {
+    params: &["protocol", "method"],
+    rest: None,
+    category: "protocols",
+    doc: "(protocol-generic protocol 'method) — 返回协议中指定方法背后的 ZOS 泛型函数对象，
+可直接交给 explain-dispatch、add-method! 或 Layer 组合使用，而无需污染全局函数命名空间。
+  (explain-dispatch (protocol-generic Printable 'print) 42)",
 };
 
 const PROTOCOL_DISPATCH_META: NativeMetadata = NativeMetadata {
     params: &["protocol", "method"],
     rest: Some("args"),
     category: "protocols",
-    doc: "(protocol-dispatch protocol 'method this args…) — 按第一个实参的类
-沿 CPL（最具体优先）选择实现并调用；无可适用实现报 type-error。
+    doc: "(protocol-dispatch protocol 'method this args…) — 通过方法背后的 ZOS 泛型函数
+按第一个实参的类沿 CPL（含活跃 Layer 与方法组合）选择实现并调用；无可适用实现报 type-error。
   (protocol-dispatch Printable 'print 42)",
 };
 
@@ -488,7 +629,7 @@ const SATISFIES_Q_META: NativeMetadata = NativeMetadata {
     params: &["value", "protocol"],
     rest: None,
     category: "protocols",
-    doc: "(satisfies? value protocol) — 判定 value 的类（沿 CPL）是否实现了
+    doc: "(satisfies? value protocol) — 判定 value 的类（沿 CPL 与活跃 Layer）是否实现了
 protocol 声明的全部方法。第二实参必须是协议对象：satisfies? 与 is-a 分离，
 互不代用，类别错误报 type-error。
   (satisfies? 42 Printable)",
@@ -506,6 +647,13 @@ pub fn register(env: &Gc<Env>) {
         Value::NativeFunction(Arc::new(
             NativeFn::new("protocol-extend!", protocol_extend_fn)
                 .with_metadata(&PROTOCOL_EXTEND_META),
+        )),
+    );
+    env.set_fn(
+        "protocol-generic".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("protocol-generic", protocol_generic_fn)
+                .with_metadata(&PROTOCOL_GENERIC_META),
         )),
     );
     env.set_fn(

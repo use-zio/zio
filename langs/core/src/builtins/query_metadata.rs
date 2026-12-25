@@ -87,7 +87,14 @@ pub(super) fn describe_value(
             let mut map = shape_with("function", &function.params, &function.rest_param);
             let info = match &function.compiled {
                 Some(closure) => compiled_source(closure, engine),
-                None => ast_source(&function.body, engine, None),
+                // The recorded definition site is the primary anchor: a
+                // macro-expanded definition (`defun` →
+                // `(def (function name) …)`) has no span of its own, so
+                // re-anchoring on the body finds nothing. The body span
+                // stays the fallback for a value built without a
+                // definition site.
+                None => definition_site_source(function.definition_site.borrow().as_ref(), engine)
+                    .or_else(|| ast_source(&function.body, engine, None)),
             };
             let carried = function.doc.borrow().clone();
             fill_docs(&mut map, info, carried.as_ref())?;
@@ -358,6 +365,33 @@ fn byte_from_line_col(source: &str, line: usize, col: usize) -> Option<usize> {
     Some(line_start + col - 1)
 }
 
+/// Locate a callable's source from its recorded DEFINITION SITE.
+///
+/// The definition site is the span of the `def` form the value was
+/// created at. It is the primary anchor because a macro-expanded
+/// definition (`defun` → `(def (function name) …)`) carries no span of
+/// its own — the expansion is built from quoted data — so the body
+/// span cannot be re-anchored onto the source form.
+///
+/// The anchor is the definition site's own START, which is the head of
+/// the `defun`/`defmacro` form in the source text. The containment test
+/// is inclusive at that boundary: the anchor sits ON the definition's
+/// first byte, not inside it.
+fn definition_site_source(
+    site: Option<&crate::span::Span>,
+    engine: &dyn EvalEngine,
+) -> Option<SourceInfo> {
+    let site = site?;
+    let file = engine.source_map().get(site.source_id)?;
+    let revision = site.source_id.0;
+    let definition = find_definition_at(&file, site.start.0, None)?;
+    Some(SourceInfo {
+        file,
+        revision,
+        definition,
+    })
+}
+
 /// Locate a callable's source from its AST body span. The span carries
 /// the exact registration the value was created under, so a saved alias
 /// keeps its original revision across redefinition of the same file.
@@ -388,6 +422,23 @@ fn first_real_span(sexp: &Sexp) -> Option<Span> {
 /// span contains `anchor`, preferring a candidate whose defined name
 /// matches `name_hint` (compiled records carry their source-level name).
 fn find_definition(file: &SourceFile, anchor: usize, name_hint: Option<&str>) -> Option<Span> {
+    find_definition_within(file, anchor, name_hint, contains)
+}
+
+/// The inclusive-boundary variant: for an anchor that sits ON a
+/// definition's own first byte rather than strictly inside it.
+fn find_definition_at(file: &SourceFile, anchor: usize, name_hint: Option<&str>) -> Option<Span> {
+    find_definition_within(file, anchor, name_hint, covers)
+}
+
+/// The shared selection: the smallest enclosing definition that covers
+/// `anchor` under `within`, preferring a name-matching candidate.
+fn find_definition_within(
+    file: &SourceFile,
+    anchor: usize,
+    name_hint: Option<&str>,
+    within: fn(Span, usize) -> bool,
+) -> Option<Span> {
     let forms = crate::reader::reader::read_program_with_source(&file.source, file.id).ok()?;
     let mut candidates: Vec<(Span, Option<String>)> = Vec::new();
     for form in &forms {
@@ -397,20 +448,25 @@ fn find_definition(file: &SourceFile, anchor: usize, name_hint: Option<&str>) ->
     if let Some(hint) = name_hint
         && let Some(best) = candidates
             .iter()
-            .filter(|(span, name)| name.as_deref() == Some(hint) && contains(*span, anchor))
+            .filter(|(span, name)| name.as_deref() == Some(hint) && within(*span, anchor))
             .min_by_key(|(span, _)| span.end.0 - span.start.0)
     {
         return Some(best.0);
     }
     candidates
         .iter()
-        .filter(|(span, _)| contains(*span, anchor))
+        .filter(|(span, _)| within(*span, anchor))
         .min_by_key(|(span, _)| span.end.0 - span.start.0)
         .map(|(span, _)| *span)
 }
 
 fn contains(span: Span, offset: usize) -> bool {
     span.start.0 < offset && offset < span.end.0
+}
+
+/// Containment with the start boundary included.
+fn covers(span: Span, offset: usize) -> bool {
+    span.start.0 <= offset && offset < span.end.0
 }
 
 fn collect_definitions(sexp: &Sexp, out: &mut Vec<(Span, Option<String>)>) {

@@ -34,6 +34,17 @@ pub struct Function {
     /// payload itself is a heap record (`Arc<String>`), never inline in
     /// `sizeof(Value)`.
     pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
+    /// The source span of the DEFINITION SITE this value was created
+    /// at (ADR-047/ADR-080). The query face needs it to locate the
+    /// definition in the source text: a macro-expanded definition
+    /// (`defun` → `(def (function name) …)`) has no span of its own —
+    /// the expansion is built from quoted data — so the definition site
+    /// is the only anchor back to the source.
+    ///
+    /// `None` for a value with no source-backed definition site (a
+    /// native, a value built at runtime). Interior mutability so the
+    /// definition site can be filled in after the value is built.
+    pub definition_site: std::cell::RefCell<Option<crate::span::Span>>,
 }
 
 /// Static metadata bound to a native function at its registration site
@@ -1039,6 +1050,16 @@ impl Value {
 
     /// True for a proper list, including `nil` (CL `list?`: `nil` is the
     /// empty list). Dotted pairs and atoms are false.
+    /// Whether this value can be invoked as a function (or bound to a
+    /// function slot via `(def #'name expr)`).
+    pub fn is_callable(&self) -> bool {
+        match self {
+            Value::Function(_) | Value::NativeFunction(_) | Value::Continuation(_) => true,
+            Value::Object(o) => crate::zos::apply::is_callable(o.inner()),
+            _ => false,
+        }
+    }
+
     pub fn is_proper_list(&self) -> bool {
         matches!(self, Value::Nil) || matches!(self, Value::List(p) if p.tail.is_none())
     }

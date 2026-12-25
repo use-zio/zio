@@ -66,6 +66,7 @@ pub fn apply_macro_at(
             env: m.env.clone(),
             compiled: Some(closure.clone()),
             doc: Default::default(),
+            definition_site: std::cell::RefCell::new(None),
         };
         return crate::bytecode::invoke_function(&function, arg_values, engine)
             .and_then(|value| value_to_sexp_macro(&value));
@@ -1158,6 +1159,7 @@ mod tests {
             env: Gc::new(Env::new(None)),
             compiled: None,
             doc: Default::default(),
+            definition_site: Default::default(),
         }));
         assert!(value_to_sexp(&f).is_err());
     }

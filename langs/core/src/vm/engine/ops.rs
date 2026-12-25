@@ -216,8 +216,11 @@ pub(super) fn exec_stack_ops<'a>(
                 .last()
                 .cloned()
                 .ok_or_else(|| EvalError::custom("define-fn on empty stack"))?;
+            if !value.is_callable() {
+                return Err(EvalError::type_error("callable", value.value_type()));
+            }
             // R-MOD-13 遮蔽登记: the unified user-definition gate — a
-            // module top-level defun over an unshadowed import is
+            // module top-level defun / (def #'f ...) over an unshadowed import is
             // refused before the function slot installs.
             state.env.check_definition_shadow(name)?;
             state.env.set_fn((**name).clone(), value);

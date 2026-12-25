@@ -11,6 +11,57 @@ use crate::value::{Function, Macro, Value};
 
 // ── def ────────────────────────────────────────────────────────────
 
+thread_local! {
+    /// The source span of the `def` form currently being evaluated.
+    ///
+    /// A macro-expanded definition (`defun` → `(def (function name) …)`)
+    /// has no span of its own — the expansion is built from quoted data
+    /// — so the definition site is the only anchor back to the source
+    /// text (ADR-047/ADR-080). The evaluator sets it around the
+    /// dispatch; the `def` handler reads it and records it on the value.
+    static DEF_SITE: std::cell::Cell<Option<crate::span::Span>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Record the `def` form's span for the duration of the dispatch.
+pub struct DefSiteGuard {
+    previous: Option<crate::span::Span>,
+}
+
+impl Drop for DefSiteGuard {
+    fn drop(&mut self) {
+        DEF_SITE.with(|cell| cell.set(self.previous.take()));
+    }
+}
+
+/// Enter the `def` form's definition site.
+pub fn push_def_site(span: Option<crate::span::Span>) -> DefSiteGuard {
+    let previous = DEF_SITE.with(|cell| cell.replace(span));
+    DefSiteGuard { previous }
+}
+
+/// The `def` form's definition site, if one is being evaluated.
+fn def_site() -> Option<crate::span::Span> {
+    DEF_SITE.with(|cell| cell.get())
+}
+
+/// Record the definition site on a callable value, so the query face
+/// can locate the definition in the source text.
+///
+/// The INNERMOST definition wins: a value created by a nested `def`
+/// already carries that definition's own site, and the enclosing `def`
+/// must not overwrite it.
+fn note_definition_site(value: &Value) {
+    let Some(span) = def_site() else {
+        return;
+    };
+    if let Value::Function(function) = value
+        && function.definition_site.borrow().is_none()
+    {
+        *function.definition_site.borrow_mut() = Some(span);
+    }
+}
+
 pub fn do_def(
     args: &[Sexp],
     doc: &FormDoc,
@@ -20,11 +71,44 @@ pub fn do_def(
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
+    if let Sexp::List(items, _) = &args[0] {
+        if items.len() == 2 && matches!(&items[0], Sexp::Symbol(op, _) if op == "function") {
+            let name = match &items[1] {
+                Sexp::Symbol(s, _) => s.clone(),
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "def #'... requires a symbol, got {}",
+                        other.kind()
+                    )));
+                }
+            };
+            // ADR-087 定义处卫生: a lane key is never a bindable name —
+            // refused before any install, same contract as the VM's DefineFn guard.
+            crate::hygiene::check_defsite_binder(&name, None)?;
+            // R-MOD-13 遮蔽登记: the unified user-definition gate.
+            env.check_definition_shadow(&name)?;
+            let val = engine.eval_expr(&args[1], env, false)?.into_value();
+            // ADR-066: the def value position consumes a single value — seal.
+            crate::mvalues::clear();
+            if !val.is_callable() {
+                return Err(EvalError::type_error("callable", val.value_type()));
+            }
+            // ADR-080: when a doc is attached at the definition site, lift
+            // it onto the callable value; omit when None so aliases keep the
+            // target function's existing doc.
+            if doc.is_some() {
+                crate::doc::set_value_documentation(&val, doc.clone());
+            }
+            note_definition_site(&val);
+            env.set_fn(name, val.clone());
+            return Ok(TailResult::Value(val));
+        }
+    }
     let (name, definition_site) = match &args[0] {
         Sexp::Symbol(s, span) => (s.clone(), *span),
         other => {
             return Err(EvalError::invalid_form(format!(
-                "def requires a symbol, got {}",
+                "def requires a symbol or #'symbol, got {}",
                 other.kind()
             )));
         }
@@ -61,6 +145,7 @@ pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
         env: env.clone(),
         compiled: None,
         doc: Default::default(),
+        definition_site: std::cell::RefCell::new(None),
     }))))
 }
 
@@ -191,58 +276,6 @@ pub fn do_defsyntax(
 }
 
 // ── defun (ADR-044 Lisp-2) ────────────────────────────────────────
-
-/// `(defun name (params) body…)` — binds the function namespace. The
-/// parameter position is a parenthesized table (ADR-096 决定 3); when its
-/// first item is itself a paren table the form is the multi-branch shape
-/// and every sibling form after the name is one branch (ADR-097 A1).
-/// Read a named function with `#'name` / `(function name)`.
-pub fn do_defun(
-    args: &[Sexp],
-    doc: &FormDoc,
-    env: &Gc<Env>,
-    _engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    let name = match &args.first() {
-        Some(Sexp::Symbol(s, _)) => s.clone(),
-        Some(other) => {
-            return Err(EvalError::invalid_form(format!(
-                "defun requires a symbol, got {}",
-                other.kind()
-            )));
-        }
-        None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
-    };
-    // ADR-087 定义处卫生: a lane key is never a bindable name — refused
-    // before any install, same contract as the VM's DefineFn guard.
-    crate::hygiene::check_defsite_binder(&name, None)?;
-    // R-MOD-13 遮蔽登记: the unified user-definition gate.
-    env.check_definition_shadow(&name)?;
-    if args.len() >= 2 && is_branch_form(&args[1]) {
-        let fn_val = dispatcher_function(&args[1..], env)?;
-        // ADR-080: the attached doc lifts onto the function value.
-        crate::doc::set_value_documentation(&fn_val, doc.clone());
-        env.set_fn(name, fn_val.clone());
-        return Ok(TailResult::Value(fn_val));
-    }
-    if args.len() < 3 {
-        return Err(EvalError::wrong_arg_count_min(3, args.len()));
-    }
-    let parsed = parse_param_table(&args[1], false)?;
-    let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
-    let fn_val = Value::Function(Gc::new(Function {
-        params: parsed.params,
-        rest_param: parsed.rest_param,
-        body,
-        env: env.clone(),
-        compiled: None,
-        doc: Default::default(),
-    }));
-    // ADR-080: the attached doc lifts onto the function value.
-    crate::doc::set_value_documentation(&fn_val, doc.clone());
-    env.set_fn(name, fn_val.clone());
-    Ok(TailResult::Value(fn_val))
-}
 
 // ── function (ADR-044) ────────────────────────────────────────────
 
@@ -421,6 +454,7 @@ fn do_flet_labels(
                 env: closure_env.clone(),
                 compiled: None,
                 doc: Default::default(),
+                definition_site: std::cell::RefCell::new(None),
             }))
         };
         scope.set_fn(name, fn_val);

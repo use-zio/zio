@@ -10,10 +10,97 @@ use crate::value::Function;
 use crate::value::Value;
 use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
 use crate::zos::object::SlotDefinition;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// Scoped documentation + span metadata captured from a macro call site
+/// (`defclass`, `update-class`, `defgeneric`, `defmethod`) on the AST face
+/// before macro expansion erases source spans into quoted data values.
+#[derive(Clone, Default)]
+pub struct PendingZosDocs {
+    pub form_doc: FormDoc,
+    pub slot_docs: HashMap<String, crate::doc::Doc>,
+    pub fallback_span: Option<crate::span::Span>,
+}
+
+thread_local! {
+    static PENDING_ZOS_DOCS: RefCell<Option<PendingZosDocs>> = const { RefCell::new(None) };
+}
+
+pub struct PendingZosDocGuard {
+    previous: Option<PendingZosDocs>,
+}
+
+impl Drop for PendingZosDocGuard {
+    fn drop(&mut self) {
+        PENDING_ZOS_DOCS.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+pub fn take_pending_zos_docs() -> Option<PendingZosDocs> {
+    PENDING_ZOS_DOCS.with(|cell| cell.borrow_mut().take())
+}
+
+pub fn push_pending_zos_docs(
+    first: &Sexp,
+    args: &[Sexp],
+    call_span: Option<crate::span::Span>,
+    engine: &dyn EvalEngine,
+) -> Option<PendingZosDocGuard> {
+    let Sexp::Symbol(head, _) = first else {
+        return None;
+    };
+    if !matches!(
+        head.as_str(),
+        "defclass" | "update-class" | "defgeneric" | "defmethod"
+    ) {
+        return None;
+    }
+    let form_doc = if head == "update-class" {
+        None
+    } else {
+        crate::reader::doc::attached(engine, call_span)
+    };
+    let mut slot_docs = HashMap::new();
+    if matches!(head.as_str(), "defclass" | "update-class") {
+        if let Some(slots_sexp) = args.get(2) {
+            let slot_items: Vec<&Sexp> = match slots_sexp {
+                Sexp::List(l, _) | Sexp::Vector(l, _) => l.iter().collect(),
+                _ => Vec::new(),
+            };
+            for slot_sexp in slot_items {
+                let slot_name = match slot_sexp {
+                    Sexp::Symbol(name, _) => Some(name.clone()),
+                    Sexp::List(l, _) => match l.front() {
+                        Some(Sexp::Symbol(name, _)) => Some(name.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(name), Some(doc)) = (
+                    slot_name,
+                    crate::reader::doc::attached(engine, slot_sexp.span()),
+                ) {
+                    slot_docs.insert(name, doc);
+                }
+            }
+        }
+    }
+    let pending = PendingZosDocs {
+        form_doc,
+        slot_docs,
+        fallback_span: call_span.or_else(|| args.first().and_then(Sexp::span)),
+    };
+    let previous = PENDING_ZOS_DOCS.with(|cell| cell.borrow_mut().replace(pending));
+    Some(PendingZosDocGuard { previous })
+}
 
 /// (defclass name superclass slots)
 /// superclass: a symbol or nil (for root classes)
 /// slots: ((slot-name :initarg :key :accessor fn-name) ...)
+#[allow(dead_code)]
 pub fn do_defclass(
     args: &[Sexp],
     doc: &FormDoc,
@@ -96,6 +183,7 @@ pub fn do_defclass_at(
 /// The transactional redefinition (ADR-068 决定 1). The diff against the
 /// committed revision decides whether the transaction may commit; every
 /// incompatible change needs a migration function.
+#[allow(dead_code)]
 pub fn do_update_class(
     args: &[Sexp],
     doc: &FormDoc,
@@ -160,6 +248,151 @@ pub fn do_update_class_with_migrations_at(
     Ok(TailResult::Value(Value::object(Box::new(
         crate::value::ZosInstance::new(class),
     ))))
+}
+
+thread_local! {
+    static PENDING_SLOT_DOCS: RefCell<HashMap<String, crate::doc::Doc>> = RefCell::new(HashMap::new());
+}
+
+pub fn do_defclass_with_docs(
+    args: &[Sexp],
+    pending: Option<PendingZosDocs>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    let (doc, fallback_span, slot_docs) = match pending {
+        Some(p) => (p.form_doc, p.fallback_span, p.slot_docs),
+        None => (None, args.first().and_then(Sexp::span), HashMap::new()),
+    };
+    let prev = PENDING_SLOT_DOCS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), slot_docs));
+    let res = do_defclass_at(args, &doc, fallback_span, env, engine, None);
+    PENDING_SLOT_DOCS.with(|cell| *cell.borrow_mut() = prev);
+    Ok(res?.into_value())
+}
+
+pub fn do_update_class_with_docs(
+    args: &[Sexp],
+    migrations: Vec<(String, Value)>,
+    pending: Option<PendingZosDocs>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    let (doc, fallback_span, slot_docs) = match pending {
+        Some(p) => (p.form_doc, p.fallback_span, p.slot_docs),
+        None => (None, args.first().and_then(Sexp::span), HashMap::new()),
+    };
+    let prev = PENDING_SLOT_DOCS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), slot_docs));
+    let res = do_update_class_with_migrations_at(
+        args,
+        migrations,
+        &doc,
+        fallback_span,
+        env,
+        engine,
+        None,
+    );
+    PENDING_SLOT_DOCS.with(|cell| *cell.borrow_mut() = prev);
+    Ok(res?.into_value())
+}
+
+/// `(make-class name supers slots &opt options)` — the AST face's
+/// dispatch for the R-NOTA-16 public constructor.
+///
+/// The arguments arrive UNEVALUATED (the special-form contract) and are
+/// evaluated here, in the caller's lexical environment: the class
+/// definition's environment IS the definition site, so a slot `:type`
+/// predicate may capture a `let`/`flet` local and ADR-093 L1 resolves
+/// that capture at the definition site. A native builtin could not do
+/// this — it only ever sees the engine root env.
+///
+/// The doc and the per-slot docs come from the pending table the macro
+/// layer captured at the call site.
+pub fn do_make_class(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    if args.len() < 3 || args.len() > 4 {
+        return Err(EvalError::wrong_arg_count_range(3, 4, args.len()));
+    }
+    // The class name is a symbol, not an evaluated value: the public
+    // primitive's contract keeps it as data.
+    let mut sexps = Vec::with_capacity(4);
+    sexps.push(eval_data_arg(&args[0], env, engine)?);
+    sexps.push(eval_data_arg(&args[1], env, engine)?);
+    sexps.push(eval_data_arg(&args[2], env, engine)?);
+    if let Some(opts) = args.get(3) {
+        match eval_data_arg(opts, env, engine)? {
+            Sexp::Nil => {}
+            Sexp::List(items, _) | Sexp::Vector(items, _) => {
+                for item in items.iter() {
+                    sexps.push(item.clone());
+                }
+            }
+            other => {
+                return Err(EvalError::type_error(
+                    "list or vector",
+                    format!("class options: {}", other.kind()),
+                ));
+            }
+        }
+    }
+    let pending = take_pending_zos_docs();
+    let (doc, fallback_span, slot_docs) = match pending {
+        Some(p) => (p.form_doc, p.fallback_span, p.slot_docs),
+        None => (None, None, HashMap::new()),
+    };
+    let prev = PENDING_SLOT_DOCS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), slot_docs));
+    let res = do_defclass_at(&sexps, &doc, fallback_span, env, engine, None);
+    PENDING_SLOT_DOCS.with(|cell| *cell.borrow_mut() = prev);
+    res
+}
+
+/// `(update-class! name supers slots migrations)` — the AST face's
+/// dispatch for the R-NOTA-17 public transactional redefinition.
+pub fn do_update_class_bang(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::wrong_arg_count(4, args.len()));
+    }
+    let sexps = vec![
+        eval_data_arg(&args[0], env, engine)?,
+        eval_data_arg(&args[1], env, engine)?,
+        eval_data_arg(&args[2], env, engine)?,
+    ];
+    let migrations = eval_migration_map(&args[3], env, engine)?;
+    let pending = take_pending_zos_docs();
+    let (doc, fallback_span, slot_docs) = match pending {
+        Some(p) => (p.form_doc, p.fallback_span, p.slot_docs),
+        None => (None, None, HashMap::new()),
+    };
+    let prev = PENDING_SLOT_DOCS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), slot_docs));
+    let res = do_update_class_with_migrations_at(
+        &sexps,
+        migrations,
+        &doc,
+        fallback_span,
+        env,
+        engine,
+        None,
+    );
+    PENDING_SLOT_DOCS.with(|cell| *cell.borrow_mut() = prev);
+    res
+}
+
+/// Evaluate one class-form operand and lower it back to a data form.
+///
+/// The operands are quoted by the `defclass` / `update-class` macros, so
+/// the evaluation yields the DATA the class contract is written in
+/// (class names, superclass names, slot shapes) — and the value is
+/// lowered back to a form so the class definition reads it exactly as
+/// the retired `%defclass` read its own arguments.
+fn eval_data_arg(arg: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Sexp, EvalError> {
+    let value = engine.eval_expr(arg, env, false)?.into_value();
+    crate::macros::value_to_sexp(&value)
 }
 
 /// Split the `(supers slots)` tail of a class form into the superclass
@@ -531,7 +764,8 @@ fn parse_slot_definitions(
         let definition_site = slot_sexp.span().or(fallback_span);
         // ADR-080: the `;;` block written immediately above a slot form
         // is that slot's documentation.
-        let slot_doc = crate::reader::doc::attached(engine, slot_sexp.span());
+        let slot_doc = crate::reader::doc::attached(engine, slot_sexp.span())
+            .or_else(|| PENDING_SLOT_DOCS.with(|cell| cell.borrow().get(&slot_name).cloned()));
         slots.push(SlotDefinition {
             name: slot_name,
             initargs,
@@ -559,6 +793,7 @@ fn parse_slot_definitions(
 /// Evaluate the migration map of an `update-class` form: slot name →
 /// migration function. The function takes the instance's old slot map
 /// (keyword keys) and returns the slot's new value.
+#[allow(dead_code)]
 fn eval_migration_map(
     form: &Sexp,
     env: &Gc<Env>,
@@ -688,6 +923,7 @@ pub(crate) fn method_parameter(spec: &Sexp) -> Result<(&str, Specializer), EvalE
 /// (AFTER the specializer list — the official source shape) hangs the
 /// method into the LAYER's own table — the generic function's
 /// base method table is never modified (基础 GF 隔离).
+#[allow(dead_code)]
 pub fn do_defmethod(
     args: &[Sexp],
     doc: &FormDoc,
@@ -774,6 +1010,7 @@ pub fn do_defmethod(
         env: env.clone(),
         compiled: None,
         doc: Default::default(),
+        definition_site: std::cell::RefCell::new(None),
     });
 
     let method = Gc::new(Method {

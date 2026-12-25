@@ -362,3 +362,32 @@ fn registered_protocol_extensions_survive_a_real_image_roundtrip() {
     assert_eq!(parts[4], Value::Boolean(false));
     assert_eq!(parts[5], Value::String("type-error".into()));
 }
+
+// ── 8. Issue #103: protocol methods are backed by real ZOS GFObjects ────
+
+#[test]
+fn protocol_generic_interoperates_with_zos_explain_dispatch_and_add_method_around() {
+    // Each declared protocol method is backed by a real ZOS GFObject accessible
+    // via `protocol-generic` (without polluting the global function namespace).
+    // Installing an `:around` method via `add-method!` on `(protocol-generic Speak 'say)`
+    // composes with `protocol-dispatch` through the unified ZOS dispatch engine,
+    // and `explain-dispatch` inspects the backing GF directly.
+    let v = value(&format!(
+        "{SPEAK_DEF}\
+        \n(def say-gf (protocol-generic Speak 'say))\
+        \n(add-method! say-gf :around '(dog) (fn (this) (str \"[\" (call-next-method this) \"]\")))\
+        \n(vector (protocol-dispatch Speak 'say (make-instance dog))\
+        \n        (protocol-dispatch Speak 'say (make-instance cat))\
+        \n        (generic-function-name say-gf)\
+        \n        (map? (explain-dispatch say-gf (make-instance dog))))"
+    ));
+    assert_eq!(
+        v,
+        vector_of([
+            Value::String("[woof]".into()),
+            Value::String("meow".into()),
+            Value::Symbol("Speak/say".into()),
+            Value::Boolean(true),
+        ])
+    );
+}

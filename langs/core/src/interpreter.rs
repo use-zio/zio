@@ -920,6 +920,7 @@ fn mechanism(
                     env,
                     compiled: None,
                     doc: Default::default(),
+                    definition_site: std::cell::RefCell::new(None),
                 })))
             } else {
                 Ok(Value::Macro(Gc::new(Macro {
@@ -1554,6 +1555,7 @@ fn callable_info(
                 env: mac.env.clone(),
                 compiled: Some(compiled.clone()),
                 doc: Default::default(),
+                definition_site: std::cell::RefCell::new(None),
             }));
             let body = if matches!(mac.body, Sexp::Nil) {
                 Vector::new()
@@ -1645,6 +1647,7 @@ fn callable_info(
         env: env.clone(),
         compiled: None,
         doc: Default::default(),
+        definition_site: std::cell::RefCell::new(None),
     }));
     Ok(map([
         ("kind", keyword(kind)),
@@ -2187,6 +2190,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                     env: env.clone(),
                     compiled: None,
                     doc: Default::default(),
+                    definition_site: std::cell::RefCell::new(None),
                 }),
             });
             // ADR-081 决定 7: the same typed target failures as the AST

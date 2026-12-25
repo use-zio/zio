@@ -7,7 +7,7 @@ use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::value::Value;
 
-mod bindings;
+pub mod bindings;
 pub(crate) mod condition;
 mod control;
 mod data;
@@ -49,9 +49,6 @@ impl TailResult {
 /// the user-facing special-form registry minimal.
 pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
     Some(match name {
-        "%mv-call" => {
-            |args, _doc, env, _tail, engine| mvalues::do_multiple_value_call(args, env, engine)
-        }
         "%try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
         "%with-handlers" => {
             |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
@@ -62,18 +59,20 @@ pub fn internal_primitive_handler(name: &str) -> Option<SpecialHandler> {
         "%unwind-protect" => {
             |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
         }
-        "%defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
         "%defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
         "%defconstant" => {
             |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
         }
-        "%defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
-        "%defgeneric" => {
-            |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
-        }
-        "%defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
-        "%update-class" => {
-            |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
+        // R-NOTA-16/17 public ZOS constructors. They are dispatched as
+        // internal primitives on the AST face (not as plain natives) so
+        // the CALLER's lexical environment reaches the class definition:
+        // a slot `:type` predicate may capture a `let`/`flet` local, and
+        // the definition site is where that capture is resolved (ADR-093
+        // L1). A native builtin only ever sees the engine root env, so
+        // the AST face would lose those captures.
+        "make-class" => |args, _doc, env, _, engine| zos_forms::do_make_class(args, env, engine),
+        "update-class!" => {
+            |args, _doc, env, _, engine| zos_forms::do_update_class_bang(args, env, engine)
         }
         "%define-layer" => {
             |args, doc, env, _, engine| layer_forms::do_deflayer(args, doc, env, engine)
@@ -408,14 +407,25 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                 };
                 match head {
                     "def" => {
-                        if let Some(Sexp::Symbol(name, span)) = items.get(1) {
-                            env.reserve_definition(name.clone(), *span);
+                        match items.get(1) {
+                            Some(Sexp::Symbol(name, span)) => {
+                                env.reserve_definition(name.clone(), *span);
+                            }
+                            Some(Sexp::List(fn_items, _))
+                                if fn_items.len() == 2
+                                    && matches!(&fn_items[0], Sexp::Symbol(op, _) if op == "function") =>
+                            {
+                                if let Sexp::Symbol(name, span) = &fn_items[1] {
+                                    let _ = env.reserve_fn_definition(name.clone(), *span);
+                                }
+                            }
+                            _ => {}
                         }
                         if items.len() > 2 {
                             reserve(&items[2], env);
                         }
                     }
-                    "defun" | "%defun" => {
+                    "defun" => {
                         if let Some(Sexp::Symbol(name, span)) = items.get(1) {
                             // Frame envs only (see above) — no module
                             // scope, so the R-MOD-13 gate cannot fire.
@@ -428,7 +438,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                         }
                     }
                     "fn" | "let" | "let*" | "loop" | "module" | "defmacro" | "defsyntax"
-                    | "defmethod" | "%defmethod" | "quote" | "catch" => {}
+                    | "defmethod" | "quote" | "catch" => {}
                     "restart-case" => {
                         if items.len() > 1 {
                             reserve(&items[1], env);

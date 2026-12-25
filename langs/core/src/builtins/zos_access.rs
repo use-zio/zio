@@ -745,4 +745,270 @@ pub fn register(env: &Gc<Env>) {
                 .with_metadata(&GF_METHODS_META),
         )),
     );
+    env.set_fn(
+        "make-generic".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("make-generic", make_generic_fn).with_metadata(&MAKE_GENERIC_META),
+        )),
+    );
+    env.set_fn(
+        "add-method!".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("add-method!", add_method_fn).with_metadata(&ADD_METHOD_META),
+        )),
+    );
+    env.set_fn(
+        "make-class".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("make-class", make_class_fn).with_metadata(&MAKE_CLASS_META),
+        )),
+    );
+    env.set_fn(
+        "update-class!".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("update-class!", update_class_fn).with_metadata(&UPDATE_CLASS_META),
+        )),
+    );
 }
+
+/// `(make-generic name lambda-list)` — R-NOTA-16 public constructor for a
+/// ZOS generic function object (`GFObject`).
+pub fn make_generic_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let name = match &args[0] {
+        Value::Symbol(s) => s.to_string(),
+        other => {
+            return Err(EvalError::type_error(
+                "symbol",
+                format!("gf name: {}", other.value_type()),
+            ));
+        }
+    };
+    let params_sexp = crate::macros::value_to_sexp(&args[1])?;
+    let items = crate::special::parameter_table(&params_sexp)?;
+    crate::special::patterns::parse_param_items(&items, false)?;
+    let lambda_list = items
+        .iter()
+        .map(|item| match item {
+            crate::sexp::Sexp::Symbol(s, _) => s.clone(),
+            _ => "<param>".into(),
+        })
+        .collect();
+    let gf = crate::zos::gf::GenericFunction::new(name, lambda_list);
+    if let Some(pending) = crate::special::zos_forms::take_pending_zos_docs() {
+        *gf.doc.borrow_mut() = pending.form_doc;
+    }
+    Ok(Value::object(Box::new(crate::zos::gf::GFObject::new(gf))))
+}
+
+/// `(add-method! gf-or-name qualifier specializers body-fn &opt layer)` —
+/// R-NOTA-17 public mutator attaching a ZOS method to a generic function
+/// (accepts either a `GFObject` such as `#'area` / `(protocol-generic ...)`
+/// or a symbol resolved in the function slot).
+pub fn add_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 4 || args.len() > 5 {
+        return Err(EvalError::wrong_arg_count_range(4, 5, args.len()));
+    }
+    let body = match &args[3] {
+        Value::Function(f) => f.clone(),
+        Value::NativeFunction(_) => {
+            let wrapper_env = Gc::new(Env::new(Some(engine.env().clone())));
+            wrapper_env.set("__zos_method_native".into(), args[3].clone());
+            let body_sexp = crate::sexp::Sexp::List(
+                im::Vector::from_iter([
+                    crate::sexp::Sexp::Symbol("apply".into(), None),
+                    crate::sexp::Sexp::Symbol("__zos_method_native".into(), None),
+                    crate::sexp::Sexp::Symbol("__zos_method_args".into(), None),
+                ]),
+                None,
+            );
+            Gc::new(crate::value::Function {
+                params: im::Vector::new(),
+                rest_param: Some("__zos_method_args".into()),
+                body: body_sexp,
+                env: wrapper_env,
+                compiled: None,
+                doc: Default::default(),
+                definition_site: std::cell::RefCell::new(None),
+            })
+        }
+        other => {
+            return Err(EvalError::type_error(
+                "function",
+                format!("method body: {}", other.value_type()),
+            ));
+        }
+    };
+    let gf = match &args[0] {
+        Value::Symbol(name) => crate::zos::gf::resolve_method_target(&body.env, name)?,
+        Value::Object(cell) => {
+            if let Some(gf_obj) = cell
+                .inner()
+                .as_any()
+                .downcast_ref::<crate::zos::gf::GFObject>()
+            {
+                gf_obj.gf.clone()
+            } else {
+                return Err(EvalError::not_a_generic_function(
+                    "<value>",
+                    args[0].value_type(),
+                ));
+            }
+        }
+        other => {
+            return Err(EvalError::not_a_generic_function(
+                "<value>",
+                other.value_type(),
+            ));
+        }
+    };
+    let qualifier = match &args[1] {
+        Value::Keyword(k) => match k.as_str() {
+            "primary" | ":primary" => crate::zos::gf::MethodQualifier::Primary,
+            "before" | ":before" => crate::zos::gf::MethodQualifier::Before,
+            "after" | ":after" => crate::zos::gf::MethodQualifier::After,
+            "around" | ":around" => crate::zos::gf::MethodQualifier::Around,
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "invalid method qualifier: :{other} (expected :primary, :before, :after, or :around)"
+                )));
+            }
+        },
+        other => {
+            return Err(EvalError::type_error(
+                "keyword",
+                format!("method qualifier: {}", other.value_type()),
+            ));
+        }
+    };
+    let spec_items: Vec<Value> = match &args[2] {
+        Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Vector(v) => v.iter().cloned().collect(),
+        Value::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::type_error(
+                "list or vector",
+                format!("specializers: {}", other.value_type()),
+            ));
+        }
+    };
+    let mut specializers = Vec::with_capacity(spec_items.len());
+    for spec in spec_items {
+        match spec {
+            Value::Symbol(s) if s.as_str() == "t" || s.as_str() == "T" => {
+                specializers.push(crate::zos::gf::Specializer::T);
+            }
+            Value::Boolean(true) => {
+                specializers.push(crate::zos::gf::Specializer::T);
+            }
+            Value::Symbol(s) => {
+                specializers.push(crate::zos::gf::Specializer::Exact(s.to_string()));
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "invalid specializer: {other}"
+                )));
+            }
+        }
+    }
+    let layer = match args.get(4) {
+        None | Some(Value::Nil) => None,
+        Some(layer_val) => Some(crate::zos::layer::LayerObject::layer_id(layer_val)?),
+    };
+    let doc = crate::special::zos_forms::take_pending_zos_docs().and_then(|p| p.form_doc);
+    let method = Gc::new(crate::zos::gf::Method {
+        specializers,
+        qualifier,
+        body,
+        doc: std::cell::RefCell::new(doc),
+    });
+    crate::zos::gf::register_method(gf, layer, method)?;
+    Ok(Value::Nil)
+}
+
+/// `(make-class name supers slots &opt options)` — R-NOTA-16 public
+/// constructor/definer for a ZOS class.
+pub fn make_class_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 3 || args.len() > 4 {
+        return Err(EvalError::wrong_arg_count_range(3, 4, args.len()));
+    }
+    let mut sexps = Vec::with_capacity(4);
+    sexps.push(crate::macros::value_to_sexp(&args[0])?);
+    sexps.push(crate::macros::value_to_sexp(&args[1])?);
+    sexps.push(crate::macros::value_to_sexp(&args[2])?);
+    if let Some(opts) = args.get(3) {
+        match opts {
+            Value::Nil => {}
+            Value::List(lp) => {
+                for item in lp.items.iter() {
+                    sexps.push(crate::macros::value_to_sexp(item)?);
+                }
+            }
+            Value::Vector(v) => {
+                for item in v.iter() {
+                    sexps.push(crate::macros::value_to_sexp(item)?);
+                }
+            }
+            other => {
+                return Err(EvalError::type_error(
+                    "list or vector",
+                    format!("class options: {}", other.value_type()),
+                ));
+            }
+        }
+    }
+    let pending = crate::special::zos_forms::take_pending_zos_docs();
+    crate::special::zos_forms::do_defclass_with_docs(&sexps, pending, engine.env(), engine)
+}
+
+/// `(update-class! name supers slots migrations)` — R-NOTA-17 public
+/// transactional class redefinition mutator (ADR-068).
+pub fn update_class_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::wrong_arg_count(4, args.len()));
+    }
+    let sexps = vec![
+        crate::macros::value_to_sexp(&args[0])?,
+        crate::macros::value_to_sexp(&args[1])?,
+        crate::macros::value_to_sexp(&args[2])?,
+    ];
+    let migrations = crate::special::zos_forms::migration_map_from_value(&args[3])?;
+    let pending = crate::special::zos_forms::take_pending_zos_docs();
+    crate::special::zos_forms::do_update_class_with_docs(
+        &sexps,
+        migrations,
+        pending,
+        engine.env(),
+        engine,
+    )
+}
+
+static MAKE_GENERIC_META: NativeMetadata = NativeMetadata {
+    params: &["name", "lambda-list"],
+    rest: None,
+    category: "zos",
+    doc: "(make-generic name lambda-list) — construct a first-class ZOS generic function object.",
+};
+
+static ADD_METHOD_META: NativeMetadata = NativeMetadata {
+    params: &["gf", "qualifier", "specializers", "body-fn"],
+    rest: Some("layer"),
+    category: "zos",
+    doc: "(add-method! gf qualifier specializers body-fn &opt layer) — register a method on a ZOS generic function (including protocol generic functions from protocol-generic).",
+};
+
+static MAKE_CLASS_META: NativeMetadata = NativeMetadata {
+    params: &["name", "supers", "slots"],
+    rest: Some("options"),
+    category: "zos",
+    doc: "(make-class name supers slots &opt options) — define or revise a ZOS class and return its class object.",
+};
+
+static UPDATE_CLASS_META: NativeMetadata = NativeMetadata {
+    params: &["name", "supers", "slots", "migrations"],
+    rest: None,
+    category: "zos",
+    doc: "(update-class! name supers slots migrations) — atomically evolve a ZOS class with a migration map.",
+};

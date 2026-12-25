@@ -89,66 +89,71 @@
 ;; (which normalize to (a unquote (list 1 2)) as a datum) expand cleanly
 ;; into (cons 'a (list 1 2)), and literal namespace keywords stay inside
 ;; (quote ::k) so quote resolves them in the caller's defining scope.
-(%defun core--qq-tagged? (form sym)
-  (and (list? form)
-       (not (nil? form))
-       (= (count form) 2)
-       (= (first form) sym)))
+(def #'core--qq-tagged?
+  (fn (form sym)
+    (and (list? form)
+         (not (nil? form))
+         (= (count form) 2)
+         (= (first form) sym))))
 
-(%defun core--qq-splice (x)
-  (if (list? x)
-    x
-    (if (vector? x)
-      (apply (function list) x)
-      (error (str "unquote-splicing requires a sequential value, got " (type x))))))
+(def #'core--qq-splice
+  (fn (x)
+    (if (list? x)
+      x
+      (if (vector? x)
+        (apply (function list) x)
+        (error (str "unquote-splicing requires a sequential value, got " (type x)))))))
 
-(%defun core--qq-vec (v depth)
-  (let ((n (count v)))
-    (if (= n 0)
-      []
-      (loop ((i (- n 1)) (acc (list 'quote nil)))
-        (if (< i 0)
-          (list 'into [] acc)
-          (let ((item (get v i)))
-            (if (and (= depth 1) (core--qq-tagged? item 'unquote-splicing))
-              (recur (- i 1) (list 'append (list 'core--qq-splice (first (rest item))) acc))
-              (recur (- i 1) (list 'cons (core--qq item depth) acc)))))))))
+(def #'core--qq-vec
+  (fn (v depth)
+    (let ((n (count v)))
+      (if (= n 0)
+        []
+        (loop ((i (- n 1)) (acc (list 'quote nil)))
+          (if (< i 0)
+            (list 'into [] acc)
+            (let ((item (get v i)))
+              (if (and (= depth 1) (core--qq-tagged? item 'unquote-splicing))
+                (recur (- i 1) (list 'append (list 'core--qq-splice (first (rest item))) acc))
+                (recur (- i 1) (list 'cons (core--qq item depth) acc))))))))))
 
-(%defun core--qq-map (m depth)
-  (let ((ks (keys m)))
-    (let ((n (count ks)))
-      (loop ((i 0) (args []))
-        (if (= i n)
-          (cons 'hash-map (apply (function list) args))
-          (let ((k (get ks i)))
-            (recur (+ i 1)
-              (vector-conj (vector-conj args (core--qq k depth))
-                (core--qq (get m k) depth)))))))))
+(def #'core--qq-map
+  (fn (m depth)
+    (let ((ks (keys m)))
+      (let ((n (count ks)))
+        (loop ((i 0) (args []))
+          (if (= i n)
+            (cons 'hash-map (apply (function list) args))
+            (let ((k (get ks i)))
+              (recur (+ i 1)
+                (vector-conj (vector-conj args (core--qq k depth))
+                  (core--qq (get m k) depth))))))))))
 
-(%defun core--qq (form depth)
-  (if (core--qq-tagged? form 'unquote)
-    (if (= depth 1)
-      (first (rest form))
-      (list 'list (list 'quote 'unquote) (core--qq (first (rest form)) (- depth 1))))
-    (if (core--qq-tagged? form 'unquote-splicing)
+(def #'core--qq
+  (fn (form depth)
+    (if (core--qq-tagged? form 'unquote)
       (if (= depth 1)
-        (error "unquote-splicing (,@) outside of a list or vector template")
-        (list 'list (list 'quote 'unquote-splicing) (core--qq (first (rest form)) (- depth 1))))
-      (if (core--qq-tagged? form 'quasiquote)
-        (list 'list (list 'quote 'quasiquote) (core--qq (first (rest form)) (+ depth 1)))
-        (if (= (type form) :list)
-          (let ((h (car form))
-                (t (cdr form)))
-            (if (and (= depth 1) (core--qq-tagged? h 'unquote-splicing))
-              (list 'append (list 'core--qq-splice (first (rest h))) (core--qq t depth))
-              (list 'cons (core--qq h depth) (core--qq t depth))))
-          (if (vector? form)
-            (core--qq-vec form depth)
-            (if (set? form)
-              (list 'into #() (core--qq-vec (into [] form) depth))
-              (if (map? form)
-                (core--qq-map form depth)
-                (list 'quote form)))))))))
+        (first (rest form))
+        (list 'list (list 'quote 'unquote) (core--qq (first (rest form)) (- depth 1))))
+      (if (core--qq-tagged? form 'unquote-splicing)
+        (if (= depth 1)
+          (error "unquote-splicing (,@) outside of a list or vector template")
+          (list 'list (list 'quote 'unquote-splicing) (core--qq (first (rest form)) (- depth 1))))
+        (if (core--qq-tagged? form 'quasiquote)
+          (list 'list (list 'quote 'quasiquote) (core--qq (first (rest form)) (+ depth 1)))
+          (if (= (type form) :list)
+            (let ((h (car form))
+                  (t (cdr form)))
+              (if (and (= depth 1) (core--qq-tagged? h 'unquote-splicing))
+                (list 'append (list 'core--qq-splice (first (rest h))) (core--qq t depth))
+                (list 'cons (core--qq h depth) (core--qq t depth))))
+            (if (vector? form)
+              (core--qq-vec form depth)
+              (if (set? form)
+                (list 'into #() (core--qq-vec (into [] form) depth))
+                (if (map? form)
+                  (core--qq-map form depth)
+                  (list 'quote form))))))))))
 
 ;; (quasiquote template) — template quotation with unquote / unquote-splicing.
 (defmacro quasiquote (&rest forms)
@@ -188,15 +193,15 @@
                          (apply (function list) acc)
                          (recur (+ i 1)
                            (vector-conj acc (list (get nv i) (list 'nth mv-sym i nil))))))))
-                (list '%mv-call
+                (list 'call-with-values
+                  (list 'fn '() val-form)
                   (list 'fn (list '&rest mv-sym)
-                    (cons 'let (cons bindings (if (nil? body) (list nil) body))))
-                  val-form)))))))))
+                    (cons 'let (cons bindings (if (nil? body) (list nil) body)))))))))))))
 
 ;; (multiple-value-list form) — collect all return values of form into a list.
 (defmacro multiple-value-list (&rest forms)
   (if (= (count forms) 1)
-    (list '%mv-call '(function list) (first forms))
+    (list 'call-with-values (list 'fn '() (first forms)) '(function list))
     (error "multiple-value-list requires one value form")))
 
 ;; (nth-value n form) — return the n-th value of form (0-indexed), or nil.
@@ -205,13 +210,32 @@
     (let ((g (gensym "nth-value-")))
       (list 'let (list (list g (first forms)))
         (list 'if (list 'and (list 'integer? g) (list '>= g 0))
-          (list 'nth (list '%mv-call '(function list) (first (rest forms))) g nil)
+          (list 'nth (list 'call-with-values (list 'fn '() (first (rest forms))) '(function list)) g nil)
           (list 'error (list 'str "nth-value requires a non-negative integer index, got " g)))))
     (error "nth-value requires an index and a value form")))
 
 ;; (multiple-value-call f forms...) — apply f to all return values of forms.
 (defmacro multiple-value-call (&rest forms)
-  (cons '%mv-call forms))
+  (let* ((n (count forms)))
+    (cond
+      ((= n 0) (error "multiple-value-call requires a function form"))
+      ((= n 1) (list 'call (car forms)))
+      ((= n 2) (list 'call-with-values (list 'fn '() (car (cdr forms))) (car forms)))
+      (else
+        (let* ((f-sym (gensym "mvc-fn-"))
+               (v-forms (into [] (cdr forms)))
+               (k (count v-forms))
+               (v-syms (loop ((i 0) (acc []))
+                         (if (= i k) acc (recur (+ i 1) (vector-conj acc (gensym "mvc-v-"))))))
+               (inner (list 'apply f-sym (cons 'concat (apply (function list) v-syms)))))
+          (list 'let (list (list f-sym (car forms)))
+            (loop ((i (- k 1)) (body inner))
+              (if (< i 0)
+                body
+                (recur (- i 1)
+                  (list 'call-with-values
+                    (list 'fn '() (get v-forms i))
+                    (list 'fn (list '&rest (get v-syms i)) body)))))))))))
 
 ;; (try body... (catch type [var] handler...)... (finally cleanup...)) — exception handling.
 (defmacro try (&rest forms)
@@ -240,7 +264,13 @@
 
 ;; (defun name params body...) — define a named function in the function namespace.
 (defmacro defun (&rest forms)
-  (cons '%defun forms))
+  (if (< (count forms) 2)
+    (error "defun requires name, params and body")
+    (let ((name (car forms))
+          (rest-forms (cdr forms)))
+      (if (symbol? name)
+        (list 'def (list 'function name) (cons 'fn rest-forms))
+        (error (str "defun requires a symbol, got " (type name)))))))
 
 ;; (defvar name [init]) — define a dynamic variable if unbound.
 (defmacro defvar (&rest forms)
@@ -260,15 +290,73 @@
 
 ;; (defclass name supers slots options...) — define a ZOS class.
 (defmacro defclass (&rest forms)
-  (cons '%defclass forms))
+  (if (< (count forms) 3)
+    (error "defclass requires name, supers and slots")
+    (let ((name (car forms))
+          (supers (car (cdr forms)))
+          (slots (car (cdr (cdr forms))))
+          (opts (cdr (cdr (cdr forms)))))
+      (list 'make-class
+        (list 'quote name)
+        (list 'quote supers)
+        (list 'quote slots)
+        (list 'quote opts)))))
 
 ;; (defgeneric name lambda-list) — define a ZOS generic function.
 (defmacro defgeneric (&rest forms)
-  (cons '%defgeneric forms))
+  (if (< (count forms) 2)
+    (error "defgeneric requires name and parameters")
+    (let ((name (car forms))
+          (params (car (cdr forms))))
+      (list 'do
+        (list 'def (list 'function name)
+          (list 'make-generic (list 'quote name) (list 'quote params)))
+        nil))))
 
-;; (defmethod name [qualifier] specializers body...) — attach a method to a generic function.
+;; (defmethod name [qualifier] specializers [:in Layer] body...) — attach a method to a generic function.
 (defmacro defmethod (&rest forms)
-  (cons '%defmethod forms))
+  (if (< (count forms) 3)
+    (error "defmethod requires name, specializers and body")
+    (let* ((gf-name (car forms))
+           (rest1 (cdr forms))
+           (second-item (car rest1))
+           (_ (if (= second-item :in)
+                (error "defmethod :in follows the specializer list: (defmethod gf qualifier? (specs...) :in Layer body...)")
+                nil))
+           (qualified (or (= second-item :before) (= second-item :after) (= second-item :around)))
+           (qualifier (if qualified second-item :primary))
+           (after-qual (if qualified (cdr rest1) rest1))
+           (_ (if (< (count after-qual) 2)
+                (error "defmethod requires name, specializers and body")
+                nil))
+           (specs-raw (car after-qual))
+           (after-specs (cdr after-qual))
+           (in? (and (>= (count after-specs) 1) (= (car after-specs) :in)))
+           (_ (if (and in? (< (count after-specs) 2))
+                (error "defmethod :in requires a layer name")
+                nil))
+           (layer-expr (if in? (car (cdr after-specs)) nil))
+           (body-forms (if in? (cdr (cdr after-specs)) after-specs))
+           (specs-vec (cond
+                        ((list? specs-raw) (into [] specs-raw))
+                        ((nil? specs-raw) [])
+                        (else (error (str "defmethod specializers must be a parenthesized list, got " (type specs-raw))))))
+           (k (count specs-vec))
+           (parsed (loop ((i 0) (params []) (types []))
+                     (if (= i k)
+                       [params types]
+                       (let ((spec (get specs-vec i)))
+                         (if (symbol? spec)
+                           (recur (+ i 1) (vector-conj params spec) (vector-conj types 't))
+                           (if (and (list? spec) (= (count spec) 2) (symbol? (car spec)) (symbol? (car (cdr spec))))
+                             (recur (+ i 1) (vector-conj params (car spec)) (vector-conj types (car (cdr spec))))
+                             (error (str "invalid specializer: " spec)))))))))
+      (list 'add-method!
+        (list 'quote gf-name)
+        qualifier
+        (list 'quote (apply (function list) (get parsed 1)))
+        (cons 'fn (cons (apply (function list) (get parsed 0)) (if (nil? body-forms) (list nil) body-forms)))
+        layer-expr))))
 
 ;; (call-next-method args...) — invoke the next applicable method in a ZOS method combination.
 (defmacro call-next-method (&rest forms)
@@ -290,7 +378,17 @@
 
 ;; (update-class name supers slots migrations) — atomically evolve a ZOS class.
 (defmacro update-class (&rest forms)
-  (cons '%update-class forms))
+  (if (< (count forms) 4)
+    (error "update-class requires name, supers, slots and migrations")
+    (let ((name (car forms))
+          (supers (car (cdr forms)))
+          (slots (car (cdr (cdr forms))))
+          (migrations (car (cdr (cdr (cdr forms))))))
+      (list 'update-class!
+        (list 'quote name)
+        (list 'quote supers)
+        (list 'quote slots)
+        migrations))))
 
 ;; (defassembly name clauses...) — define a first-class language assembly.
 (defmacro defassembly (&rest forms)

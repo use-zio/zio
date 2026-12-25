@@ -653,7 +653,7 @@ fn pre_expand_stage0_sexp(
                             return pre_expand_stage0_sexp(expanded, env, engine);
                         }
                     }
-                    "defun" | "%defun" if items.len() >= 4 => {
+                    "defun" if items.len() >= 4 => {
                         let mut out = im::Vector::new();
                         out.push_back(items[0].clone());
                         out.push_back(items[1].clone());

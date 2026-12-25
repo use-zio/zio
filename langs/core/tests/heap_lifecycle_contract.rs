@@ -87,7 +87,8 @@ fn thread_exit_reclaims_cycles_unrooted_during_sweep() {
         let outer = Gc::new(Env::new(None));
         for env in [&inner, &outer] {
             let ctx = zio_core::context::EvalContext::new(env.clone());
-            zio_core::bootstrap::eval_source(&ctx, "cycle", "(%defun cycle () (cycle))").unwrap();
+            zio_core::bootstrap::eval_source(&ctx, "cycle", "(def #'cycle (fn () (cycle)))")
+                .unwrap();
         }
         outer.set_fn(
             "hold".into(),

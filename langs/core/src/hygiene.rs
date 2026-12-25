@@ -730,14 +730,34 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                 }
             }
         }
-        // The defined name is not visible to its own value expression.
+        // The defined name is not visible to its own value expression,
+        // except `(def #'name expr)` / `(def (function name) expr)` which
+        // introduces a recursive function-slot binder like `defun`.
         Some(h) if h == "def" || h == "defmacro" || h == "defsyntax" => {
             if items.len() >= 2 {
-                let mut scratch = Scope::default();
-                scratch.push(Slot::Value);
-                introduce_binder(&mut items[1], &mut scratch);
-                for item in items.iter_mut().skip(2) {
-                    resolve_scoped(item, scope);
+                let is_fn_def = h == "def"
+                    && matches!(
+                        &items[1],
+                        HNode::List(parts)
+                            if parts.len() == 2
+                                && matches!(&parts[0], HNode::Ident { name: op, .. } if op == "function")
+                    );
+                if is_fn_def {
+                    scope.push(Slot::Function);
+                    if let HNode::List(parts) = &mut items[1] {
+                        introduce_binder(&mut parts[1], scope);
+                    }
+                    for item in items.iter_mut().skip(2) {
+                        resolve_scoped(item, scope);
+                    }
+                    scope.pop();
+                } else {
+                    let mut scratch = Scope::default();
+                    scratch.push(Slot::Value);
+                    introduce_binder(&mut items[1], &mut scratch);
+                    for item in items.iter_mut().skip(2) {
+                        resolve_scoped(item, scope);
+                    }
                 }
             } else {
                 for item in items.iter_mut() {
@@ -818,9 +838,7 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
             }
         }
         // (defclass name (supers...) ...) / (defgeneric name (params...) ...)
-        Some("defclass") | Some("%defclass") | Some("defgeneric") | Some("%defgeneric")
-            if items.len() >= 2 =>
-        {
+        Some("defclass") | Some("defgeneric") if items.len() >= 2 => {
             let mut scratch = Scope::default();
             scratch.push(Slot::Value);
             introduce_binder(&mut items[1], &mut scratch);
@@ -829,7 +847,7 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
             }
         }
         // (defmethod name [qualifier] (params...) [:in Layer] body...)
-        Some("defmethod") | Some("%defmethod") if items.len() >= 3 => {
+        Some("defmethod") if items.len() >= 3 => {
             resolve_reference(&mut items[1], scope, Slot::Function);
             if let HNode::Ident { ctx, .. } = &mut items[1] {
                 if ctx.role == IdentRole::Template {
@@ -1761,5 +1779,20 @@ mod tests {
             out_layer.contains(":in x ("),
             ":in Layer must resolve in outer scope, not be captured by param x: {out_layer}"
         );
+    }
+
+    #[test]
+    fn def_function_slot_introduces_recursive_function_binder() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m) (def (function rec) (fn (x) (if (= x 0) (helper) (rec (- x 1)))))))",
+            &[],
+        );
+        assert!(
+            out.starts_with("(def (function rec__hyg_"),
+            "def #'name should rename binder in function slot: {out}"
+        );
+        assert!(out.contains(&ds_key(&env, "helper")), "got {out}");
     }
 }
