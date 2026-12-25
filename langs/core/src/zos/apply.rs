@@ -14,6 +14,11 @@ use crate::zos::gf::{DispatchResult, GFObject, Method};
 use crate::zos::object::{ClassRef, ZosObject};
 use std::sync::Arc;
 
+/// Whether a ZOS heap object is callable (currently generic functions).
+pub fn is_callable(obj: &dyn ZosObject) -> bool {
+    obj.as_any().is::<GFObject>()
+}
+
 /// Apply a ZOS heap object to already-evaluated arguments.
 /// Returns `None` when the object is not callable; the eval loop then
 /// reports "not a function" itself.

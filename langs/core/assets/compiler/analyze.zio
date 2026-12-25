@@ -200,9 +200,11 @@
                        (name-node (zc-get (get raw :children) 1))
                        (name-position (zc-position name-node))
                        (def-state (if name-position (put positioned :position name-position) positioned)))
-                  (zc-reserve-form
-                    (if (symbol? name) (zc-reserve-definition def-state name) def-state)
-                    (zc-get x 2))))
+                  (if (and (list? name) (= (count name) 2) (= (first name) 'function) (symbol? (second name)))
+                    (zc-reserve-form (zc-reserve-function def-state (second name)) (zc-get x 2))
+                    (zc-reserve-form
+                      (if (symbol? name) (zc-reserve-definition def-state name) def-state)
+                      (zc-get x 2)))))
               ((= op 'defun)
                 (let* ((name (compiler/datum (zc-get x 1)))
                        (name-node (zc-get (get raw :children) 1))

@@ -864,6 +864,12 @@ fn eval_list(
             // lifts a doc onto a value, so the lookup stays off the hot
             // path for every other special form.
             let doc = form_doc(name, span, engine);
+            // The definition site of a `def` form: the anchor the query
+            // face uses to find the definition in the source text. A
+            // macro-expanded definition (`defun` → `(def (function
+            // name) …)`) carries no span of its own, so this is the
+            // only way back to the `defun` form's own position.
+            let _def_site = (name == "def").then(|| crate::special::bindings::push_def_site(span));
             if let Some(result) = eval_special_form(name, &args, &doc, env, tail, engine)? {
                 return Ok(result);
             }
@@ -1038,7 +1044,9 @@ fn attach_macro_span(
                                 | ("%without-layer-frame", "without-layers")
                                 | ("%define-assembly", "defassembly")
                         );
-                    let direct = direct_pct || (exp_head == "def" && orig_head == "defparameter");
+                    let direct = direct_pct
+                        || (exp_head == "def"
+                            && matches!(orig_head.as_str(), "defparameter" | "defun"));
                     if direct_pct && items.len() == orig_args.len() + 1 {
                         let head = items[0].clone();
                         let mut preserved = Vec::with_capacity(items.len());
@@ -1116,6 +1124,8 @@ fn eval_macro(
             first.span(),
         );
     }
+    let _zos_doc_guard =
+        crate::special::zos_forms::push_pending_zos_docs(first, args, call_span, engine);
     if let Sexp::Symbol(name, _) = first {
         if let Some(expanded) = macros::try_expand_by_name_at(name, args, call_span, env, engine)? {
             let expanded = attach_macro_span(expanded, first, args, call_span);

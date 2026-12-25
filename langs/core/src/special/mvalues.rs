@@ -168,6 +168,7 @@ pub fn do_nth_value(
 /// `(multiple-value-call f form…)` — each form's delivery concatenated
 /// in order as f's arguments; a plain single value contributes itself.
 /// f receives exactly as many arguments as values were delivered.
+#[allow(dead_code)]
 pub fn do_multiple_value_call(
     args: &[Sexp],
     env: &Gc<crate::env::Env>,

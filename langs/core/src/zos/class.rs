@@ -396,6 +396,7 @@ pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
         env: env.clone(),
         compiled: None,
         doc: Default::default(),
+        definition_site: std::cell::RefCell::new(None),
     });
     let method = Gc::new(Method {
         specializers: vec![Specializer::T, Specializer::T],

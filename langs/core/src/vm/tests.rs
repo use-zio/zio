@@ -468,4 +468,103 @@ mod tests {
         assert_eq!(items[23].to_string(), "[11 22 33]");
         assert_eq!(items[24], Value::Boolean(true));
     }
+
+    #[test]
+    fn def_function_slot_and_defun_macro_zero_pct() {
+        let c = ctx();
+        let src = r#"
+          (def #'add (fn (a b) (+ a b)))
+          (def (function mul) (fn (a b) (* a b)))
+          (def #'plus #'add)
+          (def #'arity (fn ((x) x) ((x y) (+ x y))))
+          (defun sub (a b) (- a b))
+          (def local-fact
+            (let ()
+              (def #'fact (fn (n) (if (<= n 1) 1 (* n (fact (- n 1))))))
+              (fact 5)))
+          [(add 2 3) (mul 3 4) (plus 10 20) (arity 7) (arity 7 8) (sub 9 4) local-fact]
+        "#;
+        let v = run_source(&c, "def_fn_slot.zio", src).unwrap();
+        assert_eq!(v.to_string(), "[5 12 30 7 15 5 120]");
+
+        // Non-callable RHS must be rejected with a typed error (VM & AST).
+        assert!(
+            run_source(&c, "def_fn_bad_vm.zio", "(def #'not-a-fn 42)").is_err(),
+            "VM must reject non-callable value in (def #'name expr)"
+        );
+        assert!(
+            crate::bootstrap::eval_source(&c, "def_fn_bad_ast.zio", "(def #'not-a-fn 42)").is_err(),
+            "AST must reject non-callable value in (def #'name expr)"
+        );
+
+        // %defun internal special form is retired.
+        assert!(
+            run_source(&c, "pct_defun_gone_vm.zio", "(%defun f (x) x)").is_err(),
+            "VM must reject removed %defun"
+        );
+        assert!(
+            crate::bootstrap::eval_source(&c, "pct_defun_gone_ast.zio", "(%defun f (x) x)")
+                .is_err(),
+            "AST must reject removed %defun"
+        );
+    }
+
+    #[test]
+    fn public_primitives_replace_removed_pct_forms() {
+        let c = ctx();
+        // Slice 2: call-with-values public builtin works on both AST and VM.
+        let mv_prog = "(call-with-values (fn () (values 10 20 30)) (fn (a b c) (+ a b c)))";
+        assert_eq!(
+            run_source(&c, "cwv_vm.zio", mv_prog).expect("vm call-with-values"),
+            Value::Integer(60)
+        );
+        assert_eq!(
+            crate::bootstrap::eval_source(&c, "cwv_ast.zio", mv_prog)
+                .expect("ast call-with-values"),
+            Value::Integer(60)
+        );
+        // Slice 4: make-class / make-generic / add-method! / update-class! work directly.
+        let zos_prog = r#"
+            (make-class 'Box 'nil '((val :initarg :val :accessor box-val)))
+            (def #'unbox (make-generic 'unbox '(b)))
+            (add-method! #'unbox :primary '(Box) (fn (b) (box-val b)))
+            (def b1 (make-instance Box :val 7))
+            (update-class! 'Box 'nil '((val :initarg :val :accessor box-val) (tag :initform :v2 :accessor box-tag)) {:tag (fn (old) :v2)})
+            [(unbox b1) (box-tag b1)]
+        "#;
+        let expected = "[7 :v2]";
+        assert_eq!(
+            format!(
+                "{}",
+                run_source(&c, "zos_prims_vm.zio", zos_prog).expect("vm zos prims")
+            ),
+            expected
+        );
+        let c2 = ctx();
+        assert_eq!(
+            format!(
+                "{}",
+                crate::bootstrap::eval_source(&c2, "zos_prims_ast.zio", zos_prog)
+                    .expect("ast zos prims")
+            ),
+            expected
+        );
+        // Removed % forms are rejected on both faces.
+        for bad in [
+            "(%mv-call #'list (values 1 2))",
+            "(%defclass Foo nil ())",
+            "(%defgeneric g (x))",
+            "(%defmethod g ((x Integer)) x)",
+            "(%update-class Foo nil () {})",
+        ] {
+            assert!(
+                run_source(&c, "pct_gone_vm.zio", bad).is_err(),
+                "VM must reject removed form: {bad}"
+            );
+            assert!(
+                crate::bootstrap::eval_source(&c, "pct_gone_ast.zio", bad).is_err(),
+                "AST must reject removed form: {bad}"
+            );
+        }
+    }
 }

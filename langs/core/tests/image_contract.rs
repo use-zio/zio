@@ -104,6 +104,7 @@ fn one_environment_referenced_twice_is_one_node() {
             env: outer.clone(),
             compiled: None,
             doc: Default::default(),
+            definition_site: Default::default(),
         })),
     ]);
     let env_nodes: Vec<_> = image.nodes.iter().filter(|n| n.kind == "env").collect();

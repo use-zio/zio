@@ -3895,6 +3895,30 @@
       (zc-check s binding "nested function definition has no reserved slot")
       (zc-emit (zc-own s name binding)
         [(if (= (get binding 0) :local) :store :store-capture) (get binding 1)]))))
+(defun zc-def-fn (s doc-node name expression)
+  (zc-check s (symbol? name) "def #'... requires a symbol")
+  (let* ((doc (compiler/attached-doc doc-node false))
+         (expr-form (compiler/form expression))
+         (is-fn (and (list? expr-form) (> (count expr-form) 1)
+                     (= (compiler/form (get expr-form 0)) 'fn))))
+    (if is-fn
+      (let* ((fn-children (if (and (map? expression) (get expression :children nil))
+                            (zc-tail (get expression :children) 1)
+                            (zc-tail expr-form 1)))
+             (compiled (if (zc-multi-clause? (get fn-children 0))
+                         (zc-dispatch-function s (str name) fn-children 1)
+                         (do
+                           (zc-check s (> (count fn-children) 1) "fn requires a parameter table and body")
+                           (let ((raw-params (compiler/datum (get fn-children 0))))
+                             (if (if (nil? raw-params) true (list? raw-params))
+                               (zc-defun-paren s name (get fn-children 0) (zc-tail fn-children 1))
+                               (zc-fail s "a parameter table must be a parenthesized list (…), got vector")))))))
+        (zc-define-fn (zc-attach-last-closure-doc compiled doc) name))
+      (let* ((evaluated (zc-consume (zc-expr s expression false)))
+             (documented (if (nil? doc) evaluated
+                           (let ((interned (zc-intern-doc evaluated doc)))
+                             (zc-emit (first interned) [:attach-value-doc (second interned)])))))
+        (zc-define-fn documented name)))))
 (defun zc-defun (s doc-node args)
   ;; defun is the only named-function definition head (ADR-096 S1/S2);
   ;; defn is retired below in the expression dispatch.
@@ -4248,7 +4272,7 @@
 ;; shadowing instance.
 (def zc-special-ops
   '{quote true if true do true fn true
-    def true %defun true
+    def true
     %defconstant true %defvar true flet true labels true
     function true set! true let true loop true recur true
     defmacro true
@@ -4259,14 +4283,12 @@
     ;; pair riding the install list.
     zio--state-bind true zio--state true zio--else true
     module true require true export true
-    %defgeneric true %defclass true %defmethod true
-    %update-class true defsyntax true
+    defsyntax true
     ;; ADR-089 决定 2: the dynamic Layer surface is compiler-reserved.
     %define-layer true %with-layer-frame true %without-layer-frame true
     ;; ADR-089/090: the with-syntax frame head and the raw-block head
     ;; are compiler-reserved — no user macro may shadow either.
     zio--syntax-frame true %raw-block true
-    %mv-call true
     %try true %with-handlers true %restart-case true %unwind-protect true
     ;; ADR-089 §2.3: the Assembly heads are compiler-reserved — no
     ;; user macro may shadow either.
@@ -4438,7 +4460,10 @@
               ((= op '%and) (zc-zshort located args tail call-tail 'and))
               ((= op '%or) (zc-zshort located args tail call-tail 'or))
               ((= op 'if) (zc-zif located args tail call-tail))
-              ((= op 'do) (zc-zsequence located args tail call-tail))
+              ((= op 'do)
+                (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric"))
+                  (zc-defgeneric located raw (zc-tail (get raw :children) 1))
+                  (zc-zsequence located args tail call-tail)))
               ((= op 'fn) (zc-function located (get args 0) (zc-tail args 1)))
               ;; ADR-050 Multiple Values: the return-protocol forms.
               ((= op 'values)
@@ -4475,23 +4500,40 @@
                     "zio--assembly-frame is compiler-reserved: write with-assembly")
                   (zc-assembly-frame located (get raw-children 1)
                     (zc-tail raw-children 2) tail call-tail)))
-              ((= op '%mv-call)
-                (zc-check located (>= (count args) 1) "multiple-value-call requires a function form")
-                (let* ((s1 (put located :locals (+ (get located :locals) 1)))
-                       (func-slot (- (get s1 :locals) 1))
-                       (s2 (put s1 :locals (+ (get s1 :locals) 1)))
-                       (accum-slot (- (get s2 :locals) 1))
-                       ;; accumulator: fresh empty vector in the temp slot
-                       (accum-init (zc-emit (zc-emit (zc-emit s2 [:vector 0]) [:store accum-slot]) [:pop]))
-                       (func-compiled (zc-emit (zc-expr accum-init (get args 0) false) [:store func-slot]))
-                       (func-compiled (zc-emit func-compiled [:pop]))
-                       (collected (loop ((st func-compiled) (i 1))
-                                   (if (= i (count (into [] args))) st
-                                     (recur (zc-emit (zc-expr st (get args i) false)
-                                               [:mv-collect accum-slot])
-                                       (+ i 1))))))
-                  (zc-emit (zc-emit (zc-emit collected [:local func-slot]) [:local accum-slot])
-                    [:mv-call])))
+              ((= op 'call-with-values)
+                (zc-check located (= (count args) 2) "call-with-values requires producer and consumer")
+                (let* ((prod-node (get args 0))
+                       (prod-datum (compiler/datum prod-node))
+                       (inline-thunk? (and (list? prod-datum)
+                                           (>= (count prod-datum) 3)
+                                           (= (first prod-datum) 'fn)
+                                           (let ((p (second prod-datum)))
+                                             (or (nil? p) (and (list? p) (= (count p) 0)))))))
+                  (if inline-thunk?
+                    (let* ((s1 (put located :locals (+ (get located :locals) 1)))
+                           (cons-slot (- (get s1 :locals) 1))
+                           (s2 (put s1 :locals (+ (get s1 :locals) 1)))
+                           (accum-slot (- (get s2 :locals) 1))
+                           (accum-init (zc-emit (zc-emit (zc-emit s2 [:vector 0]) [:store accum-slot]) [:pop]))
+                           (cons-compiled (zc-emit (zc-emit (zc-expr accum-init (get args 1) false) [:store cons-slot]) [:pop]))
+                           (prod-body (if (map? prod-node)
+                                        (zc-tail (get prod-node :children []) 2)
+                                        (zc-tail prod-datum 2)))
+                           (ran-prod (zc-emit (zc-zsequence cons-compiled prod-body false false) [:mv-collect accum-slot])))
+                      (zc-emit (zc-emit (zc-emit ran-prod [:local cons-slot]) [:local accum-slot])
+                        [:mv-call]))
+                    (let* ((s1 (put located :locals (+ (get located :locals) 1)))
+                           (prod-slot (- (get s1 :locals) 1))
+                           (s2 (put s1 :locals (+ (get s1 :locals) 1)))
+                           (cons-slot (- (get s2 :locals) 1))
+                           (s3 (put s2 :locals (+ (get s2 :locals) 1)))
+                           (accum-slot (- (get s3 :locals) 1))
+                           (accum-init (zc-emit (zc-emit (zc-emit s3 [:vector 0]) [:store accum-slot]) [:pop]))
+                           (prod-compiled (zc-emit (zc-emit (zc-expr accum-init prod-node false) [:store prod-slot]) [:pop]))
+                           (cons-compiled (zc-emit (zc-emit (zc-expr prod-compiled (get args 1) false) [:store cons-slot]) [:pop]))
+                           (ran-prod (zc-emit (zc-emit (zc-emit cons-compiled [:local prod-slot]) [:call 0]) [:mv-collect accum-slot])))
+                      (zc-emit (zc-emit (zc-emit ran-prod [:local cons-slot]) [:local accum-slot])
+                        [:mv-call])))))
               ((= op 'def)
                 (do
                   (zc-check located (= (count args) 2) "def requires two arguments")
@@ -4499,13 +4541,16 @@
                          (name (compiler/datum name-node))
                          (name-position (zc-position name-node))
                          (def-state (if name-position (put located :position name-position) located)))
-                    (zc-def def-state (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded) name (get args 1)))))
+                    (if (and (list? name) (= (count name) 2) (= (first name) 'function))
+                      (let ((is-raw-defun (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun"))))
+                        (if is-raw-defun
+                          (zc-defun def-state raw (zc-tail (get raw :children) 1))
+                          (zc-def-fn def-state expanded (second name) (get args 1))))
+                      (zc-def def-state
+                        (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defparameter")) raw expanded)
+                        name (get args 1))))))
               ((= op 'defn)
                 (zc-fail located "defn is retired (ADR-096 S2): write defun"))
-              ((= op '%defun)
-                (zc-defun located
-                  (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defun")) raw expanded)
-                  (zc-direct-wrapper-args raw "defun" args)))
               ((= op '%defconstant)
                 (let ((wargs (zc-direct-wrapper-args raw "defconstant" args)))
                   (zc-check located (= (count wargs) 2) "defconstant requires two arguments")
@@ -4751,10 +4796,12 @@
               ((= op 'reexport)
                 (zc-fail located
                   "reexport declarations belong in the module header, not in the module body (ADR-098)"))
-              ((= op '%defgeneric) (zc-defgeneric located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defgeneric")) raw expanded) (zc-direct-wrapper-args raw "defgeneric" args)))
-              ((= op '%defclass) (zc-class located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass")) raw expanded) (zc-direct-wrapper-args raw "defclass" args)))
-              ((= op '%update-class) (zc-update-class located (zc-direct-wrapper-args raw "update-class" args)))
-              ((= op '%defmethod) (zc-method located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod")) raw expanded) (zc-direct-wrapper-args raw "defmethod" args)))
+              ((and (= op 'make-class) (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defclass"))
+                (zc-class located raw (zc-tail (get raw :children) 1)))
+              ((and (= op 'update-class!) (map? raw) (= (get (get (get raw :children []) 0) :value nil) "update-class"))
+                (zc-update-class located (zc-tail (get raw :children) 1)))
+              ((and (= op 'add-method!) (map? raw) (= (get (get (get raw :children []) 0) :value nil) "defmethod"))
+                (zc-method located raw (zc-tail (get raw :children) 1)))
               ((= op '%define-layer) (zc-deflayer located (if (and (map? raw) (= (get (get (get raw :children []) 0) :value nil) "deflayer")) raw expanded) (zc-direct-wrapper-args raw "deflayer" args)))
               ((= op '%with-layer-frame) (zc-with-layers located (zc-direct-wrapper-args raw "with-layers" args) tail))
               ((= op '%without-layer-frame) (zc-without-layers located (zc-direct-wrapper-args raw "without-layers" args) tail))

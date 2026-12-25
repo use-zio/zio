@@ -1005,6 +1005,50 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
     }
 }
 
+/// `(call-with-values producer consumer)` — R-NOTA-16 public builtin:
+/// invoke zero-argument `producer`, collect its full multiple-value
+/// delivery (zero, one, or many values), and invoke `consumer` with
+/// those values as arguments.
+static CALL_WITH_VALUES_META: NativeMetadata = NativeMetadata {
+    params: &["producer", "consumer"],
+    rest: None,
+    doc: "(call-with-values producer consumer) — invoke zero-argument producer and pass all of its returned values (zero, one, or many) as arguments to consumer.",
+    category: "functions",
+};
+
+pub fn call_with_values_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let producer = args[0].clone();
+    let consumer = args[1].clone();
+    crate::mvalues::clear();
+    let mut prod_result = crate::eval::apply(producer, vec![], engine)?;
+    let primary = loop {
+        match prod_result {
+            TailResult::Value(v) => break v,
+            TailResult::TailCall(f, a) => prod_result = crate::eval::apply(f, a, engine)?,
+            _ => return Err(EvalError::custom("unexpected recur in call-with-values")),
+        }
+    };
+    let collected: Vec<Value> = match crate::mvalues::take() {
+        Some(values) => values.iter().cloned().collect(),
+        None => vec![primary],
+    };
+    crate::mvalues::clear();
+    if matches!(consumer, Value::Continuation(_)) {
+        return crate::vm::engine::call_value(consumer, collected, engine);
+    }
+    let mut cons_result = crate::eval::apply(consumer, collected, engine)?;
+    loop {
+        match cons_result {
+            TailResult::Value(v) => return Ok(v),
+            TailResult::TailCall(f, a) => cons_result = crate::eval::apply(f, a, engine)?,
+            _ => return Err(EvalError::custom("unexpected recur in call-with-values")),
+        }
+    }
+}
+
 /// `(call f & args)` — call a function value with positional args, no
 /// spreading (ADR-044: the `#'f` companion).
 pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -1801,6 +1845,13 @@ pub fn register(env: &Gc<Env>) {
         "call".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("call", call_fn).with_metadata(&CALL_META),
+        )),
+    );
+    env.set_fn(
+        "call-with-values".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("call-with-values", call_with_values_fn)
+                .with_metadata(&CALL_WITH_VALUES_META),
         )),
     );
     env.set_fn(

@@ -40,6 +40,7 @@ pub(crate) fn make_function_value(
                 target.doc_format.unwrap_or(crate::doc::DocFormat::Unknown),
             )
         })),
+        definition_site: std::cell::RefCell::new(None),
     })))
 }
 

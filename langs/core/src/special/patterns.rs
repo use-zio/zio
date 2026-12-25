@@ -365,7 +365,7 @@ pub fn parse_param_table(param_sexp: &Sexp, branch: bool) -> Result<FnParams, Ev
     parse_param_items(&super::parameter_table(param_sexp)?, branch)
 }
 
-pub(super) fn parse_param_items(items: &Vector<Sexp>, branch: bool) -> Result<FnParams, EvalError> {
+pub(crate) fn parse_param_items(items: &Vector<Sexp>, branch: bool) -> Result<FnParams, EvalError> {
     #[derive(PartialEq)]
     enum Section {
         Required,
@@ -858,6 +858,7 @@ pub fn dispatcher_function(branches: &[Sexp], env: &Gc<Env>) -> Result<Value, Ev
         env: env.clone(),
         compiled: None,
         doc: Default::default(),
+        definition_site: std::cell::RefCell::new(None),
     })))
 }
 

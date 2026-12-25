@@ -304,6 +304,23 @@ impl GenericFunction {
         self.invalidate();
     }
 
+    /// Replace an existing base method matching `(qualifier, specializers)`
+    /// or append a new one (last-wins semantics for protocol re-extension),
+    /// and invalidate every cached dispatch plan.
+    pub fn upsert_method(&self, method: Gc<Method>) {
+        let mut methods = self.methods.borrow_mut();
+        if let Some(slot) = methods
+            .iter_mut()
+            .find(|m| m.qualifier == method.qualifier && m.specializers == method.specializers)
+        {
+            *slot = method;
+        } else {
+            methods.push(method);
+        }
+        drop(methods);
+        self.invalidate();
+    }
+
     /// ADR-089 决定 2: hang a specialized method into a layer's own
     /// table for this generic function. The base method table is not
     /// modified; the dispatch epoch still advances because the *effective*
@@ -851,6 +868,7 @@ mod tests {
                 env: Gc::new(crate::env::Env::new(None)),
                 compiled: None,
                 doc: Default::default(),
+                definition_site: Default::default(),
             }),
             doc: Default::default(),
         });
