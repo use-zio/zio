@@ -3,21 +3,20 @@
 //! application face (R2).
 //!
 //! Every case runs the real `zio` against a temporary project whose
-//! lock and cache the real package manager produced — a real local
-//! registry, real pack archives built by the real `zio pkg pack`, a
-//! real `zio pkg install`. No fixture hand-writes a digest: the
+//! `zio.lock` (schema 3) and content-addressed cache the real package
+//! manager produced from local Git mirror repositories (`ZIO_GIT_MIRROR`)
+//! and a real `zio pkg install`. No fixture hand-writes a digest: the
 //! identity under test is the one the tools make.
 //!
 //! Covered here end to end:
 //! - two majors of one package load side by side; their functions and
-//!   caches never cross (identity = package@major + sha256 + path);
+//!   caches never cross (identity = package@major + tree-sha256 + path);
 //! - a re-require of the same identity is a cache hit, not a reload;
 //! - requiring a locked pack the scope never declared is refused even
 //!   though its cache root is granted;
 //! - a package-relative require cannot escape the package root;
 //! - `./util` and `self/config` resolve inside the project;
-//! - an old schema-1 lock keeps working; a bare script without deps is
-//!   never handed a guessed package root;
+//! - a bare script without deps is never handed a guessed package root;
 //! - the application face assembles the SAME lock graph, from an
 //!   unrelated working directory: it loads a transitive pack edge
 //!   through the pack's own module header, keeps two majors apart,
@@ -31,48 +30,37 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// One pack the registry publishes: its identity, the module tree it
-/// ships, and the dependency edges its PACK.zio declares.
-struct Pack {
-    name: String,
+/// One Git-hosted package release published into a local mirror repo:
+/// its canonical `<host>/<owner>/<repo>`, version tag (`v<version>`),
+/// source files, and `(dep alias "source" "ref")` edges.
+struct GitPack {
+    source: String,
     version: String,
-    /// (path under the pack root, module source)
+    /// (path under the package root, module source)
     files: Vec<(String, String)>,
-    /// (alias, package, constraint) — the PACK.zio `:deps` section.
+    /// (alias, source, git_ref)
     deps: Vec<(String, String, String)>,
 }
 
-impl Pack {
-    fn new(name: &str, version: &str) -> Pack {
-        Pack {
-            name: name.to_string(),
+impl GitPack {
+    fn new(source: &str, version: &str) -> GitPack {
+        GitPack {
+            source: source.to_string(),
             version: version.to_string(),
             files: Vec::new(),
             deps: Vec::new(),
         }
     }
 
-    fn file(mut self, path: &str, source: &str) -> Pack {
+    fn file(mut self, path: &str, source: &str) -> GitPack {
         self.files.push((path.to_string(), source.to_string()));
         self
     }
 
-    fn dep(mut self, alias: &str, package: &str, constraint: &str) -> Pack {
-        self.deps.push((
-            alias.to_string(),
-            package.to_string(),
-            constraint.to_string(),
-        ));
+    fn dep(mut self, alias: &str, source: &str, git_ref: &str) -> GitPack {
+        self.deps
+            .push((alias.to_string(), source.to_string(), git_ref.to_string()));
         self
-    }
-
-    /// The archive name the registry index records.
-    fn archive(&self) -> String {
-        format!(
-            "pack-{}-{}.tar.gz",
-            self.name.replace('/', "-"),
-            self.version
-        )
     }
 }
 
@@ -82,8 +70,8 @@ struct Sandbox {
     root: PathBuf,
     project: PathBuf,
     home: PathBuf,
-    registry: PathBuf,
-    staging: PathBuf,
+    mirrors: PathBuf,
+    git_mirror_env: std::cell::RefCell<String>,
 }
 
 impl Sandbox {
@@ -91,15 +79,16 @@ impl Sandbox {
         let id = COUNTER.fetch_add(1, Ordering::SeqCst);
         let root =
             std::env::temp_dir().join(format!("zio-module-id-{}-{}", std::process::id(), id));
-        for directory in ["project", "home", "registry", "staging"] {
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["project", "home", "mirrors"] {
             fs::create_dir_all(root.join(directory)).expect("create sandbox directory");
         }
         Sandbox {
             root: root.clone(),
             project: root.join("project"),
             home: root.join("home"),
-            registry: root.join("registry"),
-            staging: root.join("staging"),
+            mirrors: root.join("mirrors"),
+            git_mirror_env: std::cell::RefCell::new(String::new()),
         }
     }
 
@@ -113,7 +102,10 @@ impl Sandbox {
         command.args(args).current_dir(cwd);
         command.env_remove("ZIO_PATH");
         command.env("ZIO_HOME", &self.home);
-        command.env("ZIO_REGISTRY", &self.registry);
+        let mirror = self.git_mirror_env.borrow();
+        if !mirror.is_empty() {
+            command.env("ZIO_GIT_MIRROR", mirror.as_str());
+        }
         command.env("ZIO_APP_ENTRY", "main");
         command.env("RUST_MIN_STACK", "134217728");
         command.output().expect("run zio")
@@ -161,91 +153,83 @@ impl Sandbox {
         )
     }
 
-    /// Pack one pack for real (`zio pkg pack`) and return the archive
-    /// sha256 the registry records.
-    fn pack_archive(&self, pack: &Pack) -> String {
-        let dir = self
-            .staging
-            .join(format!("{}-{}", pack.name.replace('/', "-"), pack.version));
-        fs::create_dir_all(&dir).expect("create pack staging");
-        let mut manifest = format!(
-            "{{:name \"{}\"\n :version \"{}\"\n :edition 1\n :capabilities []\n \
-             :description \"fixture\"",
-            pack.name, pack.version
-        );
-        if !pack.deps.is_empty() {
-            manifest.push_str("\n :deps {");
-            for (index, (alias, package, constraint)) in pack.deps.iter().enumerate() {
-                if index > 0 {
-                    manifest.push(' ');
-                }
-                manifest.push_str(&format!(
-                    ":{alias} {{:package \"{package}\" :version \"{constraint}\"}}"
-                ));
+    /// Publish one or more Git-hosted package releases into hermetic local Git
+    /// mirrors and configure `ZIO_GIT_MIRROR` so `zio pkg install` resolves
+    /// them with zero network access.
+    fn publish_git_packs(&self, packs: &[GitPack]) {
+        let mut by_repo: BTreeMap<&str, Vec<&GitPack>> = BTreeMap::new();
+        for pack in packs {
+            by_repo.entry(pack.source.as_str()).or_default().push(pack);
+        }
+        let mut mirror_entries = Vec::new();
+        for (repo_id, releases) in by_repo {
+            let repo_dir = self.mirrors.join(repo_id.replace('/', "_"));
+            fs::create_dir_all(&repo_dir).expect("create mirror repo dir");
+            for args in [
+                &["init", "-b", "main", "-q"][..],
+                &["config", "user.email", "test@zio.invalid"][..],
+                &["config", "user.name", "Zio Test"][..],
+            ] {
+                let status = Command::new("git")
+                    .args(args)
+                    .current_dir(&repo_dir)
+                    .status()
+                    .expect("run git");
+                assert!(status.success(), "git {args:?} failed");
             }
-            manifest.push('}');
+
+            for pack in releases {
+                // Wipe working tree (except .git) so each tagged release is clean.
+                for entry in fs::read_dir(&repo_dir).expect("read mirror repo") {
+                    let entry = entry.expect("dir entry");
+                    if entry.file_name() == ".git" {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        fs::remove_dir_all(&path).expect("clean dir");
+                    } else {
+                        fs::remove_file(&path).expect("clean file");
+                    }
+                }
+                let mut manifest = format!(
+                    "(package {}\n  (version \"{}\")\n  (edition 1)\n  (kind :lib)\n  (runtime \">=0.1 <1.0\")",
+                    pack.source, pack.version
+                );
+                for (alias, dep_src, git_ref) in &pack.deps {
+                    manifest.push_str(&format!("\n  (dep {alias} \"{dep_src}\" \"{git_ref}\")"));
+                }
+                manifest.push_str(")\n");
+                fs::write(repo_dir.join("package.zio"), manifest).expect("write package.zio");
+                for (rel_path, source) in &pack.files {
+                    let target = repo_dir.join(rel_path);
+                    fs::create_dir_all(target.parent().expect("parent"))
+                        .expect("create module dir");
+                    fs::write(target, source).expect("write module file");
+                }
+                let tag = format!("v{}", pack.version);
+                for args in [
+                    &["add", "-A"][..],
+                    &["commit", "-q", "-m", &format!("release {}", pack.version)][..],
+                    &["tag", &tag][..],
+                ] {
+                    let status = Command::new("git")
+                        .args(args)
+                        .current_dir(&repo_dir)
+                        .status()
+                        .expect("run git");
+                    assert!(status.success(), "git {args:?} failed");
+                }
+            }
+            mirror_entries.push(format!("{repo_id}={}", repo_dir.display()));
         }
-        manifest.push_str("\n}\n");
-        fs::write(dir.join("PACK.zio"), manifest).expect("write PACK.zio");
-        for (path, source) in &pack.files {
-            let target = dir.join(path);
-            fs::create_dir_all(target.parent().expect("parent")).expect("create module dir");
-            fs::write(target, source).expect("write module file");
-        }
-        let archive = self.registry.join(pack.archive());
-        let out = self.run_ok_args(
-            &[
-                "pkg",
-                "pack",
-                dir.to_str().expect("staging path"),
-                "-o",
-                archive.to_str().expect("archive path"),
-            ],
-            &self.registry,
-        );
-        println!(
-            "# command: zio pkg pack {} -o {}",
-            dir.display(),
-            archive.display()
-        );
-        out.lines()
-            .find(|line| line.contains("sha256"))
-            .expect("pack prints sha256")
-            .rsplit(' ')
-            .next()
-            .expect("sha256 field")
-            .trim_end_matches(')')
-            .to_string()
+        *self.git_mirror_env.borrow_mut() = mirror_entries.join(",");
     }
 
-    /// Publish the packs in a local registry index: one section per
-    /// package, one version entry per published version.
-    fn write_registry(&self, packs: &[(Pack, String)]) {
-        let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (pack, sha256) in packs {
-            sections.entry(pack.name.clone()).or_default().push(format!(
-                "    \"{}\" {{:universal {{:archive \"{}\" :sha256 \"{}\"}}}}",
-                pack.version,
-                pack.archive(),
-                sha256
-            ));
-        }
-        let mut index = String::from("{:schema 1\n :packs\n {\n");
-        for (package, versions) in sections {
-            index.push_str(&format!(
-                "  :{package}\n  {{:description \"fixture\"\n   :versions\n    {{\n{}}}\n  }}\n",
-                versions.join("\n")
-            ));
-        }
-        index.push_str(" }\n}\n");
-        fs::write(self.registry.join("packs.zio"), index).expect("write registry index");
-    }
-
-    /// Write the project manifest and let the real package manager
-    /// resolve and install it: the lock and the cache this project
-    /// runs against are the ones the tools produced.
+    /// Write `package.zio` and let the real package manager resolve and
+    /// install it into `zio.lock` schema 3 and the content-addressed cache.
     fn install(&self, manifest: &str) {
-        self.write(&self.project.join("zio.pkg"), manifest);
+        self.write(&self.project.join("package.zio"), manifest);
         let out = self.run_ok_args(&["pkg", "install"], &self.project);
         println!(
             "# command: zio pkg install (cwd {})",
@@ -254,27 +238,29 @@ impl Sandbox {
         assert!(out.contains("installed"), "install reports: {out}");
     }
 
-    /// The sha256 the lock pinned for one pack.
-    fn locked_sha(&self, key: &str) -> String {
+    /// The `tree-sha256` the schema-3 lock pinned for one package key.
+    fn locked_tree_sha(&self, key: &str) -> String {
         let lock = fs::read_to_string(self.project.join("zio.lock")).expect("lockfile exists");
         let section = format!("\"{key}\"");
         let start = lock.find(&section).expect("lock names the pack");
         let rest = &lock[start..];
-        let sha_at = rest.find(":sha256").expect("lock records the digest");
+        let sha_at = rest.find(":tree-sha256").expect("lock records tree-sha256");
         let rest = &rest[sha_at..];
         let open = rest.find('"').expect("digest string") + 1;
         let close = rest[open..].find('"').expect("digest string end") + open;
         rest[open..close].to_string()
     }
 
-    /// The lock's digest for one pack, replaced by another of the same
-    /// length. Only that pack's digest changes.
-    fn replace_locked_digest(&self, key: &str, digest: &str) -> String {
+    /// Replace `:tree-sha256` for one package key in `zio.lock` schema 3.
+    fn replace_locked_tree_sha(&self, key: &str, digest: &str) -> String {
         let lock = fs::read_to_string(self.project.join("zio.lock")).expect("lockfile exists");
         let section = format!("\"{key}\"");
         let start = lock.find(&section).expect("lock names the pack");
         let rest = &lock[start..];
-        let sha_at = rest.find(":sha256 \"").expect("lock records the digest") + 9;
+        let sha_at = rest
+            .find(":tree-sha256 \"")
+            .expect("lock records tree-sha256")
+            + 14;
         let end = sha_at + 64;
         let mut tampered = String::with_capacity(lock.len());
         tampered.push_str(&lock[..start + sha_at]);
@@ -347,35 +333,36 @@ impl Drop for Sandbox {
     }
 }
 
-const CLIENT_V2: &str = "(module vendor/http/client (export [fetch major]))\n\
+const HTTP_PKG: &str = "github.com/vendor/http";
+const JSON_PKG: &str = "github.com/vendor/json";
+
+const CLIENT_V2: &str = "(module http/client (export [fetch major]))\n\
                          (println \"load:http-client-v2\")\n\
                          (defun fetch (url) (str \"http2/\" url))\n\
                          (defun major () 2)\n";
-const CLIENT_V1: &str = "(module vendor/http/client (export [fetch major]))\n\
+const CLIENT_V1: &str = "(module http/client (export [fetch major]))\n\
                          (println \"load:http-client-v1\")\n\
                          (defun fetch (url) (str \"http1/\" url))\n\
                          (defun major () 1)\n";
-const CODEC: &str = "(module vendor/json/codec (export [encode]))\n\
+const CODEC: &str = "(module json/codec (export [encode]))\n\
                      (println \"load:json-codec\")\n\
                      (defun encode (x) (str \"json<\" x \">\"))\n";
 
-/// A project declaring vendor/http ^2 with its own tree and a schema-2
-/// lock that also carries vendor/json as a transitive pack dep.
+/// A project declaring github.com/vendor/http v2 with its own tree and a
+/// schema-3 lock that also carries github.com/vendor/json as a transitive dep.
 fn seed_project(sandbox: &Sandbox) {
-    let http = Pack::new("vendor/http", "2.0.0")
-        .file("vendor/http/client.zio", CLIENT_V2)
+    let http = GitPack::new(HTTP_PKG, "2.0.0")
+        .file("src/client.zio", CLIENT_V2)
         .file(
-            "vendor/http/util.zio",
-            "(module vendor/http/util (export [u-tag]))\n(defun u-tag () \"pack-util\")\n",
+            "src/util.zio",
+            "(module http/util (export [u-tag]))\n(defun u-tag () \"pack-util\")\n",
         )
-        .dep("json", "vendor/json", "^1.0.0");
-    let json = Pack::new("vendor/json", "1.0.0").file("vendor/json/codec.zio", CODEC);
-    let http_sha = sandbox.pack_archive(&http);
-    let json_sha = sandbox.pack_archive(&json);
-    sandbox.write_registry(&[(http, http_sha), (json, json_sha)]);
-    sandbox.install(
-        "{:schema 1\n :name \"demo/app\"\n :deps {:http {:package \"vendor/http\" :version \"^2.0.0\"}}}\n",
-    );
+        .dep("json", JSON_PKG, "v1.0.0");
+    let json = GitPack::new(JSON_PKG, "1.0.0").file("src/codec.zio", CODEC);
+    sandbox.publish_git_packs(&[http, json]);
+    sandbox.install(&format!(
+        "(package github.com/demo/app\n  (version \"0.1.0\")\n  (edition 1)\n  (kind :app)\n  (runtime \">=0.1 <1.0\")\n  (dep http \"{HTTP_PKG}\" \"v2.0.0\"))\n"
+    ));
     // Project-tree modules the relative/self cases reach.
     sandbox.write(
         &sandbox.project.join("demo/util.zio"),
@@ -393,7 +380,7 @@ fn seed_project(sandbox: &Sandbox) {
         \x20 (edition 1)\n\
         \x20 (require [./util :as u]\n\
         \x20          [self/config :as cfg]\n\
-        \x20          [vendor/http/client :as http])\n\
+        \x20          [http/client :as http])\n\
         \x20 (export [run]))\n\
         \x20(defun run () (str (u/tag) \"|\" cfg/cfg-name \"|\" (http/fetch \"x\")))\n",
     );
@@ -406,7 +393,7 @@ fn declared_pack_runs_and_module_identity_caches() {
     let script = sandbox.project.join("app.zio");
     sandbox.write(
         &script,
-        "(require [vendor/http/client :as http])\n\
+        "(require [http/client :as http])\n\
          (println (http/fetch \"a\"))\n",
     );
     println!(
@@ -414,7 +401,7 @@ fn declared_pack_runs_and_module_identity_caches() {
         sandbox.project.display()
     );
     let out = sandbox.run_ok(&script, &sandbox.project);
-    // Exactly one load marker: the identity (vendor/http, 2, sha, path)
+    // Exactly one load marker: the identity (github.com/vendor/http, 2, sha, path)
     // cached the module; the flat root grant never decides anything.
     assert_eq!(out.matches("load:http-client-v2").count(), 1, "{out}");
     assert!(out.contains("http2/a"), "{out}");
@@ -426,8 +413,8 @@ fn declared_pack_runs_and_module_identity_caches() {
     // Re-require inside one process: the cache answers, no reload.
     sandbox.write(
         &script,
-        "(require [vendor/http/client :as http])\n\
-         (require [vendor/http/client@2 :as http2])\n\
+        "(require [http/client :as http])\n\
+         (require [http/client@2 :as http2])\n\
          (println (http/fetch \"b\") (http2/fetch \"b\"))\n",
     );
     let out = sandbox.run_ok(&script, &sandbox.project);
@@ -439,23 +426,19 @@ fn declared_pack_runs_and_module_identity_caches() {
 fn two_majors_coexist_without_crossing() {
     let sandbox = Sandbox::fresh();
     // Same package, two majors: the identity tuple keeps them apart.
-    let v2 = Pack::new("vendor/http", "2.0.0").file("vendor/http/client.zio", CLIENT_V2);
-    let v1 = Pack::new("vendor/http", "1.0.0").file("vendor/http/client.zio", CLIENT_V1);
-    let v2_sha = sandbox.pack_archive(&v2);
-    let v1_sha = sandbox.pack_archive(&v1);
-    sandbox.write_registry(&[(v2, v2_sha), (v1, v1_sha)]);
+    let v1 = GitPack::new(HTTP_PKG, "1.0.0").file("src/client.zio", CLIENT_V1);
+    let v2 = GitPack::new(HTTP_PKG, "2.0.0").file("src/client.zio", CLIENT_V2);
+    sandbox.publish_git_packs(&[v1, v2]);
     // Two aliases, one package, two majors — the alias is the local
     // name, the major is the identity.
-    sandbox.install(
-        "{:schema 1\n :name \"demo/app\"\n\
-         \x20 :deps {:http {:package \"vendor/http\" :version \"^2.0.0\"}\n\
-         \x20       :old-http {:package \"vendor/http\" :version \"^1.0.0\"}}}\n",
-    );
+    sandbox.install(&format!(
+        "(package github.com/demo/app\n  (version \"0.1.0\")\n  (edition 1)\n  (kind :app)\n  (runtime \">=0.1 <1.0\")\n  (dep http \"{HTTP_PKG}\" \"v2.0.0\")\n  (dep old-http \"{HTTP_PKG}\" \"v1.0.0\"))\n"
+    ));
     let script = sandbox.project.join("app.zio");
     sandbox.write(
         &script,
-        "(require [vendor/http/client@2 :as http2])\n\
-         (require [vendor/http/client@1 :as http1])\n\
+        "(require [http/client@2 :as http2])\n\
+         (require [old-http/client@1 :as http1])\n\
          (println (http2/fetch \"x\"))\n\
          (println (http1/fetch \"x\"))\n\
          (println (+ (http2/major) (http1/major)))\n",
@@ -471,12 +454,12 @@ fn two_majors_coexist_without_crossing() {
     assert!(out.contains("http1/x"), "{out}");
     assert!(out.contains("3"), "{out}");
 
-    // The unversioned spelling is ambiguous with both majors declared.
-    sandbox.write(&script, "(require [vendor/http/client])\n");
+    // Asking an alias for the other major is refused: alias `http` pins major 2, not 1.
+    sandbox.write(&script, "(require [http/client@1 :as wrong])\n");
     let error = sandbox.run_err(&script, &sandbox.project);
-    println!("# command: zio app.zio  (unversioned require of two majors)");
+    println!("# command: zio app.zio  (alias http asked for major 1)");
     assert!(
-        error.contains("majors") && error.contains("write the major explicitly"),
+        error.contains("http/client@1") && error.contains("no declared dependency"),
         "unexpected error: {error}"
     );
 }
@@ -486,9 +469,9 @@ fn undeclared_dependency_is_refused() {
     let sandbox = Sandbox::fresh();
     seed_project(&sandbox);
     let script = sandbox.project.join("app.zio");
-    // vendor/json is locked (a transitive dep of vendor/http@2) and its
+    // github.com/vendor/json is locked (a transitive dep of http@2) and its
     // cache root is granted — but the project never declared it.
-    sandbox.write(&script, "(require [vendor/json/codec :as json])\n");
+    sandbox.write(&script, "(require [json/codec :as json])\n");
     println!(
         "# command: zio app.zio  (require of a locked-but-undeclared pack, cwd {})",
         sandbox.project.display()
@@ -537,7 +520,7 @@ fn declarative_module_header_resolves_relative_self_and_pack_paths() {
         "(require [demo/cli :as cli])\n(println (cli/run))\n",
     );
     println!(
-        "# command: zio app.zio  (demo/cli header: ./util, self/config, vendor/http/client, cwd {})",
+        "# command: zio app.zio  (demo/cli header: ./util, self/config, http/client, cwd {})",
         sandbox.project.display()
     );
     let out = sandbox.run_ok(&script, &sandbox.project);
@@ -549,30 +532,23 @@ fn declarative_module_header_resolves_relative_self_and_pack_paths() {
 }
 
 #[test]
-fn schema1_lock_still_runs_and_bare_scripts_get_no_package_root() {
+fn schema3_lock_runs_and_bare_scripts_get_no_package_root() {
     let sandbox = Sandbox::fresh();
-    let http = Pack::new("vendor/http", "2.0.0").file("vendor/http/client.zio", CLIENT_V2);
-    let http_sha = sandbox.pack_archive(&http);
-    sandbox.write_registry(&[(http, http_sha)]);
-    sandbox.install(
-        "{:schema 1 :name \"legacy/app\" :deps {:http {:package \"vendor/http\" :version \"^2.0.0\"}}}\n",
-    );
-    // Schema-1 lock: bare package key, no :deps edges, no :foreign. The
-    // digest is the one the install pinned — only the schema changes.
-    let sha = sandbox.locked_sha("vendor/http@2");
-    sandbox.write(
-        &sandbox.project.join("zio.lock"),
-        &format!(
-            "{{:schema 1 :packs {{\"vendor/http\" {{:version \"2.0.0\" :sha256 \"{sha}\"}}}}}}\n"
-        ),
-    );
+    let http = GitPack::new(HTTP_PKG, "2.0.0").file("src/client.zio", CLIENT_V2);
+    sandbox.publish_git_packs(&[http]);
+    sandbox.install(&format!(
+        "(package github.com/demo/app\n  (version \"0.1.0\")\n  (edition 1)\n  (kind :app)\n  (runtime \">=0.1 <1.0\")\n  (dep http \"{HTTP_PKG}\" \"v2.0.0\"))\n"
+    ));
+    let lock = fs::read_to_string(sandbox.project.join("zio.lock")).expect("read zio.lock");
+    assert!(lock.contains(":schema 3"), "expected schema 3:\n{lock}");
+
     let script = sandbox.project.join("app.zio");
     sandbox.write(
         &script,
-        "(require [vendor/http/client :as http])\n(println (http/fetch \"s\"))\n",
+        "(require [http/client :as http])\n(println (http/fetch \"s\"))\n",
     );
     println!(
-        "# command: zio app.zio  (schema-1 lock, cwd {})",
+        "# command: zio app.zio  (schema-3 lock, cwd {})",
         sandbox.project.display()
     );
     let out = sandbox.run_ok(&script, &sandbox.project);
@@ -612,31 +588,28 @@ fn schema1_lock_still_runs_and_bare_scripts_get_no_package_root() {
 
 // ── The application face (R2) ────────────────────────────────────
 
-/// The packs the application-face cases publish: vendor/http@2 (whose
-/// own client module requires its declared vendor/json child through
-/// a module header), vendor/http@1, and vendor/json@1.
+/// The packs the application-face cases publish: http@2 (whose own client
+/// module requires its declared json child through a module header),
+/// http@1, and json@1.
 fn publish_app_packs(sandbox: &Sandbox) {
-    let http2 = Pack::new("vendor/http", "2.0.0")
+    let http1 = GitPack::new(HTTP_PKG, "1.0.0").file(
+        "src/client.zio",
+        "(module http/client (export [fetch]))\n\
+         (println \"load:http-client-v1\")\n\
+         (defun fetch (url) (str \"http1/\" url))\n",
+    );
+    let http2 = GitPack::new(HTTP_PKG, "2.0.0")
         .file(
-            "vendor/http/client.zio",
-            "(module vendor/http/client\n\
-            \x20 (require [vendor/json/codec :as json])\n\
+            "src/client.zio",
+            "(module http/client\n\
+            \x20 (require [json/codec :as json])\n\
             \x20 (export [fetch]))\n\
              (println \"load:http-client-v2\")\n\
              (defun fetch (url) (str \"http2/\" url (json/encode \"\")))\n",
         )
-        .dep("json", "vendor/json", "^1.0.0");
-    let http1 = Pack::new("vendor/http", "1.0.0").file(
-        "vendor/http/client.zio",
-        "(module vendor/http/client (export [fetch]))\n\
-         (println \"load:http-client-v1\")\n\
-         (defun fetch (url) (str \"http1/\" url))\n",
-    );
-    let json = Pack::new("vendor/json", "1.0.0").file("vendor/json/codec.zio", CODEC);
-    let http2_sha = sandbox.pack_archive(&http2);
-    let http1_sha = sandbox.pack_archive(&http1);
-    let json_sha = sandbox.pack_archive(&json);
-    sandbox.write_registry(&[(http2, http2_sha), (http1, http1_sha), (json, json_sha)]);
+        .dep("json", JSON_PKG, "v1.0.0");
+    let json = GitPack::new(JSON_PKG, "1.0.0").file("src/codec.zio", CODEC);
+    sandbox.publish_git_packs(&[http1, http2, json]);
 }
 
 /// A project with one locked dependency, installed for real, whose
@@ -644,9 +617,9 @@ fn publish_app_packs(sandbox: &Sandbox) {
 /// through a module header.
 fn seed_app_project(sandbox: &Sandbox) {
     publish_app_packs(sandbox);
-    sandbox.install(
-        "{:schema 1\n :name \"demo/app\"\n :deps {:http {:package \"vendor/http\" :version \"^2.0.0\"}}}\n",
-    );
+    sandbox.install(&format!(
+        "(package github.com/demo/app\n  (version \"0.1.0\")\n  (edition 1)\n  (kind :app)\n  (runtime \">=0.1 <1.0\")\n  (dep http \"{HTTP_PKG}\" \"v2.0.0\"))\n"
+    ));
     // The project's own module: its header requires the pack, and its
     // relative and self-anchored siblings.
     sandbox.write(
@@ -662,7 +635,7 @@ fn seed_app_project(sandbox: &Sandbox) {
         "(module demo/entry\n\
         \x20 (require [./util :as u]\n\
         \x20          [self/config :as cfg]\n\
-        \x20          [vendor/http/client@2 :as http])\n\
+        \x20          [http/client@2 :as http])\n\
         \x20 (export [run]))\n\
         \x20(defun run () (str (u/tag) \"|\" cfg/cfg-name \"|\" (http/fetch \"x\")))\n",
     );
@@ -674,19 +647,17 @@ fn seed_app_project(sandbox: &Sandbox) {
     );
 }
 
-/// The same project, declaring both majors of vendor/http.
+/// The same project, declaring both majors of github.com/vendor/http.
 fn seed_two_major_app_project(sandbox: &Sandbox) {
     publish_app_packs(sandbox);
-    sandbox.install(
-        "{:schema 1\n :name \"demo/app\"\n\
-         \x20 :deps {:http {:package \"vendor/http\" :version \"^2.0.0\"}\n\
-         \x20       :old {:package \"vendor/http\" :version \"^1.0.0\"}}}\n",
-    );
+    sandbox.install(&format!(
+        "(package github.com/demo/app\n  (version \"0.1.0\")\n  (edition 1)\n  (kind :app)\n  (runtime \">=0.1 <1.0\")\n  (dep http \"{HTTP_PKG}\" \"v2.0.0\")\n  (dep old \"{HTTP_PKG}\" \"v1.0.0\"))\n"
+    ));
     sandbox.write(
         &sandbox.project.join("demo/entry.zio"),
         "(module demo/entry\n\
-        \x20 (require [vendor/http/client@2 :as http2]\n\
-        \x20          [vendor/http/client@1 :as http1])\n\
+        \x20 (require [http/client@2 :as http2]\n\
+        \x20          [old/client@1 :as http1])\n\
         \x20 (export [run]))\n\
         \x20(defun run () (str (http2/fetch \"x\") \"|\" (http1/fetch \"x\")))\n",
     );
@@ -724,9 +695,9 @@ fn app_loads_a_transitive_pack_edge_from_an_unrelated_directory() {
         elsewhere.display()
     );
     let out = sandbox.app_stdout(&elsewhere);
-    // vendor/http@2's client module requires vendor/json/codec through
-    // its own module header: the transitive edge is authorized by the
-    // pack's declared deps, not by the project's manifest.
+    // http@2's client module requires json/codec through its own module
+    // header: the transitive edge is authorized by the pack's declared
+    // deps, not by the project's manifest.
     assert!(out.contains("load:json-codec"), "{out}");
     assert_eq!(out.matches("load:json-codec").count(), 1, "{out}");
     assert!(out.contains("json<>"), "{out}");
@@ -753,10 +724,12 @@ fn an_unversioned_require_of_two_majors_is_refused_on_the_app_face() {
     seed_two_major_app_project(&sandbox);
     sandbox.write(
         &sandbox.project.join("demo/entry.zio"),
-        "(module demo/entry\n\
-        \x20 (require [vendor/http/client :as http])\n\
-        \x20 (export [run]))\n\
-        \x20(defun run () (http/fetch \"x\"))\n",
+        &format!(
+            "(module demo/entry\n\
+            \x20 (require [{HTTP_PKG}/client :as http])\n\
+            \x20 (export [run]))\n\
+            \x20(defun run () (http/fetch \"x\"))\n"
+        ),
     );
     let elsewhere = sandbox.unrelated_cwd();
     println!(
@@ -787,12 +760,12 @@ fn a_missing_lock_is_refused_before_the_app_runs() {
 fn a_missing_pack_is_refused_before_the_app_runs() {
     let sandbox = Sandbox::fresh();
     seed_app_project(&sandbox);
-    fs::remove_dir_all(sandbox.home.join("packs/vendor/http/2.0.0"))
-        .expect("remove the cached pack");
+    let sha = sandbox.locked_tree_sha(&format!("{HTTP_PKG}@2"));
+    fs::remove_dir_all(sandbox.home.join("cache/pkg").join(&sha)).expect("remove the cached pack");
     println!("# command: zio --app app.zio  (the locked pack is not in the cache)");
     let error = sandbox.app_refused(&sandbox.root);
     assert!(
-        error.contains("vendor/http") && error.contains("cache"),
+        error.contains(HTTP_PKG) && error.contains("cached"),
         "the refusal names the missing pack: {error}"
     );
 }
@@ -802,12 +775,12 @@ fn a_digest_the_cache_does_not_match_is_refused() {
     let sandbox = Sandbox::fresh();
     seed_app_project(&sandbox);
     // The lock now pins a digest the cache was not extracted from.
-    let tampered = sandbox.replace_locked_digest("vendor/http@2", &"0".repeat(64));
+    let tampered = sandbox.replace_locked_tree_sha(&format!("{HTTP_PKG}@2"), &"0".repeat(64));
     fs::write(sandbox.project.join("zio.lock"), tampered).expect("write the tampered lock");
     println!("# command: zio --app app.zio  (the lock pins another digest)");
     let error = sandbox.app_refused(&sandbox.root);
     assert!(
-        error.contains("vendor/http") && error.contains(&"0".repeat(64)),
+        error.contains(HTTP_PKG) && error.contains(&"0".repeat(64)),
         "the refusal names the pinned digest: {error}"
     );
 }
@@ -818,18 +791,21 @@ fn a_polluted_cache_is_refused() {
     seed_app_project(&sandbox);
     // An extra file in the cached tree: the cache is no longer the
     // locked bytes.
+    let sha = sandbox.locked_tree_sha(&format!("{HTTP_PKG}@2"));
     fs::write(
         sandbox
             .home
-            .join("packs/vendor/http/2.0.0/vendor/http/extra.zio"),
+            .join("cache/pkg")
+            .join(&sha)
+            .join("src/extra.zio"),
         "(def smuggled 1)\n",
     )
     .expect("pollute the cache");
     println!("# command: zio --app app.zio  (the cache holds an unlisted file)");
     let error = sandbox.app_refused(&sandbox.root);
     assert!(
-        error.contains("vendor/http") && error.contains("extra.zio"),
-        "the refusal names the pollution: {error}"
+        error.contains(HTTP_PKG) && error.contains("integrity mismatch"),
+        "the refusal reports cache integrity mismatch: {error}"
     );
 }
 
@@ -837,12 +813,11 @@ fn a_polluted_cache_is_refused() {
 fn a_dangling_edge_is_refused() {
     let sandbox = Sandbox::fresh();
     seed_app_project(&sandbox);
-    // The lock's vendor/http@2 edge now points at a pack the lock does
-    // not carry.
+    // The lock's http@2 edge now points at a pack the lock does not carry.
     let lock = fs::read_to_string(sandbox.project.join("zio.lock")).expect("lockfile exists");
     let tampered = lock.replace(
-        ":deps {:json \"vendor/json@1\"}",
-        ":deps {:json \"vendor/ghost@1\"}",
+        &format!(":deps {{\"json\" \"{JSON_PKG}@1\"}}"),
+        ":deps {\"json\" \"github.com/vendor/ghost@1\"}",
     );
     assert_ne!(tampered, lock, "the edge was not replaced");
     fs::write(sandbox.project.join("zio.lock"), tampered).expect("write the tampered lock");
@@ -858,12 +833,12 @@ fn a_dangling_edge_is_refused() {
 fn an_undeclared_pack_is_refused_before_the_app_runs() {
     let sandbox = Sandbox::fresh();
     seed_app_project(&sandbox);
-    // vendor/json is locked and cached, but only as vendor/http@2's
+    // github.com/vendor/json is locked and cached, but only as http@2's
     // transitive child: the application's own scope declares no edge to
     // it, so the granted cache root is not authorization.
     sandbox.write(
         &sandbox.project.join("app.zio"),
-        "(require [vendor/json/codec :as json])\n\
+        "(require [json/codec :as json])\n\
          (defun main (argv config)\n\
          \x20 (println \"app-fetch:\" (json/encode \"x\")))\n",
     );
@@ -879,18 +854,18 @@ fn an_undeclared_pack_is_refused_before_the_app_runs() {
 fn a_wrong_identity_is_refused_before_the_app_runs() {
     let sandbox = Sandbox::fresh();
     seed_app_project(&sandbox);
-    // The project declares vendor/http ^2; the app asks for a major the
-    // lock does not carry.
+    // The project declares http v2; the app asks for a major the lock
+    // does not carry.
     sandbox.write(
         &sandbox.project.join("app.zio"),
-        "(require [vendor/http/client@7 :as http])\n\
+        "(require [http/client@7 :as http])\n\
          (defun main (argv config)\n\
          \x20 (println \"app-fetch:\" (http/fetch \"x\")))\n",
     );
     println!("# command: zio --app app.zio  (the app asks for a major the lock does not pin)");
     let error = sandbox.app_refused(&sandbox.root);
     assert!(
-        error.contains("vendor/http/client@7") && error.contains("no declared dependency"),
+        error.contains("http/client@7") && error.contains("no declared dependency"),
         "unexpected error: {error}"
     );
 }

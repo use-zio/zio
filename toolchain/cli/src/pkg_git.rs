@@ -9,7 +9,7 @@
 //! - Deterministic `zio.lock` schema 3 pinning `source`, `subdir`, `ref`, immutable
 //!   40-char `commit`, and normalized `tree-sha256`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,7 +17,7 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 
 use crate::package_manifest;
-use crate::pkg::{LockedGraph, LockedPack, zio_home};
+use crate::pkg::{ForeignLock, LockedGraph, LockedPack, zio_home};
 use zio_core::reader::reader::read_program;
 use zio_core::sexp::Sexp;
 use zio_core::value::Value;
@@ -116,11 +116,105 @@ pub(crate) struct LockV3Package {
     pub deps: BTreeMap<String, String>,
 }
 
+/// One declared foreign dependency from `package.zio`:
+/// `(dependency #js/lodash-es "^4.17.0")` or `(package/js lodash-es "^4.17.0")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeclaredForeign {
+    pub ecosystem: String,
+    pub package: String,
+    pub constraint: String,
+}
+
 /// Parsed `zio.lock` schema 3.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LockV3 {
     pub packages: BTreeMap<String, LockV3Package>,
     pub root_aliases: BTreeMap<String, String>,
+    /// ecosystem -> package -> (version, sha256 integrity).
+    pub foreign: BTreeMap<String, BTreeMap<String, (String, String)>>,
+}
+
+#[allow(dead_code)]
+pub(crate) fn zio_home_dir() -> PathBuf {
+    zio_home()
+}
+
+/// Retained vendor archive path for a pinned foreign dependency:
+/// `$ZIO_HOME/archives/foreign/<ecosystem>/<package>/<version>/<integrity>.tar.gz`.
+pub(crate) fn foreign_artifact_path(
+    ecosystem: &str,
+    package: &str,
+    version: &str,
+    integrity: &str,
+) -> PathBuf {
+    zio_home()
+        .join("archives")
+        .join("foreign")
+        .join(ecosystem)
+        .join(package)
+        .join(version)
+        .join(format!("{integrity}.tar.gz"))
+}
+
+/// Parse a foreign dependency reference (`#js/lodash-es`, `#js@scope/pkg`, `#py/demo`).
+pub(crate) fn parse_foreign_ref(reference: &str) -> Result<Option<(String, String)>, String> {
+    let Some(rest) = reference.strip_prefix('#') else {
+        return Ok(None);
+    };
+    let Some(sep) = rest.find(['/', '@']) else {
+        return Err(format!(
+            "foreign dependency `{reference}` is not #<ecosystem>/<name>"
+        ));
+    };
+    let ecosystem = &rest[..sep];
+    let package = match rest.as_bytes()[sep] {
+        b'@' => &rest[sep..],
+        _ => &rest[sep + 1..],
+    };
+    if ecosystem.is_empty()
+        || package.is_empty()
+        || package == "@"
+        || !ecosystem.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(format!(
+            "foreign dependency `{reference}` is not #<ecosystem>/<name>"
+        ));
+    }
+    if package.split('/').any(|part| part == "..") || package.starts_with('.') {
+        return Err(format!(
+            "foreign dependency `{reference}`: invalid package name"
+        ));
+    }
+    Ok(Some((ecosystem.to_string(), package.to_string())))
+}
+
+/// Verify that a pinned foreign vendor archive exists and hashes to its locked SHA-256.
+pub(crate) fn verify_foreign_artifact(
+    ecosystem: &str,
+    package: &str,
+    version: &str,
+    integrity: &str,
+) -> Result<(), String> {
+    let retained = foreign_artifact_path(ecosystem, package, version, integrity);
+    if !retained.is_file() {
+        return Err(format!(
+            "foreign {ecosystem}/{package} {version}: retained archive {} is missing; run `zio pkg install`",
+            retained.display()
+        ));
+    }
+    let bytes = fs::read(&retained).map_err(|e| {
+        format!(
+            "foreign {ecosystem}/{package} {version}: cannot read {}: {e}",
+            retained.display()
+        )
+    })?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if actual != integrity {
+        return Err(format!(
+            "foreign {ecosystem}/{package} {version}: integrity mismatch: retained archive hashes to {actual}, lock pins {integrity}"
+        ));
+    }
+    Ok(())
 }
 
 /// Immutable content-addressed package cache root: `$ZIO_HOME/cache/pkg/`.
@@ -247,6 +341,7 @@ pub(crate) fn has_package_zio(project: &Path) -> bool {
 }
 
 /// Detect whether `project/zio.lock` exists and is schema 3.
+#[allow(dead_code)]
 pub(crate) fn is_lock_v3(project: &Path) -> Result<bool, String> {
     let path = project.join(LOCK_FILE);
     if !path.is_file() {
@@ -266,6 +361,7 @@ pub(crate) fn is_lock_v3(project: &Path) -> Result<bool, String> {
 }
 
 /// Detect whether `arg` (optionally with `@ref`) is a full-domain Git package source.
+#[allow(dead_code)]
 pub(crate) fn looks_like_git_source(arg: &str) -> bool {
     let raw = arg.split_once('@').map(|(s, _)| s).unwrap_or(arg);
     GitSource::parse(raw).is_ok()
@@ -354,6 +450,9 @@ pub(crate) fn read_package_zio_deps(
                         workspace = true;
                     }
                 }
+                if source.starts_with('#') {
+                    continue;
+                }
                 deps.push(DeclaredDep {
                     alias,
                     source,
@@ -365,6 +464,107 @@ pub(crate) fn read_package_zio_deps(
         }
     }
     Ok((pkg_name, edition, deps))
+}
+
+/// Fast Rust-side reader for foreign dependencies in `project/package.zio`:
+/// `(dependency #js/lodash-es "^4.17.0")`, `(dependency #py/demo "^1.0.0")`,
+/// and `(package/js lodash-es "^4.17.0")`.
+pub(crate) fn read_package_zio_foreign(project: &Path) -> Result<Vec<DeclaredForeign>, String> {
+    let path = project.join(PACKAGE_MANIFEST);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let forms = read_program(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(Sexp::List(items, _)) = forms.first() else {
+        return Ok(Vec::new());
+    };
+    let head = match items.front() {
+        Some(Sexp::Symbol(s, _)) => s.as_str(),
+        _ => return Ok(Vec::new()),
+    };
+    if head != "package" {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for child in items.iter().skip(2) {
+        let Sexp::List(citems, _) = child else {
+            continue;
+        };
+        let Some(Sexp::Symbol(decl, _)) = citems.front() else {
+            continue;
+        };
+        match decl.as_str() {
+            "dep" if citems.len() >= 4 => {
+                let reference = match &citems[2] {
+                    Sexp::String(s, _) | Sexp::Symbol(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let constraint = match &citems[3] {
+                    Sexp::String(s, _) | Sexp::Symbol(s, _) => s.clone(),
+                    _ => continue,
+                };
+                if let Some((ecosystem, package)) = parse_foreign_ref(reference)? {
+                    out.push(DeclaredForeign {
+                        ecosystem,
+                        package,
+                        constraint,
+                    });
+                }
+            }
+            "dependency" if citems.len() >= 3 => {
+                let reference = match &citems[1] {
+                    Sexp::String(s, _) | Sexp::Symbol(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let constraint = match &citems[2] {
+                    Sexp::String(s, _) => s.clone(),
+                    _ => continue,
+                };
+                if let Some((ecosystem, package)) = parse_foreign_ref(reference)? {
+                    out.push(DeclaredForeign {
+                        ecosystem,
+                        package,
+                        constraint,
+                    });
+                }
+            }
+            "package/js" | "package/py" if citems.len() >= 3 => {
+                let eco = decl.strip_prefix("package/").unwrap();
+                let raw = match &citems[1] {
+                    Sexp::Symbol(s, _) | Sexp::String(s, _) => s.as_str(),
+                    _ => continue,
+                };
+                let constraint = match &citems[2] {
+                    Sexp::String(s, _) => s.clone(),
+                    _ => continue,
+                };
+                let reference = if eco == "js" && raw.starts_with('@') {
+                    format!("#js{raw}")
+                } else {
+                    format!("#{eco}/{raw}")
+                };
+                if let Some((ecosystem, package)) = parse_foreign_ref(&reference)? {
+                    out.push(DeclaredForeign {
+                        ecosystem,
+                        package,
+                        constraint,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Declared `(ecosystem, package)` foreign dependencies from `project/package.zio`.
+pub(crate) fn declared_foreign(project: &Path) -> Result<Vec<(String, String)>, String> {
+    Ok(read_package_zio_foreign(project)?
+        .into_iter()
+        .map(|f| (f.ecosystem, f.package))
+        .collect())
 }
 
 /// Extract major version number from a version/tag string (e.g. "v0.5.0" -> 0, "1.2.3" -> 1).
@@ -718,8 +918,18 @@ pub(crate) fn write_lock_v3(project: &Path, lock: &LockV3) -> Result<(), String>
             if i > 0 {
                 out.push_str("\n  ");
             }
+            let deps_str = if pkg.deps.is_empty() {
+                "{}".to_string()
+            } else {
+                let pairs: Vec<String> = pkg
+                    .deps
+                    .iter()
+                    .map(|(a, k)| format!("{a:?} {k:?}"))
+                    .collect();
+                format!("{{{}}}", pairs.join(" "))
+            };
             out.push_str(&format!(
-                "{:?}\n   {{:source {:?}\n    :subdir {:?}\n    :version {:?}\n    :ref {:?}\n    :commit {:?}\n    :tree-sha256 {:?}\n    :edition {}\n    :deps {{}}}}",
+                "{:?}\n   {{:source {:?}\n    :subdir {:?}\n    :version {:?}\n    :ref {:?}\n    :commit {:?}\n    :tree-sha256 {:?}\n    :edition {}\n    :deps {deps_str}}}",
                 key, pkg.source, pkg.subdir, pkg.version, pkg.git_ref, pkg.commit, pkg.tree_sha256, pkg.edition
             ));
         }
@@ -734,7 +944,33 @@ pub(crate) fn write_lock_v3(project: &Path, lock: &LockV3) -> Result<(), String>
         out.push_str(&format!("{:?} {:?}", alias, key));
     }
     out.push_str("}}\n");
-    out.push_str(" :foreign {}}\n");
+    if lock.foreign.is_empty() {
+        out.push_str(" :foreign {}}\n");
+    } else {
+        out.push_str(" :foreign\n {");
+        for (ei, (eco, pkgs)) in lock.foreign.iter().enumerate() {
+            if ei > 0 {
+                out.push_str("\n  ");
+            }
+            let eco_key =
+                if !eco.is_empty() && eco.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    format!(":{eco}")
+                } else {
+                    format!("{eco:?}")
+                };
+            out.push_str(&format!("{eco_key} {{"));
+            for (pi, (pkg_name, (ver, integrity))) in pkgs.iter().enumerate() {
+                if pi > 0 {
+                    out.push_str("\n       ");
+                }
+                out.push_str(&format!(
+                    "{pkg_name:?} {{:version {ver:?} :integrity {integrity:?}}}"
+                ));
+            }
+            out.push('}');
+        }
+        out.push_str("}}\n");
+    }
 
     let path = project.join(LOCK_FILE);
     fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -793,6 +1029,13 @@ pub(crate) fn read_lock_v3(project: &Path) -> Result<LockV3, String> {
                             ("commit", Sexp::String(s, _)) => entry.commit = s.clone(),
                             ("tree-sha256", Sexp::String(s, _)) => entry.tree_sha256 = s.clone(),
                             ("edition", Sexp::Integer(n, _)) if *n > 0 => entry.edition = *n as u64,
+                            ("deps", Sexp::Map(dep_pairs, _)) => {
+                                for (dk, dv) in dep_pairs {
+                                    if let (Sexp::String(a, _), Sexp::String(k, _)) = (dk, dv) {
+                                        entry.deps.insert(a.clone(), k.clone());
+                                    }
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -814,6 +1057,63 @@ pub(crate) fn read_lock_v3(project: &Path) -> Result<LockV3, String> {
                     }
                 }
             }
+            "foreign" => {
+                let Sexp::Map(sections, _) = v else {
+                    return Err(format!("{}: :foreign must be a map", path.display()));
+                };
+                for (ek, ev) in sections {
+                    let eco = match ek {
+                        Sexp::Keyword(s, _) | Sexp::String(s, _) => s.clone(),
+                        _ => continue,
+                    };
+                    let Sexp::Map(pkgs, _) = ev else {
+                        return Err(format!("{}: :foreign :{eco} must be a map", path.display()));
+                    };
+                    let mut eco_map = BTreeMap::new();
+                    for (pk, pv) in pkgs {
+                        let pkg_name = match pk {
+                            Sexp::String(s, _) | Sexp::Keyword(s, _) => s.clone(),
+                            _ => continue,
+                        };
+                        let Sexp::Map(fields, _) = pv else {
+                            return Err(format!(
+                                "{}: :foreign {eco}/{pkg_name} must be a map",
+                                path.display()
+                            ));
+                        };
+                        let mut version = String::new();
+                        let mut integrity = String::new();
+                        for (fk, fv) in fields {
+                            let Sexp::Keyword(fname, _) = fk else {
+                                continue;
+                            };
+                            match (fname.as_str(), fv) {
+                                ("version", Sexp::String(s, _)) => version = s.clone(),
+                                ("integrity", Sexp::String(s, _)) => integrity = s.clone(),
+                                _ => {}
+                            }
+                        }
+                        if version.is_empty() {
+                            return Err(format!(
+                                "{}: foreign {eco}/{pkg_name} has no :version",
+                                path.display()
+                            ));
+                        }
+                        if integrity.len() != 64
+                            || !integrity.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Err(format!(
+                                "{}: foreign {eco}/{pkg_name} has invalid :integrity (expected 64-char sha256 hex)",
+                                path.display()
+                            ));
+                        }
+                        eco_map.insert(pkg_name, (version, integrity));
+                    }
+                    if !eco_map.is_empty() {
+                        lock.foreign.insert(eco, eco_map);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -829,13 +1129,18 @@ pub(crate) fn read_lock_v3(project: &Path) -> Result<LockV3, String> {
 /// Audit a schema-3 `zio.lock` and return a `LockedGraph` for `PackageGraph` module resolution.
 pub(crate) fn locked_graph_v3(project: &Path) -> Result<LockedGraph, String> {
     let lock_exists = project.join(LOCK_FILE).is_file();
-    let (_, _, declared) = read_package_zio_deps(project)?;
+    let declared = if has_package_zio(project) {
+        read_package_zio_deps(project)?.2
+    } else {
+        Vec::new()
+    };
+    let declared_foreign = read_package_zio_foreign(project)?;
     let canonical_project = project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", project.display()))?;
 
     if !lock_exists {
-        if declared.iter().any(|d| !d.workspace) {
+        if declared.iter().any(|d| !d.workspace) || !declared_foreign.is_empty() {
             return Err(format!(
                 "{PACKAGE_MANIFEST} declares dependencies but {LOCK_FILE} is missing; run `zio pkg install`"
             ));
@@ -898,10 +1203,53 @@ pub(crate) fn locked_graph_v3(project: &Path) -> Result<LockedGraph, String> {
         );
     }
 
+    for (key, pkg) in &lock.packages {
+        for (alias, dep_key) in &pkg.deps {
+            if !lock.packages.contains_key(dep_key) {
+                return Err(format!(
+                    "{LOCK_FILE}: package {key} has dangling edge {alias:?} -> {dep_key} (not in :packages)"
+                ));
+            }
+        }
+    }
+    for (alias, root_key) in &lock.root_aliases {
+        if !lock.packages.contains_key(root_key) {
+            return Err(format!(
+                "{LOCK_FILE}: root alias {alias:?} has dangling edge -> {root_key} (not in :packages)"
+            ));
+        }
+    }
+
+    for fdep in &declared_foreign {
+        let pinned = lock
+            .foreign
+            .get(&fdep.ecosystem)
+            .and_then(|m| m.get(&fdep.package))
+            .is_some();
+        if !pinned {
+            return Err(format!(
+                "{PACKAGE_MANIFEST} declares foreign dependency #{}/{} which is missing from {LOCK_FILE}; run `zio pkg install`",
+                fdep.ecosystem, fdep.package
+            ));
+        }
+    }
+
+    let mut foreign = Vec::new();
+    for (ecosystem, pkgs) in lock.foreign {
+        for (name, (version, integrity)) in pkgs {
+            foreign.push(ForeignLock {
+                ecosystem: ecosystem.clone(),
+                name,
+                version,
+                integrity,
+            });
+        }
+    }
+
     Ok(LockedGraph {
         packs,
         roots: lock.root_aliases,
-        foreign: Vec::new(),
+        foreign,
         project_root: Some(canonical_project),
     })
 }
@@ -983,6 +1331,180 @@ fn upsert_dep_in_package_zio(
     Ok(())
 }
 
+/// Canonical `<host>/<owner>/<repo>[/<subdir>]` ID of a locked package entry.
+fn lock_pkg_canonical_id(pkg: &LockV3Package) -> String {
+    if pkg.subdir.is_empty() {
+        pkg.source.clone()
+    } else {
+        format!("{}/{}", pkg.source, pkg.subdir)
+    }
+}
+
+/// Find a reusable, integrity-verified cached entry in `existing` matching `(canonical, ref_spec)`.
+fn find_reusable_locked(
+    existing: &LockV3,
+    canonical: &str,
+    ref_spec: &str,
+) -> Option<LockV3Package> {
+    existing
+        .packages
+        .values()
+        .find(|p| lock_pkg_canonical_id(p) == canonical && p.git_ref == ref_spec)
+        .filter(|p| {
+            let dir = cache_dir_for(&p.tree_sha256);
+            dir.is_dir() && tree_sha256(&dir).ok().as_deref() == Some(p.tree_sha256.as_str())
+        })
+        .cloned()
+}
+
+/// Recursively resolve transitive `(dep ...)` entries declared inside `pkg`'s cached `package.zio`,
+/// populating `pkg.deps` and inserting every transitive package into `next_lock.packages`.
+fn resolve_package_graph_v3(
+    key: String,
+    mut pkg: LockV3Package,
+    existing_lock: &LockV3,
+    next_lock: &mut LockV3,
+    offline: bool,
+    force_refresh: bool,
+    visiting: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let canonical = lock_pkg_canonical_id(&pkg);
+    if !visiting.insert(canonical.clone()) {
+        return Err(format!(
+            "circular dependency detected involving {canonical}"
+        ));
+    }
+
+    let pkg_cache = cache_dir_for(&pkg.tree_sha256);
+    let mut resolved_deps = BTreeMap::new();
+    if pkg_cache.join(PACKAGE_MANIFEST).is_file() {
+        let (_, _, sub_deps) = read_package_zio_deps(&pkg_cache)?;
+        for sub in &sub_deps {
+            if sub.workspace {
+                continue;
+            }
+            let sub_src = GitSource::parse(&sub.source)?;
+            let sub_canonical = sub_src.canonical_id();
+            if visiting.contains(&sub_canonical) {
+                return Err(format!(
+                    "circular dependency detected: {canonical} -> {sub_canonical}"
+                ));
+            }
+            let sub_pkg = if !force_refresh {
+                match find_reusable_locked(existing_lock, &sub_canonical, &sub.version_ref) {
+                    Some(reused) => reused,
+                    None => fetch_and_cache(&sub_src, &sub.version_ref, offline)?,
+                }
+            } else {
+                fetch_and_cache(&sub_src, &sub.version_ref, offline)?
+            };
+            let sub_key = lock_key_for(&sub_canonical, &sub_pkg.version);
+            resolved_deps.insert(sub.alias.clone(), sub_key.clone());
+            if !next_lock.packages.contains_key(&sub_key) {
+                resolve_package_graph_v3(
+                    sub_key,
+                    sub_pkg,
+                    existing_lock,
+                    next_lock,
+                    offline,
+                    force_refresh,
+                    visiting,
+                )?;
+            }
+        }
+    }
+
+    visiting.remove(&canonical);
+    pkg.deps = resolved_deps;
+    next_lock.packages.insert(key, pkg);
+    Ok(())
+}
+
+/// Return the set of lock package keys reachable from `lock.root_aliases`.
+fn reachable_lock_keys(lock: &LockV3) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<String> = lock.root_aliases.values().cloned().collect();
+    while let Some(key) = stack.pop() {
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        if let Some(pkg) = lock.packages.get(&key) {
+            for dep_key in pkg.deps.values() {
+                if !visited.contains(dep_key) {
+                    stack.push(dep_key.clone());
+                }
+            }
+        }
+    }
+    visited
+}
+
+/// Resolve all declared root dependencies (plus their transitive dependencies) into a fresh `LockV3`.
+fn resolve_all_v3(
+    project: &Path,
+    existing_lock: &LockV3,
+    offline: bool,
+    force_refresh: bool,
+) -> Result<LockV3, String> {
+    let (_, _, declared) = read_package_zio_deps(project)?;
+    let mut next_lock = LockV3::default();
+    let mut visiting = BTreeSet::new();
+    for dep in &declared {
+        if dep.workspace {
+            continue;
+        }
+        let git_src = GitSource::parse(&dep.source)?;
+        let canonical = git_src.canonical_id();
+        let pkg = if !force_refresh {
+            let reused = existing_lock
+                .root_aliases
+                .get(&dep.alias)
+                .and_then(|k| existing_lock.packages.get(k))
+                .filter(|p| lock_pkg_canonical_id(p) == canonical && p.git_ref == dep.version_ref)
+                .filter(|p| {
+                    let dir = cache_dir_for(&p.tree_sha256);
+                    dir.is_dir()
+                        && tree_sha256(&dir).ok().as_deref() == Some(p.tree_sha256.as_str())
+                })
+                .cloned();
+            match reused {
+                Some(existing) => existing,
+                None => fetch_and_cache(&git_src, &dep.version_ref, offline)?,
+            }
+        } else {
+            fetch_and_cache(&git_src, &dep.version_ref, offline)?
+        };
+        let key = lock_key_for(&canonical, &pkg.version);
+        next_lock
+            .root_aliases
+            .insert(dep.alias.clone(), key.clone());
+        resolve_package_graph_v3(
+            key,
+            pkg,
+            existing_lock,
+            &mut next_lock,
+            offline,
+            force_refresh,
+            &mut visiting,
+        )?;
+    }
+    // Preserve pinned :foreign entries that remain declared in package.zio.
+    for fdep in read_package_zio_foreign(project)? {
+        if let Some((ver, integrity)) = existing_lock
+            .foreign
+            .get(&fdep.ecosystem)
+            .and_then(|m| m.get(&fdep.package))
+        {
+            next_lock
+                .foreign
+                .entry(fdep.ecosystem)
+                .or_default()
+                .insert(fdep.package, (ver.clone(), integrity.clone()));
+        }
+    }
+    Ok(next_lock)
+}
+
 /// `zio pkg add <alias> <host>/<owner>/<repo>[/<subdir>][@<ref>] [--offline]`
 pub(crate) fn cmd_add_git(project: &Path, args: &[String]) -> Result<(), String> {
     let offline = args.iter().any(|a| a == "--offline");
@@ -1018,21 +1540,15 @@ pub(crate) fn cmd_add_git(project: &Path, args: &[String]) -> Result<(), String>
         ));
     }
 
-    let mut lock = read_lock_v3(project)?;
+    let existing_lock = read_lock_v3(project)?;
+    let mut lock = existing_lock.clone();
     let canonical = git_src.canonical_id();
     let pkg = if offline {
         // Offline add succeeds only if an existing lock entry matches the source and its cache is intact.
         let existing = lock
             .packages
             .values()
-            .find(|p| {
-                let id = if p.subdir.is_empty() {
-                    p.source.clone()
-                } else {
-                    format!("{}/{}", p.source, p.subdir)
-                };
-                id == canonical
-            })
+            .find(|p| lock_pkg_canonical_id(p) == canonical)
             .cloned()
             .ok_or_else(|| {
                 format!("--offline: {canonical}@{ref_spec} is not in {LOCK_FILE} cache")
@@ -1051,7 +1567,16 @@ pub(crate) fn cmd_add_git(project: &Path, args: &[String]) -> Result<(), String>
     let key = lock_key_for(&canonical, &pkg.version);
     upsert_dep_in_package_zio(project, &alias, &canonical, &pkg.git_ref)?;
     lock.root_aliases.insert(alias.clone(), key.clone());
-    lock.packages.insert(key.clone(), pkg.clone());
+    let mut visiting = BTreeSet::new();
+    resolve_package_graph_v3(
+        key,
+        pkg.clone(),
+        &existing_lock,
+        &mut lock,
+        offline,
+        false,
+        &mut visiting,
+    )?;
     write_lock_v3(project, &lock)?;
     println!(
         "added {alias} -> {canonical} ({}, commit {}, tree {})",
@@ -1105,9 +1630,8 @@ pub(crate) fn cmd_remove_git(project: &Path, args: &[String]) -> Result<(), Stri
     if project.join(LOCK_FILE).is_file() {
         let mut lock = read_lock_v3(project)?;
         lock.root_aliases.remove(alias);
-        let kept_keys: std::collections::BTreeSet<String> =
-            lock.root_aliases.values().cloned().collect();
-        lock.packages.retain(|k, _| kept_keys.contains(k));
+        let reachable = reachable_lock_keys(&lock);
+        lock.packages.retain(|k, _| reachable.contains(k));
         write_lock_v3(project, &lock)?;
     }
     println!("removed {alias} (cache kept: content-addressed)");
@@ -1126,7 +1650,7 @@ pub(crate) fn cmd_install_v3(project: &Path, args: &[String]) -> Result<(), Stri
         ));
     }
 
-    let mut lock = read_lock_v3(project)?;
+    let lock = read_lock_v3(project)?;
     if frozen {
         for dep in &declared {
             if dep.workspace {
@@ -1138,12 +1662,15 @@ pub(crate) fn cmd_install_v3(project: &Path, args: &[String]) -> Result<(), Stri
                     dep.alias, dep.source
                 ));
             };
-            let Some(pkg) = lock.packages.get(key) else {
+            if !lock.packages.contains_key(key) {
                 return Err(format!(
                     "--frozen: alias {:?} points to missing lock key {key}",
                     dep.alias
                 ));
-            };
+            }
+        }
+        // Verify every locked package (direct + transitive) is cached and matches tree-sha256.
+        for (key, pkg) in &lock.packages {
             let dir = cache_dir_for(&pkg.tree_sha256);
             if !dir.is_dir() {
                 if offline {
@@ -1152,7 +1679,7 @@ pub(crate) fn cmd_install_v3(project: &Path, args: &[String]) -> Result<(), Stri
                         pkg.tree_sha256
                     ));
                 }
-                let src = GitSource::parse(&dep.source)?;
+                let src = GitSource::parse(&lock_pkg_canonical_id(pkg))?;
                 let fetched = fetch_and_cache(&src, &pkg.commit, false)?;
                 if fetched.tree_sha256 != pkg.tree_sha256 {
                     return Err(format!(
@@ -1170,58 +1697,225 @@ pub(crate) fn cmd_install_v3(project: &Path, args: &[String]) -> Result<(), Stri
                 }
             }
         }
-        println!("frozen install verified ({} packages)", lock.packages.len());
+        for fdep in read_package_zio_foreign(project)? {
+            let Some((ver, integrity)) = lock
+                .foreign
+                .get(&fdep.ecosystem)
+                .and_then(|m| m.get(&fdep.package))
+            else {
+                return Err(format!(
+                    "--frozen: foreign dependency #{}/{} is missing from {LOCK_FILE}",
+                    fdep.ecosystem, fdep.package
+                ));
+            };
+            verify_foreign_artifact(&fdep.ecosystem, &fdep.package, ver, integrity)?;
+        }
+        for (eco, pkgs) in &lock.foreign {
+            for (pkg_name, (ver, integrity)) in pkgs {
+                verify_foreign_artifact(eco, pkg_name, ver, integrity)?;
+            }
+        }
+        let foreign_count: usize = lock.foreign.values().map(BTreeMap::len).sum();
+        if foreign_count > 0 {
+            println!(
+                "frozen install verified ({} packages, {} foreign)",
+                lock.packages.len(),
+                foreign_count
+            );
+        } else {
+            println!("frozen install verified ({} packages)", lock.packages.len());
+        }
         return Ok(());
     }
 
-    let mut next_lock = LockV3::default();
-    for dep in &declared {
-        if dep.workspace {
-            continue;
-        }
-        let git_src = GitSource::parse(&dep.source)?;
-        let canonical = git_src.canonical_id();
-        // Reuse existing lock entry if already locked and cached cleanly.
-        let reused = lock
-            .root_aliases
-            .get(&dep.alias)
-            .and_then(|k| lock.packages.get(k))
-            .filter(|p| {
-                let id = if p.subdir.is_empty() {
-                    p.source.clone()
-                } else {
-                    format!("{}/{}", p.source, p.subdir)
-                };
-                id == canonical && p.git_ref == dep.version_ref
-            })
-            .cloned();
-
-        let pkg = match reused {
-            Some(existing)
-                if cache_dir_for(&existing.tree_sha256).is_dir()
-                    && tree_sha256(&cache_dir_for(&existing.tree_sha256))
-                        .ok()
-                        .as_deref()
-                        == Some(existing.tree_sha256.as_str()) =>
-            {
-                existing
-            }
-            _ => fetch_and_cache(&git_src, &dep.version_ref, offline)?,
-        };
-        let key = lock_key_for(&canonical, &pkg.version);
-        next_lock
-            .root_aliases
-            .insert(dep.alias.clone(), key.clone());
-        next_lock.packages.insert(key, pkg);
-    }
-    lock = next_lock;
-    write_lock_v3(project, &lock)?;
+    let next_lock = resolve_all_v3(project, &lock, offline, false)?;
+    write_lock_v3(project, &next_lock)?;
     println!(
         "installed {} packages into {}",
-        lock.packages.len(),
+        next_lock.packages.len(),
         pkg_cache_root().display()
     );
     Ok(())
+}
+
+/// `zio pkg update [--offline]` on `package.zio` + `zio.lock` schema 3.
+/// Re-resolves every declared ref and transitive dependency against its Git source.
+pub(crate) fn cmd_update_v3(project: &Path, args: &[String]) -> Result<(), String> {
+    if let Some(arg) = args.iter().find(|a| *a != "--offline") {
+        return Err(format!(
+            "pkg update: unknown flag {arg}; usage: zio pkg update [--offline]"
+        ));
+    }
+    let offline = args.iter().any(|a| a == "--offline");
+    if !has_package_zio(project) {
+        return Err(format!(
+            "no {PACKAGE_MANIFEST} in {}; run `zio pkg init` first",
+            project.display()
+        ));
+    }
+    let old_lock = read_lock_v3(project)?;
+    let next_lock = resolve_all_v3(project, &old_lock, offline, true)?;
+    write_lock_v3(project, &next_lock)?;
+    if next_lock.packages.is_empty() {
+        println!("nothing to update");
+        return Ok(());
+    }
+    let mut changed = 0usize;
+    for (key, pkg) in &next_lock.packages {
+        let prev_commit = old_lock.packages.get(key).map(|p| p.commit.as_str());
+        if prev_commit != Some(pkg.commit.as_str()) {
+            changed += 1;
+            println!(
+                "updated {key} ({}, commit {}, tree {})",
+                pkg.git_ref,
+                &pkg.commit[..12.min(pkg.commit.len())],
+                &pkg.tree_sha256[..12.min(pkg.tree_sha256.len())]
+            );
+        }
+    }
+    if changed == 0 {
+        println!(
+            "all {} packages already up to date",
+            next_lock.packages.len()
+        );
+    }
+    Ok(())
+}
+
+/// `zio pkg list` on `package.zio` + `zio.lock` schema 3.
+pub(crate) fn cmd_list_v3(project: &Path) -> Result<(), String> {
+    let declared = if has_package_zio(project) {
+        read_package_zio_deps(project)?.2
+    } else {
+        Vec::new()
+    };
+    let lock = read_lock_v3(project)?;
+    let cache_state = |pkg: &LockV3Package| {
+        if cache_dir_for(&pkg.tree_sha256).is_dir() {
+            "yes"
+        } else {
+            "no"
+        }
+    };
+    println!(
+        "{:<24} {:<12} {:<10} {:<12} cache",
+        "package", "ref", "version", "commit"
+    );
+    let mut covered = BTreeSet::new();
+    for dep in &declared {
+        if dep.workspace {
+            println!(
+                "{:<24} {:<12} {:<10} {:<12} workspace",
+                dep.alias, "-", "-", "-"
+            );
+            continue;
+        }
+        let key = lock.root_aliases.get(&dep.alias);
+        let pkg = key.and_then(|k| {
+            covered.insert(k.clone());
+            lock.packages.get(k)
+        });
+        let commit_short = pkg
+            .map(|p| p.commit.chars().take(12).collect::<String>())
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "{:<24} {:<12} {:<10} {:<12} {}",
+            dep.alias,
+            dep.version_ref,
+            pkg.map(|p| p.version.as_str()).unwrap_or("-"),
+            commit_short,
+            pkg.map(cache_state).unwrap_or("-")
+        );
+    }
+    let reachable = reachable_lock_keys(&lock);
+    for (key, pkg) in &lock.packages {
+        if covered.contains(key) {
+            continue;
+        }
+        let role = if reachable.contains(key) {
+            "(transitive)"
+        } else {
+            "(orphan)"
+        };
+        let commit_short: String = pkg.commit.chars().take(12).collect();
+        println!(
+            "{:<24} {:<12} {:<10} {:<12} {}",
+            key,
+            role,
+            pkg.version,
+            commit_short,
+            cache_state(pkg)
+        );
+    }
+    let declared_foreign = if has_package_zio(project) {
+        read_package_zio_foreign(project)?
+    } else {
+        Vec::new()
+    };
+    let mut covered_foreign = BTreeSet::new();
+    for fdep in &declared_foreign {
+        let label = format!("#{}/{}", fdep.ecosystem, fdep.package);
+        let pinned = lock
+            .foreign
+            .get(&fdep.ecosystem)
+            .and_then(|m| m.get(&fdep.package));
+        covered_foreign.insert((fdep.ecosystem.clone(), fdep.package.clone()));
+        let (ver, digest_short, cached) = match pinned {
+            Some((v, d)) => (
+                v.as_str(),
+                d.chars().take(12).collect::<String>(),
+                if foreign_artifact_path(&fdep.ecosystem, &fdep.package, v, d).is_file() {
+                    "yes"
+                } else {
+                    "no"
+                },
+            ),
+            None => ("-", "-".to_string(), "-"),
+        };
+        println!(
+            "{:<24} {:<12} {:<10} {:<12} {}",
+            label, fdep.constraint, ver, digest_short, cached
+        );
+    }
+    for (eco, pkgs) in &lock.foreign {
+        for (pkg_name, (ver, digest)) in pkgs {
+            if covered_foreign.contains(&(eco.clone(), pkg_name.clone())) {
+                continue;
+            }
+            let label = format!("#{eco}/{pkg_name}");
+            let digest_short: String = digest.chars().take(12).collect();
+            let cached = if foreign_artifact_path(eco, pkg_name, ver, digest).is_file() {
+                "yes"
+            } else {
+                "no"
+            };
+            println!(
+                "{:<24} {:<12} {:<10} {:<12} {}",
+                label, "(orphan)", ver, digest_short, cached
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `zio pkg search <keyword>` / `zio search <keyword>` against a v1 `packages.zio`
+/// registry file or HTTP registry (`ZIO_REGISTRY=https://...`).
+pub(crate) fn cmd_search_v3(args: &[String]) -> Result<(), String> {
+    let keyword = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .ok_or_else(|| "usage: zio search <keyword>".to_string())?;
+    if args.iter().any(|a| a.starts_with("--")) {
+        return Err("usage: zio search <keyword>".to_string());
+    }
+    match try_search_registry_v1(keyword)? {
+        Some(0) => Err(format!("no package matching \"{keyword}\" in the registry")),
+        Some(_) => Ok(()),
+        None => Err(
+            "cannot search: no registry configured (set ZIO_REGISTRY to a packages.zio path or HTTP registry URL)"
+                .to_string(),
+        ),
+    }
 }
 
 /// `zio pkg verify [--offline]` on `package.zio` + `zio.lock` schema 3.
@@ -1232,40 +1926,49 @@ pub(crate) fn cmd_verify_v3(project: &Path, args: &[String]) -> Result<(), Strin
         ));
     }
     let graph = locked_graph_v3(project)?;
-    if graph.packs.is_empty() {
+    if graph.packs.is_empty() && graph.foreign.is_empty() {
         println!("nothing locked");
         return Ok(());
     }
     for (key, pack) in &graph.packs {
         println!("{key}: ok (tree {})", &pack.sha256[..12]);
     }
+    for f in &graph.foreign {
+        verify_foreign_artifact(&f.ecosystem, &f.name, &f.version, &f.integrity)?;
+        println!(
+            "foreign {}/{} {}: ok (sha256 {})",
+            f.ecosystem,
+            f.name,
+            f.version,
+            &f.integrity[..12.min(f.integrity.len())]
+        );
+    }
     Ok(())
 }
 
-/// Search a read-only `packages.zio` registry index (`{:schema 1 :packages [...]}`).
-pub(crate) fn try_search_registry_v1(keyword: &str) -> Result<Option<usize>, String> {
-    let candidates: Vec<PathBuf> = {
-        let mut v = Vec::new();
-        if let Ok(env) = std::env::var("ZIO_REGISTRY") {
-            let p = PathBuf::from(env);
-            if p.is_file() {
-                v.push(p);
+fn url_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
             }
         }
-        if let Ok(cwd) = std::env::current_dir() {
-            let p = cwd.join("apps/registry/packages.zio");
-            if p.is_file() {
-                v.push(p);
-            }
-        }
-        v
-    };
-    let Some(path) = candidates.into_iter().next() else {
-        return Ok(None);
-    };
-    let text =
-        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let forms = read_program(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    out
+}
+
+/// Parse a registry v1 S-expression (`{:schema 1 :packages [...]}`) and print matching packages.
+fn search_registry_sexp(
+    text: &str,
+    keyword: &str,
+    filter_locally: bool,
+    origin: &str,
+) -> Result<Option<usize>, String> {
+    let forms = read_program(text).map_err(|e| format!("{origin}: {e}"))?;
     let Some(Sexp::Map(entries, _)) = forms.first() else {
         return Ok(None);
     };
@@ -1299,11 +2002,250 @@ pub(crate) fn try_search_registry_v1(keyword: &str) -> Result<Option<usize>, Str
                 _ => {}
             }
         }
-        let hay = format!("{source} {summary} {}", tags.join(" ")).to_lowercase();
-        if hay.contains(&needle) {
+        let matches = if filter_locally {
+            let hay = format!("{source} {summary} {}", tags.join(" ")).to_lowercase();
+            hay.contains(&needle)
+        } else {
+            true
+        };
+        if matches {
             println!("{:<36} v{:<8} {}", source, version, summary);
             found += 1;
         }
     }
     Ok(Some(found))
+}
+
+/// Search a read-only `packages.zio` registry index (`{:schema 1 :packages [...]}`),
+/// supporting both remote HTTP registries (`ZIO_REGISTRY=https://...`) via `/api/search?q=...`
+/// and local `packages.zio` files.
+pub(crate) fn try_search_registry_v1(keyword: &str) -> Result<Option<usize>, String> {
+    if let Ok(env) = std::env::var("ZIO_REGISTRY") {
+        let trimmed = env.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            #[cfg(feature = "host-platform")]
+            {
+                let base = trimmed.trim_end_matches('/');
+                let url = format!("{base}/api/search?q={}", url_encode_query(keyword));
+                let resp = ureq::get(&url)
+                    .call()
+                    .map_err(|e| format!("registry search failed ({url}): {e}"))?;
+                let body = resp
+                    .into_string()
+                    .map_err(|e| format!("cannot read registry response ({url}): {e}"))?;
+                return search_registry_sexp(&body, keyword, false, &url);
+            }
+            #[cfg(not(feature = "host-platform"))]
+            {
+                return Err(format!(
+                    "HTTP registry search ({trimmed}) requires the host-platform feature"
+                ));
+            }
+        }
+    }
+
+    let candidates: Vec<PathBuf> = {
+        let mut v = Vec::new();
+        if let Ok(env) = std::env::var("ZIO_REGISTRY") {
+            let p = PathBuf::from(env);
+            if p.is_file() {
+                v.push(p);
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let p = cwd.join("apps/registry/packages.zio");
+            if p.is_file() {
+                v.push(p);
+            }
+        }
+        v
+    };
+    let Some(path) = candidates.into_iter().next() else {
+        return Ok(None);
+    };
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    search_registry_sexp(&text, keyword, true, &path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_v3_roundtrips_deps_map() {
+        let tmp = std::env::temp_dir().join(format!("zio-lock-v3-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mut lock = LockV3::default();
+        lock.root_aliases
+            .insert("a".to_string(), "github.com/acme/a@1".to_string());
+        let mut a_deps = BTreeMap::new();
+        a_deps.insert("b".to_string(), "github.com/acme/b@0".to_string());
+        lock.packages.insert(
+            "github.com/acme/a@1".to_string(),
+            LockV3Package {
+                source: "github.com/acme/a".to_string(),
+                subdir: String::new(),
+                version: "1.0.0".to_string(),
+                git_ref: "v1.0.0".to_string(),
+                commit: "a".repeat(40),
+                tree_sha256: "1".repeat(64),
+                edition: 1,
+                deps: a_deps,
+            },
+        );
+        lock.packages.insert(
+            "github.com/acme/b@0".to_string(),
+            LockV3Package {
+                source: "github.com/acme/b".to_string(),
+                subdir: String::new(),
+                version: "0.2.0".to_string(),
+                git_ref: "v0.2.0".to_string(),
+                commit: "b".repeat(40),
+                tree_sha256: "2".repeat(64),
+                edition: 1,
+                deps: BTreeMap::new(),
+            },
+        );
+
+        write_lock_v3(&tmp, &lock).unwrap();
+        let parsed = read_lock_v3(&tmp).unwrap();
+        assert_eq!(parsed, lock);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reachable_lock_keys_follows_transitive_edges() {
+        let mut lock = LockV3::default();
+        lock.root_aliases
+            .insert("a".to_string(), "k/a@1".to_string());
+        let mut a_deps = BTreeMap::new();
+        a_deps.insert("b".to_string(), "k/b@1".to_string());
+        lock.packages.insert(
+            "k/a@1".to_string(),
+            LockV3Package {
+                source: "k/a".to_string(),
+                subdir: String::new(),
+                version: "1.0.0".to_string(),
+                git_ref: "v1.0.0".to_string(),
+                commit: "a".repeat(40),
+                tree_sha256: "1".repeat(64),
+                edition: 1,
+                deps: a_deps,
+            },
+        );
+        lock.packages.insert(
+            "k/b@1".to_string(),
+            LockV3Package {
+                source: "k/b".to_string(),
+                subdir: String::new(),
+                version: "1.0.0".to_string(),
+                git_ref: "v1.0.0".to_string(),
+                commit: "b".repeat(40),
+                tree_sha256: "2".repeat(64),
+                edition: 1,
+                deps: BTreeMap::new(),
+            },
+        );
+        lock.packages.insert(
+            "k/orphan@1".to_string(),
+            LockV3Package {
+                source: "k/orphan".to_string(),
+                subdir: String::new(),
+                version: "1.0.0".to_string(),
+                git_ref: "v1.0.0".to_string(),
+                commit: "c".repeat(40),
+                tree_sha256: "3".repeat(64),
+                edition: 1,
+                deps: BTreeMap::new(),
+            },
+        );
+        let reach = reachable_lock_keys(&lock);
+        assert!(reach.contains("k/a@1"));
+        assert!(reach.contains("k/b@1"));
+        assert!(!reach.contains("k/orphan@1"));
+    }
+
+    #[test]
+    fn search_registry_sexp_parses_http_api_response() {
+        let body = r#"{:schema 1 :query "http" :packages [{:source "github.com/use-zio/rill" :version "0.1.0" :summary "HTTP router"}]}"#;
+        let count = search_registry_sexp(body, "http", false, "http://test/api/search")
+            .unwrap()
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn url_encode_query_escapes_special_chars() {
+        assert_eq!(url_encode_query("hello world&q=1"), "hello%20world%26q%3D1");
+    }
+
+    #[test]
+    fn lock_v3_roundtrips_foreign_section() {
+        let tmp = std::env::temp_dir().join(format!("zio-lock-v3-foreign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let digest_js = "a".repeat(64);
+        let digest_py = "b".repeat(64);
+        let mut lock = LockV3::default();
+        lock.foreign
+            .entry("js".into())
+            .or_default()
+            .insert("lodash-es".into(), ("4.17.21".into(), digest_js.clone()));
+        lock.foreign
+            .entry("py".into())
+            .or_default()
+            .insert("demo".into(), ("1.0.0".into(), digest_py.clone()));
+
+        write_lock_v3(&tmp, &lock).unwrap();
+        let parsed = read_lock_v3(&tmp).unwrap();
+        assert_eq!(parsed, lock);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn read_package_zio_foreign_parses_dependency_and_package_js() {
+        let tmp = std::env::temp_dir().join(format!("zio-pkg-zio-foreign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        fs::write(
+            tmp.join(PACKAGE_MANIFEST),
+            r##"(package github.com/acme/demo
+  (version "0.1.0")
+  (edition 1)
+  (dep demo "#py/demo" "^1.0.0")
+  (package/js lodash-es "^4.17.0")
+  (package/js @scope/pkg "^2.0.0"))
+"##,
+        )
+        .unwrap();
+
+        let foreign = read_package_zio_foreign(&tmp).unwrap();
+        assert_eq!(
+            foreign,
+            vec![
+                DeclaredForeign {
+                    ecosystem: "py".into(),
+                    package: "demo".into(),
+                    constraint: "^1.0.0".into(),
+                },
+                DeclaredForeign {
+                    ecosystem: "js".into(),
+                    package: "lodash-es".into(),
+                    constraint: "^4.17.0".into(),
+                },
+                DeclaredForeign {
+                    ecosystem: "js".into(),
+                    package: "@scope/pkg".into(),
+                    constraint: "^2.0.0".into(),
+                },
+            ]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pre-push gate: catch fmt, version drift, clippy, unit tests, and status drift
+# before spending GitHub Actions CI quota.
+echo "[pre-push] running fast local gate (just check --fail-fast)..."
+just verify check --fail-fast
+
+echo "[pre-push] checking generated project status..."
+bash tools/project-status.sh --check

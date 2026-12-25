@@ -19,32 +19,50 @@ trap 'rm -rf "$WORK"' EXIT
 PROJECT="$WORK/project"
 DELIVERY="${2:-$WORK/delivery}"
 mkdir "$DELIVERY"
-mkdir -p "$PROJECT" "$WORK/data/locked" "$WORK/share" "$WORK/pack/zio/accept"
+mkdir -p "$PROJECT" "$WORK/data/locked" "$WORK/share" "$WORK/mirror-accept/src"
 DELIVERY="$(realpath "$DELIVERY")"
-export HOME="$WORK/home" ZIO_HOME="$WORK/home/zio" ZIO_REGISTRY="$WORK/registry"
+export HOME="$WORK/home" ZIO_HOME="$WORK/home/zio"
+export ZIO_GIT_MIRROR="github.com/use-zio/accept=$WORK/mirror-accept"
 unset ZIO_PATH
-mkdir -p "$HOME" "$ZIO_REGISTRY"
+mkdir -p "$HOME"
 cp -r "$HERE/main.zio" "$HERE/acc" "$PROJECT/"
 printf 'keep-bytes' > "$WORK/data/locked/keep.txt"
 dd if=/dev/zero of="$PROJECT/payload.bin" bs=1048576 count=1 status=none
 
-# Publish the formatter to a private registry, then take the registry away.
+# Publish the formatter to a private local Git repo, install via package.zio + zio.lock schema 3,
+# then disconnect the Git mirror completely.
 cd "$WORK"
-echo '{:name "zio/accept" :version "1.0.0" :edition 1 :capabilities [] :description "count formatter"}' > pack/PACK.zio
-cat > pack/zio/accept/util.zio <<'ZIO'
-(module zio/accept/util (export [report]))
+cat > mirror-accept/package.zio <<'ZIO'
+(package github.com/use-zio/accept
+  (version "1.0.0")
+  (edition 1)
+  (kind :lib)
+  (runtime ">=0.1 <1.0"))
+ZIO
+cat > mirror-accept/src/util.zio <<'ZIO'
+(module accept/util (export [report]))
 (defun report (result) (str (get result :bytes) " bytes in " (get result :chunks) " chunks"))
 ZIO
-"$ZIO" pkg pack pack -o registry/accept.tar.gz
-sha=$(sha256sum registry/accept.tar.gz | cut -d' ' -f1)
-cat > registry/packs.zio <<INDEX
-{:schema 1 :packs {:zio/accept {:description "count formatter" :versions
- {"1.0.0" {:universal {:archive "accept.tar.gz" :sha256 "$sha"}}}}}}
-INDEX
-echo '{:schema 1 :name "demo/cli" :deps {:zio/accept "^1.0"}}' > project/zio.pkg
+git -C mirror-accept init -b main -q
+git -C mirror-accept config user.email "accept@zio.invalid"
+git -C mirror-accept config user.name "Zio Acceptance"
+git -C mirror-accept add .
+git -C mirror-accept commit -q -m "initial accept"
+git -C mirror-accept tag v1.0.0
+
+cat > project/package.zio <<'ZIO'
+(package github.com/demo/cli
+  (version "0.1.0")
+  (edition 1)
+  (kind :app)
+  (runtime ">=0.1 <1.0")
+  (dep accept "github.com/use-zio/accept" "v1.0.0"))
+ZIO
 (cd project && "$ZIO" pkg install)
-mv registry disconnected
+mv mirror-accept disconnected
 cp project/zio.lock original.lock
+sha="$(grep -oE ':tree-sha256 "[0-9a-f]{64}"' original.lock | head -n 1 | cut -d'"' -f2)"
+[ -n "$sha" ] || { echo "cli-tool: failed to extract tree-sha256 from zio.lock" >&2; exit 1; }
 
 app=("$ZIO" --lib-dir "$LIBS" --app "$PROJECT/main.zio" --app-root "$PROJECT"
      --app-root-dir "$WORK/data" --app-share "$WORK/share")
@@ -68,10 +86,10 @@ mv project/zio.lock saved.lock
 reject_graph 'zio.lock.*missing'
 mv saved.lock project/zio.lock
 mv "$ZIO_HOME" cache
-reject_graph 'not in the cache'
+reject_graph 'not cached'
 mv cache "$ZIO_HOME"
 sed "s/$sha/$(printf '%064d' 0)/" original.lock > project/zio.lock
-reject_graph "archive $sha, lock pins 0{64}"
+reject_graph "0{64}"
 cp original.lock project/zio.lock
 
 unshare --user --map-root-user --net bash -ec '
@@ -115,7 +133,7 @@ if ls -a "$WORK/data" | grep -q 'zio-atomic-'; then
 fi
 
 # Drop the project and package cache before starting the sealed executable.
-rm -rf "$PROJECT" "$WORK/home" pack disconnected
+rm -rf "$PROJECT" "$WORK/home" disconnected
 (cd "$DELIVERY" && env -i ./count > "$WORK/actual" && cmp expected "$WORK/actual")
 
 echo "cli-tool: PASS"

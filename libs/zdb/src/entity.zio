@@ -1,4 +1,4 @@
-;; ── zio.entity — Entity model (identity + metadata) ─────────────
+;; ── zdb/entity — Entity model (identity + metadata) ───────────────
 ;;
 ;; defentity / make-entity / entity-id work in native and browser sessions.
 ;; Default ids are unique only within this loaded library context. A host

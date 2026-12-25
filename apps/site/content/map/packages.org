@@ -9,10 +9,10 @@
 包管理回答"程序需要哪些别的程序、什么版本、从哪来、怎么保证明天还装得出一样的"。设计中的形状：
 
 #+BEGIN_SRC text
-zio.pkg    项目清单：名字、依赖约束、根声明
-zio.lock   解析结果 + 每个 pack 的内容身份（sha256）
-~/.zio/packs/<name>/<version>/   全局缓存
-registry/packs.zio               仓库内提交的索引
+package.zio                      项目清单：全域名包名、版本、依赖别名与 Git 引用
+zio.lock                         解析结果（schema 3）：commit + 归一化 tree-sha256 + 传递依赖边
+~/.zio/cache/pkg/<tree-sha256>/  内容寻址不可变缓存
+apps/registry/packages.zio       只读发现索引（不托管源码包）
 #+END_SRC
 
 * 设计思路

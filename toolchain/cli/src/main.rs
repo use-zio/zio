@@ -1184,10 +1184,9 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20        [--app-py-python FILE] [--app-py-bridge FILE]\n\
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
-       zio pkg init|check|add|remove|update|install|list|pack|verify|search  (usage below)\n\
-       zio add|remove|upgrade|install|list|verify|search|init|pack|check\n\
-       \x20        top-level shorthand for `zio pkg <command>` (`zio install NAME` = add;\n\
-       \x20        `-g`/`--global` manages $ZIO_HOME/global.zio on add/remove/install/upgrade/list)\n\
+       zio pkg init|check|add|remove|update|install|verify|list|search\n\
+       zio add|remove|upgrade|install|verify|list|search|init|check\n\
+       \x20        top-level shorthand for `zio pkg <command>` (`zio install <spec>` = add)\n\
        zio mcp [ARGS]...    launch the locked mcp pack (stdio passthrough)\n\
        zio version [--json]\n\
        zio self-build [--verify] [--out-dir DIR]\n\
@@ -1318,6 +1317,7 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
 
 /// `zio [--flags] [script]` — flags may precede the script path.
 fn main() {
+    zio_core::image::runtime_zioge::register_runner_features(commands::current_runner_features());
     // Run the CLI (including bundled apps such as `zio-lsp`, `zio compile`,
     // and self-hosted compiler stages) on a 64 MiB stack so unoptimized debug
     // builds never hit the OS 8 MiB main-thread limit.

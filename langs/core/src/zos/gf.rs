@@ -709,81 +709,6 @@ fn simple_hash(s: &str) -> u64 {
     }
     h
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::zos::object::Class;
-
-    #[test]
-    fn test_multi_dispatch_3_args() {
-        let t_obj = Gc::new(Class {
-            version: None,
-            name: "TObject".into(),
-            superclasses: vec![],
-            slots: vec![],
-            cpl: vec!["TObject".into()],
-            doc: Default::default(),
-            shared: Default::default(),
-            metaclass: Default::default(),
-            sealed: false,
-        });
-        let int_cls = Gc::new(Class {
-            version: None,
-            name: "Integer".into(),
-            superclasses: vec![t_obj.clone()],
-            slots: vec![],
-            cpl: vec!["Integer".into(), "TObject".into()],
-            doc: Default::default(),
-            shared: Default::default(),
-            metaclass: Default::default(),
-            sealed: false,
-        });
-        let str_cls = Gc::new(Class {
-            version: None,
-            name: "String".into(),
-            superclasses: vec![t_obj.clone()],
-            slots: vec![],
-            cpl: vec!["String".into(), "TObject".into()],
-            doc: Default::default(),
-            shared: Default::default(),
-            metaclass: Default::default(),
-            sealed: false,
-        });
-
-        let gf = GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
-
-        let m1 = Gc::new(Method {
-            specializers: vec![
-                Specializer::Exact("Integer".into()),
-                Specializer::Exact("Integer".into()),
-                Specializer::Exact("Integer".into()),
-            ],
-            qualifier: MethodQualifier::Primary,
-            body: Gc::new(crate::value::Function {
-                params: im::vector!["x".into(), "y".into(), "z".into()],
-                rest_param: None,
-                body: crate::sexp::Sexp::Nil,
-                env: Gc::new(crate::env::Env::new(None)),
-                compiled: None,
-                doc: Default::default(),
-            }),
-            doc: Default::default(),
-        });
-
-        gf.add_method(m1.clone());
-
-        let res = gf
-            .dispatch(&[int_cls.clone(), int_cls.clone(), int_cls.clone()], None)
-            .expect("single applicable method");
-        assert_eq!(res.primary.len(), 1);
-
-        // Differs at 3rd arg: String instead of Integer -> no match
-        let res2 = gf
-            .dispatch(&[int_cls.clone(), int_cls.clone(), str_cls.clone()], None)
-            .expect("empty dispatch is not an error");
-        assert_eq!(res2.primary.len(), 0);
-    }
-}
 
 // ── Runtime object form ────────────────────────────────────────────
 
@@ -867,4 +792,80 @@ pub fn gf_shared(obj: &dyn crate::zos::object::ZosObject) -> Option<Gc<GenericFu
     obj.as_any()
         .downcast_ref::<GFObject>()
         .map(|g| g.gf.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zos::object::Class;
+
+    #[test]
+    fn test_multi_dispatch_3_args() {
+        let t_obj = Gc::new(Class {
+            version: None,
+            name: "TObject".into(),
+            superclasses: vec![],
+            slots: vec![],
+            cpl: vec!["TObject".into()],
+            doc: Default::default(),
+            shared: Default::default(),
+            metaclass: Default::default(),
+            sealed: false,
+        });
+        let int_cls = Gc::new(Class {
+            version: None,
+            name: "Integer".into(),
+            superclasses: vec![t_obj.clone()],
+            slots: vec![],
+            cpl: vec!["Integer".into(), "TObject".into()],
+            doc: Default::default(),
+            shared: Default::default(),
+            metaclass: Default::default(),
+            sealed: false,
+        });
+        let str_cls = Gc::new(Class {
+            version: None,
+            name: "String".into(),
+            superclasses: vec![t_obj.clone()],
+            slots: vec![],
+            cpl: vec!["String".into(), "TObject".into()],
+            doc: Default::default(),
+            shared: Default::default(),
+            metaclass: Default::default(),
+            sealed: false,
+        });
+
+        let gf = GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
+
+        let m1 = Gc::new(Method {
+            specializers: vec![
+                Specializer::Exact("Integer".into()),
+                Specializer::Exact("Integer".into()),
+                Specializer::Exact("Integer".into()),
+            ],
+            qualifier: MethodQualifier::Primary,
+            body: Gc::new(crate::value::Function {
+                params: im::vector!["x".into(), "y".into(), "z".into()],
+                rest_param: None,
+                body: crate::sexp::Sexp::Nil,
+                env: Gc::new(crate::env::Env::new(None)),
+                compiled: None,
+                doc: Default::default(),
+            }),
+            doc: Default::default(),
+        });
+
+        gf.add_method(m1.clone());
+
+        let res = gf
+            .dispatch(&[int_cls.clone(), int_cls.clone(), int_cls.clone()], None)
+            .expect("single applicable method");
+        assert_eq!(res.primary.len(), 1);
+
+        // Differs at 3rd arg: String instead of Integer -> no match
+        let res2 = gf
+            .dispatch(&[int_cls.clone(), int_cls.clone(), str_cls.clone()], None)
+            .expect("empty dispatch is not an error");
+        assert_eq!(res2.primary.len(), 0);
+    }
 }

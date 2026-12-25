@@ -1,0 +1,5 @@
+# Zio Rust formatting configuration (single source of truth for IDE, hooks, and CI).
+edition = "2024"
+max_width = 100
+newline_style = "Unix"
+use_small_heuristics = "Default"

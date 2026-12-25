@@ -1,6 +1,6 @@
 //! Deployment bindings (ADR-046 决定 4): the image-out mapping from
 //! external-contract ids to providers. The file is restricted Zio data
-//! with the same strictness as `zio.pkg` / the zioge manifest — strings,
+//! with the same strictness as `zio.lock` / the zioge manifest — strings,
 //! integers, booleans, vectors, keyword-keyed maps only, parsed without
 //! evaluation. Sensitive values never live here: a binding names *where*
 //! a resource comes from (an environment variable, a local file, a

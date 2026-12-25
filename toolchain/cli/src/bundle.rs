@@ -154,7 +154,8 @@ fn resolve_builtin_std(module_path: &str) -> Option<PathBuf> {
     let rel: PathBuf = rest.split(['/', '.']).collect();
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
+        let resolved_exe = exe.canonicalize().unwrap_or(exe);
+        if let Some(prefix) = resolved_exe.parent().and_then(|p| p.parent()) {
             candidates.push(
                 prefix
                     .join("share/zio/libs/std/src")

@@ -1,9 +1,11 @@
 # Zio 分层工程入口（M0 定稿）
 #
 # 统一门禁入口：
-#   just verify <profile>   check | ci | wasm | release | selfhost
+#   just verify <profile>   check | ci | ci-heavy | wasm | release | selfhost
 #     check      日常开发默认门禁：fmt-check + lint + 快速单测（目标 < 2 min）
 #     ci         全量回归（CI rust 侧）：合同 + LSP + MCP + contribs
+#     ci-heavy   CI 重型回归：合同 + LSP + MCP + contribs（前置 fast-gate 已拦截
+#                 fmt/version/lint/build/unit）
 #     wasm       WASM 引擎构建 + 版本身份 + npm 合同
 #     release    发布前：ci + wasm + release CLI 构建 + 一致性断言
 #     selfhost   三阶段自举固定点（独立档位，release 档，>1h）
@@ -93,9 +95,14 @@ build:
 test-unit:
     env RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features --lib
 
-# 统一门禁入口：check | ci | wasm | release | selfhost
-verify profile:
-    node tools/verify.mjs --profile "{{profile}}"
+# 启用仓库内置 Git Hooks（pre-commit 秒级格式检查 + pre-push 快速门禁）
+setup-hooks:
+    git config core.hooksPath .githooks
+    chmod +x .githooks/pre-commit .githooks/pre-push
+
+# 统一门禁入口：check | ci | ci-heavy | wasm | release | selfhost（透传 --fail-fast / --no-fail-fast）
+verify profile *args:
+    node tools/verify.mjs --profile "{{profile}}" {{args}}
 
 # 日常开发默认门禁：fmt + lint + 快速单测
 check: (verify "check")

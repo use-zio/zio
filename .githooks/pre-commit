@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast (< 3s) pre-commit guard: Rust formatting + workspace version sync.
+if git diff --cached --name-only --diff-filter=ACM | grep -qE '\.rs$'; then
+  echo "[pre-commit] checking Rust formatting (cargo fmt --all -- --check)..."
+  cargo fmt --all -- --check
+fi
+
+if git diff --cached --name-only --diff-filter=ACM | grep -qE '(^Cargo\.toml$|package\.json$|pyproject\.toml$)'; then
+  echo "[pre-commit] checking workspace version sync..."
+  bash tools/bump-version.sh --check
+fi

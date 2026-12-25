@@ -59,10 +59,10 @@ class Zio < Formula
     bin.install_symlink libexec/"bin/zio"
 
     # The installed tree finds its own standard library through
-    # ZIO_PATH; a Homebrew install points it at the tree it landed in.
+    # ZIO_PATH; a Homebrew install points it at both share/zio and share/zio/libs.
     (libexec/"bin/zio-env.sh").chmod 0755
     (bin/"zio-env.sh").write <<~SH
-      export ZIO_PATH="#{libexec}/share/zio"
+      export ZIO_PATH="#{libexec}/share/zio:#{libexec}/share/zio/libs"
       export PATH="#{libexec}/bin:$PATH"
     SH
   end

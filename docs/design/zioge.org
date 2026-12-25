@@ -22,7 +22,7 @@ hooks/…               可选恢复钩子（Zio 源码或编译模块）
 #+END_SRC
 
 - 保留名与保留前缀：​=manifest.zio=​、​=snapshot/=​、​=hooks/=​。资源与钩子之外的路径由应用决定；占用保留名即构建期拒绝。
-- 清单采用受限 Zio data（与 zio.pkg／zio.lock 同一解析规则）：只收字符串／整数／布尔／向量／keyword 键 map，拒绝 list、symbol、float、nil；解析不执行、不展开宏、不调用用户 reader 扩展。
+- 清单采用受限 Zio data（与 package.zio／zio.lock 同一解析规则）：只收字符串／整数／布尔／向量／keyword 键 map，拒绝 list、symbol、float、nil；解析不执行、不展开宏、不调用用户 reader 扩展。
 - 清单记录全部归档条目的路径、尺寸与 SHA-256；镜像整体身份为最终产物字节摘要。同一输入、锁文件与显式 provenance 生成字节一致的产物；时间戳来自显式构建输入，不随打包时钟漂移。
 
 * 清单字段

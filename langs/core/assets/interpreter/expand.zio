@@ -701,6 +701,79 @@
                (value (zi--hyg-resolve (get children 2) scope)))
           (reduce #'vector-conj [head (get names 0) value]
             (zi--hyg-resolve-items (zi--hyg-tail children 3) (get names 1)))))
+      ((and (= op "handler") (>= n 2))
+        (reduce #'vector-conj [head]
+          (loop ((i 1) (out []))
+            (if (>= i n) out
+              (let ((clause (get children i)))
+                (recur (+ i 1) (vector-conj out
+                  (if (and (get clause :hyg nil) (= (get clause :kind) :list) (>= (count (get clause :children)) 2))
+                    (let* ((parts (get clause :children))
+                           (tag (zi--hyg-resolve (get parts 0) scope)))
+                      (put clause :children (zi--hyg-body parts 1 [tag] scope :params)))
+                    (zi--hyg-resolve clause scope)))))))))
+      ((and (or (= op "with-handlers") (= op "%with-handlers")) (>= n 2))
+        (let* ((bindings (get children 1))
+               (resolved-b
+                 (if (and (or (= (get bindings :kind) :list) (= (get bindings :kind) :vector))
+                          (get bindings :hyg nil))
+                   (put bindings :children
+                     (loop ((i 0) (out []))
+                       (if (>= i (count (get bindings :children))) out
+                         (let ((b (get (get bindings :children) i)))
+                           (recur (+ i 1) (vector-conj out
+                             (if (and (or (= (get b :kind) :list) (= (get b :kind) :vector))
+                                      (>= (count (get b :children)) 2))
+                               (let* ((parts (get b :children))
+                                      (tag (get parts 0))
+                                      (lit-tag (if (and (= (get tag :kind) :symbol) (> (get tag :hyg 0) 0))
+                                                 (put tag :hyg 0) tag)))
+                                 (put b :children
+                                   (reduce #'vector-conj [lit-tag]
+                                     (zi--hyg-resolve-items (zi--hyg-tail parts 1) scope))))
+                               (zi--hyg-resolve b scope))))))))
+                   (zi--hyg-resolve bindings scope))))
+          (reduce #'vector-conj [head resolved-b]
+            (zi--hyg-resolve-items (zi--hyg-tail children 2) scope))))
+      ((and (or (= op "restart-case") (= op "%restart-case")) (>= n 2))
+        (let ((expr (zi--hyg-resolve (get children 1) scope)))
+          (reduce #'vector-conj [head expr]
+            (loop ((i 2) (out []))
+              (if (>= i n) out
+                (let ((clause (get children i)))
+                  (recur (+ i 1) (vector-conj out
+                    (if (and (get clause :hyg nil) (= (get clause :kind) :list) (>= (count (get clause :children)) 2))
+                      (let* ((parts (get clause :children))
+                             (rname (get parts 0))
+                             (lit-name (if (and (= (get rname :kind) :symbol) (> (get rname :hyg 0) 0))
+                                         (put rname :hyg 0) rname)))
+                        (put clause :children (zi--hyg-body parts 1 [lit-name] scope :params)))
+                      (zi--hyg-resolve clause scope))))))))))
+      ((and (or (= op "defclass") (= op "%defclass") (= op "defgeneric") (= op "%defgeneric")) (>= n 2))
+        (let ((b (zi--hyg-introduce (get children 1) {})))
+          (reduce #'vector-conj [head (get b 0)]
+            (zi--hyg-resolve-items (zi--hyg-tail children 2) scope))))
+      ((and (or (= op "defmethod") (= op "%defmethod")) (>= n 3))
+        (let* ((target-node (get children 1))
+               (target (if (and (= (get target-node :kind) :symbol) (> (get target-node :hyg 0) 0))
+                         (let ((ref (zi--hyg-reference target-node scope :function)))
+                           (if (> (get ref :hyg 0) 0) (put ref :hyg 0) ref))
+                         (zi--hyg-resolve target-node scope)))
+               (third (get children 2))
+               (has-qual (and (>= n 4) (or (= (get third :kind) :keyword) (= (get third :kind) :symbol))))
+               (prefix (if has-qual [head target third] [head target]))
+               (start (if has-qual 3 2))
+               (has-in (and (< (+ start 2) n)
+                            (= (get (get children (+ start 1)) :kind) :keyword)
+                            (= (get (get children (+ start 1)) :value) "in"))))
+          (if has-in
+            (let* ((layer (zi--hyg-resolve (get children (+ start 2)) scope))
+                   (table (zi--hyg-table (get children start) scope :params))
+                   (body (zi--hyg-resolve-items (zi--hyg-tail children (+ start 3)) (get table 1))))
+              (reduce #'vector-conj
+                (vector-conj (vector-conj (vector-conj prefix (get table 0)) (get children (+ start 1))) layer)
+                body))
+            (zi--hyg-body children start prefix scope :params))))
       (else
         (loop ((i 0) (out []))
           (if (>= i n) out
@@ -892,9 +965,10 @@
     (let ((kind (get node :kind)))
       (cond
         ((= kind :symbol)
-          (let ((hyg (get node :hyg 0)))
-            (if (and (nil? depth) (> hyg 0))
-              (let ((key (zio--env :defsite-bind env (get node :value))))
+          (let ((hyg (get node :hyg 0))
+                (name (get node :value)))
+            (if (and (nil? depth) (> hyg 0) (not (= name "_")))
+              (let ((key (zio--env :defsite-bind env name)))
                 (if key (put (put node :value key) :kind :dsref) node))
               node)))
         ((not (or (= kind :list) (= kind :vector) (= kind :set) (= kind :map))) node)

@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: Rust, LSP, and contribs
+  fast-gate:
+    name: Fast gate (fmt, version, status, clippy, build, unit)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,9 +21,56 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-ci
+          save-if: true
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Rust format check
+        run: just fmt-check
+
+      - name: Version sync check
+        run: just version-check
+
+      # The status table is rendered by the repo's own `zio` binary; the
+      # script builds it when no checkout has one yet, so this step is
+      # self-sufficient and can stay in the cheap early group.
+      - name: Project status and evidence links
+        run: bash tools/project-status.sh --check
+
+      - name: Clippy lint
+        run: just lint
+
+      # --all-targets links the bench targets, which clippy only
+      # type-checks. Without this, a bench that no longer compiles is
+      # only noticed when someone runs the benchmarks.
+      - name: Build all targets (links benches)
+        run: just build
+
+      - name: Core unit tests (--lib)
+        run: just test-unit
+
+  rust:
+    name: Rust contracts, LSP, and contribs
+    needs: fast-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
           targets: wasm32-wasip1
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-ci
+          save-if: true
 
       - name: Install just
         uses: taiki-e/install-action@v2
@@ -45,14 +92,10 @@ jobs:
             /usr/bin/unshare -Urnm --pid --fork -- true
           fi
 
-      # fast 门禁（fmt + clippy + 单测）+ 全量合同 + LSP + contribs 独立门禁，
-      # 全部经 just 档位运行并产出整合报告（target/reports/latest.{md,json}）。
-      # 2h 自举固定点剥离到独立档位（just test-self-host），不进 CI。
-      - name: Gates via just (fmt, lint, build, contracts, LSP, contribs)
-        run: just verify ci
-
-      - name: Project status and evidence links
-        run: bash tools/project-status.sh --check
+      # fast-gate 已拦截 fmt/version/status/clippy/unit；此处跑 ci-heavy（合同 + LSP + MCP + contribs），
+      # tools/verify.mjs 在 CI 环境下默认 fail-fast、实时打印失败尾部日志并写入 Job Summary。
+      - name: Heavy gates via just (contracts, LSP, MCP, contribs)
+        run: just verify ci-heavy --fail-fast
 
       - name: Upload integrated report
         uses: actions/upload-artifact@v4
@@ -81,6 +124,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: wasm
+          save-if: true
 
       - name: Install just
         uses: taiki-e/install-action@v2
@@ -92,7 +136,7 @@ jobs:
 
       # build-wasm + 引擎版本身份断言 + npm 包合同，产出整合报告。
       - name: WASM gates via just
-        run: just verify wasm
+        run: just verify wasm --fail-fast
 
       - name: Build site assets
         working-directory: apps/site

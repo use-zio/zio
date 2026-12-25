@@ -139,9 +139,8 @@ case "$TRIPLE" in
   *) EXE=""; IS_WINDOWS=0; STATICLIB="libzio.a" ;;
 esac
 
-# sha256 of a file, by whichever tool this platform has. An archive
-# built without any of them records no checksum rather than failing the
-# whole install.
+# sha256 of a file, by whichever tool this platform has. Fail closed
+# rather than emitting a placeholder checksum that cannot be verified.
 checksum() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
@@ -150,7 +149,8 @@ checksum() {
   elif command -v openssl >/dev/null 2>&1; then
     openssl dgst -sha256 "$1" | awk '{print $NF}'
   else
-    printf 'unavailable'
+    echo "error: no SHA-256 tool found (need sha256sum, shasum, or openssl)" >&2
+    return 1
   fi
 }
 

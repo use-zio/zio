@@ -14,14 +14,16 @@ COPY toolchain toolchain
 COPY contribs contribs
 COPY libs libs
 COPY examples examples
-RUN cargo build --release -p zio-lang
+RUN cargo build --release --locked -p zio-lang
 
 FROM debian:trixie-slim
 # Same Debian release as the rust builder above: the binary links the
-# builder's glibc and a older runtime rejects the versioned symbols.
+# builder's glibc and an older runtime rejects the versioned symbols.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/zio /usr/local/bin/zio
+COPY --from=build /src/libs/std /usr/local/share/zio/libs/std
+ENV ZIO_PATH=/usr/local/share/zio/libs
 WORKDIR /work
 ENTRYPOINT ["zio"]

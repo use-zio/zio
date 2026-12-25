@@ -140,7 +140,7 @@ abort/reboot，在 fixture 输出之前——**未通过**。原因不做超出�
 | --- | --- | --- | --- |
 | 语言核心 | `zio-core` rlib；浏览器 WASM 引擎（`cargo rustc --crate-type cdylib` 单独产出）；`zio-wasi` runtime（payload 编译进模块） | `zio-core` 不依赖任何 CLI/LSP/MCP crate | 四目标 |
 | 工具（host-only） | `zio` CLI（REPL/`build`/包管理）、`zio-lsp`、`zio-mcp`、站点与安装器 | 可以依赖核心；核心不得反向依赖 | native host |
-| 嵌入（host-only） | `zio-c-embed`：`include/zio.h` + `lib/libzio_embed.a`（ADR-094 的版本化 C ABI） | 链接核心；外部宿主不依赖 CLI/LSP/MCP；首版可下载发行（[current.md §8 R3](current.md#8-已知风险登记)） | native host |
+| 嵌入（host-only） | `libzio`：`include/zio.h` + `lib/libzio.a`（ADR-094 的版本化 C ABI） | 链接核心；外部宿主不依赖 CLI/LSP/MCP；首版可下载发行（[current.md §8 R3](current.md#8-已知风险登记)） | native host |
 
 可判定的边界：`cargo tree -p zio-core` 不出现 `zio-lang`/`zio-lsp`/`zio-mcp`；固件/浏览器/WASI 产物只装配核心层，工具层不进入这些产物（发行树的分层见[发行](release.md)，安装入口见[部署](deployment.md)）。工作区版本是单一来源；引擎与站点版本一致性由 `just release-consistency` 检查。
 

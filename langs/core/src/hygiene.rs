@@ -767,6 +767,99 @@ fn resolve_form(items: &mut [HNode], scope: &mut Scope) {
                 }
             }
         }
+        // (handler (tag (params...) body...) ...)
+        Some("handler") if items.len() >= 2 => {
+            for clause in items.iter_mut().skip(1) {
+                match clause {
+                    HNode::List(parts) if parts.len() >= 2 => {
+                        resolve_scoped(&mut parts[0], scope);
+                        resolve_function_body(&mut parts[1..], scope);
+                    }
+                    other => resolve_scoped(other, scope),
+                }
+            }
+        }
+        // (with-handlers ((tag fn) ...) body...) / (%with-handlers ...)
+        Some("with-handlers") | Some("%with-handlers") if items.len() >= 2 => {
+            if let HNode::List(bindings) | HNode::Vector(bindings) = &mut items[1] {
+                for b in bindings.iter_mut() {
+                    match b {
+                        HNode::List(parts) | HNode::Vector(parts) if parts.len() >= 2 => {
+                            if let HNode::Ident { ctx, .. } = &mut parts[0] {
+                                ctx.role = IdentRole::Read;
+                            }
+                            for part in parts.iter_mut().skip(1) {
+                                resolve_scoped(part, scope);
+                            }
+                        }
+                        other => resolve_scoped(other, scope),
+                    }
+                }
+            } else {
+                resolve_scoped(&mut items[1], scope);
+            }
+            for item in items.iter_mut().skip(2) {
+                resolve_scoped(item, scope);
+            }
+        }
+        // (restart-case expr (restart-name (params...) body...) ...)
+        Some("restart-case") | Some("%restart-case") if items.len() >= 2 => {
+            resolve_scoped(&mut items[1], scope);
+            for clause in items.iter_mut().skip(2) {
+                match clause {
+                    HNode::List(parts) if parts.len() >= 2 => {
+                        if let HNode::Ident { ctx, .. } = &mut parts[0] {
+                            ctx.role = IdentRole::Read;
+                        }
+                        resolve_function_body(&mut parts[1..], scope);
+                    }
+                    other => resolve_scoped(other, scope),
+                }
+            }
+        }
+        // (defclass name (supers...) ...) / (defgeneric name (params...) ...)
+        Some("defclass") | Some("%defclass") | Some("defgeneric") | Some("%defgeneric")
+            if items.len() >= 2 =>
+        {
+            let mut scratch = Scope::default();
+            scratch.push(Slot::Value);
+            introduce_binder(&mut items[1], &mut scratch);
+            for item in items.iter_mut().skip(2) {
+                resolve_scoped(item, scope);
+            }
+        }
+        // (defmethod name [qualifier] (params...) [:in Layer] body...)
+        Some("defmethod") | Some("%defmethod") if items.len() >= 3 => {
+            resolve_reference(&mut items[1], scope, Slot::Function);
+            if let HNode::Ident { ctx, .. } = &mut items[1] {
+                if ctx.role == IdentRole::Template {
+                    ctx.role = IdentRole::Read;
+                }
+            }
+            let params_idx =
+                if matches!(items[2], HNode::Lit(_) | HNode::Ident { .. }) && items.len() >= 4 {
+                    3
+                } else {
+                    2
+                };
+            let has_in_layer = params_idx + 2 < items.len()
+                && matches!(
+                    &items[params_idx + 1],
+                    HNode::Lit(Sexp::Keyword(k, _)) if k == "in"
+                );
+            if has_in_layer {
+                resolve_scoped(&mut items[params_idx + 2], scope);
+                let (head_slice, tail_slice) = items.split_at_mut(params_idx + 3);
+                scope.push(Slot::Value);
+                introduce_param_table(&mut head_slice[params_idx], scope);
+                for item in tail_slice {
+                    resolve_scoped(item, scope);
+                }
+                scope.pop();
+            } else {
+                resolve_function_body(&mut items[params_idx..], scope);
+            }
+        }
         _ => {
             for (i, item) in items.iter_mut().enumerate() {
                 if (i == 0 || (i == 1 && head.as_deref() == Some("function")))
@@ -1612,5 +1705,61 @@ mod tests {
             "(defsyntax-rules () ((m x) (list (quasiquote (outer (quasiquote (inner (unquote (helper x)))))))))",
         );
         assert!(defsite_deps(&inactive, &env).is_empty());
+    }
+
+    #[test]
+    fn restart_case_and_with_handlers_preserve_clause_tags_and_params() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out_rc = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m e) (%restart-case e (retry (x) (helper x)))))",
+            &["v"],
+        );
+        assert!(
+            out_rc.starts_with("(%restart-case v (retry (x__hyg_"),
+            "got {out_rc}"
+        );
+        assert!(out_rc.contains(&ds_key(&env, "helper")), "got {out_rc}");
+
+        let out_wh = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m e) (%with-handlers ((my-err (fn (c) (helper c)))) e)))",
+            &["v"],
+        );
+        assert!(
+            out_wh.starts_with("(%with-handlers ((my-err (fn (c__hyg_"),
+            "got {out_wh}"
+        );
+        assert!(out_wh.contains(&ds_key(&env, "helper")), "got {out_wh}");
+    }
+
+    #[test]
+    fn defmethod_preserves_target_name_specializes_params_and_resolves_in_layer() {
+        let env = def_env_with(&[("helper", Value::Integer(1))]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m) (defmethod draw ((x shape)) (helper x))))",
+            &[],
+        );
+        assert!(
+            out.starts_with("(defmethod draw ((x__hyg_"),
+            "defmethod target name must not be renamed as a fresh binder: {out}"
+        );
+        assert!(out.contains(" shape)"), "got {out}");
+        assert!(out.contains(&ds_key(&env, "helper")), "got {out}");
+
+        let out_layer = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((m) (defmethod draw :around ((x shape)) :in x (helper x))))",
+            &[],
+        );
+        assert!(
+            out_layer.starts_with("(defmethod draw :around ((x__hyg_"),
+            "got {out_layer}"
+        );
+        assert!(
+            out_layer.contains(":in x ("),
+            ":in Layer must resolve in outer scope, not be captured by param x: {out_layer}"
+        );
     }
 }

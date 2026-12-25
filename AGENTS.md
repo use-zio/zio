@@ -55,7 +55,7 @@
 
 ## 验证与交付
 
-- 快速门：`just check`（fmt + lint + 快速单测，目标 < 2 min）；全量回归：`just test`；分档复跑：`just verify <profile>`（`check` / `ci` / `wasm` / `release` / `selfhost`，产出 `target/reports/latest.{md,json}`）。全量门由 `just` recipe 统一设置 `RUST_MIN_STACK=134217728`。
+- 快速门：`just check`（fmt + lint + 快速单测，目标 < 2 min）；全量回归：`just test`；分档复跑：`just verify <profile>`（`check` / `ci` / `ci-heavy` / `wasm` / `release` / `selfhost`，产出 `target/reports/latest.{md,json}`）。全量门由 `just` recipe 统一设置 `RUST_MIN_STACK=134217728`。
 - 组件构建走 `tools/build.sh core|lsp|mcp`（只编译，`-o` 可选）；装配发行树走 `tools/package.sh <component> -o DIR`（恰好一个二进制 + `manifest.json`）。性能测量用 `--profile release`，不用 debug 耗时下结论。
 - 定向合同与 smoke 先按工作包选择（`just test-contract`、`just test-org-syntax` 等）。
 - 文档路径迁移后运行链接检查、`tools/project-status.sh --check` 和站点构建；语法示例逐块使用 fresh CLI 验 stdout/错误。
@@ -70,3 +70,9 @@ Issue 用 GitHub 表单（`.github/ISSUE_TEMPLATE/`）提交，结构固定四�
 - 标题保持 `[域] 一句话主张` 格式，域与 area 标签同名（如 `[harness]`、`[wp-08]`）。
 - 标签两级：`type/*`（bug/feature/refactor/design/release/acceptance）+ `area/*`（core/cli/mcp/ffi/wasm/site/pkg/publish/harness）。表单默认 `type/bug`，类型与领域随内容回填。
 - 历史 issue 回填只按四块重排正文与打标签，不重写事实；状态进展走评论，不追改正文。
+
+## 代码规范与提交前本地验证（含 MCP 推送规则）
+
+- **统一格式配置**：Rust 遵循根目录 `rustfmt.toml`（Edition 2024，`max_width = 100`，Unix LF），跨语言缩进与换行遵循 `.editorconfig`，Zio 源码以 `zio fmt --check` 为唯一格式标准，Shell 脚本须启用 `set -euo pipefail`（POSIX sh 为 `set -eu`）。
+- **本地 Git Hooks**：克隆或切换工作区后执行 `just setup-hooks` 启用 `.githooks/`——`pre-commit` 在 3 秒内拦截 Rust 格式与版本漂移，`pre-push` 运行 `just verify check --fail-fast` 与 `tools/project-status.sh --check`。
+- **MCP / 远程直推强制提示**：通过 GitHub MCP Server（`push_files` / `create_or_update_file`）提交会绕过本地 `.githooks/`。每次经 MCP 推送代码前，**必须先在本地完成验证（至少执行 `cargo fmt --all -- --check` 与 `just check`，改动文档/结构时补跑 `just status-check`）；若当前环境无法本地编译，必须在推送前显式提示用户先做一遍本地验证或给出对应修复命令，避免把格式/编译错误带入长时间 CI。**

@@ -261,42 +261,6 @@ impl ModuleTable {
         self.loading_stack.retain(|p| p != path);
     }
 }
-/// Resolve a module path like "zio/math" to a file path.
-/// Looks in:
-///   1. Current directory (./{path}.zio)
-///   2. ZIO_PATH env var directories
-pub fn resolve_module_path(path: &str) -> Result<PathBuf, EvalError> {
-    let file_stem = path.replace('.', "/");
-    let filename = format!("{}.zio", file_stem);
-
-    // Check current directory first
-    let cwd_path =
-        std::env::current_dir().map_err(|e| EvalError::custom(format!("cannot get cwd: {e}")))?;
-    let candidate = cwd_path.join(&filename);
-    if candidate.exists() {
-        return Ok(candidate);
-    }
-
-    // Check ZIO_PATH
-    if let Ok(paths) = std::env::var("ZIO_PATH") {
-        for dir in paths.split(':') {
-            let candidate = PathBuf::from(dir).join(&filename);
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-    }
-
-    Err(EvalError::custom(format!(
-        "module not found: {path} (searched ./{filename})"
-    )))
-}
-
-/// Read a file and return its content.
-pub fn read_source_file(path: &PathBuf) -> Result<String, EvalError> {
-    std::fs::read_to_string(path)
-        .map_err(|e| EvalError::custom(format!("cannot read {}: {e}", path.display())))
-}
 
 /// Parse a module name from a keyword or symbol.
 /// `:zio.math` or `zio.math` → ["zio", "math"]
@@ -1028,7 +992,10 @@ impl PackageGraph {
                 let locked: Vec<&PackageNode> = self
                     .packs
                     .values()
-                    .filter(|pack| matches_prefix(&pack.package))
+                    .filter(|pack| {
+                        matches_prefix(&pack.package)
+                            || pack.package.rsplit('/').next().is_some_and(matches_prefix)
+                    })
                     .collect();
                 if let Some(first) = locked.first() {
                     if let Some(major) = major {
@@ -1076,7 +1043,16 @@ impl PackageGraph {
                         }
                     };
                     let (file, _) = Self::contained_file(&pack.root, &src_stem, io, path)?;
-                    (file, base.clone())
+                    let pkg_short = pack.package.rsplit('/').next().unwrap_or(alias.as_str());
+                    let canonical_mod = if let Some(rest) = base.strip_prefix(&format!("{alias}/"))
+                    {
+                        format!("{pkg_short}/{rest}")
+                    } else if base == *alias {
+                        pkg_short.to_string()
+                    } else {
+                        base.clone()
+                    };
+                    (file, canonical_mod)
                 } else {
                     Self::contained_file(&pack.root, &direct_stem, io, path)?
                 };

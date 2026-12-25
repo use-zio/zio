@@ -1,10 +1,6 @@
-;; ── zio.numa.numeric — pure numerical policy ───────────────────
+;; ── numa/numeric — pure numerical policy ───────────────────────
 ;; Pure numerical policy over coordinate vectors and row-major matrices.
 ;; Tensor kernels live behind the separate generic tensor host interface.
-;; Pack-relative load: resolves against this file's own directory, so
-;; it works in the checkout (libs/numa/src/vector.zio) and inside an
-;; installed pack (…/zio/numa/vector.zio), where repo-root paths do
-;; not exist (WP-08 / P03).
 (module numa/numeric
   (require [numa/vector :refer [vector--finite vector--validate vector--same-shape
                                vector--dot vector--norm vector--max-abs]])

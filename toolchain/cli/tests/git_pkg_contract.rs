@@ -327,3 +327,255 @@ fn registry_v1_search_queries_packages_zio_index() {
         "expected zdb in search output:\n{stdout}"
     );
 }
+
+#[test]
+fn git_source_transitive_deps_list_update_and_remove() {
+    let sb = GitSandbox::fresh();
+
+    // Seed a local mirror repo containing two packages: `libs/pkgb` (leaf) and `libs/pkga` -> `libs/pkgb`.
+    let pkgb_src = sb.mirror_repo.join("libs/pkgb/src");
+    let pkga_src = sb.mirror_repo.join("libs/pkga/src");
+    fs::create_dir_all(&pkgb_src).expect("create pkgb src");
+    fs::create_dir_all(&pkga_src).expect("create pkga src");
+
+    fs::write(
+        sb.mirror_repo.join("libs/pkgb/package.zio"),
+        "(package github.com/use-zio/zio/libs/pkgb\n  (version \"1.0.0\")\n  (edition 1)\n  (kind :lib)\n  (runtime \">=0.1 <1.0\"))\n",
+    )
+    .expect("write pkgb package.zio");
+    fs::write(
+        pkgb_src.join("core.zio"),
+        "(module pkgb/core (export [answer]))\n(defun answer () 42)\n",
+    )
+    .expect("write pkgb core.zio");
+
+    fs::write(
+        sb.mirror_repo.join("libs/pkga/package.zio"),
+        "(package github.com/use-zio/zio/libs/pkga\n  (version \"1.0.0\")\n  (edition 1)\n  (kind :lib)\n  (runtime \">=0.1 <1.0\")\n  (dep pkgb \"github.com/use-zio/zio/libs/pkgb\" \"v1.0.0\"))\n",
+    )
+    .expect("write pkga package.zio");
+    fs::write(
+        pkga_src.join("core.zio"),
+        "(module pkga/core (export [hello]))\n(defun hello () \"v1\")\n",
+    )
+    .expect("write pkga core.zio");
+
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@zio.invalid"][..],
+        &["config", "user.name", "Zio Test"][..],
+        &["add", "."][..],
+        &["commit", "-m", "initial pkga and pkgb"][..],
+        &["tag", "libs/pkgb/v1.0.0"][..],
+        &["tag", "libs/pkga/v1.0.0"][..],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&sb.mirror_repo)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {:?} failed", args);
+    }
+
+    sb.run_ok(
+        &["pkg", "init", "--name", "github.com/acme/app"],
+        &sb.project,
+    );
+
+    // Add pkga tracking `main`; pkgb must be resolved transitively.
+    sb.run_ok(
+        &[
+            "pkg",
+            "add",
+            "pkga",
+            "github.com/use-zio/zio/libs/pkga@main",
+        ],
+        &sb.project,
+    );
+    let lock_v1 = fs::read_to_string(sb.project.join("zio.lock")).expect("read zio.lock");
+    assert!(
+        lock_v1.contains("github.com/use-zio/zio/libs/pkga@1"),
+        "lock missing pkga:\n{lock_v1}"
+    );
+    assert!(
+        lock_v1.contains("github.com/use-zio/zio/libs/pkgb@1"),
+        "lock missing transitive pkgb:\n{lock_v1}"
+    );
+    assert!(
+        lock_v1.contains(":deps {\"pkgb\" \"github.com/use-zio/zio/libs/pkgb@1\"}"),
+        "lock missing :deps edge:\n{lock_v1}"
+    );
+
+    // `zio pkg list` shows direct and transitive deps.
+    let list_out = sb.run_ok(&["pkg", "list"], &sb.project);
+    assert!(list_out.contains("pkga"), "list missing pkga:\n{list_out}");
+    assert!(
+        list_out.contains("(transitive)"),
+        "list missing transitive marker:\n{list_out}"
+    );
+
+    // Commit a change to pkga on `main` and run `zio pkg update`.
+    fs::write(
+        pkga_src.join("core.zio"),
+        "(module pkga/core (export [hello]))\n(defun hello () \"v2\")\n",
+    )
+    .expect("update pkga core.zio");
+    for args in [
+        &["add", "."][..],
+        &["commit", "-m", "update pkga to v2"][..],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&sb.mirror_repo)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {:?} failed", args);
+    }
+
+    let update_out = sb.run_ok(&["pkg", "update"], &sb.project);
+    assert!(
+        update_out.contains("updated github.com/use-zio/zio/libs/pkga@1"),
+        "expected pkga update:\n{update_out}"
+    );
+    let lock_v2 = fs::read_to_string(sb.project.join("zio.lock")).expect("read updated zio.lock");
+    assert_ne!(
+        lock_v1, lock_v2,
+        "zio.lock should record new commit/tree-sha256"
+    );
+
+    // Removing pkga must also prune the now-unreachable transitive pkgb.
+    sb.run_ok(&["pkg", "remove", "pkga"], &sb.project);
+    let lock_after_rm = fs::read_to_string(sb.project.join("zio.lock")).expect("read zio.lock");
+    assert!(
+        !lock_after_rm.contains("libs/pkgb"),
+        "unreachable transitive dep was not pruned:\n{lock_after_rm}"
+    );
+}
+
+#[test]
+fn git_source_schema3_foreign_deps_verify_list_tamper_and_require_gate() {
+    use sha2::{Digest, Sha256};
+
+    let sb = GitSandbox::fresh();
+
+    // Create a pure v3 `package.zio` declaring both `#py/demo` and `package/js lodash-es`
+    // (no legacy `zio.pkg` anywhere in the project).
+    fs::write(
+        sb.project.join("package.zio"),
+        r##"(package github.com/acme/foreign-app
+  (version "0.1.0")
+  (edition 1)
+  (kind :app)
+  (runtime ">=0.1 <1.0")
+  (dep demo "#py/demo" "^1.0.0")
+  (package/js lodash-es "^4.17.21"))
+"##,
+    )
+    .expect("write package.zio");
+    assert!(!sb.project.join("zio.pkg").exists());
+
+    // Seed two retained foreign `.tar.gz` artifacts in `$ZIO_HOME/archives/foreign/...`.
+    let py_bytes = b"fake-py-demo-tar-gz-payload";
+    let py_sha = format!("{:x}", Sha256::digest(py_bytes));
+    let py_archive = sb
+        .home
+        .join("archives/foreign/py/demo/1.0.0")
+        .join(format!("{py_sha}.tar.gz"));
+    fs::create_dir_all(py_archive.parent().unwrap()).expect("mkdir py archive");
+    fs::write(&py_archive, py_bytes).expect("write py archive");
+
+    let js_bytes = b"fake-js-lodash-tar-gz-payload";
+    let js_sha = format!("{:x}", Sha256::digest(js_bytes));
+    let js_archive = sb
+        .home
+        .join("archives/foreign/js/lodash-es/4.17.21")
+        .join(format!("{js_sha}.tar.gz"));
+    fs::create_dir_all(js_archive.parent().unwrap()).expect("mkdir js archive");
+    fs::write(&js_archive, js_bytes).expect("write js archive");
+
+    // Write a schema-3 `zio.lock` pinning `:foreign`.
+    fs::write(
+        sb.project.join("zio.lock"),
+        format!(
+            "{{:schema 3\n :edition 1\n :roots {{}}\n :packages {{}}\n :foreign {{\"js\" {{\"lodash-es\" {{:version \"4.17.21\" :integrity \"{js_sha}\"}}}}\n           \"py\" {{\"demo\" {{:version \"1.0.0\" :integrity \"{py_sha}\"}}}}}}}}\n"
+        ),
+    )
+    .expect("write schema-3 zio.lock");
+
+    // `zio pkg verify --offline` and `zio pkg install --offline --frozen` succeed.
+    let verify_out = sb.run_ok(&["pkg", "verify", "--offline"], &sb.project);
+    assert!(
+        verify_out.contains("foreign js/lodash-es 4.17.21: ok")
+            && verify_out.contains("foreign py/demo 1.0.0: ok"),
+        "expected foreign verify ok output:\n{verify_out}"
+    );
+    sb.run_ok(&["pkg", "install", "--offline", "--frozen"], &sb.project);
+
+    // `zio pkg list` displays the schema-3 `:foreign` pins.
+    let list_out = sb.run_ok(&["pkg", "list"], &sb.project);
+    assert!(
+        list_out.contains("#py/demo") && list_out.contains("1.0.0"),
+        "list missing #py/demo:\n{list_out}"
+    );
+    assert!(
+        list_out.contains("#js/lodash-es") && list_out.contains("4.17.21"),
+        "list missing #js/lodash-es:\n{list_out}"
+    );
+
+    // Runtime `(require [#!py"demo" :as demo])` passes `package.zio` + schema-3 `zio.lock`
+    // verification and reaches the Python launcher grant gate (`--py-python` / `--py-bridge`).
+    let main_zio = sb.project.join("main.zio");
+    fs::write(
+        &main_zio,
+        "(require [#!py\"demo\" :as demo])\n(println :ok)\n",
+    )
+    .expect("write main.zio");
+    let run_err = sb.run_err(&[main_zio.to_str().unwrap()], &sb.project);
+    assert!(
+        run_err.contains("--py-python") || run_err.contains("--py-bridge"),
+        "expected runtime to pass package.zio/zio.lock gate and hit launcher grant check, got:\n{run_err}"
+    );
+
+    // Tampering with the retained foreign archive fails `zio pkg verify --offline`
+    // and `zio pkg install --offline --frozen` closed with an integrity mismatch.
+    fs::write(&py_archive, b"tampered-payload").expect("tamper py archive");
+    let tamper_verify = sb.run_err(&["pkg", "verify", "--offline"], &sb.project);
+    assert!(
+        tamper_verify.contains("integrity mismatch"),
+        "expected integrity mismatch on verify:\n{tamper_verify}"
+    );
+    let tamper_frozen = sb.run_err(&["pkg", "install", "--offline", "--frozen"], &sb.project);
+    assert!(
+        tamper_frozen.contains("integrity mismatch"),
+        "expected integrity mismatch on install --frozen:\n{tamper_frozen}"
+    );
+    fs::write(&py_archive, py_bytes).expect("restore py archive");
+
+    // Removing `#py/demo` from `package.zio` causes runtime `require #!py"demo"` to fail
+    // closed on manifest drift before any Python engine or grant check runs.
+    fs::write(
+        sb.project.join("package.zio"),
+        r##"(package github.com/acme/foreign-app
+  (version "0.1.0")
+  (edition 1)
+  (kind :app)
+  (runtime ">=0.1 <1.0")
+  (package/js lodash-es "^4.17.21"))
+"##,
+    )
+    .expect("remove #py/demo from package.zio");
+    let drift_err = sb.run_err(
+        &[
+            "--py-python",
+            "/bin/true",
+            "--py-bridge",
+            "/bin/true",
+            main_zio.to_str().unwrap(),
+        ],
+        &sb.project,
+    );
+    assert!(
+        drift_err.contains("no longer declares demo"),
+        "expected manifest drift refusal when #py/demo is undeclared, got:\n{drift_err}"
+    );
+}

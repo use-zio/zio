@@ -1,4 +1,4 @@
-;; ── zio.datalog — deterministic set-of-datoms query engine ─────
+;; ── zdb/datalog — deterministic set-of-datoms query engine ─────────
 ;; Deterministic set-of-datoms query engine. Transactions use [e a v]
 ;; or [e a v :db/add|:db/retract]; add is idempotent, retract removes the
 ;; exact triple. No implicit cardinality-one/schema policy is imposed.

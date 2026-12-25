@@ -64,7 +64,7 @@ Zio 的长期形态由四层构成。四层各管一件事，互不越界；上�
 | [[site-star-map.org][官网星图与探索界面]] | 星图首页、三栏联动、节点面板和发行切换 |
 | [[plugins.org][能力包（插件）]] | require 按需装载、manifest 内省与 fail-closed 授权边界 |
 | [[packages.org][包管理]] | 当前清单、锁、索引与归档合同，以及 [[packages.org::#workspace-proposal][Workspace 迁移提议]] |
-| [[registry.org][Registry 只读托管]] | zioge 上 /registry 路径族：托管同一个 packs.zio，读取端零改动 |
+| [[registry.org][Registry 只读托管]] | zioge 上 /registry 路径族：只读包索引托管 |
 | [[ffi.org][外语前缀与反向嵌入]] | js//py//rs/ 三族前缀的真实语义与三向反向嵌入 |
 | [[libdoc-convention.org][文档元数据约定]] | 语言内可达的文档与示例如何描述 |
 | [[glossary.org][术语]] | Package、模块、发行包、runtime、profile 等概念 |
