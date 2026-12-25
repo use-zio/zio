@@ -138,7 +138,7 @@
 *状态*：已采纳。
 
 *决定*：
-1. *固定词法外壳与自定义分隔符*：原始块写作 =#!<tag[:delim] (params)?>...<!tag[:delim]>#=（如 =#!<c> int x = 1; <!c>#=、=#!<js (a b)> return a + b; <!js>#=，正文含结束符时通过纯词法后缀 =:delim= 避让，如 =#!<js:end (a b)> ... <!js:end>#=）；外语模块说明符统一为 =#!<tag>"<name>"=（取消 Reader 侧 =js|py|c= 硬编码白名单，第 1 行第 1 列的 =#!/...= 保留为 shebang）。Reader 严格单趟扫描、零执行、零外语词法依赖，将原始块统一切分为带 =block-span= 与 =body-span= 的 =(%raw-block tag params raw-text)=（=:delim= 仅作词法边界不进入语义 =tag=），将外语模块切分为 =(%foreign-module tag name)=。
+1. *固定词法外壳与自定义分隔符*：原始块写作 =#!<tag[:delim] (params)?>...<!tag[:delim]>#=（如 =#!<c> int x = 1; <!c>#=、=#!<js (a b)> return a + b; <!js>#=，正文含结束符时通过纯词法后缀 =:delim= 避让，如 =#!<js:end (a b)> ... <!js:end>#=）；外语模块说明符统一为 =#!<tag>"<name>"=（取消 Reader 侧 =js|py|c= 硬编码白名单，第 1 行第 1 列 =#!/...= 保留为 shebang）。Reader 严格单趟扫描、零执行、零外语词法依赖，将原始块统一切分为带 =block-span= 与 =body-span= 的 =(%raw-block tag params raw-text)=（=:delim= 仅作词法边界不进入语义 =tag=），将外语模块切分为 =(%foreign-module tag name)=。
 2. *词法装配与参数化桥接*：=%raw-block= 按当前词法作用域绑定的 Tag Handler 展开（支持 =with-syntax= / =with-assembly= 局部替换，不设全局可变 =*readtable*=）；外部代码参数化传值，严禁字符串拼接 =eval=。
 3. *受控编译期工具链*：托管脚本（JS/Python）预编译并受能力位门控；AOT 外部编译器（TS/C/Rust/Zig）收敛于 =package.zio= 与启动器授权的 Toolchain Profile，按完整编译输入计算内容寻址缓存并锁定入 =zio.lock=，运行期与制品（=.zioge=/WASI）离线执行。
 
@@ -339,7 +339,7 @@
 :CUSTOM_ID: adr-020
 :END:
 
-*状态*：已采纳（关联 Issue #109，与 [[file:binary-wire-v2.org][ZBW2 规范]] 协同）。
+*状态*：已采纳（关联 Issue #109，与 [[file:binary-wire-v2.org][ZBW2 规范]] / Issue #110 协同）。
 
 *决定*：
 1. *废除语言全局前缀，确立四类正交物理后端*：跨语言互操作不再按目标语言名（=rs/=、=js/=、=py/=）切分全局原语，而是按执行边界、内存隔离与延迟量级收敛为四类物理后端，在 =package.zio= 的 =:foreign= 段显式声明：

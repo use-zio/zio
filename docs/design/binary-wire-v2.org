@@ -1,7 +1,7 @@
 #+TITLE: Zio Binary Wire v2 (ZBW2) 规范：通用二进制容器、零拷贝 XIP 与跨进程协议
 #+DESCRIPTION: 定义无外部依赖、支持 no_std + alloc 的三层通用二进制线协议：ZBW-Value（双态 DAG/内联值）、ZBW-Container（8 字节对齐通用段式容器，含 payload_kind、高位分治段 ID、O(1) 字符串偏移表、INTERFACE_TABLE、FFI_MANIFEST 与 EXEC_WORDS）与 ZBW-Frame（:process 流式 RPC 帧及 Arrow/DLPack 共享内存描述符）。
 #+DATE: 2026-12-25
-#+STATUS: Draft (Supersedes binary-wire-v1.org)
+#+STATUS: Draft (Supersedes binary-wire-v1.org; 关联 Issue #110，与 ADR-020 / Issue #109 协同)
 
 本文档定义 Zio 语言的下一代统一二进制线协议 *ZBW2（Zio Binary Wire v2）*。遵循零历史包袱原则，ZBW2 直接以新魔数 =ZBW2= 立项，彻底移除 =serde_json= 与 =encode_json_val=/=decode_json_val= 过渡辅助，抽象为*通用多用途二进制容器与值总线*（=#![no_std]= + =alloc=），以一套极简可审计解码器同时承载四类核心场景：
 
