@@ -723,7 +723,10 @@ impl Session {
             return self.err_result(run_id, EvalError::cancelled(0));
         }
         let raw = artifact.as_ref();
-        if !crate::vm::wire_bin::is_zbw1(raw) && std::str::from_utf8(raw).is_err() {
+        if !crate::vm::wire_zbw2::is_zbw2(raw)
+            && !crate::vm::wire_bin::is_zbw1(raw)
+            && std::str::from_utf8(raw).is_err()
+        {
             return self.err_result(
                 run_id,
                 EvalError::custom("artifact is neither ZBW1 binary nor UTF-8 .zioc text"),
@@ -1179,7 +1182,10 @@ impl ModuleSession {
             return LoadResult::err(run_id, self.capabilities.clone(), EvalError::cancelled(0));
         }
         let raw = artifact.as_ref();
-        if !crate::vm::wire_bin::is_zbw1(raw) && std::str::from_utf8(raw).is_err() {
+        if !crate::vm::wire_zbw2::is_zbw2(raw)
+            && !crate::vm::wire_bin::is_zbw1(raw)
+            && std::str::from_utf8(raw).is_err()
+        {
             return LoadResult::err(
                 run_id,
                 self.capabilities.clone(),
