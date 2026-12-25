@@ -11,4 +11,11 @@ keywords = ["zio", "binary", "wire", "no_std", "bytecode"]
 [lib]
 crate-type = ["rlib"]
 
+[features]
+default = []
+# Enables runtime CPU feature detection for hardware CRC32C (x86_64 SSE4.2 / aarch64 CRC).
+# Pure no_std targets still get compile-time hardware CRC32C when built with matching target-feature,
+# and fall back to zero-unsafe slicing-by-8 otherwise.
+std = []
+
 [dependencies]

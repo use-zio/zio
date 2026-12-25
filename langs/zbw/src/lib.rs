@@ -12,6 +12,8 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod container;
 pub mod crc32c;
@@ -260,8 +262,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use crate::container::{
-        ContainerBuilder, ContainerView, PayloadKind, encode_string_pool, section_flags,
-        section_id,
+        ContainerBuilder, ContainerView, PayloadKind, encode_string_pool, section_flags, section_id,
     };
     use crate::frame::{FrameKind, decode_frame, encode_frame, frame_flags};
     use crate::value::{

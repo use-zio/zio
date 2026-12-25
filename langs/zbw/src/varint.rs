@@ -15,7 +15,16 @@ pub const fn align_up(offset: usize, align: usize) -> Option<usize> {
 }
 
 /// Encode an unsigned 64-bit integer in canonical ULEB128.
-pub fn write_uleb128(out: &mut Vec<u8>, mut value: u64) {
+#[inline]
+pub fn write_uleb128(out: &mut Vec<u8>, value: u64) {
+    if value < 0x80 {
+        out.push(value as u8);
+        return;
+    }
+    write_uleb128_multi(out, value);
+}
+
+fn write_uleb128_multi(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let mut byte = (value & 0x7F) as u8;
         value >>= 7;
@@ -30,6 +39,7 @@ pub fn write_uleb128(out: &mut Vec<u8>, mut value: u64) {
 }
 
 /// Encode a signed 64-bit integer using ZigZag + canonical ULEB128.
+#[inline]
 pub fn write_sleb128(out: &mut Vec<u8>, value: i64) {
     let zz = ((value << 1) ^ (value >> 63)) as u64;
     write_uleb128(out, zz);
@@ -74,6 +84,7 @@ impl<'a> Cursor<'a> {
 
     /// Verify that `count` fits within `limit` and that at least
     /// `count * min_bytes_per_item` bytes remain in the buffer before allocating.
+    #[inline]
     pub fn checked_count(
         &self,
         count: usize,
@@ -105,6 +116,7 @@ impl<'a> Cursor<'a> {
         Ok(count)
     }
 
+    #[inline]
     pub fn read_u8(&mut self) -> Result<u8, DecodeError> {
         if self.pos >= self.data.len() {
             return Err(DecodeError::UnexpectedEof {
@@ -118,16 +130,19 @@ impl<'a> Cursor<'a> {
         Ok(b)
     }
 
+    #[inline]
     pub fn read_u16_le(&mut self) -> Result<u16, DecodeError> {
         let bytes = self.read_exact(2, "u16")?;
         Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
 
+    #[inline]
     pub fn read_u32_le(&mut self) -> Result<u32, DecodeError> {
         let bytes = self.read_exact(4, "u32")?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
+    #[inline]
     pub fn read_u64_le(&mut self) -> Result<u64, DecodeError> {
         let bytes = self.read_exact(8, "u64")?;
         Ok(u64::from_le_bytes([
@@ -135,6 +150,7 @@ impl<'a> Cursor<'a> {
         ]))
     }
 
+    #[inline]
     pub fn read_exact(&mut self, len: usize, what: &'static str) -> Result<&'a [u8], DecodeError> {
         let end = self
             .pos
@@ -167,17 +183,26 @@ impl<'a> Cursor<'a> {
 
     /// Read a canonical ULEB128 integer (up to 64 bits).
     /// Rejects non-canonical trailing zero bytes and >64-bit overflow.
+    #[inline]
     pub fn read_uleb128(&mut self) -> Result<u64, DecodeError> {
-        let mut result: u64 = 0;
-        let mut shift: u32 = 0;
-        for idx in 0..10 {
+        let first = self.read_u8()?;
+        if first < 0x80 {
+            return Ok(u64::from(first));
+        }
+        self.read_uleb128_multi(first)
+    }
+
+    fn read_uleb128_multi(&mut self, first: u8) -> Result<u64, DecodeError> {
+        let mut result = u64::from(first & 0x7F);
+        let mut shift: u32 = 7;
+        for idx in 1..10 {
             let byte = self.read_u8()?;
             let low = u64::from(byte & 0x7F);
             if idx == 9 && byte > 0x01 {
                 return Err(DecodeError::VarintOverflow);
             }
             // Reject non-canonical trailing 0x00 continuation byte (e.g. [0x80, 0x00]).
-            if idx > 0 && byte == 0 {
+            if byte == 0 {
                 return Err(DecodeError::NonCanonicalVarint);
             }
             result |= low << shift;
@@ -189,17 +214,20 @@ impl<'a> Cursor<'a> {
         Err(DecodeError::VarintOverflow)
     }
 
+    #[inline]
     pub fn read_usize(&mut self) -> Result<usize, DecodeError> {
         let v = self.read_uleb128()?;
         usize::try_from(v).map_err(|_| DecodeError::VarintOverflow)
     }
 
     /// Read a ZigZag-encoded SLEB128 signed 64-bit integer.
+    #[inline]
     pub fn read_sleb128(&mut self) -> Result<i64, DecodeError> {
         let zz = self.read_uleb128()?;
         Ok(((zz >> 1) as i64) ^ (-((zz & 1) as i64)))
     }
 
+    #[inline]
     pub fn finish(&self, what: &'static str) -> Result<(), DecodeError> {
         if self.remaining() != 0 {
             return Err(DecodeError::TrailingBytes {

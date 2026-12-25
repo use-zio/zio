@@ -111,8 +111,8 @@ pub fn decode_frame(bytes: &[u8], limits: &DecodeLimits) -> Result<Frame, Decode
     let mut cur = Cursor::new(bytes);
     let frame_len = cur.read_u32_le()?;
     let raw_kind = cur.read_u16_le()?;
-    let kind = FrameKind::from_u16(raw_kind)
-        .ok_or(DecodeError::UnknownFrameKind { kind: raw_kind })?;
+    let kind =
+        FrameKind::from_u16(raw_kind).ok_or(DecodeError::UnknownFrameKind { kind: raw_kind })?;
     let flags = cur.read_u16_le()?;
     if (flags & !frame_flags::KNOWN_MASK) != 0 {
         return Err(DecodeError::UnknownFlags {

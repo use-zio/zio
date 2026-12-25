@@ -342,7 +342,7 @@ pub struct StringPoolView<'a> {
     count: usize,
     offsets_bytes: &'a [u8],
     hashes_bytes: Option<&'a [u8]>,
-    data: &'a [u8],
+    data: &'a str,
 }
 
 impl<'a> StringPoolView<'a> {
@@ -380,21 +380,26 @@ impl<'a> StringPoolView<'a> {
             None
         };
 
-        let data = cur.remaining_slice();
+        let raw_data = cur.remaining_slice();
+        // Validate the entire contiguous UTF-8 blob once (SIMD-accelerated in core::str),
+        // then verify every offset lands on a UTF-8 char boundary in O(1).
+        let data = str::from_utf8(raw_data).map_err(|_| DecodeError::InvalidUtf8)?;
 
-        // Validate monotonic offsets, first == 0, last == data.len(), and valid UTF-8 per entry.
         let mut prev = read_u32_at(offsets_bytes, 0);
         if prev != 0 {
-            return Err(DecodeError::InvalidValue("STRING_POOL offsets[0] must be 0"));
+            return Err(DecodeError::InvalidValue(
+                "STRING_POOL offsets[0] must be 0",
+            ));
         }
         for i in 1..=count {
             let next = read_u32_at(offsets_bytes, i);
-            if next < prev || (next as usize) > data.len() {
+            let next_usize = next as usize;
+            if next < prev || next_usize > data.len() {
                 return Err(DecodeError::InvalidValue(
                     "STRING_POOL non-monotonic or out-of-bounds offset",
                 ));
             }
-            if str::from_utf8(&data[prev as usize..next as usize]).is_err() {
+            if !data.is_char_boundary(next_usize) {
                 return Err(DecodeError::InvalidUtf8);
             }
             prev = next;
@@ -424,15 +429,15 @@ impl<'a> StringPoolView<'a> {
         self.count == 0
     }
 
-    /// O(1) zero-copy string lookup.
+    /// O(1) zero-copy string lookup (UTF-8 and char boundaries already validated in `parse`).
+    #[inline]
     pub fn get(&self, idx: usize) -> Option<&'a str> {
         if idx >= self.count {
             return None;
         }
         let start = read_u32_at(self.offsets_bytes, idx) as usize;
         let end = read_u32_at(self.offsets_bytes, idx + 1) as usize;
-        // Validated as UTF-8 during `parse`.
-        str::from_utf8(&self.data[start..end]).ok()
+        Some(&self.data[start..end])
     }
 
     /// O(1) optional precomputed XXH3-64 hash lookup.
@@ -473,7 +478,16 @@ pub fn encode_string_pool(
             "STRING_POOL hashes length must match strings length",
         ));
     }
-    let mut out = Vec::new();
+    let offsets_bytes = (strings.len() + 1) * 4;
+    let header_and_offsets = 8 + offsets_bytes;
+    let aligned = align_up(header_and_offsets, 8).unwrap_or(header_and_offsets);
+    let hashes_bytes = if hashes.is_some() {
+        strings.len() * 8
+    } else {
+        0
+    };
+    let text_bytes: usize = strings.iter().map(|s| s.len()).sum();
+    let mut out = Vec::with_capacity(aligned + hashes_bytes + text_bytes);
     out.extend_from_slice(&(strings.len() as u32).to_le_bytes());
     let flags: u32 = u32::from(hashes.is_some());
     out.extend_from_slice(&flags.to_le_bytes());

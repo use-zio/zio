@@ -213,7 +213,9 @@ fn decode_value_depth(
             let num = decode_bigint(cur, limits)?;
             let den = decode_bigint(cur, limits)?;
             if den.negative || den.magnitude_be.is_empty() {
-                return Err(DecodeError::InvalidValue("rational denominator must be > 0"));
+                return Err(DecodeError::InvalidValue(
+                    "rational denominator must be > 0",
+                ));
             }
             Ok(ZbwValue::Rational { num, den })
         }
@@ -473,7 +475,10 @@ fn decode_seq(
     }
 }
 
-fn decode_bigint(cur: &mut Cursor<'_>, limits: &DecodeLimits) -> Result<BigIntPayload, DecodeError> {
+fn decode_bigint(
+    cur: &mut Cursor<'_>,
+    limits: &DecodeLimits,
+) -> Result<BigIntPayload, DecodeError> {
     let sign = cur.read_u8()?;
     let negative = match sign {
         0x00 => false,
@@ -528,11 +533,7 @@ fn decode_sym_or_kw(
             Ok(SymAtom::PoolRef(c.read_uleb128()?))
         }
     };
-    let ns = if has_ns {
-        Some(read_atom(cur)?)
-    } else {
-        None
-    };
+    let ns = if has_ns { Some(read_atom(cur)?) } else { None };
     let name = read_atom(cur)?;
     Ok((ns, name))
 }
@@ -553,7 +554,9 @@ pub fn encode_value(out: &mut Vec<u8>, value: &ZbwValue) -> Result<(), DecodeErr
         }
         ZbwValue::Rational { num, den } => {
             if den.negative || den.magnitude_be.is_empty() {
-                return Err(DecodeError::InvalidValue("rational denominator must be > 0"));
+                return Err(DecodeError::InvalidValue(
+                    "rational denominator must be > 0",
+                ));
             }
             out.push(tag::RATIONAL);
             encode_bigint(out, num)?;
