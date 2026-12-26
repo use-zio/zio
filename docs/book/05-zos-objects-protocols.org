@@ -236,15 +236,37 @@ Ada Lovelace
 
 * 5.4 协议与三相等谓词收敛
 
-** 5.4.1 协议模式（当前实验库与后续边界）
+** 5.4.1 扩展协议，并观察方法组合
+:PROPERTIES:
+:CUSTOM_ID: protocol-dispatch
+:END:
 
-在 Zio 中，*协议*并不是另一套与 ZOS 割裂的底层机制，而是建构在泛型函数之上的接口分组习惯：
-- 当前 =libs/std/protocol.zio= 提供实验性宏 =(defprotocol Name (method [args]) ...)=（展开为一组 =defgeneric=）与 =(extend-type Type Protocol (method [this & args] ...))=（展开为首参特化 =defmethod=）。
-- 后续会清理 =libs/std/= 与内核冲突的旧覆盖文件，保留纯正的 ZOS 泛型/协议分层；结构类型鸭子判别不进入 ADR-002 的核心语义面。
+=defprotocol= 把协议对象绑定到值槽。每个方法由一个 ZOS 泛型函数实现，方法名不会占用全局函数槽。用 =extend-protocol= 为类提供实现，用 =protocol-dispatch= 选择协议和方法。这里的 =[item]= 是宏接收的声明数据。
+
+同一张票先按原价报价，再装上一个加收手续费的环绕方法。两次报价经过同一个函数，票的类型和身份都没变。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defprotocol Priced (price [item]))
+(defclass Ticket nil ())
+(extend-protocol Priced Ticket (price [item] 20))
+(defun quote-price (item) (protocol-dispatch Priced 'price item))
+(def ticket (make-instance Ticket))
+(def before (quote-price ticket))
+(add-method! (protocol-generic Priced 'price) :around '(Ticket)
+  (fn (item) (+ 3 (call-next-method item))))
+(println [(satisfies? ticket Priced) before (quote-price ticket)])
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[true 20 23]
+#+END_EXAMPLE
+
+=protocol-generic= 取出协议方法背后的泛型函数。=:around= 调用下一方法取得原价，再加 3。即使第一次报价已经缓存了分派结果，第二次也必须执行新组合。若直接缓存原价方法，最后一项会错误地保留 20。
 
 ** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份
 
-ADR-002 决定 3 已把相等面收敛为三个原语（=eq?=、~=~、~==~）并修复 =Value::Object= 身份语义；探索期其余 5 个重叠谓词的拼写仍注册在核心，待 =(shape cl)= 切片移出：
+[[file:../design/adrs.org::#adr-003][ADR-003]] 规定了三个核心谓词（=eq?=、~=~、~==~）。选择前先确定要比较的是对象身份、集合键的结构值，还是跨数值类型的数学值。
 
 1. *=Value::Object= 共享句柄 + 单调唯一 ID*（已落地）：
    - =Value::Object= 的克隆是 O(1) 共享 =Gc= 句柄，每个实例在构造时铸一个唯一运行 ID。

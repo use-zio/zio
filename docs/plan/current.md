@@ -267,7 +267,18 @@ K0、B0 后，先在现有入口完成下列工作。P0.1 的清点可并行，�
 
 参考实现口径（对照，不改变本仓库合同）：出站对照 [Python ctypes](https://docs.python.org/3/library/ctypes.html)；入站对照 [Python 嵌入与扩展](https://docs.python.org/3/extending/embedding.html) 与 [Node-API 的 ABI 稳定性](https://nodejs.org/api/n-api.html#implications-of-abi-stability)。受信任的进程内 C 代码具有宿主进程的 OS 权限，语言能力门约束安装与跨界调用；无法信任的库走具备相应 OS 隔离与取消证明的子进程 profile。`fuel`、deadline、深度与子进程终止分别验证，不互相替代。
 
-规范条目 `R-FFI-06/07/08/11` 随 ADR-094 的合同决定更新；在更新前，它们按现行 [ADR-082](../design/adrs.org#adr-082) 解释，不按 ADR-094 的提议半部分解释。
+首版按 [ADR-020](../design/adrs.org#adr-020) 与 [R-FFI](../design/spec/13-ffi-embed.org) 区分已有入口、架构决定与候选接口。下节保留旧编号下的首版承诺。
+
+### 5.4 四后端与 ZBW2 的独立验收
+
+[互操作 #109](https://github.com/use-zio/zio/issues/109) 与 [线协议 #110](https://github.com/use-zio/zio/issues/110) 按下表分开取证。当前列为源码范围，不能据此推断端到端通过。Book 的 `skip planned` 不计作实跑。paca 未同步。
+
+| 边界 | 源码范围 | 另需验证 |
+| --- | --- | --- |
+| 声明与目标 | `toolchain/cli/src/{pkg,foreign_require}.rs` 按生态、名称、版本和摘要装配 JS 与纯 Python | 必需和可选授权、撤权、错目标与错签名。桌面四后端、浏览器与 WASI 组件适配、iOS 和 MCU 静态裁剪分开取证 |
+| 进程会话 | `contribs/native/py/src/sidecar.rs` 使用 NDJSON。`langs/zbw/src/frame.rs` 提供单帧编解码 | 锁定 Python 环境下调用 pandas，比较本地值、远端句柄和 Arrow 批量映射。验分帧、背压、取消竞态、崩溃重启、迟到释放和残留租约 |
+| 制品和原语 | `langs/zbw`、`langs/core/src/vm/wire_zbw2` 有 Rust 编解码路径。关键节编号不证明链接或授权 | [ADR-027](../design/adrs.org#adr-027) 原语正反例、[ADR-028](../design/adrs.org#adr-028) 清单与引用校验、独立字节向量、纯 Zio 写侧固定点、目标端 XIP 与峰值内存分别验收 |
+| 反向导出 | 版本化 C 宿主 SDK 的证据见 §5.2 | 用外部 C 与组件消费者分别调用生成的 Zio 导出，核对签名、错误、所有权与释放 |
 
 ## 6. ADR-094 采纳承诺（不得静默取消）
 

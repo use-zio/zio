@@ -8,7 +8,7 @@
 
 | 目录 | 内容 | 准入规则 |
 |---|---|---|
-| =langs/= | 语言内核 =zio-core=（reader、编译器、VM、ZOS、GC 与 =assets/prelude=）、WASI 运行时 =zio-wasi= | 一等语言内核与运行时；=zio-core= 是全局依赖叶，不依赖本仓库任何其他 crate 或库 |
+| =langs/= | 语言内核 =zio-core=（reader、编译器、VM、ZOS、GC 与 =assets/prelude=）、线格式 =zio-zbw=、WASI 运行时 =zio-wasi= | 核心只向下依赖独立的格式库，不引入工具链、外语引擎或应用 |
 | =toolchain/= | 全部开发与交付工具链：=cli=（=zio=）、=zioge=（=.zioge= 容器编排）、=mcp=（MCP 服务）、=lsp=（LSP 引导与自举源码）、=pkg=（清单校验与依赖求解）、=plugins=（能力编排插件） | 统一归口工具链 Rust crate 与 Zio 模块；单向依赖 =langs/= 与 =libs/std=，不得反向被语言内核或库依赖 |
 | =libs/= | 统一规范为 =<pkg>/{package.zio, src/, tests/}= 的 Zio 库：单一内置标准库 =std= 与官方独立扩展包 =rill=、=numa=、=interop=、=zdb= | =std= 随运行时内置交付并支持局部导入与 tree-shaking；其余官方包按外部 Git 源规范独立声明，不进入核心发行产物 |
 | =contribs/= | 可信宿主与外语适配：=native/{host,js,py,proc,c-embed}=、=python=、=node=、=tensor=、=platforms/esp32=、=editors=、=tree-sitter-zio=、=packaging= | 承载外语引擎、传输、绑定、平台探测、编辑器与发行打包模板；提供机制，不注入语言语义 |
@@ -48,6 +48,7 @@ flowchart TB
   end
   subgraph langs["langs/ 语言内核与运行时"]
     core["zio-core：reader · 编译器 · VM · ZOS · GC · prelude"]
+    zbw["zio-zbw：值 · 容器 · 帧"]
     wasi["zio-wasi"]
   end
   subgraph libs["libs/ Zio 包（package.zio + src/ + tests/）"]
@@ -66,6 +67,7 @@ flowchart TB
   mcp --> host
   lsp --> core
   wasi --> core
+  core --> zbw
   host --> core
   host --> zioge
   host --> proc
@@ -84,7 +86,7 @@ flowchart TB
 
 1. *语义只在核心*：特殊形式、求值规则、数值塔、ZOS、GC 与效应内核由 =langs/core= 定义；宿主适配不得以实现便利改变可观察语义。
 2. *授权由启动器给定*：=libs/=、=toolchain/= 与 =contribs/= 均可检查授权，但绝不能自行扩大文件根、网络端点、可执行文件或环境变量 grants。
-3. *单一向下依赖*：=langs/core= 为绝对依赖叶；=libs/std= 仅依赖 Prelude 与同包兄弟模块；官方扩展包（=rill=/=numa=/=interop=/=zdb=）仅向下依赖 =std=；=libs/= 绝不反向依赖 =toolchain/= 或 =apps/=。
+3. *单一向下依赖*。=langs/zbw= 是无依赖的格式库，=langs/core= 只从它取得线格式机制。=libs/std= 仅依赖 Prelude 与同包兄弟模块。官方扩展包（=rill=/=numa=/=interop=/=zdb=）仅向下依赖 =std=。=libs/= 绝不反向依赖 =toolchain/= 或 =apps/=。
 4. *发行产物瘦身*：核心 =zio= 发行归档仅包含运行时、工具链与内置 =std= 标准库，不捆绑 =rill=、=numa=、=interop=、=zdb= 等独立官方包。
 5. *无跨目录软链*：工具链与源码之间禁止使用相对路径 symlink 拼接资产。
 
@@ -92,7 +94,8 @@ flowchart TB
 
 | crate | 目录 | 依赖 | 角色 |
 |---|---|---|---|
-| =zio-core= | =langs/core= | 无（=--no-default-features= 零重依赖） | 语言语义、权威 VM 与只读最小镜像装载 |
+| =zio-zbw= | =langs/zbw= | 无，=no_std + alloc= | [[binary-wire-v2.org][ZBW2]] 字段、容器与单帧格式，独立于 VM、会话授权和进程管理 |
+| =zio-core= | =langs/core= | =zio-zbw= | 语言语义、权威 VM、制品校验与最小镜像装载 |
 | =zio-wasi= | =langs/wasi= | =zio-core=（=default-features = false=） | WASI 应用运行时模板 |
 | =zio-lang= | =toolchain/cli= | =zio-core=、=zio-zioge= + 可选 =zio-host=/=zio-js=/=zio-py= | =zio= CLI：REPL、脚本、包管理、构建与测试 |
 | =zio-zioge= | =toolchain/zioge= | =zio-core= | =.zioge= 镜像打包、解包与外部绑定编排 |

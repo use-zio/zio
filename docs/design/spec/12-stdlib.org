@@ -192,13 +192,14 @@
   时自动安装根级 =HostIOHandler=（衔接宿主 =IoHost=、最终打开对象防 symlink/TOCTOU
   与 =FSRename= 源/目标两端授权根校验及 =CapabilitySet=），自定义 Handler 不得绕过
   宿主授权；=FSNotFound= 等 =IOError= 由 =error= 抛出不可恢复（缺文件回退走中止子句）。
-  同步根级 Handler 走 ADR-007 Tier 0 尾恢复零捕获快路径；异步调度器由原 VM 线程经
+  同步根级 Handler 在确认尾恢复、无逃逸且动态选择有效时可省去捕获。异步调度器由原 VM 线程经
   =ParkEffect= / 等待表独占保有挂起激活与 =Extent= 义务（严禁跨线程传递 =#'resume=
   或提前退出子句），后台线程仅收发纯宿主数据与 =request_id=，由原 VM 线程独占裁决
-  完成与取消（含迟到 =FSOpen= 立即关闭原生 =fd=），正常恢复走 Tier 2 与 =throw-to=。
+  完成与取消（含迟到 =FSOpen= 立即关闭原生 =fd=）。正常完成交付结果，异步失败可用 =throw-to= 在挂起点交付错误。
   镜像只读资源（=resource-slurp= / =resource-list=）维持镜像数据面不变。
 - 适用：=std/io= 与提供相应 I/O 操作的宿主，平台能力见 [[14-profiles.org][运行配置]]。
 - 验收与分平台证据见 [[../../plan/current.md][当前里程碑 §4]]。
+- 验证用例：[[file:../../book/03-control-effects-errors.org::#resource-extent][内存流关闭与非法清理选项]]。其中标明提议的窗口接口不属于本条现行事件合同。
 - 相关决定：[[../adrs.org::#adr-008][ADR-008]]；[[../adrs.org::#adr-007][ADR-007]]；[[../adrs.org::#adr-011][ADR-011]]
 
 *** R-LIB-11 load 与 read-string

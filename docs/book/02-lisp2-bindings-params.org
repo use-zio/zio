@@ -14,12 +14,12 @@
 
 | 槽位 | 谁写入此槽 | 怎样读取或调用 |
 |---|---|---|
-| *函数槽* | 全部原生函数、=defun=、=defgeneric= / =defmethod=、=defmacro= / =defsyntax=、=flet= / =labels= | 调用头位 =(f a b)=；取函数对象用 =#'f= 或 =(function f)= |
-| *值槽* | =def=、=defconstant=、=defvar= / =defparameter=、=let= / =let*=、函数形参、=loop= 绑定 | 值位裸符号 =x=；调用其中的函数对象必须写 =(call f a b)= 或 =(apply f args)= |
+| *函数槽* | 原生函数、=defun=、=(def #'name expr)=、泛型函数、=flet= 和 =labels= | 调用写 =(f a b)=，取函数值写 =#'f= 或 =(function f)=。宏也参与头位解析，不能用 =#'= 取得宏作为运行时函数 |
+| *值槽* | =(def name expr)=、=defconstant=、=defvar=、=defparameter=、=let=、=let*=、函数形参、=loop= 绑定 | 值位裸符号 =x=，调用其中的函数对象写 =(call f a b)= 或 =(apply f args)= |
 
 头位调用 =(head arg...)= 遵守封闭解析铁律：
 1. 若 =head= 是核心特殊形式，按特殊形式求值；
-2. 若 =head= 是符号，严格按 *词法函数绑定（=flet=/=labels=）→ 当前模块函数槽 → 显式导入函数槽 → prelude 函数槽* 查找，*永不回退读取值槽*；若值槽存在同名绑定，直接报类型化错误并提示改用 =call=；
+2. 若 =head= 是符号，依次查找词法函数绑定、当前模块函数槽、显式导入与 Prelude。全部未命中且值槽存在同名绑定时，报错并提示改用 =call=；
 3. 若 =head= 是 =(fn ...)=，直接调用该匿名函数；
 4. 头位是其他复合表达式（例如 =((make-adder 1) 2)=）时按 D1 运行期类型化拒绝，拒绝发生在头位本身求值之前——可移植写法是 =(call (make-adder 1) 2)=。头位是裸符号且只绑定在值槽时类型化拒绝，须显式写 =(call f ...)=（永不回退值槽）。
 
@@ -61,6 +61,28 @@
 #+BEGIN_SRC text
 Error: head 'f' names no function: a value binding of 'f' exists — call it explicitly with (call f ...)
 #+END_SRC
+
+** 2.1.2 给已有函数起短名
+:PROPERTIES:
+:CUSTOM_ID: function-capture
+:END:
+
+用 =(def #'short #'measure)= 保存定义处的函数值。进入 =flet= 后，直接调用 =measure= 使用局部版本。试着预测下面四个位置分别读到哪个绑定。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun measure (x) (+ x 1))
+(def #'short #'measure)
+(flet ((measure (x) (+ x 100)))
+  (let ((short 7))
+    (println [(short short) (call #'short short) (measure short) 'short])))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[8 8 107 short]
+#+END_EXAMPLE
+
+前两项使用同一函数值和同一个数字 7。第三项才调用局部函数。最后一项是符号数据。若把短名当成源码替换，第一项就会错误地变成 107。
 
 * 2.2 绑定、作用域与前向引用
 

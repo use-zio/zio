@@ -22,7 +22,7 @@
 
 运行脚本时传入 =--grant js=，并配对传入 =--py-python= 与 =--py-bridge= 指定解释器和桥脚本。Python 归档的包根包含 =zio-py.json=，例如 ={"module":"more_itertools","exports":["first"]}=。运行时从校验过的归档装配一个会话，并只绑定列出的函数。Python 参数和返回值走严格 JSON，i64 整数保持精确，非有限数及不可序列化值报错。解释器保有宿主权限，应授权可信解释器、桥脚本和包。
 
-Native QuickJS 的外语包调用接受标量、正规列表、向量和 Map。列表与向量变成 JS 数组，Map 的字符串键或关键字键变成属性名，归一后的属性名须唯一。整数在 i32 范围内以 JS Number 传递，更大的整数以 BigInt 传递。对象与数组返回为引擎句柄，外语包函数的参数仍按上述数据规则映射。C 包装的值域与显式释放见下节。版本化 C 嵌入和原生包装包装载见 [[../design/adrs.org::#adr-020][ADR-020 提议]]。
+Native QuickJS 的外语包调用接受标量、正规列表、向量和 Map。列表与向量变成 JS 数组，Map 的字符串键或关键字键变成属性名，归一后的属性名须唯一。整数在 i32 范围内以 JS Number 传递，更大的整数以 BigInt 传递。对象与数组返回为引擎句柄，外语包函数的参数仍按上述数据规则映射。C 包装的值域与显式释放见 6.1.3。版本化 C 嵌入见 [[../design/adrs.org::#adr-020][ADR-020]]。
 
 ** 6.1.2 =.= / =.!= 链式机制宏
 
@@ -45,7 +45,7 @@ Native QuickJS 的外语包调用接受标量、正规列表、向量和 Map。�
 
 ** 6.1.3 外语宿主前缀与 CFFI
 
-不同目标与宿主环境提供四族外语接入面：
+以下是现有宿主入口与 CFFI 的使用边界。新包按 6.1.5 的后端声明设计，避免添加全局语言前缀。
 - *=host/=*：原生嵌入授权原语族（存储、网络传输、实验、执行隔离等），除 =host/evaluate-isolated= 外全部受策略门控；
 - *=rs/=*：=host/= 的首批别名视角（=rs/http-request=、=rs/db-*=、=rs/read-bytes=、=rs/write-atomic=、=rs/getenv= 等）；
 - *=py/=*：双授权（=--app-py-python= + =--app-py-bridge=）隔离 NDJSON sidecar（=py/start= / =py/eval= / =py/call= / =py/close=）；
@@ -146,6 +146,129 @@ Error: tag-not-assembled: no tag handler assembled for :py
 #+END_EXAMPLE
 
 尚未实装的是*运行半边*：handler 返回的编译期封装如何落成真实外语调用；=with-assembly= 装配单元的 *tag 通道* 已实装（见上方实跑例），动态 Layer 与 handler 通道的组合语义仍归 ADR-007/089 目标态。
+** 6.1.5 在外语会话里使用对象
+:PROPERTIES:
+:CUSTOM_ID: foreign-session
+:END:
+
+[[file:../design/adrs.org::#adr-020][ADR-020]] 已采纳[[file:../design/ffi.org::#foreign-backends][四类后端]]。下列会话示例展示目标用法。今天用 6.1.1 的 Python 桥时，严格 JSON 无法传回活动的 DataFrame。
+
+先确定代码在哪里运行。Reader 只读入 =#!py"pandas"= 这样的模块说明符。项目在 =package.zio= 的 =:foreign= 中声明后端，构建时核对锁和目标。装载时还要核对[[file:../design/binary-wire-v2.org::#ffi-manifest][外语清单]]与宿主授权。包名、锁文件和 =require= 都不能授予权限。
+
+*** 四种调用边界（计划用法）
+
+若浏览器宿主通过 =:host= 提供页面接口，并允许修改标题，下面的读回应为 =Zio=。写权限不足时，=.= 能读也不意味着 =.!= 能写。
+
+#+ZIO_TEST: skip planned 宿主提供页面代理及标题读写授权
+#+BEGIN_SRC zio
+(require [#!js"page" :as page])
+(println
+  (with-foreign-session (session page)
+    (let ((doc (page/document)))
+      (.! doc title "Zio")
+      (. doc title))))
+#+END_SRC
+
+若 =:native= 静态绑定声明了两个 i32 相加的 C 函数，结果应为 =42=。即使链接成功，缺少 =:unsafe-native= 也必须在进入 C 前拒绝。Browser 和 WASI 目标在构建时就拒绝此后端。
+
+#+ZIO_TEST: skip planned 原生静态绑定与显式特权
+#+BEGIN_SRC zio
+(require [#!c"arithmetic" :as arith])
+(println (with-foreign-session (session arith) (arith/add 20 22)))
+#+END_SRC
+
+若 Zig 包以 =:component= 提供 WIT 计数器资源，初值为 7，加 2 后应读到 =9=。会话退出时释放组件资源，调用者只拿到整数。
+
+#+ZIO_TEST: skip planned WIT 计数器资源与会话回收
+#+BEGIN_SRC zio
+(require [#!zig"counter" :as counter])
+(println
+  (with-foreign-session (session counter)
+    (let ((c (counter/create 7)))
+      (. c (add 2))
+      (. c (value)))))
+#+END_SRC
+
+用 =:process= 在锁定的 Python 环境中读取获准访问的 =sales.csv=。假设文件有一列 =amount=，两行数据为 10、20。表格留在子进程，Zio 通过 ZOS 代理访问属性，预期输出元素数 =2=。
+
+#+ZIO_TEST: skip planned pandas 子进程、文件授权与对象代理
+#+BEGIN_SRC zio
+(require [#!py"pandas" :as pd])
+(println
+  (with-foreign-session (session pd)
+    (let ((read-table #'pd/read_csv))
+      (let ((table (call read-table "sales.csv")))
+        (. table size)))))
+#+END_SRC
+
+=pd= 在会话绑定处按模块别名解析，=session= 是局部会话变量。按 Lisp-2 规则，直接调用写 =(pd/read_csv "sales.csv")=，取函数槽的值写 =#'pd/read_csv=，从变量调用用 =call=。四例都只返回纯值。别把代理或捕获它的闭包带出会话。
+
+按[[file:../design/ffi.org::#foreign-contract][会话合同]]，正常返回、异常和取消都要清理。子进程崩溃或组件 trap 在边界转成 Condition，失效句柄不能在新会话复用。跨界回调不能携带续体穿过外语帧。活动句柄、借用中的缓冲和共享内存描述符均不能存入 =.zioc= 或 =.zioge=。
+
+*** 先用普通效应验证业务逻辑（可执行）
+
+把读表请求交给第 3 章的处理器，就能在没有 Python 和文件权限时验证计算。第一个处理器交回两条记录的金额，第二个直接拒绝请求，跳过求和。这里的 =:amounts= 是应用自定义效应，处理器没有获得宿主权限。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun total (path) (apply #'+ (perform :amounts path)))
+(println (handle (total "sales.csv")
+           (:amounts (path) (resume (list 10 20)))))
+(println (handle (total "private.csv")
+           (:amounts (path) :denied)))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+30
+:denied
+#+END_EXAMPLE
+
+符号 ='amounts= 与关键字 =:amounts= 不匹配。请求无人处理时直接失败，不会自行打开文件。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(handle (perform 'amounts "sales.csv")
+  (:amounts (path) (resume (list 10 20))))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+Error: unhandled effect: amounts
+#+END_EXAMPLE
+
+*** 提供者如何检查调用（提议）
+
+把前面的原生加法导出存入变量，再在显式会话中用普通的 =call= 调用。按 [[file:../design/primitive-taxonomy-and-naming.org::#foreign-operations][ADR-027 的提议]]，提供者应看到与直接写 =(arith/add 20 22)= 相同的两类 =ForeignEffect= 请求，程序仍应打印 =42=。
+
+#+ZIO_TEST: skip planned 授权的原生加法会话与 ForeignEffect 请求
+#+BEGIN_SRC zio
+(require [#!c"arithmetic" :as arith])
+(println
+  (with-foreign-session (session arith)
+    (let ((add #'arith/add))
+      (call add 20 22))))
+#+END_SRC
+
+=ForeignOpen= 和 =ForeignCall= 标识处理器要匹配的请求。应用只需指定模块和调用导出函数，不能靠构造同名关键字取得权限。
+
+1. 进入会话时，提供者处理 =ForeignOpen=，根据已校验的声明和宿主授权激活模块，所得句柄归当前会话。锁定摘要不符或以路径字符串替代声明时，必须在激活前拒绝。
+2. 执行 =call= 时，提供者处理 =ForeignCall=，复核当前授权、会话归属、导出描述符和实参签名。换成其他模块的导出、用字符串 ="add"= 替代描述符或只给一个实参，都必须在进入外语代码前拒绝。保存函数值不能延长会话授权。
+
+*** 提供者练习：借用共享缓冲（提议）
+
+设进程提供者持有 8 字节共享缓冲的句柄 =handle=。缓冲已同步，允许 CPU 读取，偏移 2 处满足 16 位访问的对齐要求，起始两个数据字节为 1、2。只有提供者使用 =map-memory= 取得根窗口。下面从根窗口开头借用两个字节，按小端序读取一个无符号 16 位整数。
+
+#+ZIO_TEST: skip planned 提供者在借用期内映射共享缓冲
+#+BEGIN_SRC zio
+(let* ((region (map-memory handle :offset 2 :length 4 :access :read))
+       (part (view region :start 0 :end 2 :as :u16 :endian :little)))
+  (println [(size part) (count part) (get part 0)])
+  (close region)
+  (size part))
+#+END_SRC
+
+预期先打印 =[2 1 513]=。=size= 按字节计，=count= 和 =get= 按元素计。=part= 是共享的只读视图。关闭根窗口即归还租约，最后一次 =(size part)= 必须失败。
+
+=:offset 2= 相对已授权区域，=:start 0= 相对根窗口。把偏移改成 5、长度仍为 4 就会越界，须在映射时拒绝。线上的 =ShmView= 起点另须 64 字节对齐。创建定宽视图时还须检查实际地址与设备限制。Arrow 多缓冲和 DLPack 设备指针不能直接当作连续 CPU 字节映射。详见[[file:07-vm-artifacts-roadmap.org::#wire-frame][第 7 章]]。
 
 * 6.2 Capability 沙箱与四类执行预算
 
@@ -214,7 +337,7 @@ Error: capability-denied: Argv
 
 Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅通过消息或镜像/wire 序列化转移），提供三组并发原语：
 - *=promise= / =deliver= / =deref= / =future-call=*：两类句柄的 =deref= 行为不同。*计算型 future*（=(future-call thunk)= 派生独立纤程计算）未就绪时，他纤程 =(deref f)= 在调度器内主动 park（不忙等）直到交付；若*计算该 future 的纤程自己* =deref= 它，交付永不可能，立即报类型化死锁 ={:type :deadlock :future <id>}=。*手工 =(promise)=* 句柄未交付时 =(deref p)= 直接报错 =promise not delivered=——身处调度纤程也不会等待（无调度器的同步宿主下两类均急切求值/报错，不阻塞）。
-- *=chan= / =send!= / =recv!=*：当前为同步占位通道（有界满写报错、空读返 =nil=，完整背压阻塞通道随并发正式化演进）。
+- *=chan= / =send!= / =recv!=*。同步通道按先进先出传递消息，满写报错，空读返回 =nil=。
 - *=scheduler-new= / =scheduler-spawn!= / =scheduler-run!= / =scope-new= / =scope-cancel!=*：提供协作式 FIFO 纤程调度与结构化作用域取消。
 
 #+ZIO_TEST: stdout
@@ -239,6 +362,44 @@ Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅
 #+BEGIN_EXAMPLE
 [:ready 10 20 nil 2 [:task-1 :task-2]]
 #+END_EXAMPLE
+
+** 同步通道的空读和满写
+:PROPERTIES:
+:CUSTOM_ID: channel-capacity
+:END:
+
+第一次取出的 =nil= 是发送的消息，第二次是空队列的返回值。要在应用里区分它们，可以把载荷装进向量。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let ((ch (chan 1)))
+  (send! ch nil)
+  (println [(recv! ch) (recv! ch)])
+  (send! ch [nil])
+  (println [(recv! ch) (recv! ch)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[nil nil]
+[[nil] nil]
+#+END_EXAMPLE
+
+容量为 1 的通道还没取出第一条消息，第二次发送就会失败。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(let ((ch (chan 1)))
+  (send! ch :first)
+  (send! ch :second))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+send! error
+#+END_EXAMPLE
+
+[[file:../design/primitive-taxonomy-and-naming.org::#ownership][ADR-027]] 提议让异步邮箱单独返回消息和状态，以区分收到 =nil=、超时和关闭。上面的同步通道仍按本章的行为使用。
+
+** 纤程的挂起与唤醒
 
 Park 侧的实测行为：无调度器时 =deref= 急切取回 =future-call= 的计算值；调度纤程内 =(perform 'park label)= 把激活挂到调度器等待表、不计入本轮完成数：
 

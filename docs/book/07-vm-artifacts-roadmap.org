@@ -32,7 +32,7 @@ Zio 以自举编译器与字节码 VM 作为唯一执行引擎，所有入口（
 | 代数效应控制 | 1 | =handler= |
 
 其余语法与原语归属清晰：
-- *普通内置函数*：=with-handler=、=perform=、=resume-with=、=throw-to=、=discard=、=make-effect=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
+- *函数入口*。=with-handler=、=perform=、=resume-with=、=throw-to=、=discard=、=make-effect=、=handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=documentation=、=condition?=。=Extent= 是动态范围机制，用户通过资源宏管理它。
 - *标准宏*：=handle=、=defun=、=let*=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-file=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=defprotocol=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=。
 
 * 7.2 =.zioc= 编译模块与 =.zioge= 通用镜像产物
@@ -41,6 +41,137 @@ Zio 以自举编译器与字节码 VM 作为唯一执行引擎，所有入口（
 
 - *用途*：通过 =zio compile PROGRAM.zio -o OUT.zioc= 将 Zio 源码编译为便携字节码模块（含函数表、常量池与可选文档元数据，支持 =--strip-doc= 剥离文档）。
 - *二进制格式*：采用紧凑二进制 wire 格式，加载时先校验版本信封再解码。
+
+[[file:../design/adrs.org::#adr-028][ADR-028]] 提议的 ZBW2 分三层。先看数据要保存多久，再选读法。
+
+| 层 | 读什么 | 边界 |
+|---+---+---|
+| ZBW-Container | 模块、Bundle、镜像对象图或接口摘要 | 读 24 字节头中的 =payload_kind=，再按目录找节。镜像对象图的编码与下文 =.zioge= 的 ZIP 外层分开看 |
+| ZBW-Value | 带类型标签的值 | 容器常量池按拓扑序排列，只能引用前面的常量。帧内直接编码一个值 |
+| ZBW-Frame | [[file:06-ffi-sandbox-shapes.org::#foreign-session][外语会话]]中 =:process= 的请求、应答和事件 | 16 字节头后紧跟载荷，用请求 ID 匹配应答 |
+
+以 =pandas= 为例，构建时根据 =package.zio= 的 =:foreign= 声明检查目标是否允许所选后端。按提议，加载器在执行模块前核对 [[file:../design/binary-wire-v2.org::#ffi-manifest][FFI_MANIFEST]] 与宿主授权，缺权即拒绝。清单不能授予权限。会话中的 =ForeignHandle= 和共享内存描述符 =ShmView= 都禁止写入容器或保存到镜像。
+
+*** 练习 · 从字节读取 ZBW2 版本和目录边界
+:PROPERTIES:
+:CUSTOM_ID: wire-header
+:END:
+
+先用现有的集合与多值操作写一个参考读法。下面只取头部的前 8 字节，跳过四字节魔数，在偏移 4 和 6 读两个小端字段。第二个例子故意让高字节非零，能检出端序错误。这里不校验完整制品或载荷种类。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun read-u16 (data pos)
+  (if (and (>= pos 0) (<= pos (- (count data) 2)))
+    (values (+ (get data pos) (* 256 (get data (+ pos 1)))) (+ pos 2))
+    (values :truncated pos)))
+(multiple-value-bind (version pos) (read-u16 [90 66 87 50 2 0 1 0] 4)
+  (multiple-value-bind (kind end) (read-u16 [90 66 87 50 2 0 1 0] pos)
+    (println [version kind end])))
+(println (multiple-value-list (read-u16 [1 2] 0)))
+(println (multiple-value-list (read-u16 [0 1] 1)))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[2 1 8]
+(513 2)
+(:truncated 1)
+#+END_EXAMPLE
+
+容器头长 24 字节，每个目录项长 16 字节。先算剩余空间能放几项，再乘回字节数。下面依次检查刚好放下、少一字节、空目录、恶意大计数和超过本地限额。返回 =nil= 表示不能继续读目录。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun directory-end (sections size limit)
+  (if (and (>= size 24) (>= sections 0) (<= sections limit)
+           (<= sections (quot (- size 24) 16)))
+      (+ 24 (* sections 16))
+      nil))
+(println [(directory-end 5 104 32) (directory-end 5 103 32)
+          (directory-end 0 24 32) (directory-end 4294967295 104 32)
+          (directory-end 5 104 4)])
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[104 nil 24 nil nil]
+#+END_EXAMPLE
+
+[[file:../design/primitive-taxonomy-and-naming.org::#wire][ADR-027 的二进制接口提议]]用 =decode= 表达定宽读取。上面的 =:truncated= 是练习约定的失败标记，真实解码器须报告截断位置。两个例子只检验字段与边界计算，完整加载还需校验目录、校验和、引用与指令。
+
+*** 练习 · 从字节流中取出一帧
+:PROPERTIES:
+:CUSTOM_ID: wire-frame
+:END:
+
+下面是请求 42 的 =CALL_OK= 应答。小端头依次写载荷长度 1（4 字节）、种类 17（2）、标志 1（2，启用校验）、请求 ID（4）和 CRC32C（4）。校验只覆盖最后一个字节 =00=，即 =nil=，结果为 =0x527D5351=。
+
+模拟两次读取，第一次只到头部中间，第二次还读到了下一帧的开头。先收满头，再检查载荷上限，最后才按缺口读取。=:need= 表示还缺多少字节，=:ready= 给出本帧结束位置和余量。帧间 EOF 正常，帧内 EOF 表示截断。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun frame-boundary (data eof)
+  (let ((size (count data)))
+    (cond
+      ((and eof (= size 0)) :eof)
+      ((< size 16) (if eof :truncated [:need (- 16 size)]))
+      (true
+        (let ((n (+ (get data 0) (* 256 (get data 1))
+                    (* 65536 (get data 2)) (* 16777216 (get data 3))))
+              (available (- size 16)))
+          (cond
+            ((> n 4096) :over-limit)
+            ((< available n) (if eof :truncated [:need (- n available)]))
+            (true [:ready (+ 16 n) (- available n)])))))))
+(let* ((head [1 0 0 0 17 0 1 0 42 0 0 0 81 83 125 82])
+       (first-part (slice head 0 7))
+       (frame (conj head 0))
+       (both (concat first-part (slice frame 7 17) [1 0])))
+  (println [(frame-boundary first-part false) (frame-boundary head false)
+            (frame-boundary frame false) (frame-boundary both false)])
+  (println [(frame-boundary [] true) (frame-boundary first-part true)
+            (frame-boundary head true)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[[:need 9] [:need 1] [:ready 17 0] [:ready 17 2]]
+[:eof :truncated :truncated]
+#+END_EXAMPLE
+
+负例把长度写成 =00 00 01 00=。即使低两字节都是零，也要在分配或等待读取 65536 字节前拒绝。4096 是本练习的上限。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(let* ((head [0 0 1 0 17 0 0 0 42 0 0 0 0 0 0 0])
+       (n (+ (get head 0) (* 256 (get head 1))
+             (* 65536 (get head 2)) (* 16777216 (get head 3)))))
+  (when (> n 4096) (error "frame payload exceeds limit")))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+frame payload exceeds limit
+#+END_EXAMPLE
+
+练习只判断长度和分界。实际[[file:../design/binary-wire-v2.org::#frame-session][接收器]]还要检查种类、标志、校验和、值编码与会话状态。只把前 17 字节交给单帧解码器，载荷必须恰好解出一个值。后两个字节留给下一帧。
+
+用 [[file:../design/primitive-taxonomy-and-naming.org::#data-operations][ADR-027 提议的字节操作]]重建同一帧。=with-buffer= 打开可写缓冲，=[:capacity n]= 给出总分配字节容量，=out= 由库作用域隐式绑定；=append!= 只追加原始字节，=encode!= 按格式定点写入，=(checksum out :crc32c :start 16 :end 17)= 只覆盖载荷。体内先写 17 字节，再从载荷算出校验和并回填。成功退出时不论体的最后一个值是什么，都交付已写前缀的不可变字节并吊销全部写别名；失败则丢弃已写内容。
+
+#+ZIO_TEST: skip planned ADR-027 的 with-buffer、定宽编解码与区间 CRC32C 尚属提议
+#+BEGIN_SRC zio
+(let* ((frame (with-buffer [out :capacity 17]
+                 (append! out (bytes [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]))
+                 (encode! out :u32 1 :at 0)
+                 (encode! out :u16 17 :at 4)
+                 (encode! out :u16 1 :at 6)
+                 (encode! out :u32 42 :at 8)
+                 (encode! out :u32 (checksum out :crc32c :start 16 :end 17) :at 12)
+                 (println [(capacity out) (size out)])))
+       (bytes-view (view frame)))
+  (multiple-value-bind (n pos) (decode frame :u32 0 :endian :little)
+    (println [n pos (size frame)]))
+  (println (map (fn (i) (get bytes-view i)) (range 17))))
+#+END_SRC
+
+预期第一行是 =[17 17]=，即总分配字节容量与已写字节数。第二行是 =[1 4 17]=，分别是载荷长度、下一字段位置和总长度。第三行应逐字节等于上面的 =frame=，即 =[1 0 0 0 17 0 1 0 42 0 0 0 81 83 125 82 0]=。交付的字节不可变，只读视图按 =(get v i)= 取字节；校验和的黄金值 =0x527D5351= 与手写向量一致。
 
 ** 7.2.2 =.zioge= 通用环境与应用镜像
 
@@ -73,6 +204,8 @@ app.zioge (ZIP)
 | =native= | 单可执行文件（runtime + payload + 校验尾） | 全语言 + 按授权启用 =host/=、=rs/=、=py/=、QuickJS =js/= | 依赖启动器显式授权 |
 | =browser= | 单 HTML（胶水脚本 + 内联 payload + WASM 引擎） | 全语言 + 浏览器 WASM 族 =js/=（=globalThis= / DOM） | 无 =host/=、=py/=、=rs/= |
 | =wasm-wasi= | 单 =.wasm= 模块（payload 内嵌，无 sidecar） | 全语言 + WASI preopen 且 =--grant= 文件访问 | 构建期直接拒绝 browser-only =js/*= |
+
+表中前缀描述现有宿主接口。新代码的后端选择见 [[file:../design/ffi.org::#foreign-backends][ADR-020 四类后端与平台限制]]，例如浏览器访问 DOM 走 =:host=，不能为浏览器目标选择 =:native=。
 
 #+BEGIN_QUOTE
 *说明*：MCU / 嵌入式裸机目标目前仍属探索草案，不作为当前已支持构建目标承诺。

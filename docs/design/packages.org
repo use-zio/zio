@@ -1,5 +1,5 @@
 #+TITLE: 包管理与依赖分发
-#+DESCRIPTION: 唯一声明清单 package.zio、Workspace、Go 风格完整域名 Git 源、本地短名映射、zio.lock 确定性锁定与 std 局部导入 tree-shaking。
+#+DESCRIPTION: 唯一清单 package.zio、Workspace、完整域名 Git 源、本地短名、zio.lock 确定性锁定、外语依赖和按目标裁剪。
 #+ORDER: 10
 
 本文定义 Zio 的包管理与依赖分发合同：包目录布局、唯一清单 =package.zio=、完整域名 Git 源解析、干净的本地短名导入、=zio.lock= 确定性锁定、内置 =std= 的局部导入与 tree-shaking，以及安全授权边界。
@@ -30,6 +30,9 @@
 * 清单语法：=package.zio=
 
 ** Workspace 根清单
+:PROPERTIES:
+:CUSTOM_ID: workspace-manifest
+:END:
 
 多包仓库在根目录放一份 =package.zio=，显式列出成员目录（拒绝绝对路径、越根、符号链接逃逸与包名重复）：
 
@@ -98,7 +101,7 @@
 - =(dep <alias> "<full-domain-source>" "<version-or-ref>")=：将完整域名源映射为本包可见的干净短名 =<alias>=。
 - =(source :workspace)=：显式引用同 Workspace 成员；省略来源的普通依赖一律按完整域名解析，同目录不得隐式抢占。
 - =(test-dep ...)= 与 =(build-dep ...)= 分别仅进入测试环境与隔离构建环境，不传递、不进入运行闭包。
-- 外语依赖沿用统一前缀（如 =#!js"lodash-es"=、=#!py"numpy"=、=#!c"sqlite3"=），锁定至 =zio.lock= 的 =:foreign= 节。
+- 外语模块说明符（如 =#!js"lodash-es"=、=#!py"pandas"=、=#!c"sqlite3"=）标识生态与包名，后端由[[#foreign-dependencies][外语依赖声明]]指定。
 
 * 源码导入与局部 Tree-Shaking
 
@@ -165,6 +168,35 @@
 - 即使上游强制重写了 Git tag，只要 =commit= 或 =tree-sha256= 变化，=zio pkg install --frozen= 与 =zio pkg verify= 均立即拒绝。
 - =--offline= 严格禁止网络请求，仅从本地内容寻址缓存物化；=--frozen= 禁止改写 =zio.lock=。
 
+* 外语依赖的声明、锁定与装载
+:PROPERTIES:
+:CUSTOM_ID: foreign-dependencies
+:END:
+
+[[adrs.org::#adr-020][ADR-020]] 与 [[https://github.com/use-zio/zio/issues/109][#109]] 区分作者声明、构建产物身份和部署授权。=package.zio= 的 =:foreign= 声明供工具链读取。=zio.lock= 的同名节由解析器生成。下表说明各项需要表达的信息，不规定新的清单语法或锁文件版本。
+
+** 第一阶段 · 按目标解析并锁定
+
+从入口、公开导出、显式动态引用和反射根收集闭包。按声明所属包、生态、包名和目标定位唯一依赖，=:as= 别名不进入内容身份。声明列出来源、版本约束、=:backend=、接口、公开操作及其签名、所有权和能力需求。缺声明、多义匹配、导出不存在或目标不满足 [[ffi.org::#foreign-backends][五种 Profile 的约束]] 时，构建在原始引用处报错。只裁掉可证明不可达的项。
+
+| 后端 | 解析输入与锁定身份 |
+|---+---|
+| =:host= | 逻辑提供者、目标宿主接口版本与导出合同摘要。实际实例由嵌入者注入，锁中不存地址 |
+| =:native= | 目标三元组、调用约定、链接模式、头文件、布局和释放函数、桥生成器、编译器与标志、传递库及最终产物摘要。=:static= 预链接，=:dynamic= 运行期装载仍属提议 |
+| =:component= | WIT 包及 world、导入与导出、资源所有权、组件及适配器摘要。若生成 AOT 产物，另锁目标与引擎兼容信息 |
+| =:process= | 解释器与桥、协议版本、目标环境锁和完整闭包。对 pandas 等锁定 =uv.lock= 或 =requirements.lock.txt= 的内容、解释器 ABI、平台及各 wheel 与原生依赖的摘要 |
+
+例如 =#!py"pandas"= 的 =:process= 声明须能离线重建同一环境。单个归档的版本和摘要不能说明目标扩展、传递库或解释器是否匹配。[[rust-deps.org][早期 Cargo 桥提案]]中的 features、显式暴露项与 =Cargo.lock= 等构建输入归入所选后端的锁定闭包，不另设作者清单或全局 =rs/= 名。
+
+外语块按 [[adrs.org::#adr-006][ADR-006]] 将原文、参数头、展开器版本、桥 ABI、工具链、标志、目标和传递输入都计入缓存键。启动外部编译器前须核对构建授权。命中缓存仍复核授权与实际字节。冻结模式拒绝缺项、摘要差异和隐式重锁，离线模式缺依赖直接失败。不能回退到系统搜索路径、临时联网安装或自动更换后端。
+
+** 第二阶段 · 制品预检与会话绑定
+
+[[adrs.org::#adr-028][ADR-028]] 提议由构建器将可达外语需求写入 ZBW2 的 [[binary-wire-v2.org::#ffi-manifest][FFI_MANIFEST]]。该段关联制品引用、后端、目标、接口与锁定身份及所需能力。它不携带实际授权、凭据、进程句柄或共享内存描述符。具体编码由线格式规定。
+
+1. 可信装载器交叉核对引用与声明、部署绑定与实际产物摘要。在执行模块初始化、加载可能运行构造器的库、实例化组件或启动子进程之前，拒绝缺失、篡改、不匹配或无授权的必要依赖。不得通过先执行包代码来发现其权限需求。
+2. 按 [[ffi.org::#foreign-contract][会话合同]] 将导出绑定到当前提供者。构建许可、锁文件、制品校验和与 =require= 均不增加运行权限。每次使用仍复核宿主策略及会话能力，=:native= 额外要求显式 =:unsafe-native=。失败不得留下可调用的半初始化绑定。
+
 * 命令族
 
 #+BEGIN_SRC text
@@ -183,4 +215,4 @@ zio pkg search <QUERY>                  查询 Registry 只读发现索引（可
 
 - *核心发行产物瘦身*：=zio= 核心发行归档仅包含运行时、工具链与内置 =std= 标准库，不包含 =rill=、=numa=、=interop=、=zdb= 等独立官方包。
 - *能力声明不等于授权*：=package.zio= 中的 =(capability ...)= 是需求声明，供审阅与启动期预检，绝不自动授予权限。
-- *外语与原生扩展*：带原生二进制或 C/Rust 桥的包继续遵循 [[adrs.org::#adr-020][ADR-020]] 与 [[rust-deps.org][Rust 依赖策略]]，构建期校验并锁定产物摘要，运行期受启动器能力位门控。
+- *外语与原生扩展*：只交付[[#foreign-dependencies][目标闭包]]中的锁定制品与接口需求。宿主提供者绑定、密钥和实际授权留在部署环境。

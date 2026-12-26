@@ -1,0 +1,150 @@
+#+TITLE: ZBW2 · 值、制品容器和进程会话
+#+DESCRIPTION: Zio Binary Wire v2 的编码、装载前校验、外语调用声明、流式分帧和共享内存租约。
+#+ORDER: 10
+#+DATE: 2026-12-26
+
+[[file:adrs.org::#adr-028][ADR-028]] 的格式提议，整合 [[https://github.com/use-zio/zio/issues/110][#110]] 与 [[https://github.com/use-zio/zio/issues/109][#109]]。沿用[[https://github.com/use-zio/zio/blob/docs/adr-020-interop-and-zbw2/docs/design/binary-wire-v2.org][原稿]]的段号、值标签和帧头。下文的外语清单布局、握手约束、租约和释放载荷是对原稿的修订，双方必须显式协商相同合同。[[file:binary-wire-v1.org][ZBW1]] 的魔数和编码独立。
+
+* 三层共享哪些规则
+
+| 层 | 输入与消费者 | 通过检查后仍须验证 |
+|---+---+---|
+| ZBW-Value | 一个带标签值，供制品和消息复用 | 所处上下文、引用的目标与类型 |
+| ZBW-Container | 可随机访问的完整制品，供编译器、装载器和工具读取 | 目标 ABI、可执行引用与所需能力 |
+| ZBW-Frame | 从进程流中切出的一个消息 | 会话、消息形状、请求状态与资源所有权 |
+
+=langs/zbw= 的 =zio-zbw= 以 =no_std + alloc= 为基线，不依赖 VM 或宿主引擎。分离格式校验、可信装载和会话编排。纯 Zio 写侧以[[file:primitive-taxonomy-and-naming.org::#wire][字段操作]]构造制品、裁剪节、收发帧。Stage-0 无需执行待加载模块便能拒绝非法制品。运行期直接消费字节，不经 JSON 或 Base64 中转。
+
+- 下文定宽数均为小端，偏移与长度以字节计，区间左闭右开。保留位和填充全零。出现未知标志、非法枚举、截断、未消费的尾部或不合法的 UTF-8 即拒绝。
+- =U= 表示最短无符号 ULEB128，限 64 位。第十字节只能是 01。=80 00= 非最短。=Z= 先对 i64 作 ZigZag 再编码成 U，负一写 =01=。不得用标准 SLEB128 替代。=blob= 表示 U 长度与等长字节，=text= 是 UTF-8 blob。
+- 分配或递归前检查剩余字节、乘加溢出、目标地址宽度、单项上限与累计预算。限制节、字符串、常量、函数、单函数及总指令数、深度、节点数、帧长、在途字节和借用数。共享子图计入展开工作量。目标配置只能收紧宿主上限，不能从输入读取新的上限。
+- CRC32C 使用 Castagnoli，初值和最终异或均为 =0xffffffff=，ASCII =123456789= 的结果为 =0xe3069283=。它只检查覆盖区的意外损坏。头字段、制品来源、锁摘要和权限分别验证。
+
+* ZBW-Value
+:PROPERTIES:
+:CUSTOM_ID: wire-value
+:END:
+
+首字节是下表十六进制标签。未分配的标签拒绝。递归解码继承外层上下文，禁止用内嵌容器绕过限制。
+
+| 标签 | 值 | 标签后的载荷 |
+|---+---+---|
+| 00 / 01 / 02 | Nil / False / True | 无 |
+| 03 | Int64 | Z |
+| 04 | BigInt | 符号 u8（0 非负、1 负），大端无符号幅度 blob，无前导零，零用非负空幅度 |
+| 05 | Rational | 分子、分母各用一次 BigInt 载荷，不带标签，既约且分母正 |
+| 06 | Float64 | IEEE-754 u64 位形，保留负零，NaN 只用 =0x7ff8000000000000= |
+| 07 | Complex | 实部和虚部各为一个带标签的实数 |
+| 08 | Char | Unicode 标量 U |
+| 09 / 0A | StringRef / StringInline | 仅容器可用的字符串池索引 U / text |
+| 0B / 0C | Symbol / Keyword | 标志 u8，位 0 置位时字段为 text，否则为池索引 U。位 1 置位时先写命名空间，再写名称。帧只允许内联 |
+| 0D | Bytes | blob |
+| 0E / 0F | List / Vector | 模式 u8、计数 U、按序元素 |
+| 10 / 11 | Map / Set | 模式 u8、对数或成员数 U、键值对或成员。按键或成员的规范编码字节严格升序，不接受重复键或成员 |
+| 12 | DottedList | 模式 u8、头元素数 U、头元素、一个尾值 |
+| 13 / 14 | ProtoRef / HeapRef | 模块原型索引 U / 静止堆图节点索引 U，仅在对应表内解析 |
+| 15 / 16 | ForeignHandle / ShmView | 仅帧可用的[[#wire-resources][会话描述符]] |
+
+集合模式 0 逐项内联带标签的值。模式 1 只用于常量池，每项用 U 引用严格更早的常量，Map 的键和值以及点表尾也受此限。确定性写侧先确定池编号，再按该模式下的字段编码排序。读取方还要按 Zio 相等规则排除重复。循环堆对象用堆图引用，不能用常量池前向引用表示。
+
+* ZBW-Container
+:PROPERTIES:
+:CUSTOM_ID: wire-container
+:END:
+
+按[[file:../book/07-vm-artifacts-roadmap.org::#wire-header][手册第 7 章]]检查 24 字节头。文件总长由外层提供。下列记录依次紧排。
+
+#+BEGIN_SRC text
+header = "ZBW2" version:u16 kind:u16 flags:u16 zero:u16 abi_epoch:u32 count:u32 crc32c:u32
+entry  = id:u16 flags:u16 align_pow2:u8 zero[3] offset:u32 length:u32
+#+END_SRC
+
+=version= 为 2。头标志从低位到高位依次表示源位置、文档、已裁文档、校验、定宽指令和字符串哈希。各标志与实际段一致。文档存在与已裁互斥。校验覆盖 =[24, EOF)=，关闭时校验字段为零。=abi_epoch= 约束语义指令和布局，不随临时优化改变。
+
+从 24 开始读 count 项，每项 16 字节。先验证 =count ≤ (size - 24) / 16=。节号严格递增，偏移相对文件头，起点不早于目录末端和上一节末端，且为 2 的 =align_pow2= 次方的倍数，指数限 3 至 16。长度不含填充。间隙全零，末节末端等于文件末尾。节标志仅位 0 可表示允许原地借用，还须验证实际基址、对齐、映射寿命及目标权限。
+
+| kind | 必需节（节号为十六进制） | 约束 |
+|---+---+---|
+| 1 Module | 0001 STRING_POOL、0002 CONST_POOL、0003 PROTO_TABLE、0005 MODULE_META，另含 0004 BYTECODE 或 0008 EXEC_WORDS | 原型中的捕获、入口和代码范围都要可解析，可附接口与外语清单 |
+| 2 Bundle | 0001 STRING_POOL、000A BUNDLE_INDEX | 索引给出有界子模块范围，每个子模块独立验证，累计预算不能重置 |
+| 3 ImageSnapshot | 0001 STRING_POOL、0009 HEAP_GRAPH | 先验证节点身份和所有边，再恢复静止图。[[file:adrs.org::#adr-022][.zioge]] 外层仍为 ZIP |
+| 4 InterfaceOnly | 0001 STRING_POOL、0006 INTERFACE_TABLE | 可附 0007 FFI_MANIFEST，供依赖检查和内省，不能执行 |
+
+低于 =0x8000= 的关键节必须适用于该载荷且被消费者理解。仅登记编号不能跳过语义验证。辅助节 8001 SPAN_TABLE、8002 DOC_TABLE、8003 PROFILE_HINTS、8004 LSP_INDEX 及未知高位节可在目录校验后跳过。裁剪器重建引用、标志、偏移、填充和校验，写出成本随保留字节量增长。
+
+- 字符串池按 =count:u32 flags:u32 offsets:u32[count+1]= 排列，补零到 8 字节边界。位 0 置位时再存 count 个 u64 的 XXH3-64（种子 0）提示，最后是连续 UTF-8。偏移相对文本起点，首项零、单调不降、末项等于文本长度，逐项检查码点边界。完成整池验证后按相邻两项取窗口。哈希不能代替内容比较。
+- 常量池按偏移定位单值，首尾覆盖全部数据，逐值精确消费。=EXEC_WORDS= 为 =word_count:u32 isa_profile:u32 words:u32[word_count]=，拟议 profile 1 每字从低到高为 8 位操作码、8 位 A、16 位 B 或立即数。验证跳转、槽、调用与栈界。两套代码并存时按[[file:primitive-taxonomy-and-naming.org::#wire][同源与回退规则]]验证。只读 Flash 上不写指针或缓存。
+
+** 外语接口如何链接
+:PROPERTIES:
+:CUSTOM_ID: ffi-manifest
+:END:
+
+=INTERFACE_TABLE= 给出稳定模块身份、导出名、槽种类、签名和可见性。=FFI_MANIFEST= 只描述引用的外语接口。建议第 1 版清单采用下列布局。表内 =str= 为本容器的 u32 字符串池索引，摘要为 32 字节 SHA-256，记录无隐式填充。
+
+#+BEGIN_SRC text
+manifest = version:u16 zero:u16 module_count:u32 module[module_count]
+module   = id:str ecosystem:str target:str backend:u8 required:u8 zero:u16
+           interface_digest[32] artifact_digest[32] export_count:u32 export[export_count]
+export   = name:str signature:str convention:str suspend:u8 zero[3] cap_count:u32 caps:str[cap_count]
+#+END_SRC
+
+- 版本 1。后端 1 至 4 依次为 =:host=、=:native=、=:component=、=:process=。=required= 与 =suspend= 各只接受 0 或 1。模块按稳定身份、导出按外部名、所需能力按名称的 UTF-8 字节严格升序。调用引用为从零开始的模块序号和模块内导出序号。裁剪重排时同步重写所有引用。
+- =signature= 引用[[file:ffi.org::#foreign-contract][锁定接口]]内唯一的签名标识，涵盖参数与结果类型、数量、所有权、回调和错误。=convention= 标识该目标上的调用约定。两个摘要分别绑定接口原件与锁定的提供者制品或环境清单。宿主内建接口使用启动器登记的提供者身份清单。禁止把路径、裸地址、授权令牌或会话槽号持久化。
+- 装载器将每个调用点与清单、受信接口及实际提供者交叉验证，缺节、越界、摘要或签名不符、缩减了接口要求的能力、未知约定或目标不符都拒绝。内省仅解析声明，不启动引擎。必需项在执行前完成授权预检。可选项缺授权保留名字，真实调用时拒绝。链接成功才分配会话槽，失败不发布半个模块。调用仍须检查撤权与代际。
+
+* ZBW-Frame 与会话
+:PROPERTIES:
+:CUSTOM_ID: frame-session
+:END:
+
+#+BEGIN_SRC text
+frame = length:u32 kind:u16 flags:u16 req_id:u32 crc32c:u32 payload[length]
+#+END_SRC
+
+先收满 16 字节头。length 只计载荷，至少 1，须符合协商上限和剩余预算。帧标志位 0 表示仅对载荷做 CRC32C，关闭时字段为零。位 1 表示流结束，仅在协商了流扩展后可用。位 2 仅用于紧急取消。一个载荷精确解出一个内联值，再按 kind 检查形状。管道拆帧保留进度，粘包只取当前帧，EOF 落在帧内即截断。帧间 EOF 仍须处理未结请求。例见[[file:../book/07-vm-artifacts-roadmap.org::#wire-frame][逐帧读取]]。
+
+| kind（十六进制） | 方向与消息 | 载荷合同 |
+|---+---+---|
+| 01 / 02 | 主机 HELLO / 对端 HELLO_ACK | Map 含 =:proto=、=:session-id=、=:features=、=:max-frame-bytes=、=:max-inflight=。双方确认协议 2、同一新会话、特性交集与较小上限 |
+| 10 | 主机 CALL_REQ | =[target method args kwargs]=，目标为 nil 或当前句柄，方法为已声明的内联名称，参数向量和关键字映射按接口验证 |
+| 11 | 对端 CALL_OK | 一个符合返回合同的值，多结果按声明的向量交付 |
+| 12 | 对端 CALL_ERR | Map 含 =:class=、=:message=、=:retryable?=，可附有界脱敏堆栈。取消终态用 =:class :cancelled= |
+| 20 | 句柄持有方 HANDLE_RELEASE | =[session-id [[slot generation] ...]]=，检查会话和每一对代际 |
+| 21 | 任一方 SHM_RELEASE | =[session-id lease-id generation]=，归还一份已登记租约 |
+| 30 | 主机 CANCEL_REQ | nil，使用原请求 ID |
+| 40 | 对端 EVENT_PUSH | =[callback-handle args]=，有界排队，回到原 VM 后按屏障调用。单向通知不支持同步取回调结果 |
+| FF | 任一方 CLOSE | nil，停止接受新请求并幂等关停 |
+
+1. *握手*。未协商前只接收受本地小额预算限制的握手或关闭。修订后的资源帧要求双方确认 =:generational-release=，共享窗口另需 =:shm-lease-v1=。拒绝仅带槽号或地址的旧释放消息。协商不能扩大启动器授权。
+2. *提交*。请求、响应和取消用非零 ID，其余帧为零。会话内单调分配，不复用，耗尽前排空并换新会话。先预留响应、回收和取消容量并登记请求，再写首字节。限额满时背压，给控制消息留出容量。部分写后从已确认位置续写。无效帧、错误方向、未知 ID 或重复终态使会话失败，不能猜测下一帧边界。
+3. *竞争*。每个请求最多发一个 CALL_OK 或 CALL_ERR。取消只是请求，完成可能先赢。原 VM 按[[file:primitive-taxonomy-and-naming.org::#ownership][一次交付规则]]裁决，若已向调用者交付取消，仍保留收尾记录直至收到终态或会话终止。迟到值只清理，不能再次恢复。已终态的取消无副作用。未确认进度的写操作不自动重放。
+4. *退出*。断开使该会话的句柄、回调和待决请求失效，交付尚未结算的错误。先禁止新借用，再回收进程及其资源。设备工作可能比进程活得更久，未取得停止访问的证据前不得重新分配相同缓冲。
+
+** 会话描述符与共享内存
+:PROPERTIES:
+:CUSTOM_ID: wire-resources
+:END:
+
+#+BEGIN_SRC text
+15 = session_id:u32 slot_id:u32 generation:u32 flags:u16 hint_len:u16 hint[hint_len]
+16 = format:u8 ownership:u8 flags:u16 meta_len:u32 shm_id:u64 offset:u64 length:u64 meta[meta_len]
+#+END_SRC
+
+句柄标志位 0 至 3 提示可调用、可迭代、可导出 Arrow、可导出张量。类型提示为最多 256 字节的 UTF-8。提示不授予方法或访问权。用会话、槽号和代际查活对象。重复归还幂等，旧代际不得触碰新对象，代际耗尽退役该槽。
+
+视图标志位 0 至 2 表示只读、GPU、C 连续。ownership 1 为只读借用，2 为转移，3 为引用计数。=shm_id= 引用本会话通过受控通道登记的映射，不能按对端提供的整数打开系统资源。=:shm-lease-v1= 在 meta 起始处放 =lease_id:u64 generation:u32=，计入 meta_len，余下是协商格式的元数据。每份借用或引用独立登记，转移须在双方确认的所有权交接点使源失效，未协商交接机制时拒绝转移。
+
+| format | 交换规则 |
+|---+---|
+| 1 原始字节 | 无额外元数据，仅暴露获准区间 |
+| 2 列式数据 | 用 Arrow IPC 元数据与相对缓冲区范围重建本地数组。[[https://arrow.apache.org/docs/format/CDataInterface.html][Arrow C Data Interface]] 的指针和释放函数仅在本进程生效 |
+| 3 张量 | 协商 dtype、shape、strides、设备与同步，验证所有可达地址。映射后本地重建 [[https://dmlc.github.io/dlpack/latest/c_api.html][DLPack]] 视图。GPU 另需设备 IPC 和完成事件 |
+| 4 Numa 连续区 | 约定元素布局、维度和顺序，校验总字节数与范围 |
+
+格式检查要求 offset 为 64 的倍数。取得租约时再对真实映射检查 =offset ≤ size= 和 =length ≤ size - offset=，固定或复制元数据并验证所有子范围、访问方向、对齐与独占性。非连续数据、可并发改写的区域和设备地址不能直接当作本地连续字节。布局或同步不兼容时拒绝，只有接口明确允许时才能复制。释放租约、关闭句柄与取消请求各自结算。
+
+* 互操作判据
+
+- 独立向量覆盖 =03 01=（负一）、=0f 00 02 00 02=（内联向量 nil 与 true）、非法池引用、容器嵌套句柄、错误 CRC 和未知关键段。按[[file:primitive-taxonomy-and-naming.org::#acceptance][自举验收]]比较写出、装载、重新编译的字节与可观察行为。
+- 把一次调用拆成逐字节输入，再连接两帧。验证同样的结果与边界。故意让旧槽释放晚于复用、取消晚于成功、会话断开早于设备结束，分别核对交付次数和剩余借用。单帧往返不能证明会话正确。

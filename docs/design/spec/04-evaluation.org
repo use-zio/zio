@@ -289,53 +289,26 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org::#adr-002][ADR-002]] 决定 5（letfn 退场）；[[../adrs.org][ADR-002]]（letfn 绑函数命名空间，历史指针）；[[../adrs.org][ADR-002]]（决定 7 的 letfn 子句由 ADR-002 取代，历史指针）；[[../adrs.org][ADR-002]]（严格 Lisp-2 头位解析）；[[../adrs.org][ADR-002]]（Lisp-2 与 #' 读法）
 
-*** R-EVAL-16 彻底 Lisp-2 与 18 核心特殊形式（ADR-002／ADR-002）
+*** R-EVAL-16 彻底 Lisp-2 与 18 核心特殊形式（ADR-002／ADR-007）
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-002]] 决定 1、7）
-- 正文：*彻底 Lisp-2*（取代 [[../adrs.org][ADR-002]] 决定 2 的值槽回退）：
-  头位符号严格按「词法函数槽 → 当前模块函数槽 → 导入函数槽 → prelude
-  函数槽 → 类型化错误」解析，*永不回退读值槽*（摘除 eval.rs 全局层
-  可调用豁免段）。全部 211 个原生函数、=defun=（=defn= 退出核心表面，
-  改写函数槽）、=defgeneric=/=defmethod=、=defmacro=/=defsyntax=、
-  =flet=/=labels= 全部进函数槽；删除值槽中的重复旧实现
-  （=filter=/=str-join= 等）。参数位函数一律显式写 =#'=；线程宏新增
-  =(-> x (call f a))= → =(call f x a)= 调用值槽函数。*动态变量*：
-  =defvar=/=defparameter= 与 =(binding [*x* 1] …)= 走续体可捕获的
-  =Fluid= 帧。*核心特殊形式收敛为 18 个*：=quote=/=if=/=do=/=let=/=fn=/
-  =def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/
-  =defsyntax=/=module=/=require=/=export=/=handler=（ADR-007 将 =handle=
-  换为构造一等处理器的 =handler=，总数仍为 18，保留 =handle= 作等义内联语法）；其余移出为普通内置函数
-  或 =zio/core= 宏，解构与语法糖收敛至展开层单点完成。
+- 级别：必须（[[file:../adrs.org::#adr-002][ADR-002]] 决定 1、5 与 [[file:../adrs.org::#adr-007][ADR-007]] 决定 1）
+- 正文：头位符号先识别保留头，再按词法函数槽、当前模块函数槽、显式导入与 Prelude 解析，未命中报类型化错误。禁止回退到值槽。
+  用 =#'name= 取具名函数值。匿名函数与已在值槽的函数值直接作为参数传递，调用值槽函数写 =call= 或 =apply=。
+  =(def #'short #'measure)= 在定义点取得函数值并建立独立函数绑定。同名值槽、后续词法遮蔽与引用数据均不改写此绑定。
+  =defvar=、=defparameter= 与 =binding= 使用续体可捕获的 =Fluid= 帧。
 
-  *名单口径*：这里的 18 是 v1 的*规范化语法目标*（源语言表面，ADR-002 与
-  ADR-007 定名、ADR-012 声明该表面不变），不是 VM 原语、动态帧种类或指令
-  条数，也不是首版发行门。VM 的原语与指令集属于实现选择。收敛表面不削减
-  语义义务：完整多次续体、ZOS 对象与分派、清理次序以及跨宿主回调边界
-  全部保留。
-- 适用：core / 全 profile；Edition 1（判词；现行基线见 R-EVAL-12..14）
-- 实现锚点：Phase 1 已落地（langs/core/src/eval.rs:408-439 eval_head
-  严格 Lisp-2、langs/core/src/special/bindings.rs、
-  langs/core/src/vm/engine.rs、assets/std/core.zio、
-  assets/compiler/compiler.zio）；核心特殊形式收敛 18 个仍待落地
-- 合同测试：lisp2_pure_contract.rs（bootstrap/VM 双面，Phase 1：函数槽、
-  线程宏 =(call f)=、HOF =#'=、模块双槽、pending =#'=、flet 槽不可
-  =set!=）；core_special_forms_contract.rs 待补
-- 相关决定：[[../adrs.org][ADR-002]]（决定 1、7）；[[file:../adrs.org::#adr-007][ADR-007]]；[[file:../adrs.org::#adr-012][ADR-012]]；[[../adrs.org][ADR-002]]
+  公开保留头为 =quote=、=if=、=do=、=let=、=fn=、=def=、=set!=、=function=、=flet=、=labels=、=loop=、=recur=、=defmacro=、=defsyntax=、=module=、=require=、=export=、=handler=。
+  模块声明受静态文件头规则约束。=reexport= 仅在模块头有效。标准宏 =handle= 等义于用普通函数 =with-handler= 安装 =handler=。
+  这份名单只计公开保留头。内部节点、VM 指令和动态帧不计入其中。
+- 适用：core / 全 profile；Edition 1
+- 实现锚点：langs/core/src/special/mod.rs、langs/core/src/special/bindings.rs、langs/core/assets/std/core.zio、langs/core/assets/compiler/compiler.zio
+- 合同测试：lisp2_pure_contract.rs、core_special_forms_contract.rs
+- 验证用例：[[file:../../book/02-lisp2-bindings-params.org::#function-capture][同名遮蔽下的函数捕获]]
+- 相关决定：[[file:../adrs.org::#adr-002][ADR-002]] 决定 1、2、5；[[file:../adrs.org::#adr-007][ADR-007]] 决定 1
 
 * 待裁决与待核实
 
 - *已裁决并已实现运行期合同（[[../adrs.org][ADR-002]]，2026-11-30）*：Env pending 状态、AST/meta/VM 三面 UninitializedBinding 读错误、定义点 span、defvar 条件初始化、VM begin-definition op 与 wire/compiler 配对、catch 类别 `uninitialized-binding` 均已集成主 checkout；`uninitialized_binding_contract.rs` 10 条与相关 toolchain/try-catch 合同定向通过。编译器警告级「定义前读取」静态诊断仍依赖诊断通道，按 ADR-002 分阶段排期；运行期条款 R-EVAL-10 已升级为必须级。
-- *已裁决并已实现（[[../adrs.org][ADR-002]]，ADR-002 L01；2026-11-29 实现已集成主 checkout，待合并）*：头位解析采纳严格
-  Lisp-2——头位只查函数命名空间，值槽中的函数值须 =call=/=apply=
-  显式调用（现行合同的高阶调用入口是 =call=，见
-  [[../adrs.org::#adr-002][ADR-002]] 决定 4；=funcall= 是切换前的拼写，
-  只作历史指针），头位查不到函数时类型化报错并提示值槽同名值，不再静默回退；
-  迁移三步已完成（盘点→全仓显式高阶调用→摘回退），R-EVAL-14 的
-  「头位严格 Lisp-2」段已升「已裁决·落地中」。*（2026-11-29 补记：整包
-  回归实测语料迁移尚漏 4 处——协议提供的可调用值（find-restart 的
-  重启过程、handler 子句的 resume）与普通参数（筛法例的 p）仍以头位
-  形态调用，已改为高阶调用；letfn 例由 [[../adrs.org][ADR-002]] 改绑
-  函数命名空间，不再走值槽。）*
 - *待核实 VERIFY-EVAL-1*：R-EVAL-09 的一致性用例
   tests/conformance/04-evaluation/004-loop-in-let-initializer.zio 由
   conformance 维护方登记中；条款先行引用。

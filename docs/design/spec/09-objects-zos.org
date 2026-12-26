@@ -250,7 +250,7 @@
 
 - 级别：必须（已裁决·待落地；[[../adrs.org::#adr-012][ADR-012]]，修订 ADR-011 决定 1、2、7、9）
 - 正文：*一等类型代数与行为协议统一*：保留 =is-a=（名义类 + C3 继承链）并启用
-  =defprotocol= / =extend-protocol= / =satisfies?= 行为协议入口；*=defprotocol= 明确锚定为基于 =defgeneric= 的命名契约集合*（协议声明自动生成对应泛型函数，=extend-protocol= 注册方法实现并登记协议满足表，与 =defmethod=、方法组合、=Layer= 和 =explain-dispatch= 共享同一分派引擎）。引入一等
+  =defprotocol= / =extend-protocol= / =satisfies?= 行为协议入口。协议名绑定值槽中的协议对象。每个方法有独立的 ZOS 泛型，不隐式创建同名全局函数槽。用 =protocol-dispatch= 调用，用 =protocol-generic= 取得背后的泛型。=extend-protocol= 注册实现，方法组合、=Layer= 与 =explain-dispatch= 共用泛型分派引擎。改变有效方法后下次调用必须重新选择，参见[[file:../../book/05-zos-objects-protocols.org::#protocol-dispatch][方法组合示例]]。引入一等
   类型组合子（=Or=/=?=/=And=/=Not=/=OneOf=/=Vector=/=List=/=Set=/=Map=/
   =Tuple=/=MapShape=/=Fn=/=Forall=/=Where=；预留参数化多态类型变量与多分支 =ftype= 交集签名文法）、=deftype=、=(type? v T)= 与
   =(check-type v T)=，同时约束 =defclass :type= 构造与 =set-slot!= 写入

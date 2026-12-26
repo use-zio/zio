@@ -73,21 +73,12 @@
   multi-shot 续体 × wind 桩的交互已裁决（[[../adrs.org][ADR-007]]：
   =dynamic-wind= 可重放配对与 =unwind-protect= 一次性显式并存、wind 桩
   链入续体快照、编译器不合并栈帧），落地后本条扩 multi-shot 合同；
-  预算/清理优先级见 [[../adrs.org][ADR-007]]（终止优先），续体跨宿主
-  边界见 [[../adrs.org][ADR-019]]（continuation barrier；实现合同收口
-  ——四关卡与 invoke 点清单——见 [[../adrs.org][ADR-019]] 条文 9）。
-  *两类越界拒绝的分工*（已落地，2026-11-29 随 ADR-019 屏障合同）：
-  ①**越界重入拒绝** ={:type :continuation-barrier :boundary <入口>}=
-  ——用 barrier 域内捕获的续体在该域退出后被调用，span 落**捕获
-  点**，入口词表固定五词（=:host-callback=/=:js-callback=/=:py-sidecar=
-  ／=:wasm-export=／=:c-callback=，C 回调边界同受 barrier）；本拒绝
-  **受会话例外位 =ContinuationEscape= 解除**
-  （[[14-profiles.org][R-PROF-01]]，位 5）。②**跨 run 归属拒绝**（既有
-  run_token 合同，「continuation escaped its run」）——**不受**该例外位
-  影响：唯一合法的跨激活续行 = 例外位 + [[../adrs.org][ADR-019]] resume
-  协议。域内捕获合法、域内同步续体转移合法（经 =call_value= 通道：
-  续体若由局部变量持有，须用 =call=/=apply= 显式调用——[[../adrs.org::#adr-002][ADR-002]]
-  严格 Lisp-2 下头位不接受值绑定）。=handler= / =handle= 子句的局部函数槽绑定 =resume=（取一等句柄用 =#'resume=），直接写 =(resume val...)= 或经 =call=/=resume-with= 恢复均透传多值（[[../adrs.org::#adr-005][ADR-005]]、[[../adrs.org::#adr-007][ADR-007]]）。
+  预算与清理冲突时终止优先（[[../adrs.org::#adr-007][ADR-007]]）。
+  =call-cc= 捕获完整续体，局部变量持有的续体须经 =call= 或 =apply= 调用
+  （[[../adrs.org::#adr-002][ADR-002]]）。宿主回调域内允许捕获和同步转移。
+  域退出后的调用受 [[file:13-ffi-embed.org::#r-ffi-07][R-FFI-07]] 约束，即使授予 =ContinuationEscape=，
+  完整续体跨运行调用仍因 =run_token= 不符被拒绝（=continuation escaped its run=）。
+  效应子句的局部 =resume= 与定界切片另见 [[#r-ctrl-09][R-CTRL-09]]。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/vm/convert.rs；langs/core/src/vm/engine/{dispatch,perform,calls,dyn_frame,unwind}.rs
 - 合同测试：langs/core/tests/continuation_contract.rs；langs/core/tests/effect_contract.rs
@@ -152,12 +143,15 @@
 :END:
 
 - 级别：必须（[[file:../adrs.org::#adr-007][ADR-007]] 已采纳合同）。局部 =resume= 的用法和多值示例见 [[file:../../book/03-control-effects-errors.org][手册第 3 章]]。
-- =(handler clause...)= 依源序在构造处求值操作选择器一次。安装 =(with-handler h thunk)= 时初始化独立 =&state=，再执行 thunk。主体首位的 =(handle body clause...)= 具有同一求值顺序。操作参数统一采用圆括号参数表 =(...)=（表内允许解构模式，空表 =()= 有别于字面 =nil=，不混入续体修饰标记）。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（参数 =initform= 中不可见），取一等续体句柄用 =#'resume=；需要显式单次线性契约时用子句头 =(&once op-expr (params...) form+)=。元子句为 =&result=、=&else=、=&shallow=、=&state=。
+- =(handler clause...)= 依源序在构造处求值操作选择器一次。安装 =(with-handler h thunk)= 时初始化独立 =&state=，再执行 thunk。主体首位的 =(handle body clause...)= 具有同一求值顺序。操作参数统一采用圆括号参数表 =(...)=（表内允许解构模式，空表 =()= 有别于字面 =nil=，不混入续体修饰标记）。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（参数 =initform= 中不可见），取一等续体句柄用 =#'resume=。元子句为 =&result=、=&else=、=&shallow=、=&state=。
 - 状态只在子句词法范围可见，初值用构造点词法环境且互不可见。=set!= 按卫生绑定身份解析。状态闭包在同源恢复分支引用对应状态槽，离开该分支沿用自己的词法捕获。子句对自身状态槽的修改留在当前激活槽中，每次恢复从中分叉独立分支槽，逃逸 =#'resume= 捕获逃逸时刻状态种子；普通可变词法槽跨恢复共享。
 - 操作身份类别为关键字、符号、词法标签及合法 ZOS 实例。类仅作选择器，实例首参须单参且继承 =Effect=。内层 Prompt 优先；同层实例按 CPL 判定匹配后取书写最前者，未命中再用本层 =&else=，其形参接收原 op 与 payload 列表。条件及重启见 [[file:11-errors.org::#r-err-09][R-ERR-09]]。
 - 所选子句及参数默认式运行在 Prompt 外侧。深处理器的 =&result= 对主体及每次恢复的正常完成生效；浅处理器（=&shallow=）命中任意效应子句或 =&else= 后，本层分派资格与 =&result= 一并卸载，=&result= 仅在主体本步未触发效应而正常完成时执行一次。体中未引用 =resume=/=#'resume= 的中止子句先完成局部清理再运行子句，并跳过 =&result=。局部 =(resume)= 交付一个 nil，尾随多个实参交付多个值；逃逸的一等续体句柄 =k= 经标准 =call=/=apply=/=multiple-value-call= 调用。=(resume-with k thunk)= 在恢复点求值并透传含零值在内的完整结果；=(throw-to k err)= 为在挂起点抛出错误的快捷函数；=(discard k)= 关闭共享句柄并结束尚由其持有的挂起激活。
 - *返回值序列*（[[file:../adrs.org::#adr-005][ADR-005]]）：恢复分支正常完成时，=resume= 或 =resume-with= 的调用者接收该分支的全部返回值。若执行 =&result=，它接收主体的主值，其返回值序列成为该分支的结果。操作子句（含中止子句）或 =&else= 完成时，其全部返回值成为本次处理的结果。=handle= 与 =with-handler= 遵循同一规则，保留零值、单个 =nil= 与多值的区别。仅在单值消费位置取主值。
-- 纯定界切片在同会话、同堆、同线程内可跨轮次与 Fiber，使用目标外链及其预算、授权和取消，内层 Fluid 叠放，逻辑 Extent 放电令牌共享。暂挂、继续及原运行冻结不触发钩子。独占范围、依赖原归属或带宿主标记的切片沿用归属校验；完整续体、park 与 ADR-019 暂停继续各自协议。Gate 1/2 与镜像边界沿用 ADR-019/079。
+- *恢复次数*：普通操作子句默认允许多次恢复。=(&once op-expr (params...) form+)= 对每次命中的请求单独计数。局部 =resume= 与 =#'resume= 的所有别名合计至多成功启动一次恢复，=resume-with= 和 =throw-to= 也共享这一次机会。启动前须检查可恢复性、关闭状态、归属、宿主屏障和动态范围重入条件。检查拒绝不消耗机会，不执行钩子或投递值。通过检查并提交挂接即算启动，此后即使钩子、thunk 或恢复分支失败也不归还机会，再次恢复报 =effect-continuation-already-resumed=。见 [[file:../../book/03-control-effects-errors.org::#handler-callback][回调与一次恢复示例]]。
+- *跨轮次与 Fiber*：只有经验证的纯定界切片可在同一会话、VM 堆和线程内跨轮次或 Fiber 恢复。切片及其可达依赖不得带宿主标记、未释放的独占范围、不可搬迁的资源或限定于原运行或 Fiber 的控制目标。无法证明时保留原归属限制。恢复沿用目标的外层动态链、预算、授权与取消，叠放切片内部的 =Fluid= 绑定，共享逻辑 =Extent= 的一次性清理状态。
+- *原运行*：完整续体重入原运行，快照中的句柄共享关闭与消费状态。=ParkEffect= 挂起的 Fiber 和 [[file:../adrs.org::#adr-019][ADR-019]] 暂停的运行各按原协议继续。暂挂、唤醒、冻结与解冻本身不调用用户续体、不重派发请求、不触发进出钩子。宿主域与表示边界见 [[file:13-ffi-embed.org::#r-ffi-07][R-FFI-07]]。
+- *提议*（[[file:../adrs.org::#adr-027][ADR-027]]）：以实际捕获的切片为准。跨过独占范围并接管其义务的切片只可移动，不可复制。处理器装在范围内且切片不持有独占义务时，纯分支仍可多次恢复。
 
 * 待核实
 

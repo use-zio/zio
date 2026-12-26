@@ -158,8 +158,42 @@ Error: unsupported-handle-option: :restore-handler is reserved handler vocabular
 #+END_EXAMPLE
 
 ** 3.2.3 回调与动态范围
+:PROPERTIES:
+:CUSTOM_ID: handler-callback
+:END:
 
 =call=、=apply= 与 =#'perform= 可以把请求送到外层处理器。传给 =map=、=reduce= 和 =mapcar= 的 Zio 回调也可以使用外层处理器。清理钩子禁止挂起，外语或宿主原生回调有续体边界，不能假定可以跨越这些边界捕获和恢复。
+
+同一个计价函数可以在不同的折扣规则下运行。=map= 每次调用 =price= 时才询问折扣，内层处理器只在第二次计算期间生效。最后一次计算又用回外层规则。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun price (amount) (- amount (perform :discount amount)))
+(defun prices () (map #'price [10 20]))
+(def half (handler (:discount (amount) (resume (quot amount 2)))))
+(println
+  (handle [(prices) (with-handler half #'prices) (prices)]
+    (:discount (amount) (resume 1))))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[[9 19] [5 10] [9 19]]
+#+END_EXAMPLE
+
+同一个恢复函数可以有多个名字。下面先通过值槽里的 =deliver= 启动恢复，再通过局部函数槽尝试第二次。=&once= 约束的是这次请求的全部别名。删掉 =&once= 后可以像上一节的 =:choose= 一样分别计算两条分支。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(handle (+ 10 (perform :next))
+  (&once :next ()
+    (let ((deliver #'resume))
+      (call deliver 1)
+      (resume 2))))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+effect-continuation-already-resumed
+#+END_EXAMPLE
 
 ** 3.2.4 一等处理器与局部 =resume=
 
@@ -187,9 +221,9 @@ state-bindings := ((name init) ...)
 | 子句写法与 =resume= 使用方式 | 语义与恢复能力 | 目标执行路径 |
 |---|---|---|
 | 子句体不引用 =resume= / =#'resume= | *中止型*：先离界清理，再在外侧执行子句，返回值直接作为本次 =handle= 结果（跳过 =&result=） | Tier 1 零捕获弹栈 |
-| 仅在尾位置调用一次局部 =(resume ...)= 且不取 =#'resume= | *自动尾恢复*：将恢复值直接交回请求点，零续体分配 | Tier 0 零捕获原地调用 |
-| =(&once op-expr params form+)= | *显式线性单次*：任意 =#'resume= 别名合计至多成功恢复一次（如异步 IO / Socket），二次报 =effect-continuation-already-resumed= | Tier 2 独占段零拷贝移动 |
-| 多次调用 =(resume ...)= 或取 =#'resume= 逃逸 | *自由 Multi-Shot*：可保存、逃逸（经 =call=/=apply= 恢复）、多次分支恢复或显式 =(discard k)= | Tier 2（独占移动）/ Tier 3（局部复制 + CoW） |
+| 仅在尾位置调用一次局部 =(resume ...)= 且不取 =#'resume= | 直接交付恢复值 | 同步、不逃逸且守卫成立时可走 Tier 0，省略捕获 |
+| =(&once op-expr params form+)= | 可以不恢复，所有别名合计至多成功启动一次。启动后即使发生错误也不归还机会 | 有独占存储时可走 Tier 2 移动 |
+| 多次调用 =(resume ...)= 或取 =#'resume= 逃逸 | 普通用户请求可保存、分支恢复或显式 =(discard k)=，须遵守动态范围和宿主屏障 | 可复制的共享段按需复制（Tier 3） |
 
 其他关键规则：
 - *一等构造与内联*：=(handler clause...)= 在构造点求值各 =op-expr= 一次并产出不可变值；=(with-handler h thunk)= 每次安装重新求值 =&state= 初值；=(handle body clause...)= 等义且主体恒居首位，编译器可内联省去分配。
@@ -303,7 +337,7 @@ state-bindings := ((name init) ...)
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
-;; &shallow 单步拦截 + &once 线性恢复（命中 :yield 后本层 &result 同步卸载）
+;; &shallow 单步拦截，&once 至多恢复一次。命中 :yield 后本层 &result 同步卸载。
 (defun take-steps (n)
   (handler
     (&shallow)
@@ -410,7 +444,7 @@ state-bindings := ((name init) ...)
 
 =throw-to= 快捷（=(throw-to k err)=，等价于 =(resume-with k (fn () (error err)))=）已作为原生函数直接可用。
 
-*已落地切片*：=&else= 兜底子句、纯 =&result= 完成变换与子句局部函数槽 =resume= 已在指令 VM 落地——精确子句按书写序胜出，未命中的 =op= 连同实参列表交给 =&else=，其体可像普通操作子句一样 =resume=；同层精确子句优先于本层 =&else=，内层 =&else= 优先于外层精确命中。=&shallow= 命中即卸载本层分派与 =&result=、=&once= 线性单次、=make-effect= 词法标签子句分派与 ZOS 条件类（=DivisionByZero=）实例分派同样已实测可用（最短例见下方）。
+同层精确子句优先于本层 =&else=，内层 =&else= 优先于外层精确命中。=&shallow= 命中即卸载本层分派与 =&result=。下面的例子覆盖一次恢复、词法标签和 ZOS 条件类分派。
 
 #+ZIO_TEST: stdout
 #+BEGIN_SRC zio
@@ -770,6 +804,9 @@ Zio 提供经典动态清理原语与一等整续体 =call-cc=：
 #+END_EXAMPLE
 
 ** 3.3.2 可配置 =Extent= 四格与资源宏配置槽
+:PROPERTIES:
+:CUSTOM_ID: resource-extent
+:END:
 
 =Extent= 帧（底层原语 =%with-extent=）将 =dynamic-wind=、=unwind-protect= 与独占资源清理统一为正交双轴配置 =:cleanup :once|:each= × =:reentry :allow|:deny= 及进入/退出钩子函数 =:before= / =:after=；上层资源宏 =with-open= / =with-file= 默认采用 =(:cleanup :once :reentry :deny)=，确保资源至多释放一次且拒绝释放后续体重入。
 
@@ -804,7 +841,7 @@ Zio 提供经典动态清理原语与一等整续体 =call-cc=：
 true
 #+END_EXAMPLE
 
-配置槽的非法取值在*扩展期*即类型化拒绝（=invalid-resource-option=），不进入运行期、不 panic；此处拒绝后资源仍被恰好关闭一次（无泄漏）：
+配置槽的非法取值在*扩展期*即类型化拒绝（=invalid-resource-option=）。资源构造表达式尚未执行，无需关闭。
 
 #+ZIO_TEST: stderr libs
 #+BEGIN_SRC zio
@@ -841,6 +878,54 @@ invalid-resource-option: with-open accepts only :cleanup :once
 2
 true
 #+END_EXAMPLE
+
+*** 设计评审 · 复用一块读缓冲区
+
+[[file:../design/primitive-taxonomy-and-naming.org::#ownership][ADR-027]] 提议让调用者提供读入窗口。下面用相同的内存流讨论边界。输入只有两个字节，先做一次空读，再请求三个字节，最后确认流已结束。窗口两侧和末尾未写入的字节都应保持 9。=read-into!= 尚属提议。
+
+#+ZIO_TEST: skip planned ADR-027 的 read-into! 与有界窗口事件尚未定案
+#+BEGIN_SRC zio
+(require [std/io :refer [MemoryStream with-open write-all read-into!]])
+(let ((dst (bytes [9 9 9 9 9])))
+  (with-open [s (make-instance MemoryStream)]
+    (write-all s (bytes [1 2]))
+    (println (multiple-value-list (read-into! s dst 1 1)))
+    (println (multiple-value-list (read-into! s dst 1 4)))
+    (println (multiple-value-list (read-into! s dst 1 4)))
+    (println (map (fn (i) (buffer-get dst i)) [0 1 2 3 4]))))
+#+END_SRC
+
+验收时依次应得到 =(0 :ok)=、=(2 :ok)=、=(0 :eof)= 和 =[9 1 2 9 9]=。空读不消耗输入，短读只写已确认的前缀。越界窗口必须在访问流之前失败。接口落地后用 =stdout libs= 和独立的越界负例验收。
+
+*** 短写、结束发送与关闭（ADR-027 提案）
+:PROPERTIES:
+:CUSTOM_ID: stream-progress
+:END:
+
+已有的 =(read-chunk s max-bytes)= 一次最多读回指定字节数，返回 Buffer。提议的 =(write-chunk s src start end)= 也只做一次传输，返回写端接受的字节数。它只读源缓冲的字节区间 =[start, end)=，与会改写目标缓冲的 =read-into!= 相对应。需要写完整块时，直接用已有的 =(write-all s src)=。
+
+下面先做空写，再从偏移 1 开始，每次只跳过已确认写入的字节。写端应依次收到 1、2、3，程序应依次打印 =0=、=3= 和 =true=。
+
+#+ZIO_TEST: skip planned ADR-027 有界写与流终态
+#+BEGIN_SRC zio
+(require [std/io :refer [MemoryStream with-open write-chunk finish close]])
+(let ((s (make-instance MemoryStream)) (src (bytes [9 1 2 3 9])))
+  (with-open [stream s]
+    (println (write-chunk stream src 1 1))
+    (println (loop ((pos 1))
+               (if (= pos 4)
+                 (- pos 1)
+                 (recur (+ pos (write-chunk stream src pos 4))))))
+    (finish stream)
+    (close stream))
+  (println (slot-value s :closed)))
+#+END_SRC
+
+换用每次最多接收两个字节的写端，两次非空请求的范围应依次为 =[1, 4)=、=[3, 4)=，返回值分别为 2、1。非空写遇阻必须挂起或失败，不能返回 0 让循环空转。另用 =(write-all s (bytes [1 2 3]))= 练习失败路径。若写端接收两个字节后拒绝余下的字节，错误应报告已写 2 字节和原因。取消后进度未知时不能自动重发。
+
+写完全部字节后，若协议还要求确认，提议的 =finish= 会结束发送并等待写端确认。已有的 =close= 只负责释放资源，不能凭关闭成功判定提交成功。写入或确认失败时让错误退出，由 =with-open= 清理。成功路径故意提前关闭，退出时再次关闭也只释放一次。验收时应统计底层释放次数，单看 =:closed= 只能确认最终状态。
+
+*** Extent 选项的底层行为
 
 底层原语 =%with-extent= 接受字面量映射选项 =:cleanup= × =:reentry= 与进入/退出钩子函数 =:before= / =:after=，配一次性放电令牌：
 

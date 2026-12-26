@@ -79,7 +79,8 @@ fn      := (fn (parameter ... &rest rest-name) body...)
 | =(cond (test body...) ... (else body...))= | *列表子句*​，首个命中；不是平铺键值或向量子句 |
 | =(case e v1 body1 ... (else body...))= | 测试值逐个用 ~=~​ 比较，是数据不求值；宏展开语义，非编译期跳转表；默认子句 =(else ...)=​ 写最后 |
 | =(cond-> e t1 f1 ...)=​、​=cond->>= | 测试为假只跳过自己的 form，后续步骤照常；​=cond->=​ 插入 form 首位，​=cond->>=​ 附加末位 |
-| =(def name expr)= | 当前作用域定义；局部 def 不强制写全局 |
+| =(def name expr)= | 在当前作用域绑定值槽 |
+| =(def #'name expr)= | 在当前作用域绑定表达式求得的可调用值。见[[file:02-lisp2-bindings-params.org::#function-capture][局部遮蔽示例]] |
 | =(defun name (args...) body...)=／=(defun name ((p...) body...) ((p...) body...))= | *函数槽*定义：参数位是单参数表或多分支；单参数表支持 =&optional=／=&rest=／=&key=，并可在必需模式位写 =[…]=／={…}= 解构；多分支每个同级 form 是一个以圆括号参数表开头的分支，固定数分支优先、与源序无关。可选与 key 的 initform 仅在实参缺省时按序惰性求值 |
 | =(defvar name expr)=、=(defparameter name expr)=、=(defconstant name expr)= | CL 极性进核心：defvar 已绑定不重置且不求值 initform（已绑定名保持原值）；defparameter 每次求值并重置；defconstant 名须符号，同值重定义幂等（既有绑定与文档都不覆盖），异值重定义类型化拒绝且既有绑定原样保留 |
 | =(flet (spec...) body...)=​、​=(labels (spec...) body...)= | 局部函数命名空间绑定（核心特殊形式）：spec 为 =(name params body...)=​；params 与 defun 同一两形态；flet 闭包捕获外层作用域（CL 隔离），labels 闭包捕获 labels 作用域（自递归与相互递归）；值槽绑定不遮蔽函数头。局部函数值用 =#'name=​ 读取，再交给 =call=。 |
@@ -124,6 +125,44 @@ loop  recur  defmacro  defsyntax  module  require  export  handler
 #+END_SRC
 
 =module=、=require=、=export=、=reexport= 作为静态文件头声明文法（=reexport= 仅限模块头）；=handle=、=defun=、=let*=、=and=、=or=、=cond=、=when=、=unless=、=try=、=defclass=、=defgeneric=、=defmethod=、=defprotocol= 等上层语法均为标准宏。
+
+** 3.2 从语法到行为
+
+| 写法 | 观察点 |
+|---+---|
+| =(put m k v)=、=(buffer-set! b i byte)= | [[file:01-lexical-values-collections.org::#persistent-buffer][返回新映射与修改共享内存]] |
+| =(with-handler h thunk)=、=(&once op (args...) body...)= | [[file:03-control-effects-errors.org::#handler-callback][动态选择处理器，所有别名合计至多启动一次恢复]] |
+| =(protocol-dispatch P 'method obj)=、=(protocol-generic P 'method)= | [[file:05-zos-objects-protocols.org::#protocol-dispatch][调用协议方法与取得背后的泛型函数]] |
+| =(multiple-value-bind (value next) expr body...)= | [[file:07-vm-artifacts-roadmap.org::#wire-header][同时取得字段和下一字节的位置]] |
+
+** 3.3 原语提议的对照练习
+:PROPERTIES:
+:CUSTOM_ID: operation-exercises
+:END:
+
+按 [[file:../design/primitive-taxonomy-and-naming.org::#operation-names][ADR-027 命名提议]]，先用无前缀的名字描述操作。裸名只表示在此处已有绑定。模块成员仍可通过 =:refer= 导入或用 =/= 限定。下表把现有操作和提议放在一起对照，能否运行以示例的 =ZIO_TEST= 标记为准。
+
+| 候选操作 | 验证问题 |
+|---+---|
+| =count=、=size=、=capacity=、=slice=、=view=、=copy=、=copy!=、=fill!= | [[file:01-lexical-values-collections.org::#byte-operations][元素数、已写字节数与容量]]。=(view b :start 2 :end 6 :as :u16)= 取得四字节、两个元素的共享窗口 |
+| =with-buffer=、=append!=、=decode=、=encode!= | [[file:01-lexical-values-collections.org::#byte-operations][构建和回填]]与[[file:07-vm-artifacts-roadmap.org::#wire-frame][帧边界]]。=(decode b :u32 pos)= 交付值和下一字节位置 |
+| =index-of=、=checksum= | [[file:language-reference.org::#primitive-contracts][字节位置和校验区间]] |
+| =read-chunk=、=read-into!=、=write-chunk=、=write-all=、=finish=、=close= | [[file:03-control-effects-errors.org::#resource-extent][由谁提供读缓冲]]与[[file:03-control-effects-errors.org::#stream-progress][进度、最终确认、释放]] |
+| =now-ms=、=monotonic-ms=、=with-tasks=、=spawn=、=send=、=receive=、=cancel=、=await= | [[file:language-reference.org::#primitive-contracts][时钟域、隔离作用域与任务终态]] |
+| =with-foreign-session=、=#'=、=call= | [[file:06-ffi-sandbox-shapes.org::#foreign-session][普通调用与提供者请求]]。只有提供者侧直接管理 =map-memory= 的映射租约 |
+
+裸名先做词法解析。下面的 =decode= 是局部函数。把它当成内置解码指令会破坏这个例子。=:u16= 只是传给函数的关键字。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(flet ((decode (input format pos) (values (get input pos) format)))
+  (multiple-value-bind (item tag) (call #'decode [10 20] :u16 1)
+    (println [item tag])))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[20 :u16]
+#+END_EXAMPLE
 
 * 4. quote 与 quasiquote
 
@@ -434,12 +473,12 @@ caught
 | =(module-exports :demo.math)=​、​=(language-capabilities)= | 查询已加载模块／当前 runtime 能力，不偷偷 require |
 | =print=​／​=println=​／​=prn= | 字符串原文／带换行／可读表示；输出走宿主 IoHost |
 | =read-line=​、​=slurp=​、​=spit=​、​=load= | 宿主 IO；权限由启动器决定；本页示例不调用 |
-| =future-call=​、promise、channel | ADR-010 双面同一可观察合同：调度器宿主内 =future-call= 派生纤程、=deref= 未交付时 park（自 deref 报死锁）；无调度器宿主（如 CLI 脚本面）降级为当场急切求值，错误在调用点浮现。不能仅凭名字推断并发调度、取消或不会阻塞；同步 =chan= 空 recv／满 send 可能阻塞 |
+| =future-call=、promise、channel | 调度器内 =deref= 等待计算型 future，自等待报死锁。同步宿主急切计算，错误在调用点浮现。手工 promise 未交付时读取报错。[[file:06-ffi-sandbox-shapes.org::#channel-capacity][同步通道]]空读返回 =nil=，满写报错 |
 | 原生 =js/=​ 包装与浏览器 bridge | 不同宿主装配；不是任何 CLI 或编译目标都隐含可用 |
 
 查询针对根环境，不执行目标、宏、getter/printer 或示例，不隐式加载模块。未知签名／授权字段的 nil 不表示“零参数／不需要权限”。Agent 修改源码和 MCP 传输属于工具／宿主边界，不能把查询函数等同于授权写入或执行接口。文件模块 roots 与 IO 授权分开；导入库不能自行扩大权限。
 
-当前原生 JS 有 QuickJS 包装，浏览器还有自己的 JS 句柄桥；高层双向 JS/Rust/Zig FFI 目标仍需独立合同，不能把已有 Rust 宿主原语注册说成完整高层 Rust FFI。嵌入式、浏览器及各 CPU/OS 的可用能力由宿主装配和验证决定。
+用 =#!js"…"=、=#!py"…"= 等标签标识生态，=require= 解析声明，=#'alias/name= 取得函数值。[[file:06-ffi-sandbox-shapes.org::#foreign-session][第 6 章]]对照宿主、原生、组件和进程。能读取说明符只证明词法合法。实际调用还取决于目标、锁定接口和宿主授权。
 
 *示例 8：查询缺名，不加载或执行目标。*
 #+ZIO_TEST: stdout

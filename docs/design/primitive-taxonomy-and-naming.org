@@ -1,195 +1,351 @@
-#+TITLE: ADR：Effect-First 四层原语统一口径与“完整词 + 别名”正交命名规范（v1.0 终版）
-#+DESCRIPTION: 统一 Zio 仓库内核心特殊形式、过渡期内部形式、纯内置函数原语与标准效应/宿主能力层的四层术语口径，确立控制面走 Effect、数据面走 Builtin 的边界，以及内核完整词单一真源、编译期零开销别名与前沿效应/资源安全不变量。
+#+TITLE: ADR-027 设计详解 · Effect-First 操作边界、命名与字节码特化
+#+DESCRIPTION: 以手册中的可运行程序约束绑定、协议扩展和效应处理，规定单一字节码 VM 的无 JIT 数据路径、资源生命周期及 ZBW2 自举边界。
+#+ORDER: 3
 #+DATE: 2026-12-26
-#+STATUS: Proposed (v1.0 Finalized)
-#+RELATED: R-EVAL-16, ADR-002, ADR-020, ADR-088, ADR-091, ADR-093, Issue #94, Issue #104, PR #111, PR #114
+#+RELATED: R-EVAL-16, R-CTRL-09, ADR-002/003/005/007/008/009/010/011/012/013/017/019/020/021/025/026/027/028
 
-* 背景与问题（Context）
+* 范围与决策依据
 
-在 =use-zio/zio= 的持续演进中，文档、Issue 与代码实现里曾出现“18 个 / 19 个 / 35 个 / 60+ 个原语”的口径混用，以及宿主能力与代数效应（=ADR-088= / =ADR-091= / Issue #94）的边界重叠问题：
+决策状态见 [[file:adrs.org::#adr-027][ADR-027]]。现行规则以 [[file:adrs.org][adrs.org]] 与 [[file:spec/04-evaluation.org][R-EVAL-16]] 为准。历史 [[file:drafts/adr-088-effect-kernel-v2.org][ADR-088]]、[[file:drafts/adr-091-effect-first-io.org][ADR-091]] 对应 ADR-007、008。[[https://github.com/use-zio/zio/issues/94][#94]] 讨论能力守卫，[[https://github.com/use-zio/zio/issues/104][#104]] 讨论语法及控制流收口。
 
-1. [[file:spec/04-evaluation.org][04-evaluation.org]]（=R-EVAL-16=）与 [[file:core-boundary.org][core-boundary.org]] 将 v1 规范化语法目标冻结为 *18 个核心特殊形式*；加上 =ADR-088 D1= 保留的内联语法头 =handle=，=langs/core/tests/core_special_forms_contract.rs= 中的 =ADOPTED_RESERVED= 锁死了 *19 个保留头*。
-2. 尽管 [[file:zio-architecture.org][zio-architecture.org]] 与 [[file:language-map.org][language-map.org]] 已注明“18 个核心特殊形式不是 VM 原语或指令条数”，但 =langs/core/src/special/mod.rs= 的 =internal_primitive_handler= 仍保留着历史 =%= 前缀内部特殊形式（Issue #104 审计为 17 项，PR #111 =a2df277= 已首批收敛至 13 项），导致“18 vs 35”的名实漂移。
-3. =langs/core/src/builtins/*= 分散为 20 个 Rust 模块，大量函数沿用按类型堆砌的 =type-verb= 风格与历史缩写（如 =ref=、=len=、=cmp=、=shl=、=shr=、=hostio=/=hostnet=/=hostproc=）。
-4. 若将异常处理、并发隔离、I/O 与跨语言 FFI 另行设计为平铺内置原语（如 =call-with-handler= / =call-with-cleanup=），会与 =ADR-088= / =ADR-091= 确立的 Effect-First 架构及 =Extent= 控制边界产生双轨冲突。
+*设计目标*。程序员用同一套函数、宏和处理器编写内存算法、测试替身与真实 I/O。编译器只对已经解析的操作和可证明安全的区间做特化。调用者不需要指定同步或异步版本，也不需要为设备端另写一种语言。可从[[file:../book/index.org::#effect-first-examples][手册实例]]进入，观察替换处理器、改变方法组合和捕获函数值时必须保留的差异。
 
-本 ADR 确立全仓统一的 *Effect-First 四层术语口径*、*控制面走 Effect / 数据面走 Builtin 的硬边界*、*“完整词为主 + 零开销别名”正交命名规范* 以及 *对齐前沿 PL 研究（Koka / Lexa / OCaml 5 Eio / WasmFX / WASI 0.3 / POPL 2024 线性效应）的执行与资源安全不变量*。
+下文按操作的语义角色分类。[[file:core-boundary.org][内核归属]]另按可信机制、可自举策略与宿主适配判定。一个 Rust 注册函数可以是标准效应的调用入口，不能由文件路径、名称或 =!= 推断纯度。Desktop、WASM 与 ESP32 共享字节码 VM 的可观察语义，正确性与热路径均不依赖 JIT。
 
-* 决定 1：Effect-First 四层统一术语口径（Four-Tier Taxonomy）
+| 类别 | 判据 | 计数单位 |
+|---+---+---|
+| L1 核心特殊形式 | 需要特殊求值或声明规则的公开保留头 | 18 个，含 =handler=。=handle= 是标准宏，=with-handler= 是普通函数，=Extent= 是动态范围 |
+| L2 过渡期内部形式 | 由源码名字触发的私有求值或编译分支 | 目标为零。按可识别名字和分派分支分别清点 |
+| L3 内置数据操作 | 对 VM 本地值或已安全借用的内存做封闭计算 | 逐种值表示与操作约定。调用、多值和内存管理由 VM 支撑 |
+| L4 标准效应与根处理器 | 表达宿主请求、并发、条件交付与其他可处理的控制转移 | 按事件身份和载荷约定。可有多个库入口，按平台能力承接 |
 
-全仓文档、Issue、ADR、错误信息与代码注释 *严禁再笼统使用“原语”一词*，必须严格按以下四层互不重叠的官方术语表述：
+标准库组合、宏和 VM 指令各自计数。不得将四行相加作为内核规模，也不得将候选数写入 ABI 或测试上限。
 
-| 层级 | 统一中文术语 | 统一英文术语 | 仓库实现锚点 | 规模与演进目标 |
-|------+--------------+--------------+--------------+----------------|
-| Layer 1 | *核心特殊形式* | Core Special Forms | =special_form_handler= / =ADOPTED_RESERVED= | 锁定 *19 个保留头*（=R-EVAL-16= 18 核心 + =ADR-088 D1= 内联 =handle=；含 =handler=/=handle= 效应内核、=Extent= 边界与词法赋值 =set!=） |
-| Layer 2 | *过渡期内部形式* | Internal Forms（=%= 前缀） | =internal_primitive_handler= | *归零目标*（历史 17 -> PR #111 后 13 -> 最终 *0*；剩余 =%try=/=%with-handlers=/=%unwind-protect= 收口至 =ADR-088= 效应内核） |
-| Layer 3 | *纯内置函数原语* | Core Primitives（Builtins） | =langs/core/src/builtins/*= | 正交收敛为 *38 个命名原语*（18 协议 + 20 标量与转换），另加 9 个数学/比较符号与 =apply=/=values=/=call-with-values=；*零外部副作用、绝不走 Effect 派发* |
-| Layer 4 | *标准效应与宿主能力* | Standard Effects & Root Handlers | =ADR-088= / =ADR-091= / =ADR-020= / Issue #94 | *12 个核心控制面标准效应*（开放集合），由 Desktop / WASM / ESP32（=embedded-hal=）平台 Root Handler 按需承接与裁剪 |
+** 从现有词汇选择操作
+:PROPERTIES:
+:CUSTOM_ID: operation-names
+:END:
 
-外延层（*标准库与宏 / Stdlib & Macros*）全部以纯 Zio 编写于 =prelude= 与 =libs/std= 中（含 =with-*= 宏、=setf= 宏、集合高阶函数、ZBW2 自举编码器与零开销别名层），*不计入内核规模*。
+先问调用者需要拿到什么、谁能观察到写入、出了错还能继续到哪里。三个答案相同就优先复用已有操作。需要改变所有权、返回值或失败语义时才增加入口。以下词根沿用 [[file:spec/01-notation.org][R-NOTA-16 至 18]]。候选操作都受 [[file:adrs.org::#adr-027][ADR-027]] 的提议状态约束。
 
-#+BEGIN_QUOTE
-统一对外与内部标准表述：Zio 语言核锁定 19 个核心特殊形式（含 =ADR-088= 效应内核与 =Extent= 边界），配以 38 个跨平台纯内置函数原语（零外部副作用、绝不走 Effect）与标准效应/宿主能力层（控制面走 Effect + Root Handler，数据面落回纯 Builtin），过渡期 =%= 内部形式彻底归零；其余全部语法与库由纯 Zio 宏与标准库构建。
-#+END_QUOTE
+| 已有写法 | 从代码可读出的约定 | 对新接口的约束 |
+|---+---+---|
+| =get=、=get-in=、=put=、=assoc=、=update-in= | 先给集合，按键访问或得到新值 | 持久更新不修改旧集合。=put= 写一对，=assoc= 可写多对，不互作别名 |
+| =count=、=slice=、=take=、=drop= | 按逻辑元素操作，序列有自己的边界规则 | 二进制 =size= 只计已初始化字节。=view= 越界必须拒绝，不能借用 =slice= 的夹取行为 |
+| =bytes=、=buffer-get=、=buffer-set!=、=buffer->string= | 构造、访问、原地写入和转换可分辨 | 视图共享存储，=copy= 留独立副本。=->= 表示值转换，不能暗示重新解释内存 |
+| =with-open=、=with-handler=、=with-layers= | 动态范围由外围组合管理 | =with-buffer= 管一次构建，=with-tasks= 管一组任务。=with-= 不决定是函数还是宏 |
+| =read-chunk=、=tcp-write-chunk=、=process-write-chunk=、=write-all= | 一块有进度，全部写完有更强保证 | 统一一次写入为 =write-chunk=。=flush=、=finish=、=close= 各有独立完成条件 |
+| =now-ms=、=monotonic-ms= | 词根区分时钟域，后缀标单位 | 沿用毫秒合同，单调读数只在同一域内比较。不为同一请求另造时间入口 |
+| =perform=、=resume=、=await=、=StreamRead= | 应用调用函数，处理器按事件身份选择 | 外语导出仍通过函数槽调用。=ForeignCall= 是提供者可拦截的请求 |
 
-* 决定 2：“完整词为主 + 零开销别名”命名铁律
+*拼写和绑定*。函数用小写连字符，类型与效应类遵守 =IOStream=、=ForeignEffect= 的大小写规则。=?= 标记谓词，=!= 标记显式原地改写。=read-into!= 修改目标，=write-chunk= 只借读源。纯度、挂起与权限要看合同。格式关键字 =:u16= 等是数据。新操作的主名不带模块前缀。裸名假设已有词法绑定，默认导入由 ADR-014 单独决定。
 
-为兼顾长期可读性、AI/工具链无歧义解析、嵌入式 ROM 极简体积与日常手写流畅度，确立以下七条命名与别名硬约束：
+*同名时看合同*。Prelude 的 =(remove pred coll)= 过滤元素，=std/io= 导出的 =remove= 删除路径，持久 Map 删除键用 =dissoc=。两个 =remove= 同时出现时给模块起别名，写 =(io/remove path)=。这里的 =/= 负责指定来源，不能把文件删除变成集合分派的后备路径。已有 =length=、=nth=、=buffer-length= 与同步通道仍按 Edition 1 解释。改变既有语义须走 ADR-026。
 
-1. *内核单一真源（完整规范词）*
-   =special_form_handler=、=langs/core/src/builtins/*=、标准效应签名、编译器 IR、结构化诊断以及 =ZBW2= 导出的 =INTERFACE_TABLE= 只注册、只输出完整规范词（例如 =define=、=lambda=、=get=、=put!=、=length=、=compare=、=bitwise-and=、=open-foreign=、=call-foreign=、=map-shared-memory=、=true=/=false=）。
-2. *专有国际标准名豁免*
-   仅豁免国际协议与算法专有代号（=utf8=、=crc32c=、=xxhash3=、=leb128=、=ieee-754=）；剔除一切非标准缩写与粘连前缀（如 =ref=、=len=、=cmp=、=buf=、=vec=、=str=、=shl=/=shr=、=varint=、=#t=/=#f=、=ms=、=hostio=、=hostnet=、=hostproc=）。
-3. *零运行时开销与编译期折叠（ZBW2 / ESP32 XIP 友好）*
-   - *特殊形式别名*（如 =def= -> =define=、=fn= -> =lambda=）：仅存在于语法前端/展开层，做 O(1) 头位重写，进入字节码编译器前已全部归一为完整词，VM 零感知。
-   - *内置函数别名*（如 =len= -> =length=、=cmp= -> =compare=）：语义上通过函数槽共享绑定 =(define #'len #'length)= 实现零包装层、零调用开销（=(identical? #'len #'length)= 为 =true=）；*在编译/链接生成 ZBW2 或 ESP32 Flash XIP =EXEC_WORDS= 时，模块内与导入别名直接折叠为规范完整词的 Symbol ID / Slot Index*，绝不向 =INTERFACE_TABLE= 或嵌入式 ROM 写入冗余别名条目。
-   - *诊断输出单一口径*：运行时堆栈跟踪与结构化错误一律输出规范完整词（调试符号段可选附带源码别名）。
-4. *别名分级：极简默认白名单 + 模块级显式导入*
-   默认 =prelude= 仅开放极少数高频兼容别名（如 =def=、=fn=）；其余短名一律不污染全局命名空间，密集底层模块通过 =(import zio.bitwise :as bit)= 按需使用短前缀。
-5. *正交后缀、前缀与动词分层约束*
-   - =*!= 标明原地变更或有状态效应操作；=*?= 标明布尔谓词；=a->b= 严格留给位模式重解释（如 =float->bits=），语义值转换统一归入 =convert=。
-   - =call-with-*= 标明作用域/资源边界高阶函数；=with-*= 与 =define-*= 严格保留给宏；彻底禁止 =%= 前缀。
-   - *Layer 1 vs Layer 3 变更隔离*：=set!= 严格保留为 Layer 1 词法变量赋值特殊形式；容器元素/键写入统一使用 Layer 3 的 =put!=（与 =get=/=remove!= 构成正交 CRUD 三元组），上层 =(setf (get c k) v)= 宏在编译期展开为 =put!=。
-   - *Layer 3 vs Layer 4 命名彻底隔离*：Layer 3 纯内存缓冲流式写入统一归入 =append!= 与 =encode!=，彻底移除与 Layer 4 重名的 =write!=；Layer 4 流式宿主效应统一采用 =verb-noun= 动宾命名（=open-stream=、=read-stream!=、=write-stream!=、=close-stream!=），仅凭名称即可静态区分纯计算与可挂起效应。
-6. *宿主与效应操作统一 =verb= / =verb-noun= 动宾结构*
-   拒绝名词化操作（如 =shared-memory=）或倒装前缀（如 =foreign-call=），统一为动宾结构（=open-foreign=、=call-foreign=、=map-shared-memory=、=spawn-isolate=、=open-stream=）。
-7. *二进制格式拆离类型与字节序*
-   摒弃 =:u32-le= / =:f64-be= 笛卡尔积缩写，拆离为完整类型名（=:unsigned-16=、=:unsigned-32=、=:unsigned-64=、=:signed-32=、=:float-64=、=:leb128-unsigned=、=:leb128-signed=）与正交字节序选项（=:endian :little= / =:big=，默认小端）。
+*** 哪些能力需要进入 VM
 
-* 决定 3：纯内置函数原语（38）与标准效应层（12）完整清单
+| 谁负责 | 最小责任 | 可在这一层之上组合的行为 |
+|---+---+---|
+| 可信数据路径 | 检查存储身份、范围、初始化、预算、读写与借用，执行有界加载、写入、搬移和发布 | 按格式解码、字段回填、校验、目录裁剪。可加速同一操作，不增加一份用户 API |
+| Zio 库与宏 | 管理作用域和数据流，按已确认进度推进 | =with-buffer=、=with-tasks=、=with-foreign-session= 以及写完一整块的循环 |
+| 泛型与协议 | 解析完整有效方法，保留用户扩展和环绕方法 | =IOStream= 的读写、关闭以及特定设备上的进度合同 |
+| 效应处理器与宿主 | 按动态环境处理请求，守住授权、线程、物理完成和回收边界 | 模拟时钟、调度任务、外语桥、进程和共享映射 |
 
-** 3.1 Layer 3：正交协议内置原语（18 个，零外部副作用）
+判断是否要加原语时，先用 [[file:../book/syntax-reference.org::#operation-exercises][Book 的局部遮蔽与边界练习]]写出程序。若已有机制能保持行为和预算，就保留库实现。只有可信检查无法放在调用者一侧，或量测证明需要特化时，才在同一绑定下增加机制。
 
-覆盖全部内存容器（=vector=、=map=、=set=、=bytes=、=string=、=view=、只读/可写 =ShmView=）、内存流式构建、二进制编解码与 SIMD/硬件计算加速，*绝不触发 Effect 派发*：
+*** 与其他 Lisp 的取舍
 
-| 分组 | 规范完整词 | 替代旧名 / 备注 | 标准调用形态 | 核心不变量 |
-|------+------------+-----------------+--------------+------------|
-| 索引访问 | =get= | 替代 =ref= / =*-ref= | =(get x key :default fallback)= | 永远返回单值；严格 O(1) |
-| 容器写入 | =put!= | 替代 =*-set!=；与 Layer 1 =set!= 隔离 | =(put! container key value)= | 原地更新映射键、向量下标或可写 =view= 槽位 |
-| 成员检查 | =contains?= | 替代 =has-key?= | =(contains? collection key)= | O(1) 区分 =nil= 值与键缺失 |
-| 关联删除 | =remove!= | 替代 =delete!= | =(remove! collection key)= | 原地删除映射键或集合成员 |
-| 统一遍历 | =iterate= | 替代分散迭代器 | =(iterate collection step-function)= | 统一覆盖 =map=/=set=/=vector=/=bytes= 与 UTF-8 码点 |
-| 维度查询 | =length= | 替代 =len= / =*-length= | =(length x)= | 严格 O(1) 元素计数 |
-| 零拷贝视图 | =slice= | 替代 =bytes-slice= | =(slice x start end)= | 半开区间 =[start, end)=，O(1) 零拷贝只读视图 |
-| 零拷贝投影 | =view= | 替代指针强转 | =(view bytes :unsigned-32 :endian :little)= | 不可变源严格只读；仅可变源/可写共享内存可 =put!= |
-| 通用构造 | =make= | 替代 =make-bytes= 等 | =(make :bytes :capacity 256)= | 开放构造协议，支持 =:bytes=/=:vector=/=:map=/=:set= |
-| 脱离宿主 | =copy= | 替代 =clone=/=detach= | =(copy x)= | 显式深拷贝，切断短 =slice= 对大缓冲或 =ShmView= 的引用 |
-| 块拷贝 | =copy!= | 替代 =memcpy= | =(copy! target target-offset source start end)= | 原地块拷贝，强制 =memmove= 重叠安全语义 |
-| 块填充 | =fill!= | 替代 =memset= | =(fill! target value start end)= | 原地批量填充（8 字节对齐补零、缓冲清零） |
-| 内存构建器 | =call-with-output= | 宏 =with-output= | =(call-with-output :bytes fn :capacity 256)= | 纯内存构建作用域；退出闭包自动零拷贝冻结为不可变值 |
-| 顺序追加 | =append!= | 合并内存 =write!= 与集合追加 | =(append! target item-or-bytes)= | 向可变向量追加元素，或向内存输出缓冲顺序追加字节/文本 |
-| 二进制解码 | =decode= | 替代 =bytes-read= | =(decode :leb128-unsigned bytes offset)= | 永远多值返回 =(values value next-offset)= |
-| 二进制编码 | =encode!= | 替代 =bytes-write!= | =(encode! out :unsigned-32 v :at pos)= | 支持 =:at offset= 零分配原地回填 |
-| 批量查找 | =find= | 替代 =bytes-scan= | =(find source pattern :start 0)= | 找不到返 =nil=；字节路径走 SIMD =memchr=/=memmem= |
-| 散列校验 | =hash= | 替代 =bytes-digest= | =(hash x)= / =(hash bytes :crc32c)= | 默认快速哈希；指定算法直连硬件 CRC32C / XXHash3 |
+[[https://www.lispworks.com/documentation/HyperSpec/Body/f_subseq.htm][Common Lisp 的 subseq]] 明确返回新序列。Zio 将独立存储的保证交给 =copy=。[[https://standards.scheme.org/corrected-r7rs/r7rs-Z-H-8.html#node_sec_6.9][Scheme 的 bytevector-copy!]] 把目标和写入起点放在源之前，适合逐块移动，Zio 的 =copy!= 还交付写入量。[[https://clojure.org/reference/transients][Clojure 的 transient]] 在发布后使原编辑路径失效。Zio 让 =with-buffer= 负责发布时机，体内每次写入的结果仍可用于推进位置。
 
-** 3.2 Layer 3：标量、位运算、等价与转换内置原语（20 个，零外部副作用）
+* 从源码到执行
+:PROPERTIES:
+:CUSTOM_ID: dispatch
+:END:
 
-另含 9 个标准数学与比较符号（=+=、=-=、=*=、=/=、===、=<=、=<==、=>=、=>==）以及函数调用与多值原语（=apply=、=values=、=call-with-values=）：
+** 先定含义，再选指令
 
-| 分组 | 规范完整词 | 可选局部 Alias | 标准调用形态 | 核心语义 |
-|------+------------+----------------+--------------+----------|
-| 整数除法 | =quotient= | — | =(quotient a b)= | 向零截断整除 |
-| 整数除法 | =remainder= | — | =(remainder a b)= | 整除余数（=modulo= 由纯 Zio 组合） |
-| 浮点舍入 | =floor= | — | =(floor x)= | 向下取整 |
-| 浮点舍入 | =ceiling= | — | =(ceiling x)= | 向上取整（拒绝 =ceil=） |
-| 浮点舍入 | =truncate= | — | =(truncate x)= | 向零截断取整 |
-| 浮点舍入 | =round= | — | =(round x)= | 银行家舍入 |
-| 位运算 | =bitwise-and= | =bit/and= | =(bitwise-and a b)= | 无装箱 Fixnum 按位与 |
-| 位运算 | =bitwise-or= | =bit/or= | =(bitwise-or a b)= | 无装箱按位或 |
-| 位运算 | =bitwise-xor= | =bit/xor= | =(bitwise-xor a b)= | 无装箱按位异或 |
-| 位运算 | =bitwise-not= | =bit/not= | =(bitwise-not a)= | 按位取反 |
-| 位运算 | =bitwise-shift= | =bit/shift= | =(bitwise-shift n count)= | 正数左移、负数算术右移 |
-| 位统计 | =bitwise-count= | =bit/count= | =(bitwise-count n :ones)= / =:leading-zeros= | 直连 CPU 位计数指令 |
-| 位重解释 | =float->bits= | — | =(float->bits x :canonical-nan true)= | IEEE-754 位模式提取与 NaN 规范化 |
-| 位重解释 | =bits->float= | — | =(bits->float integer)= | 从 64 位整数还原双精度浮点 |
-| 三路比较 | =compare= | =cmp=（局部） | =(compare a b)= | 返回 =-1=/=0=/=1=；字节路径走 =memcmp= |
-| 值相等 | =equal?= | — | =(equal? a b)= | 结构值相等，支持字节切片与字符串零分配比对 |
-| 身份相等 | =identical?= | — | =(identical? a b)= | O(1) 对象身份相等，取代 =eq?= |
-| 运行时类型 | =type-of= | — | =(type-of x)= | 返回规范类型符号 |
-| 统一转换 | =convert= | — | =(convert :string bytes :encoding :utf8)= | 统一承载字节/字符串（含 SIMD UTF-8 校验）、符号、关键字与数值转换 |
-| 符号生成 | =generate-symbol= | — | =(generate-symbol "temporary")= | 基于隔离体本地原子计数器生成唯一未驻留符号，支撑卫生宏展开 |
+每个可特化的调用点只保留一份语言语义。展开器记录调用点、定义处与绑定身份。编译器根据该绑定的参数、结果数、读写对象、是否可回调或挂起选择执行路径。未知调用按可重入处理。=declare= 可以帮助证明条件，不能免除宿主授权、内存边界或动态处理器选择。
 
-** 3.3 Layer 4：标准效应与宿主能力层（12 个核心控制面效应）
+| 调用种类 | 可用的快捷路径 | 必须保留的语义 |
+|---+---+---|
+| 已解析的封闭内置操作 | 精确标签和范围成立时直接执行。对不可变字节可合并重复范围检查 | 同名 =flet=、宏或导入先按 Lisp-2 解析。未命中回到这个绑定的通用实现，类型错误不能触发另一次试调用 |
+| 开放的 ZOS 泛型或协议方法 | 缓存完整有效方法，包括方法组合。按泛型身份、参与分派的类及版本、Layer 集和分派代际验证 | 任何相关变化都令缓存失效。已进入的方法用原快照，下一次调用重新选择。=:sealed= 只限制布局和继承，不能封住外部泛型 |
+| 高阶组合 | 显式函数值不逃逸、调用目标和控制行为可证明时内联 | 未知回调可执行 =perform=、改变方法或中止循环。不得跳过、合并、并行或重排调用 |
+| 标准效应 | 在当前动态证据中解析处理器，命中经授权的同步根实现时可消除续体捕获 | 保留内层拦截、转发、拒绝、清理和多值语义。不得由源函数名直连系统调用 |
 
-严格对齐 =ADR-088= / =ADR-091= / =ADR-020= / Issue #94。*不再另造与 =handler=/=handle=/=Extent= 重叠的 =call-with-handler= 或 =call-with-cleanup= 内置原语*；异常、并发、I/O、时钟、FFI 与共享内存申请全部作为标准 Effect 派发给平台 Root Handler（Desktop / WASM-WASI / ESP32 =embedded-hal=）：
+封闭的是内置操作对具体值表示的含义。例如裸字节在 =get= 下按偏移读，用户不能修改这条规则。需要日志、压缩或新的索引行为时，定义包装类型并显式实现协议。库可以提供一个开放泛型，默认方法委托内置操作。即使接收者是内置类型，也只有在确认该泛型仍命中未经装饰的默认方法后才能直达叶操作。协议与固定标签共用 ZOS 已有分派机制的扩展入口，不增加第二套可变协议表。
 
-| 能力域 | 规范完整词 | 关联规范 | 标准调用形态 | 核心语义 |
-|--------+------------+----------+--------------+----------|
-| 条件异常 | =raise= | ADR-088 / Issue #104 | =(raise condition)= | 触发结构化条件异常效应，由词法/动态 =handle= 拦截或交顶层 Root Handler |
-| 隔离体并发 | =spawn-isolate= | Issue #113 | =(spawn-isolate thunk :tier :isolate)= | 按 L0/L1/L2 多隔离体模型派生新隔离体（拥有独立顶层 Root Handler） |
-| 隔离体通信 | =send!= | Issue #110 | =(send! target message)= | 发送不可变消息（跨进程自动走 =ZBW-Frame=） |
-| 隔离体通信 | =receive!= | Issue #104 | =(receive! source :timeout-milliseconds 100)= | 挂起等待消息，拒绝 =ms= 缩写 |
-| 流式 I/O | =open-stream= | WASI 0.3 / Issue #94 | =(open-stream resource :mode :read)= | 打开文件、Socket、串口或 WASI 0.3 1-to-1 所有权流句柄 |
-| 流式 I/O | =read-stream!= | WASI 0.3 / Issue #94 | =(read-stream! stream target-buffer)= | 从流异步/挂起读取字节，不隐式保证 chunk 边界保留 |
-| 流式 I/O | =write-stream!= | WASI 0.3 / Issue #94 | =(write-stream! stream bytes)= | 向流写入字节，返回实际写入长度并显式感知对端关闭 |
-| 流式 I/O | =close-stream!= | WASI 0.3 / Extent | =(close-stream! stream)= | 显式关闭并吊销流句柄（退出 =Extent= 时亦自动触发） |
-| 时钟能力 | =current-time= | ADR-091 | =(current-time :monotonic)= / =:wall= | 获取单调时钟或墙钟时间，可被测试 Handler 确定性 Mock |
-| 外部边界 | =open-foreign= | ADR-020 | =(open-foreign :component "math.wasm")= | 统一打开 =:host=/=:native=/=:component=/=:process= 四类物理后端 |
-| 外部边界 | =call-foreign= | ADR-020 | =(call-foreign module :symbol args...)= | 异步优先跨语言调用（WIT / C ABI / ZBW 控制面） |
-| 共享内存 | =map-shared-memory= | ADR-020 / ZBW2 | =(map-shared-memory handle :length n :writable false)= | 控制面映射 Arrow/DLPack 为带代际令牌的 =ShmView=；后续读写全落回 Layer 3 零开销执行 |
+守卫失败时复用已按源序求出的实参，在第一次可观察写入、回调或宿主提交前切回通用路径。进入执行后只允许从已确认进度继续。禁止重复求值、重新发出请求或因退化切换到另一个同名绑定。
 
-* 决定 4：效应执行性能、线性资源安全与无 JIT 平台不变量
+** 收口内部形式而不丢失控制语义
 
-结合前沿 PL 研究（Koka 证据传递、Lexa OOPSLA 2024 词法处理器、OCaml 5 Eio、WasmFX、WASI 0.3 及 POPL 2024 线性效应安全）与 ESP32 320 KB RAM 约束，实现期必须守住以下八条硬不变量：
+=handle= 与 =(with-handler (handler clauses...) (fn () body))= 等义，保持选择器、状态初值及主体的求值顺序。不得占用第 19 个保留头。模块头的 =reexport= 属静态文法。
 
-1. *One-Shot 续体与 Tail-Resumptive 零分配快路径（对齐 OCaml 5 / WasmFX / Koka / Lexa）*
-   Layer 4 全部标准宿主效应默认锁定 *one-shot continuation*；对尾恢复（tail-resumptive）的 Root Handler（如 =current-time=、非阻塞 =read-stream!=、同步 =call-foreign=），VM 直接经由证据槽（evidence vector）或虚表直调，*零续体帧分配*，避免深度嵌套 Handler 时的线性栈扫描退化。
-2. *Isolate 独立 Root Handler 边界（对齐 OCaml 5 Eio）*
-   =spawn-isolate= 启动的新隔离体在全新的顶层 Root Handler 下运行，绝不捕获或跨线程/跨进程继承父纤程的局部动态 Handler，保证并发隔离与调度器确定性。
-3. *线性资源的 =Extent= 作用域与代际吊销（对齐 POPL 2024 Soundly Handling Linearity & WASI 0.3）*
-   =open-stream=、=open-foreign= 与 =map-shared-memory= 返回的线性资源句柄绑定当前 =Extent= 与原子代际令牌（epoch/generation）。退出 =Extent=、触发取消或调用 =close-stream!= 时，运行时原子递增代际并置零视图长度；任何逃逸出作用域的 =view= 或 =ShmView= 在 Layer 3 边界检查中确定性触发 =raise=，彻底杜绝跨 =:unsafe-native= / Arrow / DLPack 的 Use-After-Free 与 UB。
-4. *只读 =view= 内存安全铁律*
-   =view= 描述符携带只读标志位；由不可变 =bytes=、ESP32 Flash XIP ROM 或只读 =ShmView= 投影出的 =view= 严禁执行 =put!=，违者立即抛出结构化条件异常。
-5. *内置固定 Tag 快路径 + 可裁剪用户协议表*
-   对核心内置类型（=bytes=、=vector=、=map=、=string=、=view=），=get=/=put!=/=length=/=append!= 直接走 VM 固定标签硬编码快路径与调用点单态内联缓存（~1–2 ns）；仅未命中内置类型时回退用户协议表，ESP32 profile 支持编译期静态裁剪动态协议表。
-6. *字面量关键字编译期折叠与单次回填零分配*
-   =(encode! out :unsigned-32 v :at pos)=、=(decode :leb128-unsigned buf off)=、=(hash b :crc32c)= 中的字面量关键字在字节码编译期折叠为特化操作码；单次头部回填一律使用 =encode! :at offset=，禁止为单次回填临时构造 =view= 对象。
-7. *防大缓冲钉死（Buffer Pinning）与 1x 冻结空间*
-   =call-with-output= 退出闭包时直接移交内部连续缓冲所有权，写入峰值空间贴近 1x；长期持有来自大堆缓冲或 =ShmView= 的短 =slice= 时，显式调用 =copy= 脱离宿主。
-8. *UTF-8 O(1) 诚信承诺与异构零分配哈希查找*
-   =get= 对 UTF-8 =string= 严禁隐藏 O(N) 码点扫描，字符遍历统一走 =iterate=；内置 =map= 原生支持 =bytes= 切片与 =string= 的零分配异构查找。
+[[https://github.com/use-zio/zio/pull/111][PR #111]] 的 17 → 13 统计 =internal_primitive_handler= 的分支。11 个百分号名字、两个 ZOS 构造入口，另有与 =%with-assembly-frame= 同臂的 =zio--assembly-frame=，合计 14 个拼写。归零须同时覆盖 Reader、Prelude、展开器、编译器与求值器。普通函数别名如 =%handles-effect?= 另按函数绑定清点。终局由受信的内部节点或普通调用传递机制，禁止把百分号改成另一串用户可造的符号。
 
-* 决定 5：纯 Zio 自举 ZBW2 示例与仓库迁移路线
+| 被替代的入口 | 必须保存的语义 |
+|---+---|
+| =%try=、=%with-handlers=、=%restart-case=、=%unwind-protect= | 中止、可恢复条件与 restart 分开。保留处理器优先级、多值、清理顺序和清理期间的原错误 |
+| =%defvar=、=%defconstant= | 动态绑定的 Fluid 帧、初始化与只读写入检查 |
+| =%define-layer=、=%with-layer-frame=、=%without-layer-frame=、Assembly 两种操作及同义头 | 动态帧安装和恢复、分派缓存失效、编译期装配作用域 |
+| =make-class=、=update-class!= 的 AST 特判 | 在定义处解析槽谓词，传入已捕获的值与源码位置。局部 =flet= 的谓词不能改去根环境查找 |
+| 分派表之外的 =%handle=、=%with-extent=、=%raw-block=、=%foreign-module= 与语法帧 | 由展开器和编译器传递受信节点，保留宏卫生、授权与引导次序。Reader 变更同时修订 ADR-006 |
 
-** 5.1 自举 ZBW2 编解码示例（控制面走 Effect，数据面走纯 Builtin）
+** 封闭数据路径与回调分开
 
-#+BEGIN_SRC lisp
-(import zio.bitwise :as bit)
+L3 叶操作自身不调用用户代码、不挂起、不执行 =perform=。本地写入、分配、身份生成和读取可变状态有可观察顺序，不能消除或任意重排。只给已证明引用透明的操作做公共子表达式消除。失败返回内部类型化错误，VM 在释放借用后按原条件协议交付。越界及已吊销访问不可恢复，不能让处理器返回一个值继续解引用。
 
-;; def / fn 在语法前端 O(1) 归一为 define / lambda；
-;; bit/and 在链接期折叠为 bitwise-and，ZBW2 INTERFACE_TABLE 零冗余别名
-(def #'align-eight (fn (n) (bit/and (+ n 7) -8)))
+=(apply #'read-text args)=、=(map #'send-one xs)= 和 =with-buffer= 的体都能发起效应。=call=、=apply=、=values=、=multiple-value-call= 属 VM 调用约定。高阶遍历和构建作用域放在 Zio 库，固定标签内核只提供游标、写入和冻结。用户协议走可重入调用点，继承被调者的效应。禁止持有原始指针或锁进入协议回退。
 
-;; 纯数据面流式构建 ZBW2 头：零 Effect 派发、零临时 view、退出自动零拷贝冻结
-(with-output (output :bytes :capacity 256)
-  (append! output #bytes"ZBW2")
-  (encode! output :unsigned-16 2)
-  (encode! output :unsigned-16 flags)
-  (let ((length-offset (length output)))
-    (encode! output :unsigned-32 0)
-    (emit-sections! output sections)
-    (encode! output :unsigned-32 (length output) :at length-offset)))
+只允许稳定只读快照或独占写租约进入 L3。设备内存、并发外部写入、同步、获取与发布租约都在 L4。只读投影不能阻止生产者改写内存。共享区中的目录和长度先固定版本或复制验证，禁止验证后重新读取可变元数据。
 
-;; 控制面走 Layer 4 标准 Effect（受 Extent 保护与自动吊销），
-;; 拿到只读 ShmView 后的数据面全部落回 Layer 3 纯 Builtin 零开销执行
-(let ((payload (map-shared-memory foreign-buffer :length byte-count :writable false)))
-  (let-values (((version position) (decode :unsigned-16 payload 4))
-               ((count   next)     (decode :leb128-unsigned payload position)))
-    (let* ((offsets (view (slice payload next (+ next (* count 4))) :unsigned-32))
-           (raw     (slice payload (get offsets 0) (get offsets 1)))
-           (text    (convert :string raw :encoding :utf8)))
-      (convert :symbol text))))
+** 一个请求的三种结果
+
+选择子句后，由同一执行入口驱动请求。用户处理器可直接返回、恢复、转发或保存允许逃逸的续体。只有最终选中真实宿主操作才进入授权和提交阶段，宿主接口产生以下互斥结果。它们是 VM 内部控制结果，不包装为每次调用都需分配的 Zio 对象。
+
+| 结果 | 请求、续体与资源的归属 |
+|---+---|
+| 同步完成 | 直接交付值序列。只有已证明尾恢复且不逃逸的子句可省略恢复切片 |
+| 暂挂 | 提交前预留等待槽、缓冲及取消所需容量。原 VM 保有激活、动态环境、多值和清理义务。强制异步的设备可以直接走此路径 |
+| 失败 | 未提交则归还预留资源。已提交则保留所有权直到终态，按已知进度交付错误。不可恢复条件不返回伪造的读写结果 |
+
+对可能同步完成的异步接口，先发布可接收完成通知的请求标识，再调用驱动。回调早于提交返回时只记录结果，原 VM 完成登记后再交付。一次请求至多有一个终态和一次恢复。同步失败不挂起。重新 =perform= 必须从所选 Prompt 的外侧继续查找，不能再次命中自己。
+
+* 资源、任务与宿主能力
+:PROPERTIES:
+:CUSTOM_ID: ownership
+:END:
+
+** 资源所有权与异步取消
+
+=Extent(:cleanup :once :reentry :deny)= 约束独占资源。打开与登记清理义务间不得让出，登记失败立即释放。句柄可在开放期多次使用，所有别名共享一次关闭权。请求的恢复权、资源的关闭权和每次访问的借用是三件事，均不依赖 GC 触发。
+
+*多次恢复的边界*。以实际捕获的定界切片为准。若处理器位于资源范围内且切片不拥有独占义务，纯分支仍可多次恢复。跨过独占范围、需要转移未完成请求或独占租约的切片只准移动，所有恢复别名共享一次成功启动权。无法安全转移的宿主栈或裸借用在捕获前拒绝。闭包引用句柄不延长资源寿命，每次使用仍须校验。不得借重新包装函数、=resume-with= 或 =call-cc= 复制独占义务。
+
+恢复前比较当前链和目标链的公共前缀，分别检查离开和进入的范围。纯切片在当前独占范围内调用且不替换该范围时允许组合。会重入已释放资源、复制独占义务或跨越不可重入宿主帧的转移须拒绝。预留目标帧与复制空间后才提交控制转移。预检失败保持原激活、恢复权和清理责任不变。启动后的钩子失败按正常展开协议结算，不能再次启动。
+
+例如在文件作用域里读取一块不可变数据，把 =:choose= 的处理器装在读取之后，可让两个解析分支复用这块数据。若处理器装在打开文件之前且请求捕获了整个独占范围，第二次恢复须在再次读取文件之前被拒绝。真正需要重复 I/O 时，由每个分支显式重新打开自己的资源。
+
+1. *访问*。句柄含会话身份、槽号和代际。稳定控制块持有状态、权限、基址、长度与在途借用数。检查身份、代际和开放状态与取得借用必须相对关闭不可分割。通过 VM 单线程串行化，或在共享边界使用锁或等效同步。借用内校验范围、乘加溢出、对齐和读写方向，子视图只能缩权。ROM 与不可变源拒绝所有写路径，包括 =copy!=、=fill!=、=encode!= 和读流目标。
+2. *逻辑吊销*。资源关闭和作用域退出竞争同一个关闭权。先禁止新借用，使全部派生视图失效，再请求取消在途操作。仅取消一笔请求只撤销该请求的窗口。重复关闭幂等，旧代际不得关闭新资源。已失效视图连 =size= 也报错，空视图仍是合法值。代际将回绕时退役槽位。
+3. *物理回收*。等最后一个借用退出且驱动确认不再访问后，才允许解除映射、释放缓冲、运行一次 deleter 或复用槽位。控制块在此期间存活。仅递增 epoch 并把长度写零，无法保护已经通过检查的读者。不可控原生代码留存裸指针时，必须复制或进程隔离。
+4. *调度*。原 VM 按带代际的请求身份裁决完成或取消，只交付一次。后台只传宿主描述符和结果。取消先到时丢弃迟到结果并释放迟到打开的句柄。完成先到时保留已确认进度。耗尽预算不可被用户处理器吞掉。退出钩子不挂起，正常路径在退出前等待提交和子任务，异常路径将剩余回收义务交给有界宿主队列。提交前预留回收位置，队列满时背压。
+
+任务作用域的等待发生在允许挂起的位置。正常退出停止接收新任务并等待子任务。异常或取消先发出取消，未收割的激活交回所属调度器，父任务要等所有子任务终结后才能对外完成。不得让退出钩子等待驱动。任务间传递数据时，发送成功的提交点是邮箱取得消息所有权，超时或取消发生在此之前则发送方仍持有数据。
+
+** 任务的隔离边界与时钟
+
+| 操作族 | 公开入口及约束（新增签名为提议） |
+|---+---|
+| 条件交付 | 统一用 =(error condition)= 中止，不增加 =raise= 同义入口。=signal= 可继续，=perform= 可恢复，=restart-case= 选择显式恢复点 |
+| =with-tasks=、=spawn= | =(with-tasks [scope :isolation :vm] ...)= 建立任务范围。=(spawn scope task-spec)= 返回可等待的任务句柄。独立 VM 只接受代码标识与可传输实参，安装自己的根处理器，只继承获准的追踪上下文与衰减后的授权。省略隔离选项时使用原 VM 的 L0 纤程，接受零参函数值。目标不支持所请求的隔离方式时拒绝，不能替换执行边界 |
+| =send=、=receive= | =(send mailbox message)= 只接受有界邮箱，满时挂起或超时。=(receive mailbox)= 返回 =(values message status)=，状态为 =:ok=、=:closed= 或 =:timeout=。关闭唤醒等待者，排空后报告关闭。消息 =nil= 合法。同步 =chan= 的 =send!= 与 =recv!= 仍然立即返回或报错。按载体选择合同，不按后缀推断能否挂起 |
+| 流 | 打开按资源族选择 =FSOpen=、=TCPConnect= 等事件。共用读、写、结束和关闭合同。检查最终目标及每次操作的权限 |
+| =now-ms=、=monotonic-ms= | 按 [[file:spec/12-stdlib.org][R-LIB-13]] 分别取得 Unix 毫秒和进程内单调毫秒。缺墙钟时拒绝墙钟请求。时间读取受处理器约束，计时器单独等待，系统熵经授权事件取得，确定性生成器显式传状态 |
+
+=(cancel task)= 请求取消，=(await task)= 等待任务终结。后者复用 [[file:spec/13-ffi-embed.org][R-FFI-11]] 的 =zio/await= 拦截点，不改变手工 promise 的 =deref= 语义。子任务失败交回作用域，取消兄弟并收割后传播，禁止终止整个宿主。资源族提供显式关闭与作用域兜底，二者共用一次释放权。=CapabilitySet= 仍是授权上限，处理器仅可模拟或缩权。缺授权报 =CapabilityDenied=，不伪装成未绑定或 EOF。容器拒绝活动句柄，跨进程帧中的引用须经会话资源表重新授权。
+
+任务范围正常结束时保留主体返回的多值。跨 VM 不传父闭包、Prompt、栈、同步通道或活动句柄。详见[[file:spec/08-concurrency.org][任务与邮箱提议]]。
+
+** 外语函数只绑定一次
+:PROPERTIES:
+:CUSTOM_ID: foreign-operations
+:END:
+
+应用使用 [[file:../book/06-ffi-sandbox-shapes.org::#foreign-session][require、函数槽和会话作用域]]。=with-foreign-session= 在体内为指定模块别名安装动态提供者并登记清理。内层退出恢复外层绑定。=(pd/read_csv path)= 与 =(call #'pd/read_csv path)= 经过同一导出描述符。保存函数值不能保留过期授权，绑定方法还要检查原接收者的会话。下表前两行是 =ForeignEffect= 请求，最后一行只供提供者管理映射。
+
+| 请求或提供者操作 | 交付 | 真实后端必须执行的检查 |
+|---+---+---|
+| =ForeignOpen= | 归属当前 Extent 的会话句柄 | 引用[[file:binary-wire-v2.org::#ffi-manifest][已校验声明]]，按宿主授权上限缩权。核对目标、接口与锁定制品后才激活。构造失败不得留下进程或半安装的绑定 |
+| =ForeignCall= | 按签名交付零到多个值或条件 | 携带当前会话、声明内的导出描述符与实参。检查归属、代际、权限、布局、回调和挂起约束。禁止用字符串解析任意符号或代码 |
+| =(map-memory handle :offset start :length n :access :read)= | 持有租约的 n 字节窗口 | handle 是会话登记的内存资源。范围相对已授权区间，检查加法、方向、布局与同步。写入必须另获独占写权。禁止用数值地址构造句柄 |
+
+映射根窗口由 =close= 或所属 Extent 归还一次租约。=view= 只派生访问权限，不继承独立关闭权。[[file:binary-wire-v2.org::#wire-resources][ShmView]] 的 64 字节对齐约束作用于传输描述符。映射后的局部偏移另按实际地址、元素宽度和设备要求验证，不能用基址对齐推断子窗口对齐。
+
+激活、调用和映射都服从处理器选择。授权来自启动器，声明只描述需要什么。模拟调用可以返回符合签名的本地值，伪造的 Mapping 不能充当真实资源。清理由资源作用域和宿主控制块共管，按[[#ownership][逻辑吊销与物理回收]]释放。不可抢占的原生调用要硬超时则使用隔离进程。
+
+固定签名可把参数直接放入桥接槽。守卫须包括词法导出、接口修订、动态处理器、授权代际及接收者存活期。同步路径不要求分配请求 Map 或编码帧。只有 =:process= 使用[[file:binary-wire-v2.org::#frame-session][进程会话]]，预留等待和回收容量后提交一次。取得窗口后按块运行 L3。出现回调、设备同步或重新映射时先结束裸借用，返回后重新检查。不能把逐元素 FFI 隐藏在 =get= 中。
+
+** 流协议与平台映射
+
+沿用 =std/io= 的 =IOStream= 泛型和 =StreamRead=、=StreamWrite=、=StreamFlush=、=StreamSeek=、=StreamClose= 事件。=(read-chunk s max-bytes)= 返回 Buffer，正请求返回空块表示 EOF。拟议 =read-into!= 与 =write-chunk= 分别发出 =StreamReadInto= 与 =StreamWriteFrom=，载荷含流与缩权到请求范围的窗口。缺少专用实现时由默认适配器通过原事件分块。原入口仍发原事件，特化须保留拦截点。每块只提交一次，禁止出错或部分写入后换协议重试。
+
+| 调用 | 进度和终态 |
+|---+---|
+| =(read-into! s dst start end)= | 半开区间，返回 =(values n status)=。空请求为 =(0 :ok)=，正请求只允许正进度或 =(0 :eof)=。末批数据先交付，下一次报告 EOF 或终态错误。挂起不是空读 |
+| =(write-chunk s src start end)= | 返回本次接受的字节数，空请求返回 0，非空请求必须有正进度、挂起或失败。=write-all= 只推进已确认的前缀，错误携带已写数与原因。取消不保证撤销外部写入，进度未知时禁用自动重放 |
+| =(finish s)=、=(close s)= | 需要终态确认的写端先用 =finish= 结束发送并等待结果，再用既有 =close= 幂等释放。关闭或丢弃不能伪造提交成功。双工两端独立，=flush=、=seek= 按能力提供，原子文件替换以 =rename= 为提交点 |
+
+一次读请求独占目标窗口，一次写请求持有稳定源窗口。借用期间禁止冲突读写、扩容或冻结。用户处理器只见有界视图，不能取得指针或延长借用。成功、失败或取消后撤销用户访问，驱动的物理借用按其完成通知释放。若驱动无法固定地址，使用受预算限制的暂存块，读成功后只复制确认的前缀。连续短写只移动起点，不重复构造剩余后缀。以写 16 KiB、每次仅接收 1 字节为例，直接借用路径的后缀复制量应为 0，暂存路径的累计复制量应与输入长度成正比。
+
+- [[https://component-model.bytecodealliance.org/design/migrating-to-p3.html][WASI 0.3]] 的 =stream<T>= 是有方向的类型化通道。字节接口只接 =stream<u8>=。文件读取同时持有数据流和结果 future，不能把流结束直接翻译为成功。写入由调用方提供流，接收端消费与最终成功分别记账。保留背压，不依赖分块边界或零拷贝。
+- [[https://man7.org/linux/man-pages/man7/io_uring_cancelation.7.html][io_uring]] 的取消 CQE 与原请求 CQE 无固定次序。前者不能解除缓冲借用。多次完成请求等最终完成。阻塞文件后端用有界队列，保持 ADR-008 的同步清理边界。
+- ESP32 字节流对接 [[https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html][embedded-io-async]] 或有明确阻塞预算的驱动。=embedded-hal= 的总线事务另保留片选和事务边界。中断只上报完成，DMA 使用固定缓冲池，驱动无法确认停止时不复用。不能将阻塞驱动包装为可取消的异步操作。
+
+* 数据操作、表达方式与成本
+:PROPERTIES:
+:CUSTOM_ID: data-operations
+:END:
+
+** 数据操作按语义分组
+
+| 操作 | 设计选择 |
+|---+---|
+| =get=、=contains?=、=count= | =(get m key fallback)= 区分键缺失和已存 =nil=。固定宽度索引为常数时间，映射计入哈希与比较成本，链表索引与 UTF-8 码点计数允许线性 |
+| =put=、=set!=、=set-slot!= | 分别返回新映射、改写已有绑定、改写对象槽。固定 Buffer 写入沿用 =buffer-set!=。不为尚无合同的可变映射预设通用写入口 |
+| =map=、=reduce=、=with-buffer= | 高阶函数与作用域由库实现。游标一次返回元素或结束标记，不能用 =nil= 代替结束。回调跨过预算、安全点与异常边界仍按原顺序运行 |
+| =slice=、=view=、=copy= | List 和 Vector 的 =slice= 夹取索引并保型。=view= 共享底层字节，严格校验区间和布局。=copy= 复制这段字节，副本独立存活 |
+| =copy!=、=fill!= | 先验证源和目标的完整范围，失败不部分改写。重叠包括两个不同视图指向同一底层区域，按 =memmove= 语义。批量操作按字节计预算 |
+| =append!=、=encode!= | 前者追加原始字节，后者按格式写入一个字段。变长格式只追加，定宽字段可在已写前缀回填。文本须显式转换为字节 |
+| =decode=、=index-of=、=checksum= | 解码返回值与下一字节位置。查找返回字节偏移或 =nil=。线格式校验使用指定算法及覆盖区间，禁止持久化进程随机哈希 |
+
+例如 =(append! out (bytes [1 2]))= 追加两个字节。把同一 Buffer 作为一个集合成员时用 =conj=，不能按元素类型猜测是否展开。用户协议不能覆盖底层权限检查。
+
+*** 字节原语的参数与返回值
+:PROPERTIES:
+:CUSTOM_ID: byte-signatures
+:END:
+
+以下是供[[file:../book/01-lexical-values-collections.org::#byte-operations][第 1 章练习]]和[[file:../book/07-vm-artifacts-roadmap.org::#wire-frame][第 7 章分帧]]共同检验的提议。偏移从零开始，区间为 =[start,end)=，索引须为非负精确整数。先验证对象仍可访问，再校验范围。字节数、元素数和容量分别计算。
+
+| 调用 | 结果与拒绝条件 |
+|---+---|
+| =(size b)=、=(capacity out)= | =size= 是有界连续二进制存储中当前可访问的已初始化字节数。=capacity= 是构建区当前可容纳的总字节数。两者都不推算对象堆占用。普通集合用 =count=，字符串先显式编码才能查询字节数 |
+| =(view b :start i :end j :as :u16 :endian :little)= | 只读共享窗口。省略范围取整个可访问区间，默认元素类型为 =:u8=。范围相对输入开头，始终按字节。空窗口合法，越界或长度不能整除元素宽度时拒绝。=count= 和 =get= 按元素计。允许普通字节逐字节装配，设备不允许的非对齐访问须拒绝 |
+| =(copy b)= | 复制窗口覆盖的全部原始字节为独立可变 Buffer。源后续的合法写入对窗口可见，对副本不可见。关闭源时窗口失效，副本仍可用 |
+| =(copy! dst at src start end)=、=(fill! dst start end byte)= | 分别复制源区间到目标起点、用 0 至 255 的整数填充目标区间，返回写入字节数。越界、只读或预算不足时不写，重叠复制先保全源值 |
+| =(with-buffer [out :capacity n] ...)=、=(append! out bytes)= | 建立已写长度为零的构建区。可省略初始容量提示。=append!= 返回追加的字节数。体正常退出交付已写前缀的不可变字节值，即使末式返回的是写入量。异常或取消时丢弃未发布的结果 |
+| =(decode input format pos)= | 成功交付 =(values value next)=，失败报告字段起点与原因。嵌套解析器只接收获准区间，不得从后一帧借字节 |
+| =(encode! out format value)=、=(encode! out format value :at pos)= | 写入后返回字段末端的下一位置。追加从已写长度开始，回填不改变已写长度。超出字段值域、截断或非法格式在写前拒绝 |
+| =(index-of b needle :start i :end j)=、=(checksum b :crc32c :start i :end j)= | 在指定区间内查找字节串的首次出现，返回相对 b 的字节偏移或 nil。空串命中 i。校验返回无符号 32 位整数，空区间为零 |
+
+例如，预留 8 字节并追加 =[2 0 65 66]=，此时 =size= 为 4，=capacity= 至少为 8。=(view out :as :u16)= 读出两个元素 2 和 16961。=get= 的索引 1 指向第二个元素，=decode= 的位置 1 却从第二个字节开始。切出 =[1,4)= 后再请求 =:u16= 必须拒绝。
+
+构建区按预算增长，超限在写前拒绝。活跃物理借用期间禁止移动存储。派生视图固定创建时的范围，扩容不能偷偷扩大权限。正常交付前结束借用并撤销所有写别名与派生视图。成功、异常和非局部退出共用一次清理权。试图用旧别名再次发布或恢复已结束的构建范围时拒绝。结果可以零拷贝转移，不能与仍可写的存储共享。=with-buffer= 不要求实现 =IOStream=。
+
+格式记号直接表达位宽。无符号整数用 =:u8=、=:u16=、=:u32=、=:u64=，有符号整数用 =:i8=、=:i16=、=:i32=、=:i64=，浮点用 =:f32=、=:f64=。=decode=、=encode!= 与 =view= 的定宽字段默认小端，显式 =:endian :big= 才按大端。=view= 拒绝变长格式。=index-of= 和 =checksum= 的默认区间覆盖全部已写字节。动态格式也执行相同校验。
+
+** 标量与可信机制
+
+| 操作 | 合同 |
+|---+---|
+| =quot=、=rem=、=floor=、=ceiling=、=truncate=、=round= | 截断商余与精确除法分开。保留整数溢出、除零、有理数、复数与跨型比较规则。=round= 中点取偶 |
+| =bit-and=、=bit-or=、=bit-xor=、=bit-not=、=bit-shift-left=、=bit-shift-right= | 沿用位运算词根。区分算术右移与逻辑右移，协议字段按无符号定宽处理。无界整数的前导零必须指定宽度 |
+| =float->bits=、=bits->float= | 明确 NaN 规范化位置及负零。无符号 64 位最高位为 1 时用精确整数或保留原字节，禁止经浮点中转 |
+| =compare=、=eq?=、~=~、~==~ | 保留 ADR-003 的身份、结构与跨型数值相等。复数无默认全序。字符串与字节串不得因异构查找隐式成为同一键 |
+| =type=、=class-of=、=gensym= | 区分值的类型标记与类身份。转换用具体的 =来源->目标= 并说明失败方式。新符号要有独立身份，唯一字符串不能替代作用域标记和源位置 |
+
+例如 ~(= 1 1.0)~ 为假，~(== 1 1.0)~ 为真。映射键按结构相等与相应哈希判定。位宽由字段格式或显式参数确定，禁止依赖宿主字长。
+
+按 [[file:adrs.org::#adr-025][ADR-025]] 为以下需求给出实现归属，不能为了凑数删除能力。
+
+- VM 保留 Lisp-2 调用、多值传递、=perform=、处理器安装、恢复与丢弃、精确数值底座、持久集合构造与游标、ZOS 类身份和版本、槽访问与分派失效。=type= 不能替代类修订号查询。
+- 展开器需要带来源的 =read-syntax=、绑定身份、阶段隔离与模块导出查询。文档渲染、集合高阶算法和协议编排由 Zio 自举。弱引用只有在需要可观察的弱表语义时才进入堆合同，不能用来替代确定性关闭。
+- 一次 =decode= 的两个结果应直接落到消费者的两个槽。通用多值路径保留零值与单值 =nil= 的区别，挂起、恢复和清理保存本次交付。不得让线程本地寄存器跨纤程泄漏，也不得假定通用多值天然零分配。
+
+** 从一条记录到整块处理
+
+二进制模块用 =decode= 和 =encode!= 表达字段。固定格式由卫生宏展开为普通调用，保留动态参数与原始 span。以下为拟议接口的展开结果，现行可运行的等价读法见[[file:../book/07-vm-artifacts-roadmap.org::#wire-header][第 7 章]]。
+
+#+BEGIN_SRC text
+(multiple-value-bind (version pos) (decode input :u16 4)
+  (multiple-value-bind (kind next) (decode input :u16 pos)
+    (values version kind next)))
 #+END_SRC
 
-** 5.2 分阶段迁移路线（与 Issue #104 / PR #111 / PR #114 衔接）
+默认小端。对相邻的定宽读取，若绑定、来源、字节序和借用稳定，VM 可在一次标签判断和一次范围守卫后直接读入局部槽。组合守卫失败时按原顺序执行各字段，报告第一个失败位置。中间存在用户回调、可观察写入、动态格式或让出点时，结束当前借用并重新验证。不能把两次读取之间的写操作挪到最后。
 
-1. *阶段一（术语与契约对齐）*：将本 v1.0 终版 ADR 落盘至 =docs/design/primitive-taxonomy-and-naming.org=，与 Issue #104 口径保持一致；继续清空 =internal_primitive_handler= 剩余 13 项，将 =%try=/=%with-handlers=/=%unwind-protect= 收口至 =ADR-088= 效应内核，保持 =core_special_forms_contract.rs= 的 19 保留头绿灯。
-2. *阶段二（内核字节、视图与代际安全底座）*：在 =langs/core= 引入统一 =bytes= / 零拷贝 =slice= / 带只读位与代际令牌的 =view= / =ShmView= 与 =call-with-output=，补齐 =put!=/=append!=/=decode=/=encode!=/=hash=/=convert= 的内置固定 Tag 快路径与字面量折叠。
-3. *阶段三（Builtins 正交合并与 Root Handler 落地）*：逐模块审计 =langs/core/src/builtins/*=，按零遗留原则收敛至 38 个纯内置原语；将 I/O、并发、时钟与 ADR-020 外部边界统一接入 Layer 4 的 12 个标准效应与尾恢复快路径 Root Handler。
-4. *阶段四（ZBW2 写侧自举）*：Rust =langs/core= 保留 Stage-0 极简只读加载器（覆盖冷启动与 ESP32 Flash XIP），将 ZBW2 编码器、裁剪器与 =ZBW-Frame= 协议栈迁移至纯 Zio 自举实现，并以双向逐字节一致性测试验真。
+批量查找、复制、校验按块进入叶操作。回调式 =map= 或 =reduce= 保留调用顺序、次数、短路和多值消费规则。长循环分块计费，在安全点先归还裸借用，再检查预算和取消。部分可见的操作必须定义进度。对承诺失败不改写的定长操作，先预检全部范围与预算再写入。
 
-* 后果与权衡（Consequences）
+** 名称、宏卫生与产物身份
 
-- *收益*：终结“19 / 35 / 60 原语”口径混乱；Layer 3 与 Layer 4 命名彻底零碰撞（静态可区分纯计算与可挂起效应）；控制面走 Effect、数据面走 Builtin 既满足可测试/可裁剪沙箱隔离，又保持数据面零 Effect 派发开销；代际吊销与 One-Shot 尾恢复快路径补齐了效应系统与零拷贝 FFI 结合时的安全与性能短板。
-- *代价与缓解*：部分规范完整词（如 =bitwise-and=、=map-shared-memory=、=write-stream!=）较长，通过语法前端默认白名单（=def=/=fn=）、=with-*=/=setf= 宏以及模块级 =(import ... :as ...)= 编译期折叠别名零成本缓解；跨类型协议的分派成本通过内置固定 Tag 快路径 + 单态 IC 控制在 1–2 ns 级。
+1. 新 API 优先沿用同族词根。按 ADR-002 保留 =def=、=fn= 与 =defun=，不在 Reader 做 =def → define= 或 =fn → lambda= 文本替换。保留数学符号、=quot= 与 =rem=。=with-handler= 是普通函数，不能从 =with-= 前缀判定宏。帮助与补全以定义处的主名为准。
+2. =set!= 写可变值槽，=buffer-set!= 写 Buffer，=set-slot!= 写对象槽。访问器的赋值展开须依解析后的绑定，按顺序各求值一次。禁止改写局部同名函数或把持久集合更新变成可见写入。
+3. =(def #'short #'measure)= 在定义点取函数值，创建独立函数绑定。局部 =flet= 重绑 =measure= 后 =short= 仍调用先前函数。值槽 =short=、引用数据 ='short=、宏模板和导出名各自保真。取具名函数用 =#'=，调值槽用 =call= 或 =apply=。
+4. 导入用 =(require [app/codec :as codec])=，限定名如 =codec/decode=。=:as= 只缩短前缀，不将 =bit-and= 改成 =and=。需要局部改名时按 ADR-013 显式 =:refer= 和 =:rename=。诊断保留原始拼写、span 与展开链，并附规范目标。
+5. 仅在阶段、作用域、槽种类和提供模块均已解析，且重载、内省、导出与捕获身份均不可观察时消除别名。制品以稳定的模块及导出身份链接，装载后才解析为会话槽号。=INTERFACE_TABLE= 保留外部可见名。不能将进程内 Symbol ID 写成跨构建 ABI，也不能承诺所有别名都不占 ROM。
+
+** 尾恢复、XIP 与内存上限
+
+- 保留 ADR-007 的多次恢复。一次性约束施加于独占宿主请求与 =&once= 子句，所有 =#'resume= 别名共享同一消费权。先检查回调屏障、重入、可恢复性与关闭状态，通过后才消费。普通用户效应允许多次恢复，不能复制在途请求或清理权。
+- 先选最近处理器，保留内层 =&else=、类优先序、浅处理器和结果适配。只有已证明尾位恢复一次、续体不逃逸、同步完成且守卫有效时才省略捕获。中止走 Tier 1，挂起转 Tier 2 保存激活，允许复制的共享段走 Tier 3。异步后端必须在提交前准备好挂起状态，不能因降级重复提交。
+- 数据面先按固定标签分支。字面格式可编译成一个操作码加格式立即数，动态格式走同一套校验。只读 =EXEC_WORDS= 不可回写缓存，必要的调用点缓存置于有界 RAM 旁表。处理器安装、类变化及重载使相应缓存失效。区分无效应派发、无续体捕获和无堆分配三种指标。
+- ESP32 的 320 KB 总预算包含系统与栈、VM 堆、续体段、资源表、等待队列、DMA、缓存与构建器扩容峰值。目标端按剩余 RAM 设置累计解码预算和并发上限，先计费再分配。无 GC 配置用固定槽与显式归还，单一 VM 写者无须逐元素执行宽原子操作。容量不足时有界拒绝，不能借用桌面上限。只有预知最终大小且独占存储才能按一次缓冲估算冻结峰值。
+
+* ZBW2 写侧与只读加载器的互操作
+:PROPERTIES:
+:CUSTOM_ID: wire
+:END:
+
+[[file:binary-wire-v2.org][ADR-028 格式提议]]定义字节布局与消息形状。这里说明如何以 ADR-027 的数据操作写入、裁剪和编排 ZBW-Frame。Rust 对线格式的目标职责限于 Stage-0 只读装载和执行前可信校验。不能依赖待装载模块自身来验证它的指令、权限或内存边界。模块、Bundle、镜像和帧分别验收。
+
+以字段宽度、端序、标签和约束为同一份格式定义。独立的手工字节向量检查两端，避免读写双方共享同一错误。写侧对同一输入固定节顺序、字符串编号、无序集合编码顺序和 NaN 位形。裁剪从导出、入口、显式动态引用和反射需要的根计算闭包，无法证明不可达的目标保留。检查引用可达性与权限，不从 CRC 推导可信性。
+
+只读可执行段采用位置无关的索引或相对偏移。模块内引用按表索引，外部绑定经已验证的接口表链接。=EXEC_WORDS= 与便携字节码表达同一指令语义，版本和目标不匹配时仅允许使用另行验证的等价便携段，否则装载失败。两种表示不能让一份制品在不同平台运行不同操作，加载器须验证派生关系或使用经信任的构建产物绑定。禁止在 Flash 中修补指针。动态槽、缓存与资源身份留在会话中。
+
+** 容器与字符串池
+
+下表是小端字节偏移。容器没有总长度字段。示例取模块类型、仅启用校验、ABI 代际 1、五个目录项。校验和由最终目录、填充与节内容共同决定。
+
+| 字节区间 | 字段 | 示例字节（十六进制） |
+|---+---+---|
+| [0,4) | magic | 5a 42 57 32 |
+| [4,6) | format_version | 02 00 |
+| [6,8) | payload_kind | 01 00 |
+| [8,10) | flags | 08 00 |
+| [10,12) | reserved | 00 00 |
+| [12,16) | abi_epoch | 01 00 00 00 |
+| [16,20) | section_count | 05 00 00 00 |
+| [20,24) | payload_checksum | CRC32C 覆盖 [24, 文件末尾)，未开启时为零 |
+
+目录从字节 24 开始。每项依次为节号与标志（各 2 字节）、对齐指数（1）、保留零（3）、偏移和长度（各 4）。乘加前先验证余量与数量上限，参见[[file:../book/07-vm-artifacts-roadmap.org::#wire-header][可执行的边界示例]]。节号严格递增，未知关键节拒绝。对齐指数限 3 至 16，检查零填充、范围、不重叠与无尾随数据。=EXEC_WORDS= 先读两个 32 位字段（字数、ISA profile），再验证定长指令、引用及跳转目标。
+
+=STRING_POOL= 用 32 位计数和标志，随后是 =count + 1= 个 32 位偏移，补零至 8 字节边界，可选每项 8 字节哈希。偏移相对文本区。首项为零，末项等于文本长度，相邻项不递减，全部落在合法 UTF-8 边界。空池没有第一个字符串。整块验证一次，避免逐字符串重复扫描。
+
+** 编解码合同
+
+- 固定宽度用 =(decode buf :u32 pos :endian :little)=。例程可局部绑定格式，宏只折叠字面量，不能跳过动态参数的求值。先用 =multiple-value-bind= 取得值与下一位置，再在其作用域解码后一个字段。不要用平行绑定读取刚定义的位置。
+- 无符号用 =:leb128-unsigned=，有符号用 =:zigzag-leb128=。负一编码为 =01=，标准 SLEB128 的 =7f= 在此解作负六十四。拒绝截断、非最短 =80 00=、超过 10 字节及第十字节大于 1。变长格式禁止指定字节序和定点回填。
+- 预计算池索引与节布局，按确定顺序输出。允许 =(checksum out :crc32c :start 24 :end n)= 对已初始化区间直接计算，最后 =(encode! out :u32 crc :at 20)=。不可回退的输出先做长度与校验预遍历，或用有界暂存。按块续算应与一次性结果一致。裁剪后重建依赖、引用、目录、填充、标志和校验。
+- =ZBW-Frame= 的 16 字节头依次为载荷长（4）、种类（2）、标志（2）、请求 ID（4）、载荷 CRC32C（4）。先收满头并验证上限，再按剩余长度收取单个值。帧间 EOF 和帧内截断分开，粘包余量留给下一帧。帧校验仅覆盖载荷。头、计数和引用检查独立于校验和。
+
+* 按可观察行为和成本验收
+:PROPERTIES:
+:CUSTOM_ID: acceptance
+:END:
+
+[[file:../book/index.org::#effect-first-examples][手册用例]]给出可独立运行的源码、标准输出和拒绝条件。先比较通用路径、特化路径和守卫失效路径的结果与事件次序，再比较成本。新增 API 进入手册的可用语法表前，须让对应正反例在 CLI 上独立通过。纯文本提案、跳过的源块和性能推算均不能充当实跑证据。
+
+| 评审起点 | 后续实现至少须保留的观察结果 |
+|---+---|
+| [[file:../book/01-lexical-values-collections.org::#persistent-buffer][持久值与缓冲区]] | 旧 Map 的值与键集合保持不变，Buffer 别名观察到写入。引入视图后重复同一例并补只读写入失败 |
+| [[file:../book/02-lisp2-bindings-params.org::#function-capture][函数捕获]] | 函数值、同名值槽、局部函数与引用数据分别保真。将程序编译并重载后重复验收 |
+| [[file:../book/03-control-effects-errors.org::#handler-callback][回调与一次恢复]] | 内层处理器可替换回调结果，第二次恢复返回指定错误。异步实现另测取消与迟到完成 |
+| [[file:../book/05-zos-objects-protocols.org::#protocol-dispatch][方法组合]] | 同一调用点安装环绕方法后立即改变结果。用活跃 Layer 切换和类重定义再测缓存失效 |
+| [[file:../book/03-control-effects-errors.org::#resource-extent][资源作用域]] | 正常退出和异常展开只关闭一次。将窗口读提案的空读、短读、EOF 与越界分别转成可执行用例 |
+| [[file:../book/06-ffi-sandbox-shapes.org::#channel-capacity][同步通道]] | 同步队列空读、满写保留现行结果。异步邮箱另测 =nil= 消息、关闭、超时、取消与收割 |
+| [[file:../book/07-vm-artifacts-roadmap.org::#wire-header][定宽字段和目录边界]] | 用特化 =decode= 替换参考读取后，正常值、下一位置、截断及超限结果一致 |
+| [[file:../book/01-lexical-values-collections.org::#byte-operations][字节窗口与构建器]] | 对照重叠复制、回填、冻结、截断与非整宽拒绝。每次失败后重新读取目标，核对没有部分写入 |
+| [[file:../book/03-control-effects-errors.org::#stream-progress][写入与确认]] | 短写从已确认前缀继续。最后确认失败仍只释放一次 |
+| [[file:../book/06-ffi-sandbox-shapes.org::#foreign-session][外语调用]] | 模拟处理器命中时真实提交数为零。缺权、撤权和错误会话在进入桥前拒绝。同步回调保留接收者，过期回调被拒绝 |
+| [[file:../book/07-vm-artifacts-roadmap.org::#wire-frame][帧与会话]] | 截断与帧间 EOF 分开。会话重启、句柄复用、迟到释放、取消与设备完成交错时，新租约不受影响。核对每批跨界次数、复制字节与终态后残留句柄 |
+| [[file:../book/language-reference.org::#primitive-contracts][任务、时钟与代际]] | nil 消息与关闭可区分。可控时钟替换不触发宿主读取。旧代际不取得新对象的关闭权 |
+
+** 运行时与平台合同
+
+| 要证明的性质 | 可判定的反例或通过条件 |
+|---+---|
+| 绑定保真 | 局部遮蔽、引用数据、捕获后重定义、宏引入同名变量、导出与重载各自保持身份。比较去调试段后可消除别名的节尺寸 |
+| 控制流保真 | 内层模拟时钟必须命中。首次被屏障拒绝不消费，成功后再次恢复拒绝。区外纯切片在区内组合不夺走外链。向复制路径注入内存不足，原分支仍可退出且只清理一次 |
+| 资源安全 | 在检查和读取之间发起关闭，旧借用完成前不得回收。覆盖取消先到、完成先到、迟到打开、槽复用、嵌套只读切片及冻结后写入 |
+| 流进度 | 空请求、短读写、背压、零进度、部分写后错误、数据结束后 future 失败、半关闭、每字节拆帧和连续两帧 |
+| 自举互操作 | 同输入按规范顺序逐字节比对独立参考向量，双向交叉读取。覆盖空池、跨码点偏移、负数、最高位、坏目录、错误校验、过量分配和裁剪后执行 |
+| 无 JIT 成本 | 分端测直接访问、固定标签、同点混合标签、嵌套处理器、同步命中与实际挂起。分别报告每块派发次数、分配次数、峰值 RAM、Flash 字节和周期。硬件 CRC 与 SIMD 只作可选加速 |
+
+成本判据以无 JIT、相同输入和相同可观察结果为前提。预热后，连续定宽字段解码且结果可直接放入机器整数槽时，每字段额外堆分配与用户协议派发均为零。重复执行符合 Tier 0 条件的尾恢复，要求栈深有界、续体复制为零。每次异步请求只登记一次。禁用缓存必须保持语义。分别记录冷启动、稳态和失效重选，不能用平均耗时掩盖峰值。ESP32 验收需在目标板记录最大常驻与在途 RAM 总和、最小剩余栈和 Flash 占用，容量耗尽时拒绝本次请求并保留可清理状态。不能把多次续体静默降级为一次。
+
+** 设计参考
+
+[[https://www.microsoft.com/en-us/research/publication/generalized-evidence-passing-for-effect-handlers-or-efficient-compilation-of-effect-handlers-to-c/][Koka]] 的证据传递与 [[https://dl.acm.org/doi/10.1145/3689770][Effekt / Lexa]] 的词法处理器依赖不同绑定前提。[[https://arxiv.org/abs/2308.08347][WasmFX]] 给出定界控制机制，[[https://ocaml.org/p/eio/latest/eio/Eio/Switch/index.html][OCaml Eio Switch]] 则规定子任务与资源的生命周期。分别借鉴，不能据此断言动态 Zio VM 的固定纳秒成本。
+
+别名参考 [[https://www.scheme.com/csug8/binding.html][Chez Scheme 绑定形式]] 与 [[https://docs.racket-lang.org/reference/syntax-model.html][Racket 作用域模型]]。固定宽度读写参考 [[https://doc.rust-lang.org/std/primitive.u32.html#method.from_le_bytes][Rust 的显式小端转换]] 与 [[https://ziglang.org/documentation/0.16.0/][Zig 的定长切片和重叠复制规则]]。命名可以缩短，位宽、求值次序和所有权必须可判定。
