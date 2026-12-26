@@ -1,60 +1,64 @@
-#+TITLE: ADR：四层原语统一口径与“完整词 + 别名”正交命名规范
-#+DESCRIPTION: 统一 Zio 仓库内核心特殊形式、过渡期内部形式、内置函数原语与宿主能力的四层术语口径，并确立内核完整词单一真源与前端零开销短别名规范。
+#+TITLE: ADR：四层原语统一口径、Effect-First 边界与“完整词 + 别名”正交命名规范
+#+DESCRIPTION: 统一 Zio 仓库内核心特殊形式、过渡期内部形式、纯内置函数原语与标准效应/宿主能力的四层术语口径，对齐 ADR-088/ADR-091 Effect-First 架构，并确立内核完整词单一真源与前端零开销短别名规范。
 #+DATE: 2026-12-26
 #+STATUS: Proposed
-#+RELATED: R-EVAL-16, ADR-002, ADR-020, ADR-088, ADR-093, Issue #104, PR #111, PR #114
+#+RELATED: R-EVAL-16, ADR-002, ADR-020, ADR-088, ADR-091, ADR-093, Issue #94, Issue #104, PR #111, PR #114
 
 * 背景与问题（Context）
 
-在 =use-zio/zio= 的持续演进中，文档、Issue 与代码实现里反复出现“18 个 / 19 个 / 35 个 / 60+ 个原语”的口径混用：
+在 =use-zio/zio= 的持续演进中，文档、Issue 与代码实现里反复出现“18 个 / 19 个 / 35 个 / 60+ 个原语”的口径混用，且存在两类潜在架构摩擦：
 
 1. [[file:spec/04-evaluation.org][04-evaluation.org]]（=R-EVAL-16=）与 [[file:core-boundary.org][core-boundary.org]] 将 v1 规范化语法目标冻结为 *18 个核心特殊形式*；加上 =ADR-088 D1= 保留的内联语法头 =handle=，=langs/core/tests/core_special_forms_contract.rs= 中的 =ADOPTED_RESERVED= 锁死了 *19 个保留头*。
 2. 尽管 [[file:zio-architecture.org][zio-architecture.org]] 与 [[file:language-map.org][language-map.org]] 已注明“18 个核心特殊形式不是 VM 原语或指令条数”，但 =langs/core/src/special/mod.rs= 的 =internal_primitive_handler= 仍保留着历史 =%= 前缀内部特殊形式（Issue #104 审计为 17 项，PR #111 =a2df277= 已首批收敛至 13 项），导致“18 vs 35”的名实漂移。
-3. =langs/core/src/builtins/*= 当前已分散为 20 个 Rust 模块（=buffer.rs=、=collections.rs=、=concurrency.rs=、=numeric.rs=、=strings.rs=、=symbols.rs= 等），大量函数沿用按类型堆砌的 =type-verb= 风格与历史缩写（如 =ref=、=len=、=cmp=、=shl=、=shr=、=ffi-*=、=shm-*=），既不符合 Lisp 正交美学，也在自举 =ZBW2=（PR #114）与面向 ESP32/WASM 跨平台演进时造成维护面膨胀。
+3. =langs/core/src/builtins/*= 当前已分散为 20 个 Rust 模块，大量函数沿用按类型堆砌的 =type-verb= 风格与历史缩写（如 =ref=、=len=、=cmp=、=shl=、=shr=、=ffi-*=、=shm-*=）；若直接把异常控制、I/O、时钟或并发做成绕过效应系统的硬编码内置原语，还会与 =ADR-088=（效应内核）、=ADR-091=（Effect-First I/O）及 Issue #94（能力/效应统一守卫）产生双轨冲突。
 
-本 ADR 确立全仓统一的 *四层术语口径*、*正交内置原语体系* 与 *“完整词为主 + 零开销别名”* 命名规范，作为后续收敛 =builtins/*= 与自举 =ZBW2= 编解码器的唯一依据。
+本 ADR 确立全仓统一的 *四层术语口径*、*控制面走 Effect / 数据面走 Builtin 的黄金分界*、*正交内置原语体系* 与 *“完整词为主 + 零开销别名”* 命名规范，作为后续收敛 =builtins/*= 与自举 =ZBW2=（PR #114）的唯一依据。
 
-* 决定 1：四层统一术语口径（Four-Tier Taxonomy）
+* 决定 1：四层统一术语口径（与 Effect-First 完全自洽）
 
 全仓文档、Issue、ADR、错误信息与代码注释 *严禁再笼统使用“原语”一词*，必须严格按以下四层互不重叠的官方术语表述：
 
 | 统一中文术语 | 统一英文术语 | 仓库实现锚点 | 数量与演进目标 |
 |--------------+--------------+--------------+----------------|
-| *核心特殊形式* | Core Special Forms | =special_form_handler= / =ADOPTED_RESERVED= | 锁定 *19 个保留头*（=R-EVAL-16= 18 核心 + =handle= 内联；仅定义语法求值规则） |
-| *过渡期内部形式* | Internal Forms（=%= 前缀） | =internal_primitive_handler= | *归零目标*（历史 17 -> PR #111 后 13 -> 最终 *0*） |
-| *内置函数原语* | Core Primitives（Builtins） | =langs/core/src/builtins/*= | 正交收敛为 *38 个命名原语*（18 协议 + 20 标量与转换），另加 9 个标准数学符号与 =apply=/=values=/=call-with-values= |
-| *宿主能力* | Host Capabilities | =hostio=/=hostnet=/=hostproc=/ADR-020 | *9 个可裁剪入口*，按 Desktop / WASM / ESP32 平台独立授权与裁剪 |
+| *核心特殊形式* | Core Special Forms | =special_form_handler= / =ADOPTED_RESERVED= | 锁定 *19 个保留头*（=R-EVAL-16= 18 核心 + =handle= 内联，含效应处理器与 =Extent= 控制边界） |
+| *过渡期内部形式* | Internal Forms（=%= 前缀） | =internal_primitive_handler= | *归零目标*（历史 17 -> PR #111 后 13 -> 随效应核收口最终 *0*） |
+| *纯内置函数原语* | Core Primitives（Builtins） | =langs/core/src/builtins/*= | 正交收敛为 *38 个命名原语*（18 协议 + 20 标量与转换，另加 9 数学符号与 =apply=/=values=/=call-with-values=）；*绝不走 Effect* |
+| *标准效应与宿主能力* | Standard Effects & Root Handlers | =ADR-088= / =ADR-091= / =ADR-020= | 全部定义为 *标准效应接口*，由外层 =handle= 拦截或各平台 Root Handler（Desktop / WASM / ESP32 =embedded-hal=）按能力授权兑现 |
 
-外延层（*标准库与宏 / Stdlib & Macros*）全部以纯 Zio 编写于 =prelude= 与 =libs/std= 中（含 =with-*= 宏、集合高阶函数、ZBW2 自举编码器与零开销别名层），*不计入内核规模*。
+外延层（*标准库与宏 / Stdlib & Macros*）全部以纯 Zio 编写于 =prelude= 与 =libs/std= 中（含 =try= / =with-*= 宏、集合高阶函数、ZBW2 自举编码器与零开销别名层），*不计入内核规模*。
 
 #+BEGIN_QUOTE
-统一对外与内部标准表述：Zio 语言核锁定 19 个核心特殊形式（Core Special Forms），配以 38 个跨平台正交内置函数原语（Core Primitives）与 9 个可按平台裁剪的宿主能力（Host Capabilities），过渡期 =%= 内部形式归零；其余全部语法与库由纯 Zio 宏与标准库构建。
+统一对外与内部标准表述：Zio 语言核锁定 19 个核心特殊形式（Core Special Forms），配以 38 个无外部副作用的跨平台正交内置函数原语（Core Primitives），过渡期 =%= 内部形式归零；所有异常、调度、I/O、时钟与外部互操作控制面统一收口为标准效应接口（Standard Effects），由各平台 Root Host Handler 按能力授权兑现。
 #+END_QUOTE
 
-* 决定 2：“完整词为主 + 零开销别名”命名铁律
+* 决定 2：控制面走 Effect，数据面走 Builtin（消除双轨冲突）
 
-为兼顾长期可读性、AI/工具链无歧义解析与日常手写流畅度，确立以下六条命名与别名硬约束：
+1. *不另立独立异常/清理原语*
+   彻底移除与 =ADR-088= 冲突的独立 =call-with-handler= / =call-with-cleanup= Builtin：异常抛出（=raise=）是对条件效应的不恢复触发（=perform=），=try=/=catch= 是构建在 =handle=/=handler= 之上的标准库宏，资源清理统一由 =Extent= 作用域帧退出钩子同帧承接。
+2. *外部世界交互全部经由标准效应*
+   所有 I/O、时钟、隔离体调度以及 ADR-020 外部调用的控制面都通过标准效应触发——语言层面暴露干净的完整词函数（内部触发效应），从而保证单元测试可用 =handle= 零修改 Mock、沙箱可用统一效应守卫实施 =CapabilityDenied= 门控、ESP32 可通过替换 Root Handler 对接 =embedded-hal=。
+3. *数据面热路径绝不经过 Effect 分派*
+   本地容器、零拷贝 =slice=/=view=、内存 =call-with-output=、=decode=/=encode!=、SIMD =find=、硬件 =hash= 与无装箱位运算全属于纯内置函数原语。跨进程或共享内存场景下，=map-shared-memory= 仅在建立映射时经过一次效应授权，返回 =bytes= 句柄后的所有 =view=/=get=/=decode= 读写全速跑在纯内置原语上，*零效应开销*。
+
+* 决定 3：“完整词为主 + 零开销别名”命名铁律
 
 1. *内核单一真源（完整规范词）*
-   =special_form_handler=、=langs/core/src/builtins/*=、编译器 IR、结构化诊断以及 =ZBW2= 导出的 =INTERFACE_TABLE= 只注册、只输出完整规范词（例如 =define=、=lambda=、=get=、=length=、=compare=、=bitwise-and=、=foreign-call=、=shared-memory=、=true=/=false=）。
-2. *专有国际标准名豁免*
+   =special_form_handler=、=langs/core/src/builtins/*=、标准效应名、编译器 IR、结构化诊断以及 =ZBW2= 导出的 =INTERFACE_TABLE= 只注册、只输出完整规范词（例如 =define=、=lambda=、=get=、=length=、=compare=、=bitwise-and=、=open-foreign=、=call-foreign=、=map-shared-memory=、=true=/=false=）。
+2. *统一动词词序（=verb= 或 =verb-noun=）*
+   所有动作原语与宿主效应统一采用“动词在前”词序（=generate-symbol=、=open-foreign=、=call-foreign=、=map-shared-memory=、=open-stream=、=spawn-isolate=），杜绝 =foreign-open= 倒装或 =shared-memory= 缺动词的风格分裂；规范文档中不再使用 =hostio=/=hostnet=/=hostproc= 等内部模块缩写指代语言能力。
+3. *专有国际标准名豁免*
    仅豁免国际协议与算法专有代号（=utf8=、=crc32c=、=xxhash3=、=leb128=、=ieee-754=）；剔除一切非标准缩写与半缩写（如 =ref=、=len=、=cmp=、=buf=、=vec=、=str=、=shl=/=shr=、=varint=、=#t=/=#f=、=ms=）。
-3. *零运行时开销的两类别名*
-   - *特殊形式别名*（如 =def= -> =define=、=fn= -> =lambda=）：仅存在于语法前端/展开层，做 O(1) 头位重写，进入字节码编译器前已全部归一为完整词，VM 零感知。
-   - *内置函数别名*（如 =len= -> =length=、=cmp= -> =compare=）：通过函数槽直接共享绑定 =(define #'len #'length)=，两个符号指向同一底层函数对象，*零包装层、零调用开销*，且 =(identical? #'len #'length)= 为 =true=。
-4. *别名分级：极简默认白名单 + 模块级显式导入*
+4. *零运行时开销的两类别名*
+   - *特殊形式别名*（如 =def= -> =define=、=fn= -> =lambda=）：仅存在于语法前端/展开层，做 O(1) 头位重写，进字节码编译器前已全部归一为完整词，VM 零感知。
+   - *函数别名*（如 =len= -> =length=、=cmp= -> =compare=）：通过函数槽直接共享绑定 =(define #'len #'length)=，零包装层、零调用开销，且 =(identical? #'len #'length)= 为 =true=。
+5. *别名分级：极简默认白名单 + 模块级显式导入*
    默认 =prelude= 仅开放最高频的极少数兼容别名（例如 =def=、=fn=，平滑承接 =R-EVAL-16= 现有代码）；其余短名一律不污染全局命名空间，密集底层模块通过 =(import zio.bitwise :as bit)= 按需使用短前缀。
-5. *正交后缀与前缀约束*
-   - =*!= 标明原地变更；=*?= 标明布尔谓词；=a->b= 严格留给位模式重解释（如 =float->bits=），语义值转换统一归入 =convert=。
-   - =call-with-*= 标明作用域/资源边界原语；=with-*= 与 =define-*= 严格保留给宏；彻底禁止 =%= 前缀。
-6. *二进制格式拆离类型与字节序*
-   摒弃 =:u32-le= / =:f64-be= 笛卡尔积缩写，拆离为完整类型名（=:unsigned-16=、=:unsigned-32=、=:unsigned-64=、=:signed-32=、=:float-64=、=:leb128-unsigned=、=:leb128-signed=）与正交字节序选项（=:endian :little= / =:big=，默认小端）。
+6. *正交后缀与二进制格式解耦*
+   =*!= 标明原地变更或消耗状态（含 =write!=、=read!=、=close!=、=send!=、=receive!=）；=*?= 标明布尔谓词；=a->b= 严格留给位模式重解释（=float->bits=），语义值转换统一归入 =convert=；=call-with-*= 标明作用域边界，=with-*=/=define-*= 保留给宏；二进制格式拆离完整类型名（=:unsigned-32=、=:leb128-unsigned=）与 =:endian :little/:big=。
 
-* 决定 3：正交内置函数原语（38）与宿主能力（9）完整清单
+* 决定 4：38 个纯内置函数原语与标准效应/宿主能力清单
 
-** 3.1 正交协议内置原语（18 个）
-
-覆盖全部容器（=vector=、=map=、=set=、=bytes=、=string=、=view=、=shared-memory=）、流式输出、二进制编解码与 SIMD/硬件计算加速：
+** 4.1 正交协议内置原语（18 个，绝不走 Effect）
 
 | 分组 | 规范完整词 | 替代旧名 / 备注 | 标准调用形态 | 核心不变量 |
 |------+------------+-----------------+--------------+------------|
@@ -69,15 +73,15 @@
 | 脱离宿主 | =copy= | 替代 =clone=/=detach= | =(copy x)= | 显式深拷贝，切断短 =slice= 对大缓冲的强引用 |
 | 块拷贝 | =copy!= | 替代 =memcpy= | =(copy! target target-offset source start end)= | 原地块拷贝，强制 =memmove= 重叠安全语义 |
 | 块填充 | =fill!= | 替代 =memset= | =(fill! target value start end)= | 原地批量填充（8 字节对齐补零、缓冲清零） |
-| 流式输出 | =call-with-output= | 宏 =with-output= | =(call-with-output :bytes fn :capacity 256)= | 退出闭包自动零拷贝冻结为不可变值 |
-| 流式写入 | =write!= | 替代流场景 =put!= | =(write! output bytes-or-text)= | 向输出缓冲、文件或网络 Port 顺序写入 |
+| 内存输出 | =call-with-output= | 宏 =with-output= | =(call-with-output :bytes fn :capacity 256)= | 退出闭包自动零拷贝冻结为不可变值 |
+| 缓冲写入 | =write!= | 替代流场景 =put!= | =(write! output bytes-or-text)= | 内存缓冲走纯内置快路径；宿主流经标准效应派发 |
 | 序列追加 | =append!= | 替代集合 =put!= | =(append! vector element)= | 向可变序列尾部原地追加元素 |
 | 二进制解码 | =decode= | 替代 =bytes-read= | =(decode :leb128-unsigned bytes offset)= | 永远多值返回 =(values value next-offset)= |
 | 二进制编码 | =encode!= | 替代 =bytes-write!= | =(encode! out :unsigned-32 v :at pos)= | 支持 =:at offset= 零分配原地回填 |
 | 批量查找 | =find= | 替代 =bytes-scan= | =(find source pattern :start 0)= | 找不到返 =nil=；字节路径走 SIMD =memchr=/=memmem= |
 | 散列校验 | =hash= | 替代 =bytes-digest= | =(hash x)= / =(hash bytes :crc32c)= | 默认快速哈希；指定算法直连硬件 CRC32C / XXHash3 |
 
-** 3.2 标量、位运算、等价与转换内置原语（20 个）
+** 4.2 标量、位运算、等价与转换内置原语（20 个，绝不走 Effect）
 
 另含 9 个标准数学与比较符号（=+=、=-=、=*=、=/=、===、=<=、=<=、=>=、=>==）以及函数调用与多值原语（=apply=、=values=、=call-with-values=）：
 
@@ -104,42 +108,41 @@
 | 统一转换 | =convert= | — | =(convert :string bytes :encoding :utf8)= | 统一承载字节/字符串（含 SIMD UTF-8 校验）、符号、关键字与数值转换 |
 | 符号生成 | =generate-symbol= | — | =(generate-symbol "temporary")= | 生成唯一未驻留符号，支撑卫生宏展开 |
 
-** 3.3 可裁剪宿主能力（9 个）
+** 4.3 标准效应与宿主能力接口（全部走 Effect，由 Root Handler 兑现）
 
-按 Desktop / WASM-WASI / Mobile / ESP32 平台 feature 独立授权与裁剪：
+统一采用 =verb= / =verb-noun= 完整词，语言层经由效应触发，各平台按能力授权与裁剪：
 
-| 分组 | 规范完整词 | 上层宏 / 关联规范 | 标准调用形态 | 核心语义 |
-|------+------------+-------------------+--------------+----------|
-| 异常处理 | =call-with-handler= | 宏 =try= | =(call-with-handler handler thunk)= | 取代 =%try= / =%with-handlers= |
-| 异常抛出 | =raise= | Issue #104 | =(raise condition)= | 抛出统一 ZOS Condition 实例 |
-| 资源清理 | =call-with-cleanup= | 宏 =with-cleanup= | =(call-with-cleanup thunk cleanup)= | 取代 =%unwind-protect= |
-| 隔离体并发 | =spawn= | Issue #113 | =(spawn thunk :tier :isolate)= | 按 L0/L1/L2 多隔离体模型派生任务或隔离体 |
-| 隔离体通信 | =send!= | Issue #110 | =(send! target message)= | 发送不可变消息（跨进程走 =ZBW-Frame=） |
-| 隔离体通信 | =receive= | Issue #104 | =(receive source :timeout-milliseconds 100)= | 挂起/异步接收，拒绝 =ms= 缩写 |
-| 外部边界 | =foreign-open= | ADR-020 | =(foreign-open :component "math.wasm")= | 统一打开 =:host=/=:native=/=:component=/=:process= |
-| 外部边界 | =foreign-call= | ADR-020 | =(foreign-call module :symbol args...)= | 异步优先跨语言调用（WIT / C ABI / ZBW） |
-| 共享内存 | =shared-memory= | ADR-020 / ZBW2 | =(shared-memory handle :length n :writable false)= | 将 Arrow/DLPack 映射为默认只读 =bytes= |
+| 效应域 | 标准接口名 | 对齐规范 | 典型调用形态 | 职责与边界 |
+|--------+------------+----------+--------------+------------|
+| 条件异常 | =raise= | ADR-088 / Issue #104 | =(raise condition)= | 不恢复触发条件效应；由外层 =handle= / =try= 宏捕获 |
+| 隔离体调度 | =spawn-isolate= | Issue #113 | =(spawn-isolate thunk :tier :isolate)= | 交由调度器 Handler 派生任务或独立 VM 隔离体 |
+| 隔离体通信 | =send!= | Issue #110 | =(send! target message)= | 发送不可变消息（跨进程由 Root Handler 走 =ZBW-Frame=） |
+| 隔离体通信 | =receive!= | Issue #104 | =(receive! source :timeout-milliseconds 100)= | 挂起等待并消费通道消息，显式标明状态变更 |
+| 宿主 I/O 流 | =open-stream= | ADR-091 / Issue #94 | =(open-stream :file path :mode :read)= | 统一文件、网络、子进程流打开与能力门控 |
+| 宿主 I/O 流 | =read!= / =write!= / =close!= | ADR-091 | =(read! stream buffer)= / =(close! stream)= | 对称读写与关闭；离开 =Extent= 自动触发清理 |
+| 宿主时钟 | =current-time= | ADR-091 | =(current-time :monotonic)= / =:wall= | 只读时钟查询，测试环境可直接用 =handle= 注入虚拟时钟 |
+| 外部互操作 | =open-foreign= | ADR-020 | =(open-foreign :component "math.wasm")= | 受能力守卫打开 =:host=/=:native=/=:component=/=:process= |
+| 外部互操作 | =call-foreign= | ADR-020 | =(call-foreign module :symbol args...)= | 异步优先跨语言控制面调用（WIT / C ABI / ZBW） |
+| 共享内存 | =map-shared-memory= | ADR-020 / ZBW2 | =(map-shared-memory handle :length n :writable false)= | 经效应授权映射 Arrow/DLPack 为默认只读 =bytes=，后续读写走纯内置原语 |
 
-* 决定 4：无 JIT 全平台时空与内存安全不变量
-
-为确保桌面、WASM 与 320 KB RAM 的 ESP32 目标共用单一字节码 VM 且不发生性能退化，实现期必须强制守住以下六条不变量：
+* 决定 5：无 JIT 全平台时空与内存安全不变量
 
 1. *只读 =view= 内存安全铁律*
-   =view= 描述符携带只读标志位；由不可变 =bytes=、Flash XIP ROM 或只读 =shared-memory= 投影出的 =view= 严禁执行 =set!=，违者立即抛出结构化条件异常，保护隔离体间零拷贝消息与 ROM 安全。
+   =view= 描述符携带只读标志位；由不可变 =bytes=、Flash XIP ROM 或只读 =map-shared-memory= 投影出的 =view= 严禁执行 =set!=，违者立即抛出条件效应。
 2. *内置固定 Tag 快路径 + 可裁剪用户协议表*
-   对核心内置类型（=bytes=、=vector=、=map=、=string=、=view=），=get=/=set!=/=length=/=write!= 直接走 VM 固定标签硬编码快路径（零动态表内存开销）与调用点单态内联缓存（~1–2 ns）；仅未命中内置类型时回退用户协议表，ESP32 profile 支持编译期静态裁剪动态协议表。
+   对核心内置类型（=bytes=、=vector=、=map=、=string=、=view=），=get=/=set!=/=length=/=write!= 直接走 VM 固定标签硬编码快路径（零动态表内存）与调用点单态内联缓存（~1–2 ns）；仅未命中时回退用户协议表，ESP32 profile 支持编译期静态裁剪。
 3. *广义 =set!= 的诚实展开模型*
-   =(set! (get container key) value)= 在编译期重写为统一 setter 调用（省去语言层 =*-set!= 名称膨胀），运行期经由上述内置快路径或单态 IC 分派。
+   =(set! (get container key) value)= 在编译期重写为统一 setter 调用，运行期经由内置快路径或单态 IC 分派。
 4. *字面量关键字编译期折叠与单次回填零分配*
-   =(encode! out :unsigned-32 v :at pos)=、=(decode :leb128-unsigned buf off)=、=(hash b :crc32c)= 中的字面量关键字在字节码编译期折叠为特化操作码；单次头部回填一律使用 =encode! :at offset=，禁止为单次回填临时构造 =view= 对象。
+   =(encode! out :unsigned-32 v :at pos)=、=(decode :leb128-unsigned buf off)=、=(hash b :crc32c)= 中的字面量关键字在编译期折叠为特化操作码；单次头部回填一律使用 =encode! :at offset=，禁止为单次回填临时构造 =view=。
 5. *防大缓冲钉死（Buffer Pinning）与 1x 冻结空间*
    =call-with-output= 退出闭包时直接移交内部连续缓冲所有权，写入峰值空间贴近 1x；长期持有来自大堆缓冲的短 =slice= 时，显式调用 =copy= 脱离宿主。
 6. *UTF-8 O(1) 诚信承诺与异构零分配哈希查找*
-   =get= 对 UTF-8 =string= 严禁隐藏 O(N) 码点扫描，字符遍历统一走 =iterate=；内置 =map= 原生支持 =bytes= 切片与 =string= 的零分配异构查找，复刻 Rust =StringInterner<'a>= 零拷贝红利。
+   =get= 对 UTF-8 =string= 严禁隐藏 O(N) 码点扫描，字符遍历统一走 =iterate=；内置 =map= 原生支持 =bytes= 切片与 =string= 的零分配异构查找。
 
-* 决定 5：纯 Zio 自举 ZBW2 示例与仓库迁移路线
+* 决定 6：纯 Zio 自举 ZBW2 示例与仓库迁移路线
 
-** 5.1 自举 ZBW2 编解码示例（完整词为主 + 局部 alias）
+** 6.1 自举 ZBW2 编解码示例（Effect 控制面 + Builtin 数据面）
 
 #+BEGIN_SRC lisp
 (import zio.bitwise :as bit)
@@ -147,7 +150,7 @@
 ;; def / fn 在语法前端 O(1) 归一为 define / lambda；ZBW2 导出仍为完整词
 (def #'align-eight (fn (n) (bit/and (+ n 7) -8)))
 
-;; 流式构建 ZBW2 头：零临时 view 分配、退出自动零拷贝冻结
+;; 数据面全程走纯内置原语（不触发 Effect），零临时 view 分配、退出自动零拷贝冻结
 (with-output (output :bytes :capacity 256)
   (write! output #bytes"ZBW2")
   (encode! output :unsigned-16 2)
@@ -157,8 +160,8 @@
     (emit-sections! output sections)
     (encode! output :unsigned-32 (length output) :at length-offset)))
 
-;; 只读零拷贝解码 + SIMD UTF-8 校验与符号还原
-(let ((payload (shared-memory foreign-buffer :length byte-count :writable false)))
+;; 仅 map-shared-memory 经由效应授权；拿到只读 bytes 后解码全程走纯内置原语
+(let ((payload (map-shared-memory foreign-buffer :length byte-count :writable false)))
   (let-values (((version position) (decode :unsigned-16 payload 4))
                ((count   next)     (decode :leb128-unsigned payload position)))
     (let* ((offsets (view (slice payload next (+ next (* count 4))) :unsigned-32))
@@ -167,14 +170,14 @@
       (convert :symbol text))))
 #+END_SRC
 
-** 5.2 分阶段迁移路线（与 Issue #104 / PR #111 / PR #114 衔接）
+** 6.2 分阶段迁移路线（与 Issue #104 / PR #111 / PR #114 衔接）
 
-1. *阶段一（术语与契约对齐）*：在 =docs/design/= 落盘本 ADR，同步更新 Issue #104 与 =docs/plan/current.md= 的四层口径表述；继续清空 =internal_primitive_handler= 剩余 13 项，保持 =core_special_forms_contract.rs= 的 19 保留头绿灯。
+1. *阶段一（术语与契约对齐）*：在 =docs/design/= 落盘本 ADR，同步更新 Issue #104 与 =docs/plan/current.md=；继续清空 =internal_primitive_handler= 剩余 13 项（将控制流真收敛到 =ADR-088= 效应核），保持 =core_special_forms_contract.rs= 19 保留头绿灯。
 2. *阶段二（内核字节与视图底座）*：在 =langs/core= 引入统一 =bytes= / 零拷贝 =slice= / 只读-可写 =view= 描述符与 =call-with-output=，并补齐 =decode=/=encode!=/=hash=/=convert= 的内置快路径与字面量折叠。
-3. *阶段三（Builtins 正交合并）*：逐模块审计 =langs/core/src/builtins/{buffer,collections,strings,symbols,numeric}.rs=，按零遗留原则将分散的 =type-verb= 归并到 38 个正交内置原语，在 =prelude= 建立极简默认别名与 =zio.bitwise= 等可选短名模块。
+3. *阶段三（Builtins 正交合并与效应边界对齐）*：逐模块审计 =langs/core/src/builtins/*=，归并分散的 =type-verb= 到 38 个纯内置原语，宿主 I/O、时钟、并发与 ADR-020 控制面统一按 =ADR-091= 接入标准效应，在 =prelude= 建立极简默认别名与可选短名模块。
 4. *阶段四（ZBW2 写侧自举）*：Rust =langs/core= 保留 Stage-0 极简只读加载器（覆盖冷启动与 ESP32 Flash XIP），将 ZBW2 编码器、裁剪器与 =ZBW-Frame= 协议栈迁移至纯 Zio 自举实现，并以双向逐字节一致性测试验真。
 
 * 后果与权衡（Consequences）
 
-- *收益*：终结“19 / 35 / 60 原语”口径混乱；内核内置函数与宿主能力较传统平铺规模缩减约 49%（92 -> 47）；零缩写完整词让文档、错误诊断、ZBW2 接口表与 AI 代理代码生成长期清晰稳定；=view= 与 =shared-memory= 一次性打通 ZBW2、ESP32 XIP 与 Arrow/DLPack。
-- *代价与缓解*：部分完整词（如 =bitwise-and=、=call-with-cleanup=）较长，通过语法前端默认白名单（=def=/=fn=）、=with-*= 宏以及模块级 =(import ... :as ...)= 别名零成本缓解；跨类型协议的动态分派成本通过内置固定 Tag 快路径 + 单态 IC 控制在 1–2 ns 级。
+- *收益*：终结“19 / 35 / 60 原语”口径混乱；与 =ADR-088= / =ADR-091= / Issue #94 彻底零冲突；内核纯内置原语稳定在 38 个；统一 =verb-noun= 完整词让文档、诊断、ZBW2 接口表与 AI 代理代码生成清晰无歧义；控制面走 Effect、数据面走 Builtin 同时保住可测试性与零拷贝性能。
+- *代价与缓解*：部分完整词（如 =bitwise-and=、=map-shared-memory=）较长，通过语法前端默认白名单（=def=/=fn=）、=with-*= 宏以及模块级 =(import ... :as ...)= 别名零成本缓解；跨类型协议动态分派通过内置固定 Tag 快路径 + 单态 IC 控制在 1–2 ns 级。
