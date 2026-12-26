@@ -621,12 +621,33 @@ fn symbol_datum_names(list: &Sexp) -> Option<Vec<String>> {
 /// directly from zero-copy `ZBW1` bytes. Otherwise falls back transparently to
 /// [`bootstrap_compiler_stage0`] (AST-interpreting the compiler source parts).
 pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
-    #[cfg(has_compiler_zbw1)]
+    #[cfg(has_compiler_zbw2)]
+    {
+        static COMPILER_ARTIFACT: std::sync::OnceLock<Result<ModuleArtifact, String>> =
+            std::sync::OnceLock::new();
+        let artifact = COMPILER_ARTIFACT
+            .get_or_init(|| {
+                ModuleArtifact::from_wire_zbw2_with_options(
+                    crate::compiler_artifact_zbw2(),
+                    zio_zbw::DecodeOptions {
+                        load_spans: false,
+                        load_docs: false,
+                        ..zio_zbw::DecodeOptions::default()
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|msg| EvalError::custom(msg.clone()))?
+            .clone();
+        return super::frontend::install_compiled_compiler_artifact(ctx, artifact);
+    }
+    #[cfg(all(not(has_compiler_zbw2), has_compiler_zbw1))]
     {
         let artifact = ModuleArtifact::from_wire_bin(crate::compiler_artifact_zbw1())?;
         return super::frontend::install_compiled_compiler_artifact(ctx, artifact);
     }
-    #[cfg(not(has_compiler_zbw1))]
+    #[cfg(all(not(has_compiler_zbw2), not(has_compiler_zbw1)))]
     {
         bootstrap_compiler_stage0(ctx)
     }
@@ -635,6 +656,163 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
 /// Pre-expand stdlib control macros (`let*`, `cond`, `and`, `or`) once at
 /// Stage-0 bootstrap time so the AST-interpreted compiler bundle does not
 /// re-invoke the VM macro expander on every token and AST node it compiles.
+
+fn stage0_gensym(span: Option<crate::span::Span>) -> Sexp {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Sexp::Symbol(format!("__s0_g{id}"), span)
+}
+
+fn sexp_list(elems: impl IntoIterator<Item = Sexp>, span: Option<crate::span::Span>) -> Sexp {
+    let mut out = im::Vector::new();
+    for e in elems {
+        out.push_back(e);
+    }
+    Sexp::List(out, span)
+}
+
+/// Direct Rust syntactic expansion for the 4 core control macros (`and`, `or`,
+/// `cond`, `let*`) during Stage-0 compiler bootstrap, semantically identical to
+/// `assets/std/core.zio` without invoking the VM macro expander + Sexp/Value
+/// marshaling thousands of times on every cold process launch.
+fn fast_expand_stage0_control_macro(
+    head: &str,
+    items: &im::Vector<Sexp>,
+    span: Option<crate::span::Span>,
+) -> Option<Sexp> {
+    let argc = items.len().saturating_sub(1);
+    match head {
+        "and" => match argc {
+            0 => Some(Sexp::Boolean(true)),
+            1 => Some(items[1].clone()),
+            _ => {
+                let mut acc = items[items.len() - 1].clone();
+                for i in (1..items.len() - 1).rev() {
+                    let g = stage0_gensym(span);
+                    let binding = sexp_list([sexp_list([g.clone(), items[i].clone()], span)], span);
+                    let branch =
+                        sexp_list([Sexp::Symbol("if".into(), span), g.clone(), acc, g], span);
+                    acc = sexp_list([Sexp::Symbol("let".into(), span), binding, branch], span);
+                }
+                Some(acc)
+            }
+        },
+        "or" => match argc {
+            0 => Some(Sexp::Nil),
+            1 => Some(items[1].clone()),
+            _ => {
+                let mut acc = items[items.len() - 1].clone();
+                for i in (1..items.len() - 1).rev() {
+                    let g = stage0_gensym(span);
+                    let binding = sexp_list([sexp_list([g.clone(), items[i].clone()], span)], span);
+                    let branch =
+                        sexp_list([Sexp::Symbol("if".into(), span), g.clone(), g, acc], span);
+                    acc = sexp_list([Sexp::Symbol("let".into(), span), binding, branch], span);
+                }
+                Some(acc)
+            }
+        },
+        "cond" => {
+            let mut acc = Sexp::Nil;
+            for i in (1..items.len()).rev() {
+                let Sexp::List(clause, cspan) = &items[i] else {
+                    return None;
+                };
+                if clause.is_empty() {
+                    return None;
+                }
+                let test = &clause[0];
+                let is_else = matches!(test, Sexp::Symbol(s, _) if s == "else");
+                if is_else {
+                    acc = match clause.len() {
+                        1 => Sexp::Nil,
+                        2 => clause[1].clone(),
+                        _ => {
+                            let mut body = im::Vector::new();
+                            body.push_back(Sexp::Symbol("do".into(), *cspan));
+                            for expr in clause.iter().skip(1) {
+                                body.push_back(expr.clone());
+                            }
+                            Sexp::List(body, *cspan)
+                        }
+                    };
+                } else if clause.len() == 1 {
+                    let g = stage0_gensym(*cspan);
+                    let binding = sexp_list([sexp_list([g.clone(), test.clone()], *cspan)], *cspan);
+                    let branch = sexp_list(
+                        [Sexp::Symbol("if".into(), *cspan), g.clone(), g, acc],
+                        *cspan,
+                    );
+                    acc = sexp_list(
+                        [Sexp::Symbol("let".into(), *cspan), binding, branch],
+                        *cspan,
+                    );
+                } else {
+                    let then_expr = if clause.len() == 2 {
+                        clause[1].clone()
+                    } else {
+                        let mut body = im::Vector::new();
+                        body.push_back(Sexp::Symbol("do".into(), *cspan));
+                        for expr in clause.iter().skip(1) {
+                            body.push_back(expr.clone());
+                        }
+                        Sexp::List(body, *cspan)
+                    };
+                    acc = sexp_list(
+                        [
+                            Sexp::Symbol("if".into(), *cspan),
+                            test.clone(),
+                            then_expr,
+                            acc,
+                        ],
+                        *cspan,
+                    );
+                }
+            }
+            Some(acc)
+        }
+        "let*" => {
+            if items.len() < 3 {
+                return None;
+            }
+            let pairs: Vec<Sexp> = match &items[1] {
+                Sexp::Nil => Vec::new(),
+                Sexp::List(ps, _) => ps.iter().cloned().collect(),
+                _ => return None,
+            };
+            let mut body_tail = im::Vector::new();
+            for expr in items.iter().skip(2) {
+                body_tail.push_back(expr.clone());
+            }
+            if pairs.is_empty() {
+                let mut let_form = im::Vector::new();
+                let_form.push_back(Sexp::Symbol("let".into(), span));
+                let_form.push_back(Sexp::List(im::Vector::new(), span));
+                let_form.append(body_tail);
+                return Some(Sexp::List(let_form, span));
+            }
+            let last_pair = pairs.last().unwrap().clone();
+            let mut acc_form = im::Vector::new();
+            acc_form.push_back(Sexp::Symbol("let".into(), span));
+            acc_form.push_back(sexp_list([last_pair], span));
+            acc_form.append(body_tail);
+            let mut acc = Sexp::List(acc_form, span);
+            for pair in pairs[..pairs.len() - 1].iter().rev() {
+                acc = sexp_list(
+                    [
+                        Sexp::Symbol("let".into(), span),
+                        sexp_list([pair.clone()], span),
+                        acc,
+                    ],
+                    span,
+                );
+            }
+            Some(acc)
+        }
+        _ => None,
+    }
+}
+
 fn pre_expand_stage0_sexp(
     sexp: Sexp,
     env: &Gc<crate::env::Env>,
@@ -646,6 +824,11 @@ fn pre_expand_stage0_sexp(
                 match head.as_str() {
                     "quote" | "quasiquote" => return Ok(Sexp::List(items, span)),
                     "let*" | "cond" | "and" | "or" => {
+                        if let Some(expanded) =
+                            fast_expand_stage0_control_macro(head.as_str(), &items, span)
+                        {
+                            return pre_expand_stage0_sexp(expanded, env, engine);
+                        }
                         let args: Vec<Sexp> = items.iter().skip(1).cloned().collect();
                         if let Some(expanded) =
                             crate::macros::try_expand_by_name(head, &args, env, engine)?
@@ -1388,9 +1571,18 @@ pub fn serialize_module_bin(module: &Value) -> Result<Vec<u8>, EvalError> {
     artifact.to_wire_bin()
 }
 
-/// Validate a wire payload (auto-detecting `ZBW1` binary vs. legacy JSON)
+/// Serialize a module value directly into deterministic `ZBW2` binary bytes.
+pub fn serialize_module_zbw2(module: &Value) -> Result<Vec<u8>, EvalError> {
+    let artifact = value_to_artifact(module)?;
+    artifact.to_wire_zbw2()
+}
+
+/// Validate a wire payload (auto-detecting `ZBW2` / `ZBW1` binary vs. legacy JSON)
 /// without materializing a language-level value.
 pub fn deserialize_artifact_bytes(bytes: &[u8]) -> Result<ModuleArtifact, EvalError> {
+    if wire_zbw2::is_zbw2(bytes) {
+        return ModuleArtifact::from_wire_zbw2(bytes);
+    }
     if wire_bin::is_zbw1(bytes) {
         return ModuleArtifact::from_wire_bin(bytes);
     }
@@ -1413,9 +1605,12 @@ pub fn deserialize_module_bytes(bytes: &[u8]) -> Result<Value, EvalError> {
     Ok(artifact_to_value(&deserialize_artifact_bytes(bytes)?))
 }
 
-/// Strip documentation from wire bytes: O(1) section drop on `ZBW1`,
+/// Strip documentation from wire bytes: O(1) section drop on `ZBW2` / `ZBW1`,
 /// falling back to JSON stripping on legacy text wire artifacts.
 pub fn strip_wire_bytes_docs(bytes: &[u8]) -> Result<Vec<u8>, EvalError> {
+    if wire_zbw2::is_zbw2(bytes) {
+        return wire_zbw2::strip_zbw2_docs(bytes);
+    }
     if wire_bin::is_zbw1(bytes) {
         return wire_bin::strip_zbw1_docs(bytes);
     }

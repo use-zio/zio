@@ -9,6 +9,7 @@ pub mod restore;
 pub mod runtime_zioge;
 pub mod save;
 pub mod wire;
+pub mod zbw2;
 
 use std::collections::HashMap;
 use std::sync::Arc;

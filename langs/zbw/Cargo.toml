@@ -1,0 +1,21 @@
+[package]
+name = "zio-zbw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-dependency no_std + alloc ZBW2 binary wire container, value bus, and streaming RPC frame codec for Zio"
+keywords = ["zio", "binary", "wire", "no_std", "bytecode"]
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Enables runtime CPU feature detection for hardware CRC32C (x86_64 SSE4.2 / aarch64 CRC).
+# Pure no_std targets still get compile-time hardware CRC32C when built with matching target-feature,
+# and fall back to zero-unsafe slicing-by-8 otherwise.
+std = []
+
+[dependencies]

@@ -301,8 +301,11 @@ impl Bundle {
         })
     }
 
-    /// Auto-detect and decode either a `ZB1B` binary bundle or a legacy UTF-8 JSON bundle.
+    /// Auto-detect and decode a `ZBW2` container, `ZB1B` binary bundle, or legacy UTF-8 JSON bundle.
     pub fn decode_bytes(bytes: &[u8]) -> Result<Self, EvalError> {
+        if crate::bundle_zbw2::is_zbw2_bundle(bytes) {
+            return Self::decode_zbw2(bytes);
+        }
         if bytes.starts_with(BUNDLE_BIN_MAGIC) {
             Self::decode_bin(bytes)
         } else {

@@ -47,7 +47,7 @@ ordinal: 215
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 输出 `docs/plan/vm-engine-split-and-perf.md` 拆分与性能优化蓝图
-- [ ] #2 `vm/engine.rs` 拆分为职责清晰的子模块（单文件 ≤ 2,000 行），11 个常规合同测试并入 `contracts` 单二进制
+- [x] #2 `vm/engine.rs` 拆分为职责清晰的子模块（9 个文件，单文件 ≤ 1,588 行），常规合同测试已并入 `contracts` 单二进制
 - [ ] #3 `interpreter.rs` / `eval.rs` 经 `stage0-ref` 隔离出默认 release 构建，ZOS 补齐修订反射原语
 - [ ] #4 Batch 1 完成：`zio-core` 移除 `zip`/`tar`/`flate2` 强依赖；`zioge` 编排与校验上移 Zio 并关闭 #74
 - [ ] #5 Batch 2/3 完成：`fmt`、`query`、`json`、高阶集合及 `bundle`/`experiment`/`harness` 迁出 `zio-core`，`just verify` 全绿
