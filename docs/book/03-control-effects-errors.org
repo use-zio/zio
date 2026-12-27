@@ -883,7 +883,7 @@ true
 
 [[file:../design/primitive-taxonomy-and-naming.org::#ownership][ADR-027]] 提议让调用者提供读入窗口。下面用相同的内存流讨论边界。输入只有两个字节，先做一次空读，再请求三个字节，最后确认流已结束。窗口两侧和末尾未写入的字节都应保持 9。=read-into!= 尚属提议。
 
-#+ZIO_TEST: skip planned ADR-027 的 read-into! 与有界窗口事件尚未定案
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require [std/io :refer [MemoryStream with-open write-all read-into!]])
 (let ((dst (bytes [9 9 9 9 9])))
@@ -894,6 +894,13 @@ true
     (println (multiple-value-list (read-into! s dst 1 4)))
     (println (map (fn (i) (buffer-get dst i)) [0 1 2 3 4]))))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+(0 :ok)
+(2 :ok)
+(0 :eof)
+[9 1 2 9 9]
+#+END_EXAMPLE
 
 验收时依次应得到 =(0 :ok)=、=(2 :ok)=、=(0 :eof)= 和 =[9 1 2 9 9]=。空读不消耗输入，短读只写已确认的前缀。越界窗口必须在访问流之前失败。接口落地后用 =stdout libs= 和独立的越界负例验收。
 
@@ -906,7 +913,7 @@ true
 
 下面先做空写，再从偏移 1 开始，每次只跳过已确认写入的字节。写端应依次收到 1、2、3，程序应依次打印 =0=、=3= 和 =true=。
 
-#+ZIO_TEST: skip planned ADR-027 有界写与流终态
+#+ZIO_TEST: stdout libs
 #+BEGIN_SRC zio
 (require [std/io :refer [MemoryStream with-open write-chunk finish close]])
 (let ((s (make-instance MemoryStream)) (src (bytes [9 1 2 3 9])))
@@ -920,6 +927,12 @@ true
     (close stream))
   (println (slot-value s :closed)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+0
+3
+true
+#+END_EXAMPLE
 
 换用每次最多接收两个字节的写端，两次非空请求的范围应依次为 =[1, 4)=、=[3, 4)=，返回值分别为 2、1。非空写遇阻必须挂起或失败，不能返回 0 让循环空转。另用 =(write-all s (bytes [1 2 3]))= 练习失败路径。若写端接收两个字节后拒绝余下的字节，错误应报告已写 2 字节和原因。取消后进度未知时不能自动重发。
 

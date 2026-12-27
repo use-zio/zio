@@ -594,13 +594,19 @@ cleanup
 
 按 [[file:../design/primitive-taxonomy-and-naming.org::#byte-signatures][ADR-027 字节操作]]，字节索引从零开始，结束位置不包含在区间内。=index-of= 返回相对整段输入的位置，=checksum= 只校验中间九个 ASCII 数字。包含任一侧的 =_= 都会改变结果。不要把集合的结构哈希写入协议校验字段。
 
-#+ZIO_TEST: skip planned ADR-027 字节查找和显式 CRC32C 算法
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (let ((b (bytes "_123456789_")))
   (println (index-of b (bytes "34") :start 1 :end 10))
   (println (index-of b (bytes "9_") :start 1 :end 10))
   (println (checksum b :crc32c :start 1 :end 10)))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+3
+nil
+3808858755
+#+END_EXAMPLE
 
 预期依次为 =3=、=nil=、=3808858755=。另见[[file:07-vm-artifacts-roadmap.org::#wire-frame][带载荷的帧]]，帧头本身不计入 CRC32C。
 

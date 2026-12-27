@@ -1,0 +1,249 @@
+;; ── std/tasks — 结构化任务作用域、隔离检查、单次终态取消与邮箱（ADR-027 / TASK-31 AC #5）──
+
+(module std/tasks
+  (require [std/io :refer [IOStream]])
+  (export [Mailbox make-mailbox send receive close-mailbox
+           TaskScope TaskHandle
+           with-tasks spawn await cancel complete-task!
+           task-status scope-closed? tasks--open-scope tasks--close-scope!]))
+
+;; ── 异步语义邮箱（区分 nil 消息与关闭）──────────────────────────────
+
+(defclass Mailbox nil
+  ((items :arg nil :init [])
+   (head :arg nil :init 0)
+   (closed :arg nil :init false)
+   (capacity :init nil)))
+
+(defun make-mailbox (&optional capacity)
+  "创建区分 `nil` 消息与 `:closed` 终态的邮箱。"
+  (if (and (not (nil? capacity))
+           (or (not (= (type capacity) :integer)) (< capacity 0)))
+    (error 'TaskArgument "mailbox capacity must be nil or a non-negative integer")
+    (make-instance Mailbox :capacity capacity)))
+
+(defun send (mailbox msg)
+  "向邮箱投递任意消息（包括 `nil`）；已关闭或满载时拒绝。"
+  (cond
+    ((not (is-a mailbox Mailbox))
+     (error 'TaskArgument "send requires a Mailbox"))
+    ((slot-value mailbox :closed)
+     (error 'MailboxClosed "send: mailbox is closed"))
+    (true
+     (let* ((items (slot-value mailbox :items))
+            (head (slot-value mailbox :head))
+            (len (- (count items) head))
+            (cap (slot-value mailbox :capacity)))
+       (if (and (not (nil? cap)) (>= len cap))
+         (error 'MailboxFull (str "send: mailbox capacity " cap " reached"))
+         (do (set-slot! mailbox :items (conj items msg))
+             :ok))))))
+
+(defun receive (mailbox)
+  "从邮箱接收一条消息，返回多值 `(values msg status)`：`status` 为 `:ok`、`:closed` 或 `:empty`。"
+  (if (not (is-a mailbox Mailbox))
+    (error 'TaskArgument "receive requires a Mailbox")
+    (let* ((items (slot-value mailbox :items))
+           (head (slot-value mailbox :head))
+           (avail (- (count items) head)))
+      (if (> avail 0)
+        (let ((msg (nth items head)))
+          (set-slot! mailbox :head (+ head 1))
+          (values msg :ok))
+        (if (slot-value mailbox :closed)
+          (values nil :closed)
+          (values nil :empty))))))
+
+(defun close-mailbox (mailbox)
+  "幂等关闭邮箱；已排空后再 `receive` 返回 `(values nil :closed)`。"
+  (if (not (is-a mailbox Mailbox))
+    (error 'TaskArgument "close-mailbox requires a Mailbox")
+    (do (set-slot! mailbox :closed true)
+        nil)))
+
+;; ── 结构化任务作用域与隔离边界 ───────────────────────────────────────
+
+(defclass TaskScope nil
+  ((isolation :init :same-vm)
+   (tasks :arg nil :init [])
+   (closed :arg nil :init false)))
+
+(defclass TaskHandle nil
+  ((scope :required true)
+   (isolation :required true)
+   (state :arg nil :init :pending)
+   (result :arg nil :init nil)
+   (err :arg nil :init nil)
+   (cleanup :init nil)
+   (cleanup-ran :arg nil :init false)
+   (deliveries :arg nil :init 0)))
+
+(defun task-status (task)
+  (if (not (is-a task TaskHandle))
+    (error 'TaskArgument "task-status requires a TaskHandle")
+    (slot-value task :state)))
+
+(defun scope-closed? (scope)
+  (if (not (is-a scope TaskScope))
+    (error 'TaskArgument "scope-closed? requires a TaskScope")
+    (slot-value scope :closed)))
+
+;; 隔离模式（:isolation :vm）启动前递归校验：拒绝父闭包与活动句柄/借用视图
+(defun tasks--validate-isolated-value (v depth)
+  (if (> depth 32)
+    (error 'IsolationViolation "isolated task payload exceeds nesting limit")
+    (let ((t (type v)))
+      (cond
+        ((or (= t :function) (= t :native-function) (= t :closure) (fn? v))
+         (error 'IsolationViolation "isolated task rejects parent closure or function value"))
+        ((or (= t :byte-view) (= t :byte-builder))
+         (error 'IsolationViolation (str "isolated task rejects active borrow/builder: " t)))
+        ((is-a v IOStream)
+         (error 'IsolationViolation "isolated task rejects active IOStream handle"))
+        ((is-a v Mailbox)
+         (error 'IsolationViolation "isolated task rejects parent-heap Mailbox directly"))
+        ((or (= t :vector) (= t :list))
+         (let ((n (count v)))
+           (loop ((i 0))
+             (if (>= i n)
+               true
+               (let ((_ (tasks--validate-isolated-value (nth v i) (+ depth 1))))
+                 (recur (+ i 1)))))))
+        ((= t :map)
+         (let ((zt (get v :zbw/type nil)))
+           (if (or (= zt :foreign-handle) (= zt :shm-view))
+             (error 'IsolationViolation (str "isolated task rejects active foreign resource: " zt))
+             (let* ((ks (keys v))
+                    (n (count ks)))
+               (loop ((i 0))
+                 (if (>= i n)
+                   true
+                   (let* ((k (nth ks i))
+                          (_ (tasks--validate-isolated-value k (+ depth 1)))
+                          (_ (tasks--validate-isolated-value (get v k) (+ depth 1))))
+                     (recur (+ i 1)))))))))
+        (true true)))))
+
+(defun tasks--run-cleanup-once! (task)
+  (if (slot-value task :cleanup-ran)
+    nil
+    (do (set-slot! task :cleanup-ran true)
+        (let ((c (slot-value task :cleanup)))
+          (if (not (nil? c))
+            (call c)
+            nil)))))
+
+;; 单次终态提交：只允许从 :pending 转换一次
+(defun complete-task! (task value)
+  "尝试将 `:pending` 任务标记为 `:completed`；若已终态（含已取消），忽略迟到交付并返回 `false`。"
+  (if (not (is-a task TaskHandle))
+    (error 'TaskArgument "complete-task! requires a TaskHandle")
+    (if (= (slot-value task :state) :pending)
+      (do (set-slot! task :state :completed)
+          (set-slot! task :result value)
+          (set-slot! task :deliveries (+ (slot-value task :deliveries) 1))
+          true)
+      false)))
+
+(defun cancel (task)
+  "请求取消任务：若仍为 `:pending` 则执行清理并单次交付 `:cancelled`；若已完成则保留先到结果。"
+  (if (not (is-a task TaskHandle))
+    (error 'TaskArgument "cancel requires a TaskHandle")
+    (if (= (slot-value task :state) :pending)
+      (do (tasks--run-cleanup-once! task)
+          (set-slot! task :state :cancelled)
+          (set-slot! task :deliveries (+ (slot-value task :deliveries) 1))
+          :cancelled)
+      (slot-value task :state))))
+
+(defun tasks--exec-isolated-spec (spec)
+  ;; 纯数据任务描述：支持 {:op :add :args [a b]} / {:op :echo :value v} / {:op :wait}
+  (let ((op (get spec :op :wait)))
+    (cond
+      ((= op :add)
+       (let ((args (get spec :args [])))
+         (+ (nth args 0) (nth args 1))))
+      ((= op :echo)
+       (get spec :value nil))
+      ((= op :wait)
+       :pending-wait)
+      (true
+       (error 'TaskArgument (str "unknown isolated task op: " op))))))
+
+(defun spawn (scope worker-or-spec &optional opts)
+  "在 `scope` 内派生任务。`:same-vm` 接受零参闭包；`:vm` 隔离模式启动前拒绝父闭包与活动句柄。"
+  (cond
+    ((not (is-a scope TaskScope))
+     (error 'TaskArgument "spawn requires a TaskScope"))
+    ((slot-value scope :closed)
+     (error 'TaskScopeClosed "spawn: task scope is already closed"))
+    (true
+     (let* ((iso (slot-value scope :isolation))
+            (cleanup (if (map? opts) (get opts :cleanup nil) nil))
+            (deferred (if (map? opts) (get opts :deferred false) false)))
+       (if (= iso :vm)
+         (do (tasks--validate-isolated-value worker-or-spec 0)
+             (if (not (map? worker-or-spec))
+               (error 'IsolationViolation "isolated :vm spawn requires a transferable task spec map")
+               (let ((task (make-instance TaskHandle
+                             :scope scope
+                             :isolation :vm
+                             :cleanup cleanup)))
+                 (set-slot! scope :tasks (conj (slot-value scope :tasks) task))
+                 (if (or deferred (= (get worker-or-spec :op :wait) :wait))
+                   task
+                   (do (complete-task! task (tasks--exec-isolated-spec worker-or-spec))
+                       task)))))
+         ;; :same-vm
+         (if (not (fn? worker-or-spec))
+           (error 'TaskArgument "same-vm spawn requires a zero-argument function")
+           (let ((task (make-instance TaskHandle
+                         :scope scope
+                         :isolation :same-vm
+                         :cleanup cleanup)))
+             (set-slot! scope :tasks (conj (slot-value scope :tasks) task))
+             (if deferred
+               task
+               (do (complete-task! task (call worker-or-spec))
+                   task)))))))))
+
+(defun await (task)
+  "等待并取回任务结果；若任务已取消则返回 `:cancelled`。"
+  (if (not (is-a task TaskHandle))
+    (error 'TaskArgument "await requires a TaskHandle")
+    (let ((st (slot-value task :state)))
+      (cond
+        ((= st :completed) (slot-value task :result))
+        ((= st :cancelled) :cancelled)
+        (true (error 'TaskPending "await: task is still pending"))))))
+
+(defun tasks--open-scope (isolation)
+  (cond
+    ((or (= isolation :same-vm) (= isolation :vm))
+     (make-instance TaskScope :isolation isolation))
+    (true
+     (error 'TaskArgument (str "unsupported isolation mode: " isolation)))))
+
+(defun tasks--close-scope! (scope)
+  (if (slot-value scope :closed)
+    nil
+    (do (set-slot! scope :closed true)
+        (let* ((ts (slot-value scope :tasks))
+               (n (count ts)))
+          (loop ((i 0))
+            (if (>= i n)
+              nil
+              (let ((_ (cancel (nth ts i))))
+                (recur (+ i 1)))))))))
+
+(defmacro with-tasks (binding &rest body)
+  (let* ((bvec (into [] binding))
+         (scope-sym (nth bvec 0))
+         (iso (if (and (>= (count bvec) 3) (= (nth bvec 1) :isolation))
+                (nth bvec 2)
+                :same-vm)))
+    `(let ((,scope-sym (std/tasks/tasks--open-scope ,iso)))
+       (%with-extent {:cleanup :once
+                      :reentry :deny
+                      :after (fn () (std/tasks/tasks--close-scope! ,scope-sym))}
+         (do ,@body)))))

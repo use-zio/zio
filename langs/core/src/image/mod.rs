@@ -86,7 +86,11 @@ pub fn savability(value: &Value) -> Savability {
         // ADR-069: a set is pure data — its members are values, so it
         // encodes and restores like a vector.
         | Value::Set(_) => Savability::Pure,
-        Value::Function(_) | Value::Macro(_) | Value::Buffer(_) | Value::Object(_) => {
+        Value::Function(_)
+        | Value::Macro(_)
+        | Value::Buffer(_)
+        | Value::Bytes(_)
+        | Value::Object(_) => {
             Savability::Identity
         }
         // A package is an identity carrier: intern/export/use sets ride
@@ -98,7 +102,12 @@ pub fn savability(value: &Value) -> Savability {
         Value::Condition(_) => Savability::Refused,
         // ADR-082 decision 4: an opaque C handle is an active external
         // resource (ADR-032); it never enters an image.
-        Value::Future(_) | Value::Channel(_) | Value::Continuation(_) | Value::OpaqueHandle(_) => {
+        Value::Future(_)
+        | Value::Channel(_)
+        | Value::Continuation(_)
+        | Value::OpaqueHandle(_)
+        | Value::ByteView(_)
+        | Value::ByteBuilder(_) => {
             Savability::Refused
         }
     }
@@ -375,6 +384,22 @@ impl Encoder {
                 self.interned.insert(key, id);
                 Ok(Encoded::Ref(id))
             }
+            Value::Bytes(bytes) => {
+                let key = GraphKey::Buffer(Arc::as_ptr(bytes) as *const u8);
+                if let Some(id) = self.interned.get(&key) {
+                    return Ok(Encoded::Ref(*id));
+                }
+                self.node_limit(path)?;
+                let payload = serde_json::json!({
+                    "bytes": bytes.as_slice(),
+                });
+                let id = self.push_node("buffer", payload);
+                self.interned.insert(key, id);
+                Ok(Encoded::Ref(id))
+            }
+            Value::ByteView(_) | Value::ByteBuilder(_) => Err(EvalError::invalid_form(format!(
+                "active byte view/builder cannot be encoded at {path}"
+            ))),
             Value::Object(object) => self.object(object.inner(), path).map(Encoded::Ref),
             Value::Condition(_) => Err(EvalError::invalid_form(format!(
                 "condition cannot be encoded at {path}"

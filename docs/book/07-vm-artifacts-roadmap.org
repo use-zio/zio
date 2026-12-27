@@ -155,7 +155,7 @@ frame payload exceeds limit
 
 用 [[file:../design/primitive-taxonomy-and-naming.org::#data-operations][ADR-027 提议的字节操作]]重建同一帧。=with-buffer= 打开可写缓冲，=[:capacity n]= 给出总分配字节容量，=out= 由库作用域隐式绑定；=append!= 只追加原始字节，=encode!= 按格式定点写入，=(checksum out :crc32c :start 16 :end 17)= 只覆盖载荷。体内先写 17 字节，再从载荷算出校验和并回填。成功退出时不论体的最后一个值是什么，都交付已写前缀的不可变字节并吊销全部写别名；失败则丢弃已写内容。
 
-#+ZIO_TEST: skip planned ADR-027 的 with-buffer、定宽编解码与区间 CRC32C 尚属提议
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (let* ((frame (with-buffer [out :capacity 17]
                  (append! out (bytes [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]))
@@ -170,6 +170,12 @@ frame payload exceeds limit
     (println [n pos (size frame)]))
   (println (map (fn (i) (get bytes-view i)) (range 17))))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[17 17]
+[1 4 17]
+[1 0 0 0 17 0 1 0 42 0 0 0 81 83 125 82 0]
+#+END_EXAMPLE
 
 预期第一行是 =[17 17]=，即总分配字节容量与已写字节数。第二行是 =[1 4 17]=，分别是载荷长度、下一字段位置和总长度。第三行应逐字节等于上面的 =frame=，即 =[1 0 0 0 17 0 1 0 42 0 0 0 81 83 125 82 0]=。交付的字节不可变，只读视图按 =(get v i)= 取字节；校验和的黄金值 =0x527D5351= 与手写向量一致。
 

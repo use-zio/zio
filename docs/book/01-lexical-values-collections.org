@@ -287,7 +287,7 @@ Error: key not found in map: :b
 
 [[file:../design/primitive-taxonomy-and-naming.org::#byte-signatures][ADR-027 提案]]用 =view= 取得共享存储的只读窗口，=copy= 保存独立副本。窗口用可选关键字收窄：=:start= 默认 0，=:end= 默认整块 =size=，=:as= 默认 =:u8=，=:endian= 默认 =:little=；偏移按字节计，区间 =[start, end)= 必须完全有效，越界拒绝。对照 =(slice [1 2 3] 0 4)= 会把末端夹到 3，而 =(view (bytes [1 2 3]) :end 4)= 应拒绝。视图只读并共享底层存储，按 =(get v i)= 取元素；=copy= 产出独立可写的 Buffer，按 =(buffer-get b i)= 取字节。下面应打印同一行。源窗口会看到 =fill!= 的修改，副本保留旧值。
 
-#+ZIO_TEST: skip planned ADR-027 字节窗口与重叠复制
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (let* ((b (bytes [1 2 3 4]))
        (src (view b :start 0 :end 3))
@@ -297,6 +297,10 @@ Error: key not found in map: :b
   (println [(buffer-get saved 1) (get src 0) (get src 1)
             (get src 2) (buffer-get b 3)]))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[2 0 1 2 3]
+#+END_EXAMPLE
 
 再给两个字节的载荷加上长度头。小端字段的低字节在前，解码后位置指向载荷首字节。
 
@@ -314,7 +318,7 @@ Error: key not found in map: :b
 
 提案写法用 =with-buffer= 打开可写缓冲：这是 Zio 库提供的构建作用域宏，=[:capacity n]= 给出总分配字节容量，=out= 由作用域隐式绑定，体内不必再传名。体内 =(capacity out)= 是总分配字节容量，=(size out)= 是已写字节数，两者分开计。成功退出时不论体的最后一个值是什么，都交付已写前缀的不可变字节并吊销全部写别名；失败则丢弃已写内容。下面先追加两个占位字节，再追加载荷并回填长度头，容量 8，实际写入 4 字节，交付的不可变字节也是 4 字节。=view= 的 =:as :u16= 把同一批字节按小端解释成定宽元素：=:as= 默认 =:u8=，=:endian= 默认 =:little=，=:end= 默认整块 =size=。定宽视图的 =size= 按字节计，=count= 按元素计，取值用 =get=。体内先打印 =[8 4]=，即容量与已写字节数；随后两行分别是 =[4 2 2 65]=（与上例相同）和 =[2 4 16961]=，后者是元素数、字节数和由 65、66 组成的第二个整数。
 
-#+ZIO_TEST: skip planned ADR-027 with-buffer、定宽视图与解码
+#+ZIO_TEST: stdout
 #+BEGIN_SRC zio
 (let* ((payload (bytes [65 66]))
        (b (with-buffer [out :capacity 8]
@@ -328,13 +332,23 @@ Error: key not found in map: :b
     (println [(size words) n pos (get raw pos)]))
   (println [(count words) (size words) (get words 1)]))
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[8 4]
+[4 2 2 65]
+[2 4 16961]
+#+END_EXAMPLE
 
 把窗口缩到三个字节再试。长度不能整除元素宽度，创建视图时就应拒绝，不能静默丢掉末字节。
 
-#+ZIO_TEST: skip planned ADR-027 不完整的定宽元素
+#+ZIO_TEST: stderr
 #+BEGIN_SRC zio
 (view (bytes [2 0 65 66]) :start 0 :end 3 :as :u16 :endian :little)
 #+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+invalid-width
+#+END_EXAMPLE
 
 * 导航与权威参考
 

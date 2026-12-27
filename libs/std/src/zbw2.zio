@@ -1,0 +1,998 @@
+;; ── std/zbw2 — 纯 Zio ZBW2 容器写侧、段裁剪与 ZBW-Frame 编排（ADR-027 / TASK-31）──
+;;
+;; 边界分层（docs/design/binary-wire-v2.org、docs/design/adrs.org ADR-027）：
+;; - Stage-0（Rust `zio-zbw`）：只读装载、可信校验与内存机制。
+;; - Stage-1（本模块 `std/zbw2`）：基于 ADR-027 字节原语（`with-buffer`、`encode!`、
+;;   `decode`、`append!`、`view`、`size`、`checksum`）实现纯 Zio 的：
+;;   1. `ZBW-Value` 编解码与上下文约束（容器拒绝 `ForeignHandle`/`ShmView`）；
+;;   2. `ZBW-Container` 确定性写入、`STRING_POOL` 编解码、fail-closed 校验与辅助段裁剪；
+;;   3. `ZBW-Frame` 16 字节定长头编解码与流式分帧/粘包/截断/超限编排。
+
+(module std/zbw2
+  (export [*magic* *format-version* *header-size* *section-entry-size* *frame-header-size*
+           *flag-has-spans* *flag-has-docs* *flag-docs-stripped*
+           *flag-has-checksum* *flag-has-exec-words* *flag-has-str-hashes*
+           *section-flag-xip-ready*
+           *section-string-pool* *section-const-pool* *section-proto-table*
+           *section-bytecode* *section-module-meta* *section-interface-table*
+           *section-ffi-manifest* *section-exec-words* *section-heap-graph*
+           *section-bundle-index* *section-span-table* *section-doc-table*
+           *section-profile-hints* *section-lsp-index*
+           *frame-flag-has-checksum* *frame-flag-end-of-stream* *frame-flag-urgent-cancel*
+           default-limits
+           encode-value decode-value
+           encode-string-pool decode-string-pool
+           encode-container parse-container prune-container
+           encode-frame decode-frame decode-frame-stream]))
+
+;; ── 协议常量（对齐 langs/zbw/src/{container,frame,value}.rs）───────────
+
+(def *magic* "ZBW2")
+(def *format-version* 2)
+(def *header-size* 24)
+(def *section-entry-size* 16)
+(def *frame-header-size* 16)
+
+;; Container header flags (u16 LE)
+(def *flag-has-spans* 1)
+(def *flag-has-docs* 2)
+(def *flag-docs-stripped* 4)
+(def *flag-has-checksum* 8)
+(def *flag-has-exec-words* 16)
+(def *flag-has-str-hashes* 32)
+(def *header-flags-known-mask* 63)
+
+;; Section flags (u16 LE)
+(def *section-flag-xip-ready* 1)
+(def *section-flags-known-mask* 1)
+
+;; Section IDs (< 0x8000 critical; >= 0x8000 auxiliary)
+(def *section-auxiliary-bit* 32768)
+(def *section-string-pool* 1)
+(def *section-const-pool* 2)
+(def *section-proto-table* 3)
+(def *section-bytecode* 4)
+(def *section-module-meta* 5)
+(def *section-interface-table* 6)
+(def *section-ffi-manifest* 7)
+(def *section-exec-words* 8)
+(def *section-heap-graph* 9)
+(def *section-bundle-index* 10)
+(def *section-span-table* 32769)
+(def *section-doc-table* 32770)
+(def *section-profile-hints* 32771)
+(def *section-lsp-index* 32772)
+
+;; Frame flags (u16 LE)
+(def *frame-flag-has-checksum* 1)
+(def *frame-flag-end-of-stream* 2)
+(def *frame-flag-urgent-cancel* 4)
+(def *frame-flags-known-mask* 7)
+
+;; Value tags (0x00..=0x16)
+(def *tag-nil* 0)
+(def *tag-false* 1)
+(def *tag-true* 2)
+(def *tag-int64* 3)
+(def *tag-bigint* 4)
+(def *tag-rational* 5)
+(def *tag-float64* 6)
+(def *tag-complex* 7)
+(def *tag-char* 8)
+(def *tag-string-ref* 9)
+(def *tag-string-inline* 10)
+(def *tag-symbol* 11)
+(def *tag-keyword* 12)
+(def *tag-bytes* 13)
+(def *tag-list* 14)
+(def *tag-vector* 15)
+(def *tag-map* 16)
+(def *tag-set* 17)
+(def *tag-dotted-list* 18)
+(def *tag-proto-ref* 19)
+(def *tag-heap-ref* 20)
+(def *tag-foreign-handle* 21)
+(def *tag-shm-view* 22)
+
+(def *mode-inline* 0)
+(def *max-type-hint-len* 256)
+
+(defun default-limits ()
+  "返回与 Rust `DecodeLimits::default()` 对齐的默认解析预算。"
+  {:max-bytes 16777216
+   :max-sections 256
+   :max-strings 262144
+   :max-constants 262144
+   :max-depth 64
+   :max-frame-bytes 16777216})
+
+;; ── 内部工具函数 ─────────────────────────────────────────────────────
+
+(defun zbw2--merge-limits (opts)
+  (let* ((base (default-limits))
+         (custom (if (map? opts) (get opts :limits nil) nil)))
+    (if (map? custom)
+      {:max-bytes (get custom :max-bytes (get base :max-bytes))
+       :max-sections (get custom :max-sections (get base :max-sections))
+       :max-strings (get custom :max-strings (get base :max-strings))
+       :max-constants (get custom :max-constants (get base :max-constants))
+       :max-depth (get custom :max-depth (get base :max-depth))
+       :max-frame-bytes (get custom :max-frame-bytes (get base :max-frame-bytes))}
+      base)))
+
+(defun zbw2--align-up (n align)
+  (let ((mask (- align 1)))
+    (bit-and (+ n mask) (bit-not mask))))
+
+(defun zbw2--write-zeros! (buf n)
+  (if (<= n 0)
+    nil
+    (append! buf (bytes n))))
+
+(defun zbw2--expect-zero-range (raw start end what)
+  (loop ((i start))
+    (if (>= i end)
+      true
+      (if (not (= (decode raw :u8 i) 0))
+        (error 'Zbw2DecodeError (str "non-zero-padding: " what " at offset " i))
+        (recur (+ i 1))))))
+
+(defun zbw2--container-context? (ctx)
+  (or (= ctx :container-module) (= ctx :container-image)))
+
+(defun zbw2--known-critical-section? (id)
+  (and (>= id 1) (<= id 10)))
+
+(defun zbw2--critical-section? (id)
+  (< id *section-auxiliary-bit*))
+
+(defun zbw2--payload-kind->u16 (kind)
+  (cond
+    ((= kind :module) 1)
+    ((= kind :bundle) 2)
+    ((= kind :image-snapshot) 3)
+    ((= kind :interface-only) 4)
+    (true (error 'Zbw2EncodeError (str "unknown-payload-kind: " kind)))))
+
+(defun zbw2--u16->payload-kind (raw)
+  (cond
+    ((= raw 1) :module)
+    ((= raw 2) :bundle)
+    ((= raw 3) :image-snapshot)
+    ((= raw 4) :interface-only)
+    (true (error 'Zbw2DecodeError (str "unknown-payload-kind: " raw)))))
+
+(defun zbw2--frame-kind->u16 (kind)
+  (cond
+    ((= kind :hello) 1)
+    ((= kind :hello-ack) 2)
+    ((= kind :call-req) 16)
+    ((= kind :call-ok) 17)
+    ((= kind :call-err) 18)
+    ((= kind :handle-release) 32)
+    ((= kind :shm-release) 33)
+    ((= kind :cancel-req) 48)
+    ((= kind :event-push) 64)
+    ((= kind :close) 255)
+    (true (error 'Zbw2EncodeError (str "unknown-frame-kind: " kind)))))
+
+(defun zbw2--u16->frame-kind (raw)
+  (cond
+    ((= raw 1) :hello)
+    ((= raw 2) :hello-ack)
+    ((= raw 16) :call-req)
+    ((= raw 17) :call-ok)
+    ((= raw 18) :call-err)
+    ((= raw 32) :handle-release)
+    ((= raw 33) :shm-release)
+    ((= raw 48) :cancel-req)
+    ((= raw 64) :event-push)
+    ((= raw 255) :close)
+    (true (error 'Zbw2DecodeError (str "unknown-frame-kind: " raw)))))
+
+(defun zbw2--bytes-like? (v)
+  (let ((t (type v)))
+    (or (= t :bytes) (= t :buffer) (= t :byte-view) (= t :byte-builder))))
+
+(defun zbw2--insert-section-sorted (acc entry)
+  (let ((id (get entry :id))
+        (n (count acc)))
+    (loop ((i 0) (out []) (inserted false))
+      (if (>= i n)
+        (if inserted out (conj out entry))
+        (let* ((cur (nth acc i))
+               (cid (get cur :id)))
+          (cond
+            ((= cid id)
+             (error 'Zbw2EncodeError (str "duplicate-section-id: " id)))
+            ((and (not inserted) (< id cid))
+             (recur (+ i 1) (conj (conj out entry) cur) true))
+            (true
+             (recur (+ i 1) (conj out cur) inserted))))))))
+
+(defun zbw2--sort-sections (sections)
+  (let ((n (count sections)))
+    (loop ((i 0) (acc []))
+      (if (>= i n)
+        acc
+        (recur (+ i 1) (zbw2--insert-section-sorted acc (nth sections i)))))))
+
+(defun zbw2--vec-contains? (vec target)
+  (let ((n (count vec)))
+    (loop ((i 0))
+      (cond
+        ((>= i n) false)
+        ((= (nth vec i) target) true)
+        (true (recur (+ i 1)))))))
+
+;; ── ZBW-Value 编解码 ─────────────────────────────────────────────────
+
+(defun zbw2--encode-inline-utf8! (buf s)
+  (let ((raw (bytes s)))
+    (encode! buf :leb128-unsigned (size raw))
+    (append! buf raw)))
+
+(defun zbw2--encode-special-map! (buf m ctx)
+  (let ((zt (get m :zbw/type)))
+    (cond
+      ((= zt :string-ref)
+       (if (not (zbw2--container-context? ctx))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: StringRef requires container context")
+         (do
+           (encode! buf :u8 *tag-string-ref*)
+           (encode! buf :leb128-unsigned (get m :index)))))
+
+      ((= zt :proto-ref)
+       (if (not (= ctx :container-module))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: ProtoRef requires :container-module")
+         (do
+           (encode! buf :u8 *tag-proto-ref*)
+           (encode! buf :leb128-unsigned (get m :index)))))
+
+      ((= zt :heap-ref)
+       (if (not (= ctx :container-image))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: HeapRef requires :container-image")
+         (do
+           (encode! buf :u8 *tag-heap-ref*)
+           (encode! buf :leb128-unsigned (get m :index)))))
+
+      ((= zt :foreign-handle)
+       (if (zbw2--container-context? ctx)
+         (error 'Zbw2EncodeError "forbidden-handle-in-container: ForeignHandle is illegal in containers")
+         (let* ((hint (get m :type-hint ""))
+                (hint-bytes (bytes hint))
+                (hlen (size hint-bytes)))
+           (if (> hlen *max-type-hint-len*)
+             (error 'Zbw2EncodeError (str "limit-exceeded: type_hint length " hlen))
+             (do
+               (encode! buf :u8 *tag-foreign-handle*)
+               (encode! buf :u32 (get m :session-id) :endian :little)
+               (encode! buf :u32 (get m :slot-id) :endian :little)
+               (encode! buf :u32 (get m :generation) :endian :little)
+               (encode! buf :u16 (get m :flags 0) :endian :little)
+               (encode! buf :u16 hlen :endian :little)
+               (append! buf hint-bytes))))))
+
+      ((= zt :shm-view)
+       (if (zbw2--container-context? ctx)
+         (error 'Zbw2EncodeError "forbidden-handle-in-container: ShmView is illegal in containers")
+         (let* ((fmt (get m :format-kind))
+                (own (get m :ownership))
+                (flags (get m :flags 0))
+                (offset (get m :byte-offset))
+                (meta (get m :meta (bytes []))))
+           (cond
+             ((or (< fmt 1) (> fmt 4))
+              (error 'Zbw2EncodeError (str "invalid-value: unknown ShmView format_kind " fmt)))
+             ((or (< own 1) (> own 3))
+              (error 'Zbw2EncodeError (str "invalid-value: unknown ShmView ownership " own)))
+             ((not (= (bit-and flags (bit-not 7)) 0))
+              (error 'Zbw2EncodeError "non-zero-padding: shm_flags"))
+             ((not (= (bit-and offset 63) 0))
+              (error 'Zbw2EncodeError (str "unaligned-shm-view: byte_offset " offset " must be 64B aligned")))
+             (true
+              (encode! buf :u8 *tag-shm-view*)
+              (encode! buf :u8 fmt)
+              (encode! buf :u8 own)
+              (encode! buf :u16 flags :endian :little)
+              (encode! buf :u32 (size meta) :endian :little)
+              (encode! buf :u64 (get m :shm-id) :endian :little)
+              (encode! buf :u64 offset :endian :little)
+              (encode! buf :u64 (get m :byte-len) :endian :little)
+              (append! buf meta))))))
+
+      (true
+       (error 'Zbw2EncodeError (str "unknown-zbw-type: " zt))))))
+
+(defun zbw2--encode-seq! (buf tag seq ctx depth max-depth)
+  (let ((n (count seq)))
+    (encode! buf :u8 tag)
+    (encode! buf :u8 *mode-inline*)
+    (encode! buf :leb128-unsigned n)
+    (loop ((i 0))
+      (if (>= i n)
+        nil
+        (let ((_ (zbw2--encode-val-into! buf (nth seq i) ctx (+ depth 1) max-depth)))
+          (recur (+ i 1)))))))
+
+(defun zbw2--encode-val-into! (buf v ctx depth max-depth)
+  (if (> depth max-depth)
+    (error 'Zbw2EncodeError (str "depth-exceeded: limit " max-depth))
+    (let ((t (type v)))
+      (cond
+        ((= t :nil)
+         (encode! buf :u8 *tag-nil*))
+        ((= t :boolean)
+         (encode! buf :u8 (if v *tag-true* *tag-false*)))
+        ((= t :integer)
+         (encode! buf :u8 *tag-int64*)
+         (encode! buf :zigzag-leb128 v))
+        ((= t :float)
+         (encode! buf :u8 *tag-float64*)
+         (if (not (= v v))
+           (do
+             (encode! buf :u32 0 :endian :little)
+             (encode! buf :u32 2146959360 :endian :little))
+           (encode! buf :f64 v :endian :little)))
+        ((= t :char)
+         (encode! buf :u8 *tag-char*)
+         (encode! buf :leb128-unsigned (char->integer v)))
+        ((= t :string)
+         (encode! buf :u8 *tag-string-inline*)
+         (zbw2--encode-inline-utf8! buf v))
+        ((= t :symbol)
+         (encode! buf :u8 *tag-symbol*)
+         (encode! buf :u8 1)
+         (zbw2--encode-inline-utf8! buf (name v)))
+        ((= t :keyword)
+         (encode! buf :u8 *tag-keyword*)
+         (encode! buf :u8 1)
+         (zbw2--encode-inline-utf8! buf (name v)))
+        ((zbw2--bytes-like? v)
+         (encode! buf :u8 *tag-bytes*)
+         (encode! buf :leb128-unsigned (size v))
+         (append! buf v))
+        ((= t :list)
+         (zbw2--encode-seq! buf *tag-list* v ctx depth max-depth))
+        ((= t :vector)
+         (zbw2--encode-seq! buf *tag-vector* v ctx depth max-depth))
+        ((= t :set)
+         (zbw2--encode-seq! buf *tag-set* (into [] v) ctx depth max-depth))
+        ((= t :map)
+         (if (not (nil? (get v :zbw/type nil)))
+           (zbw2--encode-special-map! buf v ctx)
+           (let* ((ks (keys v))
+                  (n (count ks)))
+             (encode! buf :u8 *tag-map*)
+             (encode! buf :u8 *mode-inline*)
+             (encode! buf :leb128-unsigned n)
+             (loop ((i 0))
+               (if (>= i n)
+                 nil
+                 (let ((k (nth ks i)))
+                   (zbw2--encode-val-into! buf k ctx (+ depth 1) max-depth)
+                   (zbw2--encode-val-into! buf (get v k) ctx (+ depth 1) max-depth)
+                   (recur (+ i 1))))))))
+        (true
+         (error 'Zbw2EncodeError (str "unsupported-value-type: " t)))))))
+
+(defun encode-value (val &optional opts)
+  "将 Zio 值编码为不可变 `ZBW-Value` 字节对象（`opts` 可指定 `:context` 与 `:limits`）。"
+  (let* ((ctx (if (map? opts) (get opts :context :frame) :frame))
+         (limits (zbw2--merge-limits opts))
+         (max-depth (get limits :max-depth)))
+    (with-buffer (b :capacity (get limits :max-bytes))
+      (zbw2--encode-val-into! b val ctx 0 max-depth))))
+
+(defun zbw2--decode-uleb (raw pos)
+  (multiple-value-bind (v next) (decode raw :leb128-unsigned pos)
+    [v next]))
+
+(defun zbw2--decode-sleb (raw pos)
+  (multiple-value-bind (v next) (decode raw :zigzag-leb128 pos)
+    [v next]))
+
+(defun zbw2--decode-inline-utf8 (raw pos total limits)
+  (let* ((pair (zbw2--decode-uleb raw pos))
+         (len (nth pair 0))
+         (p1 (nth pair 1)))
+    (if (> len (get limits :max-bytes))
+      (error 'Zbw2DecodeError (str "limit-exceeded: inline string len " len))
+      (let ((end (+ p1 len)))
+        (if (> end total)
+          (error 'Zbw2DecodeError (str "truncated: inline string needs " len " bytes"))
+          [(buffer->string (view raw :start p1 :end end)) end])))))
+
+(defun zbw2--decode-sym-or-kw (raw pos total ctx limits is-kw)
+  (let ((flags (decode raw :u8 pos))
+        (p1 (+ pos 1)))
+    (if (not (= (bit-and flags (bit-not 3)) 0))
+      (error 'Zbw2DecodeError "non-zero-padding: symbol/keyword flags")
+      (let ((is-inline (not (= (bit-and flags 1) 0)))
+            (has-ns (not (= (bit-and flags 2) 0))))
+        (if (and (not is-inline) (not (zbw2--container-context? ctx)))
+          (error 'Zbw2DecodeError "invalid-context-for-tag: pooled symbol/keyword requires container")
+          (if is-inline
+            (if has-ns
+              (let* ((r1 (zbw2--decode-inline-utf8 raw p1 total limits))
+                     (r2 (zbw2--decode-inline-utf8 raw (nth r1 1) total limits))
+                     (full (str (nth r1 0) "/" (nth r2 0))))
+                [(if is-kw (keyword full) (symbol full)) (nth r2 1)])
+              (let ((r1 (zbw2--decode-inline-utf8 raw p1 total limits)))
+                [(if is-kw (keyword (nth r1 0)) (symbol (nth r1 0))) (nth r1 1)]))
+            (if has-ns
+              (let* ((r1 (zbw2--decode-uleb raw p1))
+                     (r2 (zbw2--decode-uleb raw (nth r1 1))))
+                [{:zbw/type (if is-kw :pooled-keyword :pooled-symbol)
+                  :ns-index (nth r1 0)
+                  :name-index (nth r2 0)}
+                 (nth r2 1)])
+              (let ((r1 (zbw2--decode-uleb raw p1)))
+                [{:zbw/type (if is-kw :pooled-keyword :pooled-symbol)
+                  :name-index (nth r1 0)}
+                 (nth r1 1)]))))))))
+
+(defun zbw2--decode-val-at (raw pos total ctx limits depth)
+  (if (> depth (get limits :max-depth))
+    (error 'Zbw2DecodeError (str "depth-exceeded: limit " (get limits :max-depth)))
+    (let ((tag (decode raw :u8 pos))
+          (p1 (+ pos 1)))
+      (cond
+        ((= tag *tag-nil*) [nil p1])
+        ((= tag *tag-false*) [false p1])
+        ((= tag *tag-true*) [true p1])
+        ((= tag *tag-int64*) (zbw2--decode-sleb raw p1))
+
+        ((= tag *tag-float64*)
+         (let* ((lo (decode raw :u32 p1 :endian :little))
+                (hi (decode raw :u32 (+ p1 4) :endian :little))
+                (exp (bit-and (bit-shift-right hi 20) 2047))
+                (mant-hi (bit-and hi 1048575))
+                (is-nan (and (= exp 2047) (or (not (= mant-hi 0)) (not (= lo 0))))))
+           (if (and is-nan (not (and (= hi 2146959360) (= lo 0))))
+             (error 'Zbw2DecodeError "invalid-value: non-canonical NaN bits")
+             [(decode raw :f64 p1 :endian :little) (+ p1 8)])))
+
+        ((= tag *tag-char*)
+         (let ((r (zbw2--decode-uleb raw p1)))
+           [(integer->char (nth r 0)) (nth r 1)]))
+
+        ((= tag *tag-string-ref*)
+         (if (not (zbw2--container-context? ctx))
+           (error 'Zbw2DecodeError "invalid-context-for-tag: StringRef illegal in frame")
+           (let ((r (zbw2--decode-uleb raw p1)))
+             [{:zbw/type :string-ref :index (nth r 0)} (nth r 1)])))
+
+        ((= tag *tag-string-inline*)
+         (zbw2--decode-inline-utf8 raw p1 total limits))
+
+        ((= tag *tag-symbol*)
+         (zbw2--decode-sym-or-kw raw p1 total ctx limits false))
+
+        ((= tag *tag-keyword*)
+         (zbw2--decode-sym-or-kw raw p1 total ctx limits true))
+
+        ((= tag *tag-bytes*)
+         (let* ((r (zbw2--decode-uleb raw p1))
+                (len (nth r 0))
+                (p2 (nth r 1)))
+           (if (> len (get limits :max-bytes))
+             (error 'Zbw2DecodeError (str "limit-exceeded: bytes len " len))
+             (let ((end (+ p2 len)))
+               (if (> end total)
+                 (error 'Zbw2DecodeError (str "truncated: bytes needs " len " bytes"))
+                 [(copy (view raw :start p2 :end end)) end])))))
+
+        ((or (= tag *tag-list*) (= tag *tag-vector*) (= tag *tag-set*))
+         (let ((m (decode raw :u8 p1)))
+           (if (not (= m *mode-inline*))
+             (error 'Zbw2DecodeError (str "unsupported-collection-mode: " m))
+             (let* ((r (zbw2--decode-uleb raw (+ p1 1)))
+                    (cnt (nth r 0))
+                    (p3 (nth r 1)))
+               (if (> cnt (get limits :max-constants))
+                 (error 'Zbw2DecodeError (str "limit-exceeded: collection count " cnt))
+                 (loop ((i 0) (cur p3) (acc []))
+                   (if (>= i cnt)
+                     (cond
+                       ((= tag *tag-vector*) [acc cur])
+                       ((= tag *tag-list*) [(into '() acc) cur])
+                       (true [(apply #'set acc) cur]))
+                     (let ((item-r (zbw2--decode-val-at raw cur total ctx limits (+ depth 1))))
+                       (recur (+ i 1) (nth item-r 1) (conj acc (nth item-r 0)))))))))))
+
+        ((= tag *tag-map*)
+         (let ((m (decode raw :u8 p1)))
+           (if (not (= m *mode-inline*))
+             (error 'Zbw2DecodeError (str "unsupported-map-mode: " m))
+             (let* ((r (zbw2--decode-uleb raw (+ p1 1)))
+                    (cnt (nth r 0))
+                    (p3 (nth r 1)))
+               (if (> cnt (get limits :max-constants))
+                 (error 'Zbw2DecodeError (str "limit-exceeded: map count " cnt))
+                 (loop ((i 0) (cur p3) (acc {}))
+                   (if (>= i cnt)
+                     [acc cur]
+                     (let* ((kr (zbw2--decode-val-at raw cur total ctx limits (+ depth 1)))
+                            (vr (zbw2--decode-val-at raw (nth kr 1) total ctx limits (+ depth 1))))
+                       (recur (+ i 1) (nth vr 1) (assoc acc (nth kr 0) (nth vr 0)))))))))))
+
+        ((= tag *tag-proto-ref*)
+         (if (not (= ctx :container-module))
+           (error 'Zbw2DecodeError "invalid-context-for-tag: ProtoRef requires :container-module")
+           (let ((r (zbw2--decode-uleb raw p1)))
+             [{:zbw/type :proto-ref :index (nth r 0)} (nth r 1)])))
+
+        ((= tag *tag-heap-ref*)
+         (if (not (= ctx :container-image))
+           (error 'Zbw2DecodeError "invalid-context-for-tag: HeapRef requires :container-image")
+           (let ((r (zbw2--decode-uleb raw p1)))
+             [{:zbw/type :heap-ref :index (nth r 0)} (nth r 1)])))
+
+        ((= tag *tag-foreign-handle*)
+         (if (zbw2--container-context? ctx)
+           (error 'Zbw2DecodeError "forbidden-handle-in-container: ForeignHandle is illegal in containers")
+           (let* ((sid (decode raw :u32 p1 :endian :little))
+                  (slot (decode raw :u32 (+ p1 4) :endian :little))
+                  (gen (decode raw :u32 (+ p1 8) :endian :little))
+                  (hflags (decode raw :u16 (+ p1 12) :endian :little))
+                  (hlen (decode raw :u16 (+ p1 14) :endian :little))
+                  (hstart (+ p1 16))
+                  (hend (+ hstart hlen)))
+             (cond
+               ((> hlen *max-type-hint-len*)
+                (error 'Zbw2DecodeError (str "limit-exceeded: type_hint len " hlen)))
+               ((> hend total)
+                (error 'Zbw2DecodeError "truncated: ForeignHandle type_hint"))
+               (true
+                [{:zbw/type :foreign-handle
+                  :session-id sid
+                  :slot-id slot
+                  :generation gen
+                  :flags hflags
+                  :type-hint (buffer->string (view raw :start hstart :end hend))}
+                 hend])))))
+
+        ((= tag *tag-shm-view*)
+         (if (zbw2--container-context? ctx)
+           (error 'Zbw2DecodeError "forbidden-handle-in-container: ShmView is illegal in containers")
+           (let* ((fmt (decode raw :u8 p1))
+                  (own (decode raw :u8 (+ p1 1)))
+                  (sflags (decode raw :u16 (+ p1 2) :endian :little))
+                  (mlen (decode raw :u32 (+ p1 4) :endian :little))
+                  (shm-id (decode raw :u64 (+ p1 8) :endian :little))
+                  (off-lo (decode raw :u32 (+ p1 16) :endian :little))
+                  (byte-off (decode raw :u64 (+ p1 16) :endian :little))
+                  (byte-len (decode raw :u64 (+ p1 24) :endian :little))
+                  (mstart (+ p1 32))
+                  (mend (+ mstart mlen)))
+             (cond
+               ((or (< fmt 1) (> fmt 4))
+                (error 'Zbw2DecodeError (str "invalid-value: unknown ShmView format_kind " fmt)))
+               ((or (< own 1) (> own 3))
+                (error 'Zbw2DecodeError (str "invalid-value: unknown ShmView ownership " own)))
+               ((not (= (bit-and sflags (bit-not 7)) 0))
+                (error 'Zbw2DecodeError "non-zero-padding: shm_flags"))
+               ((not (= (bit-and off-lo 63) 0))
+                (error 'Zbw2DecodeError "unaligned-shm-view: byte_offset must be 64B aligned"))
+               ((> mlen (get limits :max-bytes))
+                (error 'Zbw2DecodeError (str "limit-exceeded: shm meta len " mlen)))
+               ((> mend total)
+                (error 'Zbw2DecodeError "truncated: ShmView meta"))
+               (true
+                [{:zbw/type :shm-view
+                  :format-kind fmt
+                  :ownership own
+                  :flags sflags
+                  :shm-id shm-id
+                  :byte-offset byte-off
+                  :byte-len byte-len
+                  :meta (copy (view raw :start mstart :end mend))}
+                 mend])))))
+
+        (true
+         (error 'Zbw2DecodeError (str "unknown-value-tag: " tag)))))))
+
+(defun decode-value (raw &optional opts)
+  "解码 `ZBW-Value` 字节对象；拒绝尾随字节与越权上下文标签。"
+  (let* ((ctx (if (map? opts) (get opts :context :frame) :frame))
+         (limits (zbw2--merge-limits opts))
+         (total (size raw)))
+    (if (> total (get limits :max-bytes))
+      (error 'Zbw2DecodeError (str "limit-exceeded: value bytes " total))
+      (let* ((res (zbw2--decode-val-at raw 0 total ctx limits 0))
+             (val (nth res 0))
+             (end-pos (nth res 1)))
+        (if (not (= end-pos total))
+          (error 'Zbw2DecodeError (str "trailing-bytes: " (- total end-pos)))
+          val)))))
+
+;; ── STRING_POOL (0x0001) 编解码 ──────────────────────────────────────
+
+(defun encode-string-pool (strings)
+  "将字符串向量编码为 `0x0001 STRING_POOL` 节负载（含 8 字节对齐零填充）。"
+  (let* ((n (count strings))
+         (encoded-items
+           (loop ((i 0) (acc []))
+             (if (>= i n)
+               acc
+               (recur (+ i 1) (conj acc (bytes (nth strings i))))))))
+    (with-buffer (b)
+      (encode! b :u32 n :endian :little)
+      (encode! b :u32 0 :endian :little)
+      (encode! b :u32 0 :endian :little)
+      (loop ((j 0) (off 0))
+        (if (>= j n)
+          nil
+          (let ((next-off (+ off (size (nth encoded-items j)))))
+            (encode! b :u32 next-off :endian :little)
+            (recur (+ j 1) next-off))))
+      (let* ((cur-len (size b))
+             (aligned (zbw2--align-up cur-len 8)))
+        (zbw2--write-zeros! b (- aligned cur-len)))
+      (loop ((k 0))
+        (if (>= k n)
+          nil
+          (let ((_ (append! b (nth encoded-items k))))
+            (recur (+ k 1))))))))
+
+(defun decode-string-pool (raw &optional opts)
+  "解析并校验 `0x0001 STRING_POOL` 节负载，返回字符串向量。"
+  (let* ((limits (zbw2--merge-limits opts))
+         (total (size raw))
+         (cnt (decode raw :u32 0 :endian :little))
+         (pflags (decode raw :u32 4 :endian :little)))
+    (cond
+      ((not (= (bit-and pflags (bit-not 1)) 0))
+       (error 'Zbw2DecodeError "non-zero-padding: STRING_POOL pool_flags"))
+      ((> cnt (get limits :max-strings))
+       (error 'Zbw2DecodeError (str "limit-exceeded: string pool count " cnt)))
+      (true
+       (let* ((has-hashes (not (= (bit-and pflags 1) 0)))
+              (offsets-len (* (+ cnt 1) 4))
+              (offsets-end (+ 8 offsets-len))
+              (aligned (zbw2--align-up offsets-end 8))
+              (hashes-len (if has-hashes (* cnt 8) 0))
+              (data-start (+ aligned hashes-len)))
+         (cond
+           ((> offsets-end total)
+            (error 'Zbw2DecodeError "truncated: STRING_POOL offsets"))
+           ((> data-start total)
+            (error 'Zbw2DecodeError "truncated: STRING_POOL header/hashes"))
+           (true
+            (zbw2--expect-zero-range raw offsets-end aligned "STRING_POOL offset table padding")
+            (let ((data-len (- total data-start))
+                  (first-off (decode raw :u32 8 :endian :little)))
+              (if (not (= first-off 0))
+                (error 'Zbw2DecodeError "invalid-value: STRING_POOL offsets[0] must be 0")
+                (loop ((i 1) (prev 0) (out []))
+                  (if (> i cnt)
+                    (if (not (= prev data-len))
+                      (error 'Zbw2DecodeError (str "trailing-bytes: STRING_POOL data " (- data-len prev)))
+                      out)
+                    (let ((next-off (decode raw :u32 (+ 8 (* i 4)) :endian :little)))
+                      (if (or (< next-off prev) (> next-off data-len))
+                        (error 'Zbw2DecodeError "invalid-value: STRING_POOL non-monotonic or OOB offset")
+                        (let ((s (buffer->string (view raw :start (+ data-start prev) :end (+ data-start next-off)))))
+                          (recur (+ i 1) next-off (conj out s))))))))))))))))
+
+;; ── ZBW-Container 写入、校验与辅助段裁剪 ─────────────────────────────
+
+(defun encode-container (spec)
+  "确定性构建 `ZBW-Container` 不可变字节对象（与 Rust `ContainerBuilder` 逐字节对齐）。"
+  (let* ((kind-u16 (zbw2--payload-kind->u16 (get spec :kind :module)))
+         (flags (get spec :flags *flag-has-checksum*))
+         (abi-epoch (get spec :abi-epoch 1))
+         (sections (zbw2--sort-sections (get spec :sections [])))
+         (sec-count (count sections)))
+    (if (not (= (bit-and flags (bit-not *header-flags-known-mask*)) 0))
+      (error 'Zbw2EncodeError (str "unknown-flags: container header " flags))
+      (let* ((dir-end (+ *header-size* (* sec-count *section-entry-size*)))
+             (layout-res
+               (loop ((i 0) (cursor-off dir-end) (layout []))
+                 (if (>= i sec-count)
+                   [layout cursor-off]
+                   (let* ((sec (nth sections i))
+                          (id (get sec :id))
+                          (sflags (get sec :flags 0))
+                          (align-pow2 (get sec :align-pow2 3))
+                          (data (get sec :data)))
+                     (cond
+                       ((or (< align-pow2 3) (> align-pow2 16))
+                        (error 'Zbw2EncodeError (str "invalid-alignment: " align-pow2)))
+                       ((not (= (bit-and sflags (bit-not *section-flags-known-mask*)) 0))
+                        (error 'Zbw2EncodeError (str "unknown-flags: section flags " sflags)))
+                       (true
+                        (let* ((align (bit-shift-left 1 align-pow2))
+                               (aligned (zbw2--align-up cursor-off align))
+                               (dlen (size data))
+                               (entry {:id id
+                                       :flags sflags
+                                       :align-pow2 align-pow2
+                                       :offset aligned
+                                       :length dlen
+                                       :data data}))
+                          (recur (+ i 1) (+ aligned dlen) (conj layout entry)))))))))
+             (layout (nth layout-res 0))
+             (total-size (nth layout-res 1)))
+        (with-buffer (b :capacity total-size)
+          ;; 24B header (checksum at offset 20 patched after payloads)
+          (append! b (bytes *magic*))
+          (encode! b :u16 *format-version* :endian :little)
+          (encode! b :u16 kind-u16 :endian :little)
+          (encode! b :u16 flags :endian :little)
+          (encode! b :u16 0 :endian :little)
+          (encode! b :u32 abi-epoch :endian :little)
+          (encode! b :u32 sec-count :endian :little)
+          (encode! b :u32 0 :endian :little)
+
+          ;; 16B section directory entries
+          (loop ((j 0))
+            (if (>= j sec-count)
+              nil
+              (let ((e (nth layout j)))
+                (encode! b :u16 (get e :id) :endian :little)
+                (encode! b :u16 (get e :flags) :endian :little)
+                (encode! b :u8 (get e :align-pow2))
+                (encode! b :u8 0)
+                (encode! b :u8 0)
+                (encode! b :u8 0)
+                (encode! b :u32 (get e :offset) :endian :little)
+                (encode! b :u32 (get e :length) :endian :little)
+                (recur (+ j 1)))))
+
+          ;; Zero-padded section payloads
+          (loop ((k 0))
+            (if (>= k sec-count)
+              nil
+              (let* ((e (nth layout k))
+                     (target (get e :offset))
+                     (cur (size b)))
+                (if (< cur target)
+                  (zbw2--write-zeros! b (- target cur))
+                  nil)
+                (append! b (get e :data))
+                (recur (+ k 1)))))
+
+          ;; Backfill CRC32C at offset 20 when HAS_CHECKSUM is set
+          (if (not (= (bit-and flags *flag-has-checksum*) 0))
+            (let ((ck (checksum (view b :start *header-size*) :crc32c)))
+              (encode! b :u32 ck :at 20 :endian :little))
+            nil))))))
+
+(defun parse-container (raw &optional opts)
+  "Fail-closed 校验并解析 `ZBW-Container`，各段 `:data` 为零拷贝 `ByteView`。"
+  (let* ((limits (zbw2--merge-limits opts))
+         (total (size raw)))
+    (cond
+      ((> total (get limits :max-bytes))
+       (error 'Zbw2DecodeError (str "limit-exceeded: container bytes " total)))
+      ((< total *header-size*)
+       (error 'Zbw2DecodeError "truncated: container header"))
+      ((not (and (= (decode raw :u8 0) 90)
+                 (= (decode raw :u8 1) 66)
+                 (= (decode raw :u8 2) 87)
+                 (= (decode raw :u8 3) 50)))
+       (error 'Zbw2DecodeError "bad-magic: expected ZBW2"))
+      (true
+       (let* ((ver (decode raw :u16 4 :endian :little))
+              (raw-kind (decode raw :u16 6 :endian :little))
+              (flags (decode raw :u16 8 :endian :little))
+              (reserved (decode raw :u16 10 :endian :little))
+              (abi-epoch (decode raw :u32 12 :endian :little))
+              (sec-count (decode raw :u32 16 :endian :little))
+              (cksum (decode raw :u32 20 :endian :little)))
+         (cond
+           ((not (= ver *format-version*))
+            (error 'Zbw2DecodeError (str "unsupported-version: " ver)))
+           ((not (= (bit-and flags (bit-not *header-flags-known-mask*)) 0))
+            (error 'Zbw2DecodeError (str "unknown-flags: container header " flags)))
+           ((not (= reserved 0))
+            (error 'Zbw2DecodeError "non-zero-padding: header reserved"))
+           ((> sec-count (get limits :max-sections))
+            (error 'Zbw2DecodeError (str "limit-exceeded: sections " sec-count)))
+           (true
+            (let ((kind (zbw2--u16->payload-kind raw-kind))
+                  (dir-end (+ *header-size* (* sec-count *section-entry-size*))))
+              (if (not (= (bit-and flags *flag-has-checksum*) 0))
+                (let ((actual (checksum (view raw :start *header-size*) :crc32c)))
+                  (if (not (= actual cksum))
+                    (error 'Zbw2DecodeError (str "checksum-mismatch: expected " cksum " actual " actual))
+                    nil))
+                (if (not (= cksum 0))
+                  (error 'Zbw2DecodeError "non-zero-padding: payload_checksum without HAS_CHECKSUM")
+                  nil))
+              (if (> dir-end total)
+                (error 'Zbw2DecodeError "truncated: section directory")
+                (loop ((i 0) (cur *header-size*) (prev-id -1) (prev-end dir-end) (sections []))
+                  (if (>= i sec-count)
+                    (if (not (= prev-end total))
+                      (error 'Zbw2DecodeError (str "trailing-bytes: container tail " (- total prev-end)))
+                      {:header {:version ver
+                                :kind kind
+                                :flags flags
+                                :abi-epoch abi-epoch
+                                :section-count sec-count
+                                :checksum cksum}
+                       :sections sections})
+                    (let* ((sid (decode raw :u16 cur :endian :little))
+                           (sflags (decode raw :u16 (+ cur 2) :endian :little))
+                           (align-pow2 (decode raw :u8 (+ cur 4)))
+                           (off (decode raw :u32 (+ cur 8) :endian :little))
+                           (slen (decode raw :u32 (+ cur 12) :endian :little)))
+                      (zbw2--expect-zero-range raw (+ cur 5) (+ cur 8) "section reserved")
+                      (cond
+                        ((not (= (bit-and sflags (bit-not *section-flags-known-mask*)) 0))
+                         (error 'Zbw2DecodeError (str "unknown-flags: section flags " sflags)))
+                        ((<= sid prev-id)
+                         (error 'Zbw2DecodeError (str "unsorted-sections: " prev-id " -> " sid)))
+                        ((and (zbw2--critical-section? sid) (not (zbw2--known-critical-section? sid)))
+                         (error 'Zbw2DecodeError (str "unknown-critical-section: " sid)))
+                        ((or (< align-pow2 3) (> align-pow2 16))
+                         (error 'Zbw2DecodeError (str "invalid-alignment: " align-pow2)))
+                        (true
+                         (let* ((align (bit-shift-left 1 align-pow2))
+                                (end (+ off slen)))
+                           (cond
+                             ((not (= (bit-and off (- align 1)) 0))
+                              (error 'Zbw2DecodeError (str "misaligned-section: " sid " at " off)))
+                             ((< off prev-end)
+                              (error 'Zbw2DecodeError (str "overlapping-section: " sid " at " off)))
+                             ((> end total)
+                              (error 'Zbw2DecodeError (str "section-out-of-bounds: " sid)))
+                             (true
+                              (zbw2--expect-zero-range raw prev-end off "inter-section alignment padding")
+                              (recur (+ i 1)
+                                     (+ cur *section-entry-size*)
+                                     sid
+                                     end
+                                     (conj sections {:id sid
+                                                     :flags sflags
+                                                     :align-pow2 align-pow2
+                                                     :offset off
+                                                     :length slen
+                                                     :data (view raw :start off :end end)})))))))))))))))))))
+
+(defun prune-container (raw &optional opts)
+  "裁剪 `ZBW-Container` 中的辅助段（`>= 0x8000`），重算标志位、偏移与 CRC32C；拒绝裁剪关键段。"
+  (let* ((parsed (parse-container raw opts))
+         (hdr (get parsed :header))
+         (secs (get parsed :sections))
+         (strip-ids (if (map? opts) (get opts :strip-ids nil) nil))
+         (strip-all (if (map? opts) (get opts :strip-all-auxiliary (nil? strip-ids)) true)))
+    (if (not (nil? strip-ids))
+      (let ((m (count strip-ids)))
+        (loop ((j 0))
+          (if (>= j m)
+            nil
+            (let ((sid (nth strip-ids j)))
+              (if (zbw2--critical-section? sid)
+                (error 'Zbw2EncodeError (str "cannot-prune-critical-section: " sid))
+                (recur (+ j 1)))))))
+      nil)
+
+    (let* ((n (count secs))
+           (res
+             (loop ((i 0) (kept []) (stripped-docs false) (stripped-spans false))
+               (if (>= i n)
+                 [kept stripped-docs stripped-spans]
+                 (let* ((sec (nth secs i))
+                        (sid (get sec :id))
+                        (drop? (and (not (zbw2--critical-section? sid))
+                                    (or strip-all
+                                        (and (not (nil? strip-ids))
+                                             (zbw2--vec-contains? strip-ids sid))))))
+                   (if drop?
+                     (recur (+ i 1)
+                            kept
+                            (or stripped-docs (= sid *section-doc-table*))
+                            (or stripped-spans (= sid *section-span-table*)))
+                     (recur (+ i 1) (conj kept sec) stripped-docs stripped-spans))))))
+           (kept (nth res 0))
+           (stripped-docs (nth res 1))
+           (stripped-spans (nth res 2))
+           (f0 (get hdr :flags))
+           (f1 (if stripped-docs
+                 (bit-or (bit-and f0 (bit-not *flag-has-docs*)) *flag-docs-stripped*)
+                 f0))
+           (f2 (if stripped-spans
+                 (bit-and f1 (bit-not *flag-has-spans*))
+                 f1)))
+      (encode-container {:kind (get hdr :kind)
+                         :abi-epoch (get hdr :abi-epoch)
+                         :flags f2
+                         :sections kept}))))
+
+;; ── ZBW-Frame 编解码与流式编排 ───────────────────────────────────────
+
+(defun encode-frame (kind req-id payload &optional opts)
+  "将 `:frame` 上下文值编码为 16 字节定长头 `ZBW-Frame` 不可变字节对象。"
+  (let* ((flags (if (map? opts) (get opts :flags *frame-flag-has-checksum*) *frame-flag-has-checksum*))
+         (limits (zbw2--merge-limits opts))
+         (kind-u16 (zbw2--frame-kind->u16 kind)))
+    (if (not (= (bit-and flags (bit-not *frame-flags-known-mask*)) 0))
+      (error 'Zbw2EncodeError (str "unknown-flags: frame header " flags))
+      (let* ((body (encode-value payload {:context :frame :limits limits}))
+             (blen (size body)))
+        (if (> blen (get limits :max-frame-bytes))
+          (error 'Zbw2EncodeError (str "limit-exceeded: frame payload " blen))
+          (let ((cksum (if (not (= (bit-and flags *frame-flag-has-checksum*) 0))
+                         (checksum body :crc32c)
+                         0)))
+            (with-buffer (b :capacity (+ *frame-header-size* blen))
+              (encode! b :u32 blen :endian :little)
+              (encode! b :u16 kind-u16 :endian :little)
+              (encode! b :u16 flags :endian :little)
+              (encode! b :u32 req-id :endian :little)
+              (encode! b :u32 cksum :endian :little)
+              (append! b body))))))))
+
+(defun decode-frame (raw &optional opts)
+  "解码单帧 `ZBW-Frame`（校验头、长度预算、CRC32C、`:frame` 负载，拒绝尾随字节）。"
+  (let* ((limits (zbw2--merge-limits opts))
+         (total (size raw)))
+    (if (< total *frame-header-size*)
+      (error 'Zbw2DecodeError "truncated: frame header")
+      (let* ((frame-len (decode raw :u32 0 :endian :little))
+             (raw-kind (decode raw :u16 4 :endian :little))
+             (flags (decode raw :u16 6 :endian :little))
+             (req-id (decode raw :u32 8 :endian :little))
+             (expected-crc (decode raw :u32 12 :endian :little))
+             (kind (zbw2--u16->frame-kind raw-kind)))
+        (cond
+          ((not (= (bit-and flags (bit-not *frame-flags-known-mask*)) 0))
+           (error 'Zbw2DecodeError (str "unknown-flags: frame header " flags)))
+          ((> frame-len (get limits :max-frame-bytes))
+           (error 'Zbw2DecodeError (str "limit-exceeded: frame payload " frame-len)))
+          ((< (- total *frame-header-size*) frame-len)
+           (error 'Zbw2DecodeError "truncated: frame payload"))
+          ((> (- total *frame-header-size*) frame-len)
+           (error 'Zbw2DecodeError (str "trailing-bytes: frame " (- (- total *frame-header-size*) frame-len))))
+          (true
+           (let ((payload-view (view raw :start *frame-header-size* :end (+ *frame-header-size* frame-len))))
+             (if (not (= (bit-and flags *frame-flag-has-checksum*) 0))
+               (let ((actual (checksum payload-view :crc32c)))
+                 (if (not (= actual expected-crc))
+                   (error 'Zbw2DecodeError (str "checksum-mismatch: expected " expected-crc " actual " actual))
+                   nil))
+               (if (not (= expected-crc 0))
+                 (error 'Zbw2DecodeError "non-zero-padding: frame crc32c without HAS_CHECKSUM")
+                 nil))
+             {:header {:frame-len frame-len
+                       :kind kind
+                       :flags flags
+                       :req-id req-id
+                       :checksum expected-crc}
+              :payload (decode-value payload-view {:context :frame :limits limits})})))))))
+
+(defun decode-frame-stream (raw &optional opts)
+  "流式 `ZBW-Frame` 分帧编排：处理半帧 `:need`、粘包 `:ready`、帧边界 `:eof`、帧内截断 `:truncated` 与超限 `:over-limit`。"
+  (let* ((offset (if (map? opts) (get opts :offset 0) 0))
+         (eof (if (map? opts) (get opts :eof false) false))
+         (limits (zbw2--merge-limits opts))
+         (total (size raw))
+         (avail (- total offset)))
+    (cond
+      ((= avail 0)
+       (if eof
+         {:status :eof :offset offset}
+         {:status :need :offset offset}))
+      ((< avail *frame-header-size*)
+       (if eof
+         {:status :error :reason :truncated :offset offset}
+         {:status :need :offset offset}))
+      (true
+       (let ((frame-len (decode raw :u32 offset :endian :little)))
+         (if (> frame-len (get limits :max-frame-bytes))
+           {:status :error :reason :over-limit :offset offset :frame-len frame-len}
+           (let ((need (+ *frame-header-size* frame-len)))
+             (if (< avail need)
+               (if eof
+                 {:status :error :reason :truncated :offset offset :need need :avail avail}
+                 {:status :need :offset offset :need need :avail avail})
+               (let* ((frame-end (+ offset need))
+                      (frame-slice (view raw :start offset :end frame-end))
+                      (decoded (decode-frame frame-slice {:limits limits})))
+                 {:status :ready
+                  :frame decoded
+                  :next-offset frame-end})))))))))
