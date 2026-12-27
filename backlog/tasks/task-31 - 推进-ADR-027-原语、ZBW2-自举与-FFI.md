@@ -1,9 +1,10 @@
 ---
 id: TASK-31
 title: 推进 ADR-027 原语、ZBW2 自举与 FFI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T16:50:04Z'
+updated_date: '2026-12-27T11:23:26Z'
 labels:
   - architecture
   - self-hosting
@@ -20,6 +21,7 @@ references:
   - docs/design/ffi.org
   - docs/book/index.org
   - docs/plan/current.md
+  - docs/plan/task-31-adr-027-evidence.md
 priority: high
 type: task
 ordinal: 310
@@ -28,9 +30,25 @@ ordinal: 310
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-## 从这里开始
+## 唯一工作分支
 
-在 `use-zio/zio` 推进可由 Zio 自身编写的二进制工具链和跨语言调用。用中文工作。GitHub MCP 读取本任务所在分支 `docs/adr-027-backlog`，先取得分支头 SHA，后续按该 SHA 读取文件，避免混入默认分支的旧提案。设计基线为 `8a0da97c5f`。续作时先核对已有提交、PR 与验证记录，从首个缺证据的验收项继续。
+使用 GitHub MCP 在 `use-zio/zio` 的 `feat/zbw2-crate-and-p0-fixes` 分支完成本任务全部剩余工作。它包含 PR #114 的基础实现 `98815ea`、设计 `8a0da97c5f` 和待修订实现 `059892b`。先取得最新分支头，按同一 SHA 阅读相关文件。每次提交前核对并保留并发修改，后续从新分支头继续。直接在该分支分批提交，沿用 PR #114 查看 CI。不要新建平行分支、强推、合并主线、发布或删除旧分支。用中文报告。
+
+## 评审后的执行清单
+
+以下任务覆盖静态评审发现、PR 门禁和原始七项验收条件。先核对当前实现并用失败用例锁定问题，再修复真实调用链。已修复的项复用可核验证据，避免重复改写。按依赖从 31.1、31.2、31.4、31.5 开始，31.3 与 31.6–31.8 在相应依赖满足后继续，最后执行 31.9。单项受阻时记录条件，继续其余可执行工作。
+
+- [TASK-31.1 · 修复 PR 114 门禁与 ZBW2 可信装载](./task-31.1%20-%20%E4%BF%AE%E5%A4%8D-PR-114-%E9%97%A8%E7%A6%81%E4%B8%8E-ZBW2-%E5%8F%AF%E4%BF%A1%E8%A3%85%E8%BD%BD.md)
+- [TASK-31.2 · 修复构建区预分配、别名逃逸与镜像可变性](./task-31.2%20-%20%E4%BF%AE%E5%A4%8D%E6%9E%84%E5%BB%BA%E5%8C%BA%E9%A2%84%E5%88%86%E9%85%8D%E3%80%81%E5%88%AB%E5%90%8D%E9%80%83%E9%80%B8%E4%B8%8E%E9%95%9C%E5%83%8F%E5%8F%AF%E5%8F%98%E6%80%A7.md)
+- [TASK-31.3 · 打通真实模块的 ZBW2 互读、裁剪与编译固定点](./task-31.3%20-%20%E6%89%93%E9%80%9A%E7%9C%9F%E5%AE%9E%E6%A8%A1%E5%9D%97%E7%9A%84-ZBW2-%E4%BA%92%E8%AF%BB%E3%80%81%E8%A3%81%E5%89%AA%E4%B8%8E%E7%BC%96%E8%AF%91%E5%9B%BA%E5%AE%9A%E7%82%B9.md)
+- [TASK-31.4 · 修复流回退递归与写端终态](./task-31.4%20-%20%E4%BF%AE%E5%A4%8D%E6%B5%81%E5%9B%9E%E9%80%80%E9%80%92%E5%BD%92%E4%B8%8E%E5%86%99%E7%AB%AF%E7%BB%88%E6%80%81.md)
+- [TASK-31.5 · 接入真实任务调度、独立 VM 和有界邮箱](./task-31.5%20-%20%E6%8E%A5%E5%85%A5%E7%9C%9F%E5%AE%9E%E4%BB%BB%E5%8A%A1%E8%B0%83%E5%BA%A6%E3%80%81%E7%8B%AC%E7%AB%8B-VM-%E5%92%8C%E6%9C%89%E7%95%8C%E9%82%AE%E7%AE%B1.md)
+- [TASK-31.6 · 让外语声明和调用受真实宿主授权约束](./task-31.6%20-%20%E8%AE%A9%E5%A4%96%E8%AF%AD%E5%A3%B0%E6%98%8E%E5%92%8C%E8%B0%83%E7%94%A8%E5%8F%97%E7%9C%9F%E5%AE%9E%E5%AE%BF%E4%B8%BB%E6%8E%88%E6%9D%83%E7%BA%A6%E6%9D%9F.md)
+- [TASK-31.7 · 实现共享映射、只读访问和租约收割](./task-31.7%20-%20%E5%AE%9E%E7%8E%B0%E5%85%B1%E4%BA%AB%E6%98%A0%E5%B0%84%E3%80%81%E5%8F%AA%E8%AF%BB%E8%AE%BF%E9%97%AE%E5%92%8C%E7%A7%9F%E7%BA%A6%E6%94%B6%E5%89%B2.md)
+- [TASK-31.8 · 打通锁定 Python 环境和生产 ZBW2 会话](./task-31.8%20-%20%E6%89%93%E9%80%9A%E9%94%81%E5%AE%9A-Python-%E7%8E%AF%E5%A2%83%E5%92%8C%E7%94%9F%E4%BA%A7-ZBW2-%E4%BC%9A%E8%AF%9D.md)
+- [TASK-31.9 · 完成 TASK-31 全部验收并更新实证](./task-31.9%20-%20%E5%AE%8C%E6%88%90-TASK-31-%E5%85%A8%E9%83%A8%E9%AA%8C%E6%94%B6%E5%B9%B6%E6%9B%B4%E6%96%B0%E5%AE%9E%E8%AF%81.md)
+
+## 设计与执行约束
 
 先读 `AGENTS.md`，再读 `docs/design/adrs.org` 的 ADR-020、027、028。ADR-020 已采纳四类执行边界，ADR-027 和 028 仍是提议。对照 `docs/design/spec/`、`docs/book/index.org` 的可执行示例入口和 `docs/plan/current.md`。参考 #109、#110、PR #114 和 TASK-23、24、30，避免重复实现。遇到冲突，用具体程序和源码说明取舍，保留 Edition 1 合同。
 
@@ -45,9 +63,9 @@ ordinal: 310
 
 每次完成一项可独立验收的改动，附修改路径、依据、测试结果和下一个未通过的条件。保留单一字节码 VM 与无 JIT 基线。Desktop、WASM/WASI 和 ESP32 的结果分开记录，设备端关注 320 KB RAM 约束、Flash XIP、峰值内存、每块复制量与跨界次数。性能结论需要测量。
 
-运行受影响的合同、`just test-org-syntax org_corpus --nocapture` 和 `just status-check`。实现可用后把相应 `skip planned` 转成 `stdout` 或 `stderr`，逐例验证。决策放 ADR，稳定语义放 spec，用法放 Book，实证放 `docs/plan/`。任务状态通过 Backlog.md CLI 管理。
+运行受影响的合同、`just test-org-syntax org_corpus --nocapture` 和 `just status-check`。实现可用后把相应 `skip planned` 转成 `stdout` 或 `stderr`，逐例验证。决策放 ADR，稳定语义放 spec，用法放 Book，实证放 `docs/plan/`。
 
-仅有 GitHub MCP 时，先完成源码审查并给出第一批可应用的具体补丁和测试。没有执行环境就列明待运行命令，不把静态阅读、提议示例或旧 CI 当作本轮通过。经 GitHub MCP 写入时遵循仓库的验证规则和用户授权。未经授权不合并、不发布、不打标签。若能调用子 agent，只使用 `magpie/group/cheap`，否则直接独立完成。
+使用 GitHub MCP 的文件与提交能力交付代码、测试和文档，不能止于分析或第一批补丁。可用本地环境时通过 Backlog.md CLI 管理任务。仅有 GitHub MCP 时按现有任务文件格式维护状态、依赖和验收项，利用同一提交的 Actions 记录验证。无法执行的设备或环境检查列出缺口和命令，保持对应项未勾选。每次修复写明提交 SHA、测试结果及证据链接，最终对照 `docs/plan/task-31-adr-027-evidence.md` 核对全部七项 AC。若能使用子 agent，只用 `magpie/group/cheap`，否则独立完成。
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
