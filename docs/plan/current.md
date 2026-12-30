@@ -2,12 +2,16 @@
 
 > 总路线、阶段依赖与能力分层见 [roadmap.md](roadmap.md)。本文件是 M1 的活台账：工作包状态、IO/FFI 可用性门、ADR-094 采纳承诺、冲突与提案、风险登记；下半部分保留**历史证据**（旧范围原样留存，不回改）。语义决定见 [ADR](../design/adrs.org)；三轴状态口径见 [README.md](README.md#三轴状态口径)。
 
+## 当前优先级：基础 AMOP 与首版交付并行
+
+按[推进报告](amop-priority-report.md)分工。M1.3 优先覆盖已有分派、迁移与 Layer 交互的回归，先复用现有合同。M1 不新增语义或完整 AMOP 发行承诺。RC3 的独立运行结果属于旧修订；当前候选仍需按 §2 取证。下文带日期的进度是当时记录。
+
 ## 1. 版本与 edition
 
 | 轴 | 载体 | 当前值 | 首版动作 |
 | --- | --- | --- | --- |
-| 发布版本 | [工作区清单](../../Cargo.toml) `[workspace.package] version` | `0.1.0-rc.2`（本次检出） | `v0.1.0` 是里程碑决定，只在专门的 release MR 由 `tools/bump-version.sh` bump |
-| 包语义面 | 包声明 `(edition 1)`、`zio.lock` schema 2 的 `:edition` | `edition 1` | 首版保持 edition 1。语法与模块边界见 [ADR-002](../design/adrs.org#adr-002)、[ADR-013](../design/adrs.org#adr-013)，历史切换记录见 §1.1 |
+| 发布版本 | [工作区清单](../../Cargo.toml) `[workspace.package] version` | `0.1.0-rc.3`（审查基线 `9ea5f3f`，不是 RC3 标签提交） | `v0.1.0` 是里程碑决定，只在专门的 release MR 由 `tools/bump-version.sh` bump |
+| 包语义面 | 包声明 `(edition 1)`、`zio.lock` schema 3 的 `:edition` | `edition 1` | 首版保持 edition 1。语法与模块边界见 [ADR-002](../design/adrs.org#adr-002)、[ADR-013](../design/adrs.org#adr-013)，历史切换记录见 §1.1 |
 | 破坏性变更 | 新增显式 Edition | 未发布 | 按 [ADR-026](../design/adrs.org#adr-026) 通过新 Edition 引入，附规范差值、双侧一致性用例与迁移说明 |
 
 版本号不承担语义兼容承诺：升 minor 不等于语义破坏，语义破坏也不靠版本号表达。详见 [roadmap.md §1](roadmap.md#1-版本轴与-edition-轴)。
