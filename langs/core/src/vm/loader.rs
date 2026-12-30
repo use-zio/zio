@@ -653,9 +653,9 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     }
 }
 
-/// Pre-expand stdlib control macros (`let*`, `cond`, `and`, `or`) once at
-/// Stage-0 bootstrap time so the AST-interpreted compiler bundle does not
-/// re-invoke the VM macro expander on every token and AST node it compiles.
+// Pre-expand stdlib control macros (`let*`, `cond`, `and`, `or`) once at
+// Stage-0 bootstrap time so the AST-interpreted compiler bundle does not
+// re-invoke the VM macro expander on every token and AST node it compiles.
 
 fn stage0_gensym(span: Option<crate::span::Span>) -> Sexp {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
