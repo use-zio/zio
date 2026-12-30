@@ -105,8 +105,8 @@ unsafe fn crc32c_aarch64(bytes: &[u8]) -> u32 {
 #[inline]
 pub fn crc32c(bytes: &[u8]) -> u32 {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
-    {
-        return unsafe { crc32c_sse42(bytes) };
+    unsafe {
+        crc32c_sse42(bytes)
     }
     #[cfg(all(
         target_arch = "x86_64",
@@ -119,8 +119,8 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
         }
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
-    {
-        return unsafe { crc32c_aarch64(bytes) };
+    unsafe {
+        crc32c_aarch64(bytes)
     }
     #[cfg(all(target_arch = "aarch64", not(target_feature = "crc"), feature = "std"))]
     {
@@ -128,7 +128,13 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
             return unsafe { crc32c_aarch64(bytes) };
         }
     }
-    crc32c_software(bytes)
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "sse4.2"),
+        all(target_arch = "aarch64", target_feature = "crc")
+    )))]
+    {
+        crc32c_software(bytes)
+    }
 }
 
 #[cfg(test)]
