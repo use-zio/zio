@@ -38,10 +38,27 @@ fn main() {
     // `$OUT_DIR/compiler.zbw1` and enable `cfg(has_compiler_zbw1)` so cold
     // starts install the compiled bytecode frontend directly (~30 ms) instead
     // of AST-interpreting 345 KB of compiler source on every process launch.
+    println!("cargo:rustc-check-cfg=cfg(has_compiler_zbw2)");
     println!("cargo:rustc-check-cfg=cfg(has_compiler_zbw1)");
     let compiler_dir = manifest_dir.join("assets/compiler");
+    let compiler_zbw2_src = compiler_dir.join("compiler.zbw2.b64");
     let compiler_src = compiler_dir.join("compiler.zbw1.b64");
-    if compiler_src.exists() {
+    if compiler_zbw2_src.exists() {
+        println!("cargo:rerun-if-changed={}", compiler_zbw2_src.display());
+        let encoded = fs::read_to_string(&compiler_zbw2_src)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", compiler_zbw2_src.display()));
+        let decoded = decode_base64(&encoded)
+            .unwrap_or_else(|e| panic!("failed to decode {}: {e}", compiler_zbw2_src.display()));
+        assert!(
+            decoded.starts_with(b"ZBW2"),
+            "{} did not decode to a ZBW2 payload",
+            compiler_zbw2_src.display()
+        );
+        let dst = out_dir.join("compiler.zbw2");
+        fs::write(&dst, &decoded)
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", dst.display()));
+        println!("cargo:rustc-cfg=has_compiler_zbw2");
+    } else if compiler_src.exists() {
         println!("cargo:rerun-if-changed={}", compiler_src.display());
         let encoded = fs::read_to_string(&compiler_src)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", compiler_src.display()));

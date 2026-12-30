@@ -1488,6 +1488,7 @@ pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
                     .ok_or_else(|| EvalError::custom(format!("key not found in map: {key}")))
             }
         }
+        Value::ByteView(view) => crate::builtins::buffer::byte_view_get(view, key, default),
         // ADR-069: a set holds no associated values — membership is
         // `contains?` / `set-contains?`, not a lookup.
         Value::Set(_) => Err(EvalError::custom(
@@ -1511,6 +1512,7 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         // ADR-069: a set counts its members.
         Value::Set(set) => set.len() as i64,
         Value::String(s) => s.chars().count() as i64,
+        Value::ByteView(view) => crate::builtins::buffer::byte_view_count(view)?,
         // nil is the empty sequence (aligned with Clojure); count sees 0.
         Value::Nil => 0,
         other => return Err(EvalError::type_error("countable", other.value_type())),

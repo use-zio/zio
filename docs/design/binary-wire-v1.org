@@ -3,6 +3,8 @@
 #+DATE: 2026-12-17
 #+STATUS: Draft (TASK-23)
 
+本稿记录 ZBW1 的设计背景。新容器、外语接口和进程帧见 [[file:binary-wire-v2.org][ZBW2 提议]]。两版独立识别，不能混用字段或在校验失败后回退。
+
 * 背景与目标
 
 当前 =zio-core= 内嵌的预编译标准库 =core.wire.json=（约 923 KB）在每次进程启动时通过 =serde_json::from_str= 反序列化，贡献了冷启动增量的主要部分（残余约 +4.2 ms），同时放大了三阶段自举固定点（=test-self-host-raw=）的序列化开销。此外，全仓对 =serde_json= 的依赖分布在 14 个核心源文件中，导致浏览器 WASM 与 ESP32 固件被迫携带完整 JSON 解析器与动态 DOM（=serde_json::Value=）。

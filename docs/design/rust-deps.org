@@ -3,12 +3,12 @@
 #+ORDER: 11
 #+STATUS: 草稿（待评审）
 
-=rs/= 族今天是编译进引擎的 Rust 包：首批成员是 zio-host 模块的别名视角，不是用户可组合的依赖。本文是[[https://github.com/use-zio/zio/issues/35][issue #35]] 的设计草稿：让 zio 应用声明式地使用任意 crates.io 依赖——项目清单声明、构建期生成桥、锁文件钉住内容身份。rs/ 族的现状语义见[[ffi.org][外语前缀与反向嵌入]]；清单与锁文件的母法见[[packages.org][包与能力包分发]]；授权边界见[[plugins.org][能力包]]。
+本文保留[[https://github.com/use-zio/zio/issues/35][#35]] 对 Cargo 依赖、桥生成和离线复现的早期设计。下文的专用 =:rust-deps= 与全局 =rs/= 注册方案只用作对照。按 [[file:adrs.org::#adr-020][ADR-020]]，Rust 是来源生态，构建输入归入[[file:packages.org::#foreign-dependencies][外语锁]]，按[[file:ffi.org::#foreign-backends][目标与执行边界]]选择桥。
 
 * 背景与现状
 
 - =rs/http-request=、=rs/db-*=、=rs/tensor-*= 等别名与对应 =host/= 名绑定*同一实现*——同一策略检查、同一能力执法、同一诊断词表。别名不新增能力，只是命名视角。
-- "在 zio 里直接用任意 rs/xx crate"目前做不到：crate 必须先编译进引擎，应用无法自己组合 Rust 依赖。[[ffi.org][外语前缀与反向嵌入]]已如实挂账："声明式 cargo 依赖是 WP-08 的后续工作，本设计不覆盖"——本文接这笔账。
+- 构建期生成的桥只暴露声明内的接口。由宿主预装的别名不能代替用户声明和锁定的 Cargo 依赖。
 - WP-08 本体已落地：项目清单 =zio.pkg=、锁文件 =zio.lock=、registry 索引与离线复现都是既有事实。本设计在其上*只加一段*，不另起炉灶。
 - 诚实边界：任意 crate 的函数不是天然安全的宿主面。桥暴露的是函数调用，不是能力沙箱——crate 的副作用（网络、文件、进程）属于引擎进程，授权问题必须显式回答（见授权边界）。
 

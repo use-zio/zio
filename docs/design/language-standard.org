@@ -27,7 +27,7 @@ Edition、实现锚点、合同测试与一致性用例锚点；规则 ID 方案
 | [[spec/10-modules.org][10 模块]] | 唯一文件头 =module=/=require=/=export=、=:refer=/=:as=、限定名、循环依赖、模块根序（ADR-013） | 草案 |
 | [[spec/11-errors.org][11 错误与条件]] | 错误形态与 span、=ZIO-E*= 诊断码表、=try/catch=、条件/restart/unwind-protect | 草案 |
 | [[spec/12-stdlib.org][12 标准库]] | 来源分层与遮蔽、集合/序列/字符串、Effect-First IO、JSON、原生测试（ADR-008/014/016） | 草案 |
-| [[spec/13-ffi-embed.org][13 外语前缀与反向嵌入]] | =#js=/=#py=/=#c=、固定词法外语块、C ABI 与版本化嵌入接口、capability-denied（ADR-006/020） | 草案 |
+| [[spec/13-ffi-embed.org][13 外语模块与反向嵌入]] | =#!js"…"=、=#!py"…"=、=#!c"…"=、固定词法外语块、四类后端的接口边界、C ABI 与版本化嵌入、能力拒绝（ADR-006/020） | 草案 |
 | [[spec/14-profiles.org][14 运行 profile 与预算]] | 8 能力位 =CapabilitySet=、四类独立预算、脚本预算边界、=--target= 差异（ADR-009/021） | 草案 |
 | [[spec/15-conformance.org][15 一致性套件]] | 目录组织、manifest 三列制、VM 唯一权威面（ADR-017）、稳定性与 Edition 的一致性要求、用例流程 | 草案 |
 

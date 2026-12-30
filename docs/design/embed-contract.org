@@ -3,7 +3,7 @@
 #+ORDER: 9
 #+STATUS: 草稿（待评审）
 
-同一 =js/= 前缀在 wasm 浏览器面与 native 引擎面是*两个语义不互为子集的家族*：同名不同义、单参/双参签名直接冲突，同一份 zio 代码在两面之间不可移植。本文是[[https://github.com/use-zio/zio/issues/32][issue #32]] 的设计草稿：先摆出冲突（全部按当前代码行为记录），再给出统一合同。双家族现状的如实分立记录见[[ffi.org][外语前缀与反向嵌入]]；本文不改变其"合同测试钉死各自边界"的方法，只把两族收进一个合同。
+本文保留[[https://github.com/use-zio/zio/issues/32][#32]] 对浏览器与 QuickJS 同名操作、参数数量和句柄的早期分析。下文按参数数量合并 =js/= 的方案只用作对照。现行应用入口按 [[file:adrs.org::#adr-020][ADR-020]] 和[[file:ffi.org::#foreign-contract][外语接口合同]]选择绑定，原有前缀的独立语义见[[file:spec/13-ffi-embed.org][第 13 章]]。
 
 * 现状：同名不同义
 

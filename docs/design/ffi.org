@@ -1,17 +1,76 @@
-#+TITLE: 外语前缀与反向嵌入
-#+DESCRIPTION: js//py//rs/ 三个前缀族的真实语义：rs 是编译进引擎的 Rust 包、py 是 launcher 授权的 sidecar、js 在 wasm 与 native 是两个家族；反向面为 Rust/JS/Python 三向嵌入。授权边界见能力包设计。
+#+TITLE: 外语模块、四类后端与反向嵌入
+#+DESCRIPTION: 从生态说明符、目标与锁定依赖到会话授权，区分宿主直通、原生桥、WIT 组件与隔离进程，规定跨界值、回调与释放边界。
 #+ORDER: 8
 
-前缀族回答：​*zio 代码如何直接复用外语世界的既有包，以及 zio 如何被其他语言嵌入？*​ 能力如何被发现与被授权见[[plugins.org][能力包]]；本文约定三族前缀的语义与边界。
+* 从模块到一次调用
+:PROPERTIES:
+:CUSTOM_ID: foreign-contract
+:END:
 
-* 三族前缀
+[[adrs.org::#adr-020][ADR-020]] 采纳了 [[https://github.com/use-zio/zio/issues/109][#109]] 的四类执行边界。生态名说明要使用哪个包，后端说明代码在哪里运行、谁能访问内存、谁负责释放。具体接口的稳定性见 [[spec/13-ffi-embed.org][规范第 13 章]]。[[adrs.org::#adr-027][ADR-027]] 的操作签名和 [[adrs.org::#adr-028][ADR-028]] 的 ZBW2 线格式仍为提议。
+
+1. *解析与构建*。=(require [#!py"pandas" :as pd])= 引入逻辑模块。Reader 只产生语法节点，不搜索解释器、不执行导入。工具链按 [[packages.org::#foreign-dependencies][包声明与锁]] 把生态、包名和目标解析为唯一的后端、提供者与导出合同。外语块也经同一边界，按 [[adrs.org::#adr-006][ADR-006]] 参数化传值。
+2. *装载与调用*。在任何外部初始化前核验制品需求、锁定身份与宿主授权。当前上下文通过 =ForeignEffect= 装配提供者。处理器可模拟请求或收窄权限。真正访问外部资源时始终复核当前 =CapabilitySet=、宿主策略、资源归属与预算，包括命中缓存、回调和转发路径。缺授权按 =CapabilityDenied= 拒绝，导入、装载和句柄本身都不能授予权限。
+
+[[file:../book/06-ffi-sandbox-shapes.org::#foreign-session][会话示例]]中的拟议写法 =(with-foreign-session (session pd) ...)= 由宏按语法解析模块别名 =pd=，把会话绑定给 =session=。导出函数进 Lisp-2 函数槽，=#'pd/read_csv= 可传给 =call=。有状态对象以 ZOS 代理参与 Protocol 分派，=.= 读成员或调用方法，=.!= 写成员。离开作用域前将需要保留的结果显式转为独立值。不得带出仍可操作的代理、绑定方法、回调或映射。
+
+[[primitive-taxonomy-and-naming.org::#foreign-operations][提供者请求提议]]把会话激活和导出调用分开。=ForeignOpen= 只接受已解析声明。=ForeignCall= 携带会话、已校验导出描述符和实参，提供者复核签名、参数布局与所有权。直接调用和经 =#'= 取得函数值后调用经过同一检查。禁止把任意符号串、地址或路径当作调用权限。
+
+* 后端与目标裁决
+:PROPERTIES:
+:CUSTOM_ID: foreign-backends
+:END:
+
+| =:backend= | 执行边界 | 必须核验的条件 |
+|---+---+---|
+| =:host= | 直接调用宿主注入的接口，如浏览器 DOM、IDE 或 ESP32 的 =embedded-hal= | 宿主提供者身份、公开操作和资源范围。宿主实现属于信任边界 |
+| =:native= | 同进程标准 C ABI，构建期生成包装桥 | =:static= 预链接也要显式授予 =:unsafe-native= 并满足各操作的能力要求。=:dynamic= 的运行期装载仍是提议，禁止按任意路径找库 |
+| =:component= | WASI Component Model，以 WIT world 描述导入、导出和 =resource= | 由组件运行时隔离线性内存，按授权链接每项导入，区分资源借用和所有权转移。桌面可采用 Wasmtime AOT |
+| =:process= | 独立进程承载解释器、原生扩展或工具，如 pandas、PyTorch | 锁定运行环境，逐项限制可执行文件、参数、环境、文件根、网络、资源上限和通信端点。检查操作系统能否实施所需隔离 |
+
+工具链按目标三元组和 Profile 检查可达依赖。下表给出选择上限，每项还须有匹配的运行时、接口与授权。未列出的目标须单独定义，不从相近机器推断。
+
+| 目标 Profile | 可选边界 | 静态限制 |
+|---+---+---|
+| 桌面 Native | 四类 | 分别核对目标 ABI、组件引擎与进程隔离条件 |
+| Browser WASM | =:host=、=:component= | 组件需要明确的适配环境，拒绝原生库与本地子进程 |
+| WASI | =:host=、=:component= | 拒绝浏览器专属接口、原生库与本地子进程。Preview 1 模板不推出组件支持 |
+| iOS | =:host=、=:native :static= | 禁止依赖动态装载或 JIT |
+| MCU | =:host=、=:native :static= | 裁掉不可达的组件和进程运行时。仍有可达引用就报错 |
+
+目标冲突在构建期指向原始导入或块的 span。装载期若缺提供者、制品不匹配或授权不足，拒绝启动所需模块。不得静默更换后端、回退到系统包、放宽沙箱或换协议重试。对同进程原生代码，能力检查只能约束进入桥的路径，无法限制恶意机器码、恢复内存破坏或强制中断卡死的调用。要求硬超时或不信任扩展时，应显式选择具有相应隔离和终止保证的进程配置。
+
+* 值、缓冲与资源
+
+控制面按边界使用宿主接口、标准 C ABI 或 WIT。[[https://github.com/use-zio/zio/issues/110][#110]] 为 =:process= 提议 [[binary-wire-v2.org::#frame-session][ZBW-Frame 会话协议]]，用结构化值和资源引用传递请求。大块数据在双方明确同意布局和生命周期后才共享。
+
+| 交接方式 | 有效期与失败边界 |
+|---+---|
+| 纯值 | 按声明保留类型和精度，接收方持有独立副本。表示不了就拒绝，不经浮点或调试字符串静默转换 |
+| 固定缓冲或共享视图 | 同进程借用期间固定地址并禁止冲突写入、移动和扩容。慢调用前让 VM 进入可安全回收其他对象的状态，驱动停止访问后才能解除固定或解映射 |
+| 会话句柄 | 外部对象由会话资源表持有。按会话、槽位、代际、类型与访问权校验。借用不转移释放权，拥有者显式释放一次，关闭后旧引用失效 |
+
+跨进程通过受授权的共享内存对象和有界偏移重建本地视图，不能传递进程指针或对侧的释放函数。拟议的 =(map-memory handle :offset start :length n :access :read)= 由提供者核验来源、权限、无溢出范围、实际地址对齐和布局。=close= 归还根映射的租约并吊销派生访问。Arrow C Data 的多缓冲及子数组须逐一校验。DLPack 须核对设备、形状、步幅和同步，设备指针不能直接当 CPU 字节。无法安全映射时拒绝，复制须由调用方明确选择。
+
+静止制品只保存声明和可持久化的值。活动句柄、共享内存描述符、回调、续体和授予凭据一律不能写入模块、包、镜像或接口摘要，嵌套在容器值中也一样。恢复时重新绑定并授权。
+
+* 回调、取消与关闭
+
+- 注册回调时，所属 VM 持有回调根，向外仅交付有期限的注册身份。外语栈帧对效应捕获和续体恢复不透明。重入须建立 [[spec/13-ffi-embed.org::#r-ffi-07][宿主动态域]]，不得让续体恢复已经返回的外语栈帧。Tier 1 的 C 回调只能在原 VM 线程同步执行。
+- 慢调用挂起 Fiber。外部线程只通过有界无锁事件队列投递请求身份和宿主数据，不能解引用 GC 对象或直接重入 VM。由原 VM 复核会话、代际、回调注册和授权，裁决完成与取消，最多交付一次。取消不撤销已发生的副作用。迟到结果只做资源清理。
+- 正常退出、抛错或取消都停止接收新请求，撤销回调注册，收割或取消在途请求。等外部访问结束后释放回调根、映射和句柄，再关闭提供者。显式释放与作用域清理共用一次释放权。关闭不得等待仍需同一 VM 执行的回调而造成死锁。
+- 可捕获的异常、panic、组件 trap 和子进程退出在边界截断，向 Zio 交付带操作、后端、来源 span 和原因的 ZOS Condition。绝不跨 C ABI 展开栈。预算耗尽、取消与调用失败分别报告，进度不明时不得自动重放。
+
+* 既有宿主前缀的局部合同
+
+[[spec/13-ffi-embed.org][R-FFI-01 至 04]] 保留各宿主已有的签名和错误。新模块通过显式后端选择提供者。[[embed-contract.org][按参数个数选择 JS 全局会话]] 与 [[rust-deps.org][按 crate 增加全局 rs/ 名]] 是早期提案，不能据此推导隐式会话、重载或授权。
 
 ** rs/ — 编译进引擎的 Rust 包
 
 =rs/xx= 是诚实命名：=xx= 是编译期链接进引擎的 Rust 包，以 native 形式暴露。首批族由 zio-host 提供（=rs/http-request=、=rs/db-*=、=rs/read-bytes=、=rs/write-atomic=、=rs/getenv=、=rs/tensor-*= 等），每个别名与对应 =host/= 名绑定*同一实现*——同一策略检查、同一能力执法、同一诊断词表（错误报告原始符号）。
 
 - 授权与 =host/= 完全一致：别名不新增任何能力，只是命名视角。
-- 声明式 cargo 依赖（项目清单里声明 rust-deps、构建期生成桥）是 WP-08 的后续工作，本设计不覆盖。
+- 外部 Rust 依赖的签名、桥和产物身份须另行声明。别名不提供任意 Cargo 包的访问权。
 
 ** py/ — launcher 授权的 Python sidecar
 
@@ -19,32 +78,33 @@
 
 - 传输：NDJSON 帧协议，=python -I -S -u= 起桥并由启动器指定 import roots；进程组隔离、rlimits、双向超时、stderr 封顶、会话寿命（见 zio-py crate）。
 - 值：严格 JSON profile 直来直去——i64 内整数精确、非有限数拒绝、不可序列化类型化拒绝，永不 stringify 硬转。
-- 会话：单例同线程（ADR-014）；eval 只收表达式，跨 eval 状态用 =setattr= 表达式落位；=py/close= 幂等。
-- 复用包的边界：装在授权解释器里的任何包（标准库或三方）都可 =py/call=；包自己的副作用属于该解释器进程的授权范围。
+- 会话为同线程单例，eval 只收表达式，=py/close= 幂等。解释器中的包可以产生该进程获准的副作用。锁定单个纯 Python 归档不能证明包含原生扩展的环境可用。此处的 NDJSON 合同与拟议的进程帧协议分别协商，不能自动互换。
 
-** js/ — 统一互操作面与目标专属底层分离
+** js/ — 浏览器与 QuickJS 两个家族
 
-Browser WASM（=globalThis= 直通）与 Native 嵌入式 QuickJS（显式引擎句柄）的底层机制不同，两族原语分别归入对应目标前缀，避免在同一 =js/= 命名空间下发生签名冲突；面向应用层的统一写法一律通过外语模块说明符 =#!js"..."=、原始块 =#!<js ...>...<!js>#= 与 =.= / =.!= 链式互操作机制宏暴露，由构建目标按运行环境自动绑定具体宿主提供者。
+同一个 =js/eval= 名在两种宿主上有不同签名。浏览器的全局对象和独立 QuickJS 引擎有不同的身份与生命周期。新应用按声明选择环境，不能由参数个数猜测执行边界。
 
 | 维度 | Browser WASM 宿主 | Native QuickJS 宿主 |
 |---|---|---|
 | 底层机制 | =globalThis= 直通，无引擎句柄 | 显式引擎句柄（=js/new=） |
-| 统一应用面 | =#!js"..."= + =.= / =.!= / =#'obj.fn= | =#!js"..."= + =.= / =.!= / =#'obj.fn= |
+| 既有调用 | =(js/eval code)= | =(js/eval engine source)= |
 | 值映射 | 原语直映射、JS 对象为不透明句柄 | =i64=/=BigInt= 精确映射，JS 对象为 =#js<engine>:<slot>= 句柄 |
 
 * 反向嵌入
 
-| 语言 | 面 | 状态 |
+| 嵌入者 | 入口 | 会话边界 |
 |---+---+---|
-| Rust | crates.io =zio-core=：=language_context(roots)= + =eval_source=，harness =Session= 提供独立运行，=ModuleSession= 保留已装载制品的模块状态 | 发布面随 tag 自动发布 |
-| JS | npm =@use-zio/zio=（WASM 引擎）：=ZioSession=（eval/eval_capture/eval_json/run_bundle） | 发布面随 tag 同步归档 |
-| Python | =zio-lang=（pyo3）：=zio.eval(source)=、=zio.Session=（eval/eval_capture/reset）、=zio.ZioError= | 本战役交付；PyPI 发布面为后续工作 |
+| Rust | =language_context_with_io= 与 =eval_source=、harness =Session= 和 =ModuleSession= | 区分源码求值与制品模块调用 |
+| C | =contribs/native/libzio/include/zio.h= | 独立 ABI 版本与 =struct_size= 协商，线程亲和，同步返回，逐次预算，见 [[spec/13-ffi-embed.org::#r-ffi-13][R-FFI-13]] |
+| JS | =@use-zio/zio= 的 =ZioSession= | WASM 引擎中的求值、捕获与 bundle 执行 |
+| Python | =zio.eval=、=zio.Session=、=zio.ZioError= | 独立求值、会话求值与重置 |
 
-反向面默认零授权：ModuleRoots 空、CapabilitySet 空——语言面完整、能力面为零（fail-closed 默认形状）。需要能力由嵌入者显式授予。
+嵌入者显式提供允许访问的模块根、宿主接口和授权，默认零授权。嵌入会话与出站模块的资源作用域分别管理。
 
 Rust =ModuleSession= 按 =.zioc= 声明的模块和导出名装载、调用。同一线程可重复调用已装载的导出，模块状态随会话保留，每次装载和调用独立扣减预算。装载失败回退模块注册，关闭释放会话持有的上下文和资源。已经交给 Rust 调用方的值随其自身所有权存活。
 
-* 与路线图的关系
+* 自举与反向导出
 
-- WP-09（双向 FFI 值/能力/错误合同）的值映射细则以本文件为坐标；两个 js/ 家族的统一与声明式 rs 依赖是它的前两个挂账。
-- ZIO-030（统一嵌入合同）落地时，Session/上下文生命周期与句柄释放在这里对齐。
+版本化 C SDK 由外部程序持有 Zio 会话，按模块调用导出。预留的 =export-abi= 与 =export-component= 则面向将选定 Zio 接口直接发布成原生库（=.so= / =.a=）或 WIT 组件（=.wasm= / =.wit=）。这些名字不构成稳定的导出语法，普通模块的 =export= 不自动产生外部 ABI。
+
+WIT 与 C ABI 绑定生成器由纯 Zio 描述和生成，平台编译器负责校验目标布局与调用约定。IR 为固定宽度标量、定长布局、固定缓冲和 GC 安全点预留表示。接口不得依赖 Rust 类型布局或 VM 私有指针。按 [[adrs.org::#adr-017][ADR-017]] 保留无 JIT 路径，内联或拆箱必须保留分派、授权、预算、错误和清理语义。

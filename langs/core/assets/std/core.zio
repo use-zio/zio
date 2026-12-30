@@ -1886,6 +1886,32 @@
             (recur (+ i 1) (put acc k (call f (get m k)))))
           acc)))))
 
+;; (with-buffer [out :capacity n] body...) → immutable bytes (ADR-027)
+;; Opens a scoped mutable byte builder bound to `out`, runs `body...` inside
+;; a `:once :deny` extent, and on normal exit freezes & publishes the written
+;; prefix as immutable bytes while revoking `out` and all derived views.
+;; On abnormal exit, discards unwritten bytes and revokes all aliases.
+(defmacro with-buffer (spec &rest body)
+  (if (not (or (vector? spec) (list? spec)))
+    (error "invalid-option: with-buffer requires [out] or [out :capacity n]")
+    (let* ((items (if (list? spec) (into [] spec) spec))
+           (n (count items)))
+      (if (not (or (= n 1) (= n 3)))
+        (error "invalid-option: with-buffer requires [out] or [out :capacity n]")
+        (let ((name (get items 0)))
+          (if (not (symbol? name))
+            (error "invalid-option: with-buffer binding name must be a symbol")
+            (if (and (= n 3) (not (eq? (get items 1) :capacity)))
+              (error (str "invalid-option: unknown with-buffer option " (str (get items 1))))
+              (let ((cap (if (= n 3) (get items 2) nil)))
+                (list 'let (list (list name (list 'byte-builder--new cap)))
+                      (list '%with-extent
+                            {:cleanup :once :reentry :deny
+                             :after (list 'fn (list) (list 'byte-builder--revoke! name))}
+                            (list 'do
+                                  (cons 'do body)
+                                  (list 'byte-builder--finish! name))))))))))))
+
 ;; ── Module export marker ─────────────────────────────────────
 
 ;; All defs above are implicitly exported.

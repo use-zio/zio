@@ -68,6 +68,11 @@ impl ClassRegistry {
                 .find_by_name("Condition")
                 .unwrap_or_else(|| top.clone()),
             Value::Buffer(_) => self.find_by_name("Buffer").unwrap_or_else(|| top.clone()),
+            Value::Bytes(_) => self.find_by_name("Bytes").unwrap_or_else(|| top.clone()),
+            Value::ByteView(_) => self.find_by_name("ByteView").unwrap_or_else(|| top.clone()),
+            Value::ByteBuilder(_) => self
+                .find_by_name("ByteBuilder")
+                .unwrap_or_else(|| top.clone()),
             Value::Future(_) => self.find_by_name("Future").unwrap_or_else(|| top.clone()),
             Value::Channel(_) => self.find_by_name("Channel").unwrap_or_else(|| top.clone()),
             Value::Continuation(_) => self
@@ -945,6 +950,9 @@ pub fn value_class_name(v: &Value) -> String {
         Value::Package(_) => "Package".into(),
         Value::Object(o) => o.header().class.name.clone(),
         Value::Buffer(_) => "Buffer".into(),
+        Value::Bytes(_) => "Bytes".into(),
+        Value::ByteView(_) => "ByteView".into(),
+        Value::ByteBuilder(_) => "ByteBuilder".into(),
         Value::Future(_) => "Future".into(),
         Value::Channel(_) => "Channel".into(),
         Value::Continuation(_) => "Continuation".into(),

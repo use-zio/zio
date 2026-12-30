@@ -793,6 +793,112 @@ unsafe impl Trace for SetValue {
 /// pointer-level already (Arc root, O(1) clone) and stays inline at 24
 /// bytes, as do strings/symbols/keywords (ADR-031). The const assertion
 /// below pins `size_of::<Value>()` at the 32-byte target.
+/// Fixed-width element layout for read-only byte views (ADR-027).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ByteElemType {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+    F32,
+    F64,
+}
+
+impl ByteElemType {
+    pub fn width(self) -> usize {
+        match self {
+            Self::U8 | Self::I8 => 1,
+            Self::U16 | Self::I16 => 2,
+            Self::U32 | Self::I32 | Self::F32 => 4,
+            Self::U64 | Self::I64 | Self::F64 => 8,
+        }
+    }
+
+    pub fn keyword_name(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::I8 => "i8",
+            Self::U16 => "u16",
+            Self::I16 => "i16",
+            Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::U64 => "u64",
+            Self::I64 => "i64",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+}
+
+/// Byte order for fixed-width byte views and codecs (ADR-027).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ByteEndian {
+    Little,
+    Big,
+}
+
+/// Mutable state of a scoped `with-buffer` builder (ADR-027).
+#[derive(Debug)]
+pub struct ByteBuilderState {
+    pub data: Vec<u8>,
+    pub capacity_limit: Option<usize>,
+    pub revoked: bool,
+}
+
+/// Shared handle to a scoped `with-buffer` builder; revoked on publish or scope exit.
+#[derive(Debug)]
+pub struct ByteBuilderCell {
+    pub inner: parking_lot::Mutex<ByteBuilderState>,
+}
+
+impl ByteBuilderCell {
+    pub fn new(capacity_limit: Option<usize>) -> Self {
+        let data = match capacity_limit {
+            Some(cap) => Vec::with_capacity(cap),
+            None => Vec::new(),
+        };
+        Self {
+            inner: parking_lot::Mutex::new(ByteBuilderState {
+                data,
+                capacity_limit,
+                revoked: false,
+            }),
+        }
+    }
+}
+
+/// Backing storage shared by a read-only `ByteView` (ADR-027).
+#[derive(Debug, Clone)]
+pub enum ByteSource {
+    MutableBuffer(Arc<parking_lot::Mutex<Vec<u8>>>),
+    ImmutableBytes(Arc<Vec<u8>>),
+    Builder(Arc<ByteBuilderCell>),
+}
+
+/// Read-only shared window over contiguous byte storage (ADR-027).
+#[derive(Debug)]
+pub struct ByteView {
+    pub source: ByteSource,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub elem_type: ByteElemType,
+    pub endian: ByteEndian,
+}
+
+impl ByteView {
+    pub fn byte_len(&self) -> usize {
+        self.byte_end - self.byte_start
+    }
+
+    pub fn elem_count(&self) -> usize {
+        self.byte_len() / self.elem_type.width()
+    }
+}
+
 #[derive(Debug)]
 pub enum Value {
     Nil,
@@ -840,6 +946,12 @@ pub enum Value {
     /// Mutable byte vector (Buffer). Contents are pure bytes — no language
     /// values inside, so it stays an `Arc` and never joins a cycle.
     Buffer(Arc<parking_lot::Mutex<Vec<u8>>>),
+    /// Immutable byte sequence (ADR-027, published by `with-buffer`).
+    Bytes(Arc<Vec<u8>>),
+    /// Read-only shared byte window (ADR-027 `view`).
+    ByteView(Arc<ByteView>),
+    /// Scoped mutable byte builder (ADR-027 `with-buffer`).
+    ByteBuilder(Arc<ByteBuilderCell>),
     /// Asynchronous Future / Promise.
     Future(Gc<FutureCell>),
     /// CSP Channel for concurrent message passing.
@@ -923,6 +1035,9 @@ impl Clone for Value {
                 Value::Condition(c) => Value::Condition(c.clone()),
                 Value::Package(p) => Value::Package(p.clone()),
                 Value::Buffer(b) => Value::Buffer(b.clone()),
+                Value::Bytes(b) => Value::Bytes(b.clone()),
+                Value::ByteView(v) => Value::ByteView(v.clone()),
+                Value::ByteBuilder(b) => Value::ByteBuilder(b.clone()),
                 Value::Future(f) => Value::Future(f.clone()),
                 Value::Channel(c) => Value::Channel(c.clone()),
                 Value::BigInt(b) => Value::BigInt(b.clone()),
@@ -1223,6 +1338,9 @@ impl PartialEq for Value {
             (Value::NativeFunction(a), Value::NativeFunction(b)) => a.eq(b),
             (Value::Object(a), Value::Object(b)) => *a == *b,
             (Value::Buffer(a), Value::Buffer(b)) => Arc::ptr_eq(a, b),
+            (Value::Bytes(a), Value::Bytes(b)) => a.as_slice() == b.as_slice(),
+            (Value::ByteView(a), Value::ByteView(b)) => Arc::ptr_eq(a, b),
+            (Value::ByteBuilder(a), Value::ByteBuilder(b)) => Arc::ptr_eq(a, b),
             (Value::Future(a), Value::Future(b)) => crate::gc::ptr_eq(a, b),
             (Value::Channel(a), Value::Channel(b)) => crate::gc::ptr_eq(a, b),
             (Value::Continuation(a), Value::Continuation(b)) => crate::gc::ptr_eq(a, b),
@@ -1329,6 +1447,12 @@ impl Hash for Value {
             Value::Package(p) => p.cell_id().hash(state),
             Value::Object(o) => o.hash(state),
             Value::Buffer(b) => Arc::as_ptr(b).hash(state),
+            Value::Bytes(b) => {
+                std::mem::discriminant(self).hash(state);
+                b.as_slice().hash(state);
+            }
+            Value::ByteView(v) => Arc::as_ptr(v).hash(state),
+            Value::ByteBuilder(b) => Arc::as_ptr(b).hash(state),
             Value::Future(f) => f.cell_id().hash(state),
             Value::Channel(c) => c.cell_id().hash(state),
             Value::Continuation(c) => c.cell_id().hash(state),
@@ -1351,6 +1475,9 @@ unsafe impl Trace for Value {
             | Value::Char(_)
             | Value::NativeFunction(_)
             | Value::Buffer(_)
+            | Value::Bytes(_)
+            | Value::ByteView(_)
+            | Value::ByteBuilder(_)
             | Value::BigInt(_)
             | Value::Rational(_)
             // ADR-082: the handle's contents are host-side (kind, id,
@@ -1476,6 +1603,9 @@ impl Value {
             Value::Package(_) => "package",
             Value::Object(_) => "object",
             Value::Buffer(_) => "buffer",
+            Value::Bytes(_) => "bytes",
+            Value::ByteView(_) => "byte-view",
+            Value::ByteBuilder(_) => "byte-builder",
             Value::Future(_) => "future",
             Value::Channel(_) => "channel",
             Value::Continuation(_) => "continuation",
@@ -1695,6 +1825,21 @@ impl std::fmt::Display for Value {
             Value::Buffer(b) => {
                 let len = b.lock().len();
                 write!(f, "#<buffer len={len}>")
+            }
+            Value::Bytes(b) => write!(f, "#<bytes len={}>", b.len()),
+            Value::ByteView(v) => write!(
+                f,
+                "#<byte-view len={} as=:{}>",
+                v.byte_len(),
+                v.elem_type.keyword_name()
+            ),
+            Value::ByteBuilder(b) => {
+                let st = b.inner.lock();
+                if st.revoked {
+                    write!(f, "#<byte-builder revoked>")
+                } else {
+                    write!(f, "#<byte-builder len={}>", st.data.len())
+                }
             }
             Value::Future(_) => write!(f, "#<future>"),
             Value::Channel(_) => write!(f, "#<channel>"),

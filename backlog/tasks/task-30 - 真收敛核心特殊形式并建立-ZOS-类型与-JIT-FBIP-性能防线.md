@@ -1,7 +1,7 @@
 ---
 id: TASK-30
 title: 真收敛核心特殊形式并建立 ZOS、渐进类型与 JIT/FBIP 性能防线
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22T02:02:00Z'
 labels:
@@ -51,7 +51,7 @@ ordinal: 300
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 完成 `internal_primitive_handler` 17 个 `%` 内部特殊形式的逐项拆解与收敛路线落地（控制流全部真建在效应内核上），规范明确分离文件头文法与表达式核心特殊形式
-- [ ] #2 形成 `defprotocol` ↔ `defgeneric` 统一语义裁决，并在 ADR-012 中补齐泛型类型变量与多分支 `ftype` 签名文法预留
+- [ ] #2 `defprotocol` ↔ `defgeneric` 统一分派已落地（PR #111 / #103 已关闭）；待在 ADR-012 中补齐泛型类型变量与多分支 `ftype` 签名文法预留
 - [ ] #3 编译器落地 last-use `MoveLocal`（附真实热循环 FBIP 原地复用命中基准证明）与 `#{SealedClass :k v}` 编译期直构快路径
 - [ ] #4 规范明确 `handler` 子句 `resume` 词法保护边界、正式/开发模式模块函数重定义边界，以及整数商与 `Rational` 热路径性能指引
 <!-- AC:END -->

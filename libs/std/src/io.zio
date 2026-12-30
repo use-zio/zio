@@ -41,10 +41,10 @@
 
 (module std/io
   (export [IOStream MemoryStream BufferedStream UTF8Stream LimitStream ExclusiveResource
-           read-chunk write-all write-line read-line each-line copy-stream
-           flush seek close with-open exclusive-resource?
+           read-chunk read-into! write-chunk write-all write-line read-line each-line copy-stream
+           flush seek finish close with-open exclusive-resource?
            IOEffect FSEffect FSOpen FSStat FSExists FSListDir FSMkdir FSRemove FSRename
-           StreamEffect StreamRead StreamWrite StreamFlush StreamSeek StreamClose
+           StreamEffect StreamRead StreamReadInto StreamWrite StreamWriteFrom StreamFlush StreamSeek StreamFinish StreamClose
            NetEffect TCPConnect TCPListen TCPAccept TCPSocket TCPListener TLSSocket TLSUpgrade
            tcp-connect tcp-listen tcp-accept tcp-read-chunk tcp-write-chunk
            tls-connect tls-accept
@@ -53,12 +53,16 @@
            slurp slurp-bytes spit spit-bytes
            file-exists? stat list-dir mkdir remove rename]))
 (defclass IOStream nil
-  ((closed :arg nil :init false)))
+  ((closed :arg nil :init false)
+   (finished :arg nil :init false)))
 
 ;; ── 通用流操作泛型表 ─────────────────────────────────────────────
 
 (defgeneric read-chunk (stream max-bytes))
+(defgeneric read-into! (stream dst start end))
+(defgeneric write-chunk (stream src start end))
 (defgeneric write-all (stream bytes))
+(defgeneric finish (stream))
 (defgeneric read-line (stream))
 (defgeneric each-line (stream f))
 (defgeneric copy-stream (in out))
@@ -94,9 +98,81 @@
         false))))
 
 ;; close / flush 的 IOStream 默认方法：幂等关闭与空刷新。
+(defun io--require-writable-range (dst start end what)
+  (let ((t (type dst)))
+    (cond
+      ((not (= t :buffer))
+       (error 'StreamArgument (str what " requires a mutable Buffer, got " t)))
+      ((or (not (= (type start) :integer)) (not (= (type end) :integer)))
+       (error 'StreamArgument (str what " range bounds must be integers")))
+      ((or (< start 0) (< end start) (> end (size dst)))
+       (error 'StreamArgument (str "out-of-bounds: " what " range [" start ".." end ") exceeds size " (size dst))))
+      (true nil))))
+
+(defun io--require-readable-range (src start end what)
+  (let ((t (type src)))
+    (cond
+      ((not (or (= t :buffer) (= t :bytes) (= t :byte-view) (= t :byte-builder)))
+       (error 'StreamArgument (str what " requires readable bytes, got " t)))
+      ((or (not (= (type start) :integer)) (not (= (type end) :integer)))
+       (error 'StreamArgument (str what " range bounds must be integers")))
+      ((or (< start 0) (< end start) (> end (size src)))
+       (error 'StreamArgument (str "out-of-bounds: " what " range [" start ".." end ") exceeds size " (size src))))
+      (true nil))))
+
+(defmethod read-into! ((s IOStream) dst start end)
+  (io--require-writable-range dst start end "read-into!")
+  (io--ensure-open s)
+  (if (= start end)
+    (values 0 :ok)
+    (let* ((chunk (read-chunk s (- end start)))
+           (n (size chunk)))
+      (if (= n 0)
+        (values 0 :eof)
+        (do (copy! dst start chunk 0 n)
+            (values n :ok))))))
+
+(defmethod write-chunk ((s IOStream) src start end)
+  (io--require-readable-range src start end "write-chunk")
+  (io--ensure-open s)
+  (if (slot-value s :finished)
+    (error 'StreamClosed "write-chunk: write end is already finished")
+    (if (= start end)
+      0
+      (let ((n (write-all s (copy (view src :start start :end end)))))
+        (if (<= n 0)
+          (error 'StreamWriteZero "write-chunk: non-empty write made zero progress")
+          n)))))
+
+(defmethod write-all ((s IOStream) src)
+  (io--ensure-open s)
+  (let ((t (type src)))
+    (if (not (or (= t :buffer) (= t :bytes) (= t :byte-view) (= t :byte-builder)))
+      (error 'StreamArgument (str "write-all requires readable bytes, got " t))
+      (let ((total (size src)))
+        (loop ((pos 0))
+          (if (>= pos total)
+            total
+            (let ((n (write-chunk s src pos total)))
+              (if (or (not (= (type n) :integer)) (<= n 0))
+                (error 'StreamWriteZero (str "write-all: zero progress after writing " pos " bytes"))
+                (if (> (+ pos n) total)
+                  (error 'StreamArgument (str "write-all: write-chunk over-reported " n " bytes"))
+                  (recur (+ pos n)))))))))))
+
+(defmethod finish ((s IOStream))
+  (io--ensure-open s)
+  (if (slot-value s :finished)
+    nil
+    (do (flush s)
+        (set-slot! s :finished true)
+        nil)))
+
 (defmethod close ((s IOStream))
-  (set-slot! s :closed true)
-  nil)
+  (if (slot-value s :closed)
+    nil
+    (do (set-slot! s :closed true)
+        nil)))
 
 (defmethod flush ((s IOStream)) nil)
 
@@ -184,6 +260,9 @@
 
 (defmethod write-all ((s MemoryStream) buf)
   (io--ensure-open s)
+  (if (slot-value s :finished)
+    (error 'StreamClosed "MemoryStream write end is finished")
+    nil)
   (io--require-buffer buf "MemoryStream write-all")
   (set-slot! s :data
              (io--vec-append (slot-value s :data) (io--buffer->vector buf)))
@@ -495,6 +574,23 @@
   ((stream :required true)
    (offset :required true)
    (whence :required true)))
+
+(defclass StreamReadInto StreamEffect
+  ((stream :required true)
+   (dst :required true)
+   (start :required true)
+   (end :required true)
+   (timeout-ms :init nil)))
+
+(defclass StreamWriteFrom StreamEffect
+  ((stream :required true)
+   (src :required true)
+   (start :required true)
+   (end :required true)
+   (timeout-ms :init nil)))
+
+(defclass StreamFinish StreamEffect
+  ((stream :required true)))
 
 (defclass StreamClose StreamEffect
   ((stream :required true)))

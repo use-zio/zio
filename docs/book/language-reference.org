@@ -583,9 +583,109 @@ cleanup
 
 =print=​／​=println=​ 对字符串输出原内容，参数间空格，println 加换行；​=prn=​ 输出可读表示（字符串含引号／转义）。这些调用返回 =nil=​。​=read-line=​ 去掉行尾 CR／LF，读取失败当前返回 =nil=​。​=slurp=​、​=spit=​、​=load=​ 通过宿主 I/O；​=load=​ 顺序求值全部形式并返回最后值。宿主能力的拒绝是错误，不是静默读取宿主任意路径。
 
-=future-call=​ 按 ADR-010 双面同一合同：在 ADR-019 调度器宿主内，thunk 交给调度器纤程执行，=deref= 未交付时 park 当前纤程（自 deref 报死锁）；在无调度器的宿主（如 CLI 脚本运行面）降级为当场急切求值，thunk 错误在调用点浮现。promise 经 deliver 后可 deref，未交付时快速报错而不是等待。channel 提供同步消息队列，空队列 recv 与满的有界队列 send 可能阻塞。不能从这些名称推断并发调度、取消或不会阻塞。
+调度器内，=future-call= 把 thunk 交给纤程，=deref= 在结果未就绪时挂起当前纤程，自等待报死锁。无调度器时当场求值，错误在调用点浮现。手工 =promise= 经 =deliver= 后可读取，未交付时读取报错。[[file:06-ffi-sandbox-shapes.org::#channel-capacity][同步通道]]按先进先出传递消息，空队列 =recv!= 返回 =nil=，有界队列已满时 =send!= 报错。
 
 浏览器会话保留自己的语言环境，输出进入浏览器 console，不是原生 stdout。浏览器没有原生 stdin、工作目录或文件写入；文件读取限已注册虚拟源码。无 stdin 时 =read-line=​ 返回 nil。DOM、fetch、计时器与 JS 句柄桥属于浏览器宿主能力，不属于所有 Zio 程序的隐含环境。
+
+** 原语验证示例 · 从字节到会话
+:PROPERTIES:
+:CUSTOM_ID: primitive-contracts
+:END:
+
+按 [[file:../design/primitive-taxonomy-and-naming.org::#byte-signatures][ADR-027 字节操作]]，字节索引从零开始，结束位置不包含在区间内。=index-of= 返回相对整段输入的位置，=checksum= 只校验中间九个 ASCII 数字。包含任一侧的 =_= 都会改变结果。不要把集合的结构哈希写入协议校验字段。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let ((b (bytes "_123456789_")))
+  (println (index-of b (bytes "34") :start 1 :end 10))
+  (println (index-of b (bytes "9_") :start 1 :end 10))
+  (println (checksum b :crc32c :start 1 :end 10)))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+3
+nil
+3808858755
+#+END_EXAMPLE
+
+预期依次为 =3=、=nil=、=3808858755=。另见[[file:07-vm-artifacts-roadmap.org::#wire-frame][带载荷的帧]]，帧头本身不计入 CRC32C。
+
+*** 一份旧的释放通知
+
+假设同一会话中的槽 12 已经从第 3 代换到第 4 代。以下纯值例子只练习[[file:../design/binary-wire-v2.org::#wire-resources][释放消息的身份判定]]。保存一个三元组不会给调用者任何真实权限。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun accept-release (live incoming)
+  (if (= live incoming) :release :ignore))
+(let ((live [7 12 4]))
+  (println (accept-release live [7 12 3]))
+  (println (accept-release live [8 12 4]))
+  (println (accept-release live [7 12 4])))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+:ignore
+:ignore
+:release
+#+END_SRC
+
+实际会话还须检查发送者能否释放该资源，并原子地取得一次关闭权。重复消息不能再次运行释放函数。共享窗口按租约确认，不能因为同一段内存的起点相等就代为归还。
+
+*** 可控时钟与任务终态
+
+同一段计时逻辑换两个原点，两次都应得到 25 毫秒。下面的 =:tick= 由我们自己处理，例子不读取宿主时间。实际测量经过时间用 =monotonic-ms=，记录 Unix 时间戳用 =now-ms=。即使单位相同，两个时钟域的读数也不能直接相减。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(defun elapsed ()
+  (let ((start (perform :tick)))
+    (- (perform :tick) start)))
+(defun measure (origin)
+  (let ((now origin))
+    (with-handler
+      (handler (:tick () (set! now (+ now 25)) (resume now)))
+      #'elapsed)))
+(println (measure 0))
+(println (measure 9000))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+25
+25
+#+END_SRC
+
+下面的邮箱是提议接口。先用 =(send mailbox nil)= 发送一条消息，再调用 =timed-receive=。让处理器为 =monotonic-ms= 依次提供 100 与 125，预期三值为 =nil=、=:ok=、=25=。换成已排空的关闭邮箱，第二值应为 =:closed=。对照[[file:06-ffi-sandbox-shapes.org::#channel-capacity][同步通道]]，=send!=、=recv!= 保留立即返回或报错的行为。
+
+#+ZIO_TEST: skip planned ADR-027 异步邮箱和时钟事件
+#+BEGIN_SRC zio
+(defun timed-receive (mailbox)
+  (let ((start (monotonic-ms)))
+    (multiple-value-bind (message status) (receive mailbox)
+      (values message status (- (monotonic-ms) start)))))
+#+END_SRC
+
+*** 在作用域上选择隔离方式
+
+下例中 =worker= 是当前 VM 内的零参闭包，可以读取捕获的 =x=。任务结束后 =await= 取回结果，整个作用域应返回 42。把绑定改为 =[scope :isolation :vm]= 后，闭包不能跨堆传递，=spawn= 应在启动前拒绝。
+
+#+ZIO_TEST: skip planned ADR-027 同 VM 任务与闭包
+#+BEGIN_SRC zio
+(let* ((x 40) (worker (fn () (+ x 2))))
+  (with-tasks [scope]
+    (await (spawn scope worker))))
+#+END_SRC
+
+下面改用验收环境提供的可传输任务描述。让子任务停在可取消的等待点，=await= 应在清理完成后报告取消。另让任务先完成，必须保留先到的结果。平台不支持独立 VM 时，建立作用域就应失败。
+
+#+ZIO_TEST: skip planned ADR-027 隔离任务的取消和收割
+#+BEGIN_SRC zio
+(defun cancel-worker (task-spec)
+  (with-tasks [scope :isolation :vm]
+    (let ((task (spawn scope task-spec)))
+      (cancel task)
+      (await task))))
+#+END_SRC
 
 * 查询与帮助
 
@@ -631,6 +731,10 @@ first text
 rewritten
 #+END_SRC
 
+
+* 外语模块与执行边界
+
+[[file:06-ffi-sandbox-shapes.org::#foreign-session][第 6 章]]以同一套 =require=、=#'=、=call= 和点链写法对照四种执行边界。生态名不授予权限。应用调用声明中的导出，[[file:../design/primitive-taxonomy-and-naming.org::#foreign-operations][提供者]]处理激活、调用和映射请求。下面的 JavaScript 引擎接口适用于显式选择该宿主的程序。
 
 * JavaScript 库互操作
 

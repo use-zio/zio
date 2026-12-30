@@ -1540,6 +1540,7 @@ pub(crate) fn decode_wire_bin(
             return Err(EvalError::custom("ZBW1: bytecode offset out of range"));
         }
         let mut bcur = Cursor::new(&bytecode_bytes[code_offset..]);
+        bcur.checked_count(code_len, limits.max_instructions, 1, "bytecode")?;
         let mut code = Vec::with_capacity(code_len);
         for _ in 0..code_len {
             code.push(decode_instruction(&mut bcur, &pool, limits)?);
@@ -1768,6 +1769,78 @@ mod tests {
         assert!(
             decode_wire_bin(&bad_flags, &DecodeLimits::default()).is_err(),
             "ZBW1 must reject unknown header flag bits"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_function_code_len_before_prealloc() {
+        // Minimal ZBW1 container with 1 function claiming code_len = 1_000_000
+        // against a 1-byte bytecode section: must fail closed before Vec::with_capacity.
+        let mut strings = Vec::new();
+        write_uleb(&mut strings, 1);
+        write_uleb(&mut strings, 1);
+        strings.extend_from_slice(b"m");
+
+        let mut consts = Vec::new();
+        write_uleb(&mut consts, 0);
+
+        let mut proto = Vec::new();
+        write_uleb(&mut proto, 1); // fn_count = 1
+        write_opt_usize(&mut proto, None); // name
+        write_uleb(&mut proto, 0); // param_count = 0
+        write_opt_usize(&mut proto, None); // rest
+        write_uleb(&mut proto, 0); // state_locals = 0
+        write_uleb(&mut proto, 0); // locals = 0
+        write_uleb(&mut proto, 0); // captures = 0
+        write_uleb(&mut proto, 0); // code_offset = 0
+        write_uleb(&mut proto, 1_000_000); // code_len >> bytecode.len()
+        write_opt_usize(&mut proto, None); // doc
+        write_opt_usize(&mut proto, None); // doc_format
+
+        let bytecode = vec![0u8]; // 1 byte only
+
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&1u32.to_le_bytes()); // version
+        write_uleb(&mut meta, 0); // name = "m"
+        write_uleb(&mut meta, 0); // entry
+        write_opt_usize(&mut meta, None); // entry_name
+        write_opt_usize(&mut meta, None); // source
+
+        let sections: [(u16, &[u8]); 5] = [
+            (SEC_STRING_POOL, &strings),
+            (SEC_CONST_POOL, &consts),
+            (SEC_PROTO_TABLE, &proto),
+            (SEC_BYTECODE, &bytecode),
+            (SEC_MODULE_META, &meta),
+        ];
+
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&ZBW1_MAGIC);
+        buf.extend_from_slice(&ZBW1_FORMAT_VERSION.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&ZBW1_ABI_EPOCH.to_le_bytes());
+        buf.extend_from_slice(&(sections.len() as u32).to_le_bytes());
+
+        let mut offset = (16 + sections.len() * 12) as u32;
+        for &(sid, data) in &sections {
+            buf.extend_from_slice(&sid.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            offset += data.len() as u32;
+        }
+        for &(_, data) in &sections {
+            buf.extend_from_slice(data);
+        }
+
+        let err = match decode_wire_bin(&buf, &DecodeLimits::default()) {
+            Ok(_) => panic!("expected oversized code_len to fail closed"),
+            Err(e) => e,
+        };
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("bytecode"),
+            "expected fail-closed bytecode budget/EOF error, got: {msg}"
         );
     }
 

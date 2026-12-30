@@ -1,148 +1,142 @@
 #+TITLE: Zio 语言规范 · 08 并发
-#+DESCRIPTION: future/promise、通道、协作调度器、作用域与取消的现行合同；FIX-CONC-1 同步占位缺陷。本章按 ADR-012 同步占位现状冻结，并发化后多数条款要重写。
+#+DESCRIPTION: 区分同步通道、计算型 future 与普通纤程的现行合同，说明调度时间片、硬预算及任务与邮箱提议的边界。
 #+ORDER: 18
 
 * 本章范围
 
-本章规定并发与调度面的现行行为。*整个并发面处于 ADR-012 的同步占
-位阶段*：EvalContext 不是 =Send=，同一时刻只有一条执行线；本章写的是
-这个占位实现已可观察的合同，不承诺未来并发执行形态。
+R-CONC-01 至 07 规定同一 VM 内的现行行为。[[file:../../book/06-ffi-sandbox-shapes.org][手册 §6.3]] 的可执行示例覆盖同步收发、调度计数、等待交付、自等待死锁与未交付的 promise。
 
-*目标分层调度架构（已采纳方向）*：面向纤程软抢占（L0）、Share-Nothing
-多核多 VM 线程池（L1）、OS 多进程隔离池（L2）及基于 =zioge= 摘要的分
-布式计算（L3）的统一效应调度架构见 [[../adrs.org::#adr-010][ADR-010]]
-（全文 [[../drafts/adr-092-tiered-scheduling.org][adr-092-tiered-scheduling.org]]）；随各阶段实施落地时，本章同步占位条款按阶段替换为正式并发合同。
+[[file:../adrs.org::#adr-010][ADR-010]] 已采纳分层调度方向。已启动的纤程绑定原 VM 线程，跨线程只传未启动的任务描述或消息。L1 多核隔离体、L2 进程隔离与 L3 分布式调度不由本章的 L0 合同保证。章末单列 ADR-027 的提议。
 
 * future 与 promise
 
 *** R-CONC-01 promise / deliver / deref
 
 - 级别：必须
-- 正文：=(promise)= 创建未交付的 promise（回显 =#<future>=）；
-  =(deliver p v)= 首次交付生效（重复交付以首次为准，返回该
-  future）；=(deref f)= 取回已交付值（实测 =(deref (deliver
-  (promise) 7))= → =7=）。未交付的 promise 被 =deref= 时不阻塞、报
-  类型化错误 =deref: promise not delivered (sync runtime cannot
-  block)=；非 future/promise 实参报 =expected future or promise=
-  类错误。
-- 适用：core / 全 profile；Edition 1（同步占位面）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:142-145（promise_fn）、:147-163（deliver_fn）、:165-187（deref_fn）
-- 合同测试：待补合同
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-012]]（同步占位）
+- 稳定性：稳定
+- 正文：=(promise)= 创建未交付的手工 promise（回显 =#<future>=）。
+  =(deliver p v)= 返回该句柄，只有首次交付生效。=(deref p)= 必须返回已交付值，
+  未交付时立即报 =deref: promise not delivered=，即使在调度器纤程内也不挂起。
+  对非 future/promise 实参报类型错误。
+- 适用：core / 全 profile，Edition 1
+- 实现锚点：langs/core/src/builtins/concurrency.rs（promise_fn、deliver_fn、deref_fn）
+- 合同测试：langs/core/tests/concurrency_contract.rs、langs/core/tests/future_contract.rs
+- 验证用例：tests/conformance/08-concurrency/001-promise-deliver-deref.zio、002-deref-undelivered-errors.zio、004-deliver-first-wins.zio
+- 相关决定：[[file:../adrs.org::#adr-010][ADR-010]]（调度边界）
 
-*** R-CONC-02 future-call（FIX-CONC-1 已修，2026-11-27；ADR-010 并发面已落地）
+*** R-CONC-02 future-call
 
-- 级别：必须（并发面已落地·落地中；降级面保留同步占位合同）
-- 正文：=(future-call f)= 把 thunk f 交给 ADR-019 调度器执行并返回
-  =#<future>= 句柄；=(deref f)= 在句柄就绪时交付其值、未就绪时
-  **park**（等待交付，不是忙等）；错误存进句柄并在 deref 处**重抛**；
-  自 deref（在同一纤程里等自己）是**类型化死锁**
-  （={:type :deadlock :future <id>}=，非阻塞拒绝）。*无调度器宿主*
-  **降级**为急切求值：交付值与错误重抛的可观测合同两面统一。
-  *旧同步占位合同（FIX-CONC-1，2026-11-27）*：旧实现用
-  =eval_expr(&func.body)= 手工重求值函数体，而编译期函数对象的
-  =body= 恒为 =Sexp::Nil=（只有 =compiled= 产物有效），导致
-  =(deref (future-call (fn [] 42)))= 吞成 nil、thunk 内错误同样被吞。
-  现经统一调用入口 =call_value= 分派：
-  =(deref (future-call (fn [] 42)))= ⇒ =42=；带参 thunk 按 arity 如实拒绝。
-  *两面的错误浮现时机不同（2026-11-29 澄清）*：**并发面**的 thunk 错误
-  在 deref 处重抛（句柄存错误、观察点是 deref）；**降级面**没有 park，
-  故 thunk 错误在 =future-call= **当场**浮现（沿用 FIX-CONC-1 的三面合同
-  「thunk 求值错误就是本次调用的错误」）——降级面不存在第二个观察点，
-  「deref 重抛同一错误」一句**只对并发面成立**。
-- 适用：core / 全 profile；Edition 1（并发面已落地；降级面同步占位合同继续有效）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:142（future_call_fn）、:225（deref_fn）；langs/core/src/vm/scheduler.rs:206（spawn_future）、:33（FUTURE_DEREF_OP 派发臂）、langs/core/src/value.rs:333（FutureCell）、langs/core/src/error.rs:188/:196（FuturePark / FutureDeadlock 变体）
-- 合同测试：langs/core/tests/future_contract.rs（13 条：交付值 / 降级面同值 / deref park 不展开 extent / 失败重抛 / scope 取消取消 future 并唤醒 waiter / 自 deref 类型化死锁 / 跨纤程非死锁 / 跨调度器不 park / 降级面急切与重抛 / promise 原语不变）；langs/core/tests/concurrency_contract.rs（6 测试：三面 deref⇒42、def 过的编译面 thunk、错误即调用错误、带参 arity、promise/deliver/deref 不回退、未交付报错）
+- 级别：必须
+- 稳定性：稳定
+- 正文：=(future-call f)= 必须以零个实参调用 f，参数个数不符时报错。
+  成功时 =(deref (future-call (fn [] 42)))= 得到 =42=。求值与错误观察点取决于调用位置。
+  - 在调度器纤程内，=future-call= 返回句柄，由同一调度器的独立纤程计算。
+    值或计算错误存入句柄，由 =deref= 取值或重抛。未就绪时，同一调度器的其他纤程
+    挂起等待，保留动态范围。计算者等待自身立即报 ={:type :deadlock :future <id>}=。
+    跨调度器或无调度器时等待未就绪的句柄立即报错。
+  - 在调度器纤程外，=future-call= 当场求值。成功返回已交付的句柄，失败直接在
+    =future-call= 处报错，调用者拿不到可供 =deref= 的句柄。
+- 适用：core / 全 profile，Edition 1
+- 实现锚点：langs/core/src/builtins/concurrency.rs（future_call_fn、deref_fn）、langs/core/src/vm/scheduler.rs（spawn_future、run_one）
+- 合同测试：langs/core/tests/future_contract.rs、langs/core/tests/concurrency_contract.rs（FIX-CONC-1）
 - 验证用例：tests/conformance/08-concurrency/006-future-call-deref.zio
-  （manifest 同步登记）
-- 相关决定：[[../adrs.org][ADR-012]]；[[../adrs.org][ADR-010]]（OPEN-7 判词）；[[../adrs.org][ADR-019]]（条文 7 park 行口径）
+- 相关决定：[[file:../adrs.org::#adr-010][ADR-010]]（调度）、[[file:../adrs.org::#adr-019][ADR-019]]（暂停与恢复边界）
 
 * 通道
 
 *** R-CONC-03 chan / send! / recv!
 
-- 级别：必须（现状合同）
-- 正文：=(chan)= 或 =(chan n)=（n 为正整数容量）创建通道。同步占位
-  实现的两条可观察边界：缓冲满时 =send!= 报错（=send! error: …=）、
-  空时 =recv!= 返回 nil（不阻塞）。成功 =(send! c v)= 返回 nil。
-  未来并发化后「满/空」语义（阻塞、背压、关闭协议）另定；当前
-  没有通道关闭原语。
-- 适用：core / 全 profile；Edition 1（同步占位）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:189-205（chan_fn）、:207-219（send_fn）、:221-230（recv_fn）、:1-20（头注释两差异）
+- 级别：必须
+- 稳定性：稳定
+- 正文：=(chan)= 创建同步通道，=(chan n)= 指定正整数容量。=(send! c v)= 成功返回 =nil=，
+  有界通道已满时必须立即报 =send! error: …=。=(recv! c)= 按先进先出取值，空时立即返回 =nil=。
+  两者均不等待。同步通道未规定关闭协议，不能把 =nil= 解释为关闭。
+- 适用：core / 全 profile，Edition 1
+- 实现锚点：langs/core/src/builtins/concurrency.rs（chan_fn、send_fn、recv_fn）
 - 合同测试：待补合同
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-012]]
+- 验证用例：[[file:../../book/06-ffi-sandbox-shapes.org][手册 §6.3]]（依次取得 =10=、=20=、=nil=）
+- 相关决定：[[file:../adrs.org::#adr-010][ADR-010]]（有界背压方向）
 
 * 调度器
 
 *** R-CONC-04 协作调度器与纤程
 
-- 级别：必须（现状合同）
-- 正文：=(scheduler-new)= 创建调度器（返回整数句柄，句柄只在本线程
-  注册表内有效）；=(scheduler-spawn! s f)= 把函数或续体挂成就绪纤
-  程、返回 token（f 在 =run!= 驱动时才执行）；=(scheduler-run! s)=
-  协作驱动到静止：就绪队列 FIFO（spawn 序，yield 的纤程回队尾）、
-  返回完成次数（实测空调度器 =0=、一个纤程 =1=）。*无抢占*：run!
-  之间纤程不动；run! 内部没有 fuel/步数上限，死循环纤程会挂死
-  run!，只能靠外层 =--timeout-ms=／=--step-limit= 兜底。
-- 适用：core / 全 profile；Edition 1（同步占位面）
-- 实现锚点：langs/core/src/builtins/scheduler.rs:219-229（scheduler_run）；langs/core/src/vm/scheduler.rs:247-340（run_quiescent：FIFO/park 回队/无上限）；langs/core/src/builtins/scheduler.rs:51-56（doc「协作式，无抢占」）
+- 级别：必须
+- 稳定性：稳定
+- 正文：=(scheduler-new)= 返回仅本线程有效的整数句柄。=(scheduler-spawn! s f)=
+  将函数或续体加入就绪队列并返回 token。=(scheduler-run! s)= 驱动纤程到静止，
+  就绪队列必须按 FIFO 调度，主动让出或用完时间片的纤程回队尾（R-CONC-07）。
+  正常返回值是本轮完成数，仍挂起的纤程不计入。仅有等待外部唤醒的 =park= 时可返回 =0=。
+- 适用：core / 全 profile，Edition 1
+- 实现锚点：langs/core/src/builtins/scheduler.rs（scheduler_run）、langs/core/src/vm/scheduler.rs（run_quiescent）
 - 合同测试：待补合同
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-019][ADR-019]]（纤程/暂停）、[[../adrs.org::#adr-010][ADR-010]]（句柄本线程有效）
+- 验证用例：tests/conformance/08-concurrency/003-scheduler-run-counts.zio、005-empty-scheduler-runs-zero.zio
+- 相关决定：[[file:../adrs.org::#adr-010][ADR-010]]（同 VM 调度）、[[file:../adrs.org::#adr-019][ADR-019]]（暂停与恢复边界）
 
 *** R-CONC-05 取消
 
-- 级别：必须（现状合同）
-- 正文：=(scheduler-cancel! s token)= 取消未运行的纤程（返回 nil）；
-  =(scheduler-cancelled? s token)= 查询取消态（实测取消后 =true=）。
-  已被取消的纤程不再被 run! 执行（实测 cancel 后 run! 完成 =0=）。
-  取消只对「尚未开始/未恢复」的纤程可观察——正在运行的纤程段内无
-  抢占点（无抢占的直接后果）。作用域族 =(scope-new)=/
-  =(scope-enter! s id)=/=scope-exit!=／=(scope-cancel! s id)=/
-  =(scope-cancelled? s id)= 提供按 id 的作用域取消
-  （=scope-enter!=／=scope-exit!= 恰 2 参：句柄+整数 id）。
-- 适用：core / 全 profile；Edition 1（同步占位面）
-- 实现锚点：langs/core/src/builtins/scheduler.rs:243-256（scheduler_cancel）、:317-331（scope_enter）、注册 :357-399
-- 合同测试：待补合同
+- 级别：必须
+- 稳定性：稳定
+- 正文：=(scheduler-cancel! s token)= 标记取消并返回 =nil=，随后
+  =(scheduler-cancelled? s token)= 必须返回 =true=。标记本身不证明纤程已经终结或清理完毕。
+  =(scope-new s parent)= 创建作用域（根为 =0=），=(scope-enter! s id)= 与
+  =(scope-exit! s id)= 进入与退出作用域。=(scope-cancel! s id)= 标记该作用域及其子树，
+  由 =(scope-cancelled? s id)= 查询。所属排队或挂起纤程被收割后不再恢复正文，
+  调度器展开其清理义务。若收割的是计算型 future 的纤程，必须取消该 future，
+  唤醒仍在等待的纤程，使其在 =deref= 处观察取消。
+- 适用：core / 全 profile，Edition 1
+- 实现锚点：langs/core/src/builtins/scheduler.rs（scheduler_cancel、scope_new、scope_cancel）、langs/core/src/vm/scheduler.rs（scope_cancel、harvest、run_cancel）
+- 合同测试：langs/core/tests/future_contract.rs::cancelling_the_thunk_scope_cancels_the_future_and_wakes_the_waiter
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-019]]
+- 相关决定：[[file:../adrs.org::#adr-007][ADR-007]]（清理）、[[file:../adrs.org::#adr-010][ADR-010]]（作用域取消）
 
 *** R-CONC-06 纤程内的错误传播
 
-- 级别：必须（现状记录）；纤程错误隔离随 ADR-010 落地重审
-- 正文：*现状*：纤程内未捕获错误会终止整个进程而不是只失败该纤程
-  （实测 =(scheduler-spawn! s (fn [] (error "in-fiber")))= 后 run!
-  直接以 =Error: "in-fiber"= 退出）。并发化后纤程级错误隔离随
-  [[../adrs.org][ADR-010]] 落地重审；取消与清理的优先级已裁决
-  （[[../adrs.org][ADR-007]]：终止优先、清理耗剩余预算、失败并入
-  单层双报）；程序不
-  得依赖「run! 会兜住纤程错误」。
-- 适用：core / 全 profile；Edition 1（现状）
-- 实现锚点：langs/core/src/builtins/scheduler.rs:227（run_quiescent 直接 ? 透传错误）
-- 合同测试：待补合同
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-007]]（预算/清理优先级判词）、[[../adrs.org][ADR-019]]（续体跨宿主 barrier）
+- 级别：必须
+- 稳定性：稳定
+- 正文：普通 =scheduler-spawn!= 纤程的未捕获错误必须经 =scheduler-run!=
+  传给调用者。计算型 future 的错误先按 R-CONC-02 交付，等待者未捕获时再沿其调用链传播。
+  错误到达 CLI 顶层才由 CLI 报错并非零退出。嵌入宿主收到求值错误，语言不要求宿主进程退出。
+  调度器报告错误前必须处理已排队的取消清理，清理失败与原错误按 ADR-007 合并报告。
+- 适用：core / 全 profile，Edition 1
+- 实现锚点：langs/core/src/builtins/scheduler.rs（scheduler_run）、langs/core/src/vm/scheduler.rs（run_one、run_quiescent）
+- 合同测试：langs/core/tests/future_contract.rs::a_failing_thunk_rethrows_its_error_at_the_deref
+- 验证用例：[[file:../../book/06-ffi-sandbox-shapes.org][手册 §6.3]]（普通纤程读取未交付的 promise，错误传至 CLI）
+- 相关决定：[[file:../adrs.org::#adr-007][ADR-007]]（终止与清理）
 
 * 资源上限
 
-*** R-CONC-07 预算与外层兜底
+*** R-CONC-07 调度时间片与硬预算
 
-- 级别：应当
-- 正文：调度器与通道内建*没有*内部 fuel/步数预算；无界计算由宿主
-  层兜底：CLI 常规脚本默认仅限递归深度（=--depth-limit=，默认 100000），
-  =--timeout-ms= 与 =--step-limit= 由调用方显式指定后独立生效（见
-  [[14-profiles.org][R-PROF-02]]），超限报 =execution stopped: …= 并以非零退出。
-  fuel、deadline、取消与递归深度必须分别记账，不得相互替代（[[../adrs.org::#adr-009][ADR-009]]）。
-- 适用：core + CLI；Edition 1
-- 实现锚点：langs/cli/src/main.rs（--timeout-ms/--step-limit/--depth-limit）；langs/core/src/vm/scheduler.rs（协作循环）
+- 级别：必须
+- 稳定性：稳定
+- 正文：L0 纤程在函数调用与循环回边分别计量调度时间片和已启用的硬 =fuel=。
+  仅时间片耗尽时，在可挂起的 VM 安全点让出，下一轮重置时间片，硬预算不回拨。
+  硬 =fuel= 耗尽时必须终止，即使时间片同时耗尽也不得靠让出继续执行。
+  终止优先于用户捕获，清理只用剩余预算。时间片不限制总运行时长，也不能抢占阻塞的原生调用。
+  =fuel=、deadline、外部取消与递归深度分别记账。CLI 常规脚本默认仅限递归深度，
+  =--step-limit= 与 =--timeout-ms= 各自独立启用，见 [[file:14-profiles.org][R-PROF-02]]。
+- 适用：core + CLI，Edition 1
+- 实现锚点：langs/core/src/vm/scheduler.rs（charge_reduction、run_fiber）、langs/core/src/harness.rs（运行预算）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org::#adr-009][ADR-009]]；[[../adrs.org::#adr-010][ADR-010]]
+- 相关决定：[[file:../adrs.org::#adr-007][ADR-007]]、[[file:../adrs.org::#adr-009][ADR-009]]、[[file:../adrs.org::#adr-010][ADR-010]]
+
+* 任务与邮箱（ADR-027 提议）
+
+[[file:../primitive-taxonomy-and-naming.org::#ownership][ADR-027 的所有权与取消提议]]细化 ADR-010 的结构化并发方向。以下目标不改变上述条款。
+
+- =(with-tasks [scope] ...)= 在原 VM 管理 L0 纤程，=(spawn scope thunk)= 接受零参函数值。正常退出等待全部子任务后交付主体的多值。
+- =(with-tasks [scope :isolation :vm] ...)= 显式要求独立 VM。此时 =(spawn scope task-spec)= 只接受代码标识和可传输实参。闭包、活动句柄和同步 =chan= 在启动前拒绝。跨 VM 通信需要获准的传输端点。目标缺少隔离能力时拒绝建立作用域，禁止退回同一堆。
+- 有界邮箱的 =(send mailbox message)= 在满时挂起或超时。邮箱取得消息所有权才算提交，此前超时或取消仍由发送方持有消息。
+  =(receive mailbox)= 返回 =(values message status)=，以 =:ok=、=:closed=、=:timeout= 区分结果，允许 =nil= 消息。
+  关闭唤醒等待者，排空后才报告关闭。同步通道仍按 R-CONC-03 使用 =send!= 和 =recv!=，不能根据后缀推断是否挂起。
+- =(cancel task)= 请求取消，=(await task)= 经既有 =zio/await= 等待任务终结。任务作用域正常退出时停止接收新任务并等待子任务。
+  异常或取消时先请求取消，未收割的激活交回所属调度器。子任务失败时取消兄弟任务，收割后再传播错误。
+  父任务等所有子任务终结后才对外完成。等待发生在允许挂起的位置，退出钩子不得挂起。
+- 原 VM 按带代际的请求身份裁决完成与取消，只交付一次。取消先到时丢弃迟到结果并释放迟到打开的句柄，
+  完成先到时保留已确认进度。取消不保证撤销外部写入。
 
 * 待核实
 
-- *待补用例*：R-CONC-01/02/03/04/05/06 各至少一条（目录建议
-  tests/conformance/08-concurrency/；FIX-CONC-1 修复前后断言不同，
-  修复前不写 =deref⇒42= 用例以免钉住缺陷行为）。
+- R-CONC-05 的 token 标记能否阻止已排队纤程首次运行，须用投递后先取消再驱动的用例同时观察纤程副作用和完成数。不得从取消标记推断收割结果。

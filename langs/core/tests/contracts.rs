@@ -43,6 +43,8 @@ mod bindings_semantics_contract;
 mod bounded_execution;
 #[path = "build_contract.rs"]
 mod build_contract;
+
+mod byte_operations_contract;
 #[path = "call_surface_contract.rs"]
 mod call_surface_contract;
 #[path = "capability_contract.rs"]
@@ -89,6 +91,7 @@ mod effect_contract;
 mod effect_identity_contract;
 #[path = "effect_state_contract.rs"]
 mod effect_state_contract;
+mod effects_tasks_contract;
 #[path = "equality_v1_contract.rs"]
 mod equality_v1_contract;
 #[path = "experiment_contract.rs"]
@@ -99,6 +102,7 @@ mod extent_contract;
 mod external_contract;
 #[path = "ffi_embed_contract.rs"]
 mod ffi_embed_contract;
+mod ffi_process_zbw2_contract;
 #[path = "future_contract.rs"]
 mod future_contract;
 #[path = "global_slot_contract.rs"]
@@ -213,6 +217,7 @@ mod vm_frames_contract;
 mod vm_loader_contract;
 #[path = "vm_reentry_contract.rs"]
 mod vm_reentry_contract;
+mod zbw2_bootstrap_contract;
 #[path = "zioge_contract.rs"]
 mod zioge_contract;
 #[path = "zos_contract.rs"]

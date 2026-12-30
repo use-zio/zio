@@ -234,11 +234,121 @@ Zio 内置四种持久化、结构共享的不可变集合：
 Error: key not found in map: :b
 #+END_SRC
 
+*** 哪些别名会看到更新？
+:PROPERTIES:
+:CUSTOM_ID: persistent-buffer
+:END:
+
+把记录的版本号从空值改成 2，再通过另一个名字写入一字节。=put= 返回新映射，读旧映射时仍能区分已有的 =nil= 和缺失的键。=buffer-set!= 修改的是两个名字指向的同一块内存。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let* ((old {:version nil})
+       (new (put old :version 2))
+       (header (bytes 1))
+       (alias header))
+  (buffer-set! alias 0 (get new :version))
+  (println [(get old :version :missing) (get old :flags :missing)
+            (get new :version) (buffer-get header 0)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[nil :missing 2 2]
+#+END_EXAMPLE
+
 ** 1.4.2 集合相关目标补齐
 
 以下收口尚未全部落地：
 - 补齐 Vector 索引更新 =(assoc [10 20 30] 1 99) => [10 99 30]=；
 - 清理 =libs/std/src/persistent.zio= 与核心冲突的旧覆盖定义，统一集合变换保型合同。
+
+* 1.5 字节窗口与小端字段
+:PROPERTIES:
+:CUSTOM_ID: byte-operations
+:END:
+
+把前三个字节向右移一位，再把首字节清零。源和目标重叠，逐字节写时要从右往左搬。先用现有操作保存原来的前两个字节，比较新旧内容。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let* ((b (bytes [1 2 3 4]))
+       (saved (bytes [(buffer-get b 0) (buffer-get b 1)])))
+  (buffer-set! b 3 (buffer-get b 2))
+  (buffer-set! b 2 (buffer-get b 1))
+  (buffer-set! b 1 (buffer-get b 0))
+  (buffer-set! b 0 0)
+  (println [(buffer-get saved 1) (buffer-get b 0) (buffer-get b 1)
+            (buffer-get b 2) (buffer-get b 3)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[2 0 1 2 3]
+#+END_EXAMPLE
+
+[[file:../design/primitive-taxonomy-and-naming.org::#byte-signatures][ADR-027 提案]]用 =view= 取得共享存储的只读窗口，=copy= 保存独立副本。窗口用可选关键字收窄：=:start= 默认 0，=:end= 默认整块 =size=，=:as= 默认 =:u8=，=:endian= 默认 =:little=；偏移按字节计，区间 =[start, end)= 必须完全有效，越界拒绝。对照 =(slice [1 2 3] 0 4)= 会把末端夹到 3，而 =(view (bytes [1 2 3]) :end 4)= 应拒绝。视图只读并共享底层存储，按 =(get v i)= 取元素；=copy= 产出独立可写的 Buffer，按 =(buffer-get b i)= 取字节。下面应打印同一行。源窗口会看到 =fill!= 的修改，副本保留旧值。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let* ((b (bytes [1 2 3 4]))
+       (src (view b :start 0 :end 3))
+       (saved (copy (view src :start 0 :end 2))))
+  (copy! b 1 src 0 3)
+  (fill! b 0 1 0)
+  (println [(buffer-get saved 1) (get src 0) (get src 1)
+            (get src 2) (buffer-get b 3)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[2 0 1 2 3]
+#+END_EXAMPLE
+
+再给两个字节的载荷加上长度头。小端字段的低字节在前，解码后位置指向载荷首字节。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let ((b (bytes [0 0 65 66])))
+  (buffer-set! b 0 (- (buffer-length b) 2))
+  (println [(buffer-length b) (+ (buffer-get b 0) (* 256 (buffer-get b 1)))
+            2 (buffer-get b 2)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[4 2 2 65]
+#+END_EXAMPLE
+
+提案写法用 =with-buffer= 打开可写缓冲：这是 Zio 库提供的构建作用域宏，=[:capacity n]= 给出总分配字节容量，=out= 由作用域隐式绑定，体内不必再传名。体内 =(capacity out)= 是总分配字节容量，=(size out)= 是已写字节数，两者分开计。成功退出时不论体的最后一个值是什么，都交付已写前缀的不可变字节并吊销全部写别名；失败则丢弃已写内容。下面先追加两个占位字节，再追加载荷并回填长度头，容量 8，实际写入 4 字节，交付的不可变字节也是 4 字节。=view= 的 =:as :u16= 把同一批字节按小端解释成定宽元素：=:as= 默认 =:u8=，=:endian= 默认 =:little=，=:end= 默认整块 =size=。定宽视图的 =size= 按字节计，=count= 按元素计，取值用 =get=。体内先打印 =[8 4]=，即容量与已写字节数；随后两行分别是 =[4 2 2 65]=（与上例相同）和 =[2 4 16961]=，后者是元素数、字节数和由 65、66 组成的第二个整数。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(let* ((payload (bytes [65 66]))
+       (b (with-buffer [out :capacity 8]
+            (append! out (bytes [0 0]))
+            (append! out payload)
+            (encode! out :u16 (size payload) :at 0)
+            (println [(capacity out) (size out)])))
+       (raw (view b))
+       (words (view b :as :u16 :endian :little)))
+  (multiple-value-bind (n pos) (decode b :u16 0)
+    (println [(size words) n pos (get raw pos)]))
+  (println [(count words) (size words) (get words 1)]))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+[8 4]
+[4 2 2 65]
+[2 4 16961]
+#+END_EXAMPLE
+
+把窗口缩到三个字节再试。长度不能整除元素宽度，创建视图时就应拒绝，不能静默丢掉末字节。
+
+#+ZIO_TEST: stderr
+#+BEGIN_SRC zio
+(view (bytes [2 0 65 66]) :start 0 :end 3 :as :u16 :endian :little)
+#+END_SRC
+#+RESULTS:
+#+BEGIN_EXAMPLE
+invalid-width
+#+END_EXAMPLE
 
 * 导航与权威参考
 

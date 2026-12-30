@@ -34,6 +34,29 @@ Zio 是一门以同像性为基础的现代 Lisp：程序即数据，函数是�
 | [[file:language-reference.org][语言参考]] | 表达式、值、绑定、函数、宏、模块、对象、效应与错误的完整说明 |
 | [[file:sicp-guide.org][SICP 导读与示例]] | 使用 Zio 演练《计算机程序的构造和解释》核心思想 |
 
+* 用程序评审 Effect-First 设计
+:PROPERTIES:
+:CUSTOM_ID: effect-first-examples
+:END:
+
+先遮住结果，预测程序会打印什么、哪一步会失败。标明 =stdout= 或 =stderr= 的例子可独立运行。标明 =skip planned= 的例子给出候选写法和验收预期。两者相邻时，先用现有操作算出结果，再比较候选接口的返回值、错误与资源生命周期。成本另见 [[file:../design/primitive-taxonomy-and-naming.org::#acceptance][ADR-027 验收条件]]。
+
+| 你想确认什么 | 从这里开始 |
+|---+---|
+| 更新版本号会不会改掉旧记录？ | [[file:01-lexical-values-collections.org::#persistent-buffer][持久映射与共享缓冲区]] |
+| 4 字节为什么只能读出两个元素？重叠复制会覆盖源吗？ | [[file:01-lexical-values-collections.org::#byte-operations][共享视图、独立副本与缓冲区构建]] |
+| 给函数起短名后，局部同名函数会接管调用吗？ | [[file:02-lisp2-bindings-params.org::#function-capture][定义点的函数值]] |
+| 切换处理器后，遍历中的回调听谁的？复制恢复函数能多恢复一次吗？ | [[file:03-control-effects-errors.org::#handler-callback][两种折扣与一次恢复]] |
+| 流何时关闭，哪些清理选项会被拒绝？ | [[file:03-control-effects-errors.org::#resource-extent][资源作用域与内存流]] |
+| 短写要从哪里继续？关闭能代表提交成功吗？ | [[file:03-control-effects-errors.org::#stream-progress][写入进度与结束确认]] |
+| 对象没变，为什么第二次报价变了？ | [[file:05-zos-objects-protocols.org::#protocol-dispatch][为协议方法加手续费]] |
+| 消息为 nil 时能区分空队列吗？写满后会等待吗？ | [[file:06-ffi-sandbox-shapes.org::#channel-capacity][同步通道的边界]] |
+| 取外语函数、替换提供者和借用数据各需要什么权限？ | [[file:06-ffi-sandbox-shapes.org::#foreign-session][四种后端与会话]] |
+| 少一个字节或目录超限时，解析器会读到哪里？ | [[file:07-vm-artifacts-roadmap.org::#wire-header][定宽字段与目录边界]] |
+| 一次读取只拿到半帧，或一次拿到两帧怎么办？ | [[file:07-vm-artifacts-roadmap.org::#wire-frame][ZBW-Frame 拆分与拒绝]] |
+| 任务能带着闭包离开当前 VM 吗？迟到的消息会关闭新对象吗？ | [[file:language-reference.org::#primitive-contracts][任务作用域、时钟与代际]] |
+| 给局部函数取名 =decode= 会改变调用路径吗？ | [[file:syntax-reference.org::#operation-exercises][操作词汇和词法遮蔽]] |
+
 * 示例验证说明
 
-手册中的可运行 =zio= 示例块均标注 =#+ZIO_TEST:= 元数据，可通过 =just test-org-syntax= 逐块校验输出。语言设计规范与架构文档另见[[file:../design/index.org][设计文档]]。
+在仓库根目录运行 =just test-org-syntax org_corpus=。每个 =#+ZIO_TEST: stdout= 用例在独立 CLI 进程里执行，输出逐行匹配 =#+RESULTS:= 且标准错误为空。=stderr= 用例须以退出码 1 结束并含指定诊断。=libs= 表示需要仓库库目录。=skip planned= 的代码只供评审，不能计作通过。新增接口可用时，把提议示例改为正反例并补齐实测期望，再更新[[file:syntax-reference.org][语法速查]]。稳定条款还要按[[file:../design/spec/15-conformance.org][一致性规范]]独立验收。

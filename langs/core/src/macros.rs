@@ -300,6 +300,11 @@ fn value_to_sexp_inner(value: &Value, preserve_dsref: bool) -> Result<Sexp, Eval
         Value::Package(_) => Err(EvalError::macro_error("macro returned a package value")),
         Value::Object(_) => Err(EvalError::macro_error("macro returned an object value")),
         Value::Buffer(_) => Err(EvalError::macro_error("macro returned a buffer value")),
+        Value::Bytes(_) => Err(EvalError::macro_error("macro returned a bytes value")),
+        Value::ByteView(_) => Err(EvalError::macro_error("macro returned a byte-view value")),
+        Value::ByteBuilder(_) => Err(EvalError::macro_error(
+            "macro returned a byte-builder value",
+        )),
         Value::Future(_) => Err(EvalError::macro_error("macro returned a future value")),
         Value::Channel(_) => Err(EvalError::macro_error("macro returned a channel value")),
         Value::Continuation(_) => Err(EvalError::macro_error(
