@@ -93,6 +93,10 @@ pub struct Image {
     pub modules: Vec<ModuleRecord>,
     #[serde(default)]
     pub resources: Vec<ResourceRequirement>,
+    /// Session-registered custom AMOP method combinations (ADR-011 / R-ZOS-10).
+    /// Omitted when empty to keep non-AMOP images byte-stable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub method_combinations: Vec<usize>,
 }
 
 impl Image {
@@ -228,6 +232,13 @@ impl Image {
                 )));
             }
         }
+        for id in &self.method_combinations {
+            if *id >= self.nodes.len() {
+                return Err(EvalError::invalid_form(format!(
+                    "method_combinations references missing node {id}"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -252,7 +263,8 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "buffer" => "bytes",
         "instance" => "class",
         "class" => "name",
-        "generic-function" => "name",
+        "generic-function" | "method-combination" => "name",
+        "method" => "body",
         "package" => "name",
         "module" => "json",
         other => {
@@ -288,9 +300,12 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         ),
         "string" | "symbol" | "keyword" => value.is_string(),
         "char" => value.is_string(),
-        "native" | "class" | "generic-function" | "package" | "module" => value.is_string(),
+        "native" | "class" | "generic-function" | "method-combination" | "package" | "module" => {
+            value.is_string()
+        }
         "buffer" => value.is_array(),
-        "list" | "vector" | "map" | "env" | "function" | "macro" | "cell" | "instance" => true,
+        "list" | "vector" | "map" | "env" | "function" | "macro" | "cell" | "instance"
+        | "method" => true,
         _ => false,
     };
     if type_ok {
@@ -420,6 +435,7 @@ mod tests {
             }],
             modules: Vec::new(),
             resources: Vec::new(),
+            method_combinations: Vec::new(),
         }
     }
 

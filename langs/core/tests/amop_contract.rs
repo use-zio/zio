@@ -1486,3 +1486,191 @@ fn amop_family5_redefined_and_change_class_identity_and_guards() {
         );
     }
 }
+
+// ── M2-3: AMOP Execution Budget, Re-entry Depth & Session Isolation ──
+
+#[test]
+fn amop_custom_hooks_respect_vm_step_budget_and_unwind_cleanly() {
+    for face in FACES {
+        let ctx = context();
+        run(
+            face,
+            &ctx,
+            r#"
+(defclass LoopMeta (StandardClass) ())
+(defclass LoopBox () ((x :initarg :x)) (:metaclass LoopMeta))
+(defclass PlainBox () ((x :initarg :x)))
+(defun spin-forever () (spin-forever))
+(defmethod slot-value-using-class ((cls LoopMeta) inst slot)
+  (spin-forever))
+(def lb (make-instance LoopBox :x 1))
+(def pb (make-instance PlainBox :x 99))
+"#,
+        )
+        .expect("setup");
+
+        ctx.set_step_ceiling(5_000);
+        let err = run(face, &ctx, "(slot-value lb :x)")
+            .expect_err("infinite loop in slot-value-using-class must stop at step ceiling");
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("step")
+                || msg.contains("budget")
+                || msg.contains("fuel")
+                || msg.contains("limit"),
+            "{face:?}: expected step/fuel budget error, got: {err}"
+        );
+
+        // Lift ceiling and verify TLS re-entry guard unwound cleanly.
+        ctx.set_step_ceiling(0);
+        let ok = run(face, &ctx, "(slot-value pb :x)")
+            .expect("subsequent slot-value after budget error");
+        assert_eq!(
+            ok,
+            Value::Integer(99),
+            "{face:?}: clean recovery after budget error"
+        );
+    }
+}
+
+#[test]
+fn amop_custom_dispatch_hook_respects_vm_step_budget() {
+    for face in FACES {
+        let ctx = context();
+        run(
+            face,
+            &ctx,
+            r#"
+(defclass LoopGfClass (StandardGenericFunction) ())
+(defgeneric spin-gf (x))
+(defmethod spin-gf ((x Integer)) (+ x 1))
+(defun spin-forever () (spin-forever))
+(defmethod compute-applicable-methods ((gf StandardGenericFunction) args)
+  (if (eq? (generic-function-name gf) 'spin-gf)
+      (spin-forever)
+      (call-next-method)))
+"#,
+        )
+        .expect("setup");
+
+        ctx.set_step_ceiling(5_000);
+        let err = run(face, &ctx, "(spin-gf 10)")
+            .expect_err("infinite loop in compute-applicable-methods must hit step ceiling");
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("step")
+                || msg.contains("budget")
+                || msg.contains("fuel")
+                || msg.contains("limit"),
+            "{face:?}: expected step/fuel budget error, got: {err}"
+        );
+        ctx.set_step_ceiling(0);
+    }
+}
+
+#[test]
+fn amop_reentry_depth_limit_triggers_deterministically_at_16_levels() {
+    // Chain 18 distinct metaclasses M0 -> M1 -> ... -> M17 so each nested
+    // slot-value-using-class call pushes a distinct (gf_id, class_id) pair
+    // until AMOP_MAX_REENTRY_DEPTH (16) is exceeded.
+    let mut defs = String::new();
+    for i in 0..18 {
+        defs.push_str(&format!(
+            "(defclass Meta{i} (StandardClass) ())\n\
+             (defclass Box{i} () ((next :initarg :next)) (:metaclass Meta{i}))\n"
+        ));
+    }
+    for i in 0..17 {
+        defs.push_str(&format!(
+            "(defmethod slot-value-using-class ((cls Meta{i}) inst slot)\n\
+               (let ((nxt (call-next-method)))\n\
+                 (slot-value nxt :next)))\n"
+        ));
+    }
+    defs.push_str("(def b17 (make-instance Box17 :next :end))\n");
+    for i in (0..17).rev() {
+        let next = i + 1;
+        defs.push_str(&format!(
+            "(def b{i} (make-instance Box{i} :next b{next}))\n"
+        ));
+    }
+
+    for face in FACES {
+        let ctx = context();
+        run(face, &ctx, &defs).expect("setup 18-level metaclass chain");
+
+        // Depth 15 (b2 -> ... -> b17) succeeds within the 16-level cap.
+        let ok = run(face, &ctx, "(slot-value b2 :next)").expect("15-level chain fits within cap");
+        assert_eq!(
+            ok,
+            Value::Keyword("end".into()),
+            "{face:?}: depth <= 16 succeeds"
+        );
+
+        // Depth 17 (b0 -> ... -> b17) exceeds AMOP_MAX_REENTRY_DEPTH (16).
+        let err = run(face, &ctx, "(slot-value b0 :next)")
+            .expect_err("17-level distinct metaclass re-entry must fail");
+        assert!(
+            err.to_string().contains("depth limit (16) exceeded"),
+            "{face:?}: expected depth limit (16) exceeded, got: {err}"
+        );
+
+        // TLS stack must be unwound cleanly so subsequent calls succeed.
+        let after =
+            run(face, &ctx, "(slot-value b17 :next)").expect("clean unwind after depth error");
+        assert_eq!(after, Value::Keyword("end".into()));
+    }
+}
+
+#[test]
+fn amop_session_isolation_flags_and_method_combinations_never_leak() {
+    for face in FACES {
+        let ctx_a = context();
+        let ctx_b = context();
+
+        // Session A installs a custom AMOP protocol hook AND a custom method combination.
+        run(
+            face,
+            &ctx_a,
+            r#"
+(defclass IsoMeta (StandardClass) ())
+(defclass IsoBox () ((v :initarg :v)) (:metaclass IsoMeta))
+(defmethod slot-value-using-class ((cls IsoMeta) inst slot) 999)
+(define-method-combination session-a-only :operator + :identity-with-one-argument true)
+(defgeneric ga (x) (:method-combination session-a-only))
+(defmethod ga :session-a-only ((x Integer)) x)
+"#,
+        )
+        .expect("session A setup");
+
+        // Session B on the same thread must NOT see Session A's amop_flags or method combinations.
+        let v_b = run(
+            face,
+            &ctx_b,
+            r#"
+(defclass IsoMeta (StandardClass) ())
+(defclass IsoBox () ((v :initarg :v)) (:metaclass IsoMeta))
+(def b (make-instance IsoBox :v 42))
+(slot-value b :v)
+"#,
+        )
+        .expect("session B slot-value");
+        assert_eq!(
+            v_b,
+            Value::Integer(42),
+            "{face:?}: Session A's slot-value-using-class hook must not leak into Session B"
+        );
+
+        let err_b = run(
+            face,
+            &ctx_b,
+            "(defgeneric gb (x) (:method-combination session-a-only))",
+        )
+        .expect_err("Session A's define-method-combination must not leak into Session B");
+        assert!(
+            err_b.to_string().contains("session-a-only")
+                || err_b.to_string().contains("method combination"),
+            "{face:?}: expected unknown method combination in Session B, got: {err_b}"
+        );
+    }
+}

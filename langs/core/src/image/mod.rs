@@ -187,6 +187,7 @@ pub fn encode_graph_with(
         nodes: encoder.nodes,
         modules: Vec::new(),
         resources: encoder.resources,
+        method_combinations: Vec::new(),
     };
     image.validate(limits)?;
     Ok(image)
@@ -524,6 +525,20 @@ impl Encoder {
         if let Some(scope) = env.owned_scope() {
             payload["scope"] = scope_payload(&scope);
         }
+        let mut method_combinations = env.owned_method_combinations();
+        if !method_combinations.is_empty() {
+            method_combinations.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut combos = serde_json::Map::new();
+            for (name, combo) in method_combinations {
+                let encoded = self.value(&combo, &format!("{path}#mc.{name}"))?;
+                let encoded = match encoded {
+                    Encoded::Inline(payload) => payload,
+                    Encoded::Ref(id) => serde_json::json!({ "$ref": id }),
+                };
+                combos.insert(name, encoded);
+            }
+            payload["method_combinations"] = serde_json::Value::Object(combos);
+        }
         if self.encode_parents {
             if let Some(parent) = env.parent() {
                 let parent_id = self.env(&parent, &format!("{path}.parent"))?;
@@ -752,6 +767,18 @@ impl Encoder {
         if let Some(gf) = object.as_any().downcast_ref::<crate::zos::gf::GFObject>() {
             return self.generic_function(gf, path);
         }
+        if let Some(combo) = object
+            .as_any()
+            .downcast_ref::<crate::zos::gf::MethodCombinationObject>()
+        {
+            return self.method_combination_object(combo, path);
+        }
+        if let Some(method) = object
+            .as_any()
+            .downcast_ref::<crate::zos::gf::MethodObject>()
+        {
+            return self.method_object(method, path);
+        }
         Err(EvalError::invalid_form(format!(
             "unsupported ZOS object type {:?} at {path}",
             object.header().class.name
@@ -957,10 +984,90 @@ impl Encoder {
             "lambda_list": gf.lambda_list,
             "methods": methods,
         });
+        if let Some(mc) = gf.method_combination() {
+            if !matches!(mc.kind, crate::zos::gf::MethodCombinationKind::Standard) {
+                payload["method_combination"] =
+                    self.encode_method_combination(&mc, &format!("{path}.method_combination"))?;
+            }
+        }
         if let Some(text) = self.doc_payload(gf.doc.borrow().as_ref()) {
             payload["doc"] = serde_json::Value::String(text);
         }
         Ok(self.push_node("generic-function", payload))
+    }
+
+    fn encode_method_combination(
+        &mut self,
+        combo: &crate::zos::gf::MethodCombination,
+        path: &str,
+    ) -> Result<serde_json::Value, EvalError> {
+        match &combo.kind {
+            crate::zos::gf::MethodCombinationKind::Standard => Ok(serde_json::json!({
+                "kind": "standard",
+                "name": combo.name,
+            })),
+            crate::zos::gf::MethodCombinationKind::ShortForm {
+                operator,
+                identity_with_one_argument,
+                most_specific_last,
+            } => Ok(serde_json::json!({
+                "kind": "short",
+                "name": combo.name,
+                "operator": operator,
+                "identity_with_one_argument": identity_with_one_argument,
+                "most_specific_last": most_specific_last,
+            })),
+            crate::zos::gf::MethodCombinationKind::LongForm { combiner } => {
+                let encoded = self.value(combiner, &format!("{path}.combiner"))?;
+                let combiner_payload = match encoded {
+                    Encoded::Inline(p) => p,
+                    Encoded::Ref(id) => serde_json::json!({ "$ref": id }),
+                };
+                Ok(serde_json::json!({
+                    "kind": "long",
+                    "name": combo.name,
+                    "combiner": combiner_payload,
+                }))
+            }
+        }
+    }
+
+    fn method_combination_object(
+        &mut self,
+        obj: &crate::zos::gf::MethodCombinationObject,
+        path: &str,
+    ) -> Result<usize, EvalError> {
+        self.node_limit(path)?;
+        let class_id = self.class(&obj.header.class, &format!("{path}.class"))?;
+        let mut payload = self.encode_method_combination(&obj.combo, path)?;
+        payload["class"] = serde_json::json!({ "$ref": class_id });
+        Ok(self.push_node("method-combination", payload))
+    }
+
+    fn method_object(
+        &mut self,
+        obj: &crate::zos::gf::MethodObject,
+        path: &str,
+    ) -> Result<usize, EvalError> {
+        self.node_limit(path)?;
+        let class_id = self.class(&obj.header.class, &format!("{path}.class"))?;
+        let body_id = self.function(&obj.method.body, &format!("{path}.body"))?;
+        let specializers: Vec<String> = obj
+            .method
+            .specializers
+            .iter()
+            .map(|specializer| specializer.encode_image_str())
+            .collect();
+        let mut payload = serde_json::json!({
+            "class": { "$ref": class_id },
+            "specializers": specializers,
+            "qualifier": obj.method.qualifier.label(),
+            "body": { "$ref": body_id },
+        });
+        if let Some(text) = self.doc_payload(obj.method.doc.borrow().as_ref()) {
+            payload["doc"] = serde_json::Value::String(text);
+        }
+        Ok(self.push_node("method", payload))
     }
 }
 

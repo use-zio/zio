@@ -1165,3 +1165,236 @@ fn mixed_kernel_metadata_on_a_tag_node_is_refused_typed() {
         );
     }
 }
+
+// ── M2-3: AMOP Persistence (Image Save/Restore + ZBW2) ───────────
+
+#[test]
+fn amop_specializers_and_method_combinations_round_trip() {
+    let ctx1 = context();
+    let src = r#"
+(defprotocol Scorable (score-of [self]))
+(defclass Badge () ((pts :initarg :pts)))
+(extend-protocol Scorable Badge (score-of [self] (slot-value self :pts)))
+
+;; Static specializers: eql, oneof, and, protocol
+(defgeneric classify (x))
+(defmethod classify ((x (eql :gold))) :tier-gold)
+(defmethod classify ((x (oneof :silver :bronze))) :tier-metal)
+(defmethod classify ((x (and Badge (protocol Scorable)))) (slot-value x :pts))
+(defmethod classify ((x T)) :tier-other)
+
+;; Built-in short-form method combination (+)
+(defgeneric sum-vals (x) (:method-combination +))
+(defclass Base () ((v :initarg :v)))
+(defclass Sub (Base) ())
+(defmethod sum-vals :+ ((x Base)) (slot-value x :v))
+(defmethod sum-vals :+ ((x Sub)) 100)
+
+;; Custom short-form and long-form method combinations
+(define-method-combination mul-combo :operator * :identity-with-one-argument true)
+(defgeneric prod-vals (x) (:method-combination mul-combo))
+(defmethod prod-vals :mul-combo ((x Base)) (slot-value x :v))
+(defmethod prod-vals :mul-combo ((x Sub)) 3)
+
+(define-method-combination tagged-list (methods args)
+  (let ((vals (map (fn (m) (call-method m args)) methods)))
+    [:tagged vals]))
+(defgeneric tag-vals (x) (:method-combination tagged-list))
+(defmethod tag-vals ((x Base)) :base)
+(defmethod tag-vals ((x Sub)) :sub)
+
+[(function classify)
+ (function sum-vals)
+ (function prod-vals)
+ (function tag-vals)
+ (make-instance Badge :pts 42)
+ (make-instance Sub :v 7)
+ Scorable]
+"#;
+    let vals = bootstrap::eval_source(&ctx1, "amop-persist.zio", src).expect("eval");
+    let Value::Vector(roots) = vals else {
+        panic!("expected vector");
+    };
+    let root_slice: Vec<Value> = roots.iter().cloned().collect();
+    let image = save::save_image(&ctx1, &root_slice, &ImageLimits::default()).expect("save");
+
+    // Round-trip through both JSON wire AND ZBW2 binary container.
+    let canonical = image.canonical().expect("canonical");
+    let from_json = zio_core::image::wire::Image::parse(&canonical).expect("reparse json");
+    let zbw2_bytes = image.to_zbw2().expect("to_zbw2");
+    let from_zbw2 = zio_core::image::wire::Image::from_zbw2(&zbw2_bytes).expect("from_zbw2");
+
+    for (label, wire_img) in [("json", &from_json), ("zbw2", &from_zbw2)] {
+        let ctx2 = context();
+        let restored =
+            restore::restore_image(&ctx2, wire_img, &ImageLimits::default()).expect("restore");
+        ctx2.env.set_fn("classify".into(), restored[0].clone());
+        ctx2.env.set_fn("sum-vals".into(), restored[1].clone());
+        ctx2.env.set_fn("prod-vals".into(), restored[2].clone());
+        ctx2.env.set_fn("tag-vals".into(), restored[3].clone());
+        ctx2.env.set("r-badge".into(), restored[4].clone());
+        ctx2.env.set("r-sub".into(), restored[5].clone());
+        ctx2.env.set("Scorable".into(), restored[6].clone());
+
+        let check = bootstrap::eval_source(
+            &ctx2,
+            "amop-check.zio",
+            r#"
+;; Also verify session-registered custom method combinations survived on ctx2.env
+(defgeneric fresh-long (x) (:method-combination tagged-list))
+(defmethod fresh-long ((x Integer)) (+ x 1))
+[(classify :gold)
+ (classify :silver)
+ (classify :bronze)
+ (classify r-badge)
+ (classify 9)
+ (sum-vals r-sub)
+ (prod-vals r-sub)
+ (tag-vals r-sub)
+ (fresh-long 10)]
+"#,
+        )
+        .expect("check restored");
+        let Value::Vector(out) = check else {
+            panic!("{label}: expected vector");
+        };
+        assert_eq!(out[0], Value::Keyword("tier-gold".into()), "{label}: eql");
+        assert_eq!(
+            out[1],
+            Value::Keyword("tier-metal".into()),
+            "{label}: oneof :silver"
+        );
+        assert_eq!(
+            out[2],
+            Value::Keyword("tier-metal".into()),
+            "{label}: oneof :bronze"
+        );
+        assert_eq!(out[3], Value::Integer(42), "{label}: and + protocol");
+        assert_eq!(
+            out[4],
+            Value::Keyword("tier-other".into()),
+            "{label}: T fallback"
+        );
+        assert_eq!(out[5], Value::Integer(107), "{label}: builtin +");
+        assert_eq!(out[6], Value::Integer(21), "{label}: custom short *");
+        assert_eq!(
+            out[7].to_string(),
+            "[:tagged [:sub :base]]",
+            "{label}: custom long"
+        );
+        assert_eq!(
+            out[8].to_string(),
+            "[:tagged [11]]",
+            "{label}: fresh defgeneric using restored custom method-combination"
+        );
+    }
+}
+
+#[test]
+fn amop_first_class_method_and_method_combination_objects_round_trip() {
+    let ctx1 = context();
+    let src = r#"
+(define-method-combination add-one :operator + :identity-with-one-argument true)
+(defgeneric g (x) (:method-combination add-one))
+(defmethod g :add-one ((x Integer)) (+ x 5))
+(def methods (compute-applicable-methods (function g) [10]))
+(def m (first methods))
+(def mc (generic-function-method-combination (function g)))
+[m mc]
+"#;
+    let vals = bootstrap::eval_source(&ctx1, "amop-metaobjs.zio", src).expect("eval");
+    let Value::Vector(roots) = vals else {
+        panic!("expected vector");
+    };
+    let root_slice: Vec<Value> = roots.iter().cloned().collect();
+    let image = save::save_image(&ctx1, &root_slice, &ImageLimits::default()).expect("save");
+    let zbw2 = image.to_zbw2().expect("zbw2");
+    let reparsed = zio_core::image::wire::Image::from_zbw2(&zbw2).expect("from_zbw2");
+
+    let ctx2 = context();
+    let restored =
+        restore::restore_image(&ctx2, &reparsed, &ImageLimits::default()).expect("restore");
+    ctx2.env.set("r-m".into(), restored[0].clone());
+    ctx2.env.set("r-mc".into(), restored[1].clone());
+
+    let check = bootstrap::eval_source(
+        &ctx2,
+        "amop-metaobjs-check.zio",
+        r#"
+[(class-name (class-of r-m))
+ (method-qualifiers r-m)
+ (method-specializers r-m)
+ (call-method r-m [37])
+ (class-name (class-of r-mc))]
+"#,
+    )
+    .expect("check metaobjects");
+    let Value::Vector(out) = check else {
+        panic!("expected vector");
+    };
+    assert_eq!(out[0], Value::Symbol("StandardMethod".into()));
+    assert_eq!(out[1].to_string(), "[:add-one]");
+    assert_eq!(out[2].to_string(), "[Integer]");
+    assert_eq!(out[3], Value::Integer(42));
+    assert_eq!(out[4], Value::Symbol("MethodCombination".into()));
+}
+
+#[test]
+fn amop_change_class_instance_and_customized_protocol_gf_round_trip() {
+    let ctx1 = context();
+    let src = r#"
+(defclass Point2D () ((x :initarg :x) (y :initarg :y)))
+(defclass Point3D () ((x :initarg :x) (y :initarg :y) (z :initarg :z :init 0)))
+(def p (make-instance Point2D :x 3 :y 4))
+(change-class p Point3D :z 99)
+
+;; Customize Family 1 AMOP protocol GF on a custom metaclass.
+(defclass DoubledClass (StandardClass) ())
+(defclass Box () ((v :initarg :v)) (:metaclass DoubledClass))
+(defmethod slot-value-using-class ((cls DoubledClass) inst slot)
+  (* 2 (call-next-method)))
+(def b (make-instance Box :v 21))
+
+[p b (function slot-value-using-class)]
+"#;
+    let vals = bootstrap::eval_source(&ctx1, "amop-protocol-save.zio", src).expect("eval");
+    let Value::Vector(roots) = vals else {
+        panic!("expected vector");
+    };
+    let root_slice: Vec<Value> = roots.iter().cloned().collect();
+    let image = save::save_image(&ctx1, &root_slice, &ImageLimits::default()).expect("save");
+
+    let ctx2 = context();
+    // Before restore, ctx2's AMOP fast-path bitmap is clean (0).
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
+    ctx2.env.set("r-p".into(), restored[0].clone());
+    ctx2.env.set("r-b".into(), restored[1].clone());
+    // Install the restored customized protocol GF into ctx2.
+    ctx2.env
+        .set_fn("slot-value-using-class".into(), restored[2].clone());
+
+    let check = bootstrap::eval_source(
+        &ctx2,
+        "amop-protocol-check.zio",
+        r#"
+[(class-name (class-of r-p))
+ (slot-value r-p :x)
+ (slot-value r-p :y)
+ (slot-value r-p :z)
+ (slot-value r-b :v)]
+"#,
+    )
+    .expect("check restored protocol");
+    let Value::Vector(out) = check else {
+        panic!("expected vector");
+    };
+    assert_eq!(out[0], Value::Symbol("Point3D".into()));
+    assert_eq!(out[1], Value::Integer(3));
+    assert_eq!(out[2], Value::Integer(4));
+    assert_eq!(out[3], Value::Integer(99));
+    assert_eq!(
+        out[4],
+        Value::Integer(42),
+        "restored custom slot-value-using-class must reactivate amop_flags and intercept slot-value"
+    );
+}

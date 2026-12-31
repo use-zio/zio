@@ -85,6 +85,16 @@ pub fn save_image_with(
         });
     }
 
+    let mut registered_mc = ctx.env.root_method_combinations();
+    registered_mc.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut method_combinations = Vec::with_capacity(registered_mc.len());
+    for (name, combo) in registered_mc {
+        let encoded = encoder.value(&combo, &format!("method_combinations/{name}"))?;
+        if let super::Encoded::Ref(id) = encoded {
+            method_combinations.push(id);
+        }
+    }
+
     let image = wire::Image {
         header: wire::Header {
             format: wire::FORMAT.to_string(),
@@ -97,6 +107,7 @@ pub fn save_image_with(
         nodes: encoder.nodes,
         modules: records,
         resources: encoder.resources,
+        method_combinations,
     };
     image.validate(limits)?;
     Ok(image)

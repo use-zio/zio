@@ -364,6 +364,23 @@ impl Env {
             .and_then(|map| map.get(name).cloned())
     }
 
+    /// Snapshot of AMOP method combinations registered directly on this `Env`.
+    pub(crate) fn owned_method_combinations(&self) -> Vec<(String, Value)> {
+        self.method_combinations
+            .borrow()
+            .as_ref()
+            .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    /// Snapshot of session-scoped AMOP method combinations registered on the root `Env`.
+    pub(crate) fn root_method_combinations(&self) -> Vec<(String, Value)> {
+        if let Some(outer) = &self.outer {
+            return outer.root_method_combinations();
+        }
+        self.owned_method_combinations()
+    }
+
     /// Install the kernel-root registry (ADR-088 §2). Only the
     /// bootstrap's `install_effect_roots` calls this, on the base env
     /// it owns.

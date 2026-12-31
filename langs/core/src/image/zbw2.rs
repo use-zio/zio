@@ -383,6 +383,15 @@ pub fn encode_image_zbw2(image: &Image) -> Result<Vec<u8>, EvalError> {
         write_uleb128(&mut graph_buf, interner.intern(&res.path));
     }
 
+    // 6. Optional trailing session method combinations (omitted when empty
+    // so non-AMOP ZBW2 snapshots remain byte-identical).
+    if !image.method_combinations.is_empty() {
+        write_uleb128(&mut graph_buf, image.method_combinations.len() as u64);
+        for &id in &image.method_combinations {
+            write_uleb128(&mut graph_buf, id as u64);
+        }
+    }
+
     let string_pool_buf = interner.encode_section()?;
 
     ContainerBuilder::new(PayloadKind::ImageSnapshot, image.header.format_version)
@@ -525,6 +534,26 @@ pub fn decode_image_zbw2_with_limits(
         });
     }
 
+    let mut method_combinations = Vec::new();
+    if cur.remaining() > 0 {
+        let mc_count = usize::try_from(cur.read_uleb128().map_err(zbw_err)?).map_err(|_| {
+            EvalError::invalid_form("image zbw2: method_combinations count overflow")
+        })?;
+        if mc_count > limits.max_nodes {
+            return Err(EvalError::invalid_form(format!(
+                "image zbw2: method_combinations count {mc_count} exceeds node limit {}",
+                limits.max_nodes
+            )));
+        }
+        method_combinations.reserve(mc_count);
+        for _ in 0..mc_count {
+            let id = usize::try_from(cur.read_uleb128().map_err(zbw_err)?).map_err(|_| {
+                EvalError::invalid_form("image zbw2: method_combination id overflow")
+            })?;
+            method_combinations.push(id);
+        }
+    }
+
     cur.finish("HEAP_GRAPH").map_err(zbw_err)?;
 
     let image = Image {
@@ -534,6 +563,7 @@ pub fn decode_image_zbw2_with_limits(
         nodes,
         modules,
         resources,
+        method_combinations,
     };
     image.validate(limits)?;
     Ok(image)
@@ -606,6 +636,7 @@ mod tests {
                 name: "data".into(),
                 path: "/data".into(),
             }],
+            method_combinations: Vec::new(),
         }
     }
 

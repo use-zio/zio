@@ -24,7 +24,10 @@ use crate::gc::Gc;
 use crate::macros::value_to_sexp;
 use crate::module::Module;
 use crate::value::{Function, Macro, Value};
-use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
+use crate::zos::gf::{
+    GFObject, GenericFunction, Method, MethodCombination, MethodCombinationKind,
+    MethodCombinationObject, MethodObject, MethodQualifier, Specializer,
+};
 use crate::zos::object::{Class, ObjectFlags, SlotDefinition};
 
 /// Validate and rebuild `image` inside `ctx`, returning the root values
@@ -89,6 +92,10 @@ pub fn restore_image(
     let mut roots = Vec::with_capacity(image.roots.len());
     for id in &image.roots {
         roots.push(builder.value(*id)?);
+    }
+    let mut restored_mcs = Vec::with_capacity(image.method_combinations.len());
+    for id in &image.method_combinations {
+        restored_mcs.push(builder.value(*id)?);
     }
     // Module environments join the graph before the link phase, so their
     // bindings fill with everything else.
@@ -177,6 +184,16 @@ pub fn restore_image(
         if node.kind == "package" {
             let pkg = builder.package(node.id)?;
             crate::context::ModuleRegistry::register_package(ctx, pkg);
+        }
+    }
+    // Restored session method combinations register on the target root env
+    // after all graph nodes and links succeed (ADR-011 / R-ZOS-10).
+    for mc_val in restored_mcs {
+        if let Value::Object(obj) = &mc_val {
+            if let Some(combo) = crate::zos::gf::method_combination_shared(obj.inner()) {
+                ctx.env
+                    .register_method_combination(&combo.name, mc_val.clone());
+            }
         }
     }
     Ok(roots)
@@ -489,6 +506,8 @@ impl Builder<'_> {
             }
             "instance" => self.instance(&node, &path)?,
             "generic-function" => self.generic_function(&node, &path)?,
+            "method-combination" => self.method_combination_object(&node, &path)?,
+            "method" => self.method_object(&node, &path)?,
             other => {
                 return Err(EvalError::invalid_form(format!(
                     "cannot build value for node kind {other:?} at {path}"
@@ -591,6 +610,12 @@ impl Builder<'_> {
         // image was written.
         if let Some(scope) = node.payload.get("scope") {
             env.set_module_scope(decode_scope(scope, &path)?);
+        }
+        if let Some(combos) = node.payload["method_combinations"].as_object() {
+            for (name, encoded) in combos {
+                let value = self.payload_value(encoded, &format!("{path}#mc.{name}"))?;
+                env.register_method_combination(name, value);
+            }
         }
         Ok(())
     }
@@ -1132,6 +1157,18 @@ impl Builder<'_> {
                 }));
             }
         }
+        if let Some(mc_payload) = node.payload.get("method_combination") {
+            if !mc_payload.is_null() {
+                let combo = self
+                    .decode_method_combination(mc_payload, &format!("{path}.method_combination"))?;
+                let mc = if matches!(combo.kind, MethodCombinationKind::Standard) {
+                    None
+                } else {
+                    Some(Gc::new(combo))
+                };
+                gf.set_method_combination(mc);
+            }
+        }
         if let Some(bit) = crate::builtins::zos_access::amop_protocol_bit_for_name(&gf.name) {
             gf.bind_protocol_flag(self.ctx.env.amop_flags(), bit, 1);
         }
@@ -1148,6 +1185,101 @@ impl Builder<'_> {
             },
             gf: Gc::new(gf),
         })))
+    }
+
+    fn decode_method_combination(
+        &mut self,
+        payload: &serde_json::Value,
+        path: &str,
+    ) -> Result<MethodCombination, EvalError> {
+        let name = payload["name"].as_str().unwrap_or("standard").to_string();
+        let kind = match payload["kind"].as_str().unwrap_or("standard") {
+            "standard" => MethodCombinationKind::Standard,
+            "short" => {
+                let operator = payload["operator"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        EvalError::invalid_form(format!(
+                            "short method combination missing operator at {path}"
+                        ))
+                    })?
+                    .to_string();
+                let identity_with_one_argument = payload["identity_with_one_argument"]
+                    .as_bool()
+                    .unwrap_or(false);
+                let most_specific_last = payload["most_specific_last"].as_bool().unwrap_or(false);
+                MethodCombinationKind::ShortForm {
+                    operator,
+                    identity_with_one_argument,
+                    most_specific_last,
+                }
+            }
+            "long" => {
+                let combiner_val = payload.get("combiner").ok_or_else(|| {
+                    EvalError::invalid_form(format!(
+                        "long method combination missing combiner at {path}"
+                    ))
+                })?;
+                let combiner = self.payload_value(combiner_val, &format!("{path}.combiner"))?;
+                MethodCombinationKind::LongForm { combiner }
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "unknown method combination kind {other:?} at {path}"
+                )));
+            }
+        };
+        Ok(MethodCombination { name, kind })
+    }
+
+    fn method_combination_object(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
+        let combo = self.decode_method_combination(&node.payload, path)?;
+        let mut obj = MethodCombinationObject::new(combo);
+        if let Some(class_ref) = node.payload.get("class") {
+            if !class_ref.is_null() {
+                let class_id = Self::ref_id(class_ref, &format!("{path}.class"))?;
+                obj.header.class = self.class(class_id)?;
+            }
+        }
+        Ok(Value::object(Box::new(obj)))
+    }
+
+    fn method_object(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
+        let class_id = Self::ref_id(&node.payload["class"], &format!("{path}.class"))?;
+        let class = self.class(class_id)?;
+        let body_id = Self::ref_id(&node.payload["body"], &format!("{path}.body"))?;
+        let body = match self.value(body_id)? {
+            Value::Function(body) => body,
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "method body is {}, expected a function at {path}",
+                    other.value_type()
+                )));
+            }
+        };
+        let specializers = node.payload["specializers"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|s| s.as_str())
+                    .map(Specializer::decode_image_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let qualifier = node.payload["qualifier"]
+            .as_str()
+            .map(MethodQualifier::from_keyword_str)
+            .unwrap_or(MethodQualifier::Primary);
+        let method = Gc::new(Method {
+            specializers,
+            qualifier,
+            body,
+            doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
+        });
+        let mut obj = MethodObject::new(method);
+        obj.header.class = class;
+        Ok(Value::object(Box::new(obj)))
     }
 }
 
