@@ -539,7 +539,9 @@
     (let ((sig (get (get s :fn-signatures {}) callee nil)))
       (cond
         ((nil? sig)
-          (if (zd-proven-pure? s callee x) s
+          (if (or (zd-proven-pure? s callee x)
+                  (not (nil? (get (get s :clause-resume {}) callee nil))))
+            s
             (zd-effect-violation s
               (str "call to " (str callee) " has unknown (open) effects inside a closed :effects body"))))
         ((nil? (get sig :effects nil))
@@ -562,12 +564,29 @@
 ;; the &shallow second-trigger conservatism is Stage 2).
 (defun zd-check-perform (s op)
   (if (if (symbol? op) (zd-closed-effects? s) false)
-    (if (or (get (get s :decl-effects {}) op nil)
-            (get (get s :handled-effects {}) op nil))
-      s
-      (zd-effect-violation s
-        (str "perform of " (str op) " is outside the declared closed :effects set")))
+    (cond
+      ((or (get (get s :decl-effects {}) op nil)
+           (get (get s :handled-effects {}) op nil))
+        s)
+      ;; ADR-012 Stage 2: shallow handlers cover at most ONE static trigger
+      ;; along a straight-line non-looping path; consume the op so a second
+      ;; trigger is conservatively flagged as a potential outer leak.
+      ((get (get s :shallow-handled-effects {}) op nil)
+        (put s :shallow-handled-effects
+          (put (get s :shallow-handled-effects {}) op nil)))
+      (else
+        (zd-effect-violation s
+          (str "perform of " (str op) " is outside the declared closed :effects set"))))
     s))
+
+;; Conservative join of two branch shallow-handled-effect maps: an op remains
+;; available after `if` only when BOTH branches left it unconsumed.
+(defun zd-shallow-join (a b)
+  (reduce
+    (fn (acc k)
+      (if (and (get a k nil) (get b k nil)) (put acc k true) acc))
+    {}
+    (zc-order a)))
 
 ;; ── 9. Signature bookkeeping ────────────────────────────────────────
 
@@ -652,3 +671,138 @@
             (let ((k (zd-handled-op op)))
               (if (or (symbol? k) (keyword? k)) (put m k true) m)))
     {} ops))
+
+;; ── 12. ADR-012 Stage 2: Occurrence Typing & Static Call Checking ───
+
+(defun zd-type-violation (s message)
+  (let ((mode (zd-typecheck-mode s)))
+    (cond
+      ((= mode :strict) (zc-fail s (str "type-mismatch: " message)))
+      ((= mode :warn) (do (compiler/warn (str "type-mismatch: " message)) s))
+      (else s))))
+
+(def zd-predicate-type-map
+  {"integer?" 'Integer
+   "float?" 'Float
+   "number?" 'Number
+   "string?" 'String
+   "boolean?" 'Boolean
+   "symbol?" 'Symbol
+   "keyword?" 'Keyword
+   "nil?" 'Nil
+   "vector?" 'Vector
+   "list?" 'List
+   "map?" 'Map
+   "set?" 'Set
+   "function?" 'Function
+   "fn?" 'Function})
+
+;; Recognize `(pred var)`, `(is-a var Class)`, `(type? var T)` / `(type? var 'T)`.
+;; Returns `[var-symbol type-datum]` or nil.
+(defun zd-narrowing-test (test-node)
+  (let ((form (compiler/datum test-node)))
+    (if (list? form)
+      (let ((n (count form)))
+        (if (>= n 2)
+          (let ((head (get form 0))
+                (target (get form 1)))
+            (if (and (symbol? head) (symbol? target))
+              (let ((mapped (get zd-predicate-type-map (str head) nil)))
+                (cond
+                  ((and (= n 2) (not (nil? mapped)))
+                    [target mapped])
+                  ((and (= n 3) (= head 'is-a) (symbol? (get form 2)))
+                    [target (get form 2)])
+                  ((and (= n 3) (= head 'type?))
+                    (let ((ty (get form 2)))
+                      (if (and (list? ty) (= (count ty) 2) (= (get ty 0) 'quote))
+                        [target (get ty 1)]
+                        [target ty])))
+                  (else nil)))
+              nil))
+          nil))
+      nil)))
+
+(defun zd-apply-narrowing (s narrowing)
+  (if (nil? narrowing) s
+    (put s :narrowed-types
+      (put (get s :narrowed-types {}) (get narrowing 0) (get narrowing 1)))))
+
+;; ADR-012 Stage 2: `(set! x ...)` invalidates any active predicate narrowing on `x`.
+(defun zd-invalidate-narrowing (s name)
+  (let ((n (get s :narrowed-types nil)))
+    (if (and n (get n name nil))
+      (put s :narrowed-types (put n name nil))
+      s)))
+
+(defun zd-fn-param-types (sig)
+  (if (and (zd-fn-form? sig) (>= (count sig) 2))
+    (let ((params (get sig 1)))
+      (if (or (list? params) (vector? params))
+        (loop ((i 0) (out []))
+          (if (>= i (count params)) out
+            (let ((p (get params i)))
+              (if (and (symbol? p) (or (= p '&optional) (= p '&key) (= p '&rest)))
+                out
+                (recur (+ i 1) (vector-conj out p))))))
+        nil))
+    nil))
+
+(defun zd-expr-static-type (s arg-node)
+  (let ((d (compiler/datum arg-node)))
+    (cond
+      ((symbol? d)
+        (let ((narrowed (get (get s :narrowed-types {}) d nil)))
+          (if (not (nil? narrowed)) narrowed
+            (get (get s :decl-types {}) d nil))))
+      ((integer? d) 'Integer)
+      ((float? d) 'Float)
+      ((string? d) 'String)
+      ((boolean? d) 'Boolean)
+      ((keyword? d) 'Keyword)
+      ((nil? d) 'Nil)
+      (else nil))))
+
+(defun zd-type-compatible? (actual expected)
+  (cond
+    ((or (= expected 'T) (= expected 'Any) (= actual 'T) (= actual 'Any)) true)
+    ((= actual expected) true)
+    ((and (= expected 'Number) (or (= actual 'Integer) (= actual 'Float))) true)
+    ;; Optional (? T) accepts Nil or T
+    ((and (list? expected) (= (count expected) 2) (= (get expected 0) '?))
+      (or (= actual 'Nil) (zd-type-compatible? actual (get expected 1))))
+    ;; Union (Or A B ...) on expected side: actual matches if it matches ANY member
+    ((and (list? expected) (> (count expected) 1) (= (get expected 0) 'Or))
+      (loop ((i 1))
+        (if (>= i (count expected)) false
+          (if (zd-type-compatible? actual (get expected i)) true (recur (+ i 1))))))
+    ;; Union (Or A B ...) on actual side: sound only if EVERY member matches expected
+    ((and (list? actual) (> (count actual) 1) (= (get actual 0) 'Or))
+      (loop ((i 1))
+        (if (>= i (count actual)) true
+          (if (zd-type-compatible? (get actual i) expected) (recur (+ i 1)) false))))
+    ;; Optional (? T) on actual side: both Nil and T must match expected
+    ((and (list? actual) (= (count actual) 2) (= (get actual 0) '?))
+      (and (zd-type-compatible? 'Nil expected)
+           (zd-type-compatible? (get actual 1) expected)))
+    (else false)))
+
+(defun zd-check-call-types (s callee args)
+  (let ((mode (zd-typecheck-mode s)))
+    (if (and (symbol? callee) (or (= mode :strict) (= mode :warn)))
+      (let* ((entry (get (get s :fn-signatures {}) callee nil))
+             (sig (if entry (get entry :sig nil) nil))
+             (ptypes (if sig (zd-fn-param-types sig) nil)))
+        (if (nil? ptypes) s
+          (let ((limit (if (< (count args) (count ptypes)) (count args) (count ptypes))))
+            (loop ((i 0) (state s))
+              (if (>= i limit) state
+                (let ((actual (zd-expr-static-type state (get args i)))
+                      (expected (get ptypes i)))
+                  (if (or (nil? actual) (zd-type-compatible? actual expected))
+                    (recur (+ i 1) state)
+                    (recur (+ i 1)
+                      (zd-type-violation state
+                        (str "call to " (str callee) " arg " (str (+ i 1))
+                             ": expected " (str expected) ", got " (str actual)))))))))))
+      s)))

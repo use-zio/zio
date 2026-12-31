@@ -37,6 +37,8 @@
         (compiler/fail name position :open-effect-call (subs message 18) nil))
       ((str-starts-with? message "undeclared-export: ")
         (compiler/fail name position :undeclared-export (subs message 19) nil))
+      ((str-starts-with? message "type-mismatch: ")
+        (compiler/fail name position :type-mismatch (subs message 15) nil))
       (else
         (if (get s :effect-params false)
           (compiler/fail name position :invalid-effect-parameters message nil)
@@ -1072,13 +1074,22 @@
       (if (or (= tform false) (nil? tform))
         (zc-expr* s (zc-get args 2) tail call-tail)
         (let* ((test (zc-expr s (get args 0) false))
+         (outer-narrowed (get test :narrowed-types {}))
+         (shallow-before (get test :shallow-handled-effects {}))
+         (narrowing (zd-narrowing-test (get args 0)))
          (false-index (count (get test :code)))
-         (yes (zc-expr* (zc-emit test [:jump-false 0]) (get args 1) tail call-tail))
+         (yes-in (zd-apply-narrowing (zc-emit test [:jump-false 0]) narrowing))
+         (yes (zc-expr* yes-in (get args 1) tail call-tail))
+         (shallow-yes (get yes :shallow-handled-effects {}))
          (end-index (count (get yes :code)))
-         (before-no (zc-emit yes [:jump 0]))
+         (before-no (put (put (zc-emit yes [:jump 0]) :narrowed-types outer-narrowed)
+                         :shallow-handled-effects shallow-before))
          (no-index (count (get before-no :code)))
-         (no (zc-expr* before-no (zc-get args 2) tail call-tail)))
-          (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))]))))))
+         (no (zc-expr* before-no (zc-get args 2) tail call-tail))
+         (shallow-no (get no :shallow-handled-effects {}))
+         (joined (put (put no :narrowed-types outer-narrowed)
+                      :shallow-handled-effects (zd-shallow-join shallow-yes shallow-no))))
+          (zc-patch (zc-patch joined false-index [:jump-false no-index]) end-index [:jump (count (get joined :code))]))))))
 (defun zc-short (s args tail mode) (zc-zshort s args tail tail mode))
 (defun zc-zshort (s args tail call-tail mode)
   (if (= (count args) 0) (zc-constant s (if (= mode 'and) true nil))
@@ -1151,7 +1162,11 @@
                      ;; binding order — recur validates against it
                      ;; atomically before committing the next round.
                      :types (if (= mode 'loop) (zd-loop-types dc (get staged 0)) nil)})
-         (inner (put free-checked :loop (if (= mode 'loop) loop-frame (get s :loop))))
+         (outer-shallow (get free-checked :shallow-handled-effects {}))
+         (inner-loop (put free-checked :loop (if (= mode 'loop) loop-frame (get s :loop))))
+         ;; ADR-012 Stage 2: a loop may trigger a perform multiple times, so an
+         ;; enclosing shallow handler cannot cover performs inside the loop body.
+         (inner (if (= mode 'loop) (put inner-loop :shallow-handled-effects {}) inner-loop))
          ;; The loop body keeps recur-tail=true (recur legality) but its
          ;; VALUE is delivered with the enclosing call-tail verdict — a
          ;; tail call here would replace the whole function frame and
@@ -1160,8 +1175,9 @@
          ;; flags through unchanged.
          (compiled (zc-zsequence inner body-forms
                                 (if (= mode 'loop) true tail)
-                                (if (= mode 'loop) call-tail call-tail))))
-    (zc-scope compiled s)))
+                                (if (= mode 'loop) call-tail call-tail)))
+         (restored (if (= mode 'loop) (put compiled :shallow-handled-effects outer-shallow) compiled)))
+    (zc-scope restored s)))
 (defun zc-recur (s args tail)
   (let ((frame (zc-recur-frame s tail)))
     (zc-check s (= (count args) (count (get frame :slots))) "recur argument count mismatch")
@@ -1300,7 +1316,7 @@
     (zc-check s (or (nil? function-binding) (not (= value-binding function-binding)))
       "set! cannot modify a function binding")
     (zc-check s (symbol? name) "set! requires a symbol")
-    (let* ((evaluated (zc-consume (zc-expr s (get args 1) false)))
+    (let* ((evaluated (zd-invalidate-narrowing (zc-consume (zc-expr s (get args 1) false)) name))
            (binding (get (get evaluated :env) name nil)))
       (if binding
         ;; ADR-088 §1.1: a state binding assigns THROUGH the resolved
@@ -2865,6 +2881,37 @@
                   (recur (+ i 1) (vector-conj ops head)))
                 (else (recur (+ i 1) ops)))))))
       nil)))
+
+;; ADR-012 Stage 2: detect whether a `(handler ...)` form is shallow
+;; (`(&shallow)`, `(&shallow true)`, or `(:options ... :shallow true)`).
+(defun zc-handler-shallow? (handler-node)
+  (let ((x (compiler/form handler-node)))
+    (if (and (list? x) (> (count x) 1) (= (compiler/form (get x 0)) 'handler))
+      (let ((clauses (zc-tail x 1)))
+        (loop ((i 0))
+          (if (>= i (count clauses)) false
+            (let* ((c (get clauses i))
+                   (parts (if (map? c)
+                            (get c :children nil)
+                            (if (list? c) c nil)))
+                   (head (if (and parts (> (count parts) 0)) (compiler/datum (get parts 0)) nil)))
+              (cond
+                ((= head '&shallow)
+                  (if (= (count parts) 1) true
+                    (let ((v (compiler/datum (get parts 1))))
+                      (if (or (= v false) (nil? v)) (recur (+ i 1)) true))))
+                ((or (= head :options) (= head 'options))
+                  (let ((found
+                          (loop ((j 1))
+                            (if (>= (+ j 1) (count parts)) false
+                              (if (and (= (compiler/datum (get parts j)) :shallow)
+                                       (not (or (= (compiler/datum (get parts (+ j 1))) false)
+                                                (nil? (compiler/datum (get parts (+ j 1)))))))
+                                true
+                                (recur (+ j 2)))))))
+                    (if found true (recur (+ i 1)))))
+                (else (recur (+ i 1))))))))
+      false)))
 
 (defun zc-handler-form (s args tail)
   (zc-check s (> (count args) 0)
@@ -4848,20 +4895,30 @@
                       false)
                   (let ((handled-ops (zc-handler-literal-ops (get args 0))))
                     (if handled-ops
-                      (let* ((outer-handled (get located :handled-effects {}))
-                             (merged-handled (merge outer-handled (zd-handled-map handled-ops)))
+                      (let* ((is-shallow (zc-handler-shallow? (get args 0)))
+                             (outer-handled (get located :handled-effects {}))
+                             (outer-shallow (get located :shallow-handled-effects {}))
+                             (hmap (zd-handled-map handled-ops))
                              (s1 (put (zc-head located (get x 0)) :position position))
+                             ;; Handler clauses and &result run outside this handler's
+                             ;; own coverage, so they check against outer handled sets.
                              (s2 (zc-consume (zc-expr s1 (get args 0) false)))
-                             (s3 (zc-consume (zc-expr (put s2 :handled-effects merged-handled) (get args 1) false)))
-                             (s4 (put s3 :handled-effects outer-handled)))
+                             (body-in (if is-shallow
+                                        (put s2 :shallow-handled-effects (merge outer-shallow hmap))
+                                        (put s2 :handled-effects (merge outer-handled hmap))))
+                             (s3 (zc-consume (zc-expr body-in (get args 1) false)))
+                             (s4 (put (put s3 :handled-effects outer-handled)
+                                      :shallow-handled-effects outer-shallow)))
                         (zc-emit-call s4 2 tail call-tail false))
                       (do (zd-check-call-effect located op x)
+                        (zd-check-call-types located op args)
                         (let ((folded (zc-try-fold located op args)))
                           (if (not (nil? folded))
                             folded
                             (zc-call-site* (put (zc-head located (get x 0)) :position position)
                                            args tail call-tail (zc-single-value-op? located op)))))))
                   (do (zd-check-call-effect located op x)
+                    (zd-check-call-types located op args)
                     (let ((folded (zc-try-fold located op args)))
                       (if (not (nil? folded))
                         folded

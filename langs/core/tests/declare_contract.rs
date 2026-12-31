@@ -82,11 +82,12 @@ fn trust_skips_parameter_checks() {
 /// verifier yet.
 #[test]
 fn boundary_checks_require_static_proof_to_drop() {
-    // Parameter check stays (call boundary).
+    // Parameter check stays (call boundary) for dynamic/unproven arguments.
     let src = "(module app/strict (edition 1) (typecheck :strict) (export [f]))\n\
                (declare #'f (Fn (Integer) Integer))\n\
                (defun f (x) (declare (type Integer x)) x)\n\
-               (def main (f \"s\"))\n";
+               (def dyn (if (> 2 1) \"s\" 0))\n\
+               (def main (f dyn))\n";
     let err = run(src).expect_err("boundary keeps the call-boundary check");
     assert!(matches!(err, EvalError::TypeCheck { .. }), "{err:?}");
     // Internal let binding check stays: :strict is not evidence.
@@ -503,4 +504,195 @@ fn default_typecheck_mode_is_off_for_plain_scripts_and_warn_routes_off_stdout() 
         ctx_off.take_compile_warnings().is_empty(),
         "explicit (typecheck :off) must silence warnings"
     );
+}
+
+// ── ADR-012 Stage 2: shallow-handle conservatism & occurrence typing ──
+
+#[test]
+fn stage2_shallow_handler_allows_single_perform_and_rejects_second_or_loop_trigger() {
+    // Deep handler covers repeated performs and loop performs.
+    let deep_ok = "(module app/deep-ok (edition 1) (typecheck :strict) (export [f]))\n\
+                   (declare #'f (Fn () Integer :effects ()))\n\
+                   (defun f ()\n\
+                     (declare (effects ()))\n\
+                     (handle (do (perform 'Ask 1) (perform 'Ask 2)\n\
+                                 (loop ((i 0)) (if (< i 2) (do (perform 'Ask i) (recur (+ i 1))) 42)))\n\
+                       ('Ask (v) (resume v))))\n\
+                   (def main (f))\n";
+    assert_eq!(
+        run(deep_ok).expect("deep handler covers repeated performs"),
+        Value::Integer(42)
+    );
+
+    // Shallow handler covers a SINGLE straight-line perform.
+    let shallow_once = "(module app/sh-once (edition 1) (typecheck :strict) (export [f]))\n\
+                        (declare #'f (Fn () Integer :effects ()))\n\
+                        (defun f ()\n\
+                          (declare (effects ()))\n\
+                          (handle (perform 'Ask 7)\n\
+                            (&shallow)\n\
+                            ('Ask (v) (resume v))))\n\
+                        (def main (f))\n";
+    assert_eq!(
+        run(shallow_once).expect("shallow handler covers single perform"),
+        Value::Integer(7)
+    );
+
+    // Shallow handler REJECTS a second sequential perform (may escape).
+    let shallow_twice = "(module app/sh-twice (edition 1) (typecheck :strict) (export [f]))\n\
+                         (declare #'f (Fn () Integer :effects ()))\n\
+                         (defun f ()\n\
+                           (declare (effects ()))\n\
+                           (handle (do (perform 'Ask 1) (perform 'Ask 2))\n\
+                             (&shallow)\n\
+                             ('Ask (v) (resume v))))\n";
+    expect_category(shallow_twice, "open-effect-call");
+
+    // Shallow handler REJECTS a perform inside a loop (may execute >1 time).
+    let shallow_loop = "(module app/sh-loop (edition 1) (typecheck :strict) (export [f]))\n\
+                        (declare #'f (Fn () Integer :effects ()))\n\
+                        (defun f ()\n\
+                          (declare (effects ()))\n\
+                          (handle (loop ((i 0)) (if (< i 2) (do (perform 'Ask i) (recur (+ i 1))) 0))\n\
+                            (&shallow)\n\
+                            ('Ask (v) (resume v))))\n";
+    expect_category(shallow_loop, "open-effect-call");
+
+    // Mutually exclusive if branches may each perform once under &shallow,
+    // but a subsequent perform after the if is rejected.
+    let shallow_if_ok = "(module app/sh-if-ok (edition 1) (typecheck :strict) (export [f]))\n\
+                         (declare #'f (Fn (Boolean) Integer :effects ()))\n\
+                         (defun f (b)\n\
+                           (declare (effects ()))\n\
+                           (handle (if b (perform 'Ask 1) (perform 'Ask 2))\n\
+                             (&shallow)\n\
+                             ('Ask (v) (resume v))))\n\
+                         (def main (f true))\n";
+    assert_eq!(
+        run(shallow_if_ok).expect("mutually exclusive shallow branches ok"),
+        Value::Integer(1)
+    );
+
+    let shallow_if_leak = "(module app/sh-if-leak (edition 1) (typecheck :strict) (export [f]))\n\
+                           (declare #'f (Fn (Boolean) Integer :effects ()))\n\
+                           (defun f (b)\n\
+                             (declare (effects ()))\n\
+                             (handle (do (if b (perform 'Ask 1) (perform 'Ask 2))\n\
+                                         (perform 'Ask 3))\n\
+                               (&shallow)\n\
+                               ('Ask (v) (resume v))))\n";
+    expect_category(shallow_if_leak, "open-effect-call");
+}
+
+#[test]
+fn stage2_handler_clause_and_result_clause_cannot_leak_undeclared_effects() {
+    // Performing an op inside a handler clause runs outside the handler's own coverage.
+    let clause_leak = "(module app/clause-leak (edition 1) (typecheck :strict) (export [f]))\n\
+                       (declare #'f (Fn () Integer :effects ()))\n\
+                       (defun f ()\n\
+                         (declare (effects ()))\n\
+                         (handle (perform 'Ask 1)\n\
+                           ('Ask (v) (do (perform 'Ask v) (resume v)))))\n";
+    expect_category(clause_leak, "open-effect-call");
+
+    // Performing an op inside &result runs outside the handler's own coverage.
+    let result_leak = "(module app/result-leak (edition 1) (typecheck :strict) (export [f]))\n\
+                       (declare #'f (Fn () Integer :effects ()))\n\
+                       (defun f ()\n\
+                         (declare (effects ()))\n\
+                         (handle (perform 'Ask 1)\n\
+                           ('Ask (v) (resume v))\n\
+                           (&result (x) (do (perform 'Ask x) x))))\n";
+    expect_category(result_leak, "open-effect-call");
+}
+
+#[test]
+fn stage2_occurrence_typing_narrows_in_if_and_invalidates_on_set() {
+    // Unnarrowed (Or Integer String) passed to (Fn (Integer) Integer) fails statically.
+    let unnarrowed = "(module app/occ-fail (edition 1) (typecheck :strict) (export [take-int use-v]))\n\
+                      (declare #'take-int (Fn (Integer) Integer))\n\
+                      (defun take-int (n) (+ n 1))\n\
+                      (declare #'use-v (Fn ((Or Integer String)) Integer))\n\
+                      (defun use-v (x)\n\
+                        (declare (type (Or Integer String) x))\n\
+                        (take-int x))\n";
+    expect_category(unnarrowed, "type-mismatch");
+
+    // Narrowed via (integer? x) succeeds in the then-branch.
+    let narrowed_ok = "(module app/occ-ok (edition 1) (typecheck :strict) (export [take-int use-v]))\n\
+                       (declare #'take-int (Fn (Integer) Integer))\n\
+                       (defun take-int (n) (+ n 1))\n\
+                       (declare #'use-v (Fn ((Or Integer String)) Integer))\n\
+                       (defun use-v (x)\n\
+                         (declare (type (Or Integer String) x))\n\
+                         (if (integer? x) (take-int x) 0))\n\
+                       (def main [(use-v 41) (use-v \"nope\")])\n";
+    assert_eq!(
+        run(narrowed_ok).expect("narrowed branch compiles and runs"),
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(42),
+            Value::Integer(0)
+        ]))
+    );
+
+    // Narrowed via (type? x 'Integer) also succeeds.
+    let narrowed_type_q = "(module app/occ-typeq (edition 1) (typecheck :strict) (export [take-int use-v]))\n\
+                           (declare #'take-int (Fn (Integer) Integer))\n\
+                           (defun take-int (n) (+ n 1))\n\
+                           (declare #'use-v (Fn ((Or Integer String)) Integer))\n\
+                           (defun use-v (x)\n\
+                             (declare (type (Or Integer String) x))\n\
+                             (if (type? x 'Integer) (take-int x) 0))\n\
+                           (def main (use-v 9))\n";
+    assert_eq!(
+        run(narrowed_type_q).expect("type? narrowing"),
+        Value::Integer(10)
+    );
+
+    // set! inside the narrowed branch invalidates the narrowing on x.
+    let invalidated = "(module app/occ-set (edition 1) (typecheck :strict) (export [take-int use-v]))\n\
+                       (declare #'take-int (Fn (Integer) Integer))\n\
+                       (defun take-int (n) (+ n 1))\n\
+                       (declare #'use-v (Fn ((Or Integer String)) Integer))\n\
+                       (defun use-v (x)\n\
+                         (declare (type (Or Integer String) x))\n\
+                         (if (integer? x)\n\
+                           (do (set! x \"mutated\") (take-int x))\n\
+                           0))\n";
+    expect_category(invalidated, "type-mismatch");
+}
+
+#[test]
+fn stage2_static_call_type_mismatch_strict_vs_warn_vs_off() {
+    // :strict rejects literal String passed to (Fn (Integer) Integer) with ZIO-E110.
+    let strict_src = "(module app/tm-strict (edition 1) (typecheck :strict) (export [f]))\n\
+                      (declare #'f (Fn (Integer) Integer))\n\
+                      (defun f (x) x)\n\
+                      (def main (f \"bad\"))\n";
+    let err = run(strict_src).expect_err("strict must reject static type mismatch");
+    match &err {
+        EvalError::CompilerDiagnostic { category, .. } => {
+            assert_eq!(category.as_str(), "type-mismatch");
+            assert_eq!(category.code(), "ZIO-E110");
+        }
+        other => panic!("expected TypeMismatch diagnostic, got {other:?}"),
+    }
+
+    // :warn emits a warning without blocking compilation (runtime check still runs if invoked).
+    let warn_src = "(module app/tm-warn (edition 1) (typecheck :warn) (safety :trust) (export [f]))\n\
+                    (declare #'f (Fn (Integer) Integer))\n\
+                    (defun f (x) 99)\n\
+                    (def main (f \"bad\"))\n";
+    let host = CapturingIoHost::new();
+    let ctx = context_with_output(host.clone());
+    ctx.set_capture_warnings_only(true);
+    let val = bytecode::run_source(&ctx, "tm_warn.zio", warn_src)
+        .expect("warn mode should not block compile");
+    assert_eq!(val, Value::Integer(99));
+    let warnings = ctx.take_compile_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("type-mismatch")),
+        "warn mode should record type-mismatch warning, got: {warnings:?}"
+    );
+    assert!(host.text().is_empty(), "warnings must stay off stdout");
 }

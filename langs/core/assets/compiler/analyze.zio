@@ -120,11 +120,12 @@
   ;; override and the signature table restore with the scope. Every key
   ;; the initial zio--compile state does not carry reads with a default:
   ;; a two-arg get refuses the map the first time a scope opens.
-  (put (put (put (put (put (put (put (put (put (put (put (put (put (put s :env (get outer :env))
+  (put (put (put (put (put (put (put (put (put (put (put (put (put (put (put s :env (get outer :env))
     :owned (get outer :owned))
     :forward (get outer :forward)) :depth (get outer :depth)) :loop (get outer :loop))
     :fn-slots (get outer :fn-slots {}))
     :decl-types (get outer :decl-types nil))
+    :narrowed-types (get outer :narrowed-types {}))
     :decl-effects (get outer :decl-effects nil))
     :decl-returns (get outer :decl-returns nil))
     :safety-mode (get outer :safety-mode nil))

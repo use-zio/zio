@@ -208,6 +208,9 @@ pub enum CompilerDiagnosticKind {
     /// ADR-093 §4.1: under `typecheck :strict`, an exported function
     /// without a signature declaration.
     UndeclaredExport,
+    /// ADR-012 Stage 2: static type mismatch detected by declaration /
+    /// occurrence-typing analysis under `typecheck :strict`.
+    TypeMismatch,
 }
 
 impl CompilerDiagnosticKind {
@@ -222,6 +225,7 @@ impl CompilerDiagnosticKind {
             Self::DeclareConflict => "declare-conflict",
             Self::OpenEffectCall => "open-effect-call",
             Self::UndeclaredExport => "undeclared-export",
+            Self::TypeMismatch => "type-mismatch",
         }
     }
 
@@ -237,6 +241,7 @@ impl CompilerDiagnosticKind {
             Self::DeclareConflict => "ZIO-E107",
             Self::OpenEffectCall => "ZIO-E108",
             Self::UndeclaredExport => "ZIO-E109",
+            Self::TypeMismatch => "ZIO-E110",
         }
     }
 }

@@ -326,6 +326,7 @@ pub(crate) fn compiler_fail(
         "declare-conflict" => Some(crate::error::CompilerDiagnosticKind::DeclareConflict),
         "open-effect-call" => Some(crate::error::CompilerDiagnosticKind::OpenEffectCall),
         "undeclared-export" => Some(crate::error::CompilerDiagnosticKind::UndeclaredExport),
+        "type-mismatch" => Some(crate::error::CompilerDiagnosticKind::TypeMismatch),
         _ => None,
     };
     let error = match kind.as_str() {
