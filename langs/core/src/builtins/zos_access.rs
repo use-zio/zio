@@ -171,11 +171,100 @@ fn is_kernel_private_object(value: &Value) -> bool {
         || crate::builtins::protocols::is_protocol_object(value)
 }
 
+thread_local! {
+    /// Per-protocol re-entrancy guard bits for AMOP default protocol hooks so
+    /// a user override that delegates via `(call-next-method)` or `(slot-value)`
+    /// reaches the kernel implementation without infinite recursion.
+    static AMOP_REENTRY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct AmopReentryGuard(u32);
+
+impl AmopReentryGuard {
+    fn try_enter(bit: u32) -> Option<Self> {
+        AMOP_REENTRY.with(|cell| {
+            let cur = cell.get();
+            if (cur & bit) != 0 {
+                None
+            } else {
+                cell.set(cur | bit);
+                Some(Self(bit))
+            }
+        })
+    }
+}
+
+impl Drop for AmopReentryGuard {
+    fn drop(&mut self) {
+        AMOP_REENTRY.with(|cell| cell.set(cell.get() & !self.0));
+    }
+}
+
+fn slot_name_arg(val: &Value) -> Result<crate::intern::Sym, EvalError> {
+    match val {
+        Value::Keyword(k) => Ok(*k),
+        Value::Symbol(s) => Ok(*s),
+        other => Err(EvalError::type_error(
+            "keyword or symbol",
+            other.value_type(),
+        )),
+    }
+}
+
+fn is_builtin_value_class(class: &crate::zos::object::ClassRef) -> bool {
+    class.version.is_none()
+        && matches!(
+            class.name.as_str(),
+            "TObject"
+                | "Nil"
+                | "Boolean"
+                | "Integer"
+                | "Float"
+                | "Rational"
+                | "Complex"
+                | "String"
+                | "Symbol"
+                | "Keyword"
+                | "List"
+                | "Vector"
+                | "Map"
+                | "Set"
+                | "Function"
+                | "NativeFunction"
+                | "Macro"
+                | "Character"
+                | "Buffer"
+                | "Bytes"
+                | "ByteView"
+                | "ByteBuilder"
+                | "Future"
+                | "Continuation"
+                | "Channel"
+                | "OpaqueHandle"
+                | "Condition"
+                | "Package"
+        )
+}
+
+fn call_amop_gf(name: &str, args: Vec<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let gf = engine.env().get_fn(name).ok_or_else(|| {
+        EvalError::custom(format!("AMOP protocol generic function not found: {name}"))
+    })?;
+    crate::bytecode::call_value(gf, args, engine)
+}
+
 /// Fast zero-barrier slot read when the instance is already at its class's
-/// current revision (no migration `:initform` can run). Returns `None` if
-/// migration or slow-path error handling is needed.
+/// current revision (no migration `:initform` can run) AND no custom AMOP
+/// slot-read hook (`slot-value-using-class`, `slot-unbound`, `slot-missing`)
+/// is registered in this session (ADR-011 / R-ZOS-10).
 #[inline]
-pub(crate) fn try_fast_slot_value(args: &[Value]) -> Option<Result<Value, EvalError>> {
+pub(crate) fn try_fast_slot_value(
+    args: &[Value],
+    env: &Gc<Env>,
+) -> Option<Result<Value, EvalError>> {
+    if (env.amop_flags_bits() & crate::zos::gf::AMOP_SLOT_READ_MASK) != 0 {
+        return None;
+    }
     if args.len() != 2 {
         return None;
     }
@@ -195,6 +284,430 @@ pub(crate) fn try_fast_slot_value(args: &[Value]) -> Option<Result<Value, EvalEr
     Some(crate::zos::class::read_instance_slot(inst, slot_name))
 }
 
+/// Resolve a kernel AMOP default protocol native function by its canonical
+/// internal name during image restoration without exposing it in user envs.
+pub(crate) fn resolve_amop_default_native(name: &str) -> Option<NativeFn> {
+    match name {
+        "amop--default-slot-value-using-class" => Some(NativeFn::new(
+            "amop--default-slot-value-using-class",
+            amop_default_slot_value_using_class,
+        )),
+        "amop--default-set-slot-value-using-class!" => Some(NativeFn::new(
+            "amop--default-set-slot-value-using-class!",
+            amop_default_set_slot_value_using_class,
+        )),
+        "amop--default-slot-bound?-using-class" => Some(NativeFn::new(
+            "amop--default-slot-bound?-using-class",
+            amop_default_slot_bound_using_class,
+        )),
+        "amop--default-slot-unbound" => Some(NativeFn::new(
+            "amop--default-slot-unbound",
+            amop_default_slot_unbound,
+        )),
+        "amop--default-slot-missing" => Some(NativeFn::new(
+            "amop--default-slot-missing",
+            amop_default_slot_missing,
+        )),
+        "amop--default-allocate-instance" => Some(NativeFn::new(
+            "amop--default-allocate-instance",
+            amop_default_allocate_instance,
+        )),
+        "amop--default-initialize-instance" => Some(NativeFn::new(
+            "amop--default-initialize-instance",
+            amop_default_initialize_instance,
+        )),
+        "amop--default-shared-initialize" => Some(NativeFn::new(
+            "amop--default-shared-initialize",
+            amop_default_shared_initialize,
+        )),
+        _ => None,
+    }
+}
+
+/// Lookup the AMOP fast-path bitmap bit for a protocol generic function name.
+pub(crate) fn amop_protocol_bit_for_name(name: &str) -> Option<u32> {
+    use crate::zos::gf::*;
+    match name {
+        "slot-value-using-class" => Some(AMOP_SLOT_VALUE_USING_CLASS),
+        "set-slot-value-using-class!" => Some(AMOP_SET_SLOT_VALUE_USING_CLASS),
+        "slot-bound?-using-class" => Some(AMOP_SLOT_BOUND_USING_CLASS),
+        "slot-unbound" => Some(AMOP_SLOT_UNBOUND),
+        "slot-missing" => Some(AMOP_SLOT_MISSING),
+        "allocate-instance" => Some(AMOP_ALLOCATE_INSTANCE),
+        "initialize-instance" => Some(AMOP_INITIALIZE_INSTANCE),
+        "shared-initialize" => Some(AMOP_SHARED_INITIALIZE),
+        _ => None,
+    }
+}
+
+/// Kernel default primary for `(slot-value-using-class class instance slot)`.
+pub(crate) fn amop_default_slot_value_using_class(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let instance_val = &args[1];
+    let slot_name = slot_name_arg(&args[2])?;
+    let Value::Object(o) = instance_val else {
+        return Err(EvalError::type_error("object", instance_val.value_type()));
+    };
+    let Some(inst) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
+        return Err(EvalError::type_error("ZosInstance", "non-instance object"));
+    };
+    crate::zos::class::ensure_migrated(inst, engine)?;
+    if is_kernel_private_object(instance_val) {
+        return Err(EvalError::type_check_error(
+            "a plain ZOS instance",
+            "a kernel type/protocol object (its layout is private)",
+        ));
+    }
+    match crate::zos::class::read_instance_slot(inst, &slot_name) {
+        Ok(v) => Ok(v),
+        Err(err @ EvalError::UninitializedBinding { .. }) => {
+            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_UNBOUND) != 0 {
+                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_UNBOUND)
+                {
+                    return call_amop_gf(
+                        "slot-unbound",
+                        vec![args[0].clone(), instance_val.clone(), args[2].clone()],
+                        engine,
+                    );
+                }
+            }
+            Err(err)
+        }
+        Err(err) => {
+            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
+                && err.to_string().contains("slot not found:")
+            {
+                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_MISSING)
+                {
+                    return call_amop_gf(
+                        "slot-missing",
+                        vec![
+                            args[0].clone(),
+                            instance_val.clone(),
+                            args[2].clone(),
+                            Value::Keyword("read".into()),
+                        ],
+                        engine,
+                    );
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Kernel default primary for `(set-slot-value-using-class! value class instance slot)`.
+pub(crate) fn amop_default_set_slot_value_using_class(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::wrong_arg_count(4, args.len()));
+    }
+    let new_val = args[0].clone();
+    let instance_val = &args[2];
+    let slot_name = slot_name_arg(&args[3])?;
+    let Value::Object(o) = instance_val else {
+        return Err(EvalError::type_error("object", instance_val.value_type()));
+    };
+    let Some(inst) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
+        return Err(EvalError::type_error("ZosInstance", "non-instance object"));
+    };
+    crate::zos::class::ensure_migrated(inst, engine)?;
+    if is_kernel_private_object(instance_val) {
+        return Err(EvalError::type_check_error(
+            "a plain ZOS instance",
+            "a kernel type/protocol object (its layout is private)",
+        ));
+    }
+    match crate::zos::class::write_instance_slot(inst, &slot_name, new_val, engine) {
+        Ok(()) => Ok(instance_val.clone()),
+        Err(err) => {
+            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
+                && err.to_string().contains("slot not found:")
+            {
+                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_MISSING)
+                {
+                    return call_amop_gf(
+                        "slot-missing",
+                        vec![
+                            args[1].clone(),
+                            instance_val.clone(),
+                            args[3].clone(),
+                            Value::Keyword("write".into()),
+                        ],
+                        engine,
+                    );
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Kernel default primary for `(slot-bound?-using-class class instance slot)`.
+pub(crate) fn amop_default_slot_bound_using_class(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let instance_val = &args[1];
+    let slot_name = slot_name_arg(&args[2])?;
+    let Value::Object(o) = instance_val else {
+        return Err(EvalError::type_error("object", instance_val.value_type()));
+    };
+    let Some(inst) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
+        return Err(EvalError::type_error("ZosInstance", "non-instance object"));
+    };
+    crate::zos::class::ensure_migrated(inst, engine)?;
+    if is_kernel_private_object(instance_val) {
+        return Err(EvalError::type_check_error(
+            "a plain ZOS instance",
+            "a kernel type/protocol object (its layout is private)",
+        ));
+    }
+    match crate::zos::class::is_slot_bound(inst, &slot_name) {
+        Ok(bound) => Ok(Value::Boolean(bound)),
+        Err(err) => {
+            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
+                && err.to_string().contains("slot not found:")
+            {
+                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_MISSING)
+                {
+                    return call_amop_gf(
+                        "slot-missing",
+                        vec![
+                            args[0].clone(),
+                            instance_val.clone(),
+                            args[2].clone(),
+                            Value::Keyword("bound?".into()),
+                        ],
+                        engine,
+                    );
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Kernel default primary for `(slot-unbound class instance slot)`.
+pub(crate) fn amop_default_slot_unbound(
+    args: &[Value],
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let slot_name = slot_name_arg(&args[2])?;
+    Err(EvalError::uninitialized_binding(slot_name, None))
+}
+
+/// Kernel default primary for `(slot-missing class instance slot operation)`.
+pub(crate) fn amop_default_slot_missing(
+    args: &[Value],
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::wrong_arg_count(4, args.len()));
+    }
+    let slot_name = slot_name_arg(&args[2])?;
+    Err(EvalError::custom(format!("slot not found: {slot_name}")))
+}
+
+/// Kernel default primary for `(allocate-instance class)`.
+pub(crate) fn amop_default_allocate_instance(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let class_ref = value_to_class_ref(&args[0], engine)?;
+    let class_ref = match class_ref.version.as_ref() {
+        Some(version) => version.identity.current(),
+        None => class_ref,
+    };
+    if crate::gc::ptr_eq(&class_ref, &crate::builtins::types::type_class())
+        || crate::gc::ptr_eq(&class_ref, &crate::builtins::protocols::protocol_class())
+    {
+        return Err(EvalError::type_check_error(
+            "a user class",
+            format!("the kernel class {}", class_ref.name),
+        ));
+    }
+    if is_builtin_value_class(&class_ref) {
+        return Err(EvalError::type_check_error(
+            "an instantiable ZOS class",
+            format!(
+                "built-in value class {} has a locked physical layout",
+                class_ref.name
+            ),
+        ));
+    }
+    Ok(Value::object(Box::new(crate::value::ZosInstance::new(
+        class_ref,
+    ))))
+}
+
+/// Shared raw initialization kernel used by `make-instance`,
+/// `initialize-instance`, and `shared-initialize`.
+fn raw_shared_initialize_instance(
+    instance_val: &Value,
+    initargs: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if !initargs.len().is_multiple_of(2) {
+        return Err(EvalError::wrong_arg_count_min(1, initargs.len()));
+    }
+    let Value::Object(o) = instance_val else {
+        return Err(EvalError::type_error(
+            "ZosInstance",
+            instance_val.value_type(),
+        ));
+    };
+    let Some(instance) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
+        return Err(EvalError::type_error("ZosInstance", "non-instance object"));
+    };
+    if is_kernel_private_object(instance_val) {
+        return Err(EvalError::type_check_error(
+            "a plain ZOS instance",
+            "a kernel type/protocol object (its layout is private)",
+        ));
+    }
+    let class_ref = crate::zos::class::committed_class(&instance.header.class);
+    let effective = crate::zos::class::effective_slots(&class_ref);
+
+    let mut supplied: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut i = 0;
+    while i < initargs.len() {
+        let key = slot_name_arg(&initargs[i])?;
+        let target_slot = effective
+            .iter()
+            .find(|slot| slot.initargs.iter().any(|arg| arg == &key))
+            .ok_or_else(|| {
+                EvalError::custom(format!(
+                    "unknown initarg :{key} for class {}",
+                    class_ref.name
+                ))
+            })?;
+        supplied.insert(target_slot.name.clone(), initargs[i + 1].clone());
+        i += 2;
+    }
+
+    for slot in &effective {
+        if slot.scope == crate::zos::object::SlotScope::Class {
+            continue;
+        }
+        if let Some(val) = supplied.remove(&slot.name) {
+            crate::zos::slot_type::check_slot(slot, &class_ref.name, &val, engine)?;
+            instance.set_slot_raw(&slot.name, val);
+        } else if slot.required {
+            return Err(EvalError::type_error(
+                "required constructor argument",
+                format!(
+                    "missing required slot '{}' for class {}",
+                    slot.name, class_ref.name
+                ),
+            ));
+        } else if slot.initform.is_some() {
+            let val = crate::zos::class::evaluate_initform(slot, engine)?;
+            crate::zos::slot_type::check_slot(slot, &class_ref.name, &val, engine)?;
+            instance.set_slot_raw(&slot.name, val);
+        }
+    }
+
+    let mut shared_writes: Vec<(crate::zos::object::ClassRef, String, Value)> = Vec::new();
+    for slot in &effective {
+        if slot.scope != crate::zos::object::SlotScope::Class {
+            continue;
+        }
+        if let Some(val) = supplied.remove(&slot.name) {
+            crate::zos::slot_type::check_slot(slot, &class_ref.name, &val, engine)?;
+            let (_, owner) = crate::zos::class::find_effective_slot(&class_ref, &slot.name)
+                .expect("effective slot has an owner");
+            let storage = crate::zos::class::committed_class(&owner);
+            if slot.readonly && storage.shared.borrow().contains_key(&slot.name) {
+                return Err(crate::zos::class::readonly_slot_error(
+                    &slot.name,
+                    &storage.name,
+                ));
+            }
+            shared_writes.push((storage, slot.name.clone(), val));
+        } else if slot.required {
+            let (_, owner) = crate::zos::class::find_effective_slot(&class_ref, &slot.name)
+                .expect("effective slot has an owner");
+            let storage = crate::zos::class::committed_class(&owner);
+            if !storage.shared.borrow().contains_key(&slot.name) {
+                return Err(EvalError::type_error(
+                    "required constructor argument",
+                    format!(
+                        "missing required slot '{}' for class {}",
+                        slot.name, class_ref.name
+                    ),
+                ));
+            }
+        }
+    }
+    for (storage, name, value) in shared_writes {
+        storage.shared.borrow_mut().insert(name, value);
+    }
+
+    Ok(instance_val.clone())
+}
+
+fn unpack_initargs_seq(val: &Value) -> Result<Vec<Value>, EvalError> {
+    match val {
+        Value::Vector(v) => Ok(v.iter().cloned().collect()),
+        Value::List(lp) => Ok(lp.items.iter().cloned().collect()),
+        Value::Nil => Ok(Vec::new()),
+        other => Err(EvalError::type_error(
+            "vector, list, or nil",
+            other.value_type(),
+        )),
+    }
+}
+
+/// Kernel default primary for `(initialize-instance instance initargs)`.
+pub(crate) fn amop_default_initialize_instance(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SHARED_INITIALIZE) != 0 {
+        if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SHARED_INITIALIZE) {
+            return call_amop_gf(
+                "shared-initialize",
+                vec![args[0].clone(), Value::Boolean(true), args[1].clone()],
+                engine,
+            );
+        }
+    }
+    let initargs = unpack_initargs_seq(&args[1])?;
+    raw_shared_initialize_instance(&args[0], &initargs, engine)
+}
+
+/// Kernel default primary for `(shared-initialize instance slot-names initargs)`.
+pub(crate) fn amop_default_shared_initialize(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let initargs = unpack_initargs_seq(&args[2])?;
+    raw_shared_initialize_instance(&args[0], &initargs, engine)
+}
+
 /// (slot-value instance slot-name) → value
 pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
@@ -204,33 +717,81 @@ pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
         Value::Object(o) => o,
         other => return Err(EvalError::type_error("object", other.value_type())),
     };
-    let slot_name = match &args[1] {
-        Value::Keyword(k) => *k,
-        Value::Symbol(s) => *s,
-        other => {
-            return Err(EvalError::type_error(
-                "keyword or symbol",
-                other.value_type(),
-            ));
-        }
-    };
+    let slot_name = slot_name_arg(&args[1])?;
     if let Some(inst) = instance
         .as_any()
         .downcast_ref::<crate::value::ZosInstance>()
     {
-        // ADR-068 决定 3: reading a slot is a touch — the instance is
-        // upgraded to its class's current revision first.
         crate::zos::class::ensure_migrated(inst, engine)?;
-        // ADR-093 L1: kernel type descriptors and protocol records keep
-        // their layout private — no slot reads, no forged construction.
         if is_kernel_private_object(&args[0]) {
             return Err(EvalError::type_check_error(
                 "a plain ZOS instance",
                 "a kernel type/protocol object (its layout is private)",
             ));
         }
-        // ADR-085 槽协议五态读取（不存在 / 存在未绑定 / nil；只读与被拒在 Tier1 载体未达）
-        crate::zos::class::read_instance_slot(inst, &slot_name)
+        let flags = engine.env().amop_flags_bits();
+        let cls_obj = crate::zos::class::new_class_object(&crate::zos::class::committed_class(
+            &inst.header.class,
+        ));
+        if (flags & crate::zos::gf::AMOP_SLOT_VALUE_USING_CLASS) != 0 {
+            if let Some(_guard) =
+                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_VALUE_USING_CLASS)
+            {
+                return call_amop_gf(
+                    "slot-value-using-class",
+                    vec![cls_obj, args[0].clone(), Value::Keyword(slot_name)],
+                    engine,
+                );
+            }
+        }
+        amop_default_slot_value_using_class(
+            &[cls_obj, args[0].clone(), Value::Keyword(slot_name)],
+            engine,
+        )
+    } else {
+        Err(EvalError::type_error("ZosInstance", "non-instance object"))
+    }
+}
+
+/// (slot-bound? instance slot-name) → boolean
+pub fn slot_bound_q_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let instance = match &args[0] {
+        Value::Object(o) => o,
+        other => return Err(EvalError::type_error("object", other.value_type())),
+    };
+    let slot_name = slot_name_arg(&args[1])?;
+    if let Some(inst) = instance
+        .as_any()
+        .downcast_ref::<crate::value::ZosInstance>()
+    {
+        crate::zos::class::ensure_migrated(inst, engine)?;
+        if is_kernel_private_object(&args[0]) {
+            return Err(EvalError::type_check_error(
+                "a plain ZOS instance",
+                "a kernel type/protocol object (its layout is private)",
+            ));
+        }
+        let cls_obj = crate::zos::class::new_class_object(&crate::zos::class::committed_class(
+            &inst.header.class,
+        ));
+        if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_BOUND_USING_CLASS) != 0 {
+            if let Some(_guard) =
+                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_BOUND_USING_CLASS)
+            {
+                return call_amop_gf(
+                    "slot-bound?-using-class",
+                    vec![cls_obj, args[0].clone(), Value::Keyword(slot_name)],
+                    engine,
+                );
+            }
+        }
+        amop_default_slot_bound_using_class(
+            &[cls_obj, args[0].clone(), Value::Keyword(slot_name)],
+            engine,
+        )
     } else {
         Err(EvalError::type_error("ZosInstance", "non-instance object"))
     }
@@ -277,6 +838,50 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
             "a user class",
             format!("the kernel class {}", class_ref.name),
         ));
+    }
+    if is_builtin_value_class(&class_ref) {
+        return Err(EvalError::type_check_error(
+            "an instantiable ZOS class",
+            format!(
+                "built-in value class {} has a locked physical layout",
+                class_ref.name
+            ),
+        ));
+    }
+    let amop_flags = engine.env().amop_flags_bits();
+    if (amop_flags & crate::zos::gf::AMOP_INSTANCE_INIT_MASK) != 0 {
+        let cls_obj = crate::zos::class::new_class_object(&class_ref);
+        let allocated = if (amop_flags & crate::zos::gf::AMOP_ALLOCATE_INSTANCE) != 0 {
+            if let Some(_guard) =
+                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_ALLOCATE_INSTANCE)
+            {
+                call_amop_gf("allocate-instance", vec![cls_obj], engine)?
+            } else {
+                Value::object(Box::new(crate::value::ZosInstance::new(class_ref.clone())))
+            }
+        } else {
+            Value::object(Box::new(crate::value::ZosInstance::new(class_ref.clone())))
+        };
+        let initargs_vec = Value::Vector(Arc::new(args[1..].iter().cloned().collect()));
+        if (amop_flags & crate::zos::gf::AMOP_INITIALIZE_INSTANCE) != 0 {
+            if let Some(_guard) =
+                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_INITIALIZE_INSTANCE)
+            {
+                return call_amop_gf("initialize-instance", vec![allocated, initargs_vec], engine);
+            }
+        }
+        if (amop_flags & crate::zos::gf::AMOP_SHARED_INITIALIZE) != 0 {
+            if let Some(_guard) =
+                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SHARED_INITIALIZE)
+            {
+                return call_amop_gf(
+                    "shared-initialize",
+                    vec![allocated, Value::Boolean(true), initargs_vec],
+                    engine,
+                );
+            }
+        }
+        return raw_shared_initialize_instance(&allocated, &args[1..], engine);
     }
     let effective = crate::zos::class::effective_slots(&class_ref);
 
@@ -430,11 +1035,34 @@ pub fn set_slot_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
             "a kernel type/protocol object (its layout is private)",
         ));
     }
-    crate::zos::class::write_instance_slot(inst, &slot_name, args[2].clone(), engine)?;
-    // ADR-087 决定 3: `Value::Object` clones are shared handles, so the
-    // write lands in the same live instance every alias sees. The
-    // instance still comes back as the value (spec R-ZOS-05).
-    Ok(args[0].clone())
+    let cls_obj = crate::zos::class::new_class_object(&crate::zos::class::committed_class(
+        &inst.header.class,
+    ));
+    if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SET_SLOT_VALUE_USING_CLASS) != 0 {
+        if let Some(_guard) =
+            AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SET_SLOT_VALUE_USING_CLASS)
+        {
+            return call_amop_gf(
+                "set-slot-value-using-class!",
+                vec![
+                    args[2].clone(),
+                    cls_obj,
+                    args[0].clone(),
+                    Value::Keyword(slot_name),
+                ],
+                engine,
+            );
+        }
+    }
+    amop_default_set_slot_value_using_class(
+        &[
+            args[2].clone(),
+            cls_obj,
+            args[0].clone(),
+            Value::Keyword(slot_name),
+        ],
+        engine,
+    )
 }
 
 /// (is-a value class-or-name) → boolean
@@ -680,6 +1308,12 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
     env.set_fn(
+        "slot-bound?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("slot-bound?", slot_bound_q_fn).with_metadata(&SLOT_BOUND_Q_META),
+        )),
+    );
+    env.set_fn(
         "make-instance".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("make-instance", make_instance_fn).with_metadata(&MAKE_INSTANCE_META),
@@ -758,6 +1392,12 @@ pub fn register(env: &Gc<Env>) {
         "add-method!".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("add-method!", add_method_fn).with_metadata(&ADD_METHOD_META),
+        )),
+    );
+    env.set_fn(
+        "remove-method!".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("remove-method!", remove_method_fn).with_metadata(&REMOVE_METHOD_META),
         )),
     );
     env.set_fn(
@@ -929,6 +1569,104 @@ pub fn add_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
     });
     crate::zos::gf::register_method(gf, layer, method)?;
     Ok(Value::Nil)
+}
+
+static SLOT_BOUND_Q_META: NativeMetadata = NativeMetadata {
+    params: &["instance", "slot"],
+    rest: None,
+    category: "zos-access",
+    doc: "(slot-bound? instance slot) — 返回实例槽是否已绑定；若槽协议被定制则经 slot-bound?-using-class 分派。",
+};
+
+static REMOVE_METHOD_META: NativeMetadata = NativeMetadata {
+    params: &["gf", "qualifier", "specializers"],
+    rest: Some("layer"),
+    category: "zos-access",
+    doc: "(remove-method! gf qualifier specializers [layer]) — 从基础表或指定 Layer 表移除匹配方法，并原子失效分派缓存与快路径位图。",
+};
+
+pub fn remove_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 3 || args.len() > 4 {
+        return Err(EvalError::wrong_arg_count_range(3, 4, args.len()));
+    }
+    let gf = match &args[0] {
+        Value::Symbol(name) => crate::zos::gf::resolve_method_target(engine.env(), name)?,
+        Value::Object(cell) => {
+            if let Some(gf_obj) = cell
+                .inner()
+                .as_any()
+                .downcast_ref::<crate::zos::gf::GFObject>()
+            {
+                gf_obj.gf.clone()
+            } else {
+                return Err(EvalError::not_a_generic_function(
+                    "<value>",
+                    args[0].value_type(),
+                ));
+            }
+        }
+        other => {
+            return Err(EvalError::not_a_generic_function(
+                "<value>",
+                other.value_type(),
+            ));
+        }
+    };
+    let qualifier = match &args[1] {
+        Value::Keyword(k) => match k.as_str() {
+            "primary" | ":primary" => crate::zos::gf::MethodQualifier::Primary,
+            "before" | ":before" => crate::zos::gf::MethodQualifier::Before,
+            "after" | ":after" => crate::zos::gf::MethodQualifier::After,
+            "around" | ":around" => crate::zos::gf::MethodQualifier::Around,
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "invalid method qualifier: :{other} (expected :primary, :before, :after, or :around)"
+                )));
+            }
+        },
+        other => {
+            return Err(EvalError::type_error(
+                "keyword",
+                format!("method qualifier: {}", other.value_type()),
+            ));
+        }
+    };
+    let spec_items: Vec<Value> = match &args[2] {
+        Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Vector(v) => v.iter().cloned().collect(),
+        Value::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::type_error(
+                "list or vector",
+                format!("specializers: {}", other.value_type()),
+            ));
+        }
+    };
+    let mut specializers = Vec::with_capacity(spec_items.len());
+    for spec in spec_items {
+        match spec {
+            Value::Symbol(s) if s.as_str() == "t" || s.as_str() == "T" => {
+                specializers.push(crate::zos::gf::Specializer::T);
+            }
+            Value::Boolean(true) => {
+                specializers.push(crate::zos::gf::Specializer::T);
+            }
+            Value::Symbol(s) => {
+                specializers.push(crate::zos::gf::Specializer::Exact(s.to_string()));
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "invalid specializer: {other}"
+                )));
+            }
+        }
+    }
+    let layer = match args.get(3) {
+        None | Some(Value::Nil) => None,
+        Some(layer_val) => Some(crate::zos::layer::LayerObject::layer_id(layer_val)?),
+    };
+    let removed = gf.remove_method(layer, qualifier, &specializers);
+    Ok(Value::Boolean(removed))
 }
 
 /// `(make-class name supers slots &opt options)` — R-NOTA-16 public
