@@ -58,8 +58,8 @@ pub fn restore_image(
             .env
             .get_fn(&resource.name)
             .or_else(|| ctx.env.get(&resource.name));
-        let ok =
-            matches!(&bound, Some(Value::NativeFunction(native)) if native.name() == resource.name);
+        let ok = matches!(&bound, Some(Value::NativeFunction(native)) if native.name() == resource.name)
+            || crate::builtins::zos_access::resolve_amop_default_native(&resource.name).is_some();
         if !ok {
             return Err(EvalError::invalid_form(format!(
                 "missing native binding {:?} required at {}",
@@ -465,11 +465,14 @@ impl Builder<'_> {
                 let name = node.payload["name"].as_str().unwrap_or_default();
                 match self.ctx.env.get_fn(name).or_else(|| self.ctx.env.get(name)) {
                     Some(Value::NativeFunction(native)) => Value::NativeFunction(native),
-                    _ => {
-                        return Err(EvalError::invalid_form(format!(
-                            "missing native binding {name:?} at {path}"
-                        )));
-                    }
+                    _ => match crate::builtins::zos_access::resolve_amop_default_native(name) {
+                        Some(native) => Value::NativeFunction(Arc::new(native)),
+                        None => {
+                            return Err(EvalError::invalid_form(format!(
+                                "missing native binding {name:?} at {path}"
+                            )));
+                        }
+                    },
                 }
             }
             "buffer" => {
@@ -1133,6 +1136,9 @@ impl Builder<'_> {
                     doc: std::cell::RefCell::new(crate::doc::from_payload(&method["doc"])),
                 }));
             }
+        }
+        if let Some(bit) = crate::builtins::zos_access::amop_protocol_bit_for_name(&gf.name) {
+            gf.bind_protocol_flag(self.ctx.env.amop_flags(), bit, 1);
         }
         Ok(Value::object(Box::new(GFObject {
             header: crate::zos::object::ObjectHeader {
