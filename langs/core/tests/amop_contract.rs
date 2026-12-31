@@ -1674,3 +1674,37 @@ fn amop_session_isolation_flags_and_method_combinations_never_leak() {
         );
     }
 }
+
+#[test]
+fn amop_explain_dispatch_reports_custom_method_combination_and_qualifiers_without_running_bodies() {
+    let v = value(
+        r#"
+(def *ran* 0)
+(defclass Base () ())
+(defclass Sub (Base) ())
+
+(defgeneric score (x) (:method-combination +))
+(defmethod score :+ ((x Base)) (set! *ran* (+ *ran* 1)) 10)
+(defmethod score :+ ((x Sub))  (set! *ran* (+ *ran* 1)) 20)
+
+(def info (explain-dispatch #'score (make-instance Sub)))
+[(get info :method-combination)
+ (length (get info :+))
+ *ran*
+ (score (make-instance Sub))
+ *ran*]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(items[0], Value::String("+".into()));
+    assert_eq!(items[1], Value::Integer(2));
+    assert_eq!(
+        items[2],
+        Value::Integer(0),
+        "explain-dispatch must be read-only"
+    );
+    assert_eq!(items[3], Value::Integer(30));
+    assert_eq!(items[4], Value::Integer(2));
+}

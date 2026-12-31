@@ -173,9 +173,9 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-023]]（docstring 注释归附制）
 
-*** R-ZOS-10 完整 AMOP、双轨局部装配与精简槽语法（已裁决·待落地）
+*** R-ZOS-10 完整 AMOP、双轨局部装配与精简槽语法（已裁决·已落地）
 
-- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-011][ADR-011]]）
+- 级别：必须（已裁决·已落地；[[../adrs.org::#adr-011][ADR-011]]）
 - 正文：*完整 AMOP 五大协议族*：建立自举元对象闭环（=StandardObject= /
   =StandardClass= / =DirectSlotDefinition= / =EffectiveSlotDefinition= /
   =StandardGenericFunction= / =StandardMethod= / =MethodCombination= /
@@ -242,9 +242,9 @@
   [[01-notation.org::*书写风格约定][01 章「书写风格约定」]]（R-NOTA-16），
   决定依据见 [[../adrs.org::#adr-011][ADR-011]] 决定 4。
 - 适用：core / 全 profile；Edition 1（ADR-011）
-- 实现锚点：精简槽语法与 =set-slot!= 基线已落地（langs/core/src/zos/object.rs 的 SlotScope／Class::shared／ObjectHeader.identity+persistent_id、langs/core/src/zos/class.rs 的 read/write_instance_slot、seed_shared_slots、diff_slots 的 Rescoped 守门与 bind_slot_accessors、langs/core/src/value.rs 的 O(1) 共享克隆与唯一身份、langs/core/src/image/{mod,restore}.rs 的身份 intern 与有效视图编码、langs/core/src/special/zos_forms.rs 的槽选项解析、langs/core/src/builtins/zos_access.rs 的 make_instance_fn／set_slot_fn、langs/core/assets/interpreter/evaluator.zio 的 zi-e-slot）；AMOP 协议族、元类与 Layer 装配仍待落地（langs/core/assets/compiler/compiler.zio 无需改动——类指令直接携带定义 form）
-- 合同测试：langs/core/tests/zos_contract.rs（精简槽语法、五态、共享槽、readonly/required）；langs/core/tests/update_class_contract.rs（共享槽迁移与三面一致性）；langs/core/tests/image_contract.rs（实例身份、别名与还原）；langs/core/tests/face_support.rs（三面对象按可观测状态比对）；AMOP/Layer 合同待补（zos_amop_layer_contract.rs）
-- 验证用例：待补用例
+- 实现锚点：完整 AMOP 五大协议族与自举 8 标准元对象闭环已落地（langs/core/src/zos/{object,class,gf,apply,layer}.rs 的 8 标准元对象、静态特化器格、MethodCombination、CLHS call-next-method、gf_dispatch_epoch 与 ActiveLayers 增量链；langs/core/src/builtins/{zos_access,layer}.rs 的 16 个协议 GF、amop_flags 快路径位图、TLS 16 层重入防环栈、define-method-combination、change-class 与 explain-dispatch；langs/core/src/special/{zos_forms,layer_forms}.rs；langs/core/src/vm/{assembly,syntax_frame,loader}.rs 与 langs/core/assets/compiler/{analyze,compiler}.zio 的双轨局部装配 with-syntax / defassembly / with-assembly；langs/core/src/image/{wire,mod,save,zbw2,restore}.rs 的 JSON/ZBW2 元对象与自定义方法组合往返持久化）
+- 合同测试：langs/core/tests/amop_contract.rs（8 标准元对象、五大协议族、静态特化器格、自定义方法组合、CLHS call-next-method、change-class、VM 步数预算、16 层重入上限、会话隔离、热调用点原子失效与 explain-dispatch）；langs/core/tests/layer_contract.rs（Layer 激活/屏蔽/续体/Fiber）；langs/core/tests/assembly_contract.rs 与 langs/core/tests/tag_assembly_contract.rs（with-syntax / defassembly / with-assembly）；langs/core/tests/zos_contract.rs、update_class_contract.rs、sealed_class_contract.rs、slot_type_contract.rs、protocol_contract.rs 与 image_contract.rs（JSON/ZBW2 AMOP 持久化往返）
+- 验证用例：以上契约测试套件已覆盖 AST / Meta / VM 三面正反例
 - 相关决定：[[../adrs.org::#adr-011][ADR-011]]；[[../adrs.org::#adr-007][ADR-007]]；[[../adrs.org][ADR-011]]；[[../adrs.org][ADR-011]]
 
 *** R-ZOS-11 Lisp 原生一等类型、行为协议与渐进声明（已裁决·待落地）

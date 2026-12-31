@@ -1414,12 +1414,33 @@ impl GenericFunction {
             Value::Keyword("layers".into()),
             Value::Vector(std::sync::Arc::new(layer_names.into())),
         );
-        for qualifier in [
+        let combo_name = self
+            .method_combination()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "standard".to_string());
+        map.insert(
+            Value::Keyword("method-combination".into()),
+            Value::String(combo_name.into()),
+        );
+        let mut qualifiers = vec![
             MethodQualifier::Around,
             MethodQualifier::Before,
             MethodQualifier::Primary,
             MethodQualifier::After,
-        ] {
+        ];
+        let mut custom_names: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for (_, methods) in &sources {
+            for m in methods {
+                if let MethodQualifier::Custom(name) = &m.qualifier {
+                    custom_names.insert(name.clone());
+                }
+            }
+        }
+        for name in custom_names {
+            qualifiers.push(MethodQualifier::Custom(name));
+        }
+        for qualifier in qualifiers {
             let entries = self.plan_group(
                 &sources,
                 arg_classes,
