@@ -478,6 +478,129 @@ fn bench_production_run_source(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_vm_amop(c: &mut Criterion) {
+    let mut group = c.benchmark_group("vm_execute_precompiled");
+
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "amop_slot_read_open_fastpath",
+            r#"
+(defclass OpenPoint () ((x :initarg :x) (y :initarg :y)))
+(def *p* (make-instance OpenPoint :x 7 :y 11))
+"#,
+            r#"
+(loop ((i 0) (acc 0))
+  (if (< i 1000)
+    (recur (+ i 1) (+ acc (slot-value *p* :x)))
+    acc))
+"#,
+            "7000",
+        ),
+        (
+            "amop_slot_read_sealed_dense",
+            r#"
+(defclass SealedPoint () ((x :initarg :x) (y :initarg :y)) (:sealed true))
+(def *sp* (make-instance SealedPoint :x 7 :y 11))
+"#,
+            r#"
+(loop ((i 0) (acc 0))
+  (if (< i 1000)
+    (recur (+ i 1) (+ acc (slot-value *sp* :x)))
+    acc))
+"#,
+            "7000",
+        ),
+        (
+            "amop_slot_read_custom_metaclass",
+            r#"
+(defclass CountedMeta (StandardClass) ())
+(defmethod slot-value-using-class ((cls CountedMeta) inst slot)
+  (+ (call-next-method) 1))
+(defclass CustomPoint () ((x :initarg :x)) (:metaclass CountedMeta))
+(def *cp* (make-instance CustomPoint :x 6))
+"#,
+            r#"
+(loop ((i 0) (acc 0))
+  (if (< i 1000)
+    (recur (+ i 1) (+ acc (slot-value *cp* :x)))
+    acc))
+"#,
+            "7000",
+        ),
+        (
+            "amop_gf_dispatch_hot",
+            r#"
+(defclass Item () ((v :initarg :v)))
+(defgeneric score (x))
+(defmethod score ((x Item)) (slot-value x :v))
+(def *item* (make-instance Item :v 7))
+"#,
+            r#"
+(loop ((i 0) (acc 0))
+  (if (< i 1000)
+    (recur (+ i 1) (+ acc (score *item*)))
+    acc))
+"#,
+            "7000",
+        ),
+        (
+            "amop_layer_dispatch_hot",
+            r#"
+(defclass LItem () ((v :initarg :v)))
+(defgeneric lscore (x))
+(defmethod lscore ((x LItem)) (slot-value x :v))
+(deflayer Boost)
+(defmethod lscore ((x LItem)) :in Boost (+ (call-next-method) 1))
+(def *litem* (make-instance LItem :v 6))
+"#,
+            r#"
+(with-layers [Boost]
+  (loop ((i 0) (acc 0))
+    (if (< i 1000)
+      (recur (+ i 1) (+ acc (lscore *litem*)))
+      acc)))
+"#,
+            "7000",
+        ),
+        (
+            "amop_epoch_invalidation_cycle",
+            r#"
+(defclass InvItem () ((v :initarg :v)))
+(defgeneric iscore (x))
+(defmethod iscore ((x InvItem)) (slot-value x :v))
+(def *iitem* (make-instance InvItem :v 7))
+(def *extra-m* (fn (x) (+ (slot-value x :v) 3)))
+"#,
+            r#"
+(loop ((i 0) (acc 0))
+  (if (< i 100)
+    (let* ((_ (add-method! #'iscore :around '(InvItem) (fn (x) (+ (call-next-method) 3))))
+           (a (iscore *iitem*))
+           (_ (remove-method! #'iscore :around '(InvItem)))
+           (b (iscore *iitem*)))
+      (recur (+ i 1) (+ acc a b)))
+    acc))
+"#,
+            "1700",
+        ),
+    ];
+
+    for (name, setup, body, expected) in cases {
+        let ctx = make_language_ctx();
+        let label = format!("vm_execute_precompiled/{name}");
+        bytecode::run_source(&ctx, "amop_setup.zio", setup)
+            .unwrap_or_else(|e| panic!("{label}: setup failed: {e}"));
+        let module = bytecode::compile_source(&ctx, "amop_body.zio", body)
+            .unwrap_or_else(|e| panic!("{label}: compile failed: {e}"));
+        verify_vm(&ctx, &module, expected, &label);
+        group.bench_function(*name, |b| {
+            b.iter(|| black_box(timed_vm(&ctx, &module, &label)))
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_arithmetic,
@@ -492,5 +615,6 @@ criterion_group!(
     bench_production_run_source,
     bench_vm_effect_stateless,
     bench_vm_tail_loop,
+    bench_vm_amop,
 );
 criterion_main!(benches);
