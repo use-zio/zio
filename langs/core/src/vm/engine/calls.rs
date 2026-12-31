@@ -822,6 +822,7 @@ pub(super) fn exec_call<'a>(
                             crate::mvalues::clear();
                             let result = match crate::builtins::zos_access::try_fast_slot_value(
                                 &state.stack[start..],
+                                engine.env(),
                             ) {
                                 Some(res) => res?,
                                 None => {
