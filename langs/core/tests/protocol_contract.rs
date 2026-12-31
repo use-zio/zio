@@ -96,7 +96,7 @@ const SPEAK_DEF: &str = "(defprotocol Speak (say [this]) (greet [this other]))\
 #[test]
 fn defprotocol_binds_a_first_class_protocol_object() {
     let v = value(&format!(
-        "{SPEAK_DEF}(vector (class-of Speak) (fn? Speak) (protocol-dispatch Speak 'say (make-instance dog)))"
+        "{SPEAK_DEF}(vector (class-name (class-of Speak)) (fn? Speak) (protocol-dispatch Speak 'say (make-instance dog)))"
     ));
     let Value::Vector(parts) = &v else {
         panic!("expected a vector, got {v:?}");
@@ -343,7 +343,7 @@ fn registered_protocol_extensions_survive_a_real_image_roundtrip() {
     let v = bootstrap::eval_source(
         &ctx2,
         "after_protocol_image.zio",
-        "(vector (class-of Named)\
+        "(vector (class-name (class-of Named))\
         \n        (satisfies? (make-instance dog) Named)\
         \n        (protocol-dispatch Named 'label (make-instance dog))\
         \n        (protocol-dispatch Named 'tag (make-instance dog))\

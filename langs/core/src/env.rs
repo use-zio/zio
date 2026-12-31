@@ -180,6 +180,15 @@ pub struct Env {
     /// Shared by `Rc<Cell<u32>>` across all envs in the same session so O(1)
     /// fast-path checks never walk the env chain and never leak across sessions.
     amop_flags: std::rc::Rc<Cell<u32>>,
+    /// Session-scoped singleton cache for built-in value class objects (ADR-011 D6 / R-ZOS-04).
+    /// Stored ONLY on the root `Env` (`outer.is_none()`) so GC `Trace` visits each cached
+    /// singleton exact-once and ordinary frame envs pay only one `None` pointer.
+    #[allow(clippy::box_collection)]
+    builtin_classes: RefCell<Option<Box<HashMap<String, Value>>>>,
+    /// Session-scoped registry for AMOP method combinations (ADR-011 / R-ZOS-10).
+    /// Stored ONLY on the root `Env` (`outer.is_none()`), GC-traced, zero overhead on frames.
+    #[allow(clippy::box_collection)]
+    method_combinations: RefCell<Option<Box<HashMap<String, Value>>>>,
 }
 
 /// One private lane binding (ADR-087 定义处卫生): the owned slots the
@@ -258,6 +267,8 @@ unsafe impl Trace for Env {
         self.outer.trace(visit);
         self.slot_values.trace(visit);
         self.kernel_roots.trace(visit);
+        self.builtin_classes.trace(visit);
+        self.method_combinations.trace(visit);
         if let Some(state) = self.scope.borrow().as_ref() {
             state.pending_methods.trace(visit);
         }
@@ -289,6 +300,8 @@ impl Env {
             slot_values: RefCell::new(Vec::new()),
             kernel_roots: RefCell::new(None),
             amop_flags,
+            builtin_classes: RefCell::new(None),
+            method_combinations: RefCell::new(None),
         }
     }
 
@@ -301,6 +314,54 @@ impl Env {
     #[inline]
     pub(crate) fn amop_flags_bits(&self) -> u32 {
         self.amop_flags.get()
+    }
+
+    /// Return the session-cached singleton class object for a built-in value type
+    /// (ADR-011 D6 / R-ZOS-04), creating and caching it on the root `Env` on first access.
+    pub(crate) fn get_or_insert_builtin_class(
+        &self,
+        name: &str,
+        make: impl FnOnce() -> Value,
+    ) -> Value {
+        if let Some(outer) = &self.outer {
+            return outer.get_or_insert_builtin_class(name, make);
+        }
+        if let Some(existing) = self
+            .builtin_classes
+            .borrow()
+            .as_ref()
+            .and_then(|map| map.get(name).cloned())
+        {
+            return existing;
+        }
+        let created = make();
+        let mut slot = self.builtin_classes.borrow_mut();
+        let map = slot.get_or_insert_with(|| Box::new(HashMap::new()));
+        map.entry(name.to_string())
+            .or_insert_with(|| created)
+            .clone()
+    }
+
+    /// Register a session-scoped AMOP method combination on the root `Env`.
+    pub(crate) fn register_method_combination(&self, name: &str, combo: Value) {
+        if let Some(outer) = &self.outer {
+            outer.register_method_combination(name, combo);
+            return;
+        }
+        let mut slot = self.method_combinations.borrow_mut();
+        let map = slot.get_or_insert_with(|| Box::new(HashMap::new()));
+        map.insert(name.to_string(), combo);
+    }
+
+    /// Look up a session-scoped AMOP method combination by name on the root `Env`.
+    pub(crate) fn get_method_combination(&self, name: &str) -> Option<Value> {
+        if let Some(outer) = &self.outer {
+            return outer.get_method_combination(name);
+        }
+        self.method_combinations
+            .borrow()
+            .as_ref()
+            .and_then(|map| map.get(name).cloned())
     }
 
     /// Install the kernel-root registry (ADR-088 §2). Only the

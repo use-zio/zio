@@ -302,15 +302,18 @@
         (list 'quote slots)
         (list 'quote opts)))))
 
-;; (defgeneric name lambda-list) — define a ZOS generic function.
+;; (defgeneric name lambda-list [options...]) — define a ZOS generic function.
 (defmacro defgeneric (&rest forms)
   (if (< (count forms) 2)
     (error "defgeneric requires name and parameters")
     (let ((name (car forms))
-          (params (car (cdr forms))))
+          (params (car (cdr forms)))
+          (opts (cdr (cdr forms))))
       (list 'do
         (list 'def (list 'function name)
-          (list 'make-generic (list 'quote name) (list 'quote params)))
+          (if (nil? opts)
+            (list 'make-generic (list 'quote name) (list 'quote params))
+            (list 'make-generic (list 'quote name) (list 'quote params) (list 'quote opts))))
         nil))))
 
 ;; (defmethod name [qualifier] specializers [:in Layer] body...) — attach a method to a generic function.
@@ -323,7 +326,7 @@
            (_ (if (= second-item :in)
                 (error "defmethod :in follows the specializer list: (defmethod gf qualifier? (specs...) :in Layer body...)")
                 nil))
-           (qualified (or (= second-item :before) (= second-item :after) (= second-item :around)))
+           (qualified (keyword? second-item))
            (qualifier (if qualified second-item :primary))
            (after-qual (if qualified (cdr rest1) rest1))
            (_ (if (< (count after-qual) 2)
@@ -348,7 +351,8 @@
                        (let ((spec (get specs-vec i)))
                          (if (symbol? spec)
                            (recur (+ i 1) (vector-conj params spec) (vector-conj types 't))
-                           (if (and (list? spec) (= (count spec) 2) (symbol? (car spec)) (symbol? (car (cdr spec))))
+                           (if (and (list? spec) (= (count spec) 2) (symbol? (car spec))
+                                    (or (symbol? (car (cdr spec))) (list? (car (cdr spec)))))
                              (recur (+ i 1) (vector-conj params (car spec)) (vector-conj types (car (cdr spec))))
                              (error (str "invalid specializer: " spec)))))))))
       (list 'add-method!
@@ -361,6 +365,33 @@
 ;; (call-next-method args...) — invoke the next applicable method in a ZOS method combination.
 (defmacro call-next-method (&rest forms)
   (cons 'call (cons '*next-method* forms)))
+
+;; (next-method?) — returns true if a next applicable method exists in the current dispatch.
+(defmacro next-method? ()
+  '*has-next-method*)
+
+;; (define-method-combination name :operator op ...) or (define-method-combination name (methods) body...)
+(defmacro define-method-combination (&rest forms)
+  (if (< (count forms) 1)
+    (error "define-method-combination requires a name")
+    (let ((name (car forms))
+          (rest1 (cdr forms)))
+      (if (and (>= (count rest1) 2) (list? (car rest1)))
+        (list 'define-method-combination! (list 'quote name) (cons 'fn rest1))
+        (let* ((opt-vec (if (nil? rest1) [] (into [] rest1)))
+               (n (count opt-vec))
+               (quoted-opts (loop ((i 0) (acc []))
+                              (if (>= i n)
+                                acc
+                                (let ((k (get opt-vec i))
+                                      (v (if (< (+ i 1) n) (get opt-vec (+ i 1)) nil)))
+                                  (recur (+ i 2)
+                                    (vector-conj (vector-conj acc k)
+                                      (if (and (= k :operator) (symbol? v))
+                                        (list 'quote v)
+                                        v))))))))
+          (cons 'define-method-combination!
+            (cons (list 'quote name) (apply (function list) quoted-opts))))))))
 
 ;; ── Layer, Update-Class & Assembly Macros (Cut 32: S8) ────────
 

@@ -539,6 +539,41 @@ pub fn protocol_dispatch_fn(
 /// matching pinned class identity. A non-protocol second argument is a
 /// typed refusal — `satisfies?` never doubles as a class predicate (`is-a`
 /// keeps that role), and vice versa.
+/// Check whether `value_class` satisfies the protocol bound to `proto_name`
+/// in `env` under `layers`. Used by ZOS `Specializer::Protocol` dispatch.
+pub(crate) fn class_satisfies_protocol_name(
+    value_class: &ClassRef,
+    proto_name: &str,
+    env: &Gc<Env>,
+    layers: Option<&crate::zos::layer::ActiveLayers>,
+) -> Result<bool, EvalError> {
+    let Some(protocol_value) = env.get(proto_name) else {
+        return Ok(false);
+    };
+    let Ok(protocol) = as_protocol(&protocol_value) else {
+        return Ok(false);
+    };
+    let gfs = protocol_gfs(protocol)?;
+    let identities = protocol_identities(protocol);
+    for method in protocol_methods(protocol)? {
+        let Some(gf_val) = gfs.get(&Value::Symbol(method.into())) else {
+            return Ok(false);
+        };
+        let gf_obj = downcast_gf(gf_val)?;
+        let plan = gf_obj
+            .gf
+            .dispatch(std::slice::from_ref(value_class), layers)?;
+        let applicable = plan
+            .primary
+            .first()
+            .is_some_and(|primary| primary_identity_ok(&identities, primary, value_class));
+        if !applicable {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub fn satisfies_q_fn(
     args: &[Value],
     engine: &dyn crate::context::EvalEngine,

@@ -327,7 +327,7 @@ fn deftype_names_a_first_class_type_object() {
     let v = value(&format!(
         "{PORT_DEF}\
         \n(vector (type? 80 'Port) (type? 0 'Port) (type? 70000 'Port) (type? \"80\" 'Port)\
-        \n         (type-kind Port) (class-of Port))"
+        \n         (type-kind Port) (class-name (class-of Port)))"
     ));
     let Value::Vector(parts) = &v else {
         panic!("expected a vector, got {v:?}");

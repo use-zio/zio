@@ -54,7 +54,7 @@
 *** R-ZOS-03 defgeneric / defmethod
 
 - 级别：必须
-- 正文：=(defgeneric name (params…))= 在*函数槽*定义泛型函数（[[../adrs.org::#adr-002][ADR-002]]）；=(defmethod name [qualifier] ((p Class) …) [:in Layer] body…)= 定义方法，方法体支持多表达式隐式 =do=，specializer 按位置与形参对应——合法特化项仅允许裸符号（=T= 特化）或二元列表 =(param-symbol ClassName-symbol)=，*畸形特化项（如 =((x :Integer))=）必须在定义期报类型化错误，不得静默丢弃*。qualifier 支持 =:before=／=:after=／=:around= 与 primary：标准组合顺序 =around → before → primary → after=，=(call-next-method)= 在方法体内调用链上下一方法。
+- 正文：=(defgeneric name (params…))= 在*函数槽*定义泛型函数（[[../adrs.org::#adr-002][ADR-002]]）；=(defmethod name [qualifier] ((p Class) …) [:in Layer] body…)= 定义方法，方法体支持多表达式隐式 =do=，specializer 按位置与形参对应——合法特化项仅允许裸符号（=T= 特化）或二元列表 =(param-symbol ClassName-symbol)=，*畸形特化项（如 =((x :Integer))=）必须在定义期报类型化错误，不得静默丢弃*。完整静态特化器格按 =eql > Class(C3) > and > Protocol > oneof > T= 判序（均可在类完成期静态索引并命中 PIC）；=where= 值级谓词不进核心格，通过 AMOP Family 3 =compute-applicable-methods-using-classes= 返回 =cacheable? = false= 的可选元类承接。qualifier 支持 =:before=／=:after=／=:around= 与 primary：标准组合顺序 =around → before → primary → after=，=(call-next-method)= 支持重复调用与带参调用，但带参调用须保持适用方法序列不变（CLHS 规则，违者报确定性错误），并配套 =(next-method?)= 与 Family 4 自定义组合的 =call-method= / =make-method=。
   *多分派参数优先规则*（[[../adrs.org::#adr-011][ADR-011]]）：多参数方法按 CLOS 默认从左到右参数优先规则判序——在首个特化具体性不同的参数位上，按实参类 C3 CPL 位置更靠前者优先；仅当所有参数位特化完全相同且同限定符无法区分时，报类型化冲突错误（不按注册先后蒙混）。
   *扩展点权限*（**可见即可扩展**）：=defmethod= 按名字在*函数槽*解析目标泛型函数，解析到即可追加方法；追加不改写既有方法体；新增后派发缓存原子失效，在途调用保持进入时快照。*方法集全局共享*；目标解析失败按 =GenericFunctionNotFound= / =NotAGenericFunction= 类型化拒绝；内建/宿主泛型函数扩展点默认关闭。
   *登记冲突*：同一泛型的基础表和各个 Layer 表分别校验。限定符相同且逐位特化序列完全一致（包含参数个数，裸形参按通配特化处理）时，第二个 =defmethod= 在写入前报 =invalid-form=，指出泛型、限定符、特化、方法表和双方可得的定义模块。形参改名不改变特化。不同限定符、不同表或不同特化序列可共存。对登记时无法判定的歧义，分派仍须拒绝。
@@ -70,7 +70,7 @@
 *** R-ZOS-04 反射入口（经类对象访问）
 
 - 级别：必须
-- 正文：反射内建统一接受*类对象*（=Value::Object=）：=(class-of value)= 返回该值对应的**类对象**（内置值同样返回对应内建类对象，可直接传给 =class-name=、=class-direct-superclasses=、=class-precedence-list=、=class-slots= 与 =slot-definitions=）；由 =defclass= 定义的类名在值槽绑定类对象本身。需要类名符号时使用 =(class-name (class-of value))=。把符号直接传给类反射内建报类型化错误。泛型侧 =generic-function-name=／=generic-function-methods= 接收泛型函数对象，返回该泛型函数当前的全部方法集。
+- 正文：反射内建统一接受*类对象*（=Value::Object=）：=(class-of value)= 返回该值对应的**类对象**（内置值返回会话内缓存的单例内建类对象，满足 =(eq? (class-of 1) (class-of 2))=，可直接传给 =class-name=、=class-direct-superclasses=、=class-precedence-list=、=class-slots= 与 =slot-definitions=）；由 =defclass= 定义的类名在值槽绑定类对象本身。需要类名符号时使用 =(class-name (class-of value))=。把符号直接传给类反射内建报类型化错误。泛型侧 =generic-function-name=／=generic-function-methods= 接收泛型函数对象，返回该泛型函数当前的全部方法集。
 - 适用：core / 全 profile；Edition 1
 - 实现锚点：langs/core/src/builtins/zos_access.rs
 - 相关决定：[[../zos-spec.org]]；[[../adrs.org::#adr-011][ADR-011]]
@@ -182,10 +182,12 @@
   =Layer=），公开类构造/继承、实例与槽（含公开槽写入 =set-slot!= 与
   =slot-value-using-class= / =set-slot-value-using-class!=）、泛型分派、
   自定义方法组合（=define-method-combination=）与衔接 ADR-011 的重定义迁移
-  五大可定制泛型元协议族。内置基础值类锁定物理布局不可改写；类与 =Layer=
-  维护快路径位图，泛型函数维护单调 =gf_dispatch_epoch=，未覆写自定义元方法
-  时走固定偏移直读与 PIC，基础/层内方法增删、组合替换或类重定义均原子失效
-  快路径、PIC 与 R-ZOS-11 去虚化站点，在途调用保持进入时快照。
+  五大可定制泛型元协议族。内置基础值类与 =:sealed= 封闭类锁定物理布局并硬锚至默认内核（免疫元协议拦截）；
+  开放 =StandardClass= 允许挂接元协议与 =Layer= 切面，会话维护 =amop_flags= 快路径
+  位图（未定制时零开销直通），元循环防环采用零堆分配线程局部 =(gf_id, class_id)= 固定
+  小栈与深度上限（保证不同自定义元类正交组合）。泛型函数维护单调 =gf_dispatch_epoch=，
+  基础/层内方法增删、组合替换或类重定义均原子失效快路径、PIC 与 R-ZOS-11 去虚化站点，
+  在途调用保持进入时快照。
   *双轨局部装配（=Assembly=）*：编译期词法装配 =(with-syntax ...)= 负责局部
   =Shape=、局部宏与 ADR-006 =#tag<...>#= 展开器（零运行期开销，不引入全局可
   变 =*readtable*=）；运行期动态 =Layer=（=deflayer= / =defmethod gf (specs...) :in L body...=
@@ -220,12 +222,11 @@
   镜像按运行身份 intern（一活实例一节点，图内别名共用一节点）；镜像记录的
   身份号是该对象的*持久标签*（跨运行的名称），还原时运行身份总是新铸——
   同一镜像还原两次是两个不同的活对象。
-  *槽存储作用域不可翻转*（ADR-011 决定 3 × ADR-011；**实施保守边界，非永久裁决**）：
-  =:scope :instance= ↔ =:class= 的重定义当前一律拒绝（迁移函数也不能放行）：实例存储
-  进类共享存储需要凭空发明聚合，类共享存储进实例存储需要凭空发明扇出，两者都会静默
-  丢值或造值。拒绝后旧版次原样生效，既有值全部保留；程序需另起槽名重建。将来若
-  裁决出显式的聚合／扇出接口（经 AMOP 协议提供），本条应改为「默认拒绝 + 显式
-  声明转换方式时允许」。
+  *槽存储作用域转换边界*（ADR-011 决定 6）：
+  =:scope :class= → =:instance=（扇出）在提供显式迁移函数时允许：事务 O(1) 提交、
+  零全堆扫描，旧实例首次触达时惰性升级，迁移函数接收的旧槽映射包含旧版次该槽的共享值
+  （无迁移函数仍拒绝）；=:scope :instance= → =:class=（聚合）继续一律拒绝（含带迁移
+  函数情形），避免引入全堆扫描聚合或隐式丢失实例数据，拒绝后旧版次与既有值原样保留。
   *构造面由最具体定义决定*（ADR-011 决定 3）：槽的构造参数别名以*最具体*的
   槽定义为准——父类的别名只在子类对该构造面未置一词时继承；子类显式
   =:arg nil= 则*封禁*该构造参数，父类的别名不得穿禁令而入；子类显式

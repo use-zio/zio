@@ -938,14 +938,11 @@ impl Encoder {
             let specializers: Vec<String> = method
                 .specializers
                 .iter()
-                .map(|specializer| match specializer {
-                    crate::zos::gf::Specializer::T => "T".to_string(),
-                    crate::zos::gf::Specializer::Exact(name) => format!("exact:{name}"),
-                })
+                .map(|specializer| specializer.encode_image_str())
                 .collect();
             let mut entry = serde_json::json!({
                 "specializers": specializers,
-                "qualifier": format!("{:?}", method.qualifier).to_lowercase(),
+                "qualifier": method.qualifier.label(),
                 "body": { "$ref": body_id },
             });
             if let Some(text) = self.doc_payload(method.doc.borrow().as_ref()) {

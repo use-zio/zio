@@ -497,3 +497,70 @@ fn a_failed_transaction_does_not_consume_a_revision_number() {
     );
     assert_eq!(items.iter().nth(2), Some(&kw("rejected")));
 }
+
+#[test]
+fn class_to_instance_scope_migration_fans_out_lazily_with_explicit_migrator() {
+    // ADR-011 Decision 6 #5: :class -> :instance 在显式提供迁移函数时允许
+    // O(1) 提交并按实例惰性扇出（old map 携带旧共享槽值），迁移后各实例独立可写；
+    // :instance -> :class 即使提供迁移函数也保持无条件拒绝。
+    let v = value(
+        r#"
+(defclass C () ((s :init 10 :scope :class :arg nil)))
+(def a (make-instance 'C))
+(def b (make-instance 'C))
+(set-slot! a :s 42)
+(def runs (make-cell 0))
+(update-class C () ((s :init 0 :arg :s))
+  {:s (fn (old)
+        (cell-set! runs (+ 1 (cell-get runs)))
+        (+ (get old :s) 1))})
+(def after-commit (cell-get runs))
+(def a1 (slot-value a :s))
+(def after-a (cell-get runs))
+(set-slot! a :s 100)
+(def b1 (slot-value b :s))
+(def after-b (cell-get runs))
+(def a2 (slot-value a :s))
+(def fresh (slot-value (make-instance 'C :s 7) :s))
+[after-commit a1 after-a b1 after-b a2 fresh]
+"#,
+    );
+    let Value::Vector(items) = &v else {
+        panic!("expected observation vector, got {v:?}");
+    };
+    assert_eq!(
+        items.get(0),
+        Some(&Value::Integer(0)),
+        "commit is O(1) without heap scan"
+    );
+    assert_eq!(
+        items.get(1),
+        Some(&Value::Integer(43)),
+        "a lazily receives old shared value + 1"
+    );
+    assert_eq!(
+        items.get(2),
+        Some(&Value::Integer(1)),
+        "migration ran once for a"
+    );
+    assert_eq!(
+        items.get(3),
+        Some(&Value::Integer(43)),
+        "b lazily receives old shared value + 1"
+    );
+    assert_eq!(
+        items.get(4),
+        Some(&Value::Integer(2)),
+        "migration ran once for b"
+    );
+    assert_eq!(
+        items.get(5),
+        Some(&Value::Integer(100)),
+        "a holds independent per-instance state"
+    );
+    assert_eq!(
+        items.get(6),
+        Some(&Value::Integer(7)),
+        "new instances use :instance storage"
+    );
+}

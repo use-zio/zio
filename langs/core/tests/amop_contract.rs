@@ -272,26 +272,28 @@ fn an_ordinary_class_is_an_instance_of_the_standard_metaclass() {
 }
 
 #[test]
-fn the_legacy_class_surface_is_unchanged_for_instances() {
-    // 实例路径保持 legacy：(class-of instance) 仍是类名 symbol，
-    // 构造/槽读取不受元对象层影响。
+fn class_of_returns_first_class_class_objects_and_caches_builtin_singletons() {
+    // ADR-011 Decision 6 #4 & R-ZOS-04: (class-of x) 统一返回一等类对象，
+    // 内建值类按会话缓存单例（eq? 稳定），类名经由 (class-name (class-of x)) 获取。
     let v = value(
         "(defclass Point () ((x :initarg :x)))\n\
-         [(class-of (make-instance Point :x 5)) (class-of \"hi\")]",
+         (def p (make-instance Point :x 5))\n\
+         [(eq? (class-of p) Point)\n\
+          (eq? (class-of \"hi\") (class-of \"bye\"))\n\
+          (eq? (class-of 1) (class-of 2))\n\
+          (class-name (class-of p))\n\
+          (class-name (class-of \"hi\"))\n\
+          (class-name (class-of 1))]",
     );
     let Value::Vector(items) = &v else {
         panic!("expected the observation vector, got {v:?}");
     };
-    assert_eq!(
-        items.iter().next(),
-        Some(&Value::Symbol("Point".into())),
-        "an instance still reports its class NAME"
-    );
-    assert_eq!(
-        items.iter().nth(1),
-        Some(&Value::Symbol("String".into())),
-        "built-in values keep the legacy reflection"
-    );
+    assert_eq!(items.get(0), Some(&Value::Boolean(true)));
+    assert_eq!(items.get(1), Some(&Value::Boolean(true)));
+    assert_eq!(items.get(2), Some(&Value::Boolean(true)));
+    assert_eq!(items.get(3), Some(&Value::Symbol("Point".into())));
+    assert_eq!(items.get(4), Some(&Value::Symbol("String".into())));
+    assert_eq!(items.get(5), Some(&Value::Symbol("Integer".into())));
 }
 
 #[test]
@@ -928,4 +930,559 @@ fn amop_slot_protocol_cannot_bypass_readonly_type_or_builtin_class_locks() {
     assert_eq!(items[1], Value::String("type-error".into()));
     assert_eq!(items[2], Value::String("type-error".into()));
     assert_eq!(items[3], Value::Integer(123));
+}
+
+#[test]
+fn orthogonal_metaclass_slot_protocol_composition_and_same_pair_reentry_termination() {
+    // ADR-011 Decision 6 #3: per-(gf_id, class_id) TLS 栈允许正交元类组合
+    // （MetaA 钩子内部访问 MetaB 实例的槽仍会触发 MetaB 的钩子），
+    // 同时对同一 (gf, class) 的直接重入安全落回内核原语而不死循环。
+    let v = value(
+        r#"
+(defclass MetaA (StandardClass) ())
+(defclass MetaB (StandardClass) ())
+
+(defclass BoxB () ((v :initarg :v)) (:metaclass MetaB))
+(defclass BoxA () ((inner :initarg :inner)) (:metaclass MetaA))
+
+(defmethod slot-value-using-class ((cls MetaB) inst slot)
+  (+ (slot-value inst slot) 100))
+
+(defmethod slot-value-using-class ((cls MetaA) inst slot)
+  (let ((peer (call-next-method)))
+    (+ (slot-value peer :v) 1)))
+
+(def b (make-instance BoxB :v 7))
+(def a (make-instance BoxA :inner b))
+[(slot-value b :v) (slot-value a :inner)]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(
+        items[0],
+        Value::Integer(107),
+        "MetaB hook runs and terminates on same-pair reentry"
+    );
+    assert_eq!(
+        items[1],
+        Value::Integer(108),
+        "MetaA hook composes with MetaB hook"
+    );
+}
+
+#[test]
+fn standard_class_customization_applies_to_open_classes_while_sealed_stays_anchored() {
+    // ADR-011 Decision 6 #3: 仅 :sealed 类和内建值类硬锚定在内核快路径；
+    // 开放的 StandardClass 允许通过元协议钩子定制，但 :sealed 类始终不受影响。
+    let v = value(
+        r#"
+(defclass OpenItem () ((x :initarg :x)))
+(defclass SealedItem () ((x :initarg :x)) (:sealed true))
+
+(defmethod slot-value-using-class :around ((cls StandardClass) inst slot)
+  (+ 1000 (call-next-method)))
+
+(def o (make-instance OpenItem :x 5))
+(def s (make-instance SealedItem :x 5))
+[(slot-value o :x) (slot-value s :x)]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(
+        items[0],
+        Value::Integer(1005),
+        "open StandardClass class runs custom hook"
+    );
+    assert_eq!(
+        items[1],
+        Value::Integer(5),
+        "sealed class stays hard-anchored on kernel fast path"
+    );
+}
+
+// ── M2-2: Static Specializer Lattice, CLHS call-next-method, Family 1/3/4/5 ────
+
+#[test]
+fn static_specializer_lattice_precedence_and_where_rejection() {
+    // ADR-011 Decision 6: eql > Class(C3) > and > Protocol > oneof > T
+    let v = value(
+        r#"
+(defprotocol Printable
+  (fmt [x]))
+
+(defclass Doc () ((tag :initarg :tag)))
+(defclass SpecialDoc (Doc) ())
+(extend-protocol Printable Doc
+  (fmt [x] "doc"))
+
+(defgeneric classify (x))
+(defmethod classify ((x (eql :gold))) :eql-gold)
+(defmethod classify ((x (oneof :silver :bronze))) :oneof-metal)
+(defmethod classify ((x SpecialDoc)) :class-special)
+(defmethod classify ((x (and Doc (protocol Printable)))) :and-doc-printable)
+(defmethod classify ((x (protocol Printable))) :proto-printable)
+(defmethod classify (x) :fallback-t)
+
+(def d (make-instance Doc :tag "a"))
+(def sd (make-instance SpecialDoc :tag "b"))
+[(classify :gold)
+ (classify :silver)
+ (classify :bronze)
+ (classify sd)
+ (classify d)
+ (classify 42)]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(items[0], Value::Keyword("eql-gold".into()));
+    assert_eq!(items[1], Value::Keyword("oneof-metal".into()));
+    assert_eq!(items[2], Value::Keyword("oneof-metal".into()));
+    assert_eq!(items[3], Value::Keyword("class-special".into()));
+    // Doc satisfies both (and Doc (protocol Printable)) and (protocol Printable),
+    // and `and` outranks `protocol`.
+    assert_eq!(items[4], Value::Keyword("and-doc-printable".into()));
+    assert_eq!(items[5], Value::Keyword("fallback-t".into()));
+
+    // Negative: (where ...) is explicitly rejected at defmethod time and points
+    // to Family 3 `compute-applicable-methods-using-classes`.
+    for face in FACES {
+        let ctx = context();
+        let err = run(
+            face,
+            &ctx,
+            r#"
+(defgeneric pred-gf (x))
+(defmethod pred-gf ((x (where (fn (n) (> n 0))))) :pos)
+"#,
+        )
+        .expect_err("where specializer must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("compute-applicable-methods-using-classes"),
+            "{face:?}: expected error pointing to compute-applicable-methods-using-classes, got: {msg}"
+        );
+    }
+}
+
+#[test]
+fn clhs_call_next_method_repeatable_replacement_args_and_next_method_predicate() {
+    // Positive: repeatable call-next-method, replacement args preserving applicable
+    // methods + propagating to downstream 0-arg call-next-method, and (next-method?).
+    let v = value(
+        r#"
+(defclass Base () ((v :initarg :v)))
+(defclass Mid (Base) ())
+(defclass Leaf (Mid) ())
+
+(defgeneric compute (x n))
+(defmethod compute ((x Base) n)
+  [(next-method?) (* (slot-value x :v) n)])
+(defmethod compute ((x Mid) n)
+  (let ((has (next-method?))
+        (a (call-next-method))
+        (b (call-next-method)))
+    [has a b]))
+(defmethod compute ((x Leaf) n)
+  ;; Replacement arg changes n from 2 -> 5 while keeping identical applicable methods.
+  [(next-method?) (call-next-method x (+ n 3))])
+
+(def leaf (make-instance Leaf :v 10))
+[(next-method?) (compute leaf 2)]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(
+        items[0],
+        Value::Boolean(false),
+        "outside method next-method? is false"
+    );
+    let Value::Vector(leaf_res) = &items[1] else {
+        panic!("expected leaf result vector");
+    };
+    assert_eq!(leaf_res[0], Value::Boolean(true));
+    let Value::Vector(mid_res) = &leaf_res[1] else {
+        panic!("expected mid result vector");
+    };
+    assert_eq!(mid_res[0], Value::Boolean(true));
+    let Value::Vector(call1) = &mid_res[1] else {
+        panic!("expected base result vector 1");
+    };
+    let Value::Vector(call2) = &mid_res[2] else {
+        panic!("expected base result vector 2");
+    };
+    assert_eq!(
+        call1[0],
+        Value::Boolean(false),
+        "terminal primary has no next method"
+    );
+    assert_eq!(
+        call1[1],
+        Value::Integer(50),
+        "replacement arg n=5 propagated to Base"
+    );
+    assert_eq!(call2[0], Value::Boolean(false));
+    assert_eq!(
+        call2[1],
+        Value::Integer(50),
+        "second call-next-method succeeded with same args"
+    );
+
+    // Negative: replacement args that change applicable methods must fail deterministically.
+    for face in FACES {
+        let ctx = context();
+        let err = run(
+            face,
+            &ctx,
+            r#"
+(defclass A () ())
+(defclass B (A) ())
+(defgeneric f (x))
+(defmethod f ((x A)) :a)
+(defmethod f ((x B)) (call-next-method (make-instance A)))
+(f (make-instance B))
+"#,
+        )
+        .expect_err("replacement args changing applicable methods must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("changed the applicable methods"),
+            "{face:?}: expected CLHS invariance error, got: {msg}"
+        );
+    }
+}
+
+#[test]
+fn amop_family1_compute_cpl_slots_and_finalize_inheritance_with_rollback() {
+    // Positive: custom metaclass overrides compute-slots (injects :meta-tag slot)
+    // and finalize-inheritance; :sealed class stays immune to Family 1 hooks.
+    let v = value(
+        r#"
+(def *finalized* [])
+(defclass AuditedMeta (StandardClass) ())
+
+(defmethod compute-slots ((cls AuditedMeta))
+  (vector-conj (call-next-method) :audit-id))
+
+(defmethod finalize-inheritance :after ((cls AuditedMeta))
+  (set! *finalized* (vector-conj *finalized* (class-name cls))))
+
+(defclass Record ()
+  ((title :initarg :title))
+  (:metaclass AuditedMeta))
+
+(defclass SealedRecord ()
+  ((title :initarg :title))
+  (:sealed true))
+
+(def r (make-instance Record :title "ok" :audit-id 99))
+(def sr (make-instance SealedRecord :title "locked"))
+[(slot-value r :title)
+ (slot-value r :audit-id)
+ (slot-value sr :title)
+ *finalized*]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(items[0], Value::String("ok".into()));
+    assert_eq!(items[1], Value::Integer(99));
+    assert_eq!(items[2], Value::String("locked".into()));
+    let Value::Vector(fin) = &items[3] else {
+        panic!("expected finalized vector");
+    };
+    assert_eq!(fin.len(), 1);
+    assert_eq!(fin[0], Value::Symbol("Record".into()));
+
+    // Negative: error in finalize-inheritance rolls back class redefinition so old
+    // revision remains intact.
+    let rollback = value(
+        r#"
+(defclass StrictMeta (StandardClass) ())
+(def *block-redef* false)
+(defmethod finalize-inheritance :before ((cls StrictMeta))
+  (if *block-redef*
+    (error "finalize rejected")
+    nil))
+
+(defclass Config () ((v :initarg :v)) (:metaclass StrictMeta))
+(def c (make-instance Config :v 1))
+(set! *block-redef* true)
+(def err-caught
+  (try
+    (do
+      (update-class Config () ((v :initarg :v) (extra :init 2)) {:extra (fn (old) 2)})
+      false)
+    (catch error e true)))
+[err-caught (class-slots Config) (slot-value c :v)]
+"#,
+    );
+    let Value::Vector(rb) = rollback else {
+        panic!("expected vector");
+    };
+    assert_eq!(
+        rb[0],
+        Value::Boolean(true),
+        "finalize-inheritance error must be raised"
+    );
+    assert_eq!(rb[2], Value::Integer(1), "old revision remains intact");
+}
+
+#[test]
+fn amop_family3_uncacheable_value_predicate_dispatch_and_cleanup() {
+    // Family 3: compute-applicable-methods-using-classes returns [[] false] for
+    // a value-predicate GF, delegating to compute-applicable-methods on live args.
+    let v = value(
+        r#"
+(defgeneric tier (amount))
+(defmethod tier :high ((amount Integer)) :vip)
+(defmethod tier :low ((amount Integer)) :standard)
+
+(defmethod compute-applicable-methods-using-classes ((gf StandardGenericFunction) classes)
+  (if (= (generic-function-name gf) 'tier)
+    [[] false]
+    (call-next-method)))
+
+(defmethod compute-applicable-methods ((gf StandardGenericFunction) args)
+  (if (= (generic-function-name gf) 'tier)
+    (let ((amt (get args 0))
+          (all (call-next-method)))
+      (let ((want (if (> amt 100) :high :low)))
+        (let ((picked (loop ((i 0) (acc []))
+                        (if (= i (count all))
+                          acc
+                          (let ((m (get all i)))
+                            (if (= (get (method-qualifiers m) 0) want)
+                              (recur (+ i 1) (vector-conj acc m))
+                              (recur (+ i 1) acc)))))))
+          (if (> (count picked) 0)
+            [(make-method (method-function (get picked 0)))]
+            []))))
+    (call-next-method)))
+
+[(tier 250) (tier 50)]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(items[0], Value::Keyword("vip".into()));
+    assert_eq!(items[1], Value::Keyword("standard".into()));
+}
+
+#[test]
+fn amop_family4_builtin_custom_short_and_long_method_combinations() {
+    // 1. Built-in short-form `+` and `list` combinations + atomic switch via
+    //    set-generic-function-method-combination!
+    let v = value(
+        r#"
+(defclass A () ())
+(defclass B (A) ())
+(defclass C (B) ())
+
+(defgeneric score (x) (:method-combination +))
+(defmethod score :+ ((x A)) 1)
+(defmethod score :+ ((x B)) 10)
+(defmethod score :+ ((x C)) 100)
+
+(def c (make-instance C))
+(def sum-val (score c))
+
+(defgeneric collect (x) (:method-combination list))
+(defmethod collect :list ((x A)) :a)
+(defmethod collect :list ((x B)) :b)
+(defmethod collect :list ((x C)) :c)
+(def list-val (collect c))
+
+;; Custom short-form combination with :most-specific-last order.
+(define-method-combination join-rev :operator list :order :most-specific-last)
+(defgeneric trace-up (x) (:method-combination join-rev))
+(defmethod trace-up :join-rev ((x A)) :a)
+(defmethod trace-up :join-rev ((x B)) :b)
+(defmethod trace-up :join-rev ((x C)) :c)
+(def rev-val (trace-up c))
+
+;; Custom long-form combination using call-method & method-qualifiers.
+(define-method-combination bracketed (methods args)
+  (let ((n (count methods)))
+    (loop ((i 0) (acc []))
+      (if (= i n)
+        acc
+        (let ((m (get methods i)))
+          (recur (+ i 1)
+            (vector-conj acc [(get (method-qualifiers m) 0) (call-method m args)])))))))
+
+(defgeneric audit (x) (:method-combination bracketed))
+(defmethod audit :check ((x A)) :ok-a)
+(defmethod audit :verify ((x B)) :ok-b)
+(def long-val (audit c))
+
+;; Atomic cache invalidation when switching combination on an already-warm GF.
+(define-method-combination prod :operator *)
+(defmethod score :prod ((x A)) 2)
+(defmethod score :prod ((x B)) 3)
+(defmethod score :prod ((x C)) 5)
+(set-generic-function-method-combination! (function score) 'prod)
+(def prod-val (score c))
+
+[sum-val list-val rev-val long-val prod-val]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(
+        items[0],
+        Value::Integer(111),
+        "+ combination sums all applicable methods"
+    );
+    assert_eq!(
+        items[1].to_string(),
+        "(:c :b :a)",
+        "list combination collects most-specific-first"
+    );
+    assert_eq!(
+        items[2].to_string(),
+        "(:a :b :c)",
+        "custom short-form with :most-specific-last reverses order"
+    );
+    let Value::Vector(long_v) = &items[3] else {
+        panic!("expected vector from long-form combination");
+    };
+    assert_eq!(long_v.len(), 2);
+    assert_eq!(
+        items[4],
+        Value::Integer(30),
+        "set-generic-function-method-combination! atomically invalidates cache"
+    );
+
+    // Negative: unknown method combination is rejected.
+    for face in FACES {
+        let ctx = context();
+        let err = run(
+            face,
+            &ctx,
+            r#"(defgeneric bad-gf (x) (:method-combination nonexistent-combo))"#,
+        )
+        .expect_err("unknown method combination must fail");
+        assert!(
+            err.to_string().contains("unknown method combination"),
+            "{face:?}: unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn amop_family5_redefined_and_change_class_identity_and_guards() {
+    // Positive:
+    // 1. update-instance-for-redefined-class fires lazily on first touch after update-class
+    //    with (instance added-slots discarded-slots property-list).
+    // 2. change-class mutates class in-place preserving eq? identity, carries over matching
+    //    slots, invokes update-instance-for-different-class, and supports subsequent update-class.
+    let v = value(
+        r#"
+(def *redef-log* nil)
+(def *diff-log* nil)
+
+(defmethod update-instance-for-redefined-class :after ((inst Point2D) added discarded plist)
+  (set! *redef-log* [(count added) (count discarded) (get plist :legacy)]))
+
+(defmethod update-instance-for-different-class :after (prev curr initargs)
+  (set! *diff-log* [(class-name (class-of prev))
+                    (class-name (class-of curr))
+                    (slot-value prev :x)
+                    (slot-value curr :x)]))
+
+(defclass Point2D () ((x :initarg :x) (legacy :initarg :legacy)))
+(defclass Point3D () ((x :initarg :x) (z :initarg :z :init 0)))
+
+(def p (make-instance Point2D :x 10 :legacy 77))
+(update-class Point2D () ((x :initarg :x) (y :init 20))
+  {:legacy (fn (old) nil)
+   :y (fn (old) 20)})
+;; First touch triggers lazy migration + update-instance-for-redefined-class.
+(def y-val (slot-value p :y))
+
+;; Now change-class p -> Point3D while preserving eq? identity.
+(def p2 (change-class p Point3D :z 30))
+(def same-id (eq? p p2))
+(def after-change [(class-name (class-of p)) (slot-value p :x) (slot-value p :z)])
+
+;; Subsequent update-class on Point3D still migrates the changed instance cleanly!
+(update-class Point3D () ((x :initarg :x) (z :initarg :z :init 0) (w :init 40))
+  {:w (fn (old) 40)})
+(def w-val (slot-value p :w))
+
+[y-val *redef-log* same-id after-change *diff-log* w-val]
+"#,
+    );
+    let Value::Vector(items) = v else {
+        panic!("expected vector, got {v:?}");
+    };
+    assert_eq!(items[0], Value::Integer(20));
+    let Value::Vector(redef_log) = &items[1] else {
+        panic!("expected redef-log vector, got {:?}", items[1]);
+    };
+    assert_eq!(redef_log[0], Value::Integer(1), "1 added slot (:y)");
+    assert_eq!(
+        redef_log[1],
+        Value::Integer(1),
+        "1 discarded slot (:legacy)"
+    );
+    assert_eq!(
+        redef_log[2],
+        Value::Integer(77),
+        "property-list carries old discarded value"
+    );
+    assert_eq!(
+        items[2],
+        Value::Boolean(true),
+        "change-class preserves eq? identity"
+    );
+    let Value::Vector(ac) = &items[3] else {
+        panic!("expected after-change vector");
+    };
+    assert_eq!(ac[0], Value::Symbol("Point3D".into()));
+    assert_eq!(ac[1], Value::Integer(10));
+    assert_eq!(ac[2], Value::Integer(30));
+    let Value::Vector(diff_log) = &items[4] else {
+        panic!("expected diff-log vector, got {:?}", items[4]);
+    };
+    assert_eq!(diff_log[0], Value::Symbol("Point2D".into()));
+    assert_eq!(diff_log[1], Value::Symbol("Point3D".into()));
+    assert_eq!(diff_log[2], Value::Integer(10));
+    assert_eq!(diff_log[3], Value::Integer(10));
+    assert_eq!(
+        items[5],
+        Value::Integer(40),
+        "subsequent update-class migrates changed instance"
+    );
+
+    // Negative: change-class from or to a :sealed class is rejected.
+    for face in FACES {
+        let ctx = context();
+        let err = run(
+            face,
+            &ctx,
+            r#"
+(defclass OpenA () ((x :initarg :x)))
+(defclass SealedB () ((x :initarg :x)) (:sealed true))
+(def a (make-instance OpenA :x 1))
+(change-class a SealedB)
+"#,
+        )
+        .expect_err("change-class to sealed class must fail");
+        assert!(
+            err.to_string().contains("sealed"),
+            "{face:?}: expected sealed refusal, got: {err}"
+        );
+    }
 }

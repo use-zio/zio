@@ -85,7 +85,12 @@ fn explain_dispatch_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value,
         .map(|value| crate::zos::apply::value_class_ref(value, engine))
         .collect::<Result<Vec<_>, _>>()?;
     let layers = engine.active_layers();
-    gf.explain(&arg_classes, layers.as_deref())
+    gf.explain_with_context(
+        &arg_classes,
+        Some(arg_values),
+        Some(engine.env()),
+        layers.as_deref(),
+    )
 }
 
 /// Install the Layer observability builtins into the root environment.

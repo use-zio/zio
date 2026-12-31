@@ -373,6 +373,216 @@ pub fn validate_superclasses(class: &ClassRef, engine: &dyn EvalEngine) -> Resul
     result
 }
 
+/// ADR-011 / R-ZOS-10 Family 1: run customizable class finalization meta-protocols
+/// (`compute-class-precedence-list`, `compute-slots`, `finalize-inheritance`)
+/// before committing a non-`:sealed` class revision. Any error aborts the
+/// transaction so the old revision (if any) stays in effect.
+fn run_class_finalization_protocols(
+    class: ClassRef,
+    engine: &dyn EvalEngine,
+) -> Result<ClassRef, EvalError> {
+    if class.sealed {
+        return Ok(class);
+    }
+    let flags = engine.env().amop_flags_bits();
+    if (flags & crate::zos::gf::AMOP_CLASS_FINALIZE_MASK) == 0 {
+        return Ok(class);
+    }
+    let mut candidate = class;
+    let reentry_key = crate::builtins::zos_access::class_reentry_key(&candidate);
+
+    // 1. compute-class-precedence-list
+    if (flags & crate::zos::gf::AMOP_COMPUTE_CPL) != 0 {
+        if let Some(cpl_val) = crate::builtins::zos_access::try_call_amop_gf(
+            "compute-class-precedence-list",
+            reentry_key,
+            vec![new_class_object(&candidate)],
+            engine,
+        )? {
+            let items: Vec<Value> = match &cpl_val {
+                Value::Vector(v) => v.iter().cloned().collect(),
+                Value::List(lp) => lp.items.iter().cloned().collect(),
+                other => {
+                    return Err(EvalError::type_error(
+                        "vector or list of class names",
+                        other.value_type(),
+                    ));
+                }
+            };
+            let mut new_cpl = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::Symbol(s) => new_cpl.push(s.to_string()),
+                    Value::String(s) => new_cpl.push(s.to_string()),
+                    Value::Object(o) => new_cpl.push(o.header().class.name.clone()),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "symbol, string, or class",
+                            other.value_type(),
+                        ));
+                    }
+                }
+            }
+            if new_cpl.is_empty() {
+                return Err(EvalError::custom(format!(
+                    "compute-class-precedence-list returned empty CPL for {}",
+                    candidate.name
+                )));
+            }
+            if new_cpl != candidate.cpl {
+                let updated = Gc::new(Class {
+                    shared: RefCell::new(candidate.shared.borrow().clone()),
+                    metaclass: RefCell::new(candidate.metaclass.borrow().clone()),
+                    sealed: candidate.sealed,
+                    version: candidate.version.clone(),
+                    doc: RefCell::new(candidate.doc.borrow().clone()),
+                    name: candidate.name.clone(),
+                    superclasses: candidate.superclasses.clone(),
+                    slots: candidate.slots.clone(),
+                    cpl: new_cpl,
+                });
+                candidate = updated;
+            }
+        }
+    }
+
+    // 2. compute-slots
+    if (flags & crate::zos::gf::AMOP_COMPUTE_SLOTS) != 0 {
+        if let Some(slots_val) = crate::builtins::zos_access::try_call_amop_gf(
+            "compute-slots",
+            reentry_key,
+            vec![new_class_object(&candidate)],
+            engine,
+        )? {
+            let items: Vec<Value> = match &slots_val {
+                Value::Vector(v) => v.iter().cloned().collect(),
+                Value::List(lp) => lp.items.iter().cloned().collect(),
+                Value::Nil => Vec::new(),
+                other => {
+                    return Err(EvalError::type_error(
+                        "vector or list of slot definitions",
+                        other.value_type(),
+                    ));
+                }
+            };
+            let existing = effective_slots(&candidate);
+            let mut new_slots = Vec::with_capacity(items.len());
+            let make_synth_slot =
+                |name: String,
+                 initargs: Vec<String>,
+                 scope: SlotScope,
+                 base: Option<&SlotDefinition>| SlotDefinition {
+                    name,
+                    initargs,
+                    initform: base.and_then(|b| b.initform.clone()),
+                    initform_sexp: base.and_then(|b| b.initform_sexp.clone()),
+                    initform_env: base.and_then(|b| b.initform_env.clone()),
+                    definition_site: base.and_then(|b| b.definition_site),
+                    accessor: base.and_then(|b| b.accessor.clone()),
+                    reader: base.and_then(|b| b.reader.clone()),
+                    writer: base.and_then(|b| b.writer.clone()),
+                    arg_banned: base.is_some_and(|b| b.arg_banned),
+                    arg_given: base.is_some_and(|b| b.arg_given),
+                    scope,
+                    required: base.is_some_and(|b| b.required),
+                    readonly: base.is_some_and(|b| b.readonly),
+                    type_name: base.and_then(|b| b.type_name.clone()),
+                    type_spec: base.and_then(|b| b.type_spec.clone()),
+                    type_env: base.and_then(|b| b.type_env.clone()),
+                    doc: RefCell::new(base.and_then(|b| b.doc.borrow().clone())),
+                };
+            for item in items {
+                match item {
+                    Value::Symbol(s) | Value::Keyword(s) => {
+                        let name = s.to_string();
+                        if let Some(found) = existing.iter().find(|d| d.name == name) {
+                            new_slots.push(found.clone());
+                        } else {
+                            new_slots.push(make_synth_slot(
+                                name.clone(),
+                                vec![name],
+                                SlotScope::Instance,
+                                None,
+                            ));
+                        }
+                    }
+                    Value::String(s) => {
+                        let name = s.to_string();
+                        if let Some(found) = existing.iter().find(|d| d.name == name) {
+                            new_slots.push(found.clone());
+                        } else {
+                            new_slots.push(make_synth_slot(
+                                name.clone(),
+                                vec![name],
+                                SlotScope::Instance,
+                                None,
+                            ));
+                        }
+                    }
+                    Value::Map(m) => {
+                        let name = match m.get(&Value::Keyword("name".into())) {
+                            Some(Value::Symbol(s)) | Some(Value::Keyword(s)) => s.to_string(),
+                            Some(Value::String(s)) => s.to_string(),
+                            _ => {
+                                return Err(EvalError::invalid_form(
+                                    "compute-slots map entry requires :name",
+                                ));
+                            }
+                        };
+                        let base = existing.iter().find(|d| d.name == name);
+                        let initargs = match m.get(&Value::Keyword("initarg".into())) {
+                            Some(Value::Symbol(s)) | Some(Value::Keyword(s)) => vec![s.to_string()],
+                            Some(Value::String(s)) => vec![s.to_string()],
+                            Some(Value::Nil) => Vec::new(),
+                            _ => base
+                                .map(|b| b.initargs.clone())
+                                .unwrap_or_else(|| vec![name.clone()]),
+                        };
+                        let scope = match m.get(&Value::Keyword("allocation".into())) {
+                            Some(Value::Keyword(k)) if k.as_str() == "class" => SlotScope::Class,
+                            Some(Value::Keyword(k)) if k.as_str() == "instance" => {
+                                SlotScope::Instance
+                            }
+                            _ => base.map_or(SlotScope::Instance, |b| b.scope),
+                        };
+                        new_slots.push(make_synth_slot(name, initargs, scope, base));
+                    }
+                    other => {
+                        return Err(EvalError::type_error(
+                            "slot name or slot definition map",
+                            other.value_type(),
+                        ));
+                    }
+                }
+            }
+            let updated = Gc::new(Class {
+                shared: RefCell::new(candidate.shared.borrow().clone()),
+                metaclass: RefCell::new(candidate.metaclass.borrow().clone()),
+                sealed: candidate.sealed,
+                version: candidate.version.clone(),
+                doc: RefCell::new(candidate.doc.borrow().clone()),
+                name: candidate.name.clone(),
+                superclasses: candidate.superclasses.clone(),
+                slots: new_slots,
+                cpl: candidate.cpl.clone(),
+            });
+            candidate = updated;
+        }
+    }
+
+    // 3. finalize-inheritance
+    if (flags & crate::zos::gf::AMOP_FINALIZE_INHERITANCE) != 0 {
+        let _ = crate::builtins::zos_access::try_call_amop_gf(
+            "finalize-inheritance",
+            reentry_key,
+            vec![new_class_object(&candidate)],
+            engine,
+        )?;
+    }
+
+    Ok(candidate)
+}
+
 /// Bind the metaclass protocol into a base environment (ADR-089): the
 /// canonical `StandardClass` — its own metaclass, so the meta-closure
 /// bottom is `(class-of StandardClass)` is `StandardClass` — and the
@@ -435,9 +645,13 @@ pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
     }
 
     use crate::zos::gf::{
-        AMOP_ALLOCATE_INSTANCE, AMOP_INITIALIZE_INSTANCE, AMOP_SET_SLOT_VALUE_USING_CLASS,
-        AMOP_SHARED_INITIALIZE, AMOP_SLOT_BOUND_USING_CLASS, AMOP_SLOT_MISSING, AMOP_SLOT_UNBOUND,
-        AMOP_SLOT_VALUE_USING_CLASS, GFObject, GenericFunction, Method, MethodQualifier,
+        AMOP_ALLOCATE_INSTANCE, AMOP_COMPUTE_APPLICABLE_METHODS,
+        AMOP_COMPUTE_APPLICABLE_METHODS_USING_CLASSES, AMOP_COMPUTE_CPL,
+        AMOP_COMPUTE_EFFECTIVE_METHOD, AMOP_COMPUTE_SLOTS, AMOP_FINALIZE_INHERITANCE,
+        AMOP_INITIALIZE_INSTANCE, AMOP_SET_SLOT_VALUE_USING_CLASS, AMOP_SHARED_INITIALIZE,
+        AMOP_SLOT_BOUND_USING_CLASS, AMOP_SLOT_MISSING, AMOP_SLOT_UNBOUND,
+        AMOP_SLOT_VALUE_USING_CLASS, AMOP_UPDATE_INSTANCE_DIFFERENT,
+        AMOP_UPDATE_INSTANCE_REDEFINED, GFObject, GenericFunction, Method, MethodQualifier,
         Specializer,
     };
     let body = Gc::new(crate::value::Function {
@@ -598,6 +812,95 @@ pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
         AMOP_SHARED_INITIALIZE,
         crate::builtins::zos_access::resolve_amop_default_native("amop--default-shared-initialize")
             .expect("amop default native"),
+    );
+
+    // ADR-011 / R-ZOS-10 Family 1: Class finalization & inheritance meta-protocols.
+    install_protocol_gf(
+        "compute-class-precedence-list",
+        &["class"],
+        None,
+        AMOP_COMPUTE_CPL,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-compute-class-precedence-list",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "compute-slots",
+        &["class"],
+        None,
+        AMOP_COMPUTE_SLOTS,
+        crate::builtins::zos_access::resolve_amop_default_native("amop--default-compute-slots")
+            .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "finalize-inheritance",
+        &["class"],
+        None,
+        AMOP_FINALIZE_INHERITANCE,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-finalize-inheritance",
+        )
+        .expect("amop default native"),
+    );
+
+    // ADR-011 / R-ZOS-10 Family 3 & 4: Dispatch & method-combination meta-protocols.
+    install_protocol_gf(
+        "compute-applicable-methods",
+        &["gf", "args"],
+        None,
+        AMOP_COMPUTE_APPLICABLE_METHODS,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-compute-applicable-methods",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "compute-applicable-methods-using-classes",
+        &["gf", "classes"],
+        None,
+        AMOP_COMPUTE_APPLICABLE_METHODS_USING_CLASSES,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-compute-applicable-methods-using-classes",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "compute-effective-method",
+        &["gf", "method-combination", "methods"],
+        None,
+        AMOP_COMPUTE_EFFECTIVE_METHOD,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-compute-effective-method",
+        )
+        .expect("amop default native"),
+    );
+
+    // ADR-011 / R-ZOS-10 Family 5: Instance redefinition & class-change meta-protocols.
+    install_protocol_gf(
+        "update-instance-for-redefined-class",
+        &[
+            "instance",
+            "added-slots",
+            "discarded-slots",
+            "property-list",
+        ],
+        None,
+        AMOP_UPDATE_INSTANCE_REDEFINED,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-update-instance-for-redefined-class",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "update-instance-for-different-class",
+        &["previous", "current", "initargs"],
+        None,
+        AMOP_UPDATE_INSTANCE_DIFFERENT,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-update-instance-for-different-class",
+        )
+        .expect("amop default native"),
     );
 }
 
@@ -1160,7 +1463,7 @@ pub fn value_class_ref(v: &Value, engine: &dyn EvalEngine) -> Result<ClassRef, E
             if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
                 return Ok(effective_metaclass(&instance.header.class, engine.env()));
             }
-            ensure_migrated(instance, engine)?;
+            ensure_migrated_value(v, instance, engine)?;
             return Ok(instance_view_class(instance));
         }
         return Ok(committed_class(&o.header().class));
@@ -1775,12 +2078,14 @@ pub enum SlotChange {
     Removed,
     /// The slot exists in both, but its declared type changed.
     Retyped,
-    /// The slot exists in both, but its storage scope flipped between
-    /// `:instance` and `:class` (ADR-089 决定 3). Storage conversion is
-    /// never attempted: instance→class would have to invent an
-    /// aggregation over per-instance values, class→instance would have
-    /// to guess a fan-out — both silently drop or invent data.
-    Rescoped,
+    /// The slot changed scope from `:class` to `:instance` (ADR-011 D6).
+    /// Allowed with an explicit migration function for O(1) commit + lazy
+    /// per-instance fan-out (the migration receives the old class-shared value).
+    RescopedClassToInstance,
+    /// The slot changed scope from `:instance` to `:class` (ADR-011 D6).
+    /// Unconditionally rejected: aggregating per-instance values into class
+    /// storage would require a full heap scan or silently drop instance data.
+    RescopedInstanceToClass,
 }
 
 impl SlotChange {
@@ -1790,7 +2095,12 @@ impl SlotChange {
             SlotChange::Added => "was added",
             SlotChange::Removed => "was removed",
             SlotChange::Retyped => "changed its declared type",
-            SlotChange::Rescoped => "changed its storage scope",
+            SlotChange::RescopedClassToInstance => {
+                "changed its storage scope (:class -> :instance)"
+            }
+            SlotChange::RescopedInstanceToClass => {
+                "changed its storage scope (:instance -> :class)"
+            }
         }
     }
 }
@@ -1803,7 +2113,16 @@ pub fn diff_slots(old: &[SlotDefinition], new: &[SlotDefinition]) -> Vec<(String
             None => changes.push((slot.name.clone(), SlotChange::Removed)),
             Some(candidate) => {
                 if slot.scope != candidate.scope {
-                    changes.push((slot.name.clone(), SlotChange::Rescoped));
+                    let change = match (slot.scope, candidate.scope) {
+                        (SlotScope::Class, SlotScope::Instance) => {
+                            SlotChange::RescopedClassToInstance
+                        }
+                        (SlotScope::Instance, SlotScope::Class) => {
+                            SlotChange::RescopedInstanceToClass
+                        }
+                        _ => unreachable!(),
+                    };
+                    changes.push((slot.name.clone(), change));
                 } else if slot.type_name != candidate.type_name {
                     changes.push((slot.name.clone(), SlotChange::Retyped));
                 }
@@ -1842,9 +2161,9 @@ fn check_compatible(
         // aggregation or a fan-out. The program re-scopes under a new
         // slot name instead; until then the old revision stays in
         // effect, so every existing value is preserved.
-        if matches!(change, SlotChange::Rescoped) {
+        if matches!(change, SlotChange::RescopedInstanceToClass) {
             return Err(EvalError::custom(format!(
-                "class {class_name} redefinition is incompatible: slot '{slot}' changed its storage scope (:instance ↔ :class) — instance and class-shared storage are not convertible; define the other scope under a new slot name"
+                "class {class_name} redefinition is incompatible: slot '{slot}' changed its storage scope (:instance -> :class) — instance storage cannot be aggregated into class-shared storage without a heap scan; define the class slot under a new slot name"
             )));
         }
         if !is_incompatible(*change) {
@@ -2320,6 +2639,7 @@ pub fn define_class(
                 engine,
             )?;
             validate_superclasses(&next, engine)?;
+            let next = run_class_finalization_protocols(next, engine)?;
             commit_transaction(env, &identity, &next)?;
             bind_class(&owner, name, &next);
             bind_slot_accessors(&owner, &next.slots);
@@ -2345,6 +2665,7 @@ pub fn define_class(
                 engine,
             )?;
             validate_superclasses(&first, engine)?;
+            let first = run_class_finalization_protocols(first, engine)?;
             commit(&identity, &first);
             bind_class(env, name, &first);
             bind_slot_accessors(env, &first.slots);
@@ -2440,6 +2761,7 @@ pub fn update_class(
         engine,
     )?;
     validate_superclasses(&next, engine)?;
+    let next = run_class_finalization_protocols(next, engine)?;
     commit_transaction(env, &identity, &next)?;
     bind_class(&owner, name, &next);
     bind_slot_accessors(&owner, &next.slots);
@@ -2735,9 +3057,34 @@ fn apply_plan(
         .version
         .as_ref()
         .and_then(|version| version.migration.as_ref());
-    let old = slot_map(slots);
-    let mut next: HashMap<String, Value> = HashMap::new();
     let active_slots = effective_slots(revision);
+    // ADR-011 D6: for `:class -> :instance` lazy fan-out, expose the previous
+    // revision's bound class-shared slot values in `old` so the migration
+    // function `(fn (old) ...)` can read them directly with O(1) commit cost.
+    let old = if let Some(prev) = revision
+        .version
+        .as_ref()
+        .and_then(|version| version.previous.as_ref())
+    {
+        let mut combined = slots.clone();
+        let prev_shared = prev.shared.borrow();
+        for slot in &active_slots {
+            if slot.scope == SlotScope::Instance
+                && !combined.contains_key(&slot.name)
+                && prev
+                    .slots
+                    .iter()
+                    .any(|p| p.name == slot.name && p.scope == SlotScope::Class)
+                && let Some(shared_val) = prev_shared.get(&slot.name)
+            {
+                combined.insert(slot.name.clone(), shared_val.clone());
+            }
+        }
+        slot_map(&combined)
+    } else {
+        slot_map(slots)
+    };
+    let mut next: HashMap<String, Value> = HashMap::new();
     let instance_slot = |name: &str| {
         !active_slots
             .iter()
@@ -2800,12 +3147,30 @@ pub fn ensure_migrated(
     instance: &crate::value::ZosInstance,
     engine: &dyn EvalEngine,
 ) -> Result<(), EvalError> {
-    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT)
-        || instance.header.class.is_layout_closed()
-    {
+    ensure_migrated_inner(None, instance, engine)
+}
+
+pub fn ensure_migrated_value(
+    instance_val: &Value,
+    instance: &crate::value::ZosInstance,
+    engine: &dyn EvalEngine,
+) -> Result<(), EvalError> {
+    ensure_migrated_inner(Some(instance_val), instance, engine)
+}
+
+fn ensure_migrated_inner(
+    instance_val: Option<&Value>,
+    instance: &crate::value::ZosInstance,
+    engine: &dyn EvalEngine,
+) -> Result<(), EvalError> {
+    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
         return Ok(());
     }
-    let Some(version) = instance.header.class.version.as_ref() else {
+    let active_class = instance_view_class(instance);
+    if active_class.is_layout_closed() {
+        return Ok(());
+    }
+    let Some(version) = active_class.version.as_ref() else {
         return Ok(());
     };
     let current = version.identity.current();
@@ -2831,18 +3196,69 @@ pub fn ensure_migrated(
     if target <= start {
         return Ok(());
     }
-    let mut slots = match &*instance.migrated.borrow() {
+    let old_slots = match &*instance.migrated.borrow() {
         Some(view) => view.slots.clone(),
         None => instance.to_slot_map(),
     };
+    let mut slots = old_slots.clone();
     for revision in revision_chain(&current, start, target) {
         slots = apply_plan(&revision, &slots, engine)?;
     }
+    let run_amop_redefined =
+        (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_UPDATE_INSTANCE_REDEFINED) != 0;
+    let prev_view = if run_amop_redefined {
+        instance.migrated.borrow().clone()
+    } else {
+        None
+    };
     *instance.migrated.borrow_mut() = Some(InstanceView {
-        class: current,
+        class: current.clone(),
         number: target,
-        slots,
+        slots: slots.clone(),
     });
+    if run_amop_redefined && let Some(inst_val) = instance_val {
+        fn frozen_instance_slots(cls: &ClassRef, out: &mut std::collections::HashSet<String>) {
+            for s in &cls.slots {
+                if s.scope == SlotScope::Instance {
+                    out.insert(s.name.clone());
+                }
+            }
+            for sup in &cls.superclasses {
+                frozen_instance_slots(sup, out);
+            }
+        }
+        let mut old_effective = std::collections::HashSet::new();
+        frozen_instance_slots(&active_class, &mut old_effective);
+        let mut new_effective = std::collections::HashSet::new();
+        frozen_instance_slots(&current, &mut new_effective);
+        let added: Vec<Value> = new_effective
+            .difference(&old_effective)
+            .map(|name| Value::Keyword(name.as_str().into()))
+            .collect();
+        let mut discarded = Vec::new();
+        let mut plist = im::HashMap::new();
+        for name in old_effective.difference(&new_effective) {
+            discarded.push(Value::Keyword(name.as_str().into()));
+            if let Some(old_val) = old_slots.get(name) {
+                plist.insert(Value::Keyword(name.as_str().into()), old_val.clone());
+            }
+        }
+        let call_res = crate::builtins::zos_access::try_call_amop_gf(
+            "update-instance-for-redefined-class",
+            crate::builtins::zos_access::class_reentry_key(&current),
+            vec![
+                inst_val.clone(),
+                Value::Vector(std::sync::Arc::new(added.into())),
+                Value::Vector(std::sync::Arc::new(discarded.into())),
+                Value::Map(std::sync::Arc::new(plist)),
+            ],
+            engine,
+        );
+        if let Err(err) = call_res {
+            *instance.migrated.borrow_mut() = prev_view;
+            return Err(err);
+        }
+    }
     Ok(())
 }
 

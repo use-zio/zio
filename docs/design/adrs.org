@@ -225,6 +225,12 @@
    - =defassembly= / =with-assembly= 统一打包词法装配、Layer 与效应 Handler。
 4. *精简槽语法与命名规范*：=defclass= 支持裸符号槽、惰性 =:init=、自动推断 =:arg=（=:arg nil= 禁传参；子类显式声明 =:arg= 时覆盖父类构造别名）、=:scope :instance|:class=、=:readonly true=、=:required true=、=:type T= 及 =:reader= / =:writer= / =:accessor=，构造失败原子回滚。类型/类/协议/效应/Layer 名采用缩写全大写 PascalCase（如 =IOStream=、=TCPSocket=），函数/槽/关键字/模块路径采用全小写 =kebab-case=。
 5. *类布局与访问守卫*。=(:sealed true)= 禁止自定义元类、派生子类、重定义和 =update-class=。无超类的封闭类可用紧凑固定布局。其他类须证明整条布局依赖稳定、实例已迁移，或保留类版本、实例代际和迁移检查。=:readonly= 与 =:type= 不能证明偏移稳定。所有路径遵守槽写入限制及方法组合。
+6. *AMOP 关键语义裁定（性能 × 语义完备性 × 语义表达性）*：
+   - *特化器格与谓词派发*：核心静态特化器格收口为 =eql > Class(C3) > and > Protocol > oneof > T=（均可在类完成期静态索引并命中 PIC 缓存，运行期零谓词求值开销）；=where= 值级谓词不进核心格，经 AMOP Family 3 =compute-applicable-methods-using-classes= 返回 =cacheable? = false= 的可选元类承接。
+   - *=call-next-method= 边界*：支持重复调用（重试/回溯）；支持传入替换实参，但强制遵循 CLHS 不变式（新实参产生的适用方法序列须与原调用一致，否则报确定性错误）；跨类型转换走显式递归调用原泛型函数，复杂编排由 Family 4 自定义组合的 =call-method= / =make-method= 与 =next-method?= 承接。
+   - *元循环安全锚*：仅 =:sealed= 封闭类与内置值类硬锚至默认内核并免疫元协议拦截；开放 =StandardClass= 允许挂接元协议与 =Layer= 非侵入式切面（未定制时由会话 =amop_flags == 0= 保证零开销快路径），元循环防环采用零堆分配线程局部固定容量 =(gf_id, class_id)= 小栈加递归深度上限，保障多自定义元类正交组合。
+   - *=class-of= 统一返回类对象*：对实例、类对象与内置值一律返回一等类对象（=Value::Object=，与 R-ZOS-04 一致）；内置类型在会话内缓存为单例类对象，消除反射分配；需要符号名时使用 =(class-name (class-of x))=。
+   - *槽作用域转换*：=:class → :instance= 允许携带显式迁移函数执行 O(1) 事务提交与惰性扇出（迁移函数收到的旧槽映射包含旧版次共享槽值，保住公共槽名 API）；=:instance → :class= 继续保守拒绝（避免全堆扫描聚合与隐式丢值）。
 
 ** ADR-012：Lisp 原生渐进类型系统、行为协议与 AI 校验默认级别
 :PROPERTIES:

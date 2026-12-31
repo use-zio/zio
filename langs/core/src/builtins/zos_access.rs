@@ -76,7 +76,7 @@ class 可以是类对象或类名符号（含内置类名如 Integer、String、
 static CLASS_OF_META: NativeMetadata = NativeMetadata {
     params: &["obj"],
     rest: None,
-    doc: "(class-of obj) — 返回 obj 的类名符号。
+    doc: "(class-of obj) — 返回 obj 对应的类对象（Value::Object，R-ZOS-04）。
 对任何值都有定义：对象返回其类名，内置值返回 Integer、String、
 List 之类的内置类名；nil 返回 Nil。
 
@@ -171,33 +171,87 @@ fn is_kernel_private_object(value: &Value) -> bool {
         || crate::builtins::protocols::is_protocol_object(value)
 }
 
-thread_local! {
-    /// Per-protocol re-entrancy guard bits for AMOP default protocol hooks so
-    /// a user override that delegates via `(call-next-method)` or `(slot-value)`
-    /// reaches the kernel implementation without infinite recursion.
-    static AMOP_REENTRY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+/// Maximum nested AMOP meta-protocol recursion depth across distinct `(gf, class)`
+/// pairs (ADR-011 D6: zero-alloc fixed-capacity stack + bounded depth fuel).
+const AMOP_MAX_REENTRY_DEPTH: usize = 16;
+
+struct AmopReentryStack {
+    entries: [(usize, usize); AMOP_MAX_REENTRY_DEPTH],
+    len: usize,
 }
 
-struct AmopReentryGuard(u32);
+impl AmopReentryStack {
+    const fn new() -> Self {
+        Self {
+            entries: [(0, 0); AMOP_MAX_REENTRY_DEPTH],
+            len: 0,
+        }
+    }
+}
+
+thread_local! {
+    /// Zero-allocation fixed-capacity re-entrancy stack keyed by `(gf_id, class_id)`
+    /// (ADR-011 D6). Same-pair re-entry falls back to the kernel default so a custom
+    /// metaclass delegating via `(slot-value)`/`(call-next-method)` terminates cleanly,
+    /// while distinct classes (e.g. `MetaA` accessing a `MetaB` instance's slot) compose
+    /// orthogonally up to `AMOP_MAX_REENTRY_DEPTH`.
+    static AMOP_REENTRY: std::cell::RefCell<AmopReentryStack> =
+        const { std::cell::RefCell::new(AmopReentryStack::new()) };
+}
+
+pub(crate) struct AmopReentryGuard;
+
+pub(crate) fn amop_reentry_contains(key: (usize, usize)) -> bool {
+    AMOP_REENTRY.with(|stack| {
+        let stack = stack.borrow();
+        stack.entries[..stack.len].contains(&key)
+    })
+}
+
+pub(crate) fn amop_reentry_enter(key: (usize, usize)) -> Result<AmopReentryGuard, EvalError> {
+    AmopReentryGuard::try_enter(key.0, key.1)?
+        .ok_or_else(|| EvalError::custom("amop metacircular recursion detected"))
+}
 
 impl AmopReentryGuard {
-    fn try_enter(bit: u32) -> Option<Self> {
-        AMOP_REENTRY.with(|cell| {
-            let cur = cell.get();
-            if (cur & bit) != 0 {
-                None
-            } else {
-                cell.set(cur | bit);
-                Some(Self(bit))
+    fn try_enter(gf_id: usize, class_id: usize) -> Result<Option<Self>, EvalError> {
+        AMOP_REENTRY.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            let key = (gf_id, class_id);
+            if stack.entries[..stack.len].contains(&key) {
+                return Ok(None);
             }
+            if stack.len >= AMOP_MAX_REENTRY_DEPTH {
+                return Err(EvalError::custom(format!(
+                    "amop metacircular recursion depth limit ({AMOP_MAX_REENTRY_DEPTH}) exceeded"
+                )));
+            }
+            let idx = stack.len;
+            stack.entries[idx] = key;
+            stack.len = idx + 1;
+            Ok(Some(Self))
         })
     }
 }
 
 impl Drop for AmopReentryGuard {
     fn drop(&mut self) {
-        AMOP_REENTRY.with(|cell| cell.set(cell.get() & !self.0));
+        AMOP_REENTRY.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.len > 0 {
+                stack.len -= 1;
+            }
+        });
     }
+}
+
+#[inline]
+pub(crate) fn class_reentry_key(class: &crate::zos::object::ClassRef) -> usize {
+    class
+        .version
+        .as_ref()
+        .map(|v| v.identity.cell_id())
+        .unwrap_or_else(|| class.cell_id())
 }
 
 fn slot_name_arg(val: &Value) -> Result<crate::intern::Sym, EvalError> {
@@ -246,11 +300,23 @@ fn is_builtin_value_class(class: &crate::zos::object::ClassRef) -> bool {
         )
 }
 
-fn call_amop_gf(name: &str, args: Vec<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub(crate) fn try_call_amop_gf(
+    name: &str,
+    class_key: usize,
+    args: Vec<Value>,
+    engine: &dyn EvalEngine,
+) -> Result<Option<Value>, EvalError> {
     let gf = engine.env().get_fn(name).ok_or_else(|| {
         EvalError::custom(format!("AMOP protocol generic function not found: {name}"))
     })?;
-    crate::bytecode::call_value(gf, args, engine)
+    let gf_id = match &gf {
+        Value::Object(o) => o.cell_id(),
+        _ => name.as_ptr() as usize,
+    };
+    let Some(_guard) = AmopReentryGuard::try_enter(gf_id, class_key)? else {
+        return Ok(None);
+    };
+    crate::bytecode::call_value(gf, args, engine).map(Some)
 }
 
 /// Fast zero-barrier slot read when the instance is already at its class's
@@ -262,9 +328,6 @@ pub(crate) fn try_fast_slot_value(
     args: &[Value],
     env: &Gc<Env>,
 ) -> Option<Result<Value, EvalError>> {
-    if (env.amop_flags_bits() & crate::zos::gf::AMOP_SLOT_READ_MASK) != 0 {
-        return None;
-    }
     if args.len() != 2 {
         return None;
     }
@@ -278,7 +341,18 @@ pub(crate) fn try_fast_slot_value(
     let inst = instance
         .as_any()
         .downcast_ref::<crate::value::ZosInstance>()?;
-    if !crate::zos::class::is_up_to_date(inst) || is_kernel_private_object(&args[0]) {
+    if is_kernel_private_object(&args[0]) {
+        return None;
+    }
+    // ADR-011 D5/D6: `:sealed` closed-layout classes are hard-anchored to the
+    // kernel layout fast path even when open-class AMOP hooks are active.
+    if inst.header.class.is_layout_closed() {
+        return Some(crate::zos::class::read_instance_slot(inst, slot_name));
+    }
+    if (env.amop_flags_bits() & crate::zos::gf::AMOP_SLOT_READ_MASK) != 0 {
+        return None;
+    }
+    if !crate::zos::class::is_up_to_date(inst) {
         return None;
     }
     Some(crate::zos::class::read_instance_slot(inst, slot_name))
@@ -320,6 +394,38 @@ pub(crate) fn resolve_amop_default_native(name: &str) -> Option<NativeFn> {
             "amop--default-shared-initialize",
             amop_default_shared_initialize,
         )),
+        "amop--default-compute-class-precedence-list" => Some(NativeFn::new(
+            "amop--default-compute-class-precedence-list",
+            amop_default_compute_cpl,
+        )),
+        "amop--default-compute-slots" => Some(NativeFn::new(
+            "amop--default-compute-slots",
+            amop_default_compute_slots,
+        )),
+        "amop--default-finalize-inheritance" => Some(NativeFn::new(
+            "amop--default-finalize-inheritance",
+            amop_default_finalize_inheritance,
+        )),
+        "amop--default-compute-applicable-methods" => Some(NativeFn::new(
+            "amop--default-compute-applicable-methods",
+            amop_default_compute_applicable_methods,
+        )),
+        "amop--default-compute-applicable-methods-using-classes" => Some(NativeFn::new(
+            "amop--default-compute-applicable-methods-using-classes",
+            amop_default_compute_applicable_methods_using_classes,
+        )),
+        "amop--default-compute-effective-method" => Some(NativeFn::new(
+            "amop--default-compute-effective-method",
+            amop_default_compute_effective_method,
+        )),
+        "amop--default-update-instance-for-redefined-class" => Some(NativeFn::new(
+            "amop--default-update-instance-for-redefined-class",
+            amop_default_update_instance_redefined,
+        )),
+        "amop--default-update-instance-for-different-class" => Some(NativeFn::new(
+            "amop--default-update-instance-for-different-class",
+            amop_default_update_instance_different,
+        )),
         _ => None,
     }
 }
@@ -336,6 +442,16 @@ pub(crate) fn amop_protocol_bit_for_name(name: &str) -> Option<u32> {
         "allocate-instance" => Some(AMOP_ALLOCATE_INSTANCE),
         "initialize-instance" => Some(AMOP_INITIALIZE_INSTANCE),
         "shared-initialize" => Some(AMOP_SHARED_INITIALIZE),
+        "compute-class-precedence-list" => Some(AMOP_COMPUTE_CPL),
+        "compute-slots" => Some(AMOP_COMPUTE_SLOTS),
+        "finalize-inheritance" => Some(AMOP_FINALIZE_INHERITANCE),
+        "compute-applicable-methods" => Some(AMOP_COMPUTE_APPLICABLE_METHODS),
+        "compute-applicable-methods-using-classes" => {
+            Some(AMOP_COMPUTE_APPLICABLE_METHODS_USING_CLASSES)
+        }
+        "compute-effective-method" => Some(AMOP_COMPUTE_EFFECTIVE_METHOD),
+        "update-instance-for-redefined-class" => Some(AMOP_UPDATE_INSTANCE_REDEFINED),
+        "update-instance-for-different-class" => Some(AMOP_UPDATE_INSTANCE_DIFFERENT),
         _ => None,
     }
 }
@@ -356,44 +472,48 @@ pub(crate) fn amop_default_slot_value_using_class(
     let Some(inst) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
         return Err(EvalError::type_error("ZosInstance", "non-instance object"));
     };
-    crate::zos::class::ensure_migrated(inst, engine)?;
+    crate::zos::class::ensure_migrated_value(instance_val, inst, engine)?;
     if is_kernel_private_object(instance_val) {
         return Err(EvalError::type_check_error(
             "a plain ZOS instance",
             "a kernel type/protocol object (its layout is private)",
         ));
     }
+    let eff_class = crate::zos::class::instance_view_class(inst);
     match crate::zos::class::read_instance_slot(inst, &slot_name) {
         Ok(v) => Ok(v),
         Err(err @ EvalError::UninitializedBinding { .. }) => {
-            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_UNBOUND) != 0 {
-                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_UNBOUND)
-                {
-                    return call_amop_gf(
-                        "slot-unbound",
-                        vec![args[0].clone(), instance_val.clone(), args[2].clone()],
-                        engine,
-                    );
+            if !eff_class.sealed
+                && (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_UNBOUND) != 0
+            {
+                if let Some(res) = try_call_amop_gf(
+                    "slot-unbound",
+                    class_reentry_key(&eff_class),
+                    vec![args[0].clone(), instance_val.clone(), args[2].clone()],
+                    engine,
+                )? {
+                    return Ok(res);
                 }
             }
             Err(err)
         }
         Err(err) => {
-            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
+            if !eff_class.sealed
+                && (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
                 && err.to_string().contains("slot not found:")
             {
-                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_MISSING)
-                {
-                    return call_amop_gf(
-                        "slot-missing",
-                        vec![
-                            args[0].clone(),
-                            instance_val.clone(),
-                            args[2].clone(),
-                            Value::Keyword("read".into()),
-                        ],
-                        engine,
-                    );
+                if let Some(res) = try_call_amop_gf(
+                    "slot-missing",
+                    class_reentry_key(&eff_class),
+                    vec![
+                        args[0].clone(),
+                        instance_val.clone(),
+                        args[2].clone(),
+                        Value::Keyword("read".into()),
+                    ],
+                    engine,
+                )? {
+                    return Ok(res);
                 }
             }
             Err(err)
@@ -418,31 +538,33 @@ pub(crate) fn amop_default_set_slot_value_using_class(
     let Some(inst) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
         return Err(EvalError::type_error("ZosInstance", "non-instance object"));
     };
-    crate::zos::class::ensure_migrated(inst, engine)?;
+    crate::zos::class::ensure_migrated_value(instance_val, inst, engine)?;
     if is_kernel_private_object(instance_val) {
         return Err(EvalError::type_check_error(
             "a plain ZOS instance",
             "a kernel type/protocol object (its layout is private)",
         ));
     }
+    let eff_class = crate::zos::class::instance_view_class(inst);
     match crate::zos::class::write_instance_slot(inst, &slot_name, new_val, engine) {
         Ok(()) => Ok(instance_val.clone()),
         Err(err) => {
-            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
+            if !eff_class.sealed
+                && (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
                 && err.to_string().contains("slot not found:")
             {
-                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_MISSING)
-                {
-                    return call_amop_gf(
-                        "slot-missing",
-                        vec![
-                            args[1].clone(),
-                            instance_val.clone(),
-                            args[3].clone(),
-                            Value::Keyword("write".into()),
-                        ],
-                        engine,
-                    );
+                if let Some(res) = try_call_amop_gf(
+                    "slot-missing",
+                    class_reentry_key(&eff_class),
+                    vec![
+                        args[1].clone(),
+                        instance_val.clone(),
+                        args[3].clone(),
+                        Value::Keyword("write".into()),
+                    ],
+                    engine,
+                )? {
+                    return Ok(res);
                 }
             }
             Err(err)
@@ -466,31 +588,33 @@ pub(crate) fn amop_default_slot_bound_using_class(
     let Some(inst) = o.as_any().downcast_ref::<crate::value::ZosInstance>() else {
         return Err(EvalError::type_error("ZosInstance", "non-instance object"));
     };
-    crate::zos::class::ensure_migrated(inst, engine)?;
+    crate::zos::class::ensure_migrated_value(instance_val, inst, engine)?;
     if is_kernel_private_object(instance_val) {
         return Err(EvalError::type_check_error(
             "a plain ZOS instance",
             "a kernel type/protocol object (its layout is private)",
         ));
     }
+    let eff_class = crate::zos::class::instance_view_class(inst);
     match crate::zos::class::is_slot_bound(inst, &slot_name) {
         Ok(bound) => Ok(Value::Boolean(bound)),
         Err(err) => {
-            if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
+            if !eff_class.sealed
+                && (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_MISSING) != 0
                 && err.to_string().contains("slot not found:")
             {
-                if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_MISSING)
-                {
-                    return call_amop_gf(
-                        "slot-missing",
-                        vec![
-                            args[0].clone(),
-                            instance_val.clone(),
-                            args[2].clone(),
-                            Value::Keyword("bound?".into()),
-                        ],
-                        engine,
-                    );
+                if let Some(res) = try_call_amop_gf(
+                    "slot-missing",
+                    class_reentry_key(&eff_class),
+                    vec![
+                        args[0].clone(),
+                        instance_val.clone(),
+                        args[2].clone(),
+                        Value::Keyword("bound?".into()),
+                    ],
+                    engine,
+                )? {
+                    return Ok(res);
                 }
             }
             Err(err)
@@ -683,13 +807,19 @@ pub(crate) fn amop_default_initialize_instance(
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SHARED_INITIALIZE) != 0 {
-        if let Some(_guard) = AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SHARED_INITIALIZE) {
-            return call_amop_gf(
+    if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SHARED_INITIALIZE) != 0
+        && let Value::Object(o) = &args[0]
+    {
+        let cls = crate::zos::class::committed_class(&o.header().class);
+        if !cls.sealed {
+            if let Some(res) = try_call_amop_gf(
                 "shared-initialize",
+                class_reentry_key(&cls),
                 vec![args[0].clone(), Value::Boolean(true), args[1].clone()],
                 engine,
-            );
+            )? {
+                return Ok(res);
+            }
         }
     }
     let initargs = unpack_initargs_seq(&args[1])?;
@@ -722,7 +852,7 @@ pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
         .as_any()
         .downcast_ref::<crate::value::ZosInstance>()
     {
-        crate::zos::class::ensure_migrated(inst, engine)?;
+        crate::zos::class::ensure_migrated_value(&args[0], inst, engine)?;
         if is_kernel_private_object(&args[0]) {
             return Err(EvalError::type_check_error(
                 "a plain ZOS instance",
@@ -730,18 +860,16 @@ pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
             ));
         }
         let flags = engine.env().amop_flags_bits();
-        let cls_obj = crate::zos::class::new_class_object(&crate::zos::class::committed_class(
-            &inst.header.class,
-        ));
-        if (flags & crate::zos::gf::AMOP_SLOT_VALUE_USING_CLASS) != 0 {
-            if let Some(_guard) =
-                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_VALUE_USING_CLASS)
-            {
-                return call_amop_gf(
-                    "slot-value-using-class",
-                    vec![cls_obj, args[0].clone(), Value::Keyword(slot_name)],
-                    engine,
-                );
+        let eff_class = crate::zos::class::committed_class(&inst.header.class);
+        let cls_obj = crate::zos::class::new_class_object(&eff_class);
+        if !eff_class.sealed && (flags & crate::zos::gf::AMOP_SLOT_VALUE_USING_CLASS) != 0 {
+            if let Some(res) = try_call_amop_gf(
+                "slot-value-using-class",
+                class_reentry_key(&eff_class),
+                vec![cls_obj.clone(), args[0].clone(), Value::Keyword(slot_name)],
+                engine,
+            )? {
+                return Ok(res);
             }
         }
         amop_default_slot_value_using_class(
@@ -767,25 +895,25 @@ pub fn slot_bound_q_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value,
         .as_any()
         .downcast_ref::<crate::value::ZosInstance>()
     {
-        crate::zos::class::ensure_migrated(inst, engine)?;
+        crate::zos::class::ensure_migrated_value(&args[0], inst, engine)?;
         if is_kernel_private_object(&args[0]) {
             return Err(EvalError::type_check_error(
                 "a plain ZOS instance",
                 "a kernel type/protocol object (its layout is private)",
             ));
         }
-        let cls_obj = crate::zos::class::new_class_object(&crate::zos::class::committed_class(
-            &inst.header.class,
-        ));
-        if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_BOUND_USING_CLASS) != 0 {
-            if let Some(_guard) =
-                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SLOT_BOUND_USING_CLASS)
-            {
-                return call_amop_gf(
-                    "slot-bound?-using-class",
-                    vec![cls_obj, args[0].clone(), Value::Keyword(slot_name)],
-                    engine,
-                );
+        let eff_class = crate::zos::class::committed_class(&inst.header.class);
+        let cls_obj = crate::zos::class::new_class_object(&eff_class);
+        if !eff_class.sealed
+            && (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SLOT_BOUND_USING_CLASS) != 0
+        {
+            if let Some(res) = try_call_amop_gf(
+                "slot-bound?-using-class",
+                class_reentry_key(&eff_class),
+                vec![cls_obj.clone(), args[0].clone(), Value::Keyword(slot_name)],
+                engine,
+            )? {
+                return Ok(res);
             }
         }
         amop_default_slot_bound_using_class(
@@ -849,13 +977,14 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
         ));
     }
     let amop_flags = engine.env().amop_flags_bits();
-    if (amop_flags & crate::zos::gf::AMOP_INSTANCE_INIT_MASK) != 0 {
+    if !class_ref.sealed && (amop_flags & crate::zos::gf::AMOP_INSTANCE_INIT_MASK) != 0 {
+        let cls_key = class_reentry_key(&class_ref);
         let cls_obj = crate::zos::class::new_class_object(&class_ref);
         let allocated = if (amop_flags & crate::zos::gf::AMOP_ALLOCATE_INSTANCE) != 0 {
-            if let Some(_guard) =
-                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_ALLOCATE_INSTANCE)
+            if let Some(res) =
+                try_call_amop_gf("allocate-instance", cls_key, vec![cls_obj], engine)?
             {
-                call_amop_gf("allocate-instance", vec![cls_obj], engine)?
+                res
             } else {
                 Value::object(Box::new(crate::value::ZosInstance::new(class_ref.clone())))
             }
@@ -864,21 +993,23 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
         };
         let initargs_vec = Value::Vector(Arc::new(args[1..].iter().cloned().collect()));
         if (amop_flags & crate::zos::gf::AMOP_INITIALIZE_INSTANCE) != 0 {
-            if let Some(_guard) =
-                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_INITIALIZE_INSTANCE)
-            {
-                return call_amop_gf("initialize-instance", vec![allocated, initargs_vec], engine);
+            if let Some(res) = try_call_amop_gf(
+                "initialize-instance",
+                cls_key,
+                vec![allocated.clone(), initargs_vec.clone()],
+                engine,
+            )? {
+                return Ok(res);
             }
         }
         if (amop_flags & crate::zos::gf::AMOP_SHARED_INITIALIZE) != 0 {
-            if let Some(_guard) =
-                AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SHARED_INITIALIZE)
-            {
-                return call_amop_gf(
-                    "shared-initialize",
-                    vec![allocated, Value::Boolean(true), initargs_vec],
-                    engine,
-                );
+            if let Some(res) = try_call_amop_gf(
+                "shared-initialize",
+                cls_key,
+                vec![allocated.clone(), Value::Boolean(true), initargs_vec],
+                engine,
+            )? {
+                return Ok(res);
             }
         }
         return raw_shared_initialize_instance(&allocated, &args[1..], engine);
@@ -1035,23 +1166,23 @@ pub fn set_slot_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
             "a kernel type/protocol object (its layout is private)",
         ));
     }
-    let cls_obj = crate::zos::class::new_class_object(&crate::zos::class::committed_class(
-        &inst.header.class,
-    ));
-    if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SET_SLOT_VALUE_USING_CLASS) != 0 {
-        if let Some(_guard) =
-            AmopReentryGuard::try_enter(crate::zos::gf::AMOP_SET_SLOT_VALUE_USING_CLASS)
-        {
-            return call_amop_gf(
-                "set-slot-value-using-class!",
-                vec![
-                    args[2].clone(),
-                    cls_obj,
-                    args[0].clone(),
-                    Value::Keyword(slot_name),
-                ],
-                engine,
-            );
+    let eff_class = crate::zos::class::committed_class(&inst.header.class);
+    let cls_obj = crate::zos::class::new_class_object(&eff_class);
+    if !eff_class.sealed
+        && (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_SET_SLOT_VALUE_USING_CLASS) != 0
+    {
+        if let Some(res) = try_call_amop_gf(
+            "set-slot-value-using-class!",
+            class_reentry_key(&eff_class),
+            vec![
+                args[2].clone(),
+                cls_obj.clone(),
+                args[0].clone(),
+                Value::Keyword(slot_name),
+            ],
+            engine,
+        )? {
+            return Ok(res);
         }
     }
     amop_default_set_slot_value_using_class(
@@ -1102,41 +1233,42 @@ pub fn class_of_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eva
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
+    // 1. Class object -> its metaclass object (ADR-011 / R-ZOS-04).
     if let Some(class_ref) = crate::zos::class::class_object_ref(&args[0]) {
         return crate::zos::class::metaclass_object(&class_ref, engine.env());
     }
-    let class_name = match &args[0] {
-        Value::Object(o) => o.header().class.name.clone(),
-        Value::Nil => "Nil".into(),
-        Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
-        Value::Rational(_) => "Rational".into(),
-        Value::Float(_) => "Float".into(),
-        Value::Boolean(_) => "Boolean".into(),
-        Value::Complex(_) => "Complex".into(),
-        Value::String(_) => "String".into(),
-        Value::Symbol(_) => "Symbol".into(),
-        Value::DsRef(_) => "Symbol".into(),
-        Value::Keyword(_) => "Keyword".into(),
-        Value::List(_) => "List".into(),
-        Value::Vector(_) => "Vector".into(),
-        Value::Map(_) => "Map".into(),
-        Value::Set(_) => "Set".into(),
-        Value::Function(_) => "Function".into(),
-        Value::NativeFunction(_) => "NativeFunction".into(),
-        Value::Macro(_) => "Macro".into(),
-        Value::Char(_) => "Character".into(),
-        Value::Condition(_) => "Condition".into(),
-        Value::Package(_) => "Package".into(),
-        Value::Buffer(_) => "Buffer".into(),
-        Value::Bytes(_) => "Bytes".into(),
-        Value::ByteView(_) => "ByteView".into(),
-        Value::ByteBuilder(_) => "ByteBuilder".into(),
-        Value::Future(_) => "Future".into(),
-        Value::Continuation(_) => "Continuation".into(),
-        Value::Channel(_) => "Channel".into(),
-        Value::OpaqueHandle(_) => "OpaqueHandle".into(),
-    };
-    Ok(Value::Symbol((class_name).into()))
+    // 2. ZOS object (instance, GF, Protocol, Type, etc.) -> its class object.
+    if let Value::Object(o) = &args[0] {
+        let class_ref = if let Some(inst) = o
+            .inner()
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+        {
+            crate::zos::class::ensure_migrated_value(&args[0], inst, engine)?;
+            crate::zos::class::instance_view_class(inst)
+        } else {
+            crate::zos::class::committed_class(&o.header().class)
+        };
+        if let Some(bound) = engine.env().get(&class_ref.name)
+            && let Some(denoted) = crate::zos::class::class_object_ref(&bound)
+            && crate::zos::class::same_class_identity(&denoted, &class_ref)
+        {
+            return Ok(bound);
+        }
+        if class_ref.version.is_none() {
+            return Ok(engine
+                .env()
+                .get_or_insert_builtin_class(&class_ref.name, || {
+                    crate::zos::class::new_class_object(&class_ref)
+                }));
+        }
+        return Ok(crate::zos::class::new_class_object(&class_ref));
+    }
+    // 3. Built-in immediate / value types -> session-cached singleton class object.
+    let name = crate::zos::class::value_class_name(&args[0]);
+    Ok(engine.env().get_or_insert_builtin_class(&name, || {
+        crate::zos::class::new_class_object(&crate::zos::class::builtin_class_ref(&name))
+    }))
 }
 
 static SEALED_CLASS_Q_META: NativeMetadata = NativeMetadata {
@@ -1238,24 +1370,9 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
             if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
                 let mut methods: im::Vector<Value> = im::Vector::new();
                 for m in &gf.methods() {
-                    let specializers: im::Vector<Value> = m
-                        .specializers
-                        .iter()
-                        .map(|s| match s {
-                            crate::zos::gf::Specializer::T => Value::Keyword("t".into()),
-                            crate::zos::gf::Specializer::Exact(name) => {
-                                Value::Symbol((name.clone()).into())
-                            }
-                        })
-                        .collect();
-                    let qual = match m.qualifier {
-                        crate::zos::gf::MethodQualifier::Primary => {
-                            Value::Keyword("primary".into())
-                        }
-                        crate::zos::gf::MethodQualifier::Before => Value::Keyword("before".into()),
-                        crate::zos::gf::MethodQualifier::After => Value::Keyword("after".into()),
-                        crate::zos::gf::MethodQualifier::Around => Value::Keyword("around".into()),
-                    };
+                    let specializers: im::Vector<Value> =
+                        m.specializers.iter().map(|s| s.to_value()).collect();
+                    let qual = m.qualifier.to_keyword_value();
                     let method_desc: im::Vector<Value> =
                         vector![Value::from_spine(Arc::new(specializers)), qual,];
                     methods.push_back(Value::from_spine(Arc::new(method_desc)));
@@ -1285,7 +1402,7 @@ fn value_to_class_ref(
                 .as_any()
                 .downcast_ref::<crate::value::ZosInstance>()
             {
-                crate::zos::class::ensure_migrated(instance, engine)?;
+                crate::zos::class::ensure_migrated_value(v, instance, engine)?;
                 return Ok(crate::zos::class::instance_view_class(instance));
             }
             Ok(o.header().class.clone())
@@ -1412,13 +1529,81 @@ pub fn register(env: &Gc<Env>) {
             NativeFn::new("update-class!", update_class_fn).with_metadata(&UPDATE_CLASS_META),
         )),
     );
+    env.set_fn(
+        "define-method-combination!".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("define-method-combination!", define_method_combination_fn)
+                .with_metadata(&DEFINE_METHOD_COMBINATION_META),
+        )),
+    );
+    env.set_fn(
+        "set-generic-function-method-combination!".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new(
+                "set-generic-function-method-combination!",
+                set_gf_method_combination_fn,
+            )
+            .with_metadata(&SET_GF_METHOD_COMBINATION_META),
+        )),
+    );
+    env.set_fn(
+        "generic-function-method-combination".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new(
+                "generic-function-method-combination",
+                gf_method_combination_fn,
+            )
+            .with_metadata(&GF_METHOD_COMBINATION_META),
+        )),
+    );
+    env.set_fn(
+        "method-qualifiers".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("method-qualifiers", method_qualifiers_fn)
+                .with_metadata(&METHOD_QUALIFIERS_META),
+        )),
+    );
+    env.set_fn(
+        "method-specializers".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("method-specializers", method_specializers_fn)
+                .with_metadata(&METHOD_SPECIALIZERS_META),
+        )),
+    );
+    env.set_fn(
+        "method-function".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("method-function", method_function_fn)
+                .with_metadata(&METHOD_FUNCTION_META),
+        )),
+    );
+    env.set_fn(
+        "call-method".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("call-method", call_method_fn).with_metadata(&CALL_METHOD_META),
+        )),
+    );
+    env.set_fn(
+        "make-method".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("make-method", make_method_fn).with_metadata(&MAKE_METHOD_META),
+        )),
+    );
+    env.set_fn(
+        "change-class".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("change-class", change_class_fn).with_metadata(&CHANGE_CLASS_META),
+        )),
+    );
+    // Default lexical sentinel for `(next-method?)` outside a method body.
+    env.set("*has-next-method*".into(), Value::Boolean(false));
 }
 
 /// `(make-generic name lambda-list)` — R-NOTA-16 public constructor for a
 /// ZOS generic function object (`GFObject`).
-pub fn make_generic_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
+pub fn make_generic_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(EvalError::wrong_arg_count_range(2, 3, args.len()));
     }
     let name = match &args[0] {
         Value::Symbol(s) => s.to_string(),
@@ -1440,6 +1625,41 @@ pub fn make_generic_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value
         })
         .collect();
     let gf = crate::zos::gf::GenericFunction::new(name, lambda_list);
+    if let Some(opts) = args.get(2) {
+        let opt_list: Vec<Value> = match opts {
+            Value::Nil => Vec::new(),
+            Value::List(lp) => lp.items.iter().cloned().collect(),
+            Value::Vector(v) => v.iter().cloned().collect(),
+            other => {
+                return Err(EvalError::type_error(
+                    "list or vector",
+                    format!("defgeneric options: {}", other.value_type()),
+                ));
+            }
+        };
+        for opt in opt_list {
+            let pair: Vec<Value> = match opt {
+                Value::List(lp) => lp.items.iter().cloned().collect(),
+                Value::Vector(v) => v.iter().cloned().collect(),
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "invalid defgeneric option: {other}"
+                    )));
+                }
+            };
+            if pair.len() >= 2
+                && matches!(&pair[0], Value::Keyword(k) if k.as_str() == "method-combination")
+            {
+                let combo = resolve_method_combination(&pair[1], engine.env())?;
+                gf.set_method_combination(combo);
+            } else {
+                return Err(EvalError::invalid_form(format!(
+                    "unknown defgeneric option: {:?}",
+                    pair.first()
+                )));
+            }
+        }
+    }
     if let Some(pending) = crate::special::zos_forms::take_pending_zos_docs() {
         *gf.doc.borrow_mut() = pending.form_doc;
     }
@@ -1508,17 +1728,7 @@ pub fn add_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
         }
     };
     let qualifier = match &args[1] {
-        Value::Keyword(k) => match k.as_str() {
-            "primary" | ":primary" => crate::zos::gf::MethodQualifier::Primary,
-            "before" | ":before" => crate::zos::gf::MethodQualifier::Before,
-            "after" | ":after" => crate::zos::gf::MethodQualifier::After,
-            "around" | ":around" => crate::zos::gf::MethodQualifier::Around,
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "invalid method qualifier: :{other} (expected :primary, :before, :after, or :around)"
-                )));
-            }
-        },
+        Value::Keyword(k) => crate::zos::gf::MethodQualifier::from_keyword_str(k.as_str()),
         other => {
             return Err(EvalError::type_error(
                 "keyword",
@@ -1539,22 +1749,7 @@ pub fn add_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
     };
     let mut specializers = Vec::with_capacity(spec_items.len());
     for spec in spec_items {
-        match spec {
-            Value::Symbol(s) if s.as_str() == "t" || s.as_str() == "T" => {
-                specializers.push(crate::zos::gf::Specializer::T);
-            }
-            Value::Boolean(true) => {
-                specializers.push(crate::zos::gf::Specializer::T);
-            }
-            Value::Symbol(s) => {
-                specializers.push(crate::zos::gf::Specializer::Exact(s.to_string()));
-            }
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "invalid specializer: {other}"
-                )));
-            }
-        }
+        specializers.push(crate::zos::gf::Specializer::from_value(&spec)?);
     }
     let layer = match args.get(4) {
         None | Some(Value::Nil) => None,
@@ -1613,17 +1808,7 @@ pub fn remove_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
         }
     };
     let qualifier = match &args[1] {
-        Value::Keyword(k) => match k.as_str() {
-            "primary" | ":primary" => crate::zos::gf::MethodQualifier::Primary,
-            "before" | ":before" => crate::zos::gf::MethodQualifier::Before,
-            "after" | ":after" => crate::zos::gf::MethodQualifier::After,
-            "around" | ":around" => crate::zos::gf::MethodQualifier::Around,
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "invalid method qualifier: :{other} (expected :primary, :before, :after, or :around)"
-                )));
-            }
-        },
+        Value::Keyword(k) => crate::zos::gf::MethodQualifier::from_keyword_str(k.as_str()),
         other => {
             return Err(EvalError::type_error(
                 "keyword",
@@ -1644,22 +1829,7 @@ pub fn remove_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
     };
     let mut specializers = Vec::with_capacity(spec_items.len());
     for spec in spec_items {
-        match spec {
-            Value::Symbol(s) if s.as_str() == "t" || s.as_str() == "T" => {
-                specializers.push(crate::zos::gf::Specializer::T);
-            }
-            Value::Boolean(true) => {
-                specializers.push(crate::zos::gf::Specializer::T);
-            }
-            Value::Symbol(s) => {
-                specializers.push(crate::zos::gf::Specializer::Exact(s.to_string()));
-            }
-            other => {
-                return Err(EvalError::invalid_form(format!(
-                    "invalid specializer: {other}"
-                )));
-            }
-        }
+        specializers.push(crate::zos::gf::Specializer::from_value(&spec)?);
     }
     let layer = match args.get(3) {
         None | Some(Value::Nil) => None,
@@ -1752,4 +1922,652 @@ static UPDATE_CLASS_META: NativeMetadata = NativeMetadata {
     rest: None,
     category: "zos",
     doc: "(update-class! name supers slots migrations) — atomically evolve a ZOS class with a migration map.",
+};
+
+// ── AMOP Family 1, 3, 4, 5 Default Protocol Implementations ─────────
+
+pub(crate) fn amop_default_compute_cpl(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let class_ref = value_to_class_ref(&args[0], engine)?;
+    let items: Vec<Value> = class_ref
+        .cpl
+        .iter()
+        .map(|s| Value::Symbol(s.as_str().into()))
+        .collect();
+    Ok(Value::Vector(Arc::new(items.into())))
+}
+
+pub(crate) fn amop_default_compute_slots(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let class_ref = value_to_class_ref(&args[0], engine)?;
+    let effective = crate::zos::class::effective_slots(&class_ref);
+    let items: Vec<Value> = effective
+        .iter()
+        .map(|s| Value::Symbol(s.name.as_str().into()))
+        .collect();
+    Ok(Value::Vector(Arc::new(items.into())))
+}
+
+pub(crate) fn amop_default_finalize_inheritance(
+    args: &[Value],
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    Ok(args[0].clone())
+}
+
+fn extract_gf_arg(
+    val: &Value,
+    env: &Gc<Env>,
+) -> Result<Gc<crate::zos::gf::GenericFunction>, EvalError> {
+    match val {
+        Value::Symbol(name) => crate::zos::gf::resolve_method_target(env, name),
+        Value::Object(cell) => crate::zos::gf::gf_shared(cell.inner())
+            .ok_or_else(|| EvalError::not_a_generic_function("<value>", val.value_type())),
+        other => Err(EvalError::not_a_generic_function(
+            "<value>",
+            other.value_type(),
+        )),
+    }
+}
+
+pub(crate) fn amop_default_compute_applicable_methods(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let gf = extract_gf_arg(&args[0], engine.env())?;
+    let call_args: Vec<Value> = match &args[1] {
+        Value::Vector(v) => v.iter().cloned().collect(),
+        Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::type_error("vector or list", other.value_type()));
+        }
+    };
+    let arg_classes: Vec<crate::zos::object::ClassRef> = call_args
+        .iter()
+        .map(|v| crate::zos::class::value_class_ref(v, engine))
+        .collect::<Result<Vec<_>, _>>()?;
+    let layers = engine.active_layers();
+    let methods = gf.all_applicable_methods_with_context(
+        &arg_classes,
+        Some(&call_args),
+        Some(engine.env()),
+        layers.as_deref(),
+    )?;
+    let vals: Vec<Value> = methods
+        .into_iter()
+        .map(|m| Value::object(Box::new(crate::zos::gf::MethodObject::new(m))))
+        .collect();
+    Ok(Value::Vector(Arc::new(vals.into())))
+}
+
+pub(crate) fn amop_default_compute_applicable_methods_using_classes(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let gf = extract_gf_arg(&args[0], engine.env())?;
+    if gf.has_value_specializers() {
+        return Ok(Value::Vector(Arc::new(
+            vec![
+                Value::Vector(Arc::new(im::Vector::new())),
+                Value::Boolean(false),
+            ]
+            .into(),
+        )));
+    }
+    let class_vals: Vec<Value> = match &args[1] {
+        Value::Vector(v) => v.iter().cloned().collect(),
+        Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::type_error(
+                "vector or list of classes",
+                other.value_type(),
+            ));
+        }
+    };
+    let arg_classes: Vec<crate::zos::object::ClassRef> = class_vals
+        .iter()
+        .map(|v| value_to_class_ref(v, engine))
+        .collect::<Result<Vec<_>, _>>()?;
+    let layers = engine.active_layers();
+    let methods = gf.all_applicable_methods_with_context(
+        &arg_classes,
+        None,
+        Some(engine.env()),
+        layers.as_deref(),
+    )?;
+    let vals: Vec<Value> = methods
+        .into_iter()
+        .map(|m| Value::object(Box::new(crate::zos::gf::MethodObject::new(m))))
+        .collect();
+    Ok(Value::Vector(Arc::new(
+        vec![Value::Vector(Arc::new(vals.into())), Value::Boolean(true)].into(),
+    )))
+}
+
+pub(crate) fn amop_default_compute_effective_method(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let gf = extract_gf_arg(&args[0], engine.env())?;
+    let combo = resolve_method_combination(&args[1], engine.env())?
+        .unwrap_or_else(|| Gc::new(crate::zos::gf::MethodCombination::standard()));
+    let method_vals: Vec<Value> = match &args[2] {
+        Value::Vector(v) => v.iter().cloned().collect(),
+        Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::type_error(
+                "vector or list of methods",
+                other.value_type(),
+            ));
+        }
+    };
+    let mut methods = Vec::with_capacity(method_vals.len());
+    for mv in method_vals {
+        let Value::Object(cell) = &mv else {
+            return Err(EvalError::type_error("StandardMethod", mv.value_type()));
+        };
+        let m = crate::zos::gf::method_shared(cell.inner())
+            .ok_or_else(|| EvalError::type_error("StandardMethod", mv.value_type()))?;
+        methods.push(m);
+    }
+    Ok(Value::NativeFunction(Arc::new(NativeFn::new(
+        "__effective_method__",
+        move |call_args: &[Value], eng: &dyn EvalEngine| {
+            crate::zos::apply::execute_method_combination(&gf, &combo, &methods, call_args, eng)
+        },
+    ))))
+}
+
+pub(crate) fn amop_default_update_instance_redefined(
+    args: &[Value],
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::wrong_arg_count(4, args.len()));
+    }
+    Ok(args[0].clone())
+}
+
+pub(crate) fn amop_default_update_instance_different(
+    args: &[Value],
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    Ok(args[1].clone())
+}
+
+// ── AMOP Family 4 & 5 Public Builtins ────────────────────────────────
+
+fn resolve_method_combination(
+    val: &Value,
+    env: &Gc<Env>,
+) -> Result<Option<Gc<crate::zos::gf::MethodCombination>>, EvalError> {
+    match val {
+        Value::Nil => Ok(None),
+        Value::Symbol(s) | Value::Keyword(s) => {
+            let name = s.as_str().strip_prefix(':').unwrap_or(s.as_str());
+            if name == "standard" {
+                return Ok(None);
+            }
+            if let Some(Value::Object(cell)) = env.get_method_combination(name) {
+                if let Some(c) = crate::zos::gf::method_combination_shared(cell.inner()) {
+                    return Ok(Some(c));
+                }
+            }
+            if let Some(builtin) = crate::zos::gf::MethodCombination::builtin_short(name) {
+                return Ok(Some(Gc::new(builtin)));
+            }
+            Err(EvalError::invalid_form(format!(
+                "unknown method combination: {name}"
+            )))
+        }
+        Value::Object(cell) => {
+            let c = crate::zos::gf::method_combination_shared(cell.inner())
+                .ok_or_else(|| EvalError::type_error("MethodCombination", val.value_type()))?;
+            if matches!(c.kind, crate::zos::gf::MethodCombinationKind::Standard) {
+                Ok(None)
+            } else {
+                Ok(Some(c))
+            }
+        }
+        other => Err(EvalError::type_error(
+            "method combination name or object",
+            other.value_type(),
+        )),
+    }
+}
+
+pub fn define_method_combination_fn(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let name = match &args[0] {
+        Value::Symbol(s) => s.to_string(),
+        Value::Keyword(k) => k
+            .as_str()
+            .strip_prefix(':')
+            .unwrap_or(k.as_str())
+            .to_string(),
+        other => {
+            return Err(EvalError::type_error(
+                "symbol",
+                format!("method combination name: {}", other.value_type()),
+            ));
+        }
+    };
+    if args.len() == 2 && matches!(&args[1], Value::Function(_) | Value::NativeFunction(_)) {
+        let combo = crate::zos::gf::MethodCombination {
+            name: name.clone(),
+            kind: crate::zos::gf::MethodCombinationKind::LongForm {
+                combiner: args[1].clone(),
+            },
+        };
+        let obj = Value::object(Box::new(crate::zos::gf::MethodCombinationObject::new(
+            combo,
+        )));
+        engine.env().register_method_combination(&name, obj.clone());
+        return Ok(obj);
+    }
+    if (args.len() - 1) % 2 != 0 {
+        return Err(EvalError::invalid_form(
+            "define-method-combination! expects keyword-value option pairs or a combiner function",
+        ));
+    }
+    let mut operator = name.clone();
+    let mut identity_with_one_argument = false;
+    let mut most_specific_last = false;
+    for pair in args[1..].chunks_exact(2) {
+        let Value::Keyword(k) = &pair[0] else {
+            return Err(EvalError::type_error("keyword", pair[0].value_type()));
+        };
+        match k.as_str() {
+            "operator" => {
+                operator = match &pair[1] {
+                    Value::Symbol(s) => s.to_string(),
+                    Value::String(s) => s.to_string(),
+                    other => {
+                        return Err(EvalError::type_error("symbol", other.value_type()));
+                    }
+                };
+            }
+            "identity-with-one-argument" => {
+                identity_with_one_argument = matches!(&pair[1], Value::Boolean(true));
+            }
+            "order" => match &pair[1] {
+                Value::Keyword(o) if o.as_str() == "most-specific-last" => {
+                    most_specific_last = true;
+                }
+                Value::Keyword(o) if o.as_str() == "most-specific-first" => {
+                    most_specific_last = false;
+                }
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "invalid :order value: {other} (expected :most-specific-first or :most-specific-last)"
+                    )));
+                }
+            },
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "unknown define-method-combination! option: :{other}"
+                )));
+            }
+        }
+    }
+    let combo = crate::zos::gf::MethodCombination {
+        name: name.clone(),
+        kind: crate::zos::gf::MethodCombinationKind::ShortForm {
+            operator,
+            identity_with_one_argument,
+            most_specific_last,
+        },
+    };
+    let obj = Value::object(Box::new(crate::zos::gf::MethodCombinationObject::new(
+        combo,
+    )));
+    engine.env().register_method_combination(&name, obj.clone());
+    Ok(obj)
+}
+
+pub fn set_gf_method_combination_fn(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let gf = extract_gf_arg(&args[0], engine.env())?;
+    let combo = resolve_method_combination(&args[1], engine.env())?;
+    gf.set_method_combination(combo);
+    Ok(args[0].clone())
+}
+
+pub fn gf_method_combination_fn(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let gf = extract_gf_arg(&args[0], engine.env())?;
+    let combo = gf
+        .method_combination()
+        .map(|c| (*c).clone())
+        .unwrap_or_else(crate::zos::gf::MethodCombination::standard);
+    Ok(Value::object(Box::new(
+        crate::zos::gf::MethodCombinationObject::new(combo),
+    )))
+}
+
+pub fn method_qualifiers_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let Value::Object(cell) = &args[0] else {
+        return Err(EvalError::type_error(
+            "StandardMethod",
+            args[0].value_type(),
+        ));
+    };
+    let m = crate::zos::gf::method_shared(cell.inner())
+        .ok_or_else(|| EvalError::type_error("StandardMethod", args[0].value_type()))?;
+    Ok(Value::Vector(Arc::new(
+        vec![m.qualifier.to_keyword_value()].into(),
+    )))
+}
+
+pub fn method_specializers_fn(
+    args: &[Value],
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let Value::Object(cell) = &args[0] else {
+        return Err(EvalError::type_error(
+            "StandardMethod",
+            args[0].value_type(),
+        ));
+    };
+    let m = crate::zos::gf::method_shared(cell.inner())
+        .ok_or_else(|| EvalError::type_error("StandardMethod", args[0].value_type()))?;
+    let vals: Vec<Value> = m.specializers.iter().map(|s| s.to_value()).collect();
+    Ok(Value::Vector(Arc::new(vals.into())))
+}
+
+pub fn method_function_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let Value::Object(cell) = &args[0] else {
+        return Err(EvalError::type_error(
+            "StandardMethod",
+            args[0].value_type(),
+        ));
+    };
+    let m = crate::zos::gf::method_shared(cell.inner())
+        .ok_or_else(|| EvalError::type_error("StandardMethod", args[0].value_type()))?;
+    Ok(Value::Function(m.body.clone()))
+}
+
+pub fn call_method_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let Value::Object(cell) = &args[0] else {
+        return Err(EvalError::type_error(
+            "StandardMethod",
+            args[0].value_type(),
+        ));
+    };
+    let m = crate::zos::gf::method_shared(cell.inner())
+        .ok_or_else(|| EvalError::type_error("StandardMethod", args[0].value_type()))?;
+    let call_args: Vec<Value> = match &args[1] {
+        Value::Vector(v) => v.iter().cloned().collect(),
+        Value::List(lp) => lp.items.iter().cloned().collect(),
+        Value::Nil => Vec::new(),
+        other => {
+            return Err(EvalError::type_error("vector or list", other.value_type()));
+        }
+    };
+    crate::bytecode::call_value(Value::Function(m.body.clone()), call_args, engine)
+}
+
+pub fn make_method_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let Value::Function(body) = &args[0] else {
+        return Err(EvalError::type_error("function", args[0].value_type()));
+    };
+    let m = Gc::new(crate::zos::gf::Method {
+        specializers: Vec::new(),
+        qualifier: crate::zos::gf::MethodQualifier::Primary,
+        body: body.clone(),
+        doc: std::cell::RefCell::new(None),
+    });
+    Ok(Value::object(Box::new(crate::zos::gf::MethodObject::new(
+        m,
+    ))))
+}
+
+/// `(change-class instance new-class &rest initargs)` — AMOP Family 5:
+/// Mutate an open (non-`:sealed`, non-builtin) instance's class in-place
+/// preserving `eq?` object identity, copying matching-name slots, initializing
+/// new slots, and invoking `update-instance-for-different-class`.
+pub fn change_class_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 2 || (args.len() - 2) % 2 != 0 {
+        return Err(EvalError::wrong_arg_count_min(2, args.len()));
+    }
+    let Value::Object(inst_cell) = &args[0] else {
+        return Err(EvalError::type_error("ZosInstance", args[0].value_type()));
+    };
+    let Some(inst) = inst_cell
+        .inner()
+        .as_any()
+        .downcast_ref::<crate::value::ZosInstance>()
+    else {
+        return Err(EvalError::type_error("ZosInstance", "non-instance object"));
+    };
+    if inst
+        .header
+        .flags
+        .contains(crate::zos::object::ObjectFlags::CLASS_OBJECT)
+    {
+        return Err(EvalError::type_error("ZosInstance", "class object"));
+    }
+    crate::zos::class::ensure_migrated_value(&args[0], inst, engine)?;
+    let old_class = crate::zos::class::instance_view_class(inst);
+    if old_class.sealed || is_builtin_value_class(&old_class) {
+        return Err(EvalError::type_check_error(
+            "an open ZOS class instance",
+            format!(
+                "cannot change-class from sealed or built-in class {}",
+                old_class.name
+            ),
+        ));
+    }
+
+    let new_class = match &args[1] {
+        Value::Object(o) => crate::zos::class::committed_class(&o.header().class),
+        Value::Symbol(s) => {
+            let class_val = engine
+                .env()
+                .get(s)
+                .ok_or_else(|| EvalError::custom(format!("class not found: {s}")))?;
+            match &class_val {
+                Value::Object(o) => crate::zos::class::committed_class(&o.header().class),
+                other => return Err(EvalError::type_error("class object", other.value_type())),
+            }
+        }
+        other => return Err(EvalError::type_error("class object", other.value_type())),
+    };
+    if new_class.sealed || is_builtin_value_class(&new_class) {
+        return Err(EvalError::type_check_error(
+            "an open ZOS class",
+            format!(
+                "cannot change-class to sealed or built-in class {}",
+                new_class.name
+            ),
+        ));
+    }
+
+    let old_slots = match &*inst.migrated.borrow() {
+        Some(view) => view.slots.clone(),
+        None => inst.to_slot_map(),
+    };
+    let prev_inst = crate::value::ZosInstance::new(old_class.clone());
+    *prev_inst.slots.borrow_mut() = old_slots.clone();
+    let prev_val = Value::object(Box::new(prev_inst));
+
+    let effective = crate::zos::class::effective_slots(&new_class);
+    let mut supplied: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for pair in args[2..].chunks_exact(2) {
+        let key_name = match &pair[0] {
+            Value::Keyword(k) => k.to_string(),
+            Value::Symbol(s) => s.to_string(),
+            other => return Err(EvalError::type_error("keyword", other.value_type())),
+        };
+        let target_slot = effective
+            .iter()
+            .find(|s| s.initargs.iter().any(|a| a == &key_name) || s.name == key_name)
+            .ok_or_else(|| {
+                EvalError::type_error(
+                    "known initarg",
+                    format!("unknown initarg :{key_name} for class {}", new_class.name),
+                )
+            })?;
+        supplied.insert(target_slot.name.clone(), pair[1].clone());
+    }
+
+    let mut new_slots = std::collections::HashMap::new();
+    for slot in &effective {
+        if slot.scope != crate::zos::object::SlotScope::Instance {
+            continue;
+        }
+        if let Some(val) = supplied.remove(&slot.name) {
+            crate::zos::slot_type::check_slot(slot, &new_class.name, &val, engine)?;
+            new_slots.insert(slot.name.clone(), val);
+        } else if let Some(existing) = old_slots.get(&slot.name) {
+            crate::zos::slot_type::check_slot(slot, &new_class.name, existing, engine)?;
+            new_slots.insert(slot.name.clone(), existing.clone());
+        } else if slot.initform.is_some() {
+            let val = crate::zos::class::evaluate_initform(slot, engine)?;
+            crate::zos::slot_type::check_slot(slot, &new_class.name, &val, engine)?;
+            new_slots.insert(slot.name.clone(), val);
+        }
+    }
+
+    let new_num = new_class.version.as_ref().map_or(0, |v| v.number);
+    *inst.migrated.borrow_mut() = Some(crate::zos::object::InstanceView {
+        class: new_class.clone(),
+        number: new_num,
+        slots: new_slots,
+    });
+
+    if (engine.env().amop_flags_bits() & crate::zos::gf::AMOP_UPDATE_INSTANCE_DIFFERENT) != 0 {
+        let initargs_vec = Value::Vector(Arc::new(args[2..].iter().cloned().collect()));
+        if let Some(res) = try_call_amop_gf(
+            "update-instance-for-different-class",
+            class_reentry_key(&new_class),
+            vec![prev_val, args[0].clone(), initargs_vec],
+            engine,
+        )? {
+            let _ = res;
+        }
+    }
+
+    Ok(args[0].clone())
+}
+
+static DEFINE_METHOD_COMBINATION_META: NativeMetadata = NativeMetadata {
+    params: &["name"],
+    rest: Some("options-or-combiner"),
+    category: "zos-amop",
+    doc: "(define-method-combination! name &rest options-or-combiner) — register a short-form or long-form AMOP method combination in the current session.",
+};
+
+static SET_GF_METHOD_COMBINATION_META: NativeMetadata = NativeMetadata {
+    params: &["gf", "combination"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(set-generic-function-method-combination! gf combination) — bind a method combination to gf and atomically invalidate its dispatch cache.",
+};
+
+static GF_METHOD_COMBINATION_META: NativeMetadata = NativeMetadata {
+    params: &["gf"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(generic-function-method-combination gf) — return the MethodCombination object bound to gf.",
+};
+
+static METHOD_QUALIFIERS_META: NativeMetadata = NativeMetadata {
+    params: &["method"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(method-qualifiers method) — return a vector containing the method's qualifier keyword.",
+};
+
+static METHOD_SPECIALIZERS_META: NativeMetadata = NativeMetadata {
+    params: &["method"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(method-specializers method) — return a vector of the method's specializers.",
+};
+
+static METHOD_FUNCTION_META: NativeMetadata = NativeMetadata {
+    params: &["method"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(method-function method) — return the underlying callable function of a StandardMethod object.",
+};
+
+static CALL_METHOD_META: NativeMetadata = NativeMetadata {
+    params: &["method", "args"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(call-method method args) — invoke a StandardMethod object with the given argument sequence.",
+};
+
+static MAKE_METHOD_META: NativeMetadata = NativeMetadata {
+    params: &["fn"],
+    rest: None,
+    category: "zos-amop",
+    doc: "(make-method fn) — wrap a function into a synthetic StandardMethod object for custom method combinations.",
+};
+
+static CHANGE_CLASS_META: NativeMetadata = NativeMetadata {
+    params: &["instance", "new-class"],
+    rest: Some("initargs"),
+    category: "zos-amop",
+    doc: "(change-class instance new-class &rest initargs) — migrate an open ZOS instance in-place to new-class, preserving object identity and running update-instance-for-different-class.",
 };

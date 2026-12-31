@@ -890,6 +890,39 @@ pub fn do_defgeneric(
         .collect();
 
     let gf = GenericFunction::new(name.clone(), lambda_list);
+    for opt in &args[2..] {
+        if let Sexp::List(items, _) = opt
+            && items.len() >= 2
+            && matches!(&items[0], Sexp::Keyword(k, _) if k == "method-combination" || k == ":method-combination")
+        {
+            let combo_name = match &items[1] {
+                Sexp::Symbol(s, _) => s.as_str(),
+                Sexp::Keyword(k, _) => k.strip_prefix(':').unwrap_or(k.as_str()),
+                other => {
+                    return Err(EvalError::type_error(
+                        "method combination name",
+                        other.kind(),
+                    ));
+                }
+            };
+            let combo = if combo_name == "standard" {
+                None
+            } else if let Some(Value::Object(cell)) = env.get_method_combination(combo_name)
+                && let Some(c) = crate::zos::gf::method_combination_shared(cell.inner())
+            {
+                Some(c)
+            } else if let Some(builtin) =
+                crate::zos::gf::MethodCombination::builtin_short(combo_name)
+            {
+                Some(Gc::new(builtin))
+            } else {
+                return Err(EvalError::invalid_form(format!(
+                    "unknown method combination: {combo_name}"
+                )));
+            };
+            gf.set_method_combination(combo);
+        }
+    }
     // ADR-080: the attached doc is the generic function's *general
     // contract* — the convention that holds for all of its methods.
     *gf.doc.borrow_mut() = doc.clone();
@@ -904,8 +937,9 @@ pub(crate) fn method_parameter(spec: &Sexp) -> Result<(&str, Specializer), EvalE
     match spec {
         Sexp::Symbol(name, _) => return Ok((name, Specializer::T)),
         Sexp::List(pair, _) if pair.len() == 2 => {
-            if let (Sexp::Symbol(name, _), Sexp::Symbol(class, _)) = (&pair[0], &pair[1]) {
-                return Ok((name, Specializer::Exact(class.clone())));
+            if let Sexp::Symbol(name, _) = &pair[0] {
+                let parsed = Specializer::from_sexp(&pair[1])?;
+                return Ok((name, parsed));
             }
         }
         _ => {}
@@ -954,17 +988,9 @@ pub fn do_defmethod(
         ));
     }
     let qualifier = match &args[arg_idx] {
-        Sexp::Keyword(k, _) if k == "before" || k == ":before" => {
+        Sexp::Keyword(k, _) => {
             arg_idx = 2;
-            MethodQualifier::Before
-        }
-        Sexp::Keyword(k, _) if k == "after" || k == ":after" => {
-            arg_idx = 2;
-            MethodQualifier::After
-        }
-        Sexp::Keyword(k, _) if k == "around" || k == ":around" => {
-            arg_idx = 2;
-            MethodQualifier::Around
+            MethodQualifier::from_keyword_str(k)
         }
         _ => MethodQualifier::Primary,
     };
@@ -1035,13 +1061,17 @@ pub fn do_defmethod(
 /// Must be called from within a method body bound to a GF dispatch.
 #[allow(dead_code)]
 pub fn do_call_next_method(
-    _args: &[Sexp],
+    args: &[Sexp],
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    let mut evaled = Vec::with_capacity(args.len());
+    for arg in args {
+        evaled.push(engine.eval_expr(arg, env, false)?.into_value());
+    }
     match env.get("*next-method*") {
         Some(Value::NativeFunction(nf)) => {
-            let result = nf.call(&[], engine)?;
+            let result = nf.call(&evaled, engine)?;
             Ok(TailResult::Value(result))
         }
         Some(_) => Err(EvalError::custom("*next-method* is not a function")),

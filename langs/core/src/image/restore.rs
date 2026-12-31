@@ -1116,19 +1116,14 @@ impl Builder<'_> {
                         items
                             .iter()
                             .filter_map(|s| s.as_str())
-                            .map(|s| match s.strip_prefix("exact:") {
-                                Some(name) => Specializer::Exact(name.to_string()),
-                                None => Specializer::T,
-                            })
+                            .map(Specializer::decode_image_str)
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let qualifier = match method["qualifier"].as_str() {
-                    Some("before") => MethodQualifier::Before,
-                    Some("after") => MethodQualifier::After,
-                    Some("around") => MethodQualifier::Around,
-                    _ => MethodQualifier::Primary,
-                };
+                let qualifier = method["qualifier"]
+                    .as_str()
+                    .map(MethodQualifier::from_keyword_str)
+                    .unwrap_or(MethodQualifier::Primary);
                 gf.add_method(Gc::new(Method {
                     specializers,
                     qualifier,

@@ -1,5 +1,6 @@
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
+use crate::sexp::Sexp;
 use crate::value::Value;
 use crate::zos::class::is_subclass_of_name;
 use crate::zos::layer::ActiveLayers;
@@ -12,6 +13,7 @@ use std::rc::Rc;
 /// A bit is set iff the corresponding AMOP protocol generic function has at
 /// least one user-registered method (in base or any layer) beyond its default
 /// kernel method. Cleared atomically when custom methods are removed or undone.
+// Family 2: Instance & Slot protocols
 pub const AMOP_SLOT_VALUE_USING_CLASS: u32 = 1 << 0;
 pub const AMOP_SET_SLOT_VALUE_USING_CLASS: u32 = 1 << 1;
 pub const AMOP_SLOT_BOUND_USING_CLASS: u32 = 1 << 2;
@@ -20,20 +22,65 @@ pub const AMOP_SLOT_MISSING: u32 = 1 << 4;
 pub const AMOP_ALLOCATE_INSTANCE: u32 = 1 << 5;
 pub const AMOP_INITIALIZE_INSTANCE: u32 = 1 << 6;
 pub const AMOP_SHARED_INITIALIZE: u32 = 1 << 7;
+// Family 1: Class construction & inheritance protocols
+pub const AMOP_COMPUTE_CPL: u32 = 1 << 8;
+pub const AMOP_COMPUTE_SLOTS: u32 = 1 << 9;
+pub const AMOP_FINALIZE_INHERITANCE: u32 = 1 << 10;
+// Family 3 & 4: Generic dispatch & method combination protocols
+pub const AMOP_COMPUTE_APPLICABLE_METHODS: u32 = 1 << 11;
+pub const AMOP_COMPUTE_APPLICABLE_METHODS_USING_CLASSES: u32 = 1 << 12;
+pub const AMOP_COMPUTE_EFFECTIVE_METHOD: u32 = 1 << 13;
+// Family 5: Class redefinition & instance migration protocols
+pub const AMOP_UPDATE_INSTANCE_REDEFINED: u32 = 1 << 14;
+pub const AMOP_UPDATE_INSTANCE_DIFFERENT: u32 = 1 << 15;
 
 pub const AMOP_SLOT_READ_MASK: u32 =
     AMOP_SLOT_VALUE_USING_CLASS | AMOP_SLOT_UNBOUND | AMOP_SLOT_MISSING;
 pub const AMOP_SLOT_WRITE_MASK: u32 = AMOP_SET_SLOT_VALUE_USING_CLASS | AMOP_SLOT_MISSING;
 pub const AMOP_INSTANCE_INIT_MASK: u32 =
     AMOP_ALLOCATE_INSTANCE | AMOP_INITIALIZE_INSTANCE | AMOP_SHARED_INITIALIZE;
+pub const AMOP_CLASS_FINALIZE_MASK: u32 =
+    AMOP_COMPUTE_CPL | AMOP_COMPUTE_SLOTS | AMOP_FINALIZE_INHERITANCE;
+pub const AMOP_DISPATCH_PROTOCOL_MASK: u32 = AMOP_COMPUTE_APPLICABLE_METHODS
+    | AMOP_COMPUTE_APPLICABLE_METHODS_USING_CLASSES
+    | AMOP_COMPUTE_EFFECTIVE_METHOD;
 
 /// The qualifier of a method in a generic function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MethodQualifier {
     Primary,
     Before,
     After,
     Around,
+    /// Custom qualifier for non-standard method combinations (e.g. `:+`, `:list`, `:validate`).
+    Custom(String),
+}
+
+impl MethodQualifier {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Primary => "primary",
+            Self::Before => "before",
+            Self::After => "after",
+            Self::Around => "around",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+
+    pub fn from_keyword_str(raw: &str) -> Self {
+        let stripped = raw.strip_prefix(':').unwrap_or(raw);
+        match stripped {
+            "primary" => Self::Primary,
+            "before" => Self::Before,
+            "after" => Self::After,
+            "around" => Self::Around,
+            other => Self::Custom(other.to_string()),
+        }
+    }
+
+    pub fn to_keyword_value(&self) -> Value {
+        Value::Keyword(self.label().into())
+    }
 }
 
 /// A method belonging to a generic function.
@@ -52,17 +99,466 @@ pub struct Method {
 
 unsafe impl Trace for Method {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.specializers.trace(visit);
         self.body.trace(visit);
     }
 }
 
-/// Type specializer — specifies which argument types match.
+/// Static specializer lattice (ADR-011 Decision 6 #1 / R-ZOS-03):
+/// `Eql > Exact (Class C3) > And > Protocol > OneOf > T`.
+///
+/// Arbitrary runtime value predicates (`where`) are intentionally excluded
+/// from the static lattice and handled through AMOP Family 3
+/// `compute-applicable-methods-using-classes` returning `cacheable? = false`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Specializer {
-    /// Accept any type
-    T,
-    /// Accept only this exact class (by name)
+    /// `(eql value)` — exact value equality (highest specificity).
+    Eql(Value),
+    /// Accept only this exact class or its subclasses (by C3 CPL).
     Exact(String),
+    /// `(and S1 S2 ...)` — intersection of static specializers.
+    And(Vec<Specializer>),
+    /// `(protocol ProtoName)` — matches any class satisfying `ProtoName`.
+    Protocol(String),
+    /// `(oneof v1 v2 ...)` — finite literal enumeration.
+    OneOf(Vec<Value>),
+    /// Accept any type (lowest specificity).
+    T,
+}
+
+unsafe impl Trace for Specializer {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        match self {
+            Specializer::Eql(v) => v.trace(visit),
+            Specializer::OneOf(vs) => {
+                for v in vs {
+                    v.trace(visit);
+                }
+            }
+            Specializer::And(parts) => {
+                for p in parts {
+                    p.trace(visit);
+                }
+            }
+            Specializer::Exact(_) | Specializer::Protocol(_) | Specializer::T => {}
+        }
+    }
+}
+
+impl Specializer {
+    /// Static lattice rank: lower number = higher specificity.
+    pub fn lattice_rank(&self) -> u8 {
+        match self {
+            Specializer::Eql(_) => 0,
+            Specializer::Exact(_) => 1,
+            Specializer::And(_) => 2,
+            Specializer::Protocol(_) => 3,
+            Specializer::OneOf(_) => 4,
+            Specializer::T => 5,
+        }
+    }
+
+    pub fn is_value_dependent(&self) -> bool {
+        match self {
+            Specializer::Eql(_) | Specializer::OneOf(_) => true,
+            Specializer::And(parts) => parts.iter().any(Self::is_value_dependent),
+            Specializer::Exact(_) | Specializer::Protocol(_) | Specializer::T => false,
+        }
+    }
+
+    pub fn is_protocol_dependent(&self) -> bool {
+        match self {
+            Specializer::Protocol(_) => true,
+            Specializer::And(parts) => parts.iter().any(Self::is_protocol_dependent),
+            Specializer::Eql(_)
+            | Specializer::Exact(_)
+            | Specializer::OneOf(_)
+            | Specializer::T => false,
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        match self {
+            Specializer::T => String::from("t"),
+            Specializer::Exact(name) => name.clone(),
+            Specializer::Eql(v) => format!("(eql {v})"),
+            Specializer::Protocol(p) => format!("(protocol {p})"),
+            Specializer::OneOf(vs) => {
+                let items: Vec<String> = vs.iter().map(|v| format!("{v}")).collect();
+                format!("(oneof {})", items.join(" "))
+            }
+            Specializer::And(parts) => {
+                let items: Vec<String> = parts.iter().map(Self::display_label).collect();
+                format!("(and {})", items.join(" "))
+            }
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        match self {
+            Specializer::T => Value::Keyword("t".into()),
+            Specializer::Exact(name) => Value::Symbol(name.as_str().into()),
+            Specializer::Eql(v) => Value::list([Value::Symbol("eql".into()), v.clone()]),
+            Specializer::Protocol(p) => Value::list([
+                Value::Symbol("protocol".into()),
+                Value::Symbol(p.as_str().into()),
+            ]),
+            Specializer::OneOf(vs) => {
+                let mut items = Vec::with_capacity(vs.len() + 1);
+                items.push(Value::Symbol("oneof".into()));
+                items.extend(vs.iter().cloned());
+                Value::list(items)
+            }
+            Specializer::And(parts) => {
+                let mut items = Vec::with_capacity(parts.len() + 1);
+                items.push(Value::Symbol("and".into()));
+                items.extend(parts.iter().map(Self::to_value));
+                Value::list(items)
+            }
+        }
+    }
+
+    /// Parse a specializer from a runtime `Value` (used by `add-method!`, `remove-method!`).
+    pub fn from_value(spec: &Value) -> Result<Self, EvalError> {
+        match spec {
+            Value::Symbol(s) if s.as_str() == "t" || s.as_str() == "T" => Ok(Specializer::T),
+            Value::Keyword(k) if k.as_str() == "t" || k.as_str() == "T" => Ok(Specializer::T),
+            Value::Boolean(true) => Ok(Specializer::T),
+            Value::Symbol(s) => Ok(Specializer::Exact(s.to_string())),
+            Value::List(lp) if !lp.items.is_empty() => {
+                let head = match lp.items.front() {
+                    Some(Value::Symbol(s)) => s.as_str(),
+                    _ => {
+                        return Err(EvalError::invalid_form(format!(
+                            "invalid specializer: {spec}"
+                        )));
+                    }
+                };
+                match head {
+                    "eql" => {
+                        if lp.items.len() != 2 {
+                            return Err(EvalError::invalid_form(
+                                "eql specializer requires exactly 1 value: (eql value)",
+                            ));
+                        }
+                        Ok(Specializer::Eql(lp.items[1].clone()))
+                    }
+                    "protocol" => {
+                        if lp.items.len() != 2 {
+                            return Err(EvalError::invalid_form(
+                                "protocol specializer requires a protocol name: (protocol Name)",
+                            ));
+                        }
+                        match &lp.items[1] {
+                            Value::Symbol(name) => Ok(Specializer::Protocol(name.to_string())),
+                            Value::String(name) => Ok(Specializer::Protocol(name.to_string())),
+                            other => Err(EvalError::invalid_form(format!(
+                                "protocol specializer expects a protocol name symbol, got {other}"
+                            ))),
+                        }
+                    }
+                    "oneof" => {
+                        if lp.items.len() < 2 {
+                            return Err(EvalError::invalid_form(
+                                "oneof specializer requires at least 1 value: (oneof v1 ...)",
+                            ));
+                        }
+                        let mut values = Vec::with_capacity(lp.items.len() - 1);
+                        for v in lp.items.iter().skip(1) {
+                            if !values.contains(v) {
+                                values.push(v.clone());
+                            }
+                        }
+                        Ok(Specializer::OneOf(values))
+                    }
+                    "and" => {
+                        if lp.items.len() < 2 {
+                            return Err(EvalError::invalid_form(
+                                "and specializer requires at least 1 sub-specializer: (and S1 ...)",
+                            ));
+                        }
+                        let mut parts = Vec::new();
+                        for item in lp.items.iter().skip(1) {
+                            match Self::from_value(item)? {
+                                Specializer::And(inner) => parts.extend(inner),
+                                Specializer::T => {}
+                                other => parts.push(other),
+                            }
+                        }
+                        if parts.is_empty() {
+                            Ok(Specializer::T)
+                        } else if parts.len() == 1 {
+                            Ok(parts.remove(0))
+                        } else {
+                            Ok(Specializer::And(parts))
+                        }
+                    }
+                    "where" => Err(EvalError::invalid_form(
+                        "where value predicates are not part of the static specializer lattice; customize AMOP compute-applicable-methods-using-classes (returning cacheable? = false) and compute-applicable-methods instead",
+                    )),
+                    _ => Err(EvalError::invalid_form(format!(
+                        "invalid specializer: {spec}"
+                    ))),
+                }
+            }
+            other => Err(EvalError::invalid_form(format!(
+                "invalid specializer: {other}"
+            ))),
+        }
+    }
+
+    /// Parse a specializer from a source `Sexp` (used by `defmethod` in AST/VM).
+    pub fn from_sexp(sexp: &Sexp) -> Result<Self, EvalError> {
+        let val = sexp_to_literal_value(sexp)?;
+        Self::from_value(&val)
+    }
+
+    /// Encode into a compact string for image serialization.
+    pub fn encode_image_str(&self) -> String {
+        match self {
+            Specializer::T => "T".to_string(),
+            Specializer::Exact(name) => format!("exact:{name}"),
+            Specializer::Protocol(name) => format!("protocol:{name}"),
+            Specializer::Eql(_) | Specializer::OneOf(_) | Specializer::And(_) => {
+                format!("expr:{}", self.display_label())
+            }
+        }
+    }
+
+    /// Decode from an image string (backward-compatible with `"T"` and `"exact:Name"`).
+    pub fn decode_image_str(s: &str) -> Self {
+        if let Some(name) = s.strip_prefix("exact:") {
+            Specializer::Exact(name.to_string())
+        } else if let Some(name) = s.strip_prefix("protocol:") {
+            Specializer::Protocol(name.to_string())
+        } else if let Some(expr) = s.strip_prefix("expr:") {
+            crate::reader::read(expr)
+                .ok()
+                .and_then(|sexp| Self::from_sexp(&sexp).ok())
+                .unwrap_or(Specializer::T)
+        } else {
+            Specializer::T
+        }
+    }
+}
+
+fn sexp_to_literal_value(sexp: &Sexp) -> Result<Value, EvalError> {
+    match sexp {
+        Sexp::Nil => Ok(Value::Nil),
+        Sexp::Boolean(b) => Ok(Value::Boolean(*b)),
+        Sexp::Integer(n, _) => Ok(Value::Integer(*n)),
+        Sexp::Float(f, _) => Ok(Value::Float(*f)),
+        Sexp::String(s, _) => Ok(Value::String(s.as_str().into())),
+        Sexp::Keyword(k, _) => {
+            let stripped = k.strip_prefix(':').unwrap_or(k);
+            Ok(Value::Keyword(stripped.into()))
+        }
+        Sexp::Symbol(s, _) => Ok(Value::Symbol(s.as_str().into())),
+        Sexp::List(items, _)
+            if items.len() == 2 && matches!(&items[0], Sexp::Symbol(s, _) if s == "quote") =>
+        {
+            sexp_to_literal_value(&items[1])
+        }
+        Sexp::List(items, _) => {
+            let vals = items
+                .iter()
+                .map(sexp_to_literal_value)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::list(vals))
+        }
+        Sexp::Vector(items, _) => {
+            let vals = items
+                .iter()
+                .map(sexp_to_literal_value)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::Vector(std::sync::Arc::new(vals.into())))
+        }
+        other => Err(EvalError::invalid_form(format!(
+            "unsupported literal in specializer: {other}"
+        ))),
+    }
+}
+
+/// First-class method combination specification (ADR-011 / R-ZOS-10 Family 4).
+#[derive(Debug, Clone)]
+pub enum MethodCombinationKind {
+    /// Standard CLOS combination: `:around` → `:before` → `:primary` chain → `:after`.
+    Standard,
+    /// Short-form operator combination: `(op m1 m2 ...)` over methods matching
+    /// qualifier `operator` (or `:primary`), wrapped by any `:around` methods.
+    ShortForm {
+        operator: String,
+        identity_with_one_argument: bool,
+        most_specific_last: bool,
+    },
+    /// Long-form custom combination: `combiner` is called with `(methods-vec args-vec)`
+    /// and returns the combined result.
+    LongForm { combiner: Value },
+}
+
+unsafe impl Trace for MethodCombinationKind {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        if let MethodCombinationKind::LongForm { combiner } = self {
+            combiner.trace(visit);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MethodCombination {
+    pub name: String,
+    pub kind: MethodCombinationKind,
+}
+
+unsafe impl Trace for MethodCombination {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.kind.trace(visit);
+    }
+}
+
+impl MethodCombination {
+    pub fn standard() -> Self {
+        Self {
+            name: "standard".to_string(),
+            kind: MethodCombinationKind::Standard,
+        }
+    }
+
+    pub fn builtin_short(name: &str) -> Option<Self> {
+        let (operator, identity_with_one_argument) = match name {
+            "+" => ("+", true),
+            "and" => ("and", true),
+            "or" => ("or", true),
+            "list" => ("list", false),
+            "append" => ("append", true),
+            "progn" | "do" => ("do", true),
+            "min" => ("min", true),
+            "max" => ("max", true),
+            _ => return None,
+        };
+        Some(Self {
+            name: name.to_string(),
+            kind: MethodCombinationKind::ShortForm {
+                operator: operator.to_string(),
+                identity_with_one_argument,
+                most_specific_last: false,
+            },
+        })
+    }
+}
+
+/// A ZosObject wrapper for a `MethodCombination` (instance of `MethodCombination`).
+#[derive(Debug, Clone)]
+pub struct MethodCombinationObject {
+    pub header: crate::zos::object::ObjectHeader,
+    pub combo: Gc<MethodCombination>,
+}
+
+impl MethodCombinationObject {
+    pub fn new(combo: MethodCombination) -> Self {
+        Self {
+            header: crate::zos::object::ObjectHeader {
+                class: Gc::new(crate::zos::object::Class {
+                    version: None,
+                    shared: Default::default(),
+                    metaclass: Default::default(),
+                    sealed: false,
+                    doc: Default::default(),
+                    name: "MethodCombination".into(),
+                    superclasses: Vec::new(),
+                    slots: Vec::new(),
+                    cpl: vec![
+                        "MethodCombination".into(),
+                        "StandardObject".into(),
+                        "TObject".into(),
+                    ],
+                }),
+                flags: crate::zos::object::ObjectFlags::NONE,
+                identity: Some(crate::value::next_object_identity()),
+                persistent_id: None,
+            },
+            combo: Gc::new(combo),
+        }
+    }
+}
+
+impl crate::zos::object::ZosObject for MethodCombinationObject {
+    fn header(&self) -> &crate::zos::object::ObjectHeader {
+        &self.header
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
+        Box::new(self.clone())
+    }
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.combo.trace(visit);
+    }
+}
+
+pub fn method_combination_shared(
+    obj: &dyn crate::zos::object::ZosObject,
+) -> Option<Gc<MethodCombination>> {
+    obj.as_any()
+        .downcast_ref::<MethodCombinationObject>()
+        .map(|c| c.combo.clone())
+}
+
+/// First-class `StandardMethod` ZosObject wrapper for AMOP Family 3 & 4 protocols.
+#[derive(Debug, Clone)]
+pub struct MethodObject {
+    pub header: crate::zos::object::ObjectHeader,
+    pub method: Gc<Method>,
+}
+
+impl MethodObject {
+    pub fn new(method: Gc<Method>) -> Self {
+        Self {
+            header: crate::zos::object::ObjectHeader {
+                class: Gc::new(crate::zos::object::Class {
+                    version: None,
+                    shared: Default::default(),
+                    metaclass: Default::default(),
+                    sealed: false,
+                    doc: Default::default(),
+                    name: "StandardMethod".into(),
+                    superclasses: Vec::new(),
+                    slots: Vec::new(),
+                    cpl: vec![
+                        "StandardMethod".into(),
+                        "StandardObject".into(),
+                        "TObject".into(),
+                    ],
+                }),
+                flags: crate::zos::object::ObjectFlags::NONE,
+                identity: Some(crate::value::next_object_identity()),
+                persistent_id: None,
+            },
+            method,
+        }
+    }
+}
+
+impl crate::zos::object::ZosObject for MethodObject {
+    fn header(&self) -> &crate::zos::object::ObjectHeader {
+        &self.header
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
+        Box::new(self.clone())
+    }
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.method.trace(visit);
+    }
+}
+
+pub fn method_shared(obj: &dyn crate::zos::object::ZosObject) -> Option<Gc<Method>> {
+    obj.as_any()
+        .downcast_ref::<MethodObject>()
+        .map(|m| m.method.clone())
 }
 
 /// A generic function — dispatches to methods based on argument types.
@@ -101,6 +597,13 @@ pub struct GenericFunction {
     /// Optional AMOP fast-path bitmap binding `(flags_cell, bit, baseline_count)`.
     /// Updated atomically on every method add, remove, or registration undo.
     protocol_flag: std::cell::RefCell<Option<(Rc<Cell<u32>>, u32, usize)>>,
+    /// Optional custom method combination (`None` = standard combination).
+    method_combination: std::cell::RefCell<Option<Gc<MethodCombination>>>,
+    /// True iff any registered base or layer method uses value-dependent
+    /// specializers (`Eql`, `OneOf`, or `And` containing one).
+    has_value_specializers: Cell<bool>,
+    /// True iff any registered base or layer method uses a `Protocol` specializer.
+    has_protocol_specializers: Cell<bool>,
 }
 
 /// One cached dispatch plan. The validity check is EXACT and by value:
@@ -181,6 +684,7 @@ unsafe impl Trace for GenericFunction {
             mono.classes.trace(visit);
             trace_plan(&mono.plan, visit);
         }
+        self.method_combination.trace(visit);
     }
 }
 
@@ -210,13 +714,10 @@ impl Method {
         scope.module.as_ref().map(|name| name.replace('.', "/"))
     }
 
-    fn signature(&self) -> Vec<String> {
+    pub fn signature(&self) -> Vec<String> {
         self.specializers
             .iter()
-            .map(|s| match s {
-                Specializer::T => String::from("t"),
-                Specializer::Exact(name) => name.clone(),
-            })
+            .map(Specializer::display_label)
             .collect()
     }
 }
@@ -295,17 +796,6 @@ pub(crate) fn register_method(
     Ok(())
 }
 
-impl MethodQualifier {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Primary => "primary",
-            Self::Before => "before",
-            Self::After => "after",
-            Self::Around => "around",
-        }
-    }
-}
-
 impl GenericFunction {
     pub fn new(name: String, lambda_list: Vec<String>) -> Self {
         GenericFunction {
@@ -318,7 +808,25 @@ impl GenericFunction {
             epoch: Cell::new(0),
             doc: std::cell::RefCell::new(None),
             protocol_flag: std::cell::RefCell::new(None),
+            method_combination: std::cell::RefCell::new(None),
+            has_value_specializers: Cell::new(false),
+            has_protocol_specializers: Cell::new(false),
         }
+    }
+
+    pub fn method_combination(&self) -> Option<Gc<MethodCombination>> {
+        self.method_combination.borrow().clone()
+    }
+
+    /// Replace this generic function's method combination, atomically bumping
+    /// `gf_dispatch_epoch` and invalidating all dispatch caches.
+    pub fn set_method_combination(&self, combo: Option<Gc<MethodCombination>>) {
+        *self.method_combination.borrow_mut() = combo;
+        self.invalidate();
+    }
+
+    pub fn has_value_specializers(&self) -> bool {
+        self.has_value_specializers.get()
     }
 
     /// Bind this generic function to a session AMOP fast-path bitmap bit.
@@ -335,6 +843,37 @@ impl GenericFunction {
             let next = if customized { cur | *bit } else { cur & !*bit };
             flags.set(next);
         }
+    }
+
+    fn sync_specializer_flags(&self) {
+        let mut has_val = false;
+        let mut has_proto = false;
+        for m in self.methods.borrow().iter() {
+            for s in &m.specializers {
+                if s.is_value_dependent() {
+                    has_val = true;
+                }
+                if s.is_protocol_dependent() {
+                    has_proto = true;
+                }
+            }
+        }
+        if !has_val || !has_proto {
+            for table in self.layer_methods.borrow().values() {
+                for m in table {
+                    for s in &m.specializers {
+                        if s.is_value_dependent() {
+                            has_val = true;
+                        }
+                        if s.is_protocol_dependent() {
+                            has_proto = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.has_value_specializers.set(has_val);
+        self.has_protocol_specializers.set(has_proto);
     }
 
     /// Remove a method matching `(qualifier, specializers)` from the base table
@@ -425,6 +964,7 @@ impl GenericFunction {
         self.epoch.set(self.epoch.get() + 1);
         self.dispatch_cache.borrow_mut().clear();
         *self.mono_cache.borrow_mut() = None;
+        self.sync_specializer_flags();
         self.sync_protocol_flag();
     }
 
@@ -434,11 +974,14 @@ impl GenericFunction {
     }
 
     /// Find applicable methods for the given argument types (class refs).
-    /// Returns methods sorted by CPL precedence (most specific first).
+    /// Returns methods sorted by static lattice + CPL precedence (most specific first).
     pub fn find_applicable_methods(&self, arg_classes: &[ClassRef]) -> Vec<Gc<Method>> {
         let mut applicable: Vec<Gc<Method>> = Vec::new();
         for method in self.methods.borrow().iter() {
-            if self.method_applies(method, arg_classes) {
+            if self
+                .method_applies_ctx(method, arg_classes, None, None, None)
+                .unwrap_or(false)
+            {
                 applicable.push(method.clone());
             }
         }
@@ -446,27 +989,135 @@ impl GenericFunction {
         applicable
     }
 
-    /// Check if a method applies to the given argument classes.
-    fn method_applies(&self, method: &Gc<Method>, arg_classes: &[ClassRef]) -> bool {
-        if method.specializers.len() > arg_classes.len() {
-            return false;
-        }
-        for (specializer, arg_class) in method.specializers.iter().zip(arg_classes.iter()) {
-            match specializer {
-                Specializer::T => continue,
-                Specializer::Exact(name) => {
-                    if !is_subclass_of_name(arg_class, name) {
-                        return false;
-                    }
+    /// Collect all applicable methods across all qualifiers in priority order
+    /// (used by custom method combinations and AMOP Family 3).
+    pub fn all_applicable_methods_with_context(
+        &self,
+        arg_classes: &[ClassRef],
+        arg_values: Option<&[Value]>,
+        env: Option<&Gc<crate::env::Env>>,
+        layers: Option<&ActiveLayers>,
+    ) -> Result<Vec<Gc<Method>>, EvalError> {
+        let sources = self.dispatch_sources(layers);
+        let mut out = Vec::new();
+        for (_source, methods) in &sources {
+            let mut applicable = Vec::new();
+            for m in methods {
+                if self.method_applies_ctx(m, arg_classes, arg_values, env, layers)? {
+                    applicable.push(m.clone());
                 }
             }
+            self.sort_by_cpl(&mut applicable, arg_classes);
+            out.extend(applicable);
         }
-        true
+        Ok(out)
     }
 
-    /// Compare two methods by CPL precedence for multi-dispatch ordering.
-    /// For each argument position, compare the position of the specializer
-    /// in the argument's CPL. Lower position = more specific.
+    fn spec_applies(
+        &self,
+        specializer: &Specializer,
+        arg_class: &ClassRef,
+        arg_value: Option<&Value>,
+        env: Option<&Gc<crate::env::Env>>,
+        layers: Option<&ActiveLayers>,
+    ) -> Result<bool, EvalError> {
+        match specializer {
+            Specializer::T => Ok(true),
+            Specializer::Exact(name) => Ok(is_subclass_of_name(arg_class, name)),
+            Specializer::Eql(expected) => Ok(arg_value.is_some_and(|v| v == expected)),
+            Specializer::OneOf(values) => {
+                Ok(arg_value.is_some_and(|v| values.iter().any(|candidate| candidate == v)))
+            }
+            Specializer::Protocol(proto_name) => {
+                let Some(env) = env else {
+                    return Ok(false);
+                };
+                crate::builtins::protocols::class_satisfies_protocol_name(
+                    arg_class, proto_name, env, layers,
+                )
+            }
+            Specializer::And(parts) => {
+                for p in parts {
+                    if !self.spec_applies(p, arg_class, arg_value, env, layers)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// Check if a method applies to the given argument classes (and optional runtime values/env).
+    fn method_applies_ctx(
+        &self,
+        method: &Gc<Method>,
+        arg_classes: &[ClassRef],
+        arg_values: Option<&[Value]>,
+        env: Option<&Gc<crate::env::Env>>,
+        layers: Option<&ActiveLayers>,
+    ) -> Result<bool, EvalError> {
+        if method.specializers.len() > arg_classes.len() {
+            return Ok(false);
+        }
+        for (idx, (specializer, arg_class)) in method
+            .specializers
+            .iter()
+            .zip(arg_classes.iter())
+            .enumerate()
+        {
+            let val = arg_values.and_then(|vs| vs.get(idx));
+            if !self.spec_applies(specializer, arg_class, val, env, layers)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Compare two specializers for one argument position under the static lattice:
+    /// `Eql > Exact (C3 CPL) > And > Protocol > OneOf > T`.
+    /// `Ordering::Less` means `a` is MORE specific than `b`.
+    fn compare_spec(a: &Specializer, b: &Specializer, cpl: &[String]) -> std::cmp::Ordering {
+        let ra = a.lattice_rank();
+        let rb = b.lattice_rank();
+        if ra != rb {
+            return ra.cmp(&rb);
+        }
+        match (a, b) {
+            (Specializer::Exact(na), Specializer::Exact(nb)) => {
+                let pa = cpl.iter().position(|n| n == na);
+                let pb = cpl.iter().position(|n| n == nb);
+                match (pa, pb) {
+                    (Some(ia), Some(ib)) => ia.cmp(&ib),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                }
+            }
+            (Specializer::And(pa), Specializer::And(pb)) => {
+                // If one intersection is a strict superset of the other, the superset is more specific.
+                let a_has_all_b = pb.iter().all(|s| pa.contains(s));
+                let b_has_all_a = pa.iter().all(|s| pb.contains(s));
+                match (a_has_all_b, b_has_all_a) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => std::cmp::Ordering::Equal,
+                }
+            }
+            (Specializer::OneOf(va), Specializer::OneOf(vb)) => {
+                let a_sub_b = va.iter().all(|v| vb.contains(v));
+                let b_sub_a = vb.iter().all(|v| va.contains(v));
+                match (a_sub_b, b_sub_a) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => std::cmp::Ordering::Equal,
+                }
+            }
+            _ => std::cmp::Ordering::Equal,
+        }
+    }
+
+    /// Compare two methods by static lattice + CPL precedence for multi-dispatch ordering.
+    /// Lower = more specific.
     fn cpl_compare(
         &self,
         a: &Gc<Method>,
@@ -479,52 +1130,22 @@ impl GenericFunction {
             .max(b.specializers.len())
             .min(arg_classes.len());
         for i in 0..max_args {
-            let a_spec = a.specializers.get(i);
-            let b_spec = b.specializers.get(i);
-            let arg_cpl = &arg_classes
-                .get(i)
-                .map(|c| &c.cpl)
-                .cloned()
-                .unwrap_or_default();
-
-            let a_pos = a_spec.and_then(|s| self.spec_pos_in_cpl(s, arg_cpl));
-            let b_pos = b_spec.and_then(|s| self.spec_pos_in_cpl(s, arg_cpl));
-
-            match (a_pos, b_pos) {
-                (Some(ap), Some(bp)) if ap != bp => return ap.cmp(&bp),
-                (Some(_), None) => return std::cmp::Ordering::Less,
-                (None, Some(_)) => return std::cmp::Ordering::Greater,
-                _ => continue,
+            let a_spec = a.specializers.get(i).unwrap_or(&Specializer::T);
+            let b_spec = b.specializers.get(i).unwrap_or(&Specializer::T);
+            let arg_cpl: &[String] = arg_classes.get(i).map(|c| c.cpl.as_slice()).unwrap_or(&[]);
+            let ord = Self::compare_spec(a_spec, b_spec, arg_cpl);
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
             }
         }
         std::cmp::Ordering::Equal
-    }
-
-    fn spec_pos_in_cpl(&self, spec: &Specializer, cpl: &[String]) -> Option<usize> {
-        match spec {
-            Specializer::T => Some(usize::MAX),
-            Specializer::Exact(name) => cpl.iter().position(|n| n == name),
-        }
     }
 
     fn sort_by_cpl(&self, methods: &mut [Gc<Method>], arg_classes: &[ClassRef]) {
         methods.sort_by(|a, b| self.cpl_compare(a, b, arg_classes));
     }
 
-    /// Per-argument content hash: class name plus the full CPL contents —
-    /// the same inputs the former key vector hashed, folded into one
-    /// `u64` so the hot path never allocates a key. Dispatch semantics
-    /// are a pure function of each argument's CPL: applicability
-    /// (`is_subclass_of_name`) and specificity ordering
-    /// (`spec_pos_in_cpl`) both read only the precedence list. Deriving
-    /// validity from CPL CONTENTS (not just the name) is what keeps a
-    /// redefined class from being served another revision's cached
-    /// methods (zos-spec 泛型函数: 缓存命中与否不得决定结果); the
-    /// exact comparison is the entry snapshot, so the hash only narrows
-    /// the bucket and can never decide a result.
     fn class_cpl_hash(class: &ClassRef) -> u64 {
-        // cpl[0] is the class itself; the fold mixes in every ancestor
-        // name plus the list length (separates [A] from [A, A'] prefixes).
         let mut h = class.cpl.len() as u64;
         for name in &class.cpl {
             h = h.wrapping_mul(33).wrapping_add(simple_hash(name));
@@ -545,12 +1166,6 @@ impl GenericFunction {
         h
     }
 
-    /// The dispatch sources in priority order: every active layer that
-    /// has methods for this GF (its inherited supers already expanded
-    /// into the order), then the base method table. A layer registration
-    /// never merges into the base table — the base is the LAST source,
-    /// reachable behind the layer through `call-next-method` (基础 GF
-    /// 隔离).
     fn dispatch_sources(&self, layers: Option<&ActiveLayers>) -> Vec<(Source, Vec<Gc<Method>>)> {
         let mut sources = Vec::new();
         if let Some(layers) = layers {
@@ -565,36 +1180,31 @@ impl GenericFunction {
         sources
     }
 
-    /// One qualifier group of the effective method set: for every source
-    /// in priority order, take its applicable methods CPL-ordered within
-    /// that source. Two equally specific methods INSIDE one source have
-    /// no ordering authority but the registration sequence — rejected
-    /// (zos-spec: 不能让方法注册顺序决定结果). Across sources the
-    /// earlier (higher-priority) source wins outright: that is the layer
-    /// override, and the overridden source stays reachable behind it
-    /// through `call-next-method` (向后优先).
-    ///
-    /// Project each selected method into either the executable plan or a
-    /// read-only explanation. Normal dispatch never formats diagnostics.
     fn plan_group<T>(
         &self,
         sources: &[(Source, Vec<Gc<Method>>)],
         arg_classes: &[ClassRef],
-        qualifier: MethodQualifier,
+        arg_values: Option<&[Value]>,
+        env: Option<&Gc<crate::env::Env>>,
+        layers: Option<&ActiveLayers>,
+        qualifier: &MethodQualifier,
         select: impl Fn(&Source, Gc<Method>) -> T,
     ) -> Result<Vec<T>, EvalError> {
         let mut group = Vec::new();
         for (source, methods) in sources {
-            let mut applicable: Vec<Gc<Method>> = methods
-                .iter()
-                .filter(|m| m.qualifier == qualifier && self.method_applies(m, arg_classes))
-                .cloned()
-                .collect();
+            let mut applicable: Vec<Gc<Method>> = Vec::new();
+            for m in methods {
+                if &m.qualifier == qualifier
+                    && self.method_applies_ctx(m, arg_classes, arg_values, env, layers)?
+                {
+                    applicable.push(m.clone());
+                }
+            }
             self.sort_by_cpl(&mut applicable, arg_classes);
             for pair in applicable.windows(2) {
                 if self.cpl_compare(&pair[0], &pair[1], arg_classes) == std::cmp::Ordering::Equal {
                     return Err(EvalError::custom(format!(
-                        "ambiguous applicable methods for {}: two {} methods have identical specializers and cannot be ordered without registration sequence (in {})",
+                        "ambiguous applicable methods for {}: two {} methods have equally specific or incomparable specializers and cannot be ordered without registration sequence (in {})",
                         self.name,
                         qualifier.label(),
                         source.display()
@@ -612,42 +1222,97 @@ impl GenericFunction {
         &self,
         sources: &[(Source, Vec<Gc<Method>>)],
         arg_classes: &[ClassRef],
+        arg_values: Option<&[Value]>,
+        env: Option<&Gc<crate::env::Env>>,
+        layers: Option<&ActiveLayers>,
     ) -> Result<DispatchResult, EvalError> {
-        let methods = |qualifier| self.plan_group(sources, arg_classes, qualifier, |_, m| m);
-        let around = methods(MethodQualifier::Around)?;
-        let before = methods(MethodQualifier::Before)?;
-        let primary = methods(MethodQualifier::Primary)?;
-        let after = methods(MethodQualifier::After)?;
+        let around = self.plan_group(
+            sources,
+            arg_classes,
+            arg_values,
+            env,
+            layers,
+            &MethodQualifier::Around,
+            |_, m| m,
+        )?;
+        let before = self.plan_group(
+            sources,
+            arg_classes,
+            arg_values,
+            env,
+            layers,
+            &MethodQualifier::Before,
+            |_, m| m,
+        )?;
+        let primary = self.plan_group(
+            sources,
+            arg_classes,
+            arg_values,
+            env,
+            layers,
+            &MethodQualifier::Primary,
+            |_, m| m,
+        )?;
+        let after = self.plan_group(
+            sources,
+            arg_classes,
+            arg_values,
+            env,
+            layers,
+            &MethodQualifier::After,
+            |_, m| m,
+        )?;
         let primary_uses_next = primary.first().is_none_or(|m| match &m.body.compiled {
             Some(closure) => closure
                 .module
                 .slots
                 .iter()
-                .any(|slot| slot.name == "*next-method*"),
+                .any(|slot| slot.name == "*next-method*" || slot.name == "*has-next-method*"),
             None => true,
         });
+        let uses_cnm_args = around
+            .iter()
+            .chain(primary.iter())
+            .any(|m| method_uses_cnm_with_args(&m.body));
         Ok(DispatchResult {
             around,
             before,
             primary,
             after,
             primary_uses_next,
+            uses_cnm_args,
         })
     }
 
-    /// Dispatch: compute the effective method set under the active
-    /// layer snapshot and return the plan by qualifier.
-    ///
-    /// The layer-free path (`layers` empty) costs one zero comparison
-    /// upstream and, on a warm cache, one content-hash computation plus
-    /// one exact snapshot comparison — no allocation, no layer frames,
-    /// no interning: the plan returns as an `Rc` (a reference-count
-    /// clone, not a method-list copy).
+    /// Dispatch with class-only context (backward-compatible fast path).
     pub fn dispatch(
         &self,
         arg_classes: &[ClassRef],
         layers: Option<&ActiveLayers>,
     ) -> Result<Rc<DispatchResult>, EvalError> {
+        self.dispatch_with_context(arg_classes, None, None, layers)
+    }
+
+    /// Dispatch with full argument values and session env (for `Eql`, `OneOf`, `Protocol`).
+    pub fn dispatch_with_context(
+        &self,
+        arg_classes: &[ClassRef],
+        arg_values: Option<&[Value]>,
+        env: Option<&Gc<crate::env::Env>>,
+        layers: Option<&ActiveLayers>,
+    ) -> Result<Rc<DispatchResult>, EvalError> {
+        let can_cache = !self.has_value_specializers.get() && !self.has_protocol_specializers.get();
+        if !can_cache {
+            let sources = self.dispatch_sources(layers);
+            return Ok(Rc::new(self.plan_groups(
+                &sources,
+                arg_classes,
+                arg_values,
+                env,
+                layers,
+            )?));
+        }
+
         let layer_set = layers.map_or(0, |layers| layers.id);
         let epoch = self.epoch.get();
 
@@ -671,10 +1336,6 @@ impl GenericFunction {
 
         let hash = Self::dispatch_hash(arg_classes, layer_set, epoch);
 
-        // Separate lookup from insert to avoid a borrow conflict. A
-        // hash collision falls through to a re-plan, and the exact
-        // `matches` comparison decides validity — the hash can never
-        // decide a result.
         {
             let cache = self.dispatch_cache.borrow();
             if let Some(entries) = cache.get(&hash) {
@@ -695,7 +1356,7 @@ impl GenericFunction {
         }
 
         let sources = self.dispatch_sources(layers);
-        let result = Rc::new(self.plan_groups(&sources, arg_classes)?);
+        let result = Rc::new(self.plan_groups(&sources, arg_classes, arg_values, env, layers)?);
         self.dispatch_cache
             .borrow_mut()
             .entry(hash)
@@ -721,6 +1382,16 @@ impl GenericFunction {
     pub fn explain(
         &self,
         arg_classes: &[ClassRef],
+        layers: Option<&ActiveLayers>,
+    ) -> Result<Value, EvalError> {
+        self.explain_with_context(arg_classes, None, None, layers)
+    }
+
+    pub fn explain_with_context(
+        &self,
+        arg_classes: &[ClassRef],
+        arg_values: Option<&[Value]>,
+        env: Option<&Gc<crate::env::Env>>,
         layers: Option<&ActiveLayers>,
     ) -> Result<Value, EvalError> {
         let sources = self.dispatch_sources(layers);
@@ -749,26 +1420,34 @@ impl GenericFunction {
             MethodQualifier::Primary,
             MethodQualifier::After,
         ] {
-            let entries = self.plan_group(&sources, arg_classes, qualifier, |source, method| {
-                let mut entry = im::HashMap::new();
-                entry.insert(
-                    Value::Keyword("source".into()),
-                    Value::String(source.display().into()),
-                );
-                if let Some(name) = method.defining_module() {
-                    entry.insert(Value::Keyword("module".into()), Value::String(name.into()));
-                }
-                let specs = method
-                    .signature()
-                    .into_iter()
-                    .map(|s| Value::String(s.into()))
-                    .collect();
-                entry.insert(
-                    Value::Keyword("specializers".into()),
-                    Value::Vector(std::sync::Arc::new(specs)),
-                );
-                Value::Map(std::sync::Arc::new(entry))
-            })?;
+            let entries = self.plan_group(
+                &sources,
+                arg_classes,
+                arg_values,
+                env,
+                layers,
+                &qualifier,
+                |source, method| {
+                    let mut entry = im::HashMap::new();
+                    entry.insert(
+                        Value::Keyword("source".into()),
+                        Value::String(source.display().into()),
+                    );
+                    if let Some(name) = method.defining_module() {
+                        entry.insert(Value::Keyword("module".into()), Value::String(name.into()));
+                    }
+                    let specs = method
+                        .signature()
+                        .into_iter()
+                        .map(|s| Value::String(s.into()))
+                        .collect();
+                    entry.insert(
+                        Value::Keyword("specializers".into()),
+                        Value::Vector(std::sync::Arc::new(specs)),
+                    );
+                    Value::Map(std::sync::Arc::new(entry))
+                },
+            )?;
             map.insert(
                 Value::Keyword(qualifier.label().into()),
                 Value::Vector(std::sync::Arc::new(entries.into())),
@@ -776,6 +1455,51 @@ impl GenericFunction {
         }
         Ok(Value::Map(std::sync::Arc::new(map)))
     }
+}
+
+/// Detect whether a compiled method body invokes `*next-method*` with replacement
+/// arguments (`> 0` args) or references `*has-next-method*`.
+/// Zero-arg `(call-next-method)` compiles to `Global("*next-method*")` immediately
+/// followed by `Call(0)` or `TailCall(0)`, keeping it on the in-frame VM
+/// `core--combine-methods` path for algebraic effect (`perform`/`resume`) continuity.
+fn method_uses_cnm_with_args(func: &crate::value::Function) -> bool {
+    let Some(closure) = &func.compiled else {
+        return false;
+    };
+    let next_slot = closure
+        .module
+        .slots
+        .iter()
+        .position(|s| s.name == "*next-method*");
+    let Some(next_slot_idx) = next_slot else {
+        return false;
+    };
+    let Some(code_fn) = closure.module.functions.get(closure.fn_index) else {
+        return false;
+    };
+    let code = &code_fn.code;
+    for i in 0..code.len() {
+        let loads_next = matches!(
+            code[i],
+            crate::vm::Instruction::Global(idx) | crate::vm::Instruction::GlobalCall(idx)
+                if (idx as usize) == next_slot_idx
+        );
+        if loads_next {
+            let immediate_zero_call = matches!(
+                code.get(i + 1),
+                Some(
+                    crate::vm::Instruction::Call(0)
+                        | crate::vm::Instruction::TailCall(0)
+                        | crate::vm::Instruction::Call(1)
+                        | crate::vm::Instruction::TailCall(1)
+                )
+            );
+            if !immediate_zero_call {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The result of dispatching a generic function.
@@ -786,9 +1510,11 @@ pub struct DispatchResult {
     pub primary: Vec<Gc<Method>>,
     pub after: Vec<Gc<Method>>,
     /// Conservative check: true if the most specific primary method (or its
-    /// module) references `*next-method*`. When false and no qualifiers apply,
-    /// `vm_method` invokes `primary[0]` directly with zero Env/terminal alloc.
+    /// module) references `*next-method*` or `*has-next-method*`.
     pub primary_uses_next: bool,
+    /// True if any compiled `:around` or `:primary` method passes replacement
+    /// arguments to `call-next-method`, routing through CLHS-validated native dispatch.
+    pub uses_cnm_args: bool,
 }
 
 /// Simple hash function for cache keys.
@@ -821,15 +1547,17 @@ impl GFObject {
                     metaclass: Default::default(),
                     sealed: false,
                     doc: Default::default(),
-                    name: "GenericFunction".into(),
+                    name: "StandardGenericFunction".into(),
                     superclasses: Vec::new(),
                     slots: Vec::new(),
-                    cpl: vec!["GenericFunction".into()],
+                    cpl: vec![
+                        "StandardGenericFunction".into(),
+                        "GenericFunction".into(),
+                        "StandardObject".into(),
+                        "TObject".into(),
+                    ],
                 }),
                 flags: crate::zos::object::ObjectFlags::MUTABLE,
-                // ADR-087 决定 3: a generic function is an object with
-                // its own identity — `identity: None` made every
-                // generic function collide with every other one.
                 identity: Some(crate::value::next_object_identity()),
                 persistent_id: None,
             },
@@ -876,8 +1604,6 @@ pub fn resolve_method_target(
 }
 
 /// Shared handle to the generic-function cell, if `obj` is a GF.
-/// The one remaining downcast site is the `apply` protocol in `zos::apply`;
-/// this helper is the supported access path for reflection builtins.
 pub fn gf_shared(obj: &dyn crate::zos::object::ZosObject) -> Option<Gc<GenericFunction>> {
     obj.as_any()
         .downcast_ref::<GFObject>()

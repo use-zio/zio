@@ -533,12 +533,6 @@ pub(crate) fn install_method(
     let Some(Sexp::Symbol(name, _)) = forms.first() else {
         return Err(EvalError::type_error("symbol", "gf name"));
     };
-    let (qualifier, mut index) = match forms.get(1) {
-        Some(Sexp::Keyword(kind, _)) if kind == "before" => (MethodQualifier::Before, 2),
-        Some(Sexp::Keyword(kind, _)) if kind == "after" => (MethodQualifier::After, 2),
-        Some(Sexp::Keyword(kind, _)) if kind == "around" => (MethodQualifier::Around, 2),
-        _ => (MethodQualifier::Primary, 1),
-    };
     // ADR-089 决定 2: `:in Layer` follows the specializer list — a `:in`
     // in the qualifier position is the pinned misplacement.
     if matches!(forms.get(1), Some(Sexp::Keyword(kind, _)) if kind == "in" || kind == ":in") {
@@ -546,6 +540,10 @@ pub(crate) fn install_method(
             "defmethod :in follows the specializer list: (defmethod gf qualifier? (specs...) :in Layer body...)",
         ));
     }
+    let (qualifier, mut index) = match forms.get(1) {
+        Some(Sexp::Keyword(kind, _)) => (MethodQualifier::from_keyword_str(kind), 2),
+        _ => (MethodQualifier::Primary, 1),
+    };
     let table = forms
         .get(index)
         .ok_or_else(|| EvalError::invalid_form("missing method specializers"))?;

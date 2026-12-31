@@ -221,15 +221,7 @@ fn object_metadata(object: &dyn ZosObject) -> HashMap<Value, Value> {
             let carried = method.doc.borrow().clone();
             let mut entry = HashMap::new();
             fill_object_doc(&mut entry, carried.as_ref());
-            entry.insert(
-                keyword("qualifier"),
-                keyword(match method.qualifier {
-                    crate::zos::gf::MethodQualifier::Primary => "primary",
-                    crate::zos::gf::MethodQualifier::Before => "before",
-                    crate::zos::gf::MethodQualifier::After => "after",
-                    crate::zos::gf::MethodQualifier::Around => "around",
-                }),
-            );
+            entry.insert(keyword("qualifier"), keyword(method.qualifier.label()));
             methods.push(Value::Map(std::sync::Arc::new(entry)));
         }
         map.insert(

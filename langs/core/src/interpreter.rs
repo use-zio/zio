@@ -2157,19 +2157,13 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
         "method" => {
             arity(args, 8)?;
             let name = string(&args[2])?;
-            let qualifier = match keyword_text(&args[3])? {
-                "primary" => MethodQualifier::Primary,
-                "before" => MethodQualifier::Before,
-                "after" => MethodQualifier::After,
-                "around" => MethodQualifier::Around,
-                _ => return Err(EvalError::invalid_form("invalid method qualifier")),
-            };
+            let qualifier = MethodQualifier::from_keyword_str(keyword_text(&args[3])?);
             let mut specializers = Vec::new();
             for specializer in vector_value(&args[4])? {
                 specializers.push(match specializer {
                     Value::Keyword(name) if name == "t" => Specializer::T,
                     Value::String(name) => Specializer::Exact((name.clone()).to_string()),
-                    _ => return Err(EvalError::invalid_form("invalid method specializer")),
+                    other => Specializer::from_value(other)?,
                 });
             }
             let params = strings(&args[5])?;
@@ -2200,7 +2194,9 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             Ok(Value::Nil)
         }
         "next" => {
-            arity(args, 2)?;
+            if args.len() < 2 {
+                return Err(EvalError::wrong_arg_count_min(2, args.len()));
+            }
             let next = env.get("*next-method*").ok_or_else(|| {
                 EvalError::custom("no next method available (call-next-method outside method)")
             })?;
@@ -2210,7 +2206,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             target_call(
                 state,
                 next,
-                Vec::new(),
+                args[2..].to_vec(),
                 &MetaEngine {
                     underlying: engine,
                     state,
