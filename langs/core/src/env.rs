@@ -176,6 +176,10 @@ pub struct Env {
     /// lazy like `fns`: a non-base env pays one pointer. Gc-traced.
     #[allow(clippy::box_collection)]
     kernel_roots: RefCell<Option<Box<crate::zos::class::KernelRoots>>>,
+    /// Session-scoped AMOP fast-path invalidation bitmap (ADR-011 / R-ZOS-10).
+    /// Shared by `Rc<Cell<u32>>` across all envs in the same session so O(1)
+    /// fast-path checks never walk the env chain and never leak across sessions.
+    amop_flags: std::rc::Rc<Cell<u32>>,
 }
 
 /// One private lane binding (ADR-087 定义处卫生): the owned slots the
@@ -262,6 +266,10 @@ unsafe impl Trace for Env {
 
 impl Env {
     pub fn new(outer: Option<Gc<Env>>) -> Self {
+        let amop_flags = outer
+            .as_ref()
+            .map(|p| p.amop_flags.clone())
+            .unwrap_or_else(|| std::rc::Rc::new(Cell::new(0)));
         Self {
             data: RefCell::new(HashMap::new()),
             pending: RefCell::new(None),
@@ -280,7 +288,19 @@ impl Env {
             durable_locked: Cell::new(false),
             slot_values: RefCell::new(Vec::new()),
             kernel_roots: RefCell::new(None),
+            amop_flags,
         }
+    }
+
+    /// Session-scoped AMOP fast-path bitmap handle (ADR-011 / R-ZOS-10).
+    pub(crate) fn amop_flags(&self) -> std::rc::Rc<Cell<u32>> {
+        self.amop_flags.clone()
+    }
+
+    /// Current AMOP fast-path bitmap bits for O(1) guard checks.
+    #[inline]
+    pub(crate) fn amop_flags_bits(&self) -> u32 {
+        self.amop_flags.get()
     }
 
     /// Install the kernel-root registry (ADR-088 §2). Only the

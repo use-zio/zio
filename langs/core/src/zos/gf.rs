@@ -8,6 +8,25 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Session-scoped AMOP fast-path bitmap flags (ADR-011 / R-ZOS-10).
+/// A bit is set iff the corresponding AMOP protocol generic function has at
+/// least one user-registered method (in base or any layer) beyond its default
+/// kernel method. Cleared atomically when custom methods are removed or undone.
+pub const AMOP_SLOT_VALUE_USING_CLASS: u32 = 1 << 0;
+pub const AMOP_SET_SLOT_VALUE_USING_CLASS: u32 = 1 << 1;
+pub const AMOP_SLOT_BOUND_USING_CLASS: u32 = 1 << 2;
+pub const AMOP_SLOT_UNBOUND: u32 = 1 << 3;
+pub const AMOP_SLOT_MISSING: u32 = 1 << 4;
+pub const AMOP_ALLOCATE_INSTANCE: u32 = 1 << 5;
+pub const AMOP_INITIALIZE_INSTANCE: u32 = 1 << 6;
+pub const AMOP_SHARED_INITIALIZE: u32 = 1 << 7;
+
+pub const AMOP_SLOT_READ_MASK: u32 =
+    AMOP_SLOT_VALUE_USING_CLASS | AMOP_SLOT_UNBOUND | AMOP_SLOT_MISSING;
+pub const AMOP_SLOT_WRITE_MASK: u32 = AMOP_SET_SLOT_VALUE_USING_CLASS | AMOP_SLOT_MISSING;
+pub const AMOP_INSTANCE_INIT_MASK: u32 =
+    AMOP_ALLOCATE_INSTANCE | AMOP_INITIALIZE_INSTANCE | AMOP_SHARED_INITIALIZE;
+
 /// The qualifier of a method in a generic function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MethodQualifier {
@@ -79,6 +98,9 @@ pub struct GenericFunction {
     /// holds for all of its methods. Method docs stay with their
     /// methods.
     pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
+    /// Optional AMOP fast-path bitmap binding `(flags_cell, bit, baseline_count)`.
+    /// Updated atomically on every method add, remove, or registration undo.
+    protocol_flag: std::cell::RefCell<Option<(Rc<Cell<u32>>, u32, usize)>>,
 }
 
 /// One cached dispatch plan. The validity check is EXACT and by value:
@@ -295,7 +317,57 @@ impl GenericFunction {
             mono_cache: std::cell::RefCell::new(None),
             epoch: Cell::new(0),
             doc: std::cell::RefCell::new(None),
+            protocol_flag: std::cell::RefCell::new(None),
         }
+    }
+
+    /// Bind this generic function to a session AMOP fast-path bitmap bit.
+    pub fn bind_protocol_flag(&self, flags: Rc<Cell<u32>>, bit: u32, baseline: usize) {
+        *self.protocol_flag.borrow_mut() = Some((flags, bit, baseline));
+        self.sync_protocol_flag();
+    }
+
+    fn sync_protocol_flag(&self) {
+        if let Some((flags, bit, baseline)) = self.protocol_flag.borrow().as_ref() {
+            let customized =
+                self.methods.borrow().len() > *baseline || !self.layer_methods.borrow().is_empty();
+            let cur = flags.get();
+            let next = if customized { cur | *bit } else { cur & !*bit };
+            flags.set(next);
+        }
+    }
+
+    /// Remove a method matching `(qualifier, specializers)` from the base table
+    /// or a specific layer table, atomically bumping `epoch` and clearing caches.
+    pub fn remove_method(
+        &self,
+        layer: Option<u32>,
+        qualifier: MethodQualifier,
+        specializers: &[Specializer],
+    ) -> bool {
+        let removed = if let Some(id) = layer {
+            let mut tables = self.layer_methods.borrow_mut();
+            if let Some(table) = tables.get_mut(&id) {
+                let before = table.len();
+                table.retain(|m| !(m.qualifier == qualifier && m.specializers == specializers));
+                let changed = table.len() != before;
+                if table.is_empty() {
+                    tables.remove(&id);
+                }
+                changed
+            } else {
+                false
+            }
+        } else {
+            let mut methods = self.methods.borrow_mut();
+            let before = methods.len();
+            methods.retain(|m| !(m.qualifier == qualifier && m.specializers == specializers));
+            methods.len() != before
+        };
+        if removed {
+            self.invalidate();
+        }
+        removed
     }
 
     /// Add a base method and invalidate every cached plan.
@@ -353,6 +425,7 @@ impl GenericFunction {
         self.epoch.set(self.epoch.get() + 1);
         self.dispatch_cache.borrow_mut().clear();
         *self.mono_cache.borrow_mut() = None;
+        self.sync_protocol_flag();
     }
 
     /// Snapshot of the registered methods, in definition order.
