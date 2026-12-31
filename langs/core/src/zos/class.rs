@@ -379,6 +379,18 @@ pub fn validate_superclasses(class: &ClassRef, engine: &dyn EvalEngine) -> Resul
 /// `validate-superclass` generic function with its permissive default
 /// method.
 pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
+    let tobject = builtin_class_ref("TObject");
+    let standard_object = Gc::new(Class {
+        shared: Default::default(),
+        metaclass: Default::default(),
+        sealed: false,
+        version: None,
+        doc: Default::default(),
+        name: "StandardObject".into(),
+        superclasses: vec![tobject.clone()],
+        slots: Vec::new(),
+        cpl: vec!["StandardObject".into(), "TObject".into()],
+    });
     let standard = Gc::new(Class {
         shared: Default::default(),
         metaclass: Default::default(),
@@ -386,14 +398,48 @@ pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
         version: None,
         doc: Default::default(),
         name: "StandardClass".into(),
-        superclasses: vec![builtin_class_ref("TObject")],
+        superclasses: vec![standard_object.clone()],
         slots: Vec::new(),
-        cpl: vec!["StandardClass".into(), "TObject".into()],
+        cpl: vec![
+            "StandardClass".into(),
+            "StandardObject".into(),
+            "TObject".into(),
+        ],
     });
     *standard.metaclass.borrow_mut() = Some(standard.clone());
+    *standard_object.metaclass.borrow_mut() = Some(standard.clone());
+    bind_class(env, "StandardObject", &standard_object);
     bind_class(env, "StandardClass", &standard);
 
-    use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
+    // ADR-011 / R-ZOS-10: complete 8-class standard metaobject closure.
+    for meta_name in [
+        "DirectSlotDefinition",
+        "EffectiveSlotDefinition",
+        "StandardGenericFunction",
+        "StandardMethod",
+        "MethodCombination",
+        "Layer",
+    ] {
+        let meta = Gc::new(Class {
+            shared: Default::default(),
+            metaclass: std::cell::RefCell::new(Some(standard.clone())),
+            sealed: false,
+            version: None,
+            doc: Default::default(),
+            name: meta_name.into(),
+            superclasses: vec![standard_object.clone()],
+            slots: Vec::new(),
+            cpl: vec![meta_name.into(), "StandardObject".into(), "TObject".into()],
+        });
+        bind_class(env, meta_name, &meta);
+    }
+
+    use crate::zos::gf::{
+        AMOP_ALLOCATE_INSTANCE, AMOP_INITIALIZE_INSTANCE, AMOP_SET_SLOT_VALUE_USING_CLASS,
+        AMOP_SHARED_INITIALIZE, AMOP_SLOT_BOUND_USING_CLASS, AMOP_SLOT_MISSING, AMOP_SLOT_UNBOUND,
+        AMOP_SLOT_VALUE_USING_CLASS, GFObject, GenericFunction, Method, MethodQualifier,
+        Specializer,
+    };
     let body = Gc::new(crate::value::Function {
         params: im::Vector::from_iter(["class".to_string(), "superclass".to_string()]),
         rest_param: None,
@@ -417,6 +463,141 @@ pub fn install_meta_protocol(env: &Gc<crate::env::Env>) {
     env.set_fn(
         "validate-superclass".to_string(),
         Value::object(Box::new(GFObject::new(generic))),
+    );
+
+    // Helper: install a customizable AMOP protocol generic function with a
+    // default primary method delegating to a private kernel native function
+    // (never exposed in the user environment) and bound to the session's
+    // O(1) fast-path bitmap.
+    let flags = env.amop_flags();
+    let install_protocol_gf = |name: &str,
+                               params: &[&str],
+                               rest: Option<&str>,
+                               bit: u32,
+                               native: crate::value::NativeFn| {
+        let closure_env = Gc::new(crate::env::Env::new(Some(env.clone())));
+        let native_val = Value::NativeFunction(std::sync::Arc::new(native));
+        closure_env.set("__amop_default_impl".into(), native_val.clone());
+        closure_env.set_fn("__amop_default_impl".into(), native_val);
+        let body_sexp = if let Some(rest_name) = rest {
+            let mut apply_args = Vec::with_capacity(params.len() + 2);
+            apply_args.push(crate::sexp::Sexp::Symbol("apply".into(), None));
+            apply_args.push(crate::sexp::Sexp::Symbol(
+                "__amop_default_impl".into(),
+                None,
+            ));
+            for p in params {
+                apply_args.push(crate::sexp::Sexp::Symbol((*p).into(), None));
+            }
+            apply_args.push(crate::sexp::Sexp::Symbol(rest_name.into(), None));
+            crate::sexp::Sexp::List(im::Vector::from_iter(apply_args), None)
+        } else {
+            let mut call_args = Vec::with_capacity(params.len() + 1);
+            call_args.push(crate::sexp::Sexp::Symbol(
+                "__amop_default_impl".into(),
+                None,
+            ));
+            for p in params {
+                call_args.push(crate::sexp::Sexp::Symbol((*p).into(), None));
+            }
+            crate::sexp::Sexp::List(im::Vector::from_iter(call_args), None)
+        };
+        let default_fn = Gc::new(crate::value::Function {
+            params: im::Vector::from_iter(params.iter().map(|s| (*s).to_string())),
+            rest_param: rest.map(|s| s.to_string()),
+            body: body_sexp,
+            env: closure_env,
+            compiled: None,
+            doc: Default::default(),
+            definition_site: std::cell::RefCell::new(None),
+        });
+        let default_method = Gc::new(Method {
+            specializers: vec![Specializer::T; params.len()],
+            qualifier: MethodQualifier::Primary,
+            body: default_fn,
+            doc: Default::default(),
+        });
+        let gf = GenericFunction::new(
+            name.to_string(),
+            params.iter().map(|s| (*s).to_string()).collect(),
+        );
+        gf.add_method(default_method);
+        gf.bind_protocol_flag(flags.clone(), bit, 1);
+        env.set_fn(name.to_string(), Value::object(Box::new(GFObject::new(gf))));
+    };
+
+    // ADR-011 / R-ZOS-10 Family 2: Instance & Slot customizable meta-protocols.
+    install_protocol_gf(
+        "slot-value-using-class",
+        &["class", "instance", "slot"],
+        None,
+        AMOP_SLOT_VALUE_USING_CLASS,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-slot-value-using-class",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "set-slot-value-using-class!",
+        &["value", "class", "instance", "slot"],
+        None,
+        AMOP_SET_SLOT_VALUE_USING_CLASS,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-set-slot-value-using-class!",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "slot-bound?-using-class",
+        &["class", "instance", "slot"],
+        None,
+        AMOP_SLOT_BOUND_USING_CLASS,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-slot-bound?-using-class",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "slot-unbound",
+        &["class", "instance", "slot"],
+        None,
+        AMOP_SLOT_UNBOUND,
+        crate::builtins::zos_access::resolve_amop_default_native("amop--default-slot-unbound")
+            .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "slot-missing",
+        &["class", "instance", "slot", "operation"],
+        None,
+        AMOP_SLOT_MISSING,
+        crate::builtins::zos_access::resolve_amop_default_native("amop--default-slot-missing")
+            .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "allocate-instance",
+        &["class"],
+        None,
+        AMOP_ALLOCATE_INSTANCE,
+        crate::builtins::zos_access::resolve_amop_default_native("amop--default-allocate-instance")
+            .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "initialize-instance",
+        &["instance", "initargs"],
+        None,
+        AMOP_INITIALIZE_INSTANCE,
+        crate::builtins::zos_access::resolve_amop_default_native(
+            "amop--default-initialize-instance",
+        )
+        .expect("amop default native"),
+    );
+    install_protocol_gf(
+        "shared-initialize",
+        &["instance", "slot-names", "initargs"],
+        None,
+        AMOP_SHARED_INITIALIZE,
+        crate::builtins::zos_access::resolve_amop_default_native("amop--default-shared-initialize")
+            .expect("amop default native"),
     );
 }
 
@@ -1248,6 +1429,20 @@ pub fn is_up_to_date(instance: &crate::value::ZosInstance) -> bool {
     match current.version.as_ref() {
         Some(cv) => cv.number <= version.number,
         None => true,
+    }
+}
+
+/// Check whether a slot on `instance` is bound (`Ok(true)`), unbound (`Ok(false)`),
+/// or missing (`Err(slot not found)`). Shares exact lookup semantics with
+/// [`read_instance_slot`].
+pub fn is_slot_bound(
+    instance: &crate::value::ZosInstance,
+    slot_name: &str,
+) -> Result<bool, EvalError> {
+    match read_instance_slot(instance, slot_name) {
+        Ok(_) => Ok(true),
+        Err(EvalError::UninitializedBinding { .. }) => Ok(false),
+        Err(other) => Err(other),
     }
 }
 
