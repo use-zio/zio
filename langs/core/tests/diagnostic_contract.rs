@@ -39,6 +39,30 @@ fn compiler_diagnostics_expose_stable_codes_hints_and_json() {
     assert_eq!(err_export.diagnostic_code(), "ZIO-E109");
     assert_eq!(err_export.diagnostic_category(), "undeclared-export");
     assert!(err_export.diagnostic_hint().is_some());
+
+    let err_type = vm_err(
+        r#"(module app/tm (edition 1) (typecheck :strict))
+           (declare #'need-int (Fn [Int] Int))
+           (defun need-int (x) x)
+           (defun bad () (need-int "oops"))"#,
+    );
+    assert_eq!(err_type.diagnostic_code(), "ZIO-E110");
+    assert_eq!(err_type.diagnostic_category(), "type-mismatch");
+    assert!(
+        err_type
+            .diagnostic_hint()
+            .as_deref()
+            .is_some_and(|h| h.contains("declare")),
+        "expected declare hint, got: {:?}",
+        err_type.diagnostic_hint()
+    );
+    let json_type = err_type.to_diagnostic_json(Some("app/tm.zio"));
+    assert!(json_type.contains("\"code\":\"ZIO-E110\""), "{json_type}");
+    assert!(
+        json_type.contains("\"category\":\"type-mismatch\""),
+        "{json_type}"
+    );
+    assert!(json_type.contains("\"hint\":"), "{json_type}");
 }
 
 #[test]

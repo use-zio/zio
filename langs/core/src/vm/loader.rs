@@ -51,7 +51,7 @@ const COMPILER_FLOAT_BITS_META: NativeMetadata = cmeta(
 );
 const COMPILER_FAIL_META: NativeMetadata = cmeta(
     &["name", "position", "kind", "message"],
-    "compiler/fail (name position kind message) — 抛编译期错误：kind ∈ recur-not-tail/recur-without-loop/invalid-form/invalid-handle-clause/duplicate-effect-clause/invalid-handle-option/unsupported-handle-option/invalid-effect-parameters/invalid-declare-clause/declare-conflict/open-effect-call/undeclared-export；position [line col] 回查源码 span。",
+    "compiler/fail (name position kind message) — 抛编译期错误：kind ∈ recur-not-tail/recur-without-loop/invalid-form/invalid-handle-clause/duplicate-effect-clause/invalid-handle-option/unsupported-handle-option/invalid-effect-parameters/invalid-declare-clause/declare-conflict/open-effect-call/undeclared-export/type-mismatch；position [line col] 回查源码 span。",
 );
 const COMPILER_INSTALL_RULES_META: NativeMetadata = cmeta(
     &["name", "body"],

@@ -292,6 +292,61 @@ fn zio_check_emits_adr013_structured_json_diagnostics() {
         stderr_wt.contains("warning[ZIO-E108]"),
         "warnings must go to stderr: {stderr_wt}"
     );
+
+    // ADR-012 Stage 2: type-mismatch routes to ZIO-E110 in both :warn and :strict.
+    let tm_warn = suite.write(
+        "tm_warn.zio",
+        r#"(declare #'need-int (Fn [Int] Int))
+(defun need-int (x) x)
+(defun bad () (need-int "nope"))
+"#,
+    );
+    let out_tm_wj = Command::new(zio_bin())
+        .args(["check", "--json", tm_warn.to_str().unwrap()])
+        .output()
+        .expect("run zio check tm_warn json");
+    let stdout_tm_wj = String::from_utf8_lossy(&out_tm_wj.stdout);
+    assert!(out_tm_wj.status.success(), "{stdout_tm_wj}");
+    assert!(
+        stdout_tm_wj.contains("\"ok\":true")
+            && stdout_tm_wj.contains("\"severity\":\"warning\"")
+            && stdout_tm_wj.contains("\"code\":\"ZIO-E110\"")
+            && stdout_tm_wj.contains("\"category\":\"type-mismatch\""),
+        "expected ZIO-E110 warning JSON: {stdout_tm_wj}"
+    );
+
+    let out_tm_wt = Command::new(zio_bin())
+        .args(["check", tm_warn.to_str().unwrap()])
+        .output()
+        .expect("run zio check tm_warn text");
+    let stderr_tm_wt = String::from_utf8_lossy(&out_tm_wt.stderr);
+    assert!(out_tm_wt.status.success());
+    assert!(
+        stderr_tm_wt.contains("warning[ZIO-E110]"),
+        "expected ZIO-E110 warning on stderr: {stderr_tm_wt}"
+    );
+
+    let tm_strict = suite.write(
+        "tm_strict.zio",
+        r#"(module app/tmstrict (edition 1) (typecheck :strict))
+(declare #'need-int (Fn [Int] Int))
+(defun need-int (x) x)
+(defun bad () (need-int "nope"))
+"#,
+    );
+    let out_tm_strict = Command::new(zio_bin())
+        .args(["check", "--json", tm_strict.to_str().unwrap()])
+        .output()
+        .expect("run zio check tm_strict json");
+    let stdout_tm_strict = String::from_utf8_lossy(&out_tm_strict.stdout);
+    assert_eq!(out_tm_strict.status.code(), Some(1), "{stdout_tm_strict}");
+    assert!(
+        stdout_tm_strict.contains("\"ok\":false")
+            && stdout_tm_strict.contains("\"code\":\"ZIO-E110\"")
+            && stdout_tm_strict.contains("\"category\":\"type-mismatch\"")
+            && stdout_tm_strict.contains("\"hint\":"),
+        "expected ZIO-E110 strict error JSON: {stdout_tm_strict}"
+    );
 }
 
 #[test]

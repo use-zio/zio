@@ -2016,6 +2016,13 @@ impl EvalError {
                 "place (declare ...) at module top level or at the head of defun/fn/let/let*/loop/flet/labels"
                     .to_string(),
             ),
+            Self::CompilerDiagnostic {
+                category: CompilerDiagnosticKind::TypeMismatch,
+                ..
+            } => Some(
+                "align the argument/return value with the declared type, narrow with a type predicate guard, or update (declare ...)"
+                    .to_string(),
+            ),
             _ => None,
         }
     }

@@ -786,14 +786,32 @@ pub fn run_check(argv: &[String]) -> i32 {
         // Route any compiler `:warn` output away from stdout (ADR-012 D4):
         // stderr in text mode, structured warning entries in `--json` mode.
         for msg in warnings {
+            let (code, category, body, hint) = if let Some(stripped) =
+                msg.strip_prefix("type-mismatch: ")
+            {
+                (
+                    "ZIO-E110",
+                    "type-mismatch",
+                    stripped,
+                    Some(
+                        "align the argument/return value with the declared type, narrow with a type predicate guard, or update (declare ...)",
+                    ),
+                )
+            } else {
+                ("ZIO-E108", "open-effect-call", msg.as_str(), None)
+            };
             if json {
+                let hint_json = hint.map_or_else(|| "null".to_string(), json_string);
                 diagnostics_json.push(format!(
-                    "{{\"code\":\"ZIO-E108\",\"severity\":\"warning\",\"category\":\"open-effect-call\",\"message\":{},\"file\":{},\"line\":null,\"col\":null,\"hint\":null}}",
-                    json_string(&msg),
+                    "{{\"code\":\"{code}\",\"severity\":\"warning\",\"category\":\"{category}\",\"message\":{},\"file\":{},\"line\":null,\"col\":null,\"hint\":{hint_json}}}",
+                    json_string(body),
                     json_string(&label),
                 ));
             } else {
-                eprintln!("warning[ZIO-E108] ({label}): {msg}");
+                eprintln!("warning[{code}] ({label}): {body}");
+                if let Some(h) = hint {
+                    eprintln!("  hint: {h}");
+                }
             }
         }
         if let Some((diag_json, code, rendered, hint)) = err_info {
