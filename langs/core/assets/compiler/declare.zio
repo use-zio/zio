@@ -748,6 +748,41 @@
         nil))
     nil))
 
+(defun zd-subtract-type (current excluded)
+  (cond
+    ((nil? current) nil)
+    ;; (? T) minus Nil => T; (? T) minus T => Nil
+    ((and (list? current) (= (count current) 2) (= (get current 0) '?))
+      (let ((inner (get current 1)))
+        (cond
+          ((= excluded 'Nil) inner)
+          ((= excluded inner) 'Nil)
+          (else current))))
+    ;; (Or A B ...) minus excluded => remaining members
+    ((and (list? current) (> (count current) 1) (= (get current 0) 'Or))
+      (let ((rem (loop ((i 1) (out []))
+                   (if (>= i (count current)) out
+                     (let ((m (get current i)))
+                       (if (= m excluded)
+                         (recur (+ i 1) out)
+                         (recur (+ i 1) (vector-conj out m))))))))
+        (cond
+          ((= (count rem) 0) nil)
+          ((= (count rem) 1) (get rem 0))
+          (else (apply #'list (into ['Or] rem))))))
+    (else current)))
+
+(defun zd-apply-complement-narrowing (s narrowing)
+  (if (nil? narrowing) s
+    (let* ((var (get narrowing 0))
+           (excluded (get narrowing 1))
+           (cur (let ((n (get (get s :narrowed-types {}) var nil)))
+                  (if (not (nil? n)) n (get (get s :decl-types {}) var nil))))
+           (sub (zd-subtract-type cur excluded)))
+      (if (and (not (nil? sub)) (not (= sub cur)))
+        (put s :narrowed-types (put (get s :narrowed-types {}) var sub))
+        s))))
+
 (defun zd-expr-static-type (s arg-node)
   (let ((d (compiler/datum arg-node)))
     (cond
@@ -755,6 +790,14 @@
         (let ((narrowed (get (get s :narrowed-types {}) d nil)))
           (if (not (nil? narrowed)) narrowed
             (get (get s :decl-types {}) d nil))))
+      ((list? d)
+        (if (> (count d) 0)
+          (let ((head (get d 0)))
+            (if (symbol? head)
+              (let ((entry (get (get s :fn-signatures {}) head nil)))
+                (if entry (get entry :returns nil) nil))
+              nil))
+          nil))
       ((integer? d) 'Integer)
       ((float? d) 'Float)
       ((string? d) 'String)
@@ -762,6 +805,25 @@
       ((keyword? d) 'Keyword)
       ((nil? d) 'Nil)
       (else nil))))
+
+(defun zd-check-return-type (s name body-forms)
+  (let ((mode (zd-typecheck-mode s)))
+    (if (and (or (= mode :strict) (= mode :warn)) (> (count body-forms) 0))
+      (let* ((own-ret (get s :decl-returns nil))
+             (sig-ret (if name
+                        (let ((entry (get (get s :fn-signatures {}) (symbol name) nil)))
+                          (if entry (get entry :returns nil) nil))
+                        nil))
+             (expected (or own-ret sig-ret)))
+        (if (nil? expected) s
+          (let* ((tail-form (get body-forms (- (count body-forms) 1)))
+                 (actual (zd-expr-static-type s tail-form)))
+            (if (or (nil? actual) (zd-type-compatible? actual expected))
+              s
+              (zd-type-violation s
+                (str "return value" (if name (str " of " name) "")
+                     ": expected " (str expected) ", got " (str actual)))))))
+      s)))
 
 (defun zd-type-compatible? (actual expected)
   (cond

@@ -696,3 +696,107 @@ fn stage2_static_call_type_mismatch_strict_vs_warn_vs_off() {
     );
     assert!(host.text().is_empty(), "warnings must stay off stdout");
 }
+
+#[test]
+fn stage2_complement_narrowing_in_if_else_and_cond_clauses() {
+    // (Or Integer String) narrowed in both if-then and if-else.
+    let if_else_ok = "(module app/comp-if (edition 1) (typecheck :strict) (export [take-int take-str dispatch]))\n\
+                      (declare #'take-int (Fn (Integer) Integer))\n\
+                      (defun take-int (n) (+ n 1))\n\
+                      (declare #'take-str (Fn (String) Integer))\n\
+                      (defun take-str (s) (count s))\n\
+                      (declare #'dispatch (Fn ((Or Integer String)) Integer))\n\
+                      (defun dispatch (x)\n\
+                        (declare (type (Or Integer String) x))\n\
+                        (if (integer? x) (take-int x) (take-str x)))\n\
+                      (def main [(dispatch 10) (dispatch \"abcd\")])\n";
+    assert_eq!(
+        run(if_else_ok).expect("if-else complement narrowing"),
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(11),
+            Value::Integer(4)
+        ]))
+    );
+
+    // (? Integer) + (if (nil? x) 0 (take-int x)) narrows else-branch to Integer.
+    let opt_ok = "(module app/comp-opt (edition 1) (typecheck :strict) (export [take-int unwrap]))\n\
+                  (declare #'take-int (Fn (Integer) Integer))\n\
+                  (defun take-int (n) (+ n 5))\n\
+                  (declare #'unwrap (Fn ((? Integer)) Integer))\n\
+                  (defun unwrap (x)\n\
+                    (declare (type (? Integer) x))\n\
+                    (if (nil? x) 0 (take-int x)))\n\
+                  (def main [(unwrap nil) (unwrap 7)])\n";
+    assert_eq!(
+        run(opt_ok).expect("optional complement narrowing"),
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(0),
+            Value::Integer(12)
+        ]))
+    );
+
+    // cond sequentially narrows across 3-way union (Or Integer String Boolean).
+    let cond_ok = "(module app/comp-cond (edition 1) (typecheck :strict) (export [take-int take-str take-bool f]))\n\
+                   (declare #'take-int (Fn (Integer) Integer))\n\
+                   (defun take-int (n) n)\n\
+                   (declare #'take-str (Fn (String) Integer))\n\
+                   (defun take-str (s) (count s))\n\
+                   (declare #'take-bool (Fn (Boolean) Integer))\n\
+                   (defun take-bool (b) (if b 1 0))\n\
+                   (declare #'f (Fn ((Or Integer String Boolean)) Integer))\n\
+                   (defun f (x)\n\
+                     (declare (type (Or Integer String Boolean) x))\n\
+                     (cond\n\
+                       ((integer? x) (take-int x))\n\
+                       ((string? x) (take-str x))\n\
+                       (else (take-bool x))))\n\
+                   (def main [(f 9) (f \"hi\") (f true)])\n";
+    assert_eq!(
+        run(cond_ok).expect("cond 3-way complement narrowing"),
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(9),
+            Value::Integer(2),
+            Value::Integer(1),
+        ]))
+    );
+
+    // Negative: (Or Integer String Boolean) minus Integer is still (Or String Boolean),
+    // so passing x to take-str in else MUST still fail with type-mismatch.
+    let partial_fail = "(module app/comp-fail (edition 1) (typecheck :strict) (export [take-int take-str f]))\n\
+                        (declare #'take-int (Fn (Integer) Integer))\n\
+                        (defun take-int (n) n)\n\
+                        (declare #'take-str (Fn (String) Integer))\n\
+                        (defun take-str (s) (count s))\n\
+                        (declare #'f (Fn ((Or Integer String Boolean)) Integer))\n\
+                        (defun f (x)\n\
+                          (declare (type (Or Integer String Boolean) x))\n\
+                          (if (integer? x) (take-int x) (take-str x)))\n";
+    expect_category(partial_fail, "type-mismatch");
+}
+
+#[test]
+fn stage2_static_return_type_checking_catches_literal_var_and_callee_mismatches() {
+    // Literal return mismatch.
+    let lit_fail = "(module app/ret-lit (edition 1) (typecheck :strict) (export [f]))\n\
+                    (declare #'f (Fn () Integer))\n\
+                    (defun f () \"not-an-int\")\n";
+    expect_category(lit_fail, "type-mismatch");
+
+    // Callee return type mismatch propagated statically.
+    let callee_fail = "(module app/ret-callee (edition 1) (typecheck :strict) (export [mk-str f]))\n\
+                       (declare #'mk-str (Fn () String))\n\
+                       (defun mk-str () \"hi\")\n\
+                       (declare #'f (Fn () Integer))\n\
+                       (defun f () (mk-str))\n";
+    expect_category(callee_fail, "type-mismatch");
+
+    // Subtype widening (Integer -> Number) passes cleanly.
+    let widen_ok = "(module app/ret-ok (edition 1) (typecheck :strict) (export [f]))\n\
+                    (declare #'f (Fn () Number))\n\
+                    (defun f () 42)\n\
+                    (def main (f))\n";
+    assert_eq!(
+        run(widen_ok).expect("Integer compatible with Number return"),
+        Value::Integer(42)
+    );
+}
