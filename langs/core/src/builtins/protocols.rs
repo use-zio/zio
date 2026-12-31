@@ -440,6 +440,7 @@ pub fn protocol_extend_fn(
         .slots
         .borrow_mut()
         .insert("epoch".into(), Value::Integer(epoch + 1));
+    crate::builtins::types::bump_type_witness_epoch();
     Ok(args[0].clone())
 }
 

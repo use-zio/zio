@@ -21,7 +21,10 @@
 //! An unresolvable leaf name is a typed refusal, never a silent `false`
 //! (ADR-093 §2: 不默许错误).
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::collections::HashMap as StdHashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use crate::env::Env;
 use crate::error::EvalError;
@@ -33,6 +36,289 @@ use crate::zos::object::{ClassRef, ObjectFlags};
 /// Nesting ceiling for descriptor interpretation: deeper structures are a
 /// malformed descriptor, not a stack hazard.
 const MAX_DEPTH: u32 = 64;
+
+// ── R-ZOS-11: Epoch-bound O(1) persistent container type-witness cache ──
+
+/// Global monotonic invalidation epoch for persistent container type witnesses.
+/// Advanced whenever any class (`defclass` / `update-class`), instance class
+/// (`change-class`), protocol extension (`extend-protocol`), or named type
+/// (`deftype`) changes, immediately retiring all cached container witnesses.
+static TYPE_WITNESS_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Current global type-witness epoch.
+pub fn type_witness_epoch() -> u64 {
+    TYPE_WITNESS_EPOCH.load(Ordering::Acquire)
+}
+
+/// Advance the global type-witness epoch, invalidating cached container witnesses.
+pub fn bump_type_witness_epoch() {
+    TYPE_WITNESS_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+const WITNESS_CACHE_MAX: usize = 2048;
+
+enum ContainerWeak {
+    Vector(Weak<im::Vector<Value>>),
+    List(Weak<crate::ListPair>),
+    Set(Weak<crate::value::SetValue>),
+    Map(Weak<im::HashMap<Value, Value>>),
+}
+
+impl ContainerWeak {
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Vector(w) => w.strong_count() > 0,
+            Self::List(w) => w.strong_count() > 0,
+            Self::Set(w) => w.strong_count() > 0,
+            Self::Map(w) => w.strong_count() > 0,
+        }
+    }
+}
+
+struct WitnessEntry {
+    weak: ContainerWeak,
+    matched: bool,
+}
+
+#[derive(Default)]
+struct WitnessCache {
+    epoch: u64,
+    entries: StdHashMap<(usize, String), WitnessEntry>,
+    hits: u64,
+    misses: u64,
+}
+
+thread_local! {
+    static WITNESS_CACHE: RefCell<WitnessCache> = RefCell::new(WitnessCache::default());
+}
+
+/// Diagnostic counters `(hits, misses)` for the current thread's persistent
+/// container type-witness cache (used by R-ZOS-11 contract tests).
+pub fn type_witness_cache_stats() -> (u64, u64) {
+    WITNESS_CACHE.with(|c| {
+        let c = c.borrow();
+        (c.hits, c.misses)
+    })
+}
+
+/// Reset the current thread's type-witness cache counters and entries.
+pub fn reset_type_witness_cache_stats() {
+    WITNESS_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.entries.clear();
+        c.hits = 0;
+        c.misses = 0;
+    });
+}
+
+fn witness_cache_get(container_ptr: usize, type_key: &str, epoch: u64) -> Option<bool> {
+    WITNESS_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.epoch != epoch {
+            c.entries.clear();
+            c.epoch = epoch;
+            c.misses += 1;
+            return None;
+        }
+        // Lookup without allocating a new String when possible via linear key
+        // check? HashMap requires &(usize, String), so allocate key only on lookup.
+        let key = (container_ptr, type_key.to_string());
+        if let Some(entry) = c.entries.get(&key) {
+            if entry.weak.is_alive() {
+                let matched = entry.matched;
+                c.hits += 1;
+                return Some(matched);
+            }
+            c.entries.remove(&key);
+        }
+        c.misses += 1;
+        None
+    })
+}
+
+fn witness_cache_put(
+    container_ptr: usize,
+    type_key: String,
+    epoch: u64,
+    weak: ContainerWeak,
+    matched: bool,
+) {
+    if type_witness_epoch() != epoch {
+        return;
+    }
+    WITNESS_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.epoch != epoch {
+            c.entries.clear();
+            c.epoch = epoch;
+        } else if c.entries.len() >= WITNESS_CACHE_MAX {
+            c.entries.retain(|_, v| v.weak.is_alive());
+            if c.entries.len() >= WITNESS_CACHE_MAX {
+                c.entries.clear();
+            }
+        }
+        c.entries
+            .insert((container_ptr, type_key), WitnessEntry { weak, matched });
+    });
+}
+
+/// Build a canonical, environment-independent key for a pure structural type
+/// descriptor. Returns `None` if the descriptor contains a `Where` predicate
+/// (which may have side effects or inspect mutable state) or any uncacheable
+/// construct, guaranteeing impure predicates are never bypassed.
+fn canonical_descriptor_key(
+    desc: &Value,
+    engine: &dyn crate::context::EvalEngine,
+    depth: u32,
+) -> Option<String> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    match desc {
+        Value::Symbol(name) => {
+            if *name == "Any" || *name == "Never" || BUILTIN_LEAF_NAMES.contains(&name.as_str()) {
+                return Some(format!("B:{name}"));
+            }
+            let bound = engine.env().get(name)?;
+            canonical_descriptor_key(&bound, engine, depth + 1)
+        }
+        Value::List(lp) if lp.tail.is_none() => {
+            let Value::Symbol(head) = lp.items.front()? else {
+                return None;
+            };
+            let parts: im::Vector<Value> = lp.items.iter().skip(1).cloned().collect();
+            let kind = head_kind(head);
+            canonical_kind_key(&kind, &parts, engine, depth + 1)
+        }
+        Value::Object(cell) => {
+            if let Some(inst) = as_type_instance(desc) {
+                let kind = descriptor_kind_of(inst).ok()?;
+                let parts = descriptor_parts_of(inst).ok()?;
+                return canonical_kind_key(&kind, &parts, engine, depth + 1);
+            }
+            let flags = cell.inner().header().flags;
+            if flags.contains(ObjectFlags::CLASS_OBJECT) {
+                let addr = &**cell as *const crate::value::ObjectCell as usize;
+                return Some(format!("C:{}:{addr:x}", cell.inner().header().class.name));
+            }
+            if flags.contains(ObjectFlags::PROTOCOL_OBJECT) {
+                let addr = &**cell as *const crate::value::ObjectCell as usize;
+                return Some(format!("P:{addr:x}"));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn canonical_primitive_key(v: &Value) -> Option<String> {
+    match v {
+        Value::Nil => Some("nil".to_string()),
+        Value::Boolean(b) => Some(format!("b:{b}")),
+        Value::Integer(n) => Some(format!("i:{n}")),
+        Value::Float(f) => Some(format!("f:{:x}", f.to_bits())),
+        Value::String(s) => Some(format!("s:{}:{s}", s.len())),
+        Value::Symbol(s) => Some(format!("y:{s}")),
+        Value::Keyword(k) => Some(format!("k:{k}")),
+        Value::Char(c) => Some(format!("c:{}", *c as u32)),
+        _ => None,
+    }
+}
+
+fn canonical_kind_key(
+    kind: &str,
+    parts: &im::Vector<Value>,
+    engine: &dyn crate::context::EvalEngine,
+    depth: u32,
+) -> Option<String> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    match kind {
+        "where" => None, // Never cache user predicates
+        "named" => {
+            let Value::Symbol(name) = parts.front()? else {
+                return None;
+            };
+            let inner = canonical_descriptor_key(parts.get(1)?, engine, depth + 1)?;
+            Some(format!("N:{name}({inner})"))
+        }
+        "one-of" => {
+            let mut buf = String::from("one-of(");
+            for (i, p) in parts.iter().enumerate() {
+                if i > 0 {
+                    buf.push(',');
+                }
+                buf.push_str(&canonical_primitive_key(p)?);
+            }
+            buf.push(')');
+            Some(buf)
+        }
+        "map-shape" => {
+            let Value::Map(shape_entries) = parts.front()? else {
+                return None;
+            };
+            let mut pairs: Vec<(String, String)> = Vec::with_capacity(shape_entries.len());
+            for (k, v) in shape_entries.iter() {
+                let kk = canonical_primitive_key(k)?;
+                let vk = canonical_descriptor_key(v, engine, depth + 1)?;
+                pairs.push((kk, vk));
+            }
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut buf = String::from("map-shape(");
+            for (i, (kk, vk)) in pairs.into_iter().enumerate() {
+                if i > 0 {
+                    buf.push(',');
+                }
+                buf.push_str(&kk);
+                buf.push('=');
+                buf.push_str(&vk);
+            }
+            buf.push(')');
+            Some(buf)
+        }
+        "fn" => {
+            let sig = parse_fn_signature(parts).ok()?;
+            Some(format!("fn({})", sig.args.len()))
+        }
+        "or" | "and" | "not" | "optional" | "vector" | "list" | "set" | "map" | "tuple" => {
+            let mut buf = String::from(kind);
+            buf.push('(');
+            for (i, p) in parts.iter().enumerate() {
+                if i > 0 {
+                    buf.push(',');
+                }
+                buf.push_str(&canonical_descriptor_key(p, engine, depth + 1)?);
+            }
+            buf.push(')');
+            Some(buf)
+        }
+        _ => None,
+    }
+}
+
+fn check_container_witness<F>(
+    container_ptr: usize,
+    weak: impl FnOnce() -> ContainerWeak,
+    kind: &str,
+    parts: &im::Vector<Value>,
+    engine: &dyn crate::context::EvalEngine,
+    compute: F,
+) -> Result<bool, EvalError>
+where
+    F: FnOnce() -> Result<bool, EvalError>,
+{
+    let Some(type_key) = canonical_kind_key(kind, parts, engine, 0) else {
+        return compute();
+    };
+    let epoch = type_witness_epoch();
+    if let Some(hit) = witness_cache_get(container_ptr, &type_key, epoch) {
+        return Ok(hit);
+    }
+    let matched = compute()?;
+    witness_cache_put(container_ptr, type_key, epoch, weak(), matched);
+    Ok(matched)
+}
 
 /// The leaf class names a symbol may name (the ADR-089 nominal list plus
 /// the remaining runtime classes). A leaf outside this set resolves through
@@ -422,7 +708,14 @@ fn kind_matches(
         "vector" => {
             let inner = part(0)?;
             match value {
-                Value::Vector(items) => all_match(items.iter(), inner, engine, depth),
+                Value::Vector(items) => check_container_witness(
+                    Arc::as_ptr(items) as usize,
+                    || ContainerWeak::Vector(Arc::downgrade(items)),
+                    kind,
+                    parts,
+                    engine,
+                    || all_match(items.iter(), inner, engine, depth),
+                ),
                 _ => Ok(false),
             }
         }
@@ -430,16 +723,28 @@ fn kind_matches(
             let inner = part(0)?;
             match value {
                 Value::Nil => Ok(true),
-                Value::List(lp) if lp.tail.is_none() => {
-                    all_match(lp.items.iter(), inner, engine, depth)
-                }
+                Value::List(lp) if lp.tail.is_none() => check_container_witness(
+                    Arc::as_ptr(lp) as usize,
+                    || ContainerWeak::List(Arc::downgrade(lp)),
+                    kind,
+                    parts,
+                    engine,
+                    || all_match(lp.items.iter(), inner, engine, depth),
+                ),
                 _ => Ok(false),
             }
         }
         "set" => {
             let inner = part(0)?;
             match value {
-                Value::Set(set) => all_match(set.items().iter(), inner, engine, depth),
+                Value::Set(set) => check_container_witness(
+                    Arc::as_ptr(set) as usize,
+                    || ContainerWeak::Set(Arc::downgrade(set)),
+                    kind,
+                    parts,
+                    engine,
+                    || all_match(set.items().iter(), inner, engine, depth),
+                ),
                 _ => Ok(false),
             }
         }
@@ -447,33 +752,47 @@ fn kind_matches(
             let key_type = part(0)?;
             let value_type = part(1)?;
             match value {
-                Value::Map(entries) => {
-                    for (k, v) in entries.iter() {
-                        if !type_matches_at(key_type, k, engine, depth + 1)? {
-                            return Ok(false);
+                Value::Map(entries) => check_container_witness(
+                    Arc::as_ptr(entries) as usize,
+                    || ContainerWeak::Map(Arc::downgrade(entries)),
+                    kind,
+                    parts,
+                    engine,
+                    || {
+                        for (k, v) in entries.iter() {
+                            if !type_matches_at(key_type, k, engine, depth + 1)? {
+                                return Ok(false);
+                            }
+                            if !type_matches_at(value_type, v, engine, depth + 1)? {
+                                return Ok(false);
+                            }
                         }
-                        if !type_matches_at(value_type, v, engine, depth + 1)? {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
-                }
+                        Ok(true)
+                    },
+                ),
                 _ => Ok(false),
             }
         }
         "tuple" => match value {
-            Value::List(lp) if lp.tail.is_none() => {
-                let items = &lp.items;
-                if items.len() != parts.len() {
-                    return Ok(false);
-                }
-                for (item, expected) in items.iter().zip(parts.iter()) {
-                    if !type_matches_at(expected, item, engine, depth + 1)? {
+            Value::List(lp) if lp.tail.is_none() => check_container_witness(
+                Arc::as_ptr(lp) as usize,
+                || ContainerWeak::List(Arc::downgrade(lp)),
+                kind,
+                parts,
+                engine,
+                || {
+                    let items = &lp.items;
+                    if items.len() != parts.len() {
                         return Ok(false);
                     }
-                }
-                Ok(true)
-            }
+                    for (item, expected) in items.iter().zip(parts.iter()) {
+                        if !type_matches_at(expected, item, engine, depth + 1)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                },
+            ),
             _ => Ok(false),
         },
         "map-shape" => {
@@ -487,23 +806,32 @@ fn kind_matches(
             let Value::Map(entries) = value else {
                 return Ok(false);
             };
-            for (key, expected) in shape_entries.iter() {
-                match entries.get(key) {
-                    Some(actual) => {
-                        if !type_matches_at(expected, actual, engine, depth + 1)? {
-                            return Ok(false);
+            check_container_witness(
+                Arc::as_ptr(entries) as usize,
+                || ContainerWeak::Map(Arc::downgrade(entries)),
+                kind,
+                parts,
+                engine,
+                || {
+                    for (key, expected) in shape_entries.iter() {
+                        match entries.get(key) {
+                            Some(actual) => {
+                                if !type_matches_at(expected, actual, engine, depth + 1)? {
+                                    return Ok(false);
+                                }
+                            }
+                            None => {
+                                // A key may be absent only when its declared type
+                                // accepts nil (`(? T)`); anything else is required.
+                                if !is_optional_descriptor(expected) {
+                                    return Ok(false);
+                                }
+                            }
                         }
                     }
-                    None => {
-                        // A key may be absent only when its declared type
-                        // accepts nil (`(? T)`); anything else is required.
-                        if !is_optional_descriptor(expected) {
-                            return Ok(false);
-                        }
-                    }
-                }
-            }
-            Ok(true)
+                    Ok(true)
+                },
+            )
         }
         "fn" => {
             // Stage 1 evidence: callable-ness, plus the arity the callee's
@@ -934,6 +1262,7 @@ pub fn types_named_fn(
         }
     };
     let inner = capture_predicates(&args[1], engine, 0)?;
+    bump_type_witness_epoch();
     Ok(make_descriptor("named", vec![Value::Symbol(name), inner]))
 }
 /// `(fn-signature T)` → map — the canonical reflection of a `Fn`

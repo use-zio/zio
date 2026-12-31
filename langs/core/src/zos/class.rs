@@ -2916,6 +2916,7 @@ fn cascade_revisions(
 /// chain gapless and the old revision in effect (ADR-068 决定 1).
 fn commit(identity: &ClassIdentityRef, class: &ClassRef) {
     *identity.current.borrow_mut() = Some(class.clone());
+    crate::builtins::types::bump_type_witness_epoch();
     if let Some(number) = class.version.as_ref().map(|version| version.number) {
         identity.next_number.set(number + 1);
     }

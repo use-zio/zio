@@ -560,3 +560,167 @@ fn deftype_predicates_and_descriptors_survive_a_real_image_roundtrip() {
         .expect("mismatch after restore");
     assert!(err.to_string().contains("Port"), "message: {err}");
 }
+
+#[test]
+fn persistent_container_witness_cache_hits_o1_for_immutable_containers() {
+    use zio_core::builtins::types::{reset_type_witness_cache_stats, type_witness_cache_stats};
+
+    let ctx = context();
+    reset_type_witness_cache_stats();
+
+    let res = bootstrap::eval_source(
+        &ctx,
+        "witness_hit.zio",
+        r#"
+        (def big-vec [1 2 3 4 5 6 7 8 9 10])
+        (def big-map {:a "x" :b "y" :c "z"})
+        (def big-set (set 1 2 3 4 5))
+        (def big-list '(1 2 3 4))
+        (def bad-vec [1 "oops" 3])
+        (vector
+          (type? big-vec '(Vector Integer))
+          (type? big-vec '(Vector Integer))
+          (type? big-vec '(Vector Integer))
+          (type? big-map '(Map Keyword String))
+          (type? big-map '(Map Keyword String))
+          (type? big-set '(Set Integer))
+          (type? big-set '(Set Integer))
+          (type? big-list '(List Integer))
+          (type? big-list '(List Integer))
+          (type? bad-vec '(Vector Integer))
+          (type? bad-vec '(Vector Integer)))
+        "#,
+    )
+    .expect("witness cache checks");
+
+    assert_eq!(
+        res,
+        booleans(&[
+            true, true, true, true, true, true, true, true, true, false, false
+        ])
+    );
+    let (hits, misses) = type_witness_cache_stats();
+    assert!(
+        hits >= 6,
+        "expected >= 6 O(1) witness cache hits across repeated container checks, got hits={hits} misses={misses}"
+    );
+    assert!(
+        misses >= 5,
+        "expected >= 5 initial misses for distinct containers, got hits={hits} misses={misses}"
+    );
+}
+
+#[test]
+fn persistent_container_witness_cache_invalidates_on_class_protocol_and_deftype_epoch() {
+    use zio_core::builtins::types::{
+        reset_type_witness_cache_stats, type_witness_cache_stats, type_witness_epoch,
+    };
+
+    let ctx = context();
+    reset_type_witness_cache_stats();
+
+    // 1. change-class on an instance stored inside a Vector invalidates the Vector witness.
+    let e0 = type_witness_epoch();
+    let res = bootstrap::eval_source(
+        &ctx,
+        "witness_invalidation.zio",
+        r#"
+        (defclass Alpha () ((x :initform 1)))
+        (defclass Beta () ((x :initform 2)))
+        (def a (make-instance Alpha))
+        (def v [a])
+        (def before1 (type? v (Vector Alpha)))
+        (def before2 (type? v (Vector Alpha)))
+        (change-class a Beta)
+        (def after-alpha (type? v (Vector Alpha)))
+        (def after-beta (type? v (Vector Beta)))
+        (vector before1 before2 after-alpha after-beta)
+        "#,
+    )
+    .expect("change-class invalidation");
+    assert_eq!(res, booleans(&[true, true, false, true]));
+    let e1 = type_witness_epoch();
+    assert!(
+        e1 > e0,
+        "defclass + change-class must advance witness epoch"
+    );
+
+    // 2. deftype redefinition advances epoch and never serves stale cached witnesses.
+    let res2 = bootstrap::eval_source(
+        &ctx,
+        "witness_deftype.zio",
+        r#"
+        (deftype NumOrStr Integer)
+        (def xs [1 2 3])
+        (def first-check (type? xs '(Vector NumOrStr)))
+        (deftype NumOrStr String)
+        (def second-check (type? xs '(Vector NumOrStr)))
+        (vector first-check second-check)
+        "#,
+    )
+    .expect("deftype redefinition invalidation");
+    assert_eq!(res2, booleans(&[true, false]));
+    let e2 = type_witness_epoch();
+    assert!(e2 > e1, "deftype redefinition must advance witness epoch");
+
+    // 3. extend-protocol advances epoch.
+    let _ = bootstrap::eval_source(
+        &ctx,
+        "witness_proto.zio",
+        r#"
+        (defprotocol P (p-op (self)))
+        (extend-protocol P Beta (p-op (self) 1))
+        "#,
+    )
+    .expect("extend-protocol");
+    let e3 = type_witness_epoch();
+    assert!(e3 > e2, "extend-protocol must advance witness epoch");
+
+    let (hits, _misses) = type_witness_cache_stats();
+    assert!(
+        hits >= 1,
+        "before2 should have hit the cache before change-class"
+    );
+}
+
+#[test]
+fn persistent_container_witness_cache_never_bypasses_where_predicates_or_lexical_shadowing() {
+    let ctx = context();
+
+    // Negative 1: Where predicates with side effects MUST execute on every check.
+    let calls = bootstrap::eval_source(
+        &ctx,
+        "witness_where.zio",
+        r#"
+        (def calls 0)
+        (def PosInt (Where Integer (fn (x) (set! calls (+ calls 1)) (> x 0))))
+        (def xs [1 2 3])
+        (type? xs (Vector PosInt))
+        (type? xs (Vector PosInt))
+        calls
+        "#,
+    )
+    .expect("where predicate non-caching");
+    assert_eq!(
+        calls,
+        Value::Integer(6),
+        "Where predicate must run for all 3 items on both calls (never cached)"
+    );
+
+    // Negative 2: Rebinding a type alias via set! (without deftype epoch bump)
+    // still resolves to a distinct canonical descriptor key and never collides.
+    let shadow = bootstrap::eval_source(
+        &ctx,
+        "witness_shadow.zio",
+        r#"
+        (def xs [1 2 3])
+        (def Alias (Or Integer))
+        (def r1 (type? xs '(Vector Alias)))
+        (set! Alias (Or String))
+        (def r2 (type? xs '(Vector Alias)))
+        (vector r1 r2)
+        "#,
+    )
+    .expect("rebound type alias isolation");
+    assert_eq!(shadow, booleans(&[true, false]));
+}

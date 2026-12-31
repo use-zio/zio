@@ -2506,6 +2506,7 @@ pub fn change_class_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value,
         }
     }
 
+    crate::builtins::types::bump_type_witness_epoch();
     Ok(args[0].clone())
 }
 
