@@ -800,3 +800,63 @@ fn stage2_static_return_type_checking_catches_literal_var_and_callee_mismatches(
         Value::Integer(42)
     );
 }
+
+#[test]
+fn stage2_once_clause_static_linearity_check() {
+    // Positive: mutually exclusive branches may each call resume once.
+    let branch_ok = "(module app/once-ok (edition 1) (typecheck :strict) (export [f]))\n\
+                     (declare #'f (Fn (Integer) Integer :effects ()))\n\
+                     (defun f (x)\n\
+                       (declare (effects ()))\n\
+                       (handle (perform 'Ask x)\n\
+                         (&once 'Ask (v) (if (> v 0) (resume v) (resume 0)))))\n\
+                     (def main [(f 5) (f -2)])\n";
+    assert_eq!(
+        run(branch_ok).expect("&once with single resume per branch passes"),
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(5),
+            Value::Integer(0)
+        ]))
+    );
+
+    // Positive: aborting (0 calls to resume) is affine/one-shot valid.
+    let abort_ok = "(module app/once-abort (edition 1) (typecheck :strict) (export [f]))\n\
+                    (declare #'f (Fn () Integer :effects ()))\n\
+                    (defun f ()\n\
+                      (declare (effects ()))\n\
+                      (handle (perform 'Ask 1)\n\
+                        (&once 'Ask (v) 99)))\n\
+                    (def main (f))\n";
+    assert_eq!(
+        run(abort_ok).expect("&once abort passes"),
+        Value::Integer(99)
+    );
+
+    // Negative: two resume calls in the same expression fail statically with type-mismatch.
+    let double_resume = "(module app/once-double (edition 1) (typecheck :strict) (export [f]))\n\
+                         (declare #'f (Fn () Integer :effects ()))\n\
+                         (defun f ()\n\
+                           (declare (effects ()))\n\
+                           (handle (perform 'Ask 1)\n\
+                             (&once 'Ask (v) (+ (resume v) (resume v)))))\n";
+    expect_category(double_resume, "type-mismatch");
+
+    // Negative: resume inside a loop may fire >1 time and fails statically.
+    let loop_resume = "(module app/once-loop (edition 1) (typecheck :strict) (export [f]))\n\
+                       (declare #'f (Fn () Integer :effects ()))\n\
+                       (defun f ()\n\
+                         (declare (effects ()))\n\
+                         (handle (perform 'Ask 1)\n\
+                           (&once 'Ask (v)\n\
+                             (loop ((i 0)) (if (< i 2) (do (resume v) (recur (+ i 1))) 0)))))\n";
+    expect_category(loop_resume, "type-mismatch");
+
+    // Negative: two resume calls in one branch of if fail statically.
+    let branch_double = "(module app/once-br-double (edition 1) (typecheck :strict) (export [f]))\n\
+                         (declare #'f (Fn (Boolean) Integer :effects ()))\n\
+                         (defun f (b)\n\
+                           (declare (effects ()))\n\
+                           (handle (perform 'Ask 1)\n\
+                             (&once 'Ask (v) (if b (do (resume v) (resume v)) 0))))\n";
+    expect_category(branch_double, "type-mismatch");
+}

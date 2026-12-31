@@ -2960,8 +2960,10 @@
                                 (lits (if literal? (vector-conj lits [inner-op inner-op-node]) lits))
                                 (op-name (symbol (str "%effect-op" i)))
                                 (cl-name (symbol (str "%effect-clause" i)))
+                                (once-body (slice parts 3 (count parts)))
+                                (state (zd-check-once-linearity state once-body))
                                 (cl-parts (zc-resume-clause-parts state (get parts 2)
-                                           (map (fn (f) (compiler/form f)) (slice parts 3 (count parts)))))
+                                           (map (fn (f) (compiler/form f)) once-body)))
                                 (cl-datum (list 'fn (first cl-parts) (second cl-parts))))
                            (recur (+ i 1) state
                              (vector-conj (vector-conj (vector-conj (vector-conj bindings op-name)

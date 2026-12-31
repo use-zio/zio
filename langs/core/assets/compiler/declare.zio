@@ -868,3 +868,62 @@
                         (str "call to " (str callee) " arg " (str (+ i 1))
                              ": expected " (str expected) ", got " (str actual)))))))))))
       s)))
+
+;; ── 13. ADR-012 Stage 2: &once (one-shot) static linearity check ────
+
+(defun zd-max2 (a b) (if (> a b) a b))
+(defun zd-add-cap (a b) (let ((sum (+ a b))) (if (> sum 2) 2 sum)))
+
+(defun zd-count-resume-seq (forms)
+  (loop ((i 0) (acc 0))
+    (if (or (>= i (count forms)) (>= acc 2)) acc
+      (recur (+ i 1) (zd-add-cap acc (zd-count-resume-uses (get forms i)))))))
+
+(defun zd-count-resume-uses (node)
+  (let ((d (compiler/datum node)))
+    (if (list? d)
+      (if (= (count d) 0) 0
+        (let ((head (get d 0)))
+          (cond
+            ((= head 'quote) 0)
+            ((= head 'resume)
+              (zd-add-cap 1 (zd-count-resume-seq (slice d 1 (count d)))))
+            ((= head 'if)
+              (let* ((t-c (if (> (count d) 1) (zd-count-resume-uses (get d 1)) 0))
+                     (y-c (if (> (count d) 2) (zd-count-resume-uses (get d 2)) 0))
+                     (n-c (if (> (count d) 3) (zd-count-resume-uses (get d 3)) 0)))
+                (zd-add-cap t-c (zd-max2 y-c n-c))))
+            ((= head 'cond)
+              (loop ((i 1) (best 0) (test-acc 0))
+                (if (>= i (count d)) (zd-max2 best test-acc)
+                  (let ((cl (get d i)))
+                    (if (and (list? cl) (> (count cl) 0))
+                      (let* ((is-else (= (get cl 0) 'else))
+                             (tc (if is-else 0 (zd-count-resume-uses (get cl 0))))
+                             (new-test-acc (zd-add-cap test-acc tc))
+                             (bc (zd-count-resume-seq (slice cl 1 (count cl))))
+                             (branch-total (zd-add-cap new-test-acc bc)))
+                        (recur (+ i 1) (zd-max2 best branch-total) new-test-acc))
+                      (recur (+ i 1) best test-acc))))))
+            ((= head 'loop)
+              (let* ((bind-c (if (> (count d) 1) (zd-count-resume-uses (get d 1)) 0))
+                     (body-c (if (> (count d) 2) (zd-count-resume-seq (slice d 2 (count d))) 0)))
+                ;; Any resume inside a loop body may execute more than once.
+                (if (>= body-c 1) 2 bind-c)))
+            ((or (= head 'let) (= head 'let*))
+              (let* ((bind-c (if (> (count d) 1) (zd-count-resume-uses (get d 1)) 0))
+                     (body-c (if (> (count d) 2) (zd-count-resume-seq (slice d 2 (count d))) 0)))
+                (zd-add-cap bind-c body-c)))
+            (else (zd-count-resume-seq d)))))
+      (if (vector? d)
+        (zd-count-resume-seq d)
+        0))))
+
+(defun zd-check-once-linearity (s body-forms)
+  (let ((mode (zd-typecheck-mode s)))
+    (if (or (= mode :strict) (= mode :warn))
+      (if (>= (zd-count-resume-seq body-forms) 2)
+        (zd-type-violation s
+          "&once handler clause may invoke resume more than once (violates one-shot linearity)")
+        s)
+      s)))
