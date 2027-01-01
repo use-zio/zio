@@ -249,7 +249,7 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "env" => "bindings",
         "function" | "macro" => "params",
         "native" => "name",
-        "buffer" => "bytes",
+        "buffer" | "bytes" => "bytes",
         "instance" => "class",
         "class" => "name",
         "generic-function" => "name",
@@ -289,7 +289,7 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "string" | "symbol" | "keyword" => value.is_string(),
         "char" => value.is_string(),
         "native" | "class" | "generic-function" | "package" | "module" => value.is_string(),
-        "buffer" => value.is_array(),
+        "buffer" | "bytes" => value.is_array(),
         "list" | "vector" | "map" | "env" | "function" | "macro" | "cell" | "instance" => true,
         _ => false,
     };

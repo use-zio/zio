@@ -123,6 +123,7 @@ enum GraphKey {
     Function(usize),
     Macro(usize),
     Buffer(*const u8),
+    Bytes(*const u8),
     Cell(usize),
     Class(usize),
     Module(*const u8),
@@ -385,7 +386,7 @@ impl Encoder {
                 Ok(Encoded::Ref(id))
             }
             Value::Bytes(bytes) => {
-                let key = GraphKey::Buffer(Arc::as_ptr(bytes) as *const u8);
+                let key = GraphKey::Bytes(Arc::as_ptr(bytes) as *const u8);
                 if let Some(id) = self.interned.get(&key) {
                     return Ok(Encoded::Ref(*id));
                 }
@@ -393,7 +394,7 @@ impl Encoder {
                 let payload = serde_json::json!({
                     "bytes": bytes.as_slice(),
                 });
-                let id = self.push_node("buffer", payload);
+                let id = self.push_node("bytes", payload);
                 self.interned.insert(key, id);
                 Ok(Encoded::Ref(id))
             }

@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
-use zio_core::value::Value;
 use zio_zbw::DecodeLimits;
+use zio_zbw::container::{ContainerBuilder, PayloadKind, header_flags, section_id};
 use zio_zbw::frame::{FrameKind, decode_frame, encode_frame, frame_flags};
 use zio_zbw::value::{ForeignHandle, SeqPayload, ZbwValue};
 
@@ -445,7 +445,7 @@ fn ac6_foreign_manifest_revocation_and_memory_lease_contract() {
         "ac6-init.zio",
         "(require [std/foreign :as ffi])\n(require [std/io :refer [close]])",
     )
-    .expect("require std/foreign");
+    .expect("require std/foreign & std/zbw2");
 
     let eval = |src: &str| {
         bytecode::run_source(&ctx, "ac6-zio.zio", src)
@@ -456,7 +456,25 @@ fn ac6_foreign_manifest_revocation_and_memory_lease_contract() {
         Err(e) => format!("{e}"),
     };
 
-    // 1. Manifest pre-check & target profile pruning rejections
+    // ── TASK-31.6: Real Host Authority, Launcher Ceiling, SHA-256 & FFI_MANIFEST ──
+
+    // 1. Launcher capability ceiling blocks minting capabilities outside ceiling
+    let e_ceil = eval_err(
+        r#"
+        (do
+          (ffi/set-host-capability-ceiling! (set :host-only))
+          (let ((res (try (ffi/make-grant (set :unsafe-native))
+                       (catch any e
+                         (ffi/set-host-capability-ceiling! nil)
+                         (error 'TestCaught (str e))))))
+            (ffi/set-host-capability-ceiling! nil)
+            res))
+        "#,
+    );
+    assert!(e_ceil.contains("launcher ceiling"), "{e_ceil}");
+    eval("(ffi/set-host-capability-ceiling! nil)");
+
+    // 2. Manifest pre-check, target profile pruning, forged grant, bad digest, missing FFI_MANIFEST
     assert!(
         eval_err(r#"(ffi/validate-manifest "/usr/lib/libfoo.so" :desktop-native (ffi/make-grant (set :unsafe-native)))"#)
             .contains("validated descriptor map")
@@ -467,11 +485,18 @@ fn ac6_foreign_manifest_revocation_and_memory_lease_contract() {
         )
         .contains("locked :digest")
     );
+    // Forged plain map claiming :unsafe-native MUST be rejected by Rust host!
     assert!(
         eval_err(
-            r#"(ffi/validate-manifest {:module "arith" :backend :native :digest "sha256:abc" :exports {}} :desktop-native (ffi/make-grant (set)))"#
+            r#"(ffi/validate-manifest {:module "arith" :backend :native :digest "sha256:abc" :exports {}} :desktop-native {:zbw/host-grant true :id 9999 :secret 0 :capabilities (set :unsafe-native)})"#
         )
-        .contains(":unsafe-native")
+        .contains("CapabilityDenied")
+    );
+    assert!(
+        eval_err(
+            r#"(ffi/validate-manifest {:module "arith" :backend :native :digest "sha256:abc" :exports {}} :desktop-native {:capabilities (set :unsafe-native)})"#
+        )
+        .contains("forged")
     );
     assert!(
         eval_err(
@@ -486,72 +511,189 @@ fn ac6_foreign_manifest_revocation_and_memory_lease_contract() {
         .contains("rejects backend :native")
     );
 
-    // 2. with-foreign-session + ForeignOpen/ForeignCall + call-time revocation (even via captured fn!)
-    let session_res = eval(
+    // Real SHA-256 locked artifact verification & ZBW2 FFI_MANIFEST (0x0007) section check
+    let e_bad_digest = eval_err(
         r#"
-        (let* ((add-desc {:module "arith" :name "add" :arity 2})
-               (manifest {:module "arith"
-                          :backend :native
-                          :mode :static
-                          :digest "sha256:deadbeef"
-                          :exports {:add add-desc}})
-               (grant (ffi/make-grant (set :unsafe-native))))
-          (handle
-            (ffi/with-foreign-session (sess manifest :desktop-native grant)
-              (let* ((captured-add (fn (a b) (ffi/foreign-call sess add-desc [a b])))
-                     (r1 (call captured-add 20 22)))
-                (ffi/revoke-grant! grant)
-                (let ((r2 (try (call captured-add 1 2)
-                            (catch any _ :revoked))))
-                  [r1 r2])))
-            (ffi/ForeignOpen (req)
-              (let ((m (slot-value req :manifest))
-                    (t (slot-value req :target))
-                    (g (slot-value req :grant)))
-                (ffi/validate-manifest m t g)
-                (resume (make-instance ffi/ForeignSession
-                          :module-name (get m :module)
-                          :backend (get m :backend)
-                          :manifest m
-                          :grant g
-                          :grant-gen (slot-value g :generation)))))
-            (ffi/ForeignCall (req)
-              (let ((args (slot-value req :args)))
-                (resume (+ (nth args 0) (nth args 1)))))))
+        (let ((_ (ffi/register-locked-artifact! "locked-mod" (bytes "real-binary-v1")))
+              (g (ffi/make-grant (set :unsafe-native))))
+          (ffi/open-host-session
+            {:module "locked-mod"
+             :backend :native
+             :mode :static
+             :digest "sha256:0000000000000000"
+             :exports {:add {:module "locked-mod" :name "add" :arity 2 :abi :c :ownership :value}}}
+            :desktop-native
+            g))
         "#,
     );
-    assert_eq!(
-        session_res,
-        Value::Vector(std::sync::Arc::new(im::vector![
-            Value::Integer(42),
-            Value::Keyword("revoked".into()),
-        ]))
+    assert!(e_bad_digest.contains("digest mismatch"), "{e_bad_digest}");
+
+    let to_zio_bytes = |raw: &[u8]| -> String {
+        let items: Vec<String> = raw.iter().map(|b| b.to_string()).collect();
+        format!("(bytes [{}])", items.join(" "))
+    };
+    let bad_container_raw = ContainerBuilder::new(PayloadKind::Module, 1)
+        .with_flags(header_flags::HAS_CHECKSUM)
+        .add_section(section_id::STRING_POOL, 0, 3, b"\x00".to_vec())
+        .expect("add section")
+        .finish()
+        .expect("build bad container");
+    let ok_container_raw = ContainerBuilder::new(PayloadKind::Module, 1)
+        .with_flags(header_flags::HAS_CHECKSUM)
+        .add_section(section_id::FFI_MANIFEST, 0, 3, b"ffi-manifest-v1".to_vec())
+        .expect("add section")
+        .finish()
+        .expect("build ok container");
+
+    let e_missing_sec = eval_err(&format!(
+        r#"
+        (let* ((digest (ffi/register-locked-artifact! "sec-mod" (bytes "real-binary-v2")))
+               (bad-container {bad_container})
+               (g (ffi/make-grant (set :unsafe-native))))
+          (ffi/open-host-session
+            {{:module "sec-mod"
+              :backend :native
+              :mode :static
+              :digest digest
+              :container-bytes bad-container
+              :exports {{:add {{:module "sec-mod" :name "add" :arity 2 :abi :c :ownership :value}}}}}}
+            :desktop-native
+            g))
+        "#,
+        bad_container = to_zio_bytes(&bad_container_raw),
+    ));
+    assert!(e_missing_sec.contains("FFI_MANIFEST"), "{e_missing_sec}");
+
+    // 3. Real Host Provider: reject unregistered export, wrong generation, and pre-call revocation
+    //    with committed-calls == 0 on ALL failure paths; optional binding preserves fn name!
+    let host_provider_res = eval(&format!(
+        r#"
+        (let* ((digest (ffi/register-locked-artifact! "arith" (bytes "arith-native-v1")))
+               (ok-container {ok_container})
+               (add-desc {{:module "arith" :name "add" :arity 2 :abi :c :ownership :value}})
+               (unreg-desc {{:module "arith" :name "secret_unregistered" :arity 0}})
+               (manifest {{:module "arith"
+                           :backend :native
+                           :mode :static
+                           :digest digest
+                           :container-bytes ok-container
+                           :exports {{:add add-desc}}}})
+               (grant (ffi/make-grant (set :unsafe-native)))
+               (sess (ffi/open-host-session manifest :desktop-native grant))
+               ;; Failure 1: unregistered export -> committed-calls stays 0
+               (e-unreg (try (ffi/host-provider-call sess unreg-desc [] (fn () 999))
+                          (catch any _ :rejected-unreg)))
+               (c0 (get (ffi/session-stats sess) :committed-calls))
+               ;; Failure 2: wrong arity -> committed-calls stays 0
+               (e-arity (try (ffi/host-provider-call sess add-desc [1] (fn (a b) (+ a b)))
+                          (catch any _ :rejected-arity)))
+               (c1 (get (ffi/session-stats sess) :committed-calls))
+               ;; Valid call via ForeignEffect + host-provider-call -> committed-calls becomes 1
+               (r1 (handle
+                     (ffi/foreign-call sess add-desc [20 22])
+                     (ffi/ForeignCall (req)
+                       (resume (ffi/host-provider-call
+                                 (slot-value req :session)
+                                 (slot-value req :export-desc)
+                                 (slot-value req :args)
+                                 (fn (a b) (+ a b)))))))
+               (c2 (get (ffi/session-stats sess) :committed-calls))
+               ;; Optional binding preserves function name after revocation!
+               (opt-fn (ffi/make-optional-binding "arith/add" sess add-desc))
+               (_ (ffi/revoke-grant! grant))
+               (e-revoked (try (ffi/host-provider-call sess add-desc [1 2] (fn (a b) (+ a b)))
+                            (catch any _ :revoked)))
+               (c3 (get (ffi/session-stats sess) :committed-calls))
+               (e-opt-name (try (call opt-fn 1 2)
+                             (catch any e (str e)))))
+          (ffi/foreign--close-session! sess)
+          [[e-unreg c0 e-arity c1 r1 c2 e-revoked c3] e-opt-name])
+        "#,
+        ok_container = to_zio_bytes(&ok_container_raw),
+    ));
+    let rendered = format!("{host_provider_res}");
+    assert!(
+        rendered.starts_with("[[:rejected-unreg 0 :rejected-arity 0 42 1 :revoked 1] "),
+        "unexpected host_provider_res: {rendered}"
+    );
+    assert!(
+        rendered.contains("arith/add"),
+        "optional binding error must preserve function name: {rendered}"
     );
 
-    // 3. map-memory root lease, derived view revocation on close, and physical-borrow guard
+    // ── TASK-31.7: Zero-Copy Shared Mapping, Read-Only Enforcement & Physical Lease Pinning ──
+
     let mem_res = eval(
         r#"
-        (let* ((backing (bytes [0 0 1 2 3 4 5 6]))
-               (handle (ffi/make-memory-handle backing :read))
-               (region (ffi/map-memory handle :offset 2 :length 4 :access :read))
-               (part (view (ffi/region-bytes region) :start 0 :end 2 :as :u16 :endian :little))
-               (read-ok [(size part) (count part) (get part 0)])
-               (reclaim-blocked (try (ffi/reclaim-memory! handle) (catch any _ :blocked)))
+        (let* ((backing (let ((b (byte-builder--new 8))) (append! b (bytes [0 0 1 2 3 4 5 6])) b))
+               (handle (ffi/make-memory-handle backing :read :cpu))
+               (region (ffi/map-memory handle :offset 2 :length 4 :access :read :align 2))
+               (rbytes (ffi/region-bytes region))
+               (rbytes-type (type rbytes))
+               (part (view rbytes :start 0 :end 2 :as :u16 :endian :little))
+               (explicit-snap (copy rbytes))
+               ;; Provider legally mutates backing[2] from 1 -> 99:
+               ;; live shared mapping & derived view MUST see 99, while explicit copy still sees 1!
+               (_ (encode! backing :u8 99 :at 2))
+               (seen-live (decode rbytes :u8 0))
+               (seen-derived (get part 0)) ;; 99 + (2 << 8) = 611
+               (seen-copy (decode explicit-snap :u8 0))
+               ;; Read-only enforcement on region-bytes AND derived alias (no Builder to bypass!)
+               (ro-err-1 (try (encode! rbytes :u8 7 :at 0) (catch any _ :ro-blocked)))
+               (ro-err-2 (try (encode! part :u8 7 :at 0) (catch any _ :ro-blocked)))
+               ;; Cross-process reconstructible lease identity (no raw pointers)
+               (ident (ffi/region-lease-identity region))
+               ;; Pin an external device/process physical borrow
+               (_ (ffi/begin-physical-access! handle))
+               ;; Logical close immediately revokes region & derived view (double close is idempotent)
+               (_ (close region))
                (_ (close region))
                (after-close-err (try (size part) (catch any _ :revoked)))
+               ;; Even after logical close, active physical device borrow STILL blocks reclaim!
+               (reclaim-still-blocked (try (ffi/reclaim-memory! handle) (catch any _ :dma-blocked)))
+               ;; Late release for stale generation does NOT affect anything
+               (_ (ffi/release-lease! (get ident :lease-id) 9999))
+               ;; Device completes physical access -> reclaim now succeeds!
+               (_ (ffi/end-physical-access! handle))
                (reclaim-ok (ffi/reclaim-memory! handle)))
-          [read-ok reclaim-blocked after-close-err reclaim-ok])
+          [rbytes-type seen-live seen-derived seen-copy ro-err-1 ro-err-2
+           after-close-err reclaim-still-blocked reclaim-ok])
         "#,
     );
     assert_eq!(
         format!("{mem_res}"),
-        "[[2 1 513] :blocked :revoked :reclaimed]"
+        "[:byte-view 99 611 1 :ro-blocked :ro-blocked :revoked :dma-blocked :reclaimed]"
     );
 
-    // Out-of-bounds map-memory rejected
-    let e_map_oob = eval_err(
-        r#"(let ((h (ffi/make-memory-handle (bytes [0 1 2 3 4 5 6 7]) :read)))
-             (ffi/map-memory h :offset 5 :length 4 :access :read))"#,
+    // Out-of-bounds, unaligned, and incompatible GPU device memory rejections + explicit copy
+    assert!(
+        eval_err(
+            r#"(let ((h (ffi/make-memory-handle (bytes [0 1 2 3 4 5 6 7]) :read :cpu)))
+                 (ffi/map-memory h :offset 5 :length 4 :access :read))"#
+        )
+        .contains("out-of-bounds")
     );
-    assert!(e_map_oob.contains("out-of-bounds"), "{e_map_oob}");
+    assert!(
+        eval_err(
+            r#"(let ((h (ffi/make-memory-handle (bytes [0 1 2 3 4 5 6 7]) :read :cpu)))
+                 (ffi/map-memory h :offset 2 :length 4 :access :read :align 4))"#
+        )
+        .contains("unaligned-mapping")
+    );
+    assert!(
+        eval_err(
+            r#"(let ((h (ffi/make-memory-handle (bytes [0 1 2 3 4 5 6 7]) :read :gpu)))
+                 (ffi/map-memory h :offset 0 :length 4 :access :read :device :cpu))"#
+        )
+        .contains("IncompatibleDeviceMemory")
+    );
+    let gpu_copy_ok = eval(
+        r#"(let* ((h (ffi/make-memory-handle (bytes [10 20 30 40]) :read :gpu))
+                  (r (ffi/map-memory h :offset 0 :length 4 :access :read :device :cpu :copy-on-incompatible true))
+                  (v (decode (ffi/region-bytes r) :u8 1)))
+             (close r)
+             (ffi/reclaim-memory! h)
+             [v (slot-value r :copied)])"#,
+    );
+    assert_eq!(format!("{gpu_copy_ok}"), "[20 true]");
 }

@@ -484,6 +484,18 @@ impl Builder<'_> {
                     .unwrap_or_default();
                 Value::Buffer(Arc::new(parking_lot::Mutex::new(bytes)))
             }
+            "bytes" => {
+                let bytes = node.payload["bytes"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|b| b.as_u64().map(|b| b as u8))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                Value::Bytes(Arc::new(bytes))
+            }
             "instance" => self.instance(&node, &path)?,
             "generic-function" => self.generic_function(&node, &path)?,
             other => {

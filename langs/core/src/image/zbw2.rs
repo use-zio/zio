@@ -265,7 +265,7 @@ fn decode_zbw_as_json(
                 ));
             }
             let count = cur.read_usize().map_err(zbw_err)?;
-            cur.checked_count(count, limits.max_constants, 1, "vector")
+            cur.checked_count(count, limits.max_bytes, 1, "vector")
                 .map_err(zbw_err)?;
             let mut out = Vec::with_capacity(count);
             for _ in 0..count {
@@ -281,7 +281,7 @@ fn decode_zbw_as_json(
                 ));
             }
             let count = cur.read_usize().map_err(zbw_err)?;
-            cur.checked_count(count, limits.max_constants, 2, "map")
+            cur.checked_count(count, limits.max_bytes, 2, "map")
                 .map_err(zbw_err)?;
             let mut obj = JsonMap::with_capacity(count);
             for _ in 0..count {
@@ -410,16 +410,37 @@ pub fn decode_image_zbw2_with_limits(
     let zbw_limits = DecodeLimits {
         max_bytes: limits.max_bytes,
         max_depth: limits.max_depth,
-        max_constants: limits.max_nodes.max(1 << 16),
+        max_constants: limits.max_bytes,
         ..DecodeLimits::default()
     };
 
     let view = ContainerView::parse(bytes, &zbw_limits).map_err(zbw_err)?;
-    if view.header().payload_kind != PayloadKind::ImageSnapshot {
+    let hdr = view.header();
+    if hdr.payload_kind != PayloadKind::ImageSnapshot {
         return Err(EvalError::invalid_form(format!(
             "image zbw2: expected Image payload, got {:?}",
-            view.header().payload_kind
+            hdr.payload_kind
         )));
+    }
+    if hdr.abi_epoch != super::wire::FORMAT_VERSION {
+        return Err(EvalError::invalid_form(format!(
+            "image zbw2: unsupported image ABI epoch {} (expected {})",
+            hdr.abi_epoch,
+            super::wire::FORMAT_VERSION
+        )));
+    }
+    for entry in view.sections() {
+        if section_id::is_critical(entry.section_id)
+            && !matches!(
+                entry.section_id,
+                section_id::STRING_POOL | section_id::HEAP_GRAPH
+            )
+        {
+            return Err(EvalError::invalid_form(format!(
+                "image zbw2: unsupported critical section 0x{:04x} for Image payload",
+                entry.section_id
+            )));
+        }
     }
 
     let pool = view
@@ -663,6 +684,79 @@ mod tests {
         assert!(
             Image::from_zbw2(&old_bin).is_err(),
             "pre-switch format_version=1 must fail validation"
+        );
+    }
+
+    #[test]
+    fn zbw2_image_separates_node_limit_from_large_buffer_and_rejects_extra_critical() {
+        // Low max_nodes (4) with a single buffer node containing 70,000 bytes (> 65536).
+        let byte_count = 70_000usize;
+        let bytes_arr: Vec<serde_json::Value> = (0..byte_count)
+            .map(|i| serde_json::Value::Number(serde_json::Number::from((i & 0xFF) as u64)))
+            .collect();
+        let img = Image {
+            header: Header {
+                format: FORMAT.into(),
+                format_version: FORMAT_VERSION,
+                runtime: "0.0.1".into(),
+                profile: "desktop".into(),
+            },
+            roots: vec![0],
+            root_names: vec!["bigbuf".into()],
+            nodes: vec![Node {
+                id: 0,
+                kind: "buffer".into(),
+                payload: serde_json::json!({ "bytes": bytes_arr }),
+            }],
+            modules: vec![],
+            resources: vec![],
+        };
+        let bin = img.to_zbw2().expect("encode 70k buffer image");
+
+        // Must succeed with max_nodes = 4 and generous max_bytes
+        let low_nodes = ImageLimits {
+            max_nodes: 4,
+            max_bytes: 2 * 1024 * 1024,
+            ..ImageLimits::default()
+        };
+        let decoded = Image::from_zbw2_with_limits(&bin, &low_nodes)
+            .expect("70k-byte buffer must roundtrip under low max_nodes within byte budget");
+        assert_eq!(decoded, img);
+
+        // Must fail with diagnostic error when over max_bytes
+        let over_bytes = ImageLimits {
+            max_nodes: 4,
+            max_bytes: bin.len() - 1,
+            ..ImageLimits::default()
+        };
+        let err = Image::from_zbw2_with_limits(&bin, &over_bytes).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds limit"),
+            "over-budget must return diagnostic error, got: {err}"
+        );
+
+        // Inapplicable critical section in ImageSnapshot must fail closed
+        let view = ContainerView::parse(&bin, &DecodeLimits::default()).unwrap();
+        let mut b = ContainerBuilder::new(PayloadKind::ImageSnapshot, FORMAT_VERSION)
+            .with_flags(view.header().flags);
+        for s in view.sections() {
+            b = b
+                .add_section(
+                    s.section_id,
+                    s.section_flags,
+                    s.align_pow2,
+                    view.section_bytes(s.section_id).unwrap().to_vec(),
+                )
+                .unwrap();
+        }
+        let with_ffi = b
+            .add_section(section_id::FFI_MANIFEST, 0, 3, vec![1, 2, 3])
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(
+            Image::from_zbw2(&with_ffi).is_err(),
+            "inapplicable FFI_MANIFEST critical section in ImageSnapshot must fail closed"
         );
     }
 }

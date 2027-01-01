@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+pub use zio_zbw;
 pub mod bytecode;
 pub mod cffi;
 pub mod intern;

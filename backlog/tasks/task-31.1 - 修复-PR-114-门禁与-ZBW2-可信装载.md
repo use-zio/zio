@@ -1,7 +1,7 @@
 ---
 id: TASK-31.1
 title: 修复 PR 114 门禁与 ZBW2 可信装载
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T11:23:02Z'
 labels:
@@ -29,7 +29,7 @@ ordinal: 311
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 修复 Clippy 根因，不降低检查等级。重新执行 Fast gate 和曾跳过的 Rust、LSP 与扩展合同。独立排查 MR Preview 启动失败并记录结果。
-- [ ] #2 通过真实装载入口拒绝错误 ABI、错载荷、未知或未实现的关键节，包括不适用的 FFI_MANIFEST、EXEC_WORDS、INTERFACE_TABLE、HEAP_GRAPH、BUNDLE_INDEX。合法辅助节仍可跳过。
-- [ ] #3 在分配前校验函数数、单函数指令数及总预算，嵌套模块和共享池引用计入累计消耗。用边界值与超一项输入对照 ZBW1，放宽限制须给出依据。
-- [ ] #4 镜像节点数与单集合长度分开设限，低节点数下含超过 65536 个字节的合法 Buffer 可在字节预算内往返，超预算返回可诊断错误。
+- [x] #2 通过真实装载入口拒绝错误 ABI、错载荷、未知或未实现的关键节，包括不适用的 FFI_MANIFEST、EXEC_WORDS、INTERFACE_TABLE、HEAP_GRAPH、BUNDLE_INDEX。合法辅助节仍可跳过。
+- [x] #3 在分配前校验函数数、单函数指令数及总预算，嵌套模块和共享池引用计入累计消耗。用边界值与超一项输入对照 ZBW1，放宽限制须给出依据。
+- [x] #4 镜像节点数与单集合长度分开设限，低节点数下含超过 65536 个字节的合法 Buffer 可在字节预算内往返，超预算返回可诊断错误。
 <!-- AC:END -->

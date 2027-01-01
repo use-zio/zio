@@ -139,9 +139,12 @@ fn the_compiled_compiler_compiles_programs() {
         (
             "map",
             "{:a 1 :b 2}",
-            Value::Map(std::sync::Arc::new(
-                im::hashmap! {Value::Keyword("a".into()) => Value::Integer(1), Value::Keyword("b".into()) => Value::Integer(2)},
-            )),
+            Value::Map(Arc::new({
+                let mut m = im::HashMap::new();
+                m.insert(Value::Keyword("a".into()), Value::Integer(1));
+                m.insert(Value::Keyword("b".into()), Value::Integer(2));
+                m
+            })),
         ),
         (
             "quote",

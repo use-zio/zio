@@ -7,6 +7,7 @@
 pub mod buffer;
 pub mod collections;
 pub mod concurrency;
+pub mod foreign;
 pub mod io;
 #[cfg(feature = "json")]
 pub mod json;
@@ -102,6 +103,7 @@ pub fn setup_env(env: &Gc<Env>) {
     io::register(env);
     buffer::register(env);
     concurrency::register(env);
+    foreign::register(env);
     #[cfg(feature = "json")]
     json::register(env);
 

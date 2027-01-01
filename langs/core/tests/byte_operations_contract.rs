@@ -293,3 +293,183 @@ fn ac3_varint_index_of_and_crc32c_frame_roundtrip() {
         ]))
     );
 }
+
+#[test]
+fn task31_2_lazy_budget_allocation_and_controlled_oom_error() {
+    use zio_core::value::ByteBuilderCell;
+
+    // 1. Separating budget (:capacity = 16 MiB) from initial reservation (0):
+    let cell = ByteBuilderCell::try_new(Some(16 * 1024 * 1024), None).expect("lazy builder");
+    assert_eq!(
+        cell.inner.lock().data.capacity(),
+        0,
+        "16 MiB budget must NOT pre-allocate 16 MiB upfront"
+    );
+
+    // 2. Encoding -1 via ZigZag/SLEB128 in Zio with 16 MiB budget outputs [0x03, 0x01]
+    //    without reserving 16 MiB.
+    let v = run_vm(
+        r#"
+        (let ((b (with-buffer [out :capacity 16777216]
+                   (encode! out :u8 3)
+                   (encode! out :zigzag-leb128 -1))))
+          (let ((raw (view b)))
+            [(size b) (get raw 0) (get raw 1)]))
+        "#,
+    );
+    assert_eq!(
+        v,
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(2),
+            Value::Integer(3),
+            Value::Integer(1),
+        ]))
+    );
+
+    // 3. Explicit :initial > :capacity fails cleanly before allocation
+    let init_gt_cap = ByteBuilderCell::try_new(Some(16), Some(32));
+    assert!(init_gt_cap.is_err());
+
+    // 4. Huge :initial returns controlled allocation-failed error (no abort/panic)
+    let huge = ByteBuilderCell::try_new(None, Some(isize::MAX as usize));
+    let err = huge.unwrap_err();
+    assert!(
+        err.contains("allocation-failed"),
+        "expected allocation-failed, got: {err}"
+    );
+}
+
+#[test]
+fn task31_2_with_buffer_hygienic_owner_survives_set_nil_on_normal_and_abnormal_exit() {
+    // Normal exit: (set! out nil) must NOT bypass publish or revocation of leaked alias/view.
+    let v_normal = run_vm(
+        r#"
+        (let ((leaked nil)
+              (leaked-view nil))
+          (let ((published
+                  (with-buffer [out :capacity 16]
+                    (append! out (bytes [11 22 33]))
+                    (set! leaked out)
+                    (set! leaked-view (view out))
+                    (set! out nil))))
+            [(size published)
+             (get (view published) 1)
+             (try (append! leaked (bytes [44])) (catch any _ :leaked-revoked))
+             (try (size leaked-view) (catch any _ :view-revoked))]))
+        "#,
+    );
+    assert_eq!(
+        v_normal,
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Integer(3),
+            Value::Integer(22),
+            Value::Keyword("leaked-revoked".into()),
+            Value::Keyword("view-revoked".into()),
+        ]))
+    );
+
+    // Abnormal exit: (set! out nil) + error must STILL revoke leaked alias and view.
+    let v_err = run_vm(
+        r#"
+        (let ((leaked nil)
+              (leaked-view nil))
+          (let ((caught
+                  (try
+                    (with-buffer [out :capacity 16]
+                      (append! out (bytes [7 8]))
+                      (set! leaked out)
+                      (set! leaked-view (view out))
+                      (set! out nil)
+                      (error "boom"))
+                    (catch any _ :caught))))
+            [caught
+             (try (size leaked) (catch any _ :leaked-revoked))
+             (try (size leaked-view) (catch any _ :view-revoked))]))
+        "#,
+    );
+    assert_eq!(
+        v_err,
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Keyword("caught".into()),
+            Value::Keyword("leaked-revoked".into()),
+            Value::Keyword("view-revoked".into()),
+        ]))
+    );
+}
+
+#[test]
+fn task31_2_image_roundtrip_preserves_immutable_bytes_vs_mutable_buffer() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use zio_core::image::{Image, ImageLimits, encode_graph, restore};
+
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let imm = bytecode::run_source(
+        &ctx,
+        "imm.zio",
+        "(with-buffer [out :capacity 8] (append! out (bytes [10 20 30])))",
+    )
+    .expect("build immutable bytes");
+    let mut_buf =
+        bytecode::run_source(&ctx, "mut.zio", "(bytes [10 20 30])").expect("build mutable buffer");
+    assert!(matches!(imm, Value::Bytes(_)));
+    assert!(matches!(mut_buf, Value::Buffer(_)));
+
+    let img =
+        encode_graph(&[imm.clone(), mut_buf.clone()], &ImageLimits::default()).expect("save image");
+
+    // Roundtrip through ZBW2 binary image
+    let zbw2_bytes = img.to_zbw2().expect("encode zbw2 image");
+    let decoded_img = Image::from_zbw2(&zbw2_bytes).expect("decode zbw2 image");
+
+    let fresh = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap fresh");
+    let restored =
+        restore::restore_image(&fresh, &decoded_img, &ImageLimits::default()).expect("restore");
+
+    let r_imm = restored[0].clone();
+    let r_mut = restored[1].clone();
+
+    assert!(
+        matches!(r_imm, Value::Bytes(_)),
+        "restored Bytes must remain Value::Bytes, got {:?}",
+        r_imm.value_type()
+    );
+    assert!(
+        matches!(r_mut, Value::Buffer(_)),
+        "restored Buffer must remain Value::Buffer, got {:?}",
+        r_mut.value_type()
+    );
+    assert_eq!(r_imm, imm, "restored Bytes must equal original");
+
+    let mut h1 = DefaultHasher::new();
+    imm.hash(&mut h1);
+    let mut h2 = DefaultHasher::new();
+    r_imm.hash(&mut h2);
+    assert_eq!(
+        h1.finish(),
+        h2.finish(),
+        "restored Bytes hash must match original"
+    );
+
+    // Bind restored values in fresh context and verify mutation rejection on Bytes vs allowed on Buffer
+    fresh.env.set("r-imm".into(), r_imm);
+    fresh.env.set("r-mut".into(), r_mut);
+    let check = bytecode::run_source(
+        &fresh,
+        "check.zio",
+        r#"
+        (let ((imm-ro (try (buffer-set! r-imm 0 99) (catch any _ :read-only)))
+              (_ (buffer-set! r-mut 0 99)))
+          [imm-ro (buffer-get r-mut 0) (get (view r-imm) 0)])
+        "#,
+    )
+    .expect("eval check");
+    assert_eq!(
+        check,
+        Value::Vector(std::sync::Arc::new(im::vector![
+            Value::Keyword("read-only".into()),
+            Value::Integer(99),
+            Value::Integer(10),
+        ]))
+    );
+}

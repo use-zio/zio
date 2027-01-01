@@ -6,8 +6,8 @@
 
 | 轴 | 载体 | 当前值 | 首版动作 |
 | --- | --- | --- | --- |
-| 发布版本 | [工作区清单](../../Cargo.toml) `[workspace.package] version` | `0.1.0-rc.2`（本次检出） | `v0.1.0` 是里程碑决定，只在专门的 release MR 由 `tools/bump-version.sh` bump |
-| 包语义面 | 包声明 `(edition 1)`、`zio.lock` schema 2 的 `:edition` | `edition 1` | 首版保持 edition 1。语法与模块边界见 [ADR-002](../design/adrs.org#adr-002)、[ADR-013](../design/adrs.org#adr-013)，历史切换记录见 §1.1 |
+| 发布版本 | [工作区清单](../../Cargo.toml) `[workspace.package] version` | `0.1.0-rc.3`（本次检出） | `v0.1.0` 是里程碑决定，只在专门的 release MR 由 `tools/bump-version.sh` bump |
+| 包语义面 | 包声明 `(edition 1)`、`zio.lock` schema 3 的 `:edition` | `edition 1` | 首版保持 edition 1。语法与模块边界见 [ADR-002](../design/adrs.org#adr-002)、[ADR-013](../design/adrs.org#adr-013)，历史切换记录见 §1.1 |
 | 破坏性变更 | 新增显式 Edition | 未发布 | 按 [ADR-026](../design/adrs.org#adr-026) 通过新 Edition 引入，附规范差值、双侧一致性用例与迁移说明 |
 
 版本号不承担语义兼容承诺：升 minor 不等于语义破坏，语义破坏也不靠版本号表达。详见 [roadmap.md §1](roadmap.md#1-版本轴与-edition-轴)。

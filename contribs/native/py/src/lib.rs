@@ -49,6 +49,7 @@
 
 mod sidecar;
 mod wire;
+pub mod zbw2_session;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

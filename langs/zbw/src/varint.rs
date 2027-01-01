@@ -82,6 +82,11 @@ impl<'a> Cursor<'a> {
         &self.data[self.pos..]
     }
 
+    #[inline]
+    pub fn slice(&self, start: usize, end: usize) -> &'a [u8] {
+        &self.data[start..end]
+    }
+
     /// Verify that `count` fits within `limit` and that at least
     /// `count * min_bytes_per_item` bytes remain in the buffer before allocating.
     #[inline]

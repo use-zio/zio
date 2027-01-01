@@ -1,8 +1,12 @@
-//! ADR-027 / TASK-31 AC #5 contract tests:
-//! - Bounded `read-into!`, `write-chunk`, short-write-safe `write-all`, `finish` vs `close`
-//! - `now-ms` / `monotonic-ms` clocks
-//! - `std/tasks`: `Mailbox` (`nil` vs `:closed`), `with-tasks` (`:same-vm` vs `:vm` isolation),
-//!   cancellation race delivering at most once, isolated task rejecting parent closures & handles.
+//! ADR-027 / TASK-31 AC #5 + TASK-31.4 + TASK-31.5 contract tests:
+//! - TASK-31.4: No mutual recursion on read-only IOStream (`write-chunk`/`write-all`),
+//!   short-write non-resubmission, `finish` terminal state across `MemoryStream`,
+//!   `BufferedStream`, `UTF8Stream`, `TCPSocket`, `FileStream`, duplex read independence,
+//!   and `StreamFinish` handler observability.
+//! - TASK-31.5: Real scheduler (`future-call`) + real independent VM (`vm--run-isolated`)
+//!   with separate heap & zero parent globals, rejecting parent closures/sync `chan`/active handles,
+//!   capacity-1 `Mailbox` bounded reference compaction, timeout & `nil` vs `:closed`,
+//!   reentrant-safe single terminal cancellation ownership, and hygienic `with-tasks`.
 
 use std::path::PathBuf;
 use zio_core::bootstrap::{self, ModuleRoots};
@@ -21,7 +25,7 @@ impl Ac5Harness {
         bytecode::run_source(
             &ctx,
             "ac5-init.zio",
-            "(require [std/io :refer [IOStream MemoryStream with-open read-chunk read-into! write-chunk write-all finish close]])\n(require [std/tasks :as tasks])",
+            "(require [std/io :refer [IOStream MemoryStream BufferedStream UTF8Stream TCPSocket FileStream StreamFlush StreamFinish with-open read-chunk read-into! write-chunk write-all flush finish close]])\n(require [std/tasks :as tasks])",
         )
         .expect("require std/io and std/tasks");
         Self { ctx }
@@ -38,6 +42,106 @@ impl Ac5Harness {
             Err(e) => format!("{e}"),
         }
     }
+}
+
+#[test]
+fn task31_4_stream_no_mutual_recursion_and_write_terminal_state() {
+    let h = Ac5Harness::new();
+
+    // 1. Read-only IOStream subclass: write-chunk & write-all immediately report unsupported (no stack overflow!)
+    let e_ro_chunk = h.eval_err(
+        r#"
+        (defclass ReadOnlyTestStream IOStream ())
+        (let ((s (make-instance ReadOnlyTestStream)))
+          (write-chunk s (bytes [1 2]) 0 2))
+        "#,
+    );
+    assert!(
+        e_ro_chunk.contains("does not support writing"),
+        "{e_ro_chunk}"
+    );
+
+    let e_ro_all = h.eval_err(
+        r#"
+        (let ((s (make-instance ReadOnlyTestStream)))
+          (write-all s (bytes [1 2])))
+        "#,
+    );
+    assert!(e_ro_all.contains("does not support writing"), "{e_ro_all}");
+
+    // 2. Empty write on read-only stream returns 0 without error
+    let empty_w = h.eval(
+        r#"
+        (let ((s (make-instance ReadOnlyTestStream)))
+          [(write-chunk s (bytes [1 2]) 1 1)
+           (write-all s (bytes []))])
+        "#,
+    );
+    assert_eq!(format!("{empty_w}"), "[0 0]");
+
+    // 3. MemoryStream, BufferedStream, UTF8Stream: finish drains & locks all write entrypoints,
+    //    while duplex MemoryStream read-end stays independently readable!
+    let streams_res = h.eval(
+        r#"
+        (let* ((mem (make-instance MemoryStream))
+               (buf (make-instance BufferedStream :inner mem :size 16)))
+          (write-all buf (bytes "hello"))
+          (flush buf)
+          (write-chunk buf (bytes "!") 0 1)
+          (finish buf)
+          (let* ((w1 (try (write-all buf (bytes "x")) (catch any _ :buf-finished)))
+                 (w2 (try (write-chunk buf (bytes "x") 0 1) (catch any _ :buf-chunk-finished)))
+                 (w3 (try (write-all mem (bytes "x")) (catch any _ :mem-finished)))
+                 (read-back (buffer->string (read-chunk mem 16))))
+            [w1 w2 w3 read-back]))
+        "#,
+    );
+    assert_eq!(
+        format!("{streams_res}"),
+        "[:buf-finished :buf-chunk-finished :mem-finished \"hello!\"]"
+    );
+
+    // 4. UTF8Stream finish locks write-all and write-chunk
+    let utf8_res = h.eval(
+        r#"
+        (let* ((mem (make-instance MemoryStream))
+               (u (make-instance UTF8Stream :inner mem)))
+          (write-all u "ok")
+          (finish u)
+          [(try (write-all u "more") (catch any _ :utf8-finished))
+           (try (write-chunk u (bytes "x") 0 1) (catch any _ :utf8-chunk-finished))
+           (buffer->string (read-chunk mem 8))])
+        "#,
+    );
+    assert_eq!(
+        format!("{utf8_res}"),
+        "[:utf8-finished :utf8-chunk-finished \"ok\"]"
+    );
+
+    // 5. TCPSocket and FileStream finish perform observable StreamFinish effect and lock writes
+    let tcp_file_res = h.eval(
+        r#"
+        (let ((events []))
+          (handle
+            (let ((sock (make-instance TCPSocket :handle :fake-tcp-handle :peer "127.0.0.1:80"))
+                  (f (make-instance FileStream :handle :fake-file-handle :path "/tmp/demo")))
+              (finish sock)
+              (finish f)
+              (let ((tw (try (write-all sock (bytes [1])) (catch any _ :tcp-finished)))
+                    (fw (try (write-all f (bytes [1])) (catch any _ :file-finished))))
+                [events tw fw]))
+            (StreamFlush (op)
+              (set! events (conj events :flush))
+              (resume nil))
+            (StreamFinish (op)
+              (set! events (conj events :finish))
+              (resume nil))))
+        "#,
+    );
+    assert_eq!(
+        format!("{tcp_file_res}"),
+        "[[:finish :flush :finish] :tcp-finished :file-finished]"
+    );
 }
 
 #[test]
@@ -128,12 +232,6 @@ fn ac5_streams_tasks_isolation_and_mailbox_contract() {
     assert!(write_str.contains("[[0 2] [2 4] [4 5]]"), "{write_str}");
     assert!(write_str.contains("true true 1"), "{write_str}");
 
-    // Writing after finish must fail
-    let e_after_fin = h.eval_err(
-        r#"(let ((s (make-instance MemoryStream))) (finish s) (write-chunk s (bytes [1]) 0 1))"#,
-    );
-    assert!(e_after_fin.contains("finished"), "{e_after_fin}");
-
     // 3. Clocks: now-ms > 0 and monotonic-ms is non-decreasing
     let clk = h.eval(
         r#"
@@ -151,43 +249,57 @@ fn ac5_streams_tasks_isolation_and_mailbox_contract() {
         ]))
     );
 
-    // 4. Mailbox distinguishes nil message from closed
+    // 4. Mailbox: distinguishes nil vs closed, timeout on empty/full, AND capacity-1 compaction
+    //    (repeated send/receive keeps retained items vector bounded to 0/1).
     let mb_res = h.eval(
         r#"
-        (let ((mb (tasks/make-mailbox 4)))
-          (tasks/send mb nil)
-          (tasks/send mb 42)
-          (tasks/close-mailbox mb)
-          [(multiple-value-list (tasks/receive mb))
-           (multiple-value-list (tasks/receive mb))
-           (multiple-value-list (tasks/receive mb))])
+        (let ((mb1 (tasks/make-mailbox 1)))
+          (loop ((i 0))
+            (if (>= i 200)
+              nil
+              (do (tasks/send mb1 i)
+                  (tasks/receive mb1)
+                  (recur (+ i 1)))))
+          (let* ((retained (tasks/mailbox-len mb1))
+                 (empty-to (multiple-value-list (tasks/receive mb1 {:timeout-ms 1})))
+                 (_ (tasks/send mb1 nil))
+                 (full-to (tasks/send mb1 99 {:timeout-ms 1}))
+                 (_ (tasks/close-mailbox mb1))
+                 (r1 (multiple-value-list (tasks/receive mb1)))
+                 (r2 (multiple-value-list (tasks/receive mb1))))
+            [retained empty-to full-to r1 r2]))
         "#,
     );
-    assert_eq!(format!("{mb_res}"), "[(nil :ok) (42 :ok) (nil :closed)]");
-
-    let e_mb_closed = h.eval_err(
-        r#"(let ((mb (tasks/make-mailbox))) (tasks/close-mailbox mb) (tasks/send mb 1))"#,
+    assert_eq!(
+        format!("{mb_res}"),
+        "[0 (nil :timeout) :timeout (nil :ok) (nil :closed)]"
     );
-    assert!(e_mb_closed.contains("closed"), "{e_mb_closed}");
 
-    // 5. with-tasks: same-vm closure succeeds (42); isolated :vm rejects parent closure & active handles
-    let same_vm = h.eval(
+    // 5. Real scheduler (:same-vm) + real independent VM (:isolation :vm):
+    //    isolated VM executes arbitrary Zio code on a separate heap and cannot see parent globals!
+    let vm_res = h.eval(
         r#"
-        (let* ((x 40) (worker (fn () (+ x 2))))
-          (tasks/with-tasks [scope]
-            (tasks/await (tasks/spawn scope worker))))
+        (def *parent-secret* 999)
+        (let* ((x 40)
+               (same-val (tasks/with-tasks [scope]
+                           (tasks/await (tasks/spawn scope (fn () (+ x 2))))))
+               (iso-val (tasks/with-tasks [scope :isolation :vm]
+                          (tasks/await
+                            (tasks/spawn scope
+                              {:code "(+ (get *task-payload* :a) (* (get *task-payload* :b) 2))"
+                               :payload {:a 10 :b 16}}))))
+               (iso-no-parent
+                 (tasks/with-tasks [scope :isolation :vm]
+                   (tasks/await
+                     (tasks/spawn scope
+                       {:code "(try *parent-secret* (catch any _ :isolated-heap))"
+                        :payload nil})))))
+          [same-val iso-val iso-no-parent])
         "#,
     );
-    assert_eq!(same_vm, Value::Integer(42));
+    assert_eq!(format!("{vm_res}"), "[42 42 :isolated-heap]");
 
-    let iso_ok = h.eval(
-        r#"
-        (tasks/with-tasks [scope :isolation :vm]
-          (tasks/await (tasks/spawn scope {:op :add :args [20 22]})))
-        "#,
-    );
-    assert_eq!(iso_ok, Value::Integer(42));
-
+    // Isolated VM rejects parent closures, sync chan, active IOStream, and foreign handles
     let e_iso_closure = h.eval_err(
         r#"
         (let ((x 1))
@@ -200,11 +312,23 @@ fn ac5_streams_tasks_isolation_and_mailbox_contract() {
         "{e_iso_closure}"
     );
 
+    let e_iso_chan = h.eval_err(
+        r#"
+        (let ((ch (chan 1)))
+          (tasks/with-tasks [scope :isolation :vm]
+            (tasks/spawn scope {:code "1" :payload ch})))
+        "#,
+    );
+    assert!(
+        e_iso_chan.contains("rejects active concurrency/channel"),
+        "{e_iso_chan}"
+    );
+
     let e_iso_stream = h.eval_err(
         r#"
         (with-open [s (make-instance MemoryStream)]
           (tasks/with-tasks [scope :isolation :vm]
-            (tasks/spawn scope {:op :echo :value s})))
+            (tasks/spawn scope {:code "1" :payload s})))
         "#,
     );
     assert!(
@@ -215,7 +339,7 @@ fn ac5_streams_tasks_isolation_and_mailbox_contract() {
     let e_iso_fh = h.eval_err(
         r#"
         (tasks/with-tasks [scope :isolation :vm]
-          (tasks/spawn scope {:op :echo :value {:zbw/type :foreign-handle :session-id 1 :slot-id 0 :generation 1}}))
+          (tasks/spawn scope {:code "1" :payload {:zbw/type :foreign-handle :session-id 1 :slot-id 0 :generation 1}}))
         "#,
     );
     assert!(
@@ -223,32 +347,40 @@ fn ac5_streams_tasks_isolation_and_mailbox_contract() {
         "{e_iso_fh}"
     );
 
-    // 6. Cancellation race delivers AT MOST ONCE (both cancel-wins and complete-wins)
+    // 6. Reentrancy-safe single terminal ownership on cancel + hygienic with-tasks surviving (set! scope nil)
     let race_res = h.eval(
         r#"
-        (let ((cleanups 0))
-          (tasks/with-tasks [scope :isolation :vm]
-            (let* ((t1 (tasks/spawn scope {:op :wait} {:cleanup (fn () (set! cleanups (+ cleanups 1)))}))
-                   (c1 (tasks/cancel t1))
-                   (late-ok (tasks/complete-task! t1 999))
-                   (r1 (tasks/await t1))
-                   (t2 (tasks/spawn scope {:op :add :args [19 23]}))
-                   (c2 (tasks/cancel t2))
-                   (r2 (tasks/await t2)))
-              [c1 late-ok r1 cleanups (slot-value t1 :deliveries) c2 r2 (slot-value t2 :deliveries)])))
+        (let ((cleanups 0)
+              (reentrant-complete-res nil)
+              (leaked-scope nil))
+          (tasks/with-tasks [scope]
+            (set! leaked-scope scope)
+            (let* ((t1 (make-instance tasks/TaskHandle
+                         :scope scope
+                         :isolation :same-vm
+                         :cleanup nil)))
+              (set-slot! t1 :cleanup
+                (fn ()
+                  (set! cleanups (+ cleanups 1))
+                  (set! reentrant-complete-res (tasks/complete-task! t1 999))
+                  (tasks/cancel t1)))
+              (let ((c1 (tasks/cancel t1))
+                    (r1 (tasks/await t1)))
+                (set! scope nil)
+                [c1 reentrant-complete-res r1 cleanups (slot-value t1 :deliveries)]))))
         "#,
     );
-    assert_eq!(
-        race_res,
-        Value::Vector(std::sync::Arc::new(im::vector![
-            Value::Keyword("cancelled".into()),
-            Value::Boolean(false),
-            Value::Keyword("cancelled".into()),
-            Value::Integer(1),
-            Value::Integer(1),
-            Value::Keyword("completed".into()),
-            Value::Integer(42),
-            Value::Integer(1),
-        ]))
+    assert_eq!(format!("{race_res}"), "[:cancelled false :cancelled 1 1]");
+
+    // Verify hygienic with-tasks closed the scope even after (set! scope nil)
+    let scope_closed = h.eval(
+        r#"
+        (let ((leaked nil))
+          (tasks/with-tasks [scope]
+            (set! leaked scope)
+            (set! scope nil))
+          (tasks/scope-closed? leaked))
+        "#,
     );
+    assert_eq!(scope_closed, Value::Boolean(true));
 }

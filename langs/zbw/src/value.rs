@@ -285,13 +285,12 @@ fn decode_value_depth(
             depth + 1,
             "vector",
         )?)),
-        tag::SET => Ok(ZbwValue::Set(decode_seq(
+        tag::SET => Ok(ZbwValue::Set(decode_set_seq(
             cur,
             ctx,
             limits,
             dag_self_idx,
             depth + 1,
-            "set",
         )?)),
         tag::MAP => {
             let m = cur.read_u8()?;
@@ -300,18 +299,51 @@ fn decode_value_depth(
                 mode::INLINE => {
                     cur.checked_count(count, limits.max_constants, 2, "map")?;
                     let mut pairs = Vec::with_capacity(count);
+                    let mut prev_key_bytes: Option<&[u8]> = None;
                     for _ in 0..count {
+                        let k_start = cur.position();
                         let k = decode_value_depth(cur, ctx, limits, dag_self_idx, depth + 1)?;
+                        let k_bytes = cur.slice(k_start, cur.position());
+                        if let Some(prev) = prev_key_bytes {
+                            match k_bytes.cmp(prev) {
+                                core::cmp::Ordering::Equal => {
+                                    return Err(DecodeError::InvalidValue("duplicate map key"));
+                                }
+                                core::cmp::Ordering::Less => {
+                                    return Err(DecodeError::InvalidValue("unsorted map keys"));
+                                }
+                                core::cmp::Ordering::Greater => {}
+                            }
+                        }
+                        prev_key_bytes = Some(k_bytes);
                         let v = decode_value_depth(cur, ctx, limits, dag_self_idx, depth + 1)?;
                         pairs.push((k, v));
                     }
                     Ok(ZbwValue::Map(MapPayload::Inline(pairs)))
                 }
                 mode::DAG_CONST_REF => {
+                    if !ctx.is_container() {
+                        return Err(DecodeError::InvalidContextForTag { tag: t });
+                    }
                     cur.checked_count(count, limits.max_constants, 2, "map dag")?;
                     let mut pairs = Vec::with_capacity(count);
+                    let mut prev_key_bytes: Option<&[u8]> = None;
                     for _ in 0..count {
+                        let k_start = cur.position();
                         let k = read_dag_ref(cur, dag_self_idx)?;
+                        let k_bytes = cur.slice(k_start, cur.position());
+                        if let Some(prev) = prev_key_bytes {
+                            match k_bytes.cmp(prev) {
+                                core::cmp::Ordering::Equal => {
+                                    return Err(DecodeError::InvalidValue("duplicate map key"));
+                                }
+                                core::cmp::Ordering::Less => {
+                                    return Err(DecodeError::InvalidValue("unsorted map keys"));
+                                }
+                                core::cmp::Ordering::Greater => {}
+                            }
+                        }
+                        prev_key_bytes = Some(k_bytes);
                         let v = read_dag_ref(cur, dag_self_idx)?;
                         pairs.push((k, v));
                     }
@@ -323,6 +355,11 @@ fn decode_value_depth(
         tag::DOTTED_LIST => {
             let m = cur.read_u8()?;
             let head_count = cur.read_usize()?;
+            if head_count == 0 {
+                return Err(DecodeError::InvalidValue(
+                    "dotted list must have at least 1 head element",
+                ));
+            }
             match m {
                 mode::INLINE => {
                     cur.checked_count(head_count, limits.max_constants, 1, "dotted list")?;
@@ -343,6 +380,9 @@ fn decode_value_depth(
                     }))
                 }
                 mode::DAG_CONST_REF => {
+                    if !ctx.is_container() {
+                        return Err(DecodeError::InvalidContextForTag { tag: t });
+                    }
                     cur.checked_count(head_count, limits.max_constants, 1, "dotted list dag")?;
                     let mut head = Vec::with_capacity(head_count);
                     for _ in 0..head_count {
@@ -464,10 +504,78 @@ fn decode_seq(
             Ok(SeqPayload::Inline(items))
         }
         mode::DAG_CONST_REF => {
+            if !ctx.is_container() {
+                return Err(DecodeError::InvalidContextForTag { tag: tag::LIST });
+            }
             cur.checked_count(count, limits.max_constants, 1, what)?;
             let mut refs = Vec::with_capacity(count);
             for _ in 0..count {
                 refs.push(read_dag_ref(cur, dag_self_idx)?);
+            }
+            Ok(SeqPayload::DagRefs(refs))
+        }
+        _ => Err(DecodeError::InvalidValue("unknown sequence mode")),
+    }
+}
+
+fn decode_set_seq(
+    cur: &mut Cursor<'_>,
+    ctx: ValueContext,
+    limits: &DecodeLimits,
+    dag_self_idx: Option<u64>,
+    depth: usize,
+) -> Result<SeqPayload, DecodeError> {
+    let m = cur.read_u8()?;
+    let count = cur.read_usize()?;
+    match m {
+        mode::INLINE => {
+            cur.checked_count(count, limits.max_constants, 1, "set")?;
+            let mut items = Vec::with_capacity(count);
+            let mut prev_bytes: Option<&[u8]> = None;
+            for _ in 0..count {
+                let start = cur.position();
+                let item = decode_value_depth(cur, ctx, limits, dag_self_idx, depth)?;
+                let item_bytes = cur.slice(start, cur.position());
+                if let Some(prev) = prev_bytes {
+                    match item_bytes.cmp(prev) {
+                        core::cmp::Ordering::Equal => {
+                            return Err(DecodeError::InvalidValue("duplicate set member"));
+                        }
+                        core::cmp::Ordering::Less => {
+                            return Err(DecodeError::InvalidValue("unsorted set members"));
+                        }
+                        core::cmp::Ordering::Greater => {}
+                    }
+                }
+                prev_bytes = Some(item_bytes);
+                items.push(item);
+            }
+            Ok(SeqPayload::Inline(items))
+        }
+        mode::DAG_CONST_REF => {
+            if !ctx.is_container() {
+                return Err(DecodeError::InvalidContextForTag { tag: tag::SET });
+            }
+            cur.checked_count(count, limits.max_constants, 1, "set")?;
+            let mut refs = Vec::with_capacity(count);
+            let mut prev_bytes: Option<&[u8]> = None;
+            for _ in 0..count {
+                let start = cur.position();
+                let r = read_dag_ref(cur, dag_self_idx)?;
+                let r_bytes = cur.slice(start, cur.position());
+                if let Some(prev) = prev_bytes {
+                    match r_bytes.cmp(prev) {
+                        core::cmp::Ordering::Equal => {
+                            return Err(DecodeError::InvalidValue("duplicate set member"));
+                        }
+                        core::cmp::Ordering::Less => {
+                            return Err(DecodeError::InvalidValue("unsorted set members"));
+                        }
+                        core::cmp::Ordering::Greater => {}
+                    }
+                }
+                prev_bytes = Some(r_bytes);
+                refs.push(r);
             }
             Ok(SeqPayload::DagRefs(refs))
         }
@@ -617,24 +725,89 @@ pub fn encode_value(out: &mut Vec<u8>, value: &ZbwValue) -> Result<(), DecodeErr
         }
         ZbwValue::Set(seq) => {
             out.push(tag::SET);
-            encode_seq(out, seq)?;
+            match seq {
+                SeqPayload::Inline(items) => {
+                    let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+                    for item in items {
+                        let mut buf = Vec::new();
+                        encode_value(&mut buf, item)?;
+                        encoded.push(buf);
+                    }
+                    encoded.sort();
+                    for win in encoded.windows(2) {
+                        if win[0] == win[1] {
+                            return Err(DecodeError::InvalidValue("duplicate set member"));
+                        }
+                    }
+                    out.push(mode::INLINE);
+                    write_uleb128(out, encoded.len() as u64);
+                    for buf in encoded {
+                        out.extend_from_slice(&buf);
+                    }
+                }
+                SeqPayload::DagRefs(refs) => {
+                    let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(refs.len());
+                    for &r in refs {
+                        let mut buf = Vec::new();
+                        write_uleb128(&mut buf, r);
+                        encoded.push(buf);
+                    }
+                    encoded.sort();
+                    for win in encoded.windows(2) {
+                        if win[0] == win[1] {
+                            return Err(DecodeError::InvalidValue("duplicate set member"));
+                        }
+                    }
+                    out.push(mode::DAG_CONST_REF);
+                    write_uleb128(out, encoded.len() as u64);
+                    for buf in encoded {
+                        out.extend_from_slice(&buf);
+                    }
+                }
+            }
         }
         ZbwValue::Map(map) => {
             out.push(tag::MAP);
             match map {
                 MapPayload::Inline(pairs) => {
-                    out.push(mode::INLINE);
-                    write_uleb128(out, pairs.len() as u64);
+                    let mut encoded: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(pairs.len());
                     for (k, v) in pairs {
-                        encode_value(out, k)?;
-                        encode_value(out, v)?;
+                        let mut kb = Vec::new();
+                        encode_value(&mut kb, k)?;
+                        let mut vb = Vec::new();
+                        encode_value(&mut vb, v)?;
+                        encoded.push((kb, vb));
+                    }
+                    encoded.sort_by(|a, b| a.0.cmp(&b.0));
+                    for win in encoded.windows(2) {
+                        if win[0].0 == win[1].0 {
+                            return Err(DecodeError::InvalidValue("duplicate map key"));
+                        }
+                    }
+                    out.push(mode::INLINE);
+                    write_uleb128(out, encoded.len() as u64);
+                    for (kb, vb) in encoded {
+                        out.extend_from_slice(&kb);
+                        out.extend_from_slice(&vb);
                     }
                 }
                 MapPayload::DagRefs(pairs) => {
-                    out.push(mode::DAG_CONST_REF);
-                    write_uleb128(out, pairs.len() as u64);
+                    let mut encoded: Vec<(Vec<u8>, u64)> = Vec::with_capacity(pairs.len());
                     for &(k, v) in pairs {
-                        write_uleb128(out, k);
+                        let mut kb = Vec::new();
+                        write_uleb128(&mut kb, k);
+                        encoded.push((kb, v));
+                    }
+                    encoded.sort_by(|a, b| a.0.cmp(&b.0));
+                    for win in encoded.windows(2) {
+                        if win[0].0 == win[1].0 {
+                            return Err(DecodeError::InvalidValue("duplicate map key"));
+                        }
+                    }
+                    out.push(mode::DAG_CONST_REF);
+                    write_uleb128(out, encoded.len() as u64);
+                    for (kb, v) in encoded {
+                        out.extend_from_slice(&kb);
                         write_uleb128(out, v);
                     }
                 }

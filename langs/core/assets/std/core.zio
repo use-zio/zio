@@ -1893,24 +1893,35 @@
 ;; On abnormal exit, discards unwritten bytes and revokes all aliases.
 (defmacro with-buffer (spec &rest body)
   (if (not (or (vector? spec) (list? spec)))
-    (error "invalid-option: with-buffer requires [out] or [out :capacity n]")
+    (error "invalid-option: with-buffer requires [out], [out :capacity n], or [out :capacity n :initial m]")
     (let* ((items (if (list? spec) (into [] spec) spec))
            (n (count items)))
-      (if (not (or (= n 1) (= n 3)))
-        (error "invalid-option: with-buffer requires [out] or [out :capacity n]")
+      (if (or (< n 1) (= (mod (- n 1) 2) 1) (> n 5))
+        (error "invalid-option: with-buffer requires [out], [out :capacity n], or [out :capacity n :initial m]")
         (let ((name (get items 0)))
           (if (not (symbol? name))
             (error "invalid-option: with-buffer binding name must be a symbol")
-            (if (and (= n 3) (not (eq? (get items 1) :capacity)))
-              (error (str "invalid-option: unknown with-buffer option " (str (get items 1))))
-              (let ((cap (if (= n 3) (get items 2) nil)))
-                (list 'let (list (list name (list 'byte-builder--new cap)))
-                      (list '%with-extent
-                            {:cleanup :once :reentry :deny
-                             :after (list 'fn (list) (list 'byte-builder--revoke! name))}
-                            (list 'do
-                                  (cons 'do body)
-                                  (list 'byte-builder--finish! name))))))))))))
+            (let* ((parsed
+                    (loop ((i 1) (cap nil) (init nil))
+                      (if (>= i n)
+                        [cap init]
+                        (let ((k (get items i))
+                              (v (get items (+ i 1))))
+                          (cond
+                            ((eq? k :capacity) (recur (+ i 2) v init))
+                            ((eq? k :initial)  (recur (+ i 2) cap v))
+                            (else (error (str "invalid-option: unknown with-buffer option " (str k)))))))))
+                   (cap (get parsed 0))
+                   (init (get parsed 1))
+                   (owner (gensym "buf-owner-")))
+              (list 'let (list (list owner (list 'byte-builder--new cap init)))
+                    (list 'let (list (list name owner))
+                          (list '%with-extent
+                                {:cleanup :once :reentry :deny
+                                 :after (list 'fn (list) (list 'byte-builder--revoke! owner))}
+                                (list 'do
+                                      (cons 'do body)
+                                      (list 'byte-builder--finish! owner))))))))))))
 
 ;; ── Module export marker ─────────────────────────────────────
 

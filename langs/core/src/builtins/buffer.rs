@@ -579,6 +579,58 @@ fn with_view_bytes<R>(
             }
             f(&st.data[view.byte_start..view.byte_end])
         }
+        ByteSource::SharedLease(lease) => {
+            if lease.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(EvalError::custom(
+                    "revoked-resource: shared-memory lease has been revoked",
+                ));
+            }
+            match &lease.backing {
+                ByteSource::MutableBuffer(b) => {
+                    let lock = b.lock();
+                    if view.byte_end > lock.len() {
+                        return Err(EvalError::custom(format!(
+                            "revoked-resource: shared-lease view range [{}..{}) exceeds backing length {}",
+                            view.byte_start,
+                            view.byte_end,
+                            lock.len()
+                        )));
+                    }
+                    f(&lock[view.byte_start..view.byte_end])
+                }
+                ByteSource::ImmutableBytes(b) => {
+                    if view.byte_end > b.len() {
+                        return Err(EvalError::custom(format!(
+                            "revoked-resource: shared-lease view range [{}..{}) exceeds backing length {}",
+                            view.byte_start,
+                            view.byte_end,
+                            b.len()
+                        )));
+                    }
+                    f(&b[view.byte_start..view.byte_end])
+                }
+                ByteSource::Builder(cell) => {
+                    let st = cell.inner.lock();
+                    if st.revoked {
+                        return Err(EvalError::custom(
+                            "revoked-resource: shared-lease builder backing was revoked",
+                        ));
+                    }
+                    if view.byte_end > st.data.len() {
+                        return Err(EvalError::custom(format!(
+                            "revoked-resource: shared-lease view range [{}..{}) exceeds backing length {}",
+                            view.byte_start,
+                            view.byte_end,
+                            st.data.len()
+                        )));
+                    }
+                    f(&st.data[view.byte_start..view.byte_end])
+                }
+                _ => Err(EvalError::custom(
+                    "revoked-resource: invalid shared-lease backing",
+                )),
+            }
+        }
     }
 }
 
@@ -1199,6 +1251,11 @@ pub fn append_bang_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
                 st.data.len()
             )));
         }
+        st.data.try_reserve(add_len).map_err(|_| {
+            EvalError::custom(format!(
+                "allocation-failed: cannot reserve {add_len} bytes for append!"
+            ))
+        })?;
         st.data.extend_from_within(src_start..src_end);
         return Ok(Value::Integer(add_len as i64));
     }
@@ -1223,6 +1280,11 @@ pub fn append_bang_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
             st.data.len()
         )));
     }
+    st.data.try_reserve(add_len).map_err(|_| {
+        EvalError::custom(format!(
+            "allocation-failed: cannot reserve {add_len} bytes for append!"
+        ))
+    })?;
     st.data.extend_from_slice(&bytes);
     Ok(Value::Integer(add_len as i64))
 }
@@ -1426,6 +1488,12 @@ pub fn encode_bang_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
                         st.data.len()
                     )));
                 }
+                st.data.try_reserve(encoded.len()).map_err(|_| {
+                    EvalError::custom(format!(
+                        "allocation-failed: cannot reserve {} bytes for encode!",
+                        encoded.len()
+                    ))
+                })?;
                 st.data.extend_from_slice(&encoded);
                 Ok(Value::Integer(new_len as i64))
             }
@@ -1511,15 +1579,21 @@ pub fn checksum_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
 // ── Internal builder lifecycle helpers for `with-buffer` macro ───────
 
 pub fn byte_builder_new_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() > 1 {
-        return Err(EvalError::wrong_arg_count_range(0, 1, args.len()));
+    if args.len() > 2 {
+        return Err(EvalError::wrong_arg_count_range(0, 2, args.len()));
     }
     let cap = if args.is_empty() || matches!(args[0], Value::Nil) {
         None
     } else {
         Some(parse_nonneg_usize(&args[0], ":capacity")?)
     };
-    Ok(Value::ByteBuilder(Arc::new(ByteBuilderCell::new(cap))))
+    let init = if args.len() < 2 || matches!(args[1], Value::Nil) {
+        None
+    } else {
+        Some(parse_nonneg_usize(&args[1], ":initial")?)
+    };
+    let cell = ByteBuilderCell::try_new(cap, init).map_err(EvalError::custom)?;
+    Ok(Value::ByteBuilder(Arc::new(cell)))
 }
 
 pub fn byte_builder_finish_fn(

@@ -1,13 +1,17 @@
-;; ── std/foreign — ADR-020 / ADR-027 外语会话、清单预检、撤权与共享内存租约（TASK-31 AC #6）──
+;; ── std/foreign — ADR-020 / ADR-027 外语会话、宿主授权、清单预检与共享内存租约（TASK-31.6 / 31.7）──
 
 (module std/foreign
   (require [std/io :refer [IOStream close]])
   (export [ForeignEffect ForeignOpen ForeignCall
            ForeignSession MemoryHandle MemoryRegion
            validate-manifest check-target-backend
+           set-host-capability-ceiling! register-locked-artifact!
+           open-host-session host-provider-call session-stats
+           make-optional-binding
            with-foreign-session foreign-call
            make-grant grant-active? revoke-grant!
-           make-memory-handle map-memory region-bytes
+           make-memory-handle map-memory region-bytes region-lease-identity
+           release-lease!
            begin-physical-access! end-physical-access!
            can-reuse-memory? reclaim-memory! foreign--close-session!]))
 
@@ -25,26 +29,26 @@
    (export-desc :required true)
    (args :required true)))
 
-;; ── 宿主授权令牌（支持调用中动态撤权）────────────────────────────────
+;; ── 受信任宿主授权令牌（由 Rust 宿主表签发，不可被普通对象伪造）────────
 
-(defclass ForeignGrant nil
-  ((capabilities :init (set))
-   (active :arg nil :init true)
-   (generation :arg nil :init 1)))
+(defun set-host-capability-ceiling! (caps)
+  "设置启动器真实能力上限（`nil` 表示清除测试上限）。"
+  (foreign--host-set-ceiling! caps))
+
+(defun register-locked-artifact! (module-name artifact-bytes)
+  "向受信任宿主制品表登记锁定制品字节，返回真实 `sha256:<hex>` 摘要。"
+  (foreign--host-register-artifact! module-name artifact-bytes))
 
 (defun make-grant (caps)
-  (make-instance ForeignGrant :capabilities caps))
+  "向受信任宿主签发不可伪造授权令牌（受启动器能力上限约束）。"
+  (foreign--host-grant-mint caps))
 
 (defun grant-active? (grant)
-  (and (is-a grant ForeignGrant) (slot-value grant :active)))
+  (foreign--host-grant-active? grant))
 
 (defun revoke-grant! (grant)
-  "立即吊销授权令牌并递增代际；已捕获的函数值或会话后续调用必须拒绝。"
-  (if (not (is-a grant ForeignGrant))
-    (error 'ForeignArgument "revoke-grant! requires a ForeignGrant")
-    (do (set-slot! grant :active false)
-        (set-slot! grant :generation (+ (slot-value grant :generation) 1))
-        nil)))
+  "立即在 Rust 宿主表中吊销授权令牌并递增代际；后续调用必拒绝。"
+  (foreign--host-grant-revoke! grant))
 
 ;; ── 目标 Profile 与后端裁剪校验（docs/design/ffi.org）───────────────
 
@@ -71,35 +75,10 @@
      (error 'ForeignTargetRejected (str "unknown target profile: " target)))))
 
 (defun validate-manifest (manifest target grant)
-  "在激活外部后端前核验外语清单、锁定摘要、目标裁剪与宿主授权。"
-  (cond
-    ((not (map? manifest))
-     (error 'ForeignManifestError "manifest must be a validated descriptor map, not a raw path or string"))
-    ((not (string? (get manifest :module nil)))
-     (error 'ForeignManifestError "manifest missing :module string"))
-    ((or (not (string? (get manifest :digest nil))) (= (get manifest :digest "") ""))
-     (error 'ForeignManifestError "manifest missing non-empty locked :digest"))
-    ((not (map? (get manifest :exports nil)))
-     (error 'ForeignManifestError "manifest missing :exports descriptor map"))
-    ((not (grant-active? grant))
-     (error 'CapabilityDenied "foreign grant is revoked or invalid"))
-    (true
-     (let* ((backend (get manifest :backend nil))
-            (mode (get manifest :mode :static))
-            (caps (slot-value grant :capabilities))
-            (required-caps (get manifest :required-caps [])))
-       (check-target-backend target backend mode)
-       (if (and (= backend :native) (not (contains? caps :unsafe-native)))
-         (error 'CapabilityDenied "backend :native requires explicit :unsafe-native grant")
-         nil)
-       (let ((n (count required-caps)))
-         (loop ((i 0))
-           (if (>= i n)
-             true
-             (let ((rc (nth required-caps i)))
-               (if (not (contains? caps rc))
-                 (error 'CapabilityDenied (str "missing required capability: " rc))
-                 (recur (+ i 1)))))))))))
+  "经受信任宿主校验外语清单、锁定制品摘要、FFI_MANIFEST、目标裁剪与不可伪造授权。"
+  (let ((tok (foreign--host-open manifest target grant)))
+    (foreign--host-close! tok)
+    true))
 
 ;; ── 外语会话与调用时复核 ─────────────────────────────────────────────
 
@@ -109,10 +88,45 @@
    (manifest :required true)
    (grant :required true)
    (grant-gen :required true)
+   (host-token :init nil)
    (generation :arg nil :init 1)
    (closed :arg nil :init false)
    (close-count :arg nil :init 0)
    (on-close :init nil)))
+
+(defun open-host-session (manifest target grant &optional on-close)
+  "经受信任 Rust 宿主校验并激活外语会话；返回绑定真实宿主令牌的 `ForeignSession`。"
+  (let ((tok (foreign--host-open manifest target grant)))
+    (make-instance ForeignSession
+      :module-name (get tok :module)
+      :backend (get tok :backend)
+      :manifest manifest
+      :grant grant
+      :grant-gen (get tok :grant-gen)
+      :host-token tok
+      :on-close on-close)))
+
+(defun host-provider-call (session export-desc args provider-fn)
+  "经受信任 Rust 宿主注册表复核会话、代际、授权与导出清单后提交调用；任何失败路径提交数为 0。"
+  (cond
+    ((not (is-a session ForeignSession))
+     (error 'ForeignArgument "host-provider-call requires a ForeignSession"))
+    ((nil? (slot-value session :host-token))
+     (error 'CapabilityDenied "host-provider-call: session has no host-minted token"))
+    ((not (map? export-desc))
+     (error 'ForeignArgument "host-provider-call requires a validated export descriptor"))
+    (true
+     (let ((exp-name (get export-desc :name nil)))
+       (foreign--host-call (slot-value session :host-token) exp-name args)
+       (if (nil? provider-fn)
+         :authorized
+         (apply provider-fn args))))))
+
+(defun session-stats (session)
+  "查询受信任 Rust 宿主记录的会话状态与真实已提交调用次数。"
+  (if (or (not (is-a session ForeignSession)) (nil? (slot-value session :host-token)))
+    (error 'ForeignArgument "session-stats requires a host-backed ForeignSession")
+    (foreign--host-session-stats (slot-value session :host-token))))
 
 (defun foreign--close-session! (session)
   (if (or (not (is-a session ForeignSession)) (slot-value session :closed))
@@ -120,11 +134,15 @@
     (do (set-slot! session :closed true)
         (set-slot! session :generation (+ (slot-value session :generation) 1))
         (set-slot! session :close-count (+ (slot-value session :close-count) 1))
+        (let ((tok (slot-value session :host-token)))
+          (if (not (nil? tok))
+            (foreign--host-close! tok)
+            nil))
         (let ((cb (slot-value session :on-close)))
           (if (not (nil? cb)) (call cb session) nil)))))
 
 (defun foreign-call (session export-desc args)
-  "经 `ForeignCall` 效应发起外语调用；复核会话存活、授权代际、导出描述符归属与实参个数。"
+  "经 `ForeignCall` 效应发起外语调用；复核会话存活、宿主授权状态、导出归属与实参个数。"
   (cond
     ((not (is-a session ForeignSession))
      (error 'ForeignArgument "foreign-call requires a ForeignSession"))
@@ -132,9 +150,6 @@
      (error 'SessionClosed "foreign-call: foreign session is closed"))
     ((not (grant-active? (slot-value session :grant)))
      (error 'CapabilityDenied "foreign-call: host grant was revoked"))
-    ((not (= (slot-value (slot-value session :grant) :generation)
-             (slot-value session :grant-gen)))
-     (error 'CapabilityDenied "foreign-call: host grant generation changed"))
     ((not (map? export-desc))
      (error 'ForeignArgument "foreign-call requires a validated export descriptor, not a raw string"))
     ((not (= (get export-desc :module nil) (slot-value session :module-name)))
@@ -148,119 +163,127 @@
                 :export-desc export-desc
                 :args args)))))
 
+(defun make-optional-binding (fn-name session export-desc)
+  "构造可选外语绑定函数值：正常委托 `foreign-call`，缺权或撤权时保留函数名拒绝。"
+  (fn (&rest args)
+    (if (or (nil? session) (not (grant-active? (slot-value session :grant))))
+      (error 'CapabilityDenied (str "missing capability for optional foreign function: " fn-name))
+      (foreign-call session export-desc (into [] args)))))
+
 (defmacro with-foreign-session (binding &rest body)
   ;; (with-foreign-session (session manifest target grant) body...)
   (let* ((bvec (into [] binding))
          (sess-sym (nth bvec 0))
          (manifest-expr (nth bvec 1))
          (target-expr (if (>= (count bvec) 3) (nth bvec 2) :desktop-native))
-         (grant-expr (nth bvec 3)))
-    `(let ((,sess-sym (perform (make-instance std/foreign/ForeignOpen
-                                 :manifest ,manifest-expr
-                                 :target ,target-expr
-                                 :grant ,grant-expr))))
-       (%with-extent {:cleanup :once
-                      :reentry :deny
-                      :after (fn () (std/foreign/foreign--close-session! ,sess-sym))}
-         (do ,@body)))))
+         (grant-expr (nth bvec 3))
+         (owner (gensym "foreign-owner-")))
+    `(let ((,owner (perform (make-instance std/foreign/ForeignOpen
+                              :manifest ,manifest-expr
+                              :target ,target-expr
+                              :grant ,grant-expr))))
+       (let ((,sess-sym ,owner))
+         (%with-extent {:cleanup :once
+                        :reentry :deny
+                        :after (fn () (std/foreign/foreign--close-session! ,owner))}
+           (do ,@body))))))
 
-;; ── 共享内存租约与物理借用保护（map-memory / close / reclaim）────────
+;; ── 共享内存零拷贝映射、只读视图与物理借用保护（TASK-31.7）──────────────
 
 (defclass MemoryHandle nil
-  ((backing :required true)
+  ((shm-token :required true)
    (total-len :required true)
    (access :init :read)
-   (active-borrows :arg nil :init 0)
-   (reclaimed :arg nil :init false)))
+   (device :init :cpu)))
 
 (defclass MemoryRegion IOStream
   ((handle :required true)
-   (builder :required true)
+   (shm-id :required true)
+   (lease-id :required true)
+   (generation :required true)
+   (view :required true)
    (offset :required true)
    (length :required true)
-   (access :required true)))
+   (access :required true)
+   (copied :init false)))
 
-(defun make-memory-handle (buf &optional access)
-  (make-instance MemoryHandle
-    :backing buf
-    :total-len (size buf)
-    :access (if (nil? access) :read access)))
+(defun make-memory-handle (buf &optional access device)
+  "向受信任 Rust 宿主登记零拷贝底层共享内存句柄。"
+  (let* ((acc (if (nil? access) :read access))
+         (dev (if (nil? device) :cpu device))
+         (tok (foreign--shm-create-handle buf acc dev)))
+    (make-instance MemoryHandle
+      :shm-token tok
+      :total-len (get tok :total-len)
+      :access acc
+      :device dev)))
 
 (defun begin-physical-access! (handle)
-  (if (slot-value handle :reclaimed)
-    (error 'RevokedResource "begin-physical-access!: memory handle already reclaimed")
-    (do (set-slot! handle :active-borrows (+ (slot-value handle :active-borrows) 1))
-        (slot-value handle :active-borrows))))
+  (if (not (is-a handle MemoryHandle))
+    (error 'ForeignArgument "begin-physical-access! requires a MemoryHandle")
+    (foreign--shm-begin-physical! (slot-value handle :shm-token))))
 
 (defun end-physical-access! (handle)
-  (let ((n (slot-value handle :active-borrows)))
-    (if (<= n 0)
-      (error 'ForeignArgument "end-physical-access!: no active physical borrow")
-      (do (set-slot! handle :active-borrows (- n 1))
-          (- n 1)))))
+  (if (not (is-a handle MemoryHandle))
+    (error 'ForeignArgument "end-physical-access! requires a MemoryHandle")
+    (foreign--shm-end-physical! (slot-value handle :shm-token))))
 
 (defun can-reuse-memory? (handle)
-  (and (not (slot-value handle :reclaimed))
-       (= (slot-value handle :active-borrows) 0)))
+  (if (not (is-a handle MemoryHandle))
+    false
+    (foreign--shm-can-reuse? (slot-value handle :shm-token))))
 
 (defun reclaim-memory! (handle)
   "在所有物理访问与映射租约结束前，拒绝复用或回收底层内存。"
-  (cond
-    ((slot-value handle :reclaimed)
-     (error 'RevokedResource "reclaim-memory!: already reclaimed"))
-    ((> (slot-value handle :active-borrows) 0)
-     (error 'PhysicalBorrowActive
-            (str "physical-borrow-active: cannot reuse memory while "
-                 (slot-value handle :active-borrows)
-                 " active borrow(s) remain")))
-    (true
-     (set-slot! handle :reclaimed true)
-     :reclaimed)))
+  (if (not (is-a handle MemoryHandle))
+    (error 'ForeignArgument "reclaim-memory! requires a MemoryHandle")
+    (foreign--shm-reclaim! (slot-value handle :shm-token))))
 
 (defun map-memory (handle &rest opts)
-  "从已授权 `MemoryHandle` 映射有界根窗口；返回持有租约的 `MemoryRegion`，`close` 归还租约并吊销派生 `view`。"
+  "从已授权 `MemoryHandle` 映射零拷贝只读共享窗口（不复制 backing，不暴露可写 Builder）。"
   (if (not (is-a handle MemoryHandle))
     (error 'ForeignArgument "map-memory requires a MemoryHandle")
-    (if (slot-value handle :reclaimed)
-      (error 'RevokedResource "map-memory: memory handle has been reclaimed")
-      (let* ((opt-map (loop ((i 0) (m {}))
-                        (if (>= i (count opts))
-                          m
-                          (recur (+ i 2) (assoc m (nth opts i) (nth opts (+ i 1)))))))
-             (offset (get opt-map :offset 0))
-             (len (get opt-map :length 0))
-             (access (get opt-map :access :read))
-             (total (slot-value handle :total-len)))
-        (cond
-          ((or (< offset 0) (< len 0) (> (+ offset len) total))
-           (error 'OutOfBounds
-                  (str "out-of-bounds: map-memory [" offset ".." (+ offset len) ") exceeds " total)))
-          ((and (= access :write) (not (= (slot-value handle :access) :read-write)))
-           (error 'CapabilityDenied "map-memory: write access not granted on handle"))
-          (true
-           ;; 使用 ByteBuilder 作为可吊销根容器，保证 close 时所有派生 view 立即失效
-           (let ((b (byte-builder--new len)))
-             (append! b (view (slot-value handle :backing) :start offset :end (+ offset len)))
-             (begin-physical-access! handle)
-             (make-instance MemoryRegion
-               :handle handle
-               :builder b
-               :offset offset
-               :length len
-               :access access))))))))
+    (let* ((opt-map (loop ((i 0) (m {}))
+                      (if (>= i (count opts))
+                        m
+                        (recur (+ i 2) (assoc m (nth opts i) (nth opts (+ i 1)))))))
+           (res (foreign--shm-map (slot-value handle :shm-token) opt-map)))
+      (make-instance MemoryRegion
+        :handle handle
+        :shm-id (get res :shm-id)
+        :lease-id (get res :lease-id)
+        :generation (get res :generation)
+        :view (get res :view)
+        :offset (get res :offset)
+        :length (get res :length)
+        :access (get opt-map :access :read)
+        :copied (get res :copied false)))))
 
 (defmethod close ((r MemoryRegion))
   (if (slot-value r :closed)
     nil
     (do (set-slot! r :closed true)
-        (byte-builder--revoke! (slot-value r :builder))
-        (end-physical-access! (slot-value r :handle))
+        (foreign--shm-unmap! (slot-value r :lease-id) (slot-value r :generation))
         nil)))
 
+(defun release-lease! (lease-id generation)
+  "按 `(lease-id, generation)` 释放共享内存租约；迟到旧代际释放为幂等无副作用。"
+  (foreign--shm-unmap! lease-id generation))
+
 (defun region-bytes (r)
-  "返回 `MemoryRegion` 持有的可吊销底层字节视图源（关闭 `r` 后派生视图立即失效）。"
+  "返回 `MemoryRegion` 持有的只读共享 `ByteView`（无底层 Builder 可绕过；关闭 `r` 后立即失效）。"
   (if (not (is-a r MemoryRegion))
     (error 'ForeignArgument "region-bytes requires a MemoryRegion")
     (if (slot-value r :closed)
       (error 'RevokedResource "region-bytes: MemoryRegion is closed")
-      (slot-value r :builder))))
+      (slot-value r :view))))
+
+(defun region-lease-identity (r)
+  "返回跨进程可重建的区域与租约身份描述符（不含原始指针）。"
+  (if (not (is-a r MemoryRegion))
+    (error 'ForeignArgument "region-lease-identity requires a MemoryRegion")
+    {:shm-id (slot-value r :shm-id)
+     :lease-id (slot-value r :lease-id)
+     :generation (slot-value r :generation)
+     :offset (slot-value r :offset)
+     :length (slot-value r :length)}))

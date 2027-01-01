@@ -19,6 +19,7 @@
            *section-bundle-index* *section-span-table* *section-doc-table*
            *section-profile-hints* *section-lsp-index*
            *frame-flag-has-checksum* *frame-flag-end-of-stream* *frame-flag-urgent-cancel*
+           *mode-inline* *mode-dag-ref*
            default-limits
            encode-value decode-value
            encode-string-pool decode-string-pool
@@ -95,6 +96,7 @@
 (def *tag-shm-view* 22)
 
 (def *mode-inline* 0)
+(def *mode-dag-ref* 1)
 (def *max-type-hint-len* 256)
 
 (defun default-limits ()
@@ -225,6 +227,82 @@
         ((= (nth vec i) target) true)
         (true (recur (+ i 1)))))))
 
+(defun zbw2--bytes-cmp (a b)
+  (let* ((na (size a))
+         (nb (size b))
+         (n (if (< na nb) na nb)))
+    (loop ((i 0))
+      (if (>= i n)
+        (cond
+          ((< na nb) -1)
+          ((> na nb) 1)
+          (true 0))
+        (let ((ba (decode a :u8 i))
+              (bb (decode b :u8 i)))
+          (cond
+            ((< ba bb) -1)
+            ((> ba bb) 1)
+            (true (recur (+ i 1)))))))))
+
+(defun zbw2--insert-bytes-unique (acc item err-dup)
+  (let ((n (count acc)))
+    (loop ((i 0) (out []) (inserted false))
+      (if (>= i n)
+        (if inserted out (conj out item))
+        (let* ((cur (nth acc i))
+               (c (zbw2--bytes-cmp item cur)))
+          (cond
+            ((= c 0)
+             (error 'Zbw2EncodeError err-dup))
+            ((and (not inserted) (< c 0))
+             (recur (+ i 1) (conj (conj out item) cur) true))
+            (true
+             (recur (+ i 1) (conj out cur) inserted))))))))
+
+(defun zbw2--sort-bytes-unique (items err-dup)
+  (let ((n (count items)))
+    (loop ((i 0) (acc []))
+      (if (>= i n)
+        acc
+        (recur (+ i 1) (zbw2--insert-bytes-unique acc (nth items i) err-dup))))))
+
+(defun zbw2--insert-kv-unique (acc pair)
+  (let ((kb (nth pair 0))
+        (n (count acc)))
+    (loop ((i 0) (out []) (inserted false))
+      (if (>= i n)
+        (if inserted out (conj out pair))
+        (let* ((cur (nth acc i))
+               (c (zbw2--bytes-cmp kb (nth cur 0))))
+          (cond
+            ((= c 0)
+             (error 'Zbw2EncodeError "duplicate-map-key"))
+            ((and (not inserted) (< c 0))
+             (recur (+ i 1) (conj (conj out pair) cur) true))
+            (true
+             (recur (+ i 1) (conj out cur) inserted))))))))
+
+(defun zbw2--sort-kv-unique (pairs)
+  (let ((n (count pairs)))
+    (loop ((i 0) (acc []))
+      (if (>= i n)
+        acc
+        (recur (+ i 1) (zbw2--insert-kv-unique acc (nth pairs i)))))))
+
+(defun zbw2--encode-uleb-bytes (u)
+  (with-buffer (b :capacity 16)
+    (encode! b :leb128-unsigned u)))
+
+(defun zbw2--check-dag-ref-enc (idx self-idx)
+  (if (and (not (nil? self-idx)) (>= idx self-idx))
+    (error 'Zbw2EncodeError (str "invalid-dag-reference: ref " idx " >= self " self-idx))
+    idx))
+
+(defun zbw2--check-dag-ref-dec (idx self-idx)
+  (if (and (not (nil? self-idx)) (>= idx self-idx))
+    (error 'Zbw2DecodeError (str "invalid-dag-reference: ref " idx " >= self " self-idx))
+    idx))
+
 ;; ── ZBW-Value 编解码 ─────────────────────────────────────────────────
 
 (defun zbw2--encode-inline-utf8! (buf s)
@@ -301,6 +379,96 @@
               (encode! buf :u64 (get m :byte-len) :endian :little)
               (append! buf meta))))))
 
+      ((or (= zt :dag-list) (= zt :dag-vector))
+       (if (not (zbw2--container-context? ctx))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: DAG ref requires container context")
+         (let* ((refs (get m :refs []))
+                (self-idx (get m :dag-self-idx nil))
+                (n (count refs)))
+           (encode! buf :u8 (if (= zt :dag-list) *tag-list* *tag-vector*))
+           (encode! buf :u8 *mode-dag-ref*)
+           (encode! buf :leb128-unsigned n)
+           (loop ((i 0))
+             (if (>= i n)
+               nil
+               (let ((r (zbw2--check-dag-ref-enc (nth refs i) self-idx)))
+                 (encode! buf :leb128-unsigned r)
+                 (recur (+ i 1))))))))
+
+      ((= zt :dag-set)
+       (if (not (zbw2--container-context? ctx))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: DAG set requires container context")
+         (let* ((refs (get m :refs []))
+                (self-idx (get m :dag-self-idx nil))
+                (n (count refs))
+                (encoded
+                  (loop ((i 0) (acc []))
+                    (if (>= i n)
+                      acc
+                      (let ((r (zbw2--check-dag-ref-enc (nth refs i) self-idx)))
+                        (recur (+ i 1) (conj acc (zbw2--encode-uleb-bytes r)))))))
+                (sorted (zbw2--sort-bytes-unique encoded "duplicate-set-member"))
+                (sn (count sorted)))
+           (encode! buf :u8 *tag-set*)
+           (encode! buf :u8 *mode-dag-ref*)
+           (encode! buf :leb128-unsigned sn)
+           (loop ((j 0))
+             (if (>= j sn)
+               nil
+               (do
+                 (append! buf (nth sorted j))
+                 (recur (+ j 1))))))))
+
+      ((= zt :dag-map)
+       (if (not (zbw2--container-context? ctx))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: DAG map requires container context")
+         (let* ((entries (get m :entries []))
+                (self-idx (get m :dag-self-idx nil))
+                (n (count entries))
+                (encoded
+                  (loop ((i 0) (acc []))
+                    (if (>= i n)
+                      acc
+                      (let* ((e (nth entries i))
+                             (kr (zbw2--check-dag-ref-enc (nth e 0) self-idx))
+                             (vr (zbw2--check-dag-ref-enc (nth e 1) self-idx)))
+                        (recur (+ i 1)
+                               (conj acc [(zbw2--encode-uleb-bytes kr)
+                                          (zbw2--encode-uleb-bytes vr)]))))))
+                (sorted (zbw2--sort-kv-unique encoded))
+                (sn (count sorted)))
+           (encode! buf :u8 *tag-map*)
+           (encode! buf :u8 *mode-dag-ref*)
+           (encode! buf :leb128-unsigned sn)
+           (loop ((j 0))
+             (if (>= j sn)
+               nil
+               (let ((pair (nth sorted j)))
+                 (append! buf (nth pair 0))
+                 (append! buf (nth pair 1))
+                 (recur (+ j 1))))))))
+
+      ((= zt :dag-dotted-list)
+       (if (not (zbw2--container-context? ctx))
+         (error 'Zbw2EncodeError "invalid-context-for-tag: DAG dotted list requires container context")
+         (let* ((head (get m :head []))
+                (tail (get m :tail))
+                (self-idx (get m :dag-self-idx nil))
+                (n (count head)))
+           (if (= n 0)
+             (error 'Zbw2EncodeError "invalid-value: dotted list requires >= 1 head element")
+             (do
+               (encode! buf :u8 *tag-dotted-list*)
+               (encode! buf :u8 *mode-dag-ref*)
+               (encode! buf :leb128-unsigned n)
+               (loop ((i 0))
+                 (if (>= i n)
+                   nil
+                   (let ((r (zbw2--check-dag-ref-enc (nth head i) self-idx)))
+                     (encode! buf :leb128-unsigned r)
+                     (recur (+ i 1)))))
+               (encode! buf :leb128-unsigned (zbw2--check-dag-ref-enc tail self-idx)))))))
+
       (true
        (error 'Zbw2EncodeError (str "unknown-zbw-type: " zt))))))
 
@@ -353,26 +521,71 @@
          (encode! buf :leb128-unsigned (size v))
          (append! buf v))
         ((= t :list)
-         (zbw2--encode-seq! buf *tag-list* v ctx depth max-depth))
+         (let* ((parts (list-parts v))
+                (spine (nth parts 0))
+                (tail (nth parts 1)))
+           (if (nil? tail)
+             (zbw2--encode-seq! buf *tag-list* spine ctx depth max-depth)
+             (let ((n (count spine)))
+               (encode! buf :u8 *tag-dotted-list*)
+               (encode! buf :u8 *mode-inline*)
+               (encode! buf :leb128-unsigned n)
+               (loop ((i 0))
+                 (if (>= i n)
+                   nil
+                   (let ((_ (zbw2--encode-val-into! buf (nth spine i) ctx (+ depth 1) max-depth)))
+                     (recur (+ i 1)))))
+               (zbw2--encode-val-into! buf tail ctx (+ depth 1) max-depth)))))
         ((= t :vector)
          (zbw2--encode-seq! buf *tag-vector* v ctx depth max-depth))
         ((= t :set)
-         (zbw2--encode-seq! buf *tag-set* (into [] v) ctx depth max-depth))
+         (let* ((items (into [] v))
+                (n (count items))
+                (encoded
+                  (loop ((i 0) (acc []))
+                    (if (>= i n)
+                      acc
+                      (let ((eb (with-buffer (tb :capacity 1048576)
+                                  (zbw2--encode-val-into! tb (nth items i) ctx (+ depth 1) max-depth))))
+                        (recur (+ i 1) (conj acc eb))))))
+                (sorted (zbw2--sort-bytes-unique encoded "duplicate-set-member"))
+                (sn (count sorted)))
+           (encode! buf :u8 *tag-set*)
+           (encode! buf :u8 *mode-inline*)
+           (encode! buf :leb128-unsigned sn)
+           (loop ((j 0))
+             (if (>= j sn)
+               nil
+               (do
+                 (append! buf (nth sorted j))
+                 (recur (+ j 1)))))))
         ((= t :map)
          (if (not (nil? (get v :zbw/type nil)))
            (zbw2--encode-special-map! buf v ctx)
            (let* ((ks (keys v))
-                  (n (count ks)))
+                  (n (count ks))
+                  (encoded
+                    (loop ((i 0) (acc []))
+                      (if (>= i n)
+                        acc
+                        (let* ((k (nth ks i))
+                               (kb (with-buffer (tb :capacity 1048576)
+                                     (zbw2--encode-val-into! tb k ctx (+ depth 1) max-depth)))
+                               (vb (with-buffer (tb :capacity 1048576)
+                                     (zbw2--encode-val-into! tb (get v k) ctx (+ depth 1) max-depth))))
+                          (recur (+ i 1) (conj acc [kb vb]))))))
+                  (sorted (zbw2--sort-kv-unique encoded))
+                  (sn (count sorted)))
              (encode! buf :u8 *tag-map*)
              (encode! buf :u8 *mode-inline*)
-             (encode! buf :leb128-unsigned n)
-             (loop ((i 0))
-               (if (>= i n)
+             (encode! buf :leb128-unsigned sn)
+             (loop ((j 0))
+               (if (>= j sn)
                  nil
-                 (let ((k (nth ks i)))
-                   (zbw2--encode-val-into! buf k ctx (+ depth 1) max-depth)
-                   (zbw2--encode-val-into! buf (get v k) ctx (+ depth 1) max-depth)
-                   (recur (+ i 1))))))))
+                 (let ((pair (nth sorted j)))
+                   (append! buf (nth pair 0))
+                   (append! buf (nth pair 1))
+                   (recur (+ j 1))))))))
         (true
          (error 'Zbw2EncodeError (str "unsupported-value-type: " t)))))))
 
@@ -432,7 +645,7 @@
                   :name-index (nth r1 0)}
                  (nth r1 1)]))))))))
 
-(defun zbw2--decode-val-at (raw pos total ctx limits depth)
+(defun zbw2--decode-val-at (raw pos total ctx limits depth dag-self-idx)
   (if (> depth (get limits :max-depth))
     (error 'Zbw2DecodeError (str "depth-exceeded: limit " (get limits :max-depth)))
     (let ((tag (decode raw :u8 pos))
@@ -484,38 +697,152 @@
                  [(copy (view raw :start p2 :end end)) end])))))
 
         ((or (= tag *tag-list*) (= tag *tag-vector*) (= tag *tag-set*))
-         (let ((m (decode raw :u8 p1)))
-           (if (not (= m *mode-inline*))
-             (error 'Zbw2DecodeError (str "unsupported-collection-mode: " m))
-             (let* ((r (zbw2--decode-uleb raw (+ p1 1)))
-                    (cnt (nth r 0))
-                    (p3 (nth r 1)))
-               (if (> cnt (get limits :max-constants))
-                 (error 'Zbw2DecodeError (str "limit-exceeded: collection count " cnt))
-                 (loop ((i 0) (cur p3) (acc []))
-                   (if (>= i cnt)
-                     (cond
-                       ((= tag *tag-vector*) [acc cur])
-                       ((= tag *tag-list*) [(into '() acc) cur])
-                       (true [(apply #'set acc) cur]))
-                     (let ((item-r (zbw2--decode-val-at raw cur total ctx limits (+ depth 1))))
-                       (recur (+ i 1) (nth item-r 1) (conj acc (nth item-r 0)))))))))))
+         (let* ((m (decode raw :u8 p1))
+                (r (zbw2--decode-uleb raw (+ p1 1)))
+                (cnt (nth r 0))
+                (p3 (nth r 1)))
+           (cond
+             ((> cnt (get limits :max-constants))
+              (error 'Zbw2DecodeError (str "limit-exceeded: collection count " cnt)))
+             ((= m *mode-inline*)
+              (loop ((i 0) (cur p3) (acc []) (prev-slice nil))
+                (if (>= i cnt)
+                  (cond
+                    ((= tag *tag-vector*) [acc cur])
+                    ((= tag *tag-list*) [(into '() acc) cur])
+                    (true [(apply #'set acc) cur]))
+                  (let* ((item-r (zbw2--decode-val-at raw cur total ctx limits (+ depth 1) dag-self-idx))
+                         (item-val (nth item-r 0))
+                         (next-pos (nth item-r 1))
+                         (cur-slice (if (= tag *tag-set*) (view raw :start cur :end next-pos) nil)))
+                    (if (and (= tag *tag-set*) (not (nil? prev-slice)))
+                      (let ((cmp (zbw2--bytes-cmp cur-slice prev-slice)))
+                        (cond
+                          ((= cmp 0) (error 'Zbw2DecodeError "duplicate-set-member"))
+                          ((< cmp 0) (error 'Zbw2DecodeError "unsorted-set-members"))
+                          (true nil)))
+                      nil)
+                    (recur (+ i 1) next-pos (conj acc item-val) cur-slice)))))
+             ((= m *mode-dag-ref*)
+              (if (not (zbw2--container-context? ctx))
+                (error 'Zbw2DecodeError "invalid-context-for-tag: DAG ref requires container context")
+                (loop ((i 0) (cur p3) (acc []) (prev-slice nil))
+                  (if (>= i cnt)
+                    [{:zbw/type (cond
+                                  ((= tag *tag-list*) :dag-list)
+                                  ((= tag *tag-vector*) :dag-vector)
+                                  (true :dag-set))
+                      :refs acc}
+                     cur]
+                    (let* ((rr (zbw2--decode-uleb raw cur))
+                           (ref-idx (zbw2--check-dag-ref-dec (nth rr 0) dag-self-idx))
+                           (next-pos (nth rr 1))
+                           (cur-slice (if (= tag *tag-set*) (view raw :start cur :end next-pos) nil)))
+                      (if (and (= tag *tag-set*) (not (nil? prev-slice)))
+                        (let ((cmp (zbw2--bytes-cmp cur-slice prev-slice)))
+                          (cond
+                            ((= cmp 0) (error 'Zbw2DecodeError "duplicate-set-member"))
+                            ((< cmp 0) (error 'Zbw2DecodeError "unsorted-set-members"))
+                            (true nil)))
+                        nil)
+                      (recur (+ i 1) next-pos (conj acc ref-idx) cur-slice))))))
+             (true
+              (error 'Zbw2DecodeError (str "unsupported-collection-mode: " m))))))
 
         ((= tag *tag-map*)
-         (let ((m (decode raw :u8 p1)))
-           (if (not (= m *mode-inline*))
-             (error 'Zbw2DecodeError (str "unsupported-map-mode: " m))
-             (let* ((r (zbw2--decode-uleb raw (+ p1 1)))
-                    (cnt (nth r 0))
-                    (p3 (nth r 1)))
-               (if (> cnt (get limits :max-constants))
-                 (error 'Zbw2DecodeError (str "limit-exceeded: map count " cnt))
-                 (loop ((i 0) (cur p3) (acc {}))
-                   (if (>= i cnt)
-                     [acc cur]
-                     (let* ((kr (zbw2--decode-val-at raw cur total ctx limits (+ depth 1)))
-                            (vr (zbw2--decode-val-at raw (nth kr 1) total ctx limits (+ depth 1))))
-                       (recur (+ i 1) (nth vr 1) (assoc acc (nth kr 0) (nth vr 0)))))))))))
+         (let* ((m (decode raw :u8 p1))
+                (r (zbw2--decode-uleb raw (+ p1 1)))
+                (cnt (nth r 0))
+                (p3 (nth r 1)))
+           (cond
+             ((> cnt (get limits :max-constants))
+              (error 'Zbw2DecodeError (str "limit-exceeded: map count " cnt)))
+             ((= m *mode-inline*)
+              (loop ((i 0) (cur p3) (acc {}) (prev-kslice nil))
+                (if (>= i cnt)
+                  [acc cur]
+                  (let* ((kr (zbw2--decode-val-at raw cur total ctx limits (+ depth 1) dag-self-idx))
+                         (k-val (nth kr 0))
+                         (k-end (nth kr 1))
+                         (k-slice (view raw :start cur :end k-end)))
+                    (if (not (nil? prev-kslice))
+                      (let ((cmp (zbw2--bytes-cmp k-slice prev-kslice)))
+                        (cond
+                          ((= cmp 0) (error 'Zbw2DecodeError "duplicate-map-key"))
+                          ((< cmp 0) (error 'Zbw2DecodeError "unsorted-map-keys"))
+                          (true nil)))
+                      nil)
+                    (let ((vr (zbw2--decode-val-at raw k-end total ctx limits (+ depth 1) dag-self-idx)))
+                      (recur (+ i 1) (nth vr 1) (assoc acc k-val (nth vr 0)) k-slice))))))
+             ((= m *mode-dag-ref*)
+              (if (not (zbw2--container-context? ctx))
+                (error 'Zbw2DecodeError "invalid-context-for-tag: DAG map requires container context")
+                (loop ((i 0) (cur p3) (acc []) (prev-kslice nil))
+                  (if (>= i cnt)
+                    [{:zbw/type :dag-map :entries acc} cur]
+                    (let* ((kr (zbw2--decode-uleb raw cur))
+                           (k-ref (zbw2--check-dag-ref-dec (nth kr 0) dag-self-idx))
+                           (k-end (nth kr 1))
+                           (k-slice (view raw :start cur :end k-end)))
+                      (if (not (nil? prev-kslice))
+                        (let ((cmp (zbw2--bytes-cmp k-slice prev-kslice)))
+                          (cond
+                            ((= cmp 0) (error 'Zbw2DecodeError "duplicate-map-key"))
+                            ((< cmp 0) (error 'Zbw2DecodeError "unsorted-map-keys"))
+                            (true nil)))
+                        nil)
+                      (let* ((vr (zbw2--decode-uleb raw k-end))
+                             (v-ref (zbw2--check-dag-ref-dec (nth vr 0) dag-self-idx)))
+                        (recur (+ i 1) (nth vr 1) (conj acc [k-ref v-ref]) k-slice)))))))
+             (true
+              (error 'Zbw2DecodeError (str "unsupported-map-mode: " m))))))
+
+        ((= tag *tag-dotted-list*)
+         (let* ((m (decode raw :u8 p1))
+                (r (zbw2--decode-uleb raw (+ p1 1)))
+                (cnt (nth r 0))
+                (p3 (nth r 1)))
+           (cond
+             ((= cnt 0)
+              (error 'Zbw2DecodeError "invalid-value: dotted list requires >= 1 head element"))
+             ((> cnt (get limits :max-constants))
+              (error 'Zbw2DecodeError (str "limit-exceeded: dotted list count " cnt)))
+             ((= m *mode-inline*)
+              (let* ((head-res
+                       (loop ((i 0) (cur p3) (acc []))
+                         (if (>= i cnt)
+                           [acc cur]
+                           (let ((ir (zbw2--decode-val-at raw cur total ctx limits (+ depth 1) dag-self-idx)))
+                             (recur (+ i 1) (nth ir 1) (conj acc (nth ir 0)))))))
+                     (head-vec (nth head-res 0))
+                     (tail-pos (nth head-res 1))
+                     (tail-res (zbw2--decode-val-at raw tail-pos total ctx limits (+ depth 1) dag-self-idx))
+                     (tail-val (nth tail-res 0))
+                     (end-pos (nth tail-res 1))
+                     (dotted
+                       (loop ((j (- cnt 1)) (acc tail-val))
+                         (if (< j 0)
+                           acc
+                           (recur (- j 1) (cons (nth head-vec j) acc))))))
+                [dotted end-pos]))
+             ((= m *mode-dag-ref*)
+              (if (not (zbw2--container-context? ctx))
+                (error 'Zbw2DecodeError "invalid-context-for-tag: DAG dotted list requires container context")
+                (let* ((head-res
+                         (loop ((i 0) (cur p3) (acc []))
+                           (if (>= i cnt)
+                             [acc cur]
+                             (let* ((rr (zbw2--decode-uleb raw cur))
+                                    (ref-idx (zbw2--check-dag-ref-dec (nth rr 0) dag-self-idx)))
+                               (recur (+ i 1) (nth rr 1) (conj acc ref-idx))))))
+                       (tr (zbw2--decode-uleb raw (nth head-res 1)))
+                       (tail-ref (zbw2--check-dag-ref-dec (nth tr 0) dag-self-idx)))
+                  [{:zbw/type :dag-dotted-list
+                    :head (nth head-res 0)
+                    :tail tail-ref}
+                   (nth tr 1)])))
+             (true
+              (error 'Zbw2DecodeError (str "unsupported-dotted-list-mode: " m))))))
 
         ((= tag *tag-proto-ref*)
          (if (not (= ctx :container-module))
@@ -596,11 +923,12 @@
 (defun decode-value (raw &optional opts)
   "解码 `ZBW-Value` 字节对象；拒绝尾随字节与越权上下文标签。"
   (let* ((ctx (if (map? opts) (get opts :context :frame) :frame))
+         (dag-self-idx (if (map? opts) (get opts :dag-self-idx nil) nil))
          (limits (zbw2--merge-limits opts))
          (total (size raw)))
     (if (> total (get limits :max-bytes))
       (error 'Zbw2DecodeError (str "limit-exceeded: value bytes " total))
-      (let* ((res (zbw2--decode-val-at raw 0 total ctx limits 0))
+      (let* ((res (zbw2--decode-val-at raw 0 total ctx limits 0 dag-self-idx))
              (val (nth res 0))
              (end-pos (nth res 1)))
         (if (not (= end-pos total))

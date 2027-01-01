@@ -37,7 +37,7 @@ pub fn is_zbw2(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && bytes[..4] == zio_zbw::container::MAGIC
 }
 
-// ─── Public Encoder / Single-Pass Decoder / O(1) Doc Stripper ───────────
+// ─── Public Encoder / Single-Pass Decoder / Zero-Decode Doc Stripper ────
 
 /// Encode a `ModuleArtifact` directly into a deterministic `ZBW2` container
 /// (zero intermediate `WireModule` and zero JSON).
@@ -204,17 +204,59 @@ pub fn decode_module_zbw2(
     opts: DecodeOptions,
 ) -> Result<ModuleArtifact, EvalError> {
     let view = ContainerView::parse(bytes, limits).map_err(zbw_err)?;
-    if view.header().payload_kind != PayloadKind::Module {
+    let hdr = view.header();
+    if hdr.payload_kind != PayloadKind::Module {
         return Err(EvalError::custom(format!(
             "zbw2: expected Module payload, got {:?}",
-            view.header().payload_kind
+            hdr.payload_kind
         )));
+    }
+    if hdr.abi_epoch != MODULE_VERSION {
+        return Err(EvalError::custom(format!(
+            "zbw2: unsupported module ABI epoch {} (expected {MODULE_VERSION})",
+            hdr.abi_epoch
+        )));
+    }
+    if (hdr.flags & header_flags::HAS_EXEC_WORDS) != 0 {
+        return Err(EvalError::custom(
+            "zbw2: EXEC_WORDS flag is not supported by this bytecode loader",
+        ));
+    }
+    for entry in view.sections() {
+        if section_id::is_critical(entry.section_id)
+            && !matches!(
+                entry.section_id,
+                section_id::STRING_POOL
+                    | section_id::CONST_POOL
+                    | section_id::PROTO_TABLE
+                    | section_id::BYTECODE
+                    | section_id::MODULE_META
+            )
+        {
+            return Err(EvalError::custom(format!(
+                "zbw2: unsupported critical section 0x{:04x} for Module payload",
+                entry.section_id
+            )));
+        }
     }
 
     let pool = view
         .string_pool(limits)
         .map_err(zbw_err)?
         .ok_or_else(|| EvalError::custom("zbw2: missing critical section STRING_POOL"))?;
+    let mut decoded_string_bytes: usize = 0;
+    let mut charge_str = |s: &str| -> Result<(), EvalError> {
+        decoded_string_bytes = decoded_string_bytes
+            .checked_add(s.len())
+            .ok_or_else(|| EvalError::custom("zbw2: cumulative decoded string bytes overflow"))?;
+        if decoded_string_bytes > limits.max_bytes {
+            return Err(EvalError::custom(format!(
+                "zbw2: cumulative decoded string bytes {decoded_string_bytes} exceeds budget {}",
+                limits.max_bytes
+            )));
+        }
+        Ok(())
+    };
 
     // 1. MODULE_META
     let meta_bytes = view
@@ -260,6 +302,10 @@ pub fn decode_module_zbw2(
             &constants,
             &mut deferred_complex,
         )?;
+        match &c {
+            Constant::String(s) | Constant::Symbol(s) | Constant::Keyword(s) => charge_str(s)?,
+            _ => {}
+        }
         constants.push(c);
     }
     ccur.finish("CONST_POOL").map_err(zbw_err)?;
@@ -310,6 +356,9 @@ pub fn decode_module_zbw2(
     for i in 0..fn_count {
         let fn_name_raw = pcur.read_uleb128().map_err(zbw_err)?;
         let fn_name = pool_opt_str(&pool, fn_name_raw)?.map(str::to_owned);
+        if let Some(s) = &fn_name {
+            charge_str(s)?;
+        }
 
         let params_len = read_usize(&mut pcur, "params count")?;
         pcur.checked_count(params_len, limits.max_constants, 1, "params")
@@ -317,7 +366,9 @@ pub fn decode_module_zbw2(
         let mut params = Vector::new();
         for _ in 0..params_len {
             let pid = pcur.read_uleb128().map_err(zbw_err)?;
-            params.push_back(pool_str(&pool, pid)?.to_owned());
+            let ps = pool_str(&pool, pid)?;
+            charge_str(ps)?;
+            params.push_back(ps.to_owned());
         }
 
         let rest_raw = pcur.read_uleb128().map_err(zbw_err)?;
@@ -347,6 +398,12 @@ pub fn decode_module_zbw2(
                 "zbw2: function[{i}] code_offset {code_offset} out of bounds"
             )));
         }
+        if code_len > limits.max_instructions_per_fn {
+            return Err(EvalError::custom(format!(
+                "zbw2: function[{i}] code length {code_len} exceeds per-function limit {}",
+                limits.max_instructions_per_fn
+            )));
+        }
         total_instrs = total_instrs
             .checked_add(code_len)
             .ok_or_else(|| EvalError::custom("zbw2: total instruction count overflow"))?;
@@ -358,8 +415,13 @@ pub fn decode_module_zbw2(
         }
 
         let mut bcur = Cursor::new(&bytecode_bytes[code_offset..]);
-        bcur.checked_count(code_len, limits.max_instructions, 1, "function code")
-            .map_err(zbw_err)?;
+        bcur.checked_count(
+            code_len,
+            limits.max_instructions_per_fn.min(limits.max_instructions),
+            1,
+            "function code",
+        )
+        .map_err(zbw_err)?;
         let mut code = Vec::with_capacity(code_len);
         for _ in 0..code_len {
             code.push(decode_instruction(&mut bcur, &pool, &mut slots, limits)?);
@@ -499,7 +561,7 @@ pub fn decode_module_zbw2(
     })
 }
 
-/// O(1) section-level documentation strip for `ZBW2` containers: drops
+/// Zero-decode O(retained_bytes) section-level documentation strip for `ZBW2` containers: drops
 /// `0x8002 DOC_TABLE` verbatim without decoding bytecode or constants, sets
 /// `DOCS_STRIPPED`, clears `HAS_DOCS`, and recomputes CRC32C.
 pub fn strip_zbw2_docs(bytes: &[u8]) -> Result<Vec<u8>, EvalError> {
@@ -659,6 +721,171 @@ mod tests {
         assert!(
             ModuleArtifact::from_wire_zbw2(&bad_critical).is_err(),
             "unknown critical section < 0x8000 must fail closed"
+        );
+    }
+
+    #[test]
+    fn zbw2_module_rejects_wrong_abi_wrong_payload_and_inapplicable_critical_sections() {
+        let orig = ModuleArtifact::from_wire_bin(crate::core_artifact_zbw1())
+            .expect("decode embedded core ZBW1");
+        let valid = orig.to_wire_zbw2().expect("encode ZBW2");
+        let view = ContainerView::parse(&valid, &DecodeLimits::default()).expect("parse valid");
+
+        // Helper: rebuild container with modified payload_kind, abi_epoch, or extra section.
+        let rebuild = |kind: PayloadKind, abi: u32, extra_sec: Option<(u16, Vec<u8>)>| -> Vec<u8> {
+            let mut b = ContainerBuilder::new(kind, abi).with_flags(view.header().flags);
+            for s in view.sections() {
+                let body = view.section_bytes(s.section_id).unwrap().to_vec();
+                b = b
+                    .add_section(s.section_id, s.section_flags, s.align_pow2, body)
+                    .unwrap();
+            }
+            if let Some((sid, body)) = extra_sec {
+                b = b.add_section(sid, 0, 3, body).unwrap();
+            }
+            b.finish().unwrap()
+        };
+
+        // 1. Wrong ABI epoch rejected
+        let bad_abi = rebuild(PayloadKind::Module, MODULE_VERSION + 1, None);
+        assert!(
+            ModuleArtifact::from_wire_zbw2(&bad_abi).is_err(),
+            "wrong ABI epoch must fail closed"
+        );
+
+        // 2. Wrong payload kind rejected
+        let bad_kind = rebuild(PayloadKind::Bundle, MODULE_VERSION, None);
+        assert!(
+            ModuleArtifact::from_wire_zbw2(&bad_kind).is_err(),
+            "wrong payload_kind must fail closed"
+        );
+
+        // 3. Inapplicable/unimplemented critical sections rejected
+        for sid in [
+            section_id::INTERFACE_TABLE,
+            section_id::FFI_MANIFEST,
+            section_id::EXEC_WORDS,
+            section_id::HEAP_GRAPH,
+            section_id::BUNDLE_INDEX,
+            0x00FE,
+        ] {
+            let with_extra = rebuild(
+                PayloadKind::Module,
+                MODULE_VERSION,
+                Some((sid, vec![1, 2, 3])),
+            );
+            let err = ModuleArtifact::from_wire_zbw2(&with_extra).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("critical section"),
+                "section 0x{sid:04x} should fail as unsupported critical section, got: {msg}"
+            );
+        }
+
+        // 4. Legal auxiliary section (>= 0x8000) is skipped cleanly
+        let with_aux = rebuild(
+            PayloadKind::Module,
+            MODULE_VERSION,
+            Some((section_id::PROFILE_HINTS, vec![0xAA, 0xBB, 0xCC])),
+        );
+        let decoded = ModuleArtifact::from_wire_zbw2(&with_aux)
+            .expect("legal auxiliary section must be skipped");
+        assert_eq!(decoded.functions.len(), orig.functions.len());
+    }
+
+    #[test]
+    fn zbw2_module_enforces_preallocation_limits_and_shared_pool_budget() {
+        let orig = ModuleArtifact::from_wire_bin(crate::core_artifact_zbw1())
+            .expect("decode embedded core ZBW1");
+        let bin = orig.to_wire_zbw2().expect("encode ZBW2");
+        let opts = DecodeOptions {
+            load_spans: true,
+            load_docs: true,
+            load_interfaces: true,
+        };
+
+        // Exact function count boundary passes, boundary - 1 fails
+        let exact_fn = DecodeLimits {
+            max_functions: orig.functions.len(),
+            ..DecodeLimits::default()
+        };
+        assert!(decode_module_zbw2(&bin, &exact_fn, opts).is_ok());
+        let over_fn = DecodeLimits {
+            max_functions: orig.functions.len() - 1,
+            ..DecodeLimits::default()
+        };
+        assert!(decode_module_zbw2(&bin, &over_fn, opts).is_err());
+
+        // Per-function instruction boundary passes, max - 1 fails
+        let max_fn_code = orig.functions.iter().map(|f| f.code.len()).max().unwrap();
+        let exact_per_fn = DecodeLimits {
+            max_instructions_per_fn: max_fn_code,
+            ..DecodeLimits::default()
+        };
+        assert!(decode_module_zbw2(&bin, &exact_per_fn, opts).is_ok());
+        let over_per_fn = DecodeLimits {
+            max_instructions_per_fn: max_fn_code - 1,
+            ..DecodeLimits::default()
+        };
+        assert!(decode_module_zbw2(&bin, &over_per_fn, opts).is_err());
+
+        // Total instruction boundary passes, total - 1 fails
+        let total_code: usize = orig.functions.iter().map(|f| f.code.len()).sum();
+        let exact_total = DecodeLimits {
+            max_instructions: total_code,
+            ..DecodeLimits::default()
+        };
+        assert!(decode_module_zbw2(&bin, &exact_total, opts).is_ok());
+        let over_total = DecodeLimits {
+            max_instructions: total_code - 1,
+            ..DecodeLimits::default()
+        };
+        assert!(decode_module_zbw2(&bin, &over_total, opts).is_err());
+
+        // Shared string pool amplification: one 4 KiB string referenced 64 times -> 256 KiB decoded
+        // inside a ~4.5 KiB container, rejected when max_bytes = 64 KiB.
+        let big_str = "A".repeat(4096);
+        let amp_artifact = ModuleArtifact {
+            version: MODULE_VERSION,
+            name: "amp".to_owned(),
+            entry: 0,
+            functions: vec![FunctionRecord {
+                name: Some("entry".to_owned()),
+                params: Vector::new(),
+                rest: None,
+                locals: 0,
+                state_locals: Vec::new(),
+                captures: Vector::new(),
+                code: vec![Instruction::Return].into_boxed_slice(),
+                debug: Vector::new(),
+                doc: None,
+                doc_format: None,
+            }]
+            .into_boxed_slice(),
+            constants: (0..64)
+                .map(|_| Constant::String(big_str.clone()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            docs: Vec::new().into_boxed_slice(),
+            entry_name: None,
+            source: None,
+            slots: Vec::new(),
+            #[cfg(all(feature = "jit", target_arch = "x86_64", unix))]
+            jit_cache: std::cell::RefCell::new(crate::vm::jit::ModuleJitCache::default()),
+        };
+        let amp_bin = amp_artifact.to_wire_zbw2().expect("encode amp module");
+        assert!(
+            amp_bin.len() < 8192,
+            "container stays tiny via STRING_POOL dedup"
+        );
+        let tight_bytes = DecodeLimits {
+            max_bytes: 64 * 1024,
+            ..DecodeLimits::default()
+        };
+        let err = decode_module_zbw2(&amp_bin, &tight_bytes, opts).unwrap_err();
+        assert!(
+            err.to_string().contains("cumulative decoded string bytes"),
+            "shared string pool amplification must be caught: {err}"
         );
     }
 }

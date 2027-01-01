@@ -31,6 +31,9 @@ pub struct DecodeLimits {
     pub max_strings: usize,
     pub max_constants: usize,
     pub max_functions: usize,
+    /// Per-function instruction ceiling (aligned with ZBW1 `MAX_CODE_PER_FN = 1 << 20`).
+    pub max_instructions_per_fn: usize,
+    /// Cumulative instruction ceiling across all functions in a container/module.
     pub max_instructions: usize,
     pub max_depth: usize,
     pub max_frame_bytes: usize,
@@ -41,9 +44,10 @@ impl Default for DecodeLimits {
         Self {
             max_bytes: 32 * 1024 * 1024,
             max_sections: 32,
-            max_strings: 1_000_000,
-            max_constants: 1_000_000,
-            max_functions: 250_000,
+            max_strings: 1 << 20,
+            max_constants: 1 << 20,
+            max_functions: 1 << 16,
+            max_instructions_per_fn: 1 << 20,
             max_instructions: 4_000_000,
             max_depth: 128,
             max_frame_bytes: 16 * 1024 * 1024,

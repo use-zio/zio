@@ -212,17 +212,51 @@ pub fn encode_bundle_zbw2(bundle: &Bundle) -> Result<Vec<u8>, EvalError> {
 
 /// Decode a `ZBW2` bundle container into a validated [`Bundle`].
 pub fn decode_bundle_zbw2(bytes: &[u8]) -> Result<Bundle, EvalError> {
-    let limits = DecodeLimits::default();
-    let view = ContainerView::parse(bytes, &limits).map_err(zbw_err)?;
-    if view.header().payload_kind != PayloadKind::Bundle {
+    decode_bundle_zbw2_with_limits(bytes, &DecodeLimits::default())
+}
+
+/// Decode a `ZBW2` bundle container with explicit [`DecodeLimits`].
+pub fn decode_bundle_zbw2_with_limits(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Result<Bundle, EvalError> {
+    let view = ContainerView::parse(bytes, limits).map_err(zbw_err)?;
+    let hdr = view.header();
+    if hdr.payload_kind != PayloadKind::Bundle {
         return Err(EvalError::custom(format!(
             "bundle zbw2: expected Bundle payload, got {:?}",
-            view.header().payload_kind
+            hdr.payload_kind
         )));
+    }
+    if hdr.abi_epoch != BUNDLE_VERSION {
+        return Err(EvalError::custom(if hdr.abi_epoch < BUNDLE_VERSION {
+            format!(
+                "bundle zbw2: bundle ABI epoch {} predates the v0.1 syntax switch                  (ADR-096/097/098); this runtime reads version {BUNDLE_VERSION} only —                  rebuild the application with this toolchain",
+                hdr.abi_epoch
+            )
+        } else {
+            format!(
+                "bundle zbw2: unsupported bundle ABI epoch {} (expected {BUNDLE_VERSION})",
+                hdr.abi_epoch
+            )
+        }));
+    }
+    for entry in view.sections() {
+        if section_id::is_critical(entry.section_id)
+            && !matches!(
+                entry.section_id,
+                section_id::STRING_POOL | section_id::BUNDLE_INDEX
+            )
+        {
+            return Err(EvalError::custom(format!(
+                "bundle zbw2: unsupported critical section 0x{:04x} for Bundle payload",
+                entry.section_id
+            )));
+        }
     }
 
     let pool = view
-        .string_pool(&limits)
+        .string_pool(limits)
         .map_err(zbw_err)?
         .ok_or_else(|| EvalError::custom("bundle zbw2: missing critical section STRING_POOL"))?;
 
@@ -286,12 +320,12 @@ pub fn decode_bundle_zbw2(bytes: &[u8]) -> Result<Bundle, EvalError> {
         }
     };
 
-    let modules = read_string_map(&mut cur, &pool, &limits, "modules")?;
+    let modules = read_string_map(&mut cur, &pool, limits, "modules")?;
 
     let packages = match cur.read_u8().map_err(zbw_err)? {
         0 => None,
         1 => {
-            let roots = read_string_map(&mut cur, &pool, &limits, "package roots")?;
+            let roots = read_string_map(&mut cur, &pool, limits, "package roots")?;
             let pack_count = read_usize(&mut cur, "pack count")?;
             cur.checked_count(pack_count, limits.max_constants, 6, "packs")
                 .map_err(zbw_err)?;
@@ -301,8 +335,8 @@ pub fn decode_bundle_zbw2(bytes: &[u8]) -> Result<Bundle, EvalError> {
                 let pkg_sid = cur.read_uleb128().map_err(zbw_err)?;
                 let major = cur.read_uleb128().map_err(zbw_err)?;
                 let sha_sid = cur.read_uleb128().map_err(zbw_err)?;
-                let deps = read_string_map(&mut cur, &pool, &limits, "pack deps")?;
-                let pack_modules = read_string_map(&mut cur, &pool, &limits, "pack modules")?;
+                let deps = read_string_map(&mut cur, &pool, limits, "pack deps")?;
+                let pack_modules = read_string_map(&mut cur, &pool, limits, "pack modules")?;
                 packs.insert(
                     pool_str(&pool, key_sid)?.to_owned(),
                     BundlePack {

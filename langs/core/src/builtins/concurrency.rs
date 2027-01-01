@@ -339,6 +339,130 @@ pub fn recv_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
     Ok(chan.recv())
 }
 
+static VM_RUN_ISOLATED_META: NativeMetadata = NativeMetadata {
+    params: &["code", "payload"],
+    rest: None,
+    doc: "(vm--run-isolated code payload) — 在独立 VM 实例（独立堆、全新根处理器、零父授权）中执行纯源码 `code`，传入深拷贝的可传输纯数据 `payload`（绑定为 `*task-payload*`），并校验返回值可传输后回传。拒绝父闭包、同步 chan、活动句柄、借用视图与构建区。",
+    category: "concurrency",
+};
+
+/// Deeply validate and clone a pure transferable value across VM heaps.
+/// Rejects parent closures, channels, futures, continuations, active handles,
+/// mutable buffers/builders, byte views, and objects so no parent heap object
+/// or capability can ever cross the isolation boundary.
+fn clone_transferable_value(v: &Value, depth: usize) -> Result<Value, EvalError> {
+    if depth > 64 {
+        return Err(EvalError::custom(
+            "isolation-violation: transferable payload exceeds nesting limit",
+        ));
+    }
+    match v {
+        Value::Nil => Ok(Value::Nil),
+        Value::Boolean(b) => Ok(Value::Boolean(*b)),
+        Value::Integer(n) => Ok(Value::Integer(*n)),
+        Value::BigInt(bi) => Ok(Value::BigInt(Arc::new((**bi).clone()))),
+        Value::Float(f) => Ok(Value::Float(*f)),
+        Value::Rational(r) => Ok(Value::Rational(Arc::new((**r).clone()))),
+        Value::Complex(c) => {
+            let re = clone_transferable_value(&c.0, depth + 1)?;
+            let im = clone_transferable_value(&c.1, depth + 1)?;
+            Ok(Value::Complex(Arc::new((re, im))))
+        }
+        Value::Char(c) => Ok(Value::Char(*c)),
+        Value::String(s) => Ok(Value::String(s.as_str().into())),
+        Value::Symbol(s) => Ok(Value::Symbol(*s)),
+        Value::Keyword(k) => Ok(Value::Keyword(*k)),
+        Value::Bytes(b) => Ok(Value::Bytes(Arc::new((**b).clone()))),
+        Value::Vector(items) => {
+            let mut out = im::Vector::new();
+            for item in items.iter() {
+                out.push_back(clone_transferable_value(item, depth + 1)?);
+            }
+            Ok(Value::Vector(Arc::new(out)))
+        }
+        Value::List(pair) => {
+            let mut out = im::Vector::new();
+            for item in pair.items.iter() {
+                out.push_back(clone_transferable_value(item, depth + 1)?);
+            }
+            let tail = match &pair.tail {
+                Some(t) => Some(clone_transferable_value(t, depth + 1)?),
+                None => None,
+            };
+            Ok(match tail {
+                Some(t) => Value::dotted(out, t),
+                None => Value::from_spine(Arc::new(out)),
+            })
+        }
+        Value::Set(set) => {
+            let mut out = Vec::with_capacity(set.len());
+            for item in set.items().iter() {
+                out.push(clone_transferable_value(item, depth + 1)?);
+            }
+            Ok(Value::set(out))
+        }
+        Value::Map(m) => {
+            if let Some(Value::Keyword(zt)) = m.get(&Value::Keyword("zbw/type".into()))
+                && (zt.as_str() == "foreign-handle" || zt.as_str() == "shm-view")
+            {
+                return Err(EvalError::custom(format!(
+                    "isolation-violation: isolated VM rejects active foreign resource :{zt}"
+                )));
+            }
+            let mut out = im::HashMap::new();
+            for (k, val) in m.iter() {
+                out.insert(
+                    clone_transferable_value(k, depth + 1)?,
+                    clone_transferable_value(val, depth + 1)?,
+                );
+            }
+            Ok(Value::Map(Arc::new(out)))
+        }
+        Value::Function(_) | Value::NativeFunction(_) | Value::Macro(_) => Err(EvalError::custom(
+            "isolation-violation: isolated VM rejects parent closure or function value",
+        )),
+        Value::Channel(_) => Err(EvalError::custom(
+            "isolation-violation: isolated VM rejects synchronous channel across isolate boundary",
+        )),
+        Value::Future(_) | Value::Continuation(_) => Err(EvalError::custom(format!(
+            "isolation-violation: isolated VM rejects active control handle ({})",
+            v.value_type()
+        ))),
+        Value::ByteView(_) | Value::ByteBuilder(_) | Value::Buffer(_) => {
+            Err(EvalError::custom(format!(
+                "isolation-violation: isolated VM rejects mutable or borrowed byte handle ({})",
+                v.value_type()
+            )))
+        }
+        Value::OpaqueHandle(_)
+        | Value::Object(_)
+        | Value::Package(_)
+        | Value::Condition(_)
+        | Value::DsRef(_) => Err(EvalError::custom(format!(
+            "isolation-violation: isolated VM rejects non-transferable value ({})",
+            v.value_type()
+        ))),
+    }
+}
+
+pub fn vm_run_isolated_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let code = match &args[0] {
+        Value::String(s) => s.as_str().to_owned(),
+        other => return Err(EvalError::type_error("source string", other.value_type())),
+    };
+    let payload = clone_transferable_value(&args[1], 0)?;
+
+    // Launch a genuinely fresh, independent VM context with its own heap,
+    // fresh root handlers, and zero inherited capability grants.
+    let child_ctx = crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())?;
+    child_ctx.env.set("*task-payload*".into(), payload);
+    let raw_result = crate::bytecode::run_source(&child_ctx, "<isolated-vm>", &code)?;
+    clone_transferable_value(&raw_result, 0)
+}
+
 pub fn register(env: &Gc<Env>) {
     env.set_fn(
         "future-call".into(),
@@ -380,6 +504,13 @@ pub fn register(env: &Gc<Env>) {
         "recv!".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("recv!", recv_fn).with_metadata(&RECV_META),
+        )),
+    );
+    env.set_fn(
+        "vm--run-isolated".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("vm--run-isolated", vm_run_isolated_fn)
+                .with_metadata(&VM_RUN_ISOLATED_META),
         )),
     );
 }

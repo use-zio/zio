@@ -856,19 +856,57 @@ pub struct ByteBuilderCell {
 }
 
 impl ByteBuilderCell {
+    /// Creates a byte builder with a lazy backing `Vec` (zero pre-allocation) and an
+    /// optional upper budget `capacity_limit`.
     pub fn new(capacity_limit: Option<usize>) -> Self {
-        let data = match capacity_limit {
-            Some(cap) => Vec::with_capacity(cap),
-            None => Vec::new(),
-        };
         Self {
             inner: parking_lot::Mutex::new(ByteBuilderState {
-                data,
+                data: Vec::new(),
                 capacity_limit,
                 revoked: false,
             }),
         }
     }
+
+    /// Creates a byte builder separating the hard `capacity_limit` budget from an
+    /// optional `initial_capacity` pre-reservation, using fallible `try_reserve_exact`.
+    pub fn try_new(
+        capacity_limit: Option<usize>,
+        initial_capacity: Option<usize>,
+    ) -> Result<Self, String> {
+        let mut data = Vec::new();
+        if let Some(init) = initial_capacity {
+            if let Some(limit) = capacity_limit
+                && init > limit
+            {
+                return Err(format!(
+                    "invalid-option: initial capacity {init} exceeds capacity limit {limit}"
+                ));
+            }
+            if init > 0 {
+                data.try_reserve_exact(init).map_err(|_| {
+                    format!("allocation-failed: cannot reserve initial capacity of {init} bytes")
+                })?;
+            }
+        }
+        Ok(Self {
+            inner: parking_lot::Mutex::new(ByteBuilderState {
+                data,
+                capacity_limit,
+                revoked: false,
+            }),
+        })
+    }
+}
+
+/// Revocable zero-copy shared-memory lease backing a read-only `ByteView` (TASK-31.7).
+#[derive(Debug)]
+pub struct SharedMemoryLease {
+    pub backing: ByteSource,
+    pub revoked: std::sync::atomic::AtomicBool,
+    pub lease_id: u64,
+    pub generation: u32,
+    pub shm_id: u64,
 }
 
 /// Backing storage shared by a read-only `ByteView` (ADR-027).
@@ -877,6 +915,7 @@ pub enum ByteSource {
     MutableBuffer(Arc<parking_lot::Mutex<Vec<u8>>>),
     ImmutableBytes(Arc<Vec<u8>>),
     Builder(Arc<ByteBuilderCell>),
+    SharedLease(Arc<SharedMemoryLease>),
 }
 
 /// Read-only shared window over contiguous byte storage (ADR-027).

@@ -399,19 +399,39 @@ pub(super) fn encode_constant_zbw<'a>(
             }
         }
         Constant::Set(items) => {
+            let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+            for &i in items {
+                let mut b = Vec::new();
+                write_uleb128(&mut b, i as u64);
+                encoded.push(b);
+            }
+            encoded.sort();
+            encoded.dedup();
             out.push(tag::SET);
             out.push(mode::DAG_CONST_REF);
-            write_uleb128(out, items.len() as u64);
-            for &i in items {
-                write_uleb128(out, i as u64);
+            write_uleb128(out, encoded.len() as u64);
+            for b in encoded {
+                out.extend_from_slice(&b);
             }
         }
         Constant::Map(pairs) => {
+            let mut encoded: Vec<(Vec<u8>, usize)> = Vec::with_capacity(pairs.len());
+            for &(k, v) in pairs {
+                let mut kb = Vec::new();
+                write_uleb128(&mut kb, k as u64);
+                encoded.push((kb, v));
+            }
+            encoded.sort_by(|a, b| a.0.cmp(&b.0));
+            for win in encoded.windows(2) {
+                if win[0].0 == win[1].0 {
+                    return Err(EvalError::custom("zbw2: duplicate map key in CONST_POOL"));
+                }
+            }
             out.push(tag::MAP);
             out.push(mode::DAG_CONST_REF);
-            write_uleb128(out, pairs.len() as u64);
-            for &(k, v) in pairs {
-                write_uleb128(out, k as u64);
+            write_uleb128(out, encoded.len() as u64);
+            for (kb, v) in encoded {
+                out.extend_from_slice(&kb);
                 write_uleb128(out, v as u64);
             }
         }
@@ -587,7 +607,38 @@ pub(super) fn decode_constant_zbw(
         tag::VECTOR => Ok(Constant::Vector(read_dag_seq(
             cur, limits, self_idx, "vector",
         )?)),
-        tag::SET => Ok(Constant::Set(read_dag_seq(cur, limits, self_idx, "set")?)),
+        tag::SET => {
+            let m = cur.read_u8().map_err(zbw_err)?;
+            let count = cur.read_usize().map_err(zbw_err)?;
+            if m != mode::DAG_CONST_REF {
+                return Err(EvalError::custom(
+                    "zbw2: CONST_POOL set must use DAG ref mode",
+                ));
+            }
+            cur.checked_count(count, limits.max_constants, 1, "set")
+                .map_err(zbw_err)?;
+            let mut out = Vector::new();
+            let mut prev_bytes: Option<&[u8]> = None;
+            for _ in 0..count {
+                let start = cur.position();
+                let idx = read_dag_ref_usize(cur, self_idx)?;
+                let b = cur.slice(start, cur.position());
+                if let Some(prev) = prev_bytes {
+                    match b.cmp(prev) {
+                        std::cmp::Ordering::Equal => {
+                            return Err(EvalError::custom("zbw2: duplicate set member"));
+                        }
+                        std::cmp::Ordering::Less => {
+                            return Err(EvalError::custom("zbw2: unsorted set members"));
+                        }
+                        std::cmp::Ordering::Greater => {}
+                    }
+                }
+                prev_bytes = Some(b);
+                out.push_back(idx);
+            }
+            Ok(Constant::Set(out))
+        }
         tag::MAP => {
             let m = cur.read_u8().map_err(zbw_err)?;
             let count = cur.read_usize().map_err(zbw_err)?;
@@ -599,8 +650,23 @@ pub(super) fn decode_constant_zbw(
             cur.checked_count(count, limits.max_constants, 2, "map dag")
                 .map_err(zbw_err)?;
             let mut out = Vector::new();
+            let mut prev_key_bytes: Option<&[u8]> = None;
             for _ in 0..count {
+                let k_start = cur.position();
                 let ki = read_dag_ref_usize(cur, self_idx)?;
+                let k_bytes = cur.slice(k_start, cur.position());
+                if let Some(prev) = prev_key_bytes {
+                    match k_bytes.cmp(prev) {
+                        std::cmp::Ordering::Equal => {
+                            return Err(EvalError::custom("zbw2: duplicate map key"));
+                        }
+                        std::cmp::Ordering::Less => {
+                            return Err(EvalError::custom("zbw2: unsorted map keys"));
+                        }
+                        std::cmp::Ordering::Greater => {}
+                    }
+                }
+                prev_key_bytes = Some(k_bytes);
                 let vi = read_dag_ref_usize(cur, self_idx)?;
                 out.push_back((ki, vi));
             }

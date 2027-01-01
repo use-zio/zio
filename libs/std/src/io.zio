@@ -132,33 +132,36 @@
         (do (copy! dst start chunk 0 n)
             (values n :ok))))))
 
-(defmethod write-chunk ((s IOStream) src start end)
-  (io--require-readable-range src start end "write-chunk")
+(defun io--ensure-writable (s what)
   (io--ensure-open s)
   (if (slot-value s :finished)
-    (error 'StreamClosed "write-chunk: write end is already finished")
-    (if (= start end)
-      0
-      (let ((n (write-all s (copy (view src :start start :end end)))))
-        (if (<= n 0)
-          (error 'StreamWriteZero "write-chunk: non-empty write made zero progress")
-          n)))))
+    (error 'StreamClosed (str what ": write end is already finished"))
+    nil))
+
+(defmethod write-chunk ((s IOStream) src start end)
+  (io--require-readable-range src start end "write-chunk")
+  (io--ensure-writable s "write-chunk")
+  (if (= start end)
+    0
+    (error 'StreamUnsupported "write-chunk: stream does not support writing")))
 
 (defmethod write-all ((s IOStream) src)
-  (io--ensure-open s)
+  (io--ensure-writable s "write-all")
   (let ((t (type src)))
     (if (not (or (= t :buffer) (= t :bytes) (= t :byte-view) (= t :byte-builder)))
       (error 'StreamArgument (str "write-all requires readable bytes, got " t))
       (let ((total (size src)))
-        (loop ((pos 0))
-          (if (>= pos total)
-            total
-            (let ((n (write-chunk s src pos total)))
-              (if (or (not (= (type n) :integer)) (<= n 0))
-                (error 'StreamWriteZero (str "write-all: zero progress after writing " pos " bytes"))
-                (if (> (+ pos n) total)
-                  (error 'StreamArgument (str "write-all: write-chunk over-reported " n " bytes"))
-                  (recur (+ pos n)))))))))))
+        (if (= total 0)
+          0
+          (loop ((pos 0))
+            (if (>= pos total)
+              total
+              (let ((n (write-chunk s src pos total)))
+                (if (or (not (= (type n) :integer)) (<= n 0))
+                  (error 'StreamWriteZero (str "write-all: zero progress after writing " pos " bytes"))
+                  (if (> (+ pos n) total)
+                    (error 'StreamArgument (str "write-all: write-chunk over-reported " n " bytes"))
+                    (recur (+ pos n))))))))))))
 
 (defmethod finish ((s IOStream))
   (io--ensure-open s)
@@ -258,11 +261,18 @@
     (set-slot! s :pos (+ pos n))
     (bytes (io--vec-slice data pos n))))
 
+(defmethod write-chunk ((s MemoryStream) src start end)
+  (io--require-readable-range src start end "MemoryStream write-chunk")
+  (io--ensure-writable s "MemoryStream write-chunk")
+  (if (= start end)
+    0
+    (let ((chunk (copy (view src :start start :end end))))
+      (set-slot! s :data
+                 (io--vec-append (slot-value s :data) (io--buffer->vector chunk)))
+      (- end start))))
+
 (defmethod write-all ((s MemoryStream) buf)
-  (io--ensure-open s)
-  (if (slot-value s :finished)
-    (error 'StreamClosed "MemoryStream write end is finished")
-    nil)
+  (io--ensure-writable s "MemoryStream write-all")
   (io--require-buffer buf "MemoryStream write-all")
   (set-slot! s :data
              (io--vec-append (slot-value s :data) (io--buffer->vector buf)))
@@ -329,8 +339,15 @@
           (set-slot! s :wbuf [])
           nil))))
 
+(defmethod write-chunk ((s BufferedStream) src start end)
+  (io--require-readable-range src start end "BufferedStream write-chunk")
+  (io--ensure-writable s "BufferedStream write-chunk")
+  (if (= start end)
+    0
+    (write-all s (copy (view src :start start :end end)))))
+
 (defmethod write-all ((s BufferedStream) buf)
-  (io--ensure-open s)
+  (io--ensure-writable s "BufferedStream write-all")
   (io--require-buffer buf "BufferedStream write-all")
   (let ((n (buffer-length buf)))
     (if (= n 0)
@@ -341,6 +358,15 @@
             (io--drain-write-buffer s)
             nil)
           n))))
+
+(defmethod finish ((s BufferedStream))
+  (io--ensure-open s)
+  (if (slot-value s :finished)
+    nil
+    (do (io--drain-write-buffer s)
+        (finish (slot-value s :inner))
+        (set-slot! s :finished true)
+        nil)))
 
 (defmethod flush ((s BufferedStream))
   (io--ensure-open s)
@@ -460,8 +486,15 @@
   (io--ensure-open s)
   (io--each-line-run s f))
 
+(defmethod write-chunk ((s UTF8Stream) src start end)
+  (io--require-readable-range src start end "UTF8Stream write-chunk")
+  (io--ensure-writable s "UTF8Stream write-chunk")
+  (if (= start end)
+    0
+    (write-chunk (slot-value s :inner) src start end)))
+
 (defmethod write-all ((s UTF8Stream) text)
-  (io--ensure-open s)
+  (io--ensure-writable s "UTF8Stream write-all")
   (cond
     ((= (type text) :string)
      (write-all (slot-value s :inner) (bytes text)))
@@ -470,6 +503,14 @@
     (else
       (error 'StreamArgument
               "UTF8Stream write-all requires a String or Buffer"))))
+
+(defmethod finish ((s UTF8Stream))
+  (io--ensure-open s)
+  (if (slot-value s :finished)
+    nil
+    (do (finish (slot-value s :inner))
+        (set-slot! s :finished true)
+        nil)))
 
 ;; ── LimitStream ─────────────────────────────────────────────────
 ;; 限长装饰流（ADR-091 装饰流族）：外部视角恰好在 limit 字节处终止——
@@ -684,8 +725,15 @@
           (do (buffer-set! part i (buffer-get buf (+ start i)))
               (recur (+ i 1))))))))
 
+(defmethod write-chunk ((s TCPSocket) src start end)
+  (io--require-readable-range src start end "TCPSocket write-chunk")
+  (io--ensure-writable s "TCPSocket write-chunk")
+  (if (= start end)
+    0
+    (tcp-write-chunk s (copy (view src :start start :end end)))))
+
 (defmethod write-all ((s TCPSocket) buf)
-  (io--ensure-open s)
+  (io--ensure-writable s "TCPSocket write-all")
   (io--require-buffer buf "TCPSocket write-all")
   (let ((size (buffer-length buf)))
     (loop ((sent 0))
@@ -696,6 +744,14 @@
           (if (= written 0)
             (error 'StreamClosed (str "TCP write stopped after " sent " bytes"))
             (recur (+ sent written))))))))
+
+(defmethod finish ((s TCPSocket))
+  (io--ensure-open s)
+  (if (slot-value s :finished)
+    nil
+    (do (perform (make-instance StreamFinish :stream s))
+        (set-slot! s :finished true)
+        nil)))
 
 (defmethod close ((s TCPResource))
   (if (slot-value s :closed)
@@ -758,10 +814,28 @@
   (io--require-count max-bytes)
   (perform (make-instance StreamRead :stream s :max-bytes max-bytes)))
 
+(defmethod write-chunk ((s FileStream) src start end)
+  (io--require-readable-range src start end "FileStream write-chunk")
+  (io--ensure-writable s "FileStream write-chunk")
+  (if (= start end)
+    0
+    (let* ((chunk (copy (view src :start start :end end)))
+           (window (- end start)))
+      (io--write-chunk s chunk window 0 window))))
+
 (defmethod write-all ((s FileStream) buf)
-  (io--ensure-open s)
+  (io--ensure-writable s "FileStream write-all")
   (io--require-buffer buf "FileStream write-all")
   (io--write-loop s buf))
+
+(defmethod finish ((s FileStream))
+  (io--ensure-open s)
+  (if (slot-value s :finished)
+    nil
+    (do (perform (make-instance StreamFlush :stream s))
+        (perform (make-instance StreamFinish :stream s))
+        (set-slot! s :finished true)
+        nil)))
 
 (defmethod flush ((s FileStream))
   (io--ensure-open s)
